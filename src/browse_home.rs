@@ -219,6 +219,8 @@ pub fn bar_layout(items: &[Nav], room: f32) -> BarLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BbButton {
     Play,
+    /// 提醒我 (UX-REMIND, REQ-UX-082): only on a title that is not out yet, left of 更多資訊.
+    Remind,
     Info,
 }
 
@@ -226,6 +228,7 @@ impl BbButton {
     pub fn name(self) -> &'static str {
         match self {
             BbButton::Play => "play",
+            BbButton::Remind => "remind",
             BbButton::Info => "info",
         }
     }
@@ -259,6 +262,9 @@ pub struct Head {
     /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
     /// log (`billboard` or `card`).
     pub play_pending: Option<(TitleKey, &'static str)>,
+    /// The services whose `Source::remind_supported` is true: the billboard of a title that is
+    /// not out yet has the 提醒我 button (UX-REMIND).
+    pub remind: BTreeSet<ServiceId>,
 }
 
 impl Head {
@@ -268,12 +274,14 @@ impl Head {
     }
 
     /// The buttons of the billboard on the page: 更多資訊 only when the title is not playable
-    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE).
-    pub fn buttons(&self) -> &'static [BbButton] {
+    /// (`Billboard::playable`, DEF-BILLBOARD-UNAVAILABLE), with 提醒我 on its left when the
+    /// service has reminders (UX-REMIND, REQ-UX-001).
+    pub fn buttons(&self) -> Vec<BbButton> {
         match self.shown() {
-            Some((_, b)) if b.playable == Some(false) => &[BbButton::Info],
-            Some(_) => &[BbButton::Play, BbButton::Info],
-            None => &[],
+            Some((s, b)) if b.playable == Some(false) && self.remind.contains(&s) => vec![BbButton::Remind, BbButton::Info],
+            Some((_, b)) if b.playable == Some(false) => vec![BbButton::Info],
+            Some(_) => vec![BbButton::Play, BbButton::Info],
+            None => Vec::new(),
         }
     }
 }
@@ -424,6 +432,10 @@ impl Model {
         let Some((service, item)) = self.home.head.shown().map(|(s, bb)| (s, bb.item.clone())) else { return };
         if !self.home.head.buttons().contains(&b) {
             return;
+        }
+        if b == BbButton::Remind {
+            // No id in the log line (UX-REMIND).
+            return self.remind_press(service, &item, "billboard", now);
         }
         self.log(now, format!("billboard {} id={}", b.name(), item.id));
         self.open_then_play(service, item, b == BbButton::Play, "billboard", now);
@@ -835,7 +847,7 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> (Option<BarHit>, Vec
 
 /// The billboard in `r` (REQ-UX-001). `tex`: the backdrop texture when it is ready. Returns the
 /// button clicked.
-pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex: Option<egui::TextureId>, focus: Option<BbButton>) -> Option<BbButton> {
+pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex: Option<egui::TextureId>, focus: Option<BbButton>, remind: Option<crate::browse_remind::RemindButton>) -> Option<BbButton> {
     let p = ui.painter_at(clip.intersect(r));
     match tex {
         Some(tex) => {
@@ -882,8 +894,13 @@ pub fn draw_billboard(ui: &mut egui::Ui, clip: Rect, r: Rect, b: &Billboard, tex
     let by = r.bottom() - 64.0;
     let mut hit = None;
     let mut x = left;
-    let buttons: &[(BbButton, &str, f32)] = if b.playable == Some(false) { &[(BbButton::Info, "更多資訊", 140.0)] } else { &[(BbButton::Play, "播放", 120.0), (BbButton::Info, "更多資訊", 140.0)] };
-    for &(btn, label, w) in buttons {
+    let info = (BbButton::Info, "更多資訊", 140.0);
+    let buttons: Vec<(BbButton, &str, f32)> = match (b.playable == Some(false), remind) {
+        (true, Some(rb)) => vec![(BbButton::Remind, rb.label(), 140.0), info],
+        (true, None) => vec![info],
+        (false, _) => vec![(BbButton::Play, "播放", 120.0), info],
+    };
+    for (btn, label, w) in buttons {
         let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 40.0));
         if ui.put(br, egui::Button::new(egui::RichText::new(label).size(FONT_BILLBOARD_BUTTON))).clicked() {
             hit = Some(btn);
@@ -1034,9 +1051,7 @@ impl Model {
         match r {
             Ok(in_list) => {
                 self.log(now, format!("list done id={} add={add} in_list={in_list} ms={ms}", item.id));
-                for tab in [None, Some(NavPage::My)] {
-                    self.with_tab(tab, |m| m.list_rows(tab, service, &item, in_list, now));
-                }
+                self.list_answer_rows(service, &item, in_list, now);
             }
             Err(e) => {
                 self.log(now, format!("error list id={} add={add} ms={ms} ({e})", item.id));
@@ -1048,6 +1063,13 @@ impl Model {
                     self.notice = Some((format!("我的清單沒有更新：{e}"), now));
                 }
             }
+        }
+    }
+
+    /// `list_rows` for the home and the 我的清單 page (the answer of a list change).
+    pub(crate) fn list_answer_rows(&mut self, service: ServiceId, item: &TitleRef, in_list: bool, now: Instant) {
+        for tab in [None, Some(NavPage::My)] {
+            self.with_tab(tab, |m| m.list_rows(tab, service, item, in_list, now));
         }
     }
 
@@ -2111,6 +2133,7 @@ mod tests {
     }
     use crate::browse::{run_job, Done, FakeSource, Source, FAKE_HOME_UX, PER_ROW};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
@@ -2128,8 +2151,11 @@ mod tests {
     }
 
     /// A copy of the fixture JSON files (no images) without `FAKE_HOME_UX`: the fake as on main.
+    /// A new folder on each call: tests run in parallel and two may ask for the same `name`.
     fn plain_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}", std::process::id()));
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for e in std::fs::read_dir(fixtures()).unwrap() {
@@ -2512,6 +2538,54 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)), "no billboard to focus");
     }
 
+    /// REQ-UX-001 (UX-REMIND): a billboard title not out yet has 提醒我 left of 更多資訊 when the
+    /// service has reminders; a press sends one request and the text changes; no id in the log.
+    #[test]
+    fn billboard_remind_button() {
+        let f = variant("not_playable");
+        let (mut m, t) = ready(&f);
+        assert_eq!(m.home.head.buttons(), [BbButton::Info], "no reminders: 更多資訊 only");
+        assert!(m.billboard_remind().is_none());
+        m.home.head.remind.insert(ServiceId::Netflix);
+        m.reminders.supported.insert(ServiceId::Netflix);
+        assert_eq!(m.home.head.buttons(), [BbButton::Remind, BbButton::Info]);
+        assert_eq!(m.billboard_remind().unwrap().label(), crate::browse_remind::REMIND_ADD);
+        // `→` from the first button goes to 更多資訊; `Enter` on 提醒我 presses it.
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Billboard(BbButton::Remind)));
+        m.billboard_press(BbButton::Remind, t);
+        m.billboard_press(BbButton::Remind, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Remind { add: true, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.billboard_remind().unwrap().label(), crate::browse_remind::REMIND_ON);
+        assert_eq!((m.page(), m.play.is_none(), m.details.is_none()), (PageKind::Home, true, true));
+        assert!(!m.logs.iter().any(|l| l.contains("remind") && l.contains("81005")), "{:?}", m.logs);
+        m.billboard_press(BbButton::Remind, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Remind { add: false, .. }, _)]));
+        // A playable billboard has no 提醒我.
+        m.home.head.billboards.values_mut().for_each(|b| b.playable = None);
+        assert_eq!(m.home.head.buttons(), [BbButton::Play, BbButton::Info]);
+    }
+
+    /// REQ-UX-082 (UX-REMIND-BILLBOARD): the bell of the billboard starts as `inRemindMeList`
+    /// says; false or no field: 提醒我.
+    #[test]
+    fn billboard_remind_first_state() {
+        for (name, label) in [("not_playable_remind_on", crate::browse_remind::REMIND_ON), ("not_playable_remind_off", crate::browse_remind::REMIND_ADD), ("not_playable", crate::browse_remind::REMIND_ADD)] {
+            let f = variant(name);
+            let (mut m, t) = ready(&f);
+            m.home.head.remind.insert(ServiceId::Netflix);
+            m.reminders.supported.insert(ServiceId::Netflix);
+            assert_eq!(m.billboard_remind().unwrap().label(), label, "{name}");
+            if name == "not_playable_remind_on" {
+                // A press takes the reminder off.
+                m.billboard_press(BbButton::Remind, t);
+                m.billboard_press(BbButton::Remind, t);
+                assert!(matches!(m.out.as_slice(), [(Job::Remind { add: false, .. }, _)]), "{:?}", m.out);
+            }
+        }
+    }
+
     /// A title that is not out yet (`playable == Some(false)`): 更多資訊 only; the focus and
     /// `Enter` stay on it; no play request.
     #[test]
@@ -2602,7 +2676,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         let show = f.home(5, 5).unwrap().rows.iter().flat_map(|r| r.items.clone()).find(|i| i.kind == Kind::Show).unwrap();
-        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None });
+        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None, in_remind_list: None });
         m.billboard_press(BbButton::Play, t);
         // Details first, then seasons and episodes: the play comes with the episodes.
         let mut seen_details_without_play = false;

@@ -36,7 +36,7 @@ TOP = Path(os.environ.get("NF_LEASE_DIR") or tempfile.mkdtemp(prefix="nflease-te
 if TOP == REAL or REAL in TOP.parents:
     sys.exit(f"refusing to use the real lease state {REAL}; set NF_LEASE_DIR to a temporary directory")
 ROLES = json.loads((ROOT / "tools/hooks/roles.json").read_text(encoding="utf-8"))  # panes: only in roles.json
-A, B, LEAD = ROLES["qa"], ROLES["platform"], ROLES["lead"]
+A, B, LEAD, COORD = ROLES["qa"], ROLES["platform"], ROLES["lead"], ROLES["coordinator"]
 os.environ.pop("NF_ROLES_FILE", None)  # the expected panes are the repo's; RolesFile sets its own
 
 FAKE_PLAY = """import sys
@@ -81,7 +81,7 @@ class Env:
         return json.loads(f.read_text()) if f.exists() else {}
 
     def messages(self):
-        return self.log.read_text().splitlines() if self.log.exists() else []
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
 
 @LINUX_ONLY
@@ -153,6 +153,70 @@ class Services(unittest.TestCase):
         rc, out, _ = e.run("revoke", "done", "--service", "disney", pane=LEAD)
         self.assertEqual((rc, out), (0, f"revoked T from {A}\n"))
         self.assertTrue(e.messages()[-1].startswith(f"agent prompt {A} DISNEY+ 租約 T 已收回（done）"), e.messages())
+
+
+@LINUX_ONLY
+class SelfGrant(unittest.TestCase):
+    """`grant --self`: qa takes the lease itself (autoflow 6.1)."""
+
+    def test_allowed(self):
+        e = Env("self-ok")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "30", pane=A)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, rf"^granted T-1 to {A} until \d\d:\d\d\n$")
+        self.assertTrue(e.state()["holder"]["self"])
+        self.assertIn("self", (e.dir / "state/grants.log").read_text(encoding="utf-8"))
+        msgs = e.messages()
+        self.assertTrue(msgs[0].startswith(f"agent prompt {LEAD} NETFLIX T-1 自領租約"), msgs)
+        self.assertEqual(e.run("run", "--", *e.play("ok", "rel"))[0], 0)
+
+    def test_other_holder(self):
+        e = Env("self-held")
+        self.assertEqual(e.run("grant", "T-0", B, admin=True)[0], 0)
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"lease already held by T-0 {B}", out)
+        self.assertEqual(e.state()["holder"]["task"], "T-0")
+
+    def test_over_30(self):
+        e = Env("self-long")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "31", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn("at most 30 minutes", out)
+        self.assertNotIn("holder", e.state())
+
+    def test_not_for_home(self):
+        e = Env("self-home")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", "--machine", "home", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn("--self is not for --machine home", out)
+        self.assertNotIn("holder", e.state())
+
+    def test_not_for_trial_slot(self):
+        e = Env("self-trial")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", "--slot", "trial", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn("--self has no trial slot", out)
+        self.assertNotIn("holder", e.state())
+        self.assertFalse((e.dir / "state/lease-trial.json").exists())
+        self.assertEqual(e.messages(), [])
+
+    def test_coordinator_local_refused(self):
+        e = Env("self-coord")
+        for args in (("grant", "T-1", A), ("grant", "--self", "T-1", "--minutes", "10")):
+            rc, out, _ = e.run(*args, pane=COORD)
+            self.assertEqual(rc, 1)
+            self.assertNotIn("holder", e.state())
+        self.assertIn("only lead", e.run("grant", "T-1", A, pane=COORD)[1])
+
+    def test_other_pane(self):
+        e = Env("self-pane")
+        for pane in (B, LEAD, COORD):
+            rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", pane=pane)
+            self.assertEqual(rc, 1)
+            self.assertIn("may use --self", out)
+        self.assertNotIn("holder", e.state())
+        self.assertEqual(e.messages(), [])
 
 
 @LINUX_ONLY
@@ -1181,6 +1245,29 @@ class Home(unittest.TestCase):
 
     def play(self, *words):
         return ["run", "--", sys.executable, "-I", str(self.dir / "play.py"), *words]
+
+    def coord(self, *args):
+        return self.call("local", args, COORD)
+
+    def test_00_coordinator_grant(self):
+        rc, out, err = self.coord("grant", "QA-H", HP, "--machine", "home", "--minutes", "30")
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out, rf"^granted QA-H to home {HP} until \d\d:\d\d, 120 s\n$")
+        self.assertEqual(self.json("local/lease.json")["holder"]["by"], "coordinator")
+        self.assertIn("coordinator", (self.dir / "local/grants.log").read_text(encoding="utf-8"))
+        self.assertIn(f"agent prompt {LEAD} NETFLIX QA-H 自領租約", (self.dir / "herdr.log").read_text(encoding="utf-8"))
+
+    def test_00_coordinator_other_holder(self):
+        self.grant()
+        rc, out, _ = self.coord("grant", "QA-X", "w9:p2", "--machine", "home", "--minutes", "10")
+        self.assertEqual(rc, 1)
+        self.assertIn("lease already held by QA-H", out)
+
+    def test_00_coordinator_over_30(self):
+        rc, out, _ = self.coord("grant", "QA-H", HP, "--machine", "home", "--minutes", "31")
+        self.assertEqual(rc, 1)
+        self.assertIn("at most 30 minutes", out)
+        self.assertNotIn("holder", self.json("local/lease.json") if (self.dir / "local/lease.json").exists() else {})
 
     def bg(self, *words):
         """A running playback on home: (wrapper process, the player's pid)."""

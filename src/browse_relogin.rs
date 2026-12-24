@@ -121,6 +121,9 @@ impl Watch {
                 let now = mtime(&file);
                 if now != last {
                     last = now;
+                    if now.is_some() && now == crate::disney_auth::own_write(&file) {
+                        continue;
+                    }
                     eprintln!("[relogin] service={} login file changed", service.name());
                     c.store(true, Ordering::SeqCst);
                     wake();
@@ -267,5 +270,40 @@ mod tests {
         drop(w);
         assert!(t0.elapsed() < Duration::from_millis(500));
         assert_eq!(mtime(&dir.join("none")), None);
+    }
+
+    /// TD-DSN-TOKEN-SELFWRITE: a write by this program (`save_tokens`) sets no `changed` and
+    /// does not wake; an external write does.
+    #[test]
+    fn watch_skips_own_write() {
+        let dir = std::env::temp_dir().join(format!("omniplay-own-write-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("login.json");
+        let tokens = |a: &str| crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new(a), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens("a1")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w2 = wakes.clone();
+        let every = Duration::from_millis(50);
+        let watch = Watch::start(ServiceId::Disney, file.clone(), every, Arc::new(move || {
+            w2.fetch_add(1, Ordering::SeqCst);
+        }));
+        std::thread::sleep(every * 2);
+        crate::disney_auth::save_tokens(&file, &tokens("a2")).unwrap();
+        std::thread::sleep(every * 5);
+        assert!(!watch.take_changed(), "own write");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        let t = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(t).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while !watch.take_changed() {
+            assert!(Instant::now() < until, "external write not found");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

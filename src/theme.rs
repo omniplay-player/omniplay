@@ -899,6 +899,15 @@ pub mod switch {
     pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 }
 
+/// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after
+/// the heading (the first has the size of the 類型 button, `genre_menu`), and a grid of cards.
+pub mod lang_grid {
+    /// The space between the 2 buttons.
+    pub const BTN_SPACE: f32 = 12.0;
+    /// The width of the language button (the names are up to 6 characters).
+    pub const LANGUAGE_BTN_W: f32 = 168.0;
+}
+
 /// The grid pages of Disney+ (UX-NAV-DSN-GRID, `docs/design/UX-NAV-DSN-GRID.md` section 3): the
 /// tab bar over the cards, and the space between the card lines.
 pub mod grid {

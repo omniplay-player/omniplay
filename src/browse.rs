@@ -2316,6 +2316,12 @@ pub struct Model {
     pub relogin: Option<Relogin>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
+    /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
+    reprofile: Vec<ServiceId>,
+    /// Services whose profile flow runs again (the app set it): the title picked at the re-login
+    /// screen waits for the flow (`play_if_waiting`, `profile_settled`).
+    profile_wait: Vec<ServiceId>,
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
     added: Vec<ServiceId>,
@@ -2444,6 +2450,8 @@ impl Model {
             play_unattended: 0,
             relogin: None,
             play_when_ready: None,
+            reprofile: Vec::new(),
+            profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
             cur: HashMap::new(),
@@ -2462,6 +2470,24 @@ impl Model {
             m.send(Job::Home(s), true);
         }
         m
+    }
+
+    /// The services whose profile flow must run again (after a re-login).
+    pub fn take_reprofile(&mut self) -> Vec<ServiceId> {
+        std::mem::take(&mut self.reprofile)
+    }
+
+    /// The profile flow of `service` runs again: a title picked at the re-login screen plays
+    /// after `profile_settled`.
+    pub fn profile_wait(&mut self, service: ServiceId) {
+        if !self.profile_wait.contains(&service) {
+            self.profile_wait.push(service);
+        }
+    }
+
+    /// The profile flow of `service` is over (its home loads again).
+    pub fn profile_settled(&mut self, service: ServiceId) {
+        self.profile_wait.retain(|s| *s != service);
     }
 
     /// Load the home section of `service` (a held one, or again after a profile switch).
@@ -3166,6 +3192,8 @@ impl Model {
                 self.home_done(service, Ok(h), now);
                 self.relogged.push(service);
                 self.log(now, format!("relogin ok service={}", service.name()));
+                // The new login may be of another profile: the app runs the profile flow again.
+                self.reprofile.push(service);
                 if !open {
                     return;
                 }
@@ -3203,7 +3231,7 @@ impl Model {
     /// After a re-login: play the title of the details page once it can play.
     fn play_if_waiting(&mut self, now: Instant) {
         let Some(d) = self.details.as_ref() else { return };
-        if self.play_when_ready.as_ref() != Some(&d.key) {
+        if self.play_when_ready.as_ref() != Some(&d.key) || self.profile_wait.contains(&d.key.service) {
             return;
         }
         let ready = if d.item.kind == Kind::Show { d.ep_load == Some(Load::Ready) } else { d.load == Load::Ready };
@@ -5581,6 +5609,9 @@ struct App {
     auth: Auths,
     /// The login data file check while the re-login screen is open (REQ-MSV-042).
     watch: Option<Watch>,
+    /// The login data file of Disney+ replaced by another program while the window runs
+    /// (DEF-DSN-NOPLAYBACK).
+    login_watch: profile::LoginWatch,
     /// Profile menus (P2, `browse_profile`).
     profiles: Profiles,
     profile_worker: profile::Worker,
@@ -5703,6 +5734,13 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                     model.lists.supported.insert(*id);
                 }
             }
+            // Only Disney+: its login data is replaced by `omniplay login disney` while the window
+            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
+            let login_watch = {
+                let ctx = ctx.clone();
+                let files = opts.auth.iter().filter(|(s, _)| **s == ServiceId::Disney).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
+                profile::LoginWatch::start(files, Arc::new(move || ctx.request_repaint()))
+            };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
                 // Each home loads once the profile of its service is set (P2).
@@ -5727,6 +5765,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 wheel: 0.0,
                 hwheel: 0.0,
                 hwheel_at: (PageKind::Home, 0),
+                login_watch,
                 auth: opts.auth,
                 watch: None,
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
@@ -6654,16 +6693,40 @@ impl App {
     /// Profile replies in, profile requests out; homes to load or reload (P2).
     fn sync_profiles(&mut self, now: Instant) {
         for r in self.profile_worker.poll() {
+            // A switch rewrites the login data file: it is not a replacement by another program.
+            if let profile::Reply::Switched { service, .. } = &r {
+                self.login_watch.rebase(*service);
+            }
             self.profiles.reply(r);
+        }
+        // The login was replaced (re-login done, or another program wrote the file): list the
+        // profiles again and switch back to the remembered one before the home loads again.
+        let mut again = self.model.take_reprofile();
+        for s in self.login_watch.poll() {
+            // The re-login screen has its own check (`relogin_screen`).
+            if self.model.relogin.as_ref().is_some_and(|r| r.service == s) {
+                self.login_watch.rebase(s);
+            } else if !again.contains(&s) {
+                self.model.log(now, format!("login file replaced service={}", s.name()));
+                again.push(s);
+            }
+        }
+        for s in again {
+            self.login_watch.rebase(s);
+            if self.profiles.recheck(s) {
+                self.model.profile_wait(s);
+            }
         }
         self.profiles.tick(now);
         for r in self.profiles.reqs.drain(..) {
             self.profile_worker.run(r);
         }
         for s in std::mem::take(&mut self.profiles.ready) {
+            self.model.profile_settled(s);
             self.model.load_service(s, now);
         }
         for s in std::mem::take(&mut self.profiles.changed) {
+            self.model.profile_settled(s);
             self.model.profile_changed(s, now);
         }
         for l in std::mem::take(&mut self.profiles.logs) {
@@ -9316,6 +9379,7 @@ mod tests {
             hwheel_at: (PageKind::Home, 0),
             auth: Auths::new(),
             watch: None,
+            login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
             flow: Flow::default(),
             hover: None,
@@ -9499,6 +9563,61 @@ mod tests {
         assert!(app.model.details.as_ref().unwrap().row_focus() && !app.model.details.as_ref().unwrap().list_focus);
         key_pass(&mut app, Key::Escape);
         assert_eq!(app.model.page(), PageKind::Home);
+    }
+
+    /// Run `sync_profiles` until `done` holds (the profile worker answers on its threads).
+    fn sync_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done(app) {
+            assert!(Instant::now() < end, "{what}: {:?}", app.model.logs);
+            app.sync_profiles(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// DEF-DSN-NOPLAYBACK 3: after a re-login the app runs the profile flow again, and the picked
+    /// title waits for it; a login data file replaced by another program does the same, and the
+    /// window's own write does not.
+    #[test]
+    fn relogin_and_replaced_login_run_the_profile_flow() {
+        let nf = ServiceId::Netflix;
+        let (mut app, _tx) = start_app();
+        let dir = std::env::temp_dir().join(format!("omniplay-reprofile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        app.profiles = Profiles::new(&[nf], dir.join("services.json"));
+        sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+        app.profiles.key(profile::MenuKey::Enter);
+        sync_until(&mut app, "chosen", |a| a.profiles.current(nf).is_some() && a.profiles.menu.is_none());
+        let chosen = app.profiles.current(nf);
+        let logged = |app: &App, l: &str| app.model.logs.iter().filter(|x| x.contains(l)).count();
+
+        // M5: the re-login succeeded.
+        app.model.reprofile.push(nf);
+        app.sync_profiles(Instant::now());
+        assert!(app.model.profile_wait.contains(&nf), "the picked title waits");
+        assert_eq!(logged(&app, "relogin: recheck"), 1);
+        sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
+        assert_eq!(app.profiles.current(nf), chosen, "switched back to the remembered profile");
+        assert_eq!(logged(&app, "remembered #"), 1, "the remembered profile was used");
+
+        // Another program replaced the login data file.
+        let file = dir.join("login.json");
+        std::fs::write(&file, "fake-login-data").unwrap();
+        assert!(file.exists());
+        app.login_watch = profile::LoginWatch::new([(nf, file.clone())]);
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced"), 0);
+        let t = browse_relogin::mtime(&file).unwrap() + Duration::from_secs(10);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(t).unwrap();
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced service=netflix"), 1);
+        assert_eq!(logged(&app, "relogin: recheck"), 2);
+        sync_until(&mut app, "flow over again", |a| a.model.profile_wait.is_empty());
+        // The same file again: no second flow.
+        app.sync_profiles(Instant::now());
+        assert_eq!(logged(&app, "login file replaced"), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
@@ -13702,8 +13821,15 @@ mod tests {
         // The login data was updated: the reload ends the expiry.
         lift.store(true, Ordering::SeqCst);
         m.relogin_check("mtime", now);
+        // DEF-DSN-NOPLAYBACK: the app runs the profile flow again (it set `profile_wait`).
+        m.profile_wait(ServiceId::Disney);
         settle_auth(&mut m, &srcs, &auth, now);
         assert!(!d.on.load(Ordering::SeqCst));
+        assert_eq!(m.take_reprofile(), [ServiceId::Disney], "a successful re-login asks for the profile flow");
+        assert!(m.take_reprofile().is_empty());
+        assert!(m.play.is_none() && m.play_when_ready.is_some(), "the picked title waits for the profile flow");
+        m.profile_settled(ServiceId::Disney);
+        m.play_if_waiting(now);
         assert_eq!(m.relogin, None);
         assert_eq!(m.expired(ServiceId::Disney), None);
         assert!(m.home.rows[m.rows_of(ServiceId::Disney)].iter().all(|r| r.row.context != catalog_cache::CONTEXT));

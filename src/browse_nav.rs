@@ -49,6 +49,9 @@ pub struct NavState {
     pub(crate) bar_room: Option<f32>,
     /// The last logged split of the top bar (`Model::set_bar_room`).
     pub(crate) bar_line: String,
+    /// The service each page with a service switch showed last (UX-NAV-SVC-SWITCH, REQ-UX-091
+    /// (3)). Kept for the run.
+    pub(crate) chosen: HashMap<NavPage, ServiceId>,
 }
 
 impl NavState {
@@ -71,7 +74,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default() }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), switch: None }
 }
 
 impl Model {
@@ -141,8 +144,15 @@ impl Model {
             self.back_now(now);
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
+        // A page of 2 services or more shows one at a time (UX-NAV-SVC-SWITCH).
+        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2;
+        let selected = if multi { self.switch_first(kind, &services) } else { services[0] };
         if first {
-            self.nav.parked.insert(Some(kind), new_state(&services, now));
+            let mut state = new_state(&services, now);
+            if multi {
+                crate::browse_switch::setup(&mut state, &services, selected);
+            }
+            self.nav.parked.insert(Some(kind), state);
         }
         self.switch_tab(Some(kind), now);
         self.scroll_to(0.0);
@@ -151,7 +161,8 @@ impl Model {
         if first {
             let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
             self.log(now, format!("page={} open services={}", kind.name(), names.join(",")));
-            for service in services {
+            // With the switch, only the service shown is asked for (REQ-UX-091 (4)).
+            for service in services.into_iter().filter(|s| !multi || *s == selected) {
                 self.send(Job::Page { service, kind }, false);
             }
         } else {
@@ -220,7 +231,7 @@ impl Model {
                 self.log(now, format!("page={} service={} unsupported", kind.name(), service.name()));
                 // No section left: back to the home when the page is shown. A page not shown
                 // stays empty and loads again at its next visit (`open_page`).
-                if self.home.sections.is_empty() && self.nav.tab == Some(kind) {
+                if self.home.sections.is_empty() && self.home.switch.is_none() && self.nav.tab == Some(kind) {
                     self.show_home_tab(now);
                     self.nav.parked.remove(&Some(kind));
                 }
@@ -346,9 +357,14 @@ mod tests {
         m.open_page(NavPage::My, t);
         settle(&mut m, &srcs, t);
         assert_eq!(m.nav.tab, Some(NavPage::My));
-        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix, ServiceId::Disney]);
-        let mut want: Vec<(ServiceId, String)> = file_rows("page-my.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
-        want.extend(file_rows("disney-page-my.json").into_iter().map(|n| (ServiceId::Disney, n)));
+        // The page shows one service at a time (UX-NAV-SVC-SWITCH): the first, then the other.
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix]);
+        let want: Vec<(ServiceId, String)> = file_rows("page-my.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
+        assert_eq!(row_names(&m), want);
+        m.switch_to(ServiceId::Disney, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Disney]);
+        let want: Vec<(ServiceId, String)> = file_rows("disney-page-my.json").into_iter().map(|n| (ServiceId::Disney, n)).collect();
         assert_eq!(row_names(&m), want);
         // Only the Disney+ fake has it: 我的清單 still opens the page, with one section.
         let dir = fixtures_without(&[&fake_page_file(ServiceId::Netflix, NavPage::My)], "my");
@@ -437,15 +453,18 @@ mod tests {
         let srcs = sources(&fixtures());
         let (mut m, t) = ready(&srcs);
         let home = row_names(&m);
-        // Both services have 節目: two sections, the rows of each page file.
+        // Both services have 節目: a section each, shown one at a time (UX-NAV-SVC-SWITCH).
         m.open_page(NavPage::Shows, t);
         settle(&mut m, &srcs, t);
         assert_eq!(m.nav.tab, Some(NavPage::Shows));
-        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix, ServiceId::Disney]);
+        assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix]);
         let want: Vec<(ServiceId, String)> = file_rows("page-shows.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
+        let netflix = row_names(&m);
+        m.switch_to(ServiceId::Disney, t);
+        settle(&mut m, &srcs, t);
         // The Disney+ 影集 page is a grid page (UX-NAV-DSN-GRID): lines of cards with no title,
         // 7 cards in the first tab of the fake.
-        let (netflix, disney): (Vec<_>, Vec<_>) = row_names(&m).into_iter().partition(|(s, _)| *s == ServiceId::Netflix);
+        let disney = row_names(&m);
         assert_eq!(netflix, want);
         assert_eq!(disney.len(), 7usize.div_ceil(m.home.vis_cols));
         assert!(disney.iter().all(|(_, n)| n.is_empty()));
@@ -463,8 +482,11 @@ mod tests {
         assert_eq!(row_names(&m), home);
         m.open_page(NavPage::Shows, t);
         assert!(m.out.is_empty());
-        assert_eq!(row_names(&m).into_iter().filter(|(s, _)| *s == ServiceId::Netflix).collect::<Vec<_>>(), want);
-        assert_eq!(row_names(&m).len(), want.len() + 7usize.div_ceil(m.home.vis_cols));
+        // The page shows the service chosen last (Disney+), as it was.
+        assert_eq!(row_names(&m).len(), 7usize.div_ceil(m.home.vis_cols));
+        m.switch_to(ServiceId::Netflix, t);
+        assert!(m.out.is_empty());
+        assert_eq!(row_names(&m), want);
     }
 
     #[test]
@@ -509,8 +531,11 @@ mod tests {
             m.apply(Done { job, pgen, reply }, t);
         }
         assert_eq!(m.nav.tab, Some(NavPage::Movies));
-        // The Netflix rows, and the lines of the 31 cards of the first tab of the Disney+ grid.
-        assert_eq!(row_names(&m).len(), file_rows("page-movies.json").len() + 31usize.div_ceil(m.home.vis_cols));
+        // The Netflix rows, then the lines of the 31 cards of the first tab of the Disney+ grid.
+        assert_eq!(row_names(&m).len(), file_rows("page-movies.json").len());
+        m.switch_to(ServiceId::Disney, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!(row_names(&m).len(), 31usize.div_ceil(m.home.vis_cols));
         assert!(m.home_tab().sections.iter().all(|s| s.load == Load::Ready));
         assert!(!m.home_tab().rows.is_empty());
     }
@@ -532,7 +557,7 @@ mod tests {
         assert_eq!(m.nav.tab, None);
         // The page loads again at its next visit.
         m.open_page(NavPage::Shows, t);
-        assert_eq!(m.out.len(), 2);
+        assert_eq!(m.out.len(), 1, "only the service shown is asked for");
         settle(&mut m, &srcs, t);
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
     }
@@ -571,10 +596,10 @@ mod tests {
         // 節目 again: read again, now with a Netflix section too.
         m.open_page(NavPage::Shows, t2);
         let sent: Vec<ServiceId> = m.out.iter().map(|(j, _)| j.service()).collect();
-        assert_eq!(sent, [ServiceId::Netflix, ServiceId::Disney]);
+        assert_eq!(sent, [ServiceId::Netflix], "the switch shows Netflix first and asks for it only");
         settle(&mut m, &srcs, t2);
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
-        assert_eq!(m.home.sections.len(), 2);
+        assert_eq!(m.switch_items(), Some(vec![ServiceId::Netflix, ServiceId::Disney]));
     }
 
     #[test]
@@ -596,6 +621,7 @@ mod tests {
         let (mut m, t) = ready(&srcs);
         let home_rows = row_names(&m);
         m.open_page(NavPage::Shows, t);
+        m.switch_to(ServiceId::Disney, t);
         let (job, pgen) = m.out.iter().find(|(j, _)| j.service() == ServiceId::Disney).cloned().unwrap();
         m.out.clear();
         let nli = || crate::browse::Reply::Page(Err(PageError::Failed(CatalogError::NotLoggedIn("disney"))));

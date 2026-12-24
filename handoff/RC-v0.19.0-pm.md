@@ -56,3 +56,4 @@
 - 2026-12-24 已 pick UX-NAV-GENRE-R2（dd6c462a）、TD-DSN-REFRESH-LOG（a4c51ba6）。DEF-DSN-NOPLAYBACK 合併後出 rc.2。
 - 2026-12-24 v0.19.0-rc.2 出版（c5a09d51，報告 30f49696）。5 個修正已 pick 3 個。還缺 DSN-AUDIO-PREF-R2、DEF-DSN-IDENTITY-REFRESH，rc.2 不是最終 rc，不做正式驗收。qa 可以用 rc.2 先試驗 DEF-DSN-NOPLAYBACK（Disney+ 從首頁卡片播放，要租約）與 UX-NAV-GENRE (8)（Netflix，不播放），提早發現失敗。
 - 2026-12-24 qa 用 rc.2 試驗 UX-NAV-GENRE (8) FAIL（回應是 `navigationMenuCategories[].subGenres[]`，`id` 是 `genre-<n>`）。pm 判定 Redo，lead 派 swe-269 修 UX-NAV-GENRE-R3（#545 重開），pick 到 `release/v0.19.0`。最終 rc 還差 3 個：DSN-AUDIO-PREF-R2（#559）、DEF-DSN-IDENTITY-REFRESH（#569）、UX-NAV-GENRE-R3（#545）。
+- 2026-12-24 qa 用 rc.2 試驗 DEF-DSN-NOPLAYBACK（`docs/qa/DEF-DSN-NOPLAYBACK.md`）：不再出現 `NoPlayback`。片子因為 `EXT-X-MAP` 超過上限沒播成，和本任務無關，另登錄 DEF-DSN-EXTXMAP-LIMIT（0.20.0 候補，不擋 v0.19.0）。最終 rc 選另 1 部片重驗；「重新登入後也能播」要使用者操作，由 lead 安排。UX-NAV-GENRE-R2 的試驗 FAIL 已由 R3 處理（PR #585）。

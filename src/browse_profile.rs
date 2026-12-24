@@ -27,6 +27,7 @@
 //! - Every profile call runs on a worker thread (`Worker`); the UI thread never waits.
 
 use crate::browse::Sources;
+use crate::browse_relogin::{self, Watch};
 use crate::service::{Profile, ProfileError, Secret, ServiceId};
 use crate::svcconfig::{Remembered, ServicesConfig};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -34,7 +35,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A profile list with no answer after this long: the service counts as settled (its home loads
 /// with the session's profile), so the menus of the services after it do not wait for ever. A
@@ -504,6 +505,24 @@ impl Profiles {
         self.open_next();
     }
 
+    /// The login data of `service` was replaced (another program logged in, or the M5 re-login
+    /// screen found a new login; DEF-DSN-NOPLAYBACK): run the start flow again. The profiles
+    /// are listed (the token may be of another profile), the remembered profile is switched to
+    /// (a PIN profile opens the PIN box, as at start), and the home loads after that
+    /// (`ready`). False when nothing starts: no profiles for the service, or its flow or a
+    /// menu of it is running.
+    pub fn recheck(&mut self, service: ServiceId) -> bool {
+        let busy_menu = self.menu.as_ref().is_some_and(|m| m.service == service);
+        match self.svcs.get(&service) {
+            Some(s) if s.supported && s.stage == Stage::Done && !busy_menu => {}
+            _ => return false,
+        }
+        self.set_stage(service, Stage::Listing);
+        self.reqs.push(Req::List(service));
+        self.log(format!("profile service={} relogin: recheck", service.name()));
+        true
+    }
+
     /// The service was added back (M6): its profiles are asked for again, then the start flow of
     /// P2 (the remembered profile without a menu, else the first-choice menu).
     pub fn add(&mut self, service: ServiceId) {
@@ -567,6 +586,65 @@ impl Profiles {
             m.focus = next;
             let name = m.service.name();
             self.log(format!("profile service={name} focus {}", no(next)));
+        }
+    }
+}
+
+/// Finds out that another program replaced the login data file while the window runs
+/// (DEF-DSN-NOPLAYBACK). Only the modification time is read (`browse_relogin::mtime`): the file
+/// is never opened, and no log line has its path. A change that this program made itself (a
+/// profile switch) is taken as the baseline by `rebase`, so it does not count. A token
+/// refresh counts as a change: the profile flow then runs again with no other effect than
+/// one list request and a reload of the home.
+#[derive(Default)]
+pub struct LoginWatch {
+    files: BTreeMap<ServiceId, Seen>,
+}
+
+struct Seen {
+    file: PathBuf,
+    mtime: Option<SystemTime>,
+    /// Wakes the UI when the file changes (its `take_changed` gates `poll`). None: `poll` reads
+    /// the modification time at each call.
+    watch: Option<Watch>,
+}
+
+impl LoginWatch {
+    /// No thread: `poll` reads the modification time at each call.
+    pub fn new(files: impl IntoIterator<Item = (ServiceId, PathBuf)>) -> LoginWatch {
+        LoginWatch { files: files.into_iter().map(|(s, file)| (s, Seen { mtime: browse_relogin::mtime(&file), file, watch: None })).collect() }
+    }
+
+    /// As `new`, with a check thread of each file (`Watch`) that calls `wake` after a change.
+    pub fn start(files: impl IntoIterator<Item = (ServiceId, PathBuf)>, wake: Arc<dyn Fn() + Send + Sync>) -> LoginWatch {
+        let mut w = LoginWatch::new(files);
+        for (s, f) in w.files.iter_mut() {
+            f.watch = Some(Watch::start(*s, f.file.clone(), browse_relogin::CHECK_EVERY, wake.clone()));
+        }
+        w
+    }
+
+    /// The services whose login data file was replaced since the last call (or `rebase`).
+    pub fn poll(&mut self) -> Vec<ServiceId> {
+        let mut out = Vec::new();
+        for (s, f) in self.files.iter_mut() {
+            if f.watch.as_ref().is_some_and(|w| !w.take_changed()) {
+                continue;
+            }
+            let now = browse_relogin::mtime(&f.file);
+            if now != f.mtime {
+                f.mtime = now;
+                out.push(*s);
+            }
+        }
+        out
+    }
+
+    /// The file as it is now is the baseline: the change was made by this program, or is
+    /// handled.
+    pub fn rebase(&mut self, service: ServiceId) {
+        if let Some(f) = self.files.get_mut(&service) {
+            f.mtime = browse_relogin::mtime(&f.file);
         }
     }
 }
@@ -1355,5 +1433,237 @@ mod tests {
         for d in [path, path2] {
             let _ = std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap());
         }
+    }
+
+    /// A source whose login data file can be replaced (DEF-DSN-NOPLAYBACK): `token` is the index
+    /// of the profile of the token. A switch to it sends no request (as `DisneyCatalog`); other
+    /// switches go to the fake (the PIN check) and move the token. `calls` records the requests.
+    struct TokenSource {
+        inner: FakeSource,
+        token: std::sync::Mutex<usize>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl TokenSource {
+        fn new() -> TokenSource {
+            TokenSource { inner: fake(), token: std::sync::Mutex::new(0), calls: Default::default() }
+        }
+        /// Another program logged in: the token is of profile `i`.
+        fn replace_login(&self, i: usize) {
+            *self.token.lock().unwrap() = i;
+        }
+        fn token(&self) -> usize {
+            *self.token.lock().unwrap()
+        }
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl Source for TokenSource {
+        fn home(&self, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::Home> {
+            self.inner.home(rows, per_row)
+        }
+        fn row_op(&self, old: &crate::catalog::Row, from: u32, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::RowOutcome> {
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> crate::service::Res<crate::catalog::Details> {
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> crate::service::Res<Vec<crate::catalog::Season>> {
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> crate::service::Res<crate::catalog::Page<crate::catalog::Episode>> {
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> crate::service::Res<crate::catalog::Page<crate::catalog::TitleRef>> {
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> crate::service::Res<Option<crate::catalog::Row>> {
+            self.inner.continue_watching()
+        }
+        fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+            self.calls.lock().unwrap().push("list".into());
+            self.inner.profiles()
+        }
+        fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
+            let list = self.inner.profiles()?;
+            let i = list.iter().position(|p| p.id == id).unwrap();
+            if self.token() == i {
+                self.calls.lock().unwrap().push(format!("current #{}", i + 1));
+                return Ok(());
+            }
+            self.calls.lock().unwrap().push(format!("switch #{}", i + 1));
+            // The service wants the PIN of a PIN profile for every switch to it.
+            if let Some(want) = &fixture_profiles()[i].1
+                && pin.as_ref().is_none_or(|p| p.expose() != want.as_str())
+            {
+                return Err(ProfileError::WrongPin);
+            }
+            *self.token.lock().unwrap() = i;
+            Ok(())
+        }
+    }
+
+    /// Two profiles without a PIN (`a`, `b`) of the fixture.
+    fn plain_profiles() -> (usize, usize) {
+        let v: Vec<usize> = fixture_profiles().iter().enumerate().filter(|(_, (_, pin))| pin.is_none()).map(|(i, _)| i).collect();
+        (v[0], v[1])
+    }
+
+    /// A fake login data file in a temp directory; the path is not compared as text.
+    fn login_file(tag: &str) -> PathBuf {
+        let dir = tmp(tag).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("login.json");
+        std::fs::write(&f, "fake-login-data").unwrap();
+        assert!(f.exists());
+        f
+    }
+
+    /// Another program replaces the file: its modification time moves `secs` s on.
+    fn touch(f: &std::path::Path, secs: u64) {
+        let t = browse_relogin::mtime(f).unwrap() + Duration::from_secs(secs);
+        std::fs::OpenOptions::new().write(true).open(f).unwrap().set_modified(t).unwrap();
+    }
+
+    /// DEF-DSN-NOPLAYBACK 1: the login data file is replaced while the window runs (the new token
+    /// is of another profile): the watch sees the new modification time, the profile flow lists
+    /// the profiles again, switches back to the remembered one, and then loads the home. Only
+    /// the modification time is read; no id, name or path is in the logs.
+    #[test]
+    fn replaced_login_lists_again_and_switches_back() {
+        let path = tmp("replaced");
+        let (a, b) = plain_profiles();
+        let ids = fixture_profiles();
+        let mut cfg = ServicesConfig::default();
+        cfg.set_profile(NF, &ids[a].0);
+        cfg.save(&path).unwrap();
+        let src = TokenSource::new();
+        src.replace_login(a);
+        let mut p = Profiles::new(&[NF], path.clone());
+        drive_token(&mut p, &src);
+        assert_eq!((p.current(NF), p.ready.clone()), (Some(a), vec![NF]));
+        p.ready.clear();
+        p.logs.clear();
+        src.calls();
+
+        let file = login_file("replaced-login");
+        let mut w = LoginWatch::new([(NF, file.clone())]);
+        assert!(w.poll().is_empty(), "nothing replaced yet");
+        // The file is replaced; the new token is of profile `b`.
+        touch(&file, 10);
+        src.replace_login(b);
+        assert_eq!(w.poll(), vec![NF]);
+        assert!(w.poll().is_empty(), "reported once");
+        // The home does not load before the profile flow is over.
+        assert!(p.recheck(NF));
+        assert!(p.ready.is_empty() && p.changed.is_empty());
+        assert!(matches!(p.reqs.as_slice(), [Req::List(NF)]));
+        drive_token(&mut p, &src);
+        assert_eq!(src.calls(), ["list", &format!("switch #{}", a + 1)], "listed again, switched back");
+        assert_eq!(src.token(), a);
+        assert_eq!((p.current(NF), p.ready.clone(), p.menu.is_none()), (Some(a), vec![NF], true));
+        // The log has the flow and `#n` only.
+        let logs = p.logs.join("\n");
+        assert!(logs.contains("profile service=netflix relogin: recheck"), "{logs}");
+        for (id, _) in &ids {
+            assert!(!logs.contains(id.as_str()), "id in the logs");
+        }
+        for pr in p.list(NF) {
+            assert!(!logs.contains(pr.name.as_str()), "name in the logs");
+        }
+        // The token already of the remembered profile: no switch request.
+        p.ready.clear();
+        assert!(p.recheck(NF));
+        drive_token(&mut p, &src);
+        assert_eq!(src.calls(), ["list", &format!("current #{}", a + 1)]);
+        assert_eq!(p.ready, vec![NF]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// `drive` for a `TokenSource`.
+    fn drive_token(p: &mut Profiles, src: &TokenSource) {
+        drive(p, src);
+    }
+
+    /// A change this program made (a profile switch rewrites the file) is the baseline, not a
+    /// replacement; a change after it is one. A service with no file never reports.
+    #[test]
+    fn own_write_is_not_a_replacement() {
+        let file = login_file("own");
+        let mut w = LoginWatch::new([(NF, file.clone()), (ServiceId::Disney, file.with_file_name("none.json"))]);
+        touch(&file, 5);
+        w.rebase(NF);
+        assert!(w.poll().is_empty(), "own write");
+        touch(&file, 5);
+        assert_eq!(w.poll(), vec![NF]);
+        w.rebase(ServiceId::Netflix);
+        assert!(w.poll().is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// DEF-DSN-NOPLAYBACK 2: the remembered profile has a PIN: the profile flow after a replaced
+    /// login opens the PIN box and the home does not load until the PIN is right.
+    #[test]
+    fn replaced_login_remembered_pin_opens_pin_box() {
+        let path = tmp("replaced-pin");
+        let (pi, pin) = pin_profile();
+        let (a, _) = plain_profiles();
+        let ids = fixture_profiles();
+        let mut cfg = ServicesConfig::default();
+        cfg.set_profile(NF, &ids[pi].0);
+        cfg.save(&path).unwrap();
+        let src = TokenSource::new();
+        src.replace_login(a);
+        let mut p = Profiles::new(&[NF], path.clone());
+        drive_token(&mut p, &src);
+        assert!(p.pin_open(), "the start asks the PIN");
+        typed(&mut p, &pin);
+        p.pin_ok();
+        drive_token(&mut p, &src);
+        assert_eq!((p.current(NF), p.ready.clone()), (Some(pi), vec![NF]));
+        p.ready.clear();
+        // Another program logged in as another profile.
+        src.replace_login(a);
+        assert!(p.recheck(NF));
+        drive_token(&mut p, &src);
+        assert!(p.pin_open(), "the PIN box opens");
+        assert!(p.ready.is_empty() && p.changed.is_empty(), "no home, no play before the PIN");
+        assert_eq!(src.token(), a, "not switched without the PIN");
+        typed(&mut p, &pin);
+        p.pin_ok();
+        drive_token(&mut p, &src);
+        assert!(p.menu.is_none());
+        assert_eq!((p.current(NF), p.ready.clone(), src.token()), (Some(pi), vec![NF], pi));
+        let logs = p.logs.join("\n");
+        assert!(!logs.contains(pin.as_str()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// `recheck` starts only for a service with profiles whose flow is over and has no menu.
+    #[test]
+    fn recheck_only_when_settled() {
+        let path = tmp("recheck-state");
+        let src = TokenSource::new();
+        let mut p = Profiles::new(&[NF], path.clone());
+        assert!(!p.recheck(NF), "list not back yet");
+        assert!(!p.recheck(ServiceId::Disney), "not in the window");
+        drive_token(&mut p, &src);
+        assert!(p.menu.as_ref().is_some_and(|m| m.first));
+        assert!(!p.recheck(NF), "the first-choice menu is open");
+        p.key(MenuKey::Enter);
+        drive_token(&mut p, &src);
+        assert!(p.open_switch(NF));
+        assert!(!p.recheck(NF), "a switch menu is open");
+        p.close();
+        assert!(p.recheck(NF));
+        // A service without profiles: no flow.
+        let disney = FakeSource::load_disney(&fixtures()).unwrap().unwrap();
+        let mut q = Profiles::new(&[ServiceId::Disney], tmp("recheck-none"));
+        drive(&mut q, &disney);
+        assert!(!q.recheck(ServiceId::Disney));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }

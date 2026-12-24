@@ -37,6 +37,7 @@ pub mod fsperm;
 pub mod gpu_select;
 pub mod hls;
 pub mod interrupt;
+pub mod media;
 pub mod migrate;
 pub mod mp4;
 pub mod msl;

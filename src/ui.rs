@@ -28,6 +28,7 @@ use crate::subs_render;
 use crate::theme::player::{
     E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
 };
+use crate::media::Media;
 use crate::video_out::VideoOut;
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, Event, FontId, Id, Key, LayerId, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
@@ -321,7 +322,7 @@ pub struct ScriptState {
 
 /// The playback screen of one `engine::View`.
 pub struct Player {
-    pub(crate) view: View,
+    pub(crate) view: Box<dyn Media>,
     video: VideoOut,
     pub(crate) ctx: egui::Context,
     t0: Instant,
@@ -454,10 +455,19 @@ impl Player {
     /// `embedded`: in the browse window. The test actions of `NFVIEW_UI_SCRIPT` are then left to
     /// the browse window (its key actions reach the player as input), so they run only once.
     pub fn new(view: View, cfg: Config, rs: &egui_wgpu::RenderState, ctx: egui::Context, x11: bool, embedded: bool) -> Self {
+        Self::build(Box::new(view), cfg, VideoOut::new(rs), ctx, x11, embedded)
+    }
+
+    /// The screen over a picture another layer shows ([`Media::picture`]): the UI layer of a
+    /// platform player (X1-windows-ui). Always embedded in a browse session: back, not quit.
+    pub fn over(media: Box<dyn Media>, cfg: Config, ctx: egui::Context) -> Self {
+        Self::build(media, cfg, VideoOut::outside(), ctx, false, true)
+    }
+
+    fn build(view: Box<dyn Media>, cfg: Config, mut video: VideoOut, ctx: egui::Context, x11: bool, embedded: bool) -> Self {
         set_style(&ctx);
         let waker = ctx.clone();
-        view.set_waker(move || waker.request_repaint());
-        let mut video = VideoOut::new(rs);
+        view.set_waker(Box::new(move || waker.request_repaint()));
         video.set_display(view.display_size());
         let (sub_tx, sub_rx) = mpsc::channel();
         let now = Instant::now();
@@ -542,6 +552,20 @@ impl Player {
         eprintln!("[ui] bar title: {}", if p.bar_text.is_empty() { "(none)" } else { &p.bar_text });
         p.add_subs(0);
         p
+    }
+
+    /// The test actions of the player over a platform picture ([`Player::over`]), from its own
+    /// variable: `NFVIEW_UI_SCRIPT` is for the browse window there.
+    #[cfg(windows)]
+    pub(crate) fn set_test_script(&mut self, script: &str) {
+        self.script = parse_script(script);
+    }
+
+    /// The subtitle setting the user chose, as a `Config::sub_lang` (`off`: none), for a player
+    /// that makes its screen again (Windows, a new key session). `None`: no choice.
+    #[cfg(windows)]
+    pub(crate) fn sub_choice(&self) -> Option<String> {
+        self.sub_chosen.then(|| self.sel.map_or_else(|| "off".to_string(), |i| self.subs[i].lang.clone()))
     }
 
     /// It plays public test content (`Config::test_content`): a test screenshot may be taken.
@@ -1588,8 +1612,17 @@ impl eframe::App for Standalone {
 impl Player {
     /// One pass: input, video, subtitles, control bar, repaint plan.
     pub fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> PlayerState {
+        self.step(ui, frame.wgpu_render_state())
+    }
+
+    /// [`Self::update`] without a window of eframe ([`Self::over`]).
+    pub fn update_over(&mut self, ui: &mut egui::Ui) -> PlayerState {
+        self.step(ui, None)
+    }
+
+    fn step(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) -> PlayerState {
         if self.closed.is_none() && !self.retrying {
-            self.pass(ui, frame);
+            self.pass(ui, rs);
         }
         if self.closed.is_some() || self.retrying {
             // Closed before the first frame (`Esc`, the back button).
@@ -1699,7 +1732,7 @@ impl Player {
         Some(FsRestore { saved, entry, since: Instant::now(), last: None, sized: false })
     }
 
-    fn pass(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn pass(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) {
         let now = Instant::now();
         let t = self.view.tick();
         let paused_at_tick = self.view.is_paused();
@@ -1710,7 +1743,14 @@ impl Player {
             let position_s = self.video.video_rect(Rect::ZERO).and(v.position());
             r.tick(Snapshot { position_s, paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
         }
-        if let (Some(f), Some(rs)) = (&t.frame, frame.wgpu_render_state()) {
+        if let Some((w, h)) = self.view.picture() {
+            if self.video.video_rect(Rect::ZERO).is_none() {
+                eprintln!("[ui] t={:.3} epoch={:.3} first frame (picture under the UI layer)", self.secs(now), epoch());
+                self.loading_hide("frame");
+            }
+            self.video.set_outside(w, h);
+        }
+        if let (Some(f), Some(rs)) = (&t.frame, rs) {
             if self.video.video_rect(Rect::ZERO).is_none() {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (control bar shown since the first pass)", self.secs(now), epoch());
                 self.loading_hide("frame");

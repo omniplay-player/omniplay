@@ -36,6 +36,8 @@
 //! status or a GraphQL authentication error is "login expired" (`DisneyError::LoginExpired`).
 //! A 5xx status, another GraphQL error or a network failure is "service unavailable"
 //! (`DisneyError::Unavailable`): the login data stays as it is (D1-PLAY, PR #152 review 2).
+//! Each failed refresh prints 1 line on stderr (`refresh_log_line`): HTTP status, service error
+//! code and kind (TD-DSN-REFRESH-LOG).
 //!
 //! Nothing here prints or logs a token, a password, a code or the API key. `Secret` hides its
 //! value in `Debug`; errors carry only the operation name, an HTTP status or a service error code.
@@ -423,6 +425,8 @@ pub struct Api<'a> {
     now: fn() -> u64,
     /// Diagnostic output (`OMNIPLAY_DISNEY_DEBUG=1`): one `debug_line` per request.
     debug: Option<DebugOut<'a>>,
+    /// Receiver of the line of a failed refresh (stderr).
+    log: DebugOut<'a>,
 }
 
 /// Receiver of the diagnostic lines.
@@ -444,7 +448,7 @@ impl<'a> Api<'a> {
     }
 
     pub fn from_parts(http: &'a dyn Http, web: WebClient, ep: Endpoints, now: fn() -> u64) -> Api<'a> {
-        Api { http, web, ep, now, debug: None }.debug_from_env()
+        Api { http, web, ep, now, debug: None, log: Box::new(|l| eprintln!("{l}")) }.debug_from_env()
     }
 
 
@@ -496,10 +500,8 @@ impl<'a> Api<'a> {
     /// 429 }` whatever the body (rate limit, not a login error or a bot check; TD-DSN-PLAY-NITS,
     /// lead decision 1). Else as `gql_answer`.
     fn send_limited(&self, req: &Req, bearer: &Secret, op: &str) -> Result<Value> {
-        match self.send_raw(req, bearer, op)? {
-            (429, _) => Err(DisneyError::Http { op: op.into(), status: 429 }.into()),
-            (status, v) => gql_answer(op, status, v),
-        }
+        let (status, v) = self.send_raw(req, bearer, op)?;
+        limited_answer(op, status, v)
     }
 
     /// Send one GraphQL POST: the HTTP status and the body as JSON (None: not JSON).
@@ -617,12 +619,36 @@ impl<'a> Api<'a> {
         self.account_tokens(&v, "loginWithActionGrant")
     }
 
+    /// Send the line of a failed refresh to `out` instead of stderr.
+    pub fn with_log(mut self, out: impl Fn(&str) + 'a) -> Self {
+        self.log = Box::new(out);
+        self
+    }
+
     /// `refreshToken` with the API key. A refusal (`refresh_error`) is `LoginExpired`; a 5xx
-    /// or 429 status, another GraphQL error or a network failure is `Unavailable`.
+    /// or 429 status, another GraphQL error or a network failure is `Unavailable`. Each failure
+    /// sends 1 `refresh_log_line` to `log`.
     pub fn refresh(&self, refresh: &Secret) -> Result<Tokens> {
+        const OP: &str = "refreshToken";
         let vars = json!({"input": {"refreshToken": refresh.expose()}});
-        let v = self.gql_limited(&self.ep.refresh, self.api_key(), "refreshToken", Q_REFRESH, vars, YP_SERVICE_ID).map_err(refresh_error)?;
-        self.account_tokens(&v, "refreshToken").map_err(|_| DisneyError::LoginExpired.into())
+        let req = self.gql_req(&self.ep.refresh, self.api_key(), OP, Q_REFRESH, vars, YP_SERVICE_ID);
+        let (status, v) = self.send_raw(&req, self.api_key(), OP).map_err(|e| {
+            (self.log)(&refresh_log_line(None, None, RefreshFailure::Network));
+            refresh_error(e)
+        })?;
+        // The same facts for every failure below: the status, the error code and the kind.
+        let code = v.as_ref().and_then(|v| v.pointer("/errors/0/extensions/code")).cloned();
+        let refused = status != 200 || v.as_ref().is_some_and(|v| v.pointer("/errors/0").is_some());
+        let kind = if refused { RefreshFailure::Refused } else { RefreshFailure::Parse };
+        let log = || (self.log)(&refresh_log_line(Some(status), code.as_ref(), kind));
+        let v = limited_answer(OP, status, v).map_err(|e| {
+            log();
+            refresh_error(e)
+        })?;
+        self.account_tokens(&v, OP).map_err(|_| {
+            log();
+            DisneyError::LoginExpired.into()
+        })
     }
 
     /// The `refreshToken` request of `refresh_from_browser` (a login): endpoint, API key,
@@ -647,6 +673,37 @@ impl<'a> Api<'a> {
     pub fn query(&self, access: &Secret, op: &str, query: &str, variables: Value) -> Result<Value> {
         self.gql_limited(&self.ep.query, access, op, query, variables, YP_SERVICE_ID_HOME)
     }
+}
+
+/// `gql_answer`, but HTTP 429 is `Http { status: 429 }` whatever the body (`send_limited`).
+fn limited_answer(op: &str, status: u16, v: Option<Value>) -> Result<Value> {
+    match status {
+        429 => Err(DisneyError::Http { op: op.into(), status }.into()),
+        _ => gql_answer(op, status, v),
+    }
+}
+
+/// Why a refresh failed (`refresh_log_line`).
+#[derive(Clone, Copy)]
+enum RefreshFailure {
+    /// No complete response.
+    Network,
+    /// A GraphQL error or a status other than 200.
+    Refused,
+    /// Status 200 without an error, but no JSON or no usable token.
+    Parse,
+}
+
+/// The line of a failed refresh: the HTTP status, the service error code (a service word only,
+/// `word`) and the kind. `-`: not known. No token, email, profile name or other value.
+fn refresh_log_line(status: Option<u16>, code: Option<&Value>, kind: RefreshFailure) -> String {
+    let kind = match kind {
+        RefreshFailure::Network => "網路",
+        RefreshFailure::Refused => "服務拒絕",
+        RefreshFailure::Parse => "解析",
+    };
+    let status = status.map_or_else(|| "-".to_string(), |s| s.to_string());
+    format!("[disney] refresh failed: http={status} code={} kind={kind}", word(code))
 }
 
 /// A GraphQL answer: a GraphQL error is `Service` (a human check: `NeedsWebLogin`); else 200
@@ -805,20 +862,16 @@ fn map_code(e: anyhow::Error, code: &str, to: DisneyError) -> anyhow::Error {
 /// The error of a failed refresh. Login expired: an HTTP 4xx status other than 429, or a
 /// GraphQL error whose code is an authentication error (`is_auth_code`). A bot check stays
 /// `NeedsWebLogin`. Everything else (429, 5xx, another GraphQL error, a network failure) is
-/// `Unavailable`: the login data stays as it is, and the cause goes to stderr (status or code
-/// only). 429 is a rate limit (TD-DSN-PLAY-NITS, PR #155 review nit 3).
+/// `Unavailable`: the login data stays as it is. 429 is a rate limit (TD-DSN-PLAY-NITS, PR #155 review nit 3).
 fn refresh_error(e: anyhow::Error) -> anyhow::Error {
-    let out = match e.downcast_ref::<DisneyError>() {
+    match e.downcast_ref::<DisneyError>() {
         Some(DisneyError::Http { status: 429, .. }) => DisneyError::Unavailable,
         Some(DisneyError::Http { status: 400..=499, .. }) => DisneyError::LoginExpired,
         Some(DisneyError::Service { code, .. }) if is_auth_code(code) => DisneyError::LoginExpired,
         Some(DisneyError::NeedsWebLogin) => DisneyError::NeedsWebLogin,
         _ => DisneyError::Unavailable,
-    };
-    if out == DisneyError::Unavailable {
-        eprintln!("[disney] refresh failed, login data kept: {e:#}");
     }
-    out.into()
+    .into()
 }
 
 /// GraphQL error codes that mean the token or the login is not valid.
@@ -1223,6 +1276,95 @@ pub fn login_from_browser_with(http: &dyn Http, p: &mut dyn Prompt, path: &Path,
 }
 
 // ---------------------------------------------------------------- tests
+
+/// TD-DSN-REFRESH-LOG: the line of a failed refresh. No file and no network, so every platform.
+#[cfg(test)]
+mod refresh_log_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const API_KEY: &str = "FAKE-APIKEY-LOG";
+    const SENT: &str = "FAKE-REFRESH-TOKEN-SENT";
+    const GOT: &str = "FAKE-ACCESS-TOKEN-GOT";
+
+    /// 1 scripted answer; `None` is a network failure.
+    struct One(Option<(u16, String)>);
+
+    impl Http for One {
+        fn send(&self, _: &Req) -> Result<Resp> {
+            match &self.0 {
+                Some((status, body)) => Ok(Resp { status: *status, body: body.clone() }),
+                None => bail!("Disney+ request failed: connection refused"),
+            }
+        }
+    }
+
+    fn now() -> u64 {
+        1_800_000_000
+    }
+
+    /// Refresh against `answer`: the result and the logged lines.
+    fn run(answer: Option<(u16, String)>) -> (Result<Tokens>, Vec<String>) {
+        let http = One(answer);
+        let ep = || Endpoint { href: "https://api.test/graph".into(), headers: vec![] };
+        let web = WebClient { client_id: "c".into(), app_version: "1".into(), api_key: Secret::new(API_KEY) };
+        let endpoints = Endpoints { register: ep(), exchange: ep(), refresh: ep(), query: ep() };
+        let lines = RefCell::new(Vec::new());
+        let r = Api::from_parts(&http, web, endpoints, now)
+            .with_log(|l| lines.borrow_mut().push(l.to_string()))
+            .refresh(&Secret::new(SENT));
+        let lines = lines.into_inner();
+        for l in &lines {
+            assert!(!l.contains(SENT) && !l.contains(GOT) && !l.contains(API_KEY) && !l.contains('\n'), "{l}");
+        }
+        (r, lines)
+    }
+
+    fn error_body(code: &str) -> String {
+        json!({"errors": [{"message": SENT, "extensions": {"code": code}}]}).to_string()
+    }
+
+    fn check(answer: Option<(u16, String)>, line: &str, want: DisneyError) {
+        let (r, lines) = run(answer);
+        assert_eq!(lines, [format!("[disney] refresh failed: {line}")]);
+        assert_eq!(r.unwrap_err().downcast_ref::<DisneyError>(), Some(&want), "{line}");
+    }
+
+    #[test]
+    fn refused_by_the_service() {
+        let code = "token.service.invalid.grant";
+        check(Some((200, error_body(code))), "http=200 code=token.service.invalid.grant kind=服務拒絕", DisneyError::LoginExpired);
+        check(Some((400, error_body(code))), "http=400 code=token.service.invalid.grant kind=服務拒絕", DisneyError::LoginExpired);
+        check(Some((401, "{}".into())), "http=401 code=- kind=服務拒絕", DisneyError::LoginExpired);
+        check(Some((429, error_body("rate-limited"))), "http=429 code=rate-limited kind=服務拒絕", DisneyError::Unavailable);
+        check(Some((503, "<html>".into())), "http=503 code=- kind=服務拒絕", DisneyError::Unavailable);
+        check(Some((403, "<html>".into())), "http=403 code=- kind=服務拒絕", DisneyError::NeedsWebLogin);
+        // A code that is not a service word is not printed.
+        check(Some((400, error_body(&format!("bad {SENT}")))), "http=400 code=? kind=服務拒絕", DisneyError::LoginExpired);
+    }
+
+    #[test]
+    fn network_failure() {
+        check(None, "http=- code=- kind=網路", DisneyError::Unavailable);
+    }
+
+    #[test]
+    fn response_not_understood() {
+        check(Some((200, format!("<html>{SENT}"))), "http=200 code=- kind=解析", DisneyError::Unavailable);
+        // JSON without a token, and a token without a refresh token.
+        check(Some((200, "{}".into())), "http=200 code=- kind=解析", DisneyError::LoginExpired);
+        let body = json!({"extensions": {"sdk": {"token": {"accessToken": GOT}}}}).to_string();
+        check(Some((200, body)), "http=200 code=- kind=解析", DisneyError::LoginExpired);
+    }
+
+    #[test]
+    fn success_logs_nothing() {
+        let body = json!({"extensions": {"sdk": {"token": {"accessToken": GOT, "refreshToken": "FAKE-NEXT"}}}}).to_string();
+        let (r, lines) = run(Some((200, body)));
+        assert_eq!(r.unwrap().access.expose(), GOT);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+}
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -51,7 +51,9 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Mutex;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -443,7 +445,21 @@ fn save_login(path: &Path, t: &Tokens, identity: Option<Identity>) -> Result<()>
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path).context("write the Disney+ login data")?;
+    // Only the modification time is read, never the content (TD-DSN-TOKEN-SELFWRITE).
+    if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified()) {
+        OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), m);
+    }
     Ok(())
+}
+
+/// The modification time of each login data file as this program wrote it last (`save_login`).
+static OWN_WRITES: Mutex<BTreeMap<PathBuf, SystemTime>> = Mutex::new(BTreeMap::new());
+
+/// The modification time that the last `save_login` of `path` left, if this program wrote the
+/// file. `browse` compares it with the file's current time: an equal time is no external
+/// re-login (TD-DSN-TOKEN-SELFWRITE).
+pub fn own_write(path: &Path) -> Option<SystemTime> {
+    OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied()
 }
 
 // ---------------------------------------------------------------- MyDisney identity token

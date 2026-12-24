@@ -634,6 +634,10 @@ impl LoginWatch {
             let now = browse_relogin::mtime(&f.file);
             if now != f.mtime {
                 f.mtime = now;
+                if now.is_some() && now == crate::disney_auth::own_write(&f.file) {
+                    eprintln!("[relogin] service={} login file written by this program, skipped", s.name());
+                    continue;
+                }
                 out.push(*s);
             }
         }
@@ -1600,6 +1604,26 @@ mod tests {
         touch(&file, 5);
         assert_eq!(w.poll(), vec![NF]);
         w.rebase(ServiceId::Netflix);
+        assert!(w.poll().is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// TD-DSN-TOKEN-SELFWRITE: a token refresh by this program (`save_tokens`) is not a
+    /// replacement; a write by another program after it is.
+    #[test]
+    fn own_write_token_refresh_is_skipped() {
+        let file = login_file("own-write");
+        let tokens = |a: &str| crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new(a), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens("a1")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let mut w = LoginWatch::new([(ServiceId::Disney, file.clone())]);
+        assert!(w.poll().is_empty());
+        crate::disney_auth::save_tokens(&file, &tokens("a2")).unwrap();
+        assert!(crate::disney_auth::own_write(&file).is_some());
+        assert!(w.poll().is_empty(), "own write skipped");
+        touch(&file, 7);
+        assert_eq!(w.poll(), vec![ServiceId::Disney], "external write");
         assert!(w.poll().is_empty());
         let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
     }

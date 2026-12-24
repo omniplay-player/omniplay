@@ -3204,3 +3204,16 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 3. 新增 1 個檔 `src/disney_grid.rs`（`lib.rs` 加 1 行），放請求與解析。畫面放在 `src/browse_feed.rs` 或新的 UI 檔，由 designer 在設計文件決定。Netflix 的類型頁（UX-NAV-GENRE）不改。
 4. 已載入的分頁保存在頁面狀態裡，切回去時不重送請求（REQ-UX-090 (8)）。
 5. 派給 design-N，本機名額。順序由 pm 排。v0.18.0 的類型頁修正排在最前面。
+
+**決定 180：第 3 批的結果（2026-12-24，`docs/qa/NF-OBS-BATCH3.md` 4dcffb71）**
+
+1. **Q-VTT-TSMAP**：2 種字幕都是 `[subs] tsmap none`，沒有這個表頭，不會造成偏移。不開修正任務。是否結案由 pm 判定。
+2. **依語言瀏覽的選項**：選項在原始 HTML 內嵌的 falcor 資料裡，位置是 `genres[<id>].subgenres[<n>]`，鍵是 `id`、`name`、`languageCode`。這一點取代決定 176 第 3 點「從連結解析」的做法：
+   - 改從 GET 頁面的 `falcorCache` 讀這 3 個鍵，不解析 HTML 連結。
+   - 第 1 個選單（原音、配音、字幕）對應 3 個 genre id。
+   - 打開選單不送請求。
+3. **提醒與片單**：
+   - 服務的行為：`AddReminder` 會把片加入「我的片單」，`RemoveReminder` 不會移出。這是服務端的行為，omniplay 照實顯示，不另外送移出的請求。UX-REMIND 已經依回應的 `isInPlaylist` 更新加入清單按鈕，不用改。
+   - 第 1 批（UX-REMIND 請求）和第 3 批觀察的 2 部片，都是被提醒加進片單的，第 1 批原本不確定的那部也一樣。
+   - 還原：下一次 Netflix 租約時，qa 用 main 的 omniplay，在「我的清單」頁或詳細頁按移出清單，把 2 部片移出。這會送網頁版也用的 `RemoveFromPlaylist`。不在網頁版另外找方法。
+   - 移出後，用網頁版的「我的片單」確認 2 部片都不在了。

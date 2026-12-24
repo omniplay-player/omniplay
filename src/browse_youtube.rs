@@ -119,13 +119,11 @@ pub struct RealYt {
     cur: Mutex<Option<(String, Arc<yc::Catalog>)>>,
 }
 
-/// The variable that gives `clientVersion` until the page engine reads it from `ytcfg`
-/// (research 2.4; `youtube_catalog::Config::client_version`).
-pub const CLIENT_VERSION_ENV: &str = "OMNIPLAY_YT_CLIENT_VERSION";
-
 impl RealYt {
+    /// `clientVersion` has no source yet (Y-CLIENT-INFO): the pages say 服務協定改變 and send no
+    /// request. It is never taken from the environment (it is part of the identity, REQ-YT-020).
     pub fn production() -> RealYt {
-        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), client_version: std::env::var(CLIENT_VERSION_ENV).ok().filter(|v| !v.trim().is_empty()), cur: Mutex::new(None) }
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), client_version: None, cur: Mutex::new(None) }
     }
 
     /// For tests: the files and the version are given.

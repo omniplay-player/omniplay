@@ -217,7 +217,7 @@ tools/headless.sh env HOME=<暫存> XDG_CONFIG_HOME=<暫存> XDG_DATA_HOME=<暫�
 
 - 沒有 cookie 檔（`omniplay login youtube` 的檔案）：`NotLoggedIn`，不送請求。
 - cookie 的內容改變（視窗開著時重新登入）：重建 `Catalog`，之後的請求用新的 cookie。
-- `clientVersion` 要從網頁的 `ytcfg` 取得（研究 2.4），目前還沒有程式讀它。暫時從環境變數 `OMNIPLAY_YT_CLIENT_VERSION` 讀，沒有值時畫面是「服務協定改變」。**待 lead 決定來源**（Y-PLAY-WIRE 或 Y-UI-WATCH 的引擎讀 `ytcfg` 之後接上）。
+- `clientVersion` 要和網頁實際的值相同（REQ-YT-020、決定 56），來源由 Y-CLIENT-INFO 做。現在沒有值：畫面是「服務協定改變」，不送請求。不從環境變數讀。
 - 播放清單的縮圖：`youtube_catalog::PlaylistInfo` 沒有縮圖欄位，真實資料的播放清單格目前是灰色方塊。要顯示時，Y-CATALOG-NEXT 要加欄位（本任務不改資料層）。
 - 觀看次數、上傳時間、摘要：`youtube_catalog::Card` 沒有這 3 欄，真實資料目前都不顯示。Y-CATALOG-NEXT 加欄位後，只要改 `YtCard::from`。
 

@@ -51,7 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- cargo 名額空出時派：UX-MERGED-PAGES #616（design-N，基底 `origin/UX-MERGED-MODE`）。LIST #615 等 HOME PASS。
+- #620 合併後（platform 通知），用 `--resume` 開回 swe-295（session 37f6d078-2a4f-480f-810f-925431e4ab7b，worktree `../wt/X1-WIN-AUTOUPDATE-swe-295`）在設定畫面加「檢查新版」列，更新 PR #651。LIST #615 等 HOME PASS。
 - #647（PR #650）合併後，用 `--resume` 開回 swe-294（session 918f8324-8477-4a39-94f7-2c03f39d00e5，worktree `../wt/TD-LINUX-PKG-swe-294`）修 PR #648。
 
 ### home 的租約票（lead，2026-12-24）

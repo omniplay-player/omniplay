@@ -38,10 +38,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
 | 16 | TD-PLAY-HISTORY | swe | 進行中（swe-283，基底 origin/main） | #612 | — |
 | 17 | UX-MERGED-MODE | design | 進行中（design-284，基底 origin/main） | #613 | — |
-| 18 | UX-MERGED-HOME | design | 需 lead（Scope、交錯函式放哪、Disney+ 繼續觀看假資料）、blocked: UX-MERGED-MODE（或 MODE review PASS 後以它的分支為基底，決定 186）、TD-PLAY-HISTORY | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | 需 lead（Scope、2 個服務都有結果的搜尋假資料）、blocked: UX-MERGED-MODE（或 MODE review PASS 後以它的分支為基底，決定 186） | #615 | #613 |
-| 20 | UX-MERGED-PAGES | design | 需 lead（Scope）、blocked: UX-MERGED-MODE（或 MODE review PASS 後以它的分支為基底，決定 186）、PR #583 | #616 | #613、#583 |
+| 18 | UX-MERGED-HOME | design | blocked: #613（UX-MERGED-MODE）與 #612（TD-PLAY-HISTORY）都 review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
+| 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
+| 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
 2026-12-24 pm 依決定 188 拆 UX-MERGED-MODE #613、HOME #614、LIST #615、PAGES #616（0.21.0），內文的行為與驗收已寫，Scope 等 lead 補。lead 補完 #613 後改 ready。
 2026-12-24 lead 補 #613 技術段落，UX-MERGED-MODE ready。#614～#616 的 Scope 與假資料 lead 接著補。
+2026-12-24 lead 補 #614～#616 技術段落（issue 留言）。前提都是 review PASS，不是合併；PASS 後改 ready。

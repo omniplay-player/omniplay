@@ -66,6 +66,9 @@
 
 ### mxl（決定 194，autoflow 第 9 節）
 
+- **暫停（決定 194 補充 2，使用者指示）：mxl、x1 先不用，不派工、不再安裝。mxl 已裝的 rustup、clone、2 個 worktree（swe-307、swe-308 未開 tab）留著不動。以下是恢復時的做法。**
+- 恢復時照第 9 節第 3 點：mxl 不做 GitHub 操作。coordinator 用 scp 傳 TASK.md 與 RULES.md（草稿在 scratchpad 的 mxl/），讀回 REPORT.md 代貼 issue，`git fetch ssh://mxl/<worktree> <分支>:<分支>` 取回後在本機 `issue.py pr`。
+
 - 名額 2（swe、py，不需要 CDM、帳號、畫面）。mxl load 超過 48 不開新的。
 - clone：mxl 的 `~/Projects/omniplay/omniplay`。worktree 放 `~/Projects/omniplay/wt/<TaskID>-swe-N/`。
 - cargo 一律 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G nice -n 19`，`CARGO_BUILD_JOBS=8`。做完清 target。
@@ -73,7 +76,6 @@
 - swe 開 PR 用預設的 `--notify platform`（`--notify none` 要等 TD-ISSUE-NOTIFY-NONE #670 合併）。mxl 看不到 w1A，通知可能送不到，coordinator 看到 PR 開了要自己通知 platform。
 - 前提（2026-12-24 未完成）：使用者在 mxl 裝 apt 套件、設好 gh（fine-grained token，之後 `gh auth setup-git`）。mxl 的 claude 已可用。py 任務只需要 gh。
 - 待開：swe-307（TD-CI-RELEASE-LINUX #655）、swe-308（TD-MERGE-QUEUE #666），worktree 已建在 mxl，基底 origin/TD-LINUX-PKG。
-- mxl 名額空出時派：TD-AGENT-TAB-MACHINE #671（py，都可）。本機負載高，不派本機。
 
 ## 安全規則
 

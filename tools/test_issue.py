@@ -206,6 +206,16 @@ class BadRolesFile(unittest.TestCase):
                 self.assertNotIn("LLLL", err)
 
 
+class PrNotify(unittest.TestCase):
+    def test_default_is_platform(self):
+        a = issue.build_parser().parse_args(["pr", "7", "--body-file", "x"])
+        self.assertEqual(a.notify, "platform")
+
+    def test_explicit_lead(self):
+        a = issue.build_parser().parse_args(["pr", "7", "--body-file", "x", "--notify", "lead"])
+        self.assertEqual(a.notify, "lead")
+
+
 class Guard(unittest.TestCase):
     def setUp(self):
         self.calls = []

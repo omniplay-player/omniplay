@@ -7,7 +7,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
 | 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
-| 4 | TD-HOOK-RM-VAR-FIX | py | PR #587 已開，交 platform | #584 | — |
+| 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | PR #593 已開，交 platform | #586 | — |
 | 6 | UX-NAV-LANG | design | PR #578 已更新（design-267 已關 tab），交 platform | #574 | — |
 | 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |

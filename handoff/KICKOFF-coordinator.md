@@ -88,6 +88,8 @@
   - 3 個都已合併進 main：基底 `origin/main`。
   - 有沒合併的：基底 `origin/Y-UI`，worktree 內依序 `git merge origin/Y-CATALOG-NEXT`、`git merge origin/Y-PLAY-WIRE`。衝突只在清單行：交 swe 照機械式處理（2 邊都保留）。有其他衝突：先問 lead，不要讓 swe 自己解。
 
+- `browse.rs` 的任務（lead r716，決定 192 第 4 點的缺口）：派 Y-UI-WATCH 等改 `browse.rs` 的任務時，開工分支要含當時 `browse.rs` 鏈的最後 1 個分支（2026-12-25 是 `origin/UX-WINDOW-STATE`）。派前用 `git merge-base --is-ancestor` 確認。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

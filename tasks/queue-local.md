@@ -48,3 +48,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead 補 #613 技術段落，UX-MERGED-MODE ready。#614～#616 的 Scope 與假資料 lead 接著補。
 2026-12-24 lead 補 #614～#616 技術段落（issue 留言）。前提都是 review PASS，不是合併；PASS 後改 ready。
 2026-12-24 lead：TD-TEST-TWTERMS-SPEED #617（platform 回報的不穩定測試），ready，0.20.0。
+2026-12-24 TD-NF-MANIFEST-LOG qa PASS。UX-SKIP-NF 的前提滿足，等 lead 寫技術段落、開 issue 後排進來。

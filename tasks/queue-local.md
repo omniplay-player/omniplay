@@ -66,7 +66,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
 | 18 | UX-MERGED-HOME | design | `src/browse*.rs`、`gen-disney.py`、`docs/usage.md` | PR #665 review FAIL，design-304 開回修改。0.21.0，合併等 0.20.0 切線 | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | ready（cargo，#665 review PASS，head ee145206；從 `origin/UX-MERGED-HOME` 開工，決定 186）。`src/browse.rs` 只給本機線：本任務 → 第 47 列 → 第 48 列依序。0.21.0，合併等 0.20.0 切線 | #615 | #613、#614 |
+| 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | 進行中（design-310，cargo，基底 origin/UX-MERGED-HOME）。之後第 47、48 列依序。0.21.0，合併等 0.20.0 切線 | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；#665 先合併，之後再合併 main（`docs/usage.md`、`browse.rs`） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |

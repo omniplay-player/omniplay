@@ -47,6 +47,17 @@
 - 在 `../wt/platform-merge` 解，build、test、clippy、regress 都通過才算。失敗就退回作者。
 - 合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`。PR 留言列出 2 邊各加的欄位。重審用 range-diff，自己寫判定。
 
+### CI 優先（決定 191）
+
+正本是 `docs/process/autoflow.md` 第 4.4 節與 `handoff/KICKOFF-lead.md` 決定 191。要點：
+
+1. PR head 已含最新 main，而且這個 head 的 CI 通過：直接合併。
+2. 其他情況：在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`。push 功能分支，等這個 head 的 CI 通過再合併。機械式衝突也照這個流程，取代上一節的「build、test、clippy、regress」。
+3. regress 只在 PR 改到播放、解碼、CDM 路徑時本機跑：`src/engine*`、`src/cdm*`、`src/decode*`、`src/audio*`、`src/video*`、`src/testcontent.rs`。
+4. 改到 `src/platform/windows/` 或 `.github/workflows/` 時，windows job 也要通過。改 workflow 的 PR，審查要確認：不引用 `secrets.`、不用 `pull_request_target`、`permissions` 維持 `contents: read`。
+5. TD-CI-MERGE-FLOW 完成前，照現在的 `tools/issue.py merge` 做，不另外跑工具以外的 build。
+6. 審查交辦的判定寫法：`tools/issue.py review <PR> PASS|FAIL --body-file -`，內文用標準輸入給。review tab 沒有 Write 工具，不叫審查者寫檔。
+
 ## Reply
 Received（platform / nf-platform，`w1A:pC`）。已讀 AGENTS.md，閒置待命。
 2026-12-24：已讀決定 184 與 `docs/process/autoflow.md`，上面的分工已寫入本檔，立即照做。

@@ -29,7 +29,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | blocked：技術段落已齊。#684（UX-MERGED-LIST，本機線）同改 `browse_details.rs`、`browse.rs`、`gen-disney.py`，review PASS 後從 `origin/UX-MERGED-LIST` 開工（決定 192 第 4 點）。0.21.0 | #686 | #684 PASS |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
-| 25 | UX-WINDOW-STATE | design | 設定檔讀寫、視窗狀態（待 lead 的 Scope） | blocked：lead 的 Scope 與 3 處 sa 預設確認（REQ-UX-096～098 已寫，sa 8c921890）。跨平台部分排 home 線，Wayland 實測排本機線。0.21.0 | 待開 | REQ-UX-096～098 |
+| 25 | UX-WINDOW-STATE | swe | `src/settings.rs`、視窗建立與還原（待 lead 的 Scope） | blocked：REQ-UX-096～098 已寫，需 lead 的 Scope 與 3 個 sa 預設確認。Wayland 實測由本機 qa、Windows 實測由 win-lead 在 winni（096 驗收 (7)、(8)）。0.21.0 | 待開 | lead 技術段落 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

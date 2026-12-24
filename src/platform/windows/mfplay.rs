@@ -1213,6 +1213,7 @@ impl Player {
             }
         }
         eprintln!("[mfplay] fullscreen {}", if on { "on" } else { "off" });
+        crate::window_state::record_player_fullscreen(on);
     }
 }
 

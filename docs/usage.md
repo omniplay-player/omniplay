@@ -2204,3 +2204,25 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
+
+## 視窗狀態記憶
+
+選片畫面與播放畫面各自記住視窗狀態，下次開啟時還原（REQ-UX-096 到 098）。狀態存在 `settings.json` 的 `window` 欄位，其他欄位不變：
+
+```json
+{"window": {"browse": {"state": "normal", "w": 1280, "h": 720, "x": 100, "y": 80},
+            "player": {"state": "fullscreen", "w": 1280, "h": 720}}}
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `window.browse`、`window.player` | 選片畫面與播放畫面各 1 組。`player` 在使用者第 1 次改播放畫面的視窗後才出現。沒有 `player` 時，播放畫面沿用開始前的狀態。 |
+| `state` | `normal`、`maximized` 或 `fullscreen`。最小化不記，保留最小化前的值。 |
+| `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
+| `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
+
+- 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
+- 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
+- 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。
+- 設了 `OMNIPLAY_WINDOW_SIZE` 時，用它的大小以一般狀態開啟，這次執行不寫入視窗狀態。
+- log：還原時印 `[ui] window restore screen=<browse 或 player> state=<...> size=<寬>x<高> pos=<x>,<y 或 -> source=<settings、default 或 env>`。寫入時印 `[ui] window save screen=... state=... size=... pos=...`。

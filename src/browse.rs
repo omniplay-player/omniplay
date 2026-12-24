@@ -6077,6 +6077,8 @@ struct PageTimer {
 }
 
 struct App {
+    /// Remembers the window state of the browse and player screens (REQ-UX-096). None in tests.
+    winstate: Option<crate::window_state::Tracker>,
     model: Model,
     loader: Loader,
     /// Catalog and opener of each service: a title plays with those of its service.
@@ -6206,9 +6208,17 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
         // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
+    // The window opens in the remembered state of the browse screen (REQ-UX-096).
+    let win = crate::window_state::Startup::load();
+    if let Some(s) = win.browse_screen() {
+        crate::window_state::log_restore(crate::window_state::Which::Browse, &s, win.source);
+    } else {
+        let [w, h] = crate::theme::window_size();
+        eprintln!("[ui] window restore screen=browse state=normal size={w}x{h} pos=- source=env");
+    }
     let native = eframe::NativeOptions {
         // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
-        viewport: crate::app_window::viewport(opts.title.clone()).with_min_inner_size([home::bar_min_width(), 0.0]),
+        viewport: crate::app_window::viewport(opts.title.clone(), win.browse_screen().as_ref()).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -6270,6 +6280,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
+                winstate: Some(crate::window_state::Tracker::new(&win, crate::settings::file())),
                 // Each home loads once the profile of its service is set (P2).
                 model,
                 loader,
@@ -9457,6 +9468,9 @@ impl eframe::App for App {
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
     fn on_exit(&mut self) {
         let now = Instant::now();
+        if let Some(w) = &mut self.winstate {
+            w.flush();
+        }
         self.cancel_start("exit", now);
         // Before `end_play`, which drops any mode but `Playing`.
         self.end_external("exit", now);
@@ -9498,6 +9512,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        if let Some(w) = &mut self.winstate {
+            let on = if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() { crate::window_state::Which::Browse } else { crate::window_state::Which::Player };
+            w.frame(&self.ctx, on, now);
+        }
         let waited = self.direct_wait();
         for d in self.loader.poll() {
             // A home or a page update that came: its events are read again (REQ-UX-089).
@@ -10172,6 +10190,7 @@ mod tests {
         let now = Instant::now();
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
+            winstate: None,
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
             profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),

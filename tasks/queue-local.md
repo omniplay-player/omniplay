@@ -59,7 +59,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 17 | UX-MERGED-MODE | design | PR #620 review PASS（head 69f16017）。pm 決定移進 0.20.0（#651 的開關依賴它），交 platform-merge | #613 | — |
 | 18 | UX-MERGED-HOME | design | 進行中（design-304，cargo，基底 origin/UX-MERGED-MODE） | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked：UX-MERGED-HOME review PASS 後從它的分支開工（2 個都改 `gen-disney.py`，決定 192 第 4 點） | #615 | #613、#614 |
-| 20 | UX-MERGED-PAGES | design | ready（cargo 第 2 個）：基底 `origin/UX-MERGED-MODE`。主要檔案 `browse_grid.rs`、`browse_feed.rs`，和 HOME 不同檔，可以同時派。合併等 0.20.0 切線 | #616 | #613 |
+| 20 | UX-MERGED-PAGES | design | 進行中（design-305，cargo，基底 origin/UX-MERGED-MODE） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | Merged（53810fce） | #619 | — |
 | 23 | UX-RELOGIN-VISIBLE-R2 | design | PR #623 已開（design-265 已關 tab），交 platform | #565 | — |

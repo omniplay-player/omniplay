@@ -52,6 +52,12 @@
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
 
+### home 的租約票（lead，2026-12-24）
+
+- win-lead 申請 home 票、符合 `docs/process/autoflow.md` 第 6.1 節時，coordinator 直接發：`python3 -I tools/nflease.py grant <TaskID> <pane> --machine home --minutes N`（N ≤ 30）。
+- 不符合 6.1（超過 30 分鐘、要使用者操作、出現 E123 等）時轉給 lead。
+- 前提：PR #590（TD-AUTOFLOW-TOOLS）合併後，nflease.py 才讓 coordinator 發 home 票。合併前仍轉給 lead。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

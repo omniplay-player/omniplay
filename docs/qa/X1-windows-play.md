@@ -5,7 +5,7 @@
 - **執行檔（Windows）：** `omniplay.exe`，用 `v0.19.0-rc.4` tag 建置，`--version` 的 commit 是 `043bc511`（和 tag 相同）。
 - **日期：** 2026-12-24
 - **來源：** win-lead 在 home 實機執行，結果在 #534 的留言（22:08）。qa 依留言寫本報告。本機 Linux 的部分由 qa 執行。
-- **判定：** 部分通過。已測的項目 PASS，第 (5) 項的 1 點要 lead 裁定。(1)、(2)、(4) 未測。
+- **判定：** 部分通過。(3)、(5)、(6) 的 `SL2000` 與 `960x540` PASS。(1)、(2) 與 (6) 的 profiles 等今晚的補測。(4) 未測，等 lead 決定。
 
 ## 方式
 
@@ -24,7 +24,7 @@
 | (3) 播放中關閉視窗：stop、release | `[mfplay] window closed` → `license released` → `session closed` → `end via=window`，回到詳細頁。`stop position=22 ok`。之後已歸還租約 | PASS |
 | (3) 之後在 Linux 播 1 集沒有 E123 | 見「Linux 部分」：播 59 秒，`E123` 0 行 | PASS |
 | (4) 睡眠 30 秒再喚醒 | 沒有做 | 未測 |
-| (5) log 搜尋 cookie 名稱、`eyJ`、`Bearer` | `eyJ`、`Bearer`、cookie 的值 0 筆。有 1 行 `[catalog] cookies NetflixId SecureNetflixId updated`，只有名稱，沒有值 | 要裁定 |
+| (5) log 搜尋 cookie 的值、`eyJ`、`Bearer` | win-lead 交回的搜尋結果（同一份 log）：`eyJ` 0 筆，`Bearer` 0 筆，cookie 的值 0 筆。只有名稱的 1 行 `[catalog] cookies NetflixId SecureNetflixId updated` 不算（lead 裁定，#534）。`NetflixId=`、`SecureNetflixId=` 帶值的字串：win-lead 的「cookie 的值 0 筆」涵蓋，字面的搜尋結果請 win-lead 在今晚補測的 log 一併交回 | PASS |
 | (6) `license ok level=SL2000`、`size=960x540` | 都有 1 行 | PASS |
 | (6) profiles 與 `drmType` | 留言沒有寫 manifest 請求的 profiles | 不能判定 |
 | (7) 請求參數和 #463 相同 | review 的項目 | 不適用 |
@@ -47,6 +47,6 @@
 
 ## 要 lead 決定
 
-- (5)：照字面，cookie 名稱有 1 筆（只有名稱，沒有值）。是否算 PASS。
+- (5)：lead 已裁定 PASS，REQ-XPL-034 (5) 已改成「cookie 的值」（`3adb58c6`）。
 - (1)、(2)：補測要 1 張 `--seconds 420` 的票。
 - (2) 的網頁版進度與 (4) 的睡眠要使用者在場，或改判定方式。

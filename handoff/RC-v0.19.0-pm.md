@@ -58,3 +58,4 @@
 - 2026-12-24 qa 用 rc.2 試驗 UX-NAV-GENRE (8) FAIL（回應是 `navigationMenuCategories[].subGenres[]`，`id` 是 `genre-<n>`）。pm 判定 Redo，lead 派 swe-269 修 UX-NAV-GENRE-R3（#545 重開），pick 到 `release/v0.19.0`。最終 rc 還差 3 個：DSN-AUDIO-PREF-R2（#559）、DEF-DSN-IDENTITY-REFRESH（#569）、UX-NAV-GENRE-R3（#545）。
 - 2026-12-24 qa 用 rc.2 試驗 DEF-DSN-NOPLAYBACK（`docs/qa/DEF-DSN-NOPLAYBACK.md`）：不再出現 `NoPlayback`。片子因為 `EXT-X-MAP` 超過上限沒播成，和本任務無關，另登錄 DEF-DSN-EXTXMAP-LIMIT（0.20.0 候補，不擋 v0.19.0）。最終 rc 選另 1 部片重驗；「重新登入後也能播」要使用者操作，由 lead 安排。UX-NAV-GENRE-R2 的試驗 FAIL 已由 R3 處理（PR #585）。
 - 2026-12-24 DSN-AUDIO-PREF-R2（8af936d4）、DEF-DSN-IDENTITY-REFRESH（f72fd1ef）已 pick 到 `release/v0.19.0`。最終 rc 只差 UX-NAV-GENRE-R3（PR #585）。
+- 2026-12-24 v0.19.0-rc.3 出版（f72fd1ef，`docs/releases/v0.19.0-rc.3.md`），含 DSN-AUDIO-PREF-R2 與 DEF-DSN-IDENTITY-REFRESH。不是最終 rc：UX-NAV-GENRE-R3（PR #585）的審查判定送不出去（auto mode 擋下），coordinator 處理中。qa 可以用 rc.3 先試驗 DSN-AUDIO-PREF（CLI 路徑的預設音軌 log，Disney+ 要租約）與 DEF-DSN-IDENTITY-REFRESH，不是正式驗收。

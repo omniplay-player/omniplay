@@ -609,6 +609,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.set_in_list(id, add)
     }
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
+        self.gate()?;
+        self.inner.set_reminder(id, add)
+    }
     fn thumb_supported(&self) -> bool {
         self.inner.thumb_supported()
     }
@@ -793,6 +800,13 @@ impl Source for NetflixLogin {
     }
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Source::set_in_list(self.catalog()?.as_ref(), id, add)
+    }
+    /// No connect, no request: the bell is shown also before the first use (UX-REMIND).
+    fn remind_supported(&self) -> bool {
+        true
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
+        Source::set_reminder(self.catalog()?.as_ref(), id, add)
     }
     /// No connect, no request, as `list_supported` (UX-RATING-NF).
     fn thumb_supported(&self) -> bool {
@@ -1185,7 +1199,7 @@ mod tests {
         assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 1);
         // UX-NAV-MY: the pages need no login; the page gives the login error, no panic.
-        assert_eq!(nf.pages(), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My]);
+        assert_eq!(nf.pages(), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages]);
         assert_eq!(nf.page(NavPage::My, 5, 5), Err(PageError::Failed(CatalogError::NotLoggedIn("netflix"))));
         assert_eq!(n(), 1);
         // UX-MYLIST-NF: passed on to the catalog (the default would be "not supported").
@@ -1202,7 +1216,7 @@ mod tests {
         let n = || NET_CALLS.load(Ordering::SeqCst);
         let nf = NetflixLogin::start_with(false, connect_net).unwrap();
         assert_eq!(n(), 0);
-        assert_eq!(nf.pages(), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My], "UX-NAV-MY: no connect for the pages");
+        assert_eq!(nf.pages(), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages], "UX-NAV-MY: no connect for the pages");
         assert_eq!(n(), 0);
         assert_eq!(nf.home(5, 5).err(), Some(CatalogError::Network));
         assert_eq!(n(), 1);

@@ -255,6 +255,8 @@ pub struct FakeSource {
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
     /// Ids rated 讚 in the Netflix fake after a press (UX-RATING-NF). In memory only.
     thumbs: Mutex<HashSet<String>>,
+    /// The reminders set or taken off in this session, by title id (UX-REMIND). In memory only.
+    reminders: Mutex<HashMap<String, bool>>,
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
     /// catalog; the second read logs no request.
     modals: Mutex<HashSet<String>>,
@@ -270,6 +272,9 @@ pub struct FakeSource {
     /// The rows of the 最新熱門 page of the Netflix fake (UX-NAV-NEW, `latest.json`): the first
     /// `catalog::netflix_latest::CACHED_ROWS` come with the page, the others with one request.
     latest: Option<Vec<FakeRow>>,
+    /// The 按照語言瀏覽 page of the Netflix fake (UX-NAV-LANG, `languages.json`): the menus and the
+    /// lists. None: the page is the rows of its page file.
+    lang: Option<FakeLang>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
     /// The notifications of the Netflix fake (UX-NOTIFY, `FAKE_NOTIFICATIONS`). None: no file.
@@ -355,6 +360,18 @@ fn jid(v: &Value, k: &str) -> Option<String> {
 pub const FAKE_LATEST: &str = "latest.json";
 /// `GenreMore::page_id` of the rows after the first ones of the fake 最新熱門 page.
 const FAKE_LATEST_MORE: &str = "locos:fake";
+
+/// The 按照語言瀏覽 page of the Netflix fake (UX-NAV-LANG): the file `languages.json` of the format
+/// `{"current": <genre id>, "kinds": [{"id", "languages": [{"id", "name"}]}], "lists": {"<genre
+/// id>": [title ids]}}`. `current` is the genre of the first list; `kinds` are the genres of the 3
+/// kinds; a language without a `name` is not listed, as in the page.
+pub const FAKE_LANGUAGES: &str = "languages.json";
+
+struct FakeLang {
+    current: u64,
+    kinds: Vec<crate::netflix_lang::LangKind>,
+    lists: HashMap<u64, Vec<TitleRef>>,
+}
 
 /// The billboard and the 類型 menu of a fake genre page that is a top bar page (`FakeSource::feeds`).
 struct FakeFeed {
@@ -564,6 +581,9 @@ impl FakeSource {
                         links,
                         // UX-DETAIL-HERO (REQ-UX-084): a PNG drawn for the test, 600x160.
                         logo: img(t, "logo", FAKE_LOGO_W, FAKE_LOGO_H),
+                        // UX-REMIND: `"playable": false` is a title not out yet; `"in_remind_list"`.
+                        playable: t.get("playable").and_then(Value::as_bool),
+                        in_remind_list: t.get("in_remind_list").and_then(Value::as_bool),
                     })
                 },
             };
@@ -619,8 +639,9 @@ impl FakeSource {
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
         let latest = if service == ServiceId::Netflix && dir.join(FAKE_LATEST).exists() { Some(Self::home_rows(dir, FAKE_LATEST, &titles)?) } else { None };
+        let lang = if service == ServiceId::Netflix && dir.join(FAKE_LANGUAGES).exists() { Some(Self::load_lang(dir, &titles)?) } else { None };
         let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), thumbs: Mutex::new(HashSet::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), thumbs: Mutex::new(HashSet::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, lang, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -943,6 +964,65 @@ impl FakeSource {
         self.genre_batch_of(id, batch, "genre")
     }
 
+    /// `languages.json` (UX-NAV-LANG): the menus and the lists of the 按照語言瀏覽 page. A title the
+    /// fake does not have is an error.
+    fn load_lang(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<FakeLang> {
+        let v = read_json(dir, FAKE_LANGUAGES)?;
+        let current = ju64(&v, "current").ok_or_else(|| anyhow!("{FAKE_LANGUAGES}: no current"))?;
+        let kinds = v
+            .get("kinds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|k| {
+                let id = ju64(k, "id").ok_or_else(|| anyhow!("{FAKE_LANGUAGES}: a kind has no id"))?;
+                let languages = k
+                    .get("languages")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| Some(crate::catalog::Subgenre { id: ju64(l, "id")?, name: l.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty())?.to_string() }))
+                    .collect();
+                Ok(crate::netflix_lang::LangKind { id, languages })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut lists = HashMap::new();
+        for (genre, ids) in v.get("lists").and_then(Value::as_object).into_iter().flatten() {
+            let genre: u64 = genre.parse().map_err(|_| anyhow!("{FAKE_LANGUAGES}: list {genre} is no genre id"))?;
+            let mut items = Vec::new();
+            for id in ids.as_array().into_iter().flatten().filter_map(jid_value) {
+                items.push(titles.get(&id).ok_or_else(|| anyhow!("{FAKE_LANGUAGES}: unknown title {id}"))?.item.clone());
+            }
+            lists.insert(genre, items);
+        }
+        Ok(FakeLang { current, kinds, lists })
+    }
+
+    /// The 按照語言瀏覽 page of the Netflix fake (UX-NAV-LANG): the page file `page-languages.json`
+    /// is the page; `languages.json` gives the menus and the first cards, as the `falcorCache` of
+    /// `/browse/original-audio` does. One line for the page read (`[fake] languages page get
+    /// items=<n>`), as the one GET of the real catalog. Without the file or without the page file:
+    /// `Unsupported`. Failure window op: `page`.
+    fn feed_languages(&self) -> Result<crate::catalog::FeedPage, PageError> {
+        let (Some(l), true) = (&self.lang, self.pages.contains_key(&NavPage::Languages)) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let items: Vec<TitleRef> = l.lists.get(&l.current).into_iter().flatten().take(crate::netflix_lang::FIRST_LAST + 1).cloned().collect();
+        eprintln!("[fake] languages page get items={}", items.len());
+        Ok(crate::netflix_lang::first(crate::netflix_lang::LangPage { current: Some(l.current), kinds: l.kinds.clone(), items }))
+    }
+
+    /// The cards of genre `genre` from card `from` on: the Falcor request of the web page (`[fake]
+    /// languages falcor genre=<id> from=<n> to=<n> items=<n>`). `from` 0 is the first request of
+    /// a picked option (49 cards); the others have 48.
+    fn languages_more(&self, genre: u64, from: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        let l = self.lang.as_ref().ok_or_else(|| CatalogError::Api("languages: no such page".into()))?;
+        self.gate("page")?;
+        let (count, to) = if from == 0 { (crate::netflix_lang::FIRST_LAST + 1, crate::netflix_lang::FIRST_LAST) } else { (crate::netflix_lang::MORE_COUNT, from + crate::netflix_lang::MORE_COUNT - 1) };
+        let cards: Vec<TitleRef> = l.lists.get(&genre).into_iter().flatten().skip(from).take(count).cloned().collect();
+        eprintln!("[fake] languages falcor genre={genre} from={from} to={to} items={}", cards.len());
+        Ok(crate::netflix_lang::reply(genre, from, cards))
+    }
+
     /// The 最新熱門 page of the Netflix fake (UX-NAV-NEW): the page file `page-new.json` is the
     /// page; `latest.json` gives its rows, as the `falcorCache` of `/latest` and the Falcor
     /// request do. One line for the page read (`[fake] latest page get rows=<n>`), as the one GET
@@ -955,7 +1035,7 @@ impl FakeSource {
         eprintln!("[fake] latest page get rows={cached}");
         let more = (all.len() > cached).then(|| crate::catalog::GenreMore { page_id: FAKE_LATEST_MORE.into(), after: cached.to_string() });
         let rows = self.latest_rows(0, cached);
-        Ok(crate::catalog::FeedPage { page: crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more }, genres: Vec::new() })
+        Ok(crate::catalog::FeedPage { page: crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more }, genres: Vec::new(), lang: None })
     }
 
     /// The rows after the first ones of the 最新熱門 page: the Falcor request of the web page
@@ -1054,7 +1134,11 @@ impl Source for FakeSource {
 
     fn details(&self, id: &str) -> Res<Details> {
         self.gate("details")?;
-        self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))
+        let mut d = self.titles.get(id).map(|t| t.details.clone()).ok_or_else(|| CatalogError::Api(format!("no data for video {id}")))?;
+        if let Some(on) = self.reminders.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            d.extra.in_remind_list = Some(*on);
+        }
+        Ok(d)
     }
 
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
@@ -1234,6 +1318,27 @@ impl Source for FakeSource {
         Ok(add)
     }
 
+    /// The Netflix fake has reminders (UX-REMIND); the Disney+ fake has none.
+    fn remind_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Set the reminder of `id`, or take it off (UX-REMIND). In memory only. One line
+    /// `[fake] remind id=<id> add=<bool>` per call (one call is one request of a real catalog).
+    /// Failure window op: `remind`.
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        if !self.remind_supported() {
+            return Err(CatalogError::Api(crate::service::REMIND_UNSUPPORTED.into()));
+        }
+        self.gate("remind")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        self.reminders.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), add);
+        eprintln!("[fake] remind id={id} add={add}");
+        Ok(crate::service::Reminder { on: add, in_list: None })
+    }
+
     /// The Netflix fake has a rating (UX-RATING-NF); the Disney+ fake has none.
     fn thumb_supported(&self) -> bool {
         self.service == ServiceId::Netflix
@@ -1354,6 +1459,7 @@ impl Source for FakeSource {
             NavPage::Shows => crate::catalog::GENRE_SHOWS,
             NavPage::Movies => crate::catalog::GENRE_MOVIES,
             NavPage::New => return self.feed_latest(),
+            NavPage::Languages => return self.feed_languages(),
             _ => return Err(PageError::Unsupported),
         };
         if self.service != ServiceId::Netflix || !self.genres.contains_key(&id) {
@@ -1362,12 +1468,15 @@ impl Source for FakeSource {
         let mut page = self.genre_batch_of(id, 0, "page")?;
         let extra = self.feeds.get(&id);
         page.home.billboard = extra.and_then(|f| f.billboard.clone());
-        Ok(crate::catalog::FeedPage { page, genres: extra.map(|f| f.genres.clone()).unwrap_or_default() })
+        Ok(crate::catalog::FeedPage { page, genres: extra.map(|f| f.genres.clone()).unwrap_or_default(), lang: None })
     }
 
     fn genre_more(&self, more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
         if more.page_id == FAKE_LATEST_MORE {
             return self.latest_more();
+        }
+        if let Some((genre, from)) = crate::netflix_lang::parse_cursor(more) {
+            return self.languages_more(genre, from);
         }
         let id = more.page_id.strip_prefix("fake-genre-").and_then(|n| n.parse().ok()).ok_or_else(|| CatalogError::Api("genre: bad cursor".into()))?;
         self.genre_batch(id, more.after.parse().map_err(|_| CatalogError::Api("genre: bad cursor".into()))?)
@@ -1558,6 +1667,13 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_in_list(id, add)
     }
+    fn remind_supported(&self) -> bool {
+        self.inner.remind_supported()
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<crate::service::Reminder> {
+        self.gate("list")?;
+        self.inner.set_reminder(id, add)
+    }
     fn thumb_supported(&self) -> bool {
         self.inner.thumb_supported()
     }
@@ -1621,6 +1737,9 @@ pub enum Job {
     /// Rate `item` 讚 (`up`) or take the rating back (UX-RATING-NF, `Source::set_thumb`). Not in a
     /// lane, as `List`.
     Thumb { service: ServiceId, item: TitleRef, up: bool },
+    /// Set the reminder of `item` (`add`) or take it off (UX-REMIND, `Source::set_reminder`). As
+    /// `List`: not in a lane, one per press of the bell, in the slot of `List`.
+    Remind { service: ServiceId, item: TitleRef, add: bool },
     /// What the details page gets after its details (`Source::detail_more`): the trailer id
     /// (DEF-TRAILER-NOID) and the "類似影片" (UX-DETAIL-SIMILAR). Sent once the details are there.
     /// Its own lane; the generation of the details page.
@@ -1667,10 +1786,11 @@ impl Job {
             Job::PageUpdate { .. } => 12 + NavPage::ALL.len(),
             Job::Person { .. } => 13 + NavPage::ALL.len(),
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
+            Job::Thumb { .. } => 19 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
             Job::PageMore { .. } => 16 + NavPage::ALL.len(),
             Job::GridSet { .. } => 17 + NavPage::ALL.len(),
-            Job::Thumb { .. } => 18 + NavPage::ALL.len(),
+            Job::Remind { .. } => 18 + NavPage::ALL.len(),
         }
     }
 
@@ -1718,11 +1838,12 @@ impl Job {
             | Job::PageMore { service: s, .. }
             | Job::GridSet { service: s, .. }
             | Job::Current { service: s, .. }
+            | Job::Thumb { service: s, .. }
             | Job::Person { service: s, .. }
             | Job::Genre { service: s, .. }
             | Job::GenreMore { service: s, .. }
             | Job::List { service: s, .. }
-            | Job::Thumb { service: s, .. }
+            | Job::Remind { service: s, .. }
             | Job::PageUpdate { service: s, .. } => *s,
             Job::Details(k) | Job::Seasons(k) | Job::Episodes { season: k, .. } | Job::Similars(k) | Job::CardDetails(k) => k.service,
         }
@@ -1736,14 +1857,14 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } | Job::GridSet { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
-            Job::List { .. } | Job::Thumb { .. } => Slot::List,
+            Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Thumb { .. } | Job::CardDetails(_))
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1764,12 +1885,14 @@ pub enum Reply {
     /// The cards of a tab of a grid page (`Source::grid_set`).
     GridSet(Result<crate::disney_grid::GridSet, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
+    Thumb(Res<bool>),
     /// not older than 7 days.
     Expired(Option<Cached>),
     Current(Res<Vec<(String, CurrentEp)>>),
     /// Whether the title is in my list after the change (UX-MYLIST).
     List(Res<bool>),
-    Thumb(Res<bool>),
+    /// Whether the reminder is set after the change (UX-REMIND).
+    Remind(Res<crate::service::Reminder>),
     Similars(Res<crate::catalog::DetailMore>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
@@ -1813,6 +1936,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Thumb { item, up, .. } => Reply::Thumb(src.set_thumb(&item.id, *up)),
+        Job::Remind { item, add, .. } => Reply::Remind(src.set_reminder(&item.id, *add)),
         Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
@@ -1831,6 +1955,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Home(_) | Job::Relogin(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
+        Job::Thumb { .. } => Reply::Thumb(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
@@ -1839,7 +1964,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
-        Job::Thumb { .. } => Reply::Thumb(Err(e)),
+        Job::Remind { .. } => Reply::Remind(Err(e)),
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
         Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
@@ -2263,6 +2388,8 @@ pub struct DetailsState {
     pub auto_next: bool,
     /// The keyboard focus is on the 我的清單 button (`Tab`, UX-MYLIST): `Enter` presses it.
     pub list_focus: bool,
+    /// The keyboard focus is on the 提醒我 bell (`Tab`, UX-REMIND): `Enter` presses it.
+    pub remind_focus: bool,
     /// The keyboard focus is on the trailer item (`Tab`, UX-TRAILER-BTN): `Enter` plays it.
     pub trailer_focus: bool,
     /// Loaded for a direct play from the home page (DEF-PLAY-OPENS-DETAIL, lead decision 133):
@@ -2411,6 +2538,7 @@ pub struct Model {
     profile_wait: Vec<ServiceId>,
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
+    pub thumbs: home::Thumbs,
     added: Vec<ServiceId>,
     /// The top bar pages (UX-NAV-BAR, `browse_nav`).
     pub nav: NavState,
@@ -2422,7 +2550,8 @@ pub struct Model {
     pub card_meta: HashMap<TitleKey, Meta>,
     /// My list (UX-MYLIST, `browse_home`): the services that have one, the changes in flight.
     pub lists: Lists,
-    pub thumbs: home::Thumbs,
+    /// The 提醒我 bell state (UX-REMIND, `browse_remind`).
+    pub reminders: crate::browse_remind::Reminders,
     /// The details pages under the shown one, oldest first (UX-DETAIL-SIMILAR: a "類似影片" card
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
@@ -2532,6 +2661,7 @@ impl Model {
             ui_layout: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             play: None,
             notice: None,
+            thumbs: home::Thumbs::default(),
             play_only: crate::playguard::from_env(),
             play_first: None,
             next_failed: None,
@@ -2545,7 +2675,7 @@ impl Model {
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
-            thumbs: home::Thumbs::default(),
+            reminders: Default::default(),
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
@@ -2731,6 +2861,7 @@ impl Model {
         self.bump_key((Slot::List, Some(service)));
         self.lists.busy.retain(|k, _| k.service != service);
         self.thumbs.busy.retain(|k, _| k.service != service);
+        self.drop_reminders(service);
     }
 
     /// Drop every search reply in flight (search has one generation per service).
@@ -2795,13 +2926,14 @@ impl Model {
             (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
+            (Job::Thumb { service, item, up }, Reply::Thumb(r)) => self.thumb_done(service, item, up, r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::Page { service, kind }, Reply::PageFeed(r)) => self.feed_done(service, kind, r, now),
             (Job::Page { service, kind }, Reply::PageGrid(r)) => self.grid_done(service, kind, r, now),
             (Job::GridSet { service, kind, tab, after, .. }, Reply::GridSet(r)) => self.grid_set_done(service, kind, tab, after.is_some(), r, now),
-            (Job::PageMore { service, kind, .. }, Reply::Genre(r)) => self.feed_more_done(service, kind, r, now),
+            (Job::PageMore { service, kind, more }, Reply::Genre(r)) => self.feed_more_done(service, kind, &more, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::CardDetails(k), Reply::Card(r)) => self.card_details_done(k, r, now),
@@ -2810,7 +2942,7 @@ impl Model {
             (Job::GenreMore { service, serial, .. }, Reply::Genre(r)) => self.genre_more_done(service, serial, r, now),
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
-            (Job::Thumb { service, item, up }, Reply::Thumb(r)) => self.thumb_done(service, item, up, r, now),
+            (Job::Remind { service, item, add }, Reply::Remind(r)) => self.remind_done(service, item, add, r, now),
             (Job::Similars(k), Reply::Similars(mut r)) => {
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
@@ -4170,6 +4302,7 @@ impl Model {
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_menu.is_some()) => self.season_menu_enter(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.season_focus) => self.season_menu_open(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.card_focus.is_some()) => self.card_enter(now),
+            PageKind::Details if self.details.as_ref().is_some_and(|d| d.row_focus() && d.remind_focus) => self.details_remind_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.list_focus) => self.details_list_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.trailer_focus) => self.trailer_press(now),
             PageKind::Details if self.details.as_ref().is_some_and(|d| d.more_focus) => self.more_press(now),
@@ -4509,6 +4642,7 @@ impl Model {
             own_current: None,
             auto_next: false,
             list_focus: false,
+            remind_focus: false,
             trailer_focus: false,
             direct,
             similar: crate::browse_similar::Similars::NotAsked,
@@ -4575,7 +4709,7 @@ impl Model {
                     return;
                 }
                 // The button row first (REQ-UX-079): on 我的清單, or no season to switch.
-                if d.list_focus || d.seasons.len() < 2 {
+                if d.list_focus || d.remind_focus || d.seasons.len() < 2 {
                     self.details_side(dir, now);
                     return;
                 }
@@ -4884,6 +5018,7 @@ impl Line {
 /// its section; a section without rows has a status line.
 pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
+    let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
     for (si, sec) in h.sections.iter().enumerate() {
@@ -4905,6 +5040,10 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
         for l in lines {
             all.push((l, y));
             y += l.height(m);
+            // The language page (UX-NAV-LANG): room under its 2 buttons for an open card.
+            if grid && matches!(l, Line::Title(_)) {
+                y += crate::netflix_lang::head_gap(h.grid_h);
+            }
         }
     }
     all
@@ -5146,7 +5285,7 @@ fn start_work(
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
-            "無法開始下載影片。請檢查網路後重新播放。".to_string()
+            crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
         })?;
         if start_s > 0 {
             view.seek(f64::from(start_s));
@@ -5816,6 +5955,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 // My list (UX-MYLIST): no request.
                 if s.source.list_supported() {
                     model.lists.supported.insert(*id);
+                }
+                // The 提醒我 bell (UX-REMIND): no request.
+                if s.source.remind_supported() {
+                    model.reminders.supported.insert(*id);
+                    model.home.head.remind.insert(*id);
                 }
                 // 讚 (UX-RATING-NF): no request.
                 if s.source.thumb_supported() {
@@ -8124,6 +8268,9 @@ impl App {
             }
             return;
         }
+        // The grid page (UX-NAV-LANG): its cards are rows of as many cards as the window shows.
+        self.model.home.vis_cols = home::card_size(area.width()).1;
+        self.model.lang_sync();
         let h = &mut self.model.home;
         h.view_h = area.height();
         // 16:9 cards from the band table, the next one partly in view at the right end
@@ -8174,7 +8321,7 @@ impl App {
                 Some(Focus::Billboard(b)) => Some(b),
                 _ => None,
             };
-            pressed = home::draw_billboard(ui, area, r, bb, tex, focus);
+            pressed = home::draw_billboard(ui, area, r, bb, tex, focus, self.model.billboard_remind());
         }
         let mut clicked = None;
         let mut retry = false;
@@ -8185,6 +8332,9 @@ impl App {
         // The 類型 button of a 節目 or 電影 page, and what the click on it or its menu did.
         let mut genre_btn: Option<(ServiceId, Rect)> = None;
         let mut genre_toggle = None;
+        // The 2 buttons of the 按照語言瀏覽 page, and the click on one of them.
+        let mut lang_btns: Vec<(crate::netflix_lang::Which, Rect)> = Vec::new();
+        let mut lang_toggle = None;
         // The tab bar of a grid page (UX-NAV-DSN-GRID): the tab clicked, where the bar moved to,
         // and the layout line.
         let mut grid_hit: Option<(ServiceId, usize)> = None;
@@ -8206,6 +8356,24 @@ impl App {
                     if self.model.nav.tab == Some(NavPage::Genre) {
                         let name = self.model.links.genre_name().unwrap_or_default();
                         p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0 - 8.0), Align2::LEFT_CENTER, name, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        continue;
+                    }
+                    // The 按照語言瀏覽 page (UX-NAV-LANG): the heading and 2 menu buttons.
+                    if let Some(lang) = self.model.lang_view() {
+                        use crate::netflix_lang::Which;
+                        let cy = y + SECTION_H / 2.0 - 8.0;
+                        let label = self.model.nav.tab.map_or("", NavPage::label);
+                        let r = p.text(Pos2::new(area.left() + edge, cy), Align2::LEFT_CENTER, label, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        let [kb, lb] = crate::netflix_lang::button_rects(r.right(), cy);
+                        for (which, b, any) in [(Which::Kind, kb, !lang.kinds.is_empty()), (Which::Language, lb, !lang.languages().is_empty())] {
+                            if any {
+                                let open = lang.menu.map(|m| m.0) == Some(which);
+                                if crate::netflix_lang::draw_button(ui, b, lang.label(which), open, which.name()).clicked() {
+                                    lang_toggle = Some(which);
+                                }
+                                lang_btns.push((which, b));
+                            }
+                        }
                         continue;
                     }
                     // The 電影 and 影集 pages of a service that gives grid pages (UX-NAV-DSN-GRID):
@@ -8431,6 +8599,47 @@ impl App {
         }
         if let Some(line) = genre_line {
             self.layout("genre", line);
+        }
+        // The open menu of the 按照語言瀏覽 page, over the cards (UX-NAV-LANG).
+        let mut lang_pick = None;
+        let mut lang_close = false;
+        let mut lang_line = None;
+        if let Some(lang) = self.model.lang_view() {
+            let rect = |w: crate::netflix_lang::Which| lang_btns.iter().find(|(x, _)| *x == w).map(|(_, r)| *r);
+            if self.layout_log {
+                let f = |r: Option<Rect>| r.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height()));
+                let items: Vec<String> = lang.menu.and_then(|(w, _)| rect(w).map(|b| (0..lang.names(w).len()).map(|i| crate::browse_feed::item_rect(b, i)).map(|r| f(Some(r))).collect())).unwrap_or_default();
+                lang_line = Some(format!(
+                    "[ui] layout lang kind={} language={} open={} items={} cards={} cols={vis}",
+                    f(rect(crate::netflix_lang::Which::Kind)),
+                    f(rect(crate::netflix_lang::Which::Language)),
+                    lang.menu.map_or("none", |m| m.0.name()),
+                    items.join(";"),
+                    lang.items.len()
+                ));
+            }
+            if let Some((which, hl)) = lang.menu
+                && let Some(b) = rect(which)
+            {
+                let shown = if which == crate::netflix_lang::Which::Kind { Some(lang.kind) } else { lang.language };
+                match crate::netflix_lang::draw_menu(ui, b, &lang.names(which), hl, shown) {
+                    Some(crate::browse_feed::MenuHit::Pick(i)) => lang_pick = Some((which, i)),
+                    Some(crate::browse_feed::MenuHit::Close) => lang_close = true,
+                    None => {}
+                }
+            }
+        }
+        if let Some(line) = lang_line {
+            self.layout("lang", line);
+        }
+        if let Some(w) = lang_toggle {
+            self.model.lang_menu_toggle(w, now);
+        }
+        if let Some((w, i)) = lang_pick {
+            self.model.lang_pick(w, i, now);
+        }
+        if lang_close && lang_pick.is_none() && lang_toggle.is_none() {
+            self.model.lang_menu_close("click", now);
         }
         if let Some(line) = grid_line {
             self.layout("grid", line);
@@ -9019,6 +9228,14 @@ impl eframe::App for App {
                         let line = format!("[ui] mylist details id={} button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", d.key.id, l.button.name(), if l.focused { "mylist" } else { "play" }, r.left(), r.top(), r.width(), r.height());
                         self.layout("mylist-details", line);
                     }
+                    if self.layout_log
+                        && let Some(l) = shown.remind
+                    {
+                        // The 提醒我 bell (UX-REMIND): its state, the keyboard focus, its place. No id.
+                        let r = l.rect;
+                        let line = format!("[ui] remind details button={} focus={} rect={:.0},{:.0},{:.0},{:.0}", l.button.name(), if l.focused { "remind" } else { "other" }, r.left(), r.top(), r.width(), r.height());
+                        self.layout("remind-details", line);
+                    }
                 }
             });
             self.sync_profiles(now);
@@ -9401,6 +9618,43 @@ mod tests {
 
     fn fixtures() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
+    }
+
+    /// `Job::kind` is different for every kind of job (the lanes and the generations use it):
+    /// UX-REMIND and UX-NAV-GENRE each took the next value once.
+    #[test]
+    fn job_kinds_are_unique() {
+        let (s, k) = (ServiceId::Netflix, NavPage::ALL[0]);
+        let item = TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let row = Row { rank: 0, id: RowId { generation: 0, list_id: String::new() }, context: String::new(), name: String::new(), length: 0, items: Vec::new() };
+        let more = || crate::catalog::GenreMore { page_id: String::new(), after: String::new() };
+        let key = || TitleKey::new(s, "1");
+        let jobs = vec![
+            Job::Home(s),
+            Job::Row { service: s, index: 0, row: row.clone(), from: 0 },
+            Job::Details(key()),
+            Job::Seasons(key()),
+            Job::Episodes { season: key(), from: 0 },
+            Job::Search { service: s, term: String::new() },
+            Job::Relogin(s),
+            Job::PageRow { service: s, kind: k, index: 0, row, from: 0 },
+            Job::Page { service: s, kind: k },
+            Job::PageMore { service: s, kind: k, more: more() },
+            Job::GridSet { service: s, kind: k, tab: 0, set: crate::disney_grid::GridSetRef { id: String::new(), params: Vec::new() }, after: None },
+            Job::Current { service: s, ids: Vec::new() },
+            Job::List { service: s, item: item.clone(), add: true },
+            Job::Remind { service: s, item, add: true },
+            Job::Similars(key()),
+            Job::CardDetails(key()),
+            Job::PageUpdate { service: s, event: PageEvent::ExitPlayer },
+            Job::Person { service: s, id: 1, serial: 0 },
+            Job::Genre { service: s, id: 1, serial: 0 },
+            Job::GenreMore { service: s, more: more(), serial: 0 },
+        ];
+        let mut kinds: Vec<usize> = jobs.iter().map(Job::kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds.len(), jobs.len(), "{kinds:?}");
     }
 
     fn fake() -> FakeSource {

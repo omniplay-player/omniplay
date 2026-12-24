@@ -13,6 +13,8 @@
 //!   docs/ux-flow/research-nav.md section 6).
 //! - My list (UX-MYLIST, REQ-UX-007): `Source::list_supported` and `Source::set_in_list`. A
 //!   service without them shows no 我的清單 button.
+//! - Reminder (UX-REMIND, REQ-UX-082): `Source::remind_supported` and `Source::set_reminder`. A
+//!   service without them shows no 提醒我 bell.
 
 use crate::catalog::{CatalogError, Details, Episode, Home, Page, Row, RowOutcome, Season, TitleRef};
 
@@ -59,6 +61,18 @@ pub enum PageUpdate {
 
 /// The error of the default `Source::set_in_list` (the service has no my list).
 pub const LIST_UNSUPPORTED: &str = "my list: not supported by this service";
+
+/// The answer of `Source::set_reminder` (UX-REMIND).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reminder {
+    /// The reminder is set after the call (`isInRemindMeList`).
+    pub on: bool,
+    /// The title is in my list after the call (`isInPlaylist`), when the answer says.
+    pub in_list: Option<bool>,
+}
+
+/// The error of the default `Source::set_reminder` (the service has no reminders).
+pub const REMIND_UNSUPPORTED: &str = "reminder: not supported by this service";
 
 /// The error of the default `Source::set_thumb` (the service has no rating).
 pub const THUMB_UNSUPPORTED: &str = "thumb rating: not supported by this service";
@@ -381,6 +395,18 @@ pub trait Source: Send + Sync {
     fn set_in_list(&self, _id: &str, _add: bool) -> Res<bool> {
         Err(CatalogError::Api(LIST_UNSUPPORTED.into()))
     }
+    /// The service can set a reminder for a title that is not out yet (UX-REMIND, REQ-UX-082).
+    /// Sends no request. False: no 提醒我 bell. Default: false. A wrapper of another `Source`
+    /// must pass this on.
+    fn remind_supported(&self) -> bool {
+        false
+    }
+    /// Set the reminder of title `id` (`add`) or take it off: one request, sent only when the
+    /// user presses the bell. Returns the state after the call. Default: an
+    /// error (`REMIND_UNSUPPORTED`), no request. A wrapper of another `Source` must pass this on.
+    fn set_reminder(&self, _id: &str, _add: bool) -> Res<Reminder> {
+        Err(CatalogError::Api(REMIND_UNSUPPORTED.into()))
+    }
     /// The service can rate a title 讚 (UX-RATING-NF, REQ-UX-008). Sends no request. False: the
     /// browse pages show no 讚 button. Default: false. A wrapper of another `Source` must pass
     /// this on.
@@ -519,6 +545,14 @@ mod tests {
         assert!(!NoProfiles.list_supported());
         for add in [true, false] {
             assert_eq!(NoProfiles.set_in_list("1", add), Err(CatalogError::Api(LIST_UNSUPPORTED.into())));
+        }
+    }
+
+    #[test]
+    fn default_reminder_unsupported() {
+        assert!(!NoProfiles.remind_supported());
+        for add in [true, false] {
+            assert_eq!(NoProfiles.set_reminder("1", add), Err(CatalogError::Api(REMIND_UNSUPPORTED.into())));
         }
     }
 

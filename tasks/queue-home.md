@@ -20,6 +20,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 15 | TD-ORG-PATHS | swe | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | 移回 `tasks/queue-local.md` 第 33 列（決定 194，派 mxl） | #655 | #648 PASS |
 | 17 | TD-MERGE-QUEUE | swe | 移回 `tasks/queue-local.md` 第 41 列（決定 194，派 mxl） | #666 | #664 合併、#648 PASS |
+| 18 | X1-WIN-SLEEP-TEST | win-lead | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

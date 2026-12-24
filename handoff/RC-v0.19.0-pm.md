@@ -84,3 +84,4 @@
 - 2026-12-24 X1-windows-play rc.4 實機（win-lead，22:08）：部分通過。lead 裁定 (5) PASS（#534），sa 改 REQ-XPL-034 (5) 為「cookie 的值」（3adb58c6）。等補測 (1)、(2) 與 qa 的 (3) Linux 60 秒；(4)、(6) profiles 的處理等 lead。補齊後 pm 判定，再通知 platform-merge promote。
 - 2026-12-24 qa 報告 0d8b9858：(3) 含 Linux 無 E123 PASS；(6) level 與 size PASS，profiles 不能判定；(1)(2)(4) 未測；(5) lead 已裁定 PASS（報告待改）。pm：還不能判定，等補測 (1)(2)(6) 與 lead 對 (4) 的決定（#534 留言）。
 - 2026-12-24 qa a4dd33c2：(5) 改 PASS，3 個搜尋結果寫進報告與 #534。`NetflixId=` 字面筆數與 (6) profiles 由 win-lead 補測時交回。仍等 (1)(2)(6) 與 lead 對 (4) 的決定。
+- 2026-12-24 lead（#534）：(6) 判 PASS（單元測試 `windows_client_values`、rc.4 CI）；(4) 列 v0.19.0 例外，補測 X1-WIN-SLEEP-TEST（#672，0.20.0），changelog「未驗證的項目」已加。X1-windows-play 只等 (1)、(2) 補測。

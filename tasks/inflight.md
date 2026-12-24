@@ -57,7 +57,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | #706 | 已開 PR，待 platform 審查（基底 #696 分支；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
 | 本機 | `w1A:pYV` | swe-336 | Y-PLAY-SABR | #703 | #707 | review FAIL 退回（start 失敗時 provider 洩漏，lead 定修法），platform 已 --resume | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
 | 本機 | （已關） | swe-337 | Y-PLAY | #702 | #708 | 已更新（PLAYER_JS_URL 由輔助程序交回，刪 iframe_api），待 platform 審查；讀真網頁由 qa 實測 | 6ff5a16c-5ff8-465f-90b7-6752e63f8c9b |
-| 本機 | `w1A:pYR` | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | #710 | CI 失敗退回（既有測試 any_request_not_logged_in_marks_the_section），review 未開，platform 已 --resume | 09a999f9-9a58-4f6a-accc-362dece8a58e |
+| 本機 | （已關） | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | #710 | CI 修正已推（既有測試 2 處沒設展開中卡片，斷言未放寬），待 platform 審查 | 09a999f9-9a58-4f6a-accc-362dece8a58e |
 | 本機 | （已關） | swe-339 | Y-CATALOG | #700 | #711 | 已開 PR，待 platform 審查（基底 Y-LOGIN；browse.rs 只加 1 個 match 分支；播放清單 browseId 暫用猜測值，待 T 觀察） | 1b6f2347-1df8-400a-a076-6a54001b5c41 |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

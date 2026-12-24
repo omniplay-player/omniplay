@@ -51,6 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
+- py 名額空出時依序派：X1-WIN-RELEASE-EXE #628、X1-WIN-INSTALL-DOC #638（都基底 `origin/X1-WIN-PKG`，決定 186）→ TD-REREVIEW-WARN #636（基底 `origin/TD-AUTOFLOW-TOOLS`）→ TD-CI-REGRESS-NOCDM #634。
 
 ### home 的租約票（lead，2026-12-24）
 

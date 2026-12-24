@@ -38,15 +38,15 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
 | 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
 | 24 | X1-WIN-PKG | swe | Merged（133bce37） | #624 | — |
-| 25 | X1-WIN-INSTALL-DOC | py | 進行中（swe-292，py，基底 origin/X1-WIN-PKG，已在 main 133bce37） | #638 | #624 |
+| 25 | X1-WIN-INSTALL-DOC | py | Merged（ac6d23ec） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
-| 27 | X1-WIN-RELEASE-EXE | py | 進行中（swe-291，py，基底 origin/X1-WIN-PKG） | #628 | #624 |
+| 27 | X1-WIN-RELEASE-EXE | py | Merged（afaf612e） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | 進行中（swe-294，py，基底 origin/main，含 X1-WIN-RELEASE-EXE） | #645 | #641 PASS |
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |
+| 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD（#633）合併；#628 已合併。issue 待開 | 待開 | #633 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |

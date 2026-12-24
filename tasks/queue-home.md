@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | ready（擋 0.20.0 切線，home 線最優先）| #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 補測 (1)、(2)：今晚 22:00 後 coordinator 發 30 分鐘票（lead，#534）。(4) 列 v0.19.0 例外，見第 18 列 | #534 | — |
 | 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
@@ -13,7 +14,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 5 | TD-WIN-PLAY-VERIFY | swe | `src/platform/windows/mf*.rs` | PR #631 審查中 | #529 | — |
 | 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked: #575 合併（同一段供給程式） | #625 | #575 |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked: #575 合併（同一段供給程式）。0.21.0（rc0200-min-set） | #625 | #575 |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
@@ -25,12 +26,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
-| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：本機線的 DEF-WIN-PKG-DEMO（#687）review PASS 後從 `origin/DEF-WIN-PKG-DEMO` 開工（同改 `build.yml` 的 windows job；它本身從 #679 的分支開工） | #673 | #687 PASS |
+| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：本機線的 DEF-WIN-PKG-DEMO（#687）review PASS 後從 `origin/DEF-WIN-PKG-DEMO` 開工（同改 `build.yml` 的 windows job；它本身從 #679 的分支開工）。0.21.0 | #673 | #687 PASS |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | blocked：技術段落已齊。#684（UX-MERGED-LIST，本機線）同改 `browse_details.rs`、`browse.rs`、`gen-disney.py`，review PASS 後從 `origin/UX-MERGED-LIST` 開工（決定 192 第 4 點）。0.21.0 | #686 | #684 PASS |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
-| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | ready（0.20.0；winni 驗收由 win-lead） | #692 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

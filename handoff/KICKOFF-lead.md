@@ -3307,3 +3307,18 @@ lead 重啟後的步驟（取代對話記憶）：
 1. 讀 `tasks/inflight.md`、`tasks/queue-*.md` 中狀態是「需 lead」的項目。
 2. `gh issue list --label status:review`、`gh pr list`：只處理高風險 PR 的審查重點。
 3. 讀 `wt/lead-build/` 中最新的 `*-req.md`、`*-lead.md`，處理沒有 Reply 的檔。
+
+**決定 185：worktree 的 target 占滿 /home（2026-12-24，/home 剩 19 GB）**
+
+每個 worktree 各有一份 6～8 GB 的 debug target。
+
+1. **不共用 `CARGO_TARGET_DIR`。** 原因：
+   - cargo 對同一個 target 目錄加鎖，2 個 worktree 同時 build 會互相等待，等於少 1 個名額。
+   - 不同分支輪流 build 同一個 target，會反覆重編，也出過拿到舊執行檔的錯（見 lead 的記憶「Build from fixed commit」）。
+   - 編譯快取已經有 sccache，重建的成本不高。
+2. **只有正在工作的 worktree 保留 target：**
+   - 作者開 PR、tab 關掉時，coordinator 刪掉這個 worktree 的 `target/`（worktree 保留）。退回修正時用 `--resume` 開回，重新 build。
+   - home 修的 PR（本機 worktree 不再 build）同樣刪掉。
+   - platform 合併並清 worktree 時照舊整個刪掉。`platform-merge` 保留。
+3. **縮小 debug target：** TD-DEV-PROFILE-SIZE。`Cargo.toml` 加 `[profile.dev] debug = "line-tables-only"` 與 `[profile.dev.package."*"] debug = false`。backtrace 仍有行號。預估每份 target 小一半以上，PR 內文附改前改後的 `du -sh target`。
+4. 刪 target 只用絕對路徑或 `"${W:?}"/target`，不刪 `target` 以外的東西。

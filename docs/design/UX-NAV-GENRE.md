@@ -78,16 +78,16 @@ Netflix 的這 2 頁只送網頁版的 3 種 GraphQL 請求（決定 74）：
 | 時機 | 請求 | `variables` 的鍵 |
 |---|---|---|
 | 開頁 | `GetBrowsePage`（`45fea3f2-7662-4ecc-ad63-df2167acba79`） | `categoryId`（字串）、`pageSize` 40、`sectionCount` 8、`carouselPageSize`、`sectionsAfterCursor`（null）與圖片參數（和 `FetchMoreSections` 的常數相同） |
-| 開頁 | `GetGenreSubgenres`（`563f7889-6145-41c4-a335-d3928c9edabd`） | `categoryFilter` |
+| 開頁 | `GetGenreSubgenres`（`563f7889-6145-41c4-a335-d3928c9edabd`） | `options`（`aroGalleryEnabled`: true、`categoryFilter`: `["genre-<id>"]`） |
 | 往下捲 | `FetchMoreSections`（`23353d4c-804d-4494-8461-d534c2761004`） | `pageId`、`sectionsAfterCursor`、`sectionCount`、`pageSize`、`carouselPageSize` |
 
 加上排內片子的 Falcor `videos` 請求（和類型頁相同，標題與海報）。
 
 - 載入更多：每個 Netflix 區段在畫面上的排接近最後 1 排時送 1 次 `FetchMoreSections`（`feed_check`），一次 1 個請求，新的排接在下面。回應的 `hasNextPage` 是 false 之後不再送。失敗：保留現有的排，不再送，log 1 行。
 - `GetGenreSubgenres` 失敗：沒有「類型」按鈕，頁面照常，log 1 行（`[catalog] genre subgenres failed`）。
-- `categoryId` 是 `genre-<genreId>`（決定 174，DEF-GENRE-CATEGORYID #548），用 `catalog_pinot::genre_category_id`，不送 `GetGenreUnifiedEntityId`。`GetGenreSubgenres` 的 `categoryFilter` 也用這個字串 **[不確定]**。
-- 電影的類型 id 是 34399 **[不確定]**：qa 沒有記錄電影頁的網址。qa 實測時對照網址，`catalog.rs` 的 `GENRE_MOVIES` 一處可改。
-- `GetGenreSubgenres` 的 `categoryFilter` 值是 `categoryId` 字串 **[不確定]**（qa 只記錄了鍵）。回應的形狀 **[不確定]**：程式取 `data` 底下每個有數字 `genreId` 與名稱（`name`、`displayName`、`title`、`displayString`）的物件，依文件順序，每個 id 一次（`parse_subgenres`）。qa 實測時對照 log 的 `genre subgenres n=<數目>`。
+- `categoryId` 是 `genre-<genreId>`（決定 174，DEF-GENRE-CATEGORYID #548），用 `catalog_pinot::genre_category_id`，不送 `GetGenreUnifiedEntityId`。`GetGenreSubgenres` 的 `variables` 是 `{"options":{"aroGalleryEnabled":true,"categoryFilter":["genre-<id>"]}}`，和網頁版逐字相同（`docs/qa/NF-OBS-GENREID.md`）。
+- 電影的類型 id 是 34399（`docs/qa/NF-OBS-GENREID.md` 確認）。`catalog.rs` 的 `GENRE_MOVIES` 一處可改。
+- `GetGenreSubgenres` 的回應的形狀 **[不確定]**：程式取 `data` 底下每個有數字 `genreId` 與名稱（`name`、`displayName`、`title`、`displayString`）的物件，依文件順序，每個 id 一次（`parse_subgenres`）。qa 實測時對照 log 的 `genre subgenres n=<數目>`。
 - log 只有數目，沒有類型名稱、id、游標：`page=shows ready ms=… rows=<n> more=<yes|no> genres=<n>`、`page=shows more`、`page=shows more ready rows=<n> total=<n>`、`menu=genre open items=<n>`、`menu=genre pick index=<i>`。
 
 ## 5. 選類型與返回

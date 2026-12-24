@@ -62,6 +62,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-340 | UX-WINDOW-STATE | #688 | #712 | 已更新（F1：行程內共用 1 份 Core，全螢幕記錄不再被蓋掉），待 platform 重審；Windows 實測由 win-lead | c5fb8db6-d370-488f-9765-99220cf1df7c |
 | 本機 | （已關） | swe-341 | Y-PLAY-WIRE | #709 | #713 | 已開 PR，待 platform 審查（review 前 lead 寫審查重點；regress 由 platform-merge 跑；qa 實測等 U2） | 2cc67d5f-7931-442b-9e7f-672292c24c47 |
 | 本機 | `w1A:pZ7` | swe-342 | Y-CATALOG-NEXT | #714 | — | 進行中（cargo，基底 origin/Y-CATALOG） | 6493aafb-4791-4cde-8732-80c396b66432 |
-| 本機 | （已關） | design-343 | Y-UI | #715 | #716 | 已更新（拿掉環境變數，client_version 固定 None；已 merge origin/UX-WINDOW-STATE，無衝突），待 platform 審查；真實帳號實測等 Y-CLIENT-INFO | 53958b6d-f50b-42db-8a9a-76f82f89746e |
+| 本機 | `w1A:pZC` | design-343 | Y-UI | #715 | #716 | CI 失敗退回（windows：測試路徑寫死 /），review 未開，platform 已 --resume | 53958b6d-f50b-42db-8a9a-76f82f89746e |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

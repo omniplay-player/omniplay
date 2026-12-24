@@ -847,6 +847,24 @@ pub mod about {
     pub const MORE_RING_RADIUS: f32 = 2.0;
 }
 
+/// The 類型 menu of the 節目 and 電影 pages (UX-NAV-GENRE, `docs/design/UX-NAV-GENRE.md` 3).
+pub mod genre_menu {
+    /// The button: its size, and the space between the heading and the button.
+    pub const BTN_W: f32 = 104.0;
+    pub const BTN_H: f32 = 32.0;
+    pub const BTN_GAP: f32 = 24.0;
+    /// The label of the button, in the font of the top bar.
+    pub const FONT: f32 = 16.0;
+    /// The menu: the space under the button, the size of an item, the items in a column. More
+    /// items start a new column to the right.
+    pub const MENU_GAP: f32 = 6.0;
+    pub const ITEM_W: f32 = 200.0;
+    pub const ITEM_H: f32 = 36.0;
+    pub const COL_ITEMS: usize = 12;
+    /// The space between the menu panel and its items.
+    pub const PAD: f32 = 4.0;
+}
+
 /// The person page (UX-DETAIL-LINKS, `docs/design/UX-DETAIL-LINKS.md` 3).
 pub mod person {
     /// The heading (the person's name): space above, font, line height, space under.

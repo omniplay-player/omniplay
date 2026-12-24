@@ -113,7 +113,8 @@ struct GenreEntry {
 pub struct Links {
     serial: u64,
     /// The click whose request is in flight: its serial and the title of the details page.
-    pending: Option<(u64, crate::service::TitleKey)>,
+    /// Without a title (None): the click is a pick of the 類型 menu of a 節目 or 電影 page.
+    pending: Option<(u64, Option<crate::service::TitleKey>)>,
     /// The name of the clicked link: the heading of the genre page. Never logged.
     pending_name: String,
     pub persons: Vec<PersonState>,
@@ -170,7 +171,7 @@ impl Model {
         self.links.pending_name = name;
         self.links.serial += 1;
         let serial = self.links.serial;
-        self.links.pending = Some((serial, key.clone()));
+        self.links.pending = Some((serial, Some(key.clone())));
         self.bump(crate::browse::Slot::Link);
         self.links.pressed = Some(link);
         self.log(now, format!("details link kind={} index={i}", link.kind.name()));
@@ -179,6 +180,20 @@ impl Model {
             LinkKind::Person => self.send(Job::Person { service, id: link.id, serial }, false),
             LinkKind::Genre | LinkKind::Mood => self.send(Job::Genre { service, id: link.id, serial }, false),
         }
+    }
+
+    /// A genre picked in the 類型 menu of a 節目 or 電影 page (UX-NAV-GENRE): its page is asked
+    /// for, and opens when the reply is there, as the page of a genre link (`genre_done`). The
+    /// page the menu is on stays until then.
+    pub(crate) fn link_menu_genre(&mut self, service: ServiceId, id: u64, name: String, now: Instant) {
+        self.links.pending_name = name;
+        self.links.serial += 1;
+        let serial = self.links.serial;
+        self.links.pending = Some((serial, None));
+        self.bump(crate::browse::Slot::Link);
+        self.links.pressed = Some(PageLink { kind: LinkKind::Genre, id });
+        self.log(now, "menu genre link");
+        self.send(Job::Genre { service, id, serial }, false);
     }
 
     /// `Enter` on the focused link of the details page (REQ-UX-087 (5)).
@@ -205,9 +220,12 @@ impl Model {
 
     /// The click is still the last one, and the details page it came from is the page.
     fn link_pending(&mut self, serial: u64, service: ServiceId) -> bool {
-        let ok = matches!(&self.links.pending, Some((s, k)) if *s == serial && k.service == service)
-            && self.page() == PageKind::Details
-            && self.details.as_ref().is_some_and(|d| self.links.pending.as_ref().is_some_and(|(_, k)| d.key == *k));
+        let ok = match &self.links.pending {
+            Some((s, Some(k))) if *s == serial => k.service == service && self.page() == PageKind::Details && self.details.as_ref().is_some_and(|d| d.key == *k),
+            // A pick of the 類型 menu: the 節目 or 電影 page it was picked on is still the page.
+            Some((s, None)) if *s == serial => self.stack.len() == 1 && crate::browse_feed::is_feed_tab(self.nav.tab) && self.home.head.feeds.contains_key(&service),
+            _ => false,
+        };
         if ok {
             self.links.pending = None;
         }

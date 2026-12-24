@@ -47,14 +47,14 @@ pub struct Link {
 }
 
 /// One stream to feed to the engine.
-struct Stream {
-    url: String,
-    init: Vec<u8>,
-    index: SegIndex,
+pub(super) struct Stream {
+    pub(super) url: String,
+    pub(super) init: Vec<u8>,
+    pub(super) index: SegIndex,
 }
 
 impl Stream {
-    fn load(agent: &ureq::Agent, url: &str, sidx: Option<(u64, u32)>) -> Result<Stream> {
+    pub(super) fn load(agent: &ureq::Agent, url: &str, sidx: Option<(u64, u32)>) -> Result<Stream> {
         let (init, index) = seek_index::load(agent, url, sidx)?;
         Ok(Stream { url: url.to_string(), init, index })
     }
@@ -84,7 +84,7 @@ impl Stream {
 }
 
 /// `avc1.PPCCLL` from the `avcC` box of an H.264 init segment.
-fn avc_codec(init: &[u8]) -> Result<String> {
+pub(super) fn avc_codec(init: &[u8]) -> Result<String> {
     let at = init.windows(4).position(|w| w == b"avcC").context("no avcC in the video init segment")?;
     let b = init.get(at + 5..at + 8).context("short avcC")?;
     Ok(format!("avc1.{:02X}{:02X}{:02X}", b[0], b[1], b[2]))
@@ -92,7 +92,7 @@ fn avc_codec(init: &[u8]) -> Result<String> {
 
 /// The `cenc` init data: the PlayReady `pssh` of the init segment, else the manifest's
 /// `drmHeader` (a `pssh` box, or a PlayReady Object).
-fn init_data(init: &[u8], header: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn init_data(init: &[u8], header: &[u8]) -> Result<Vec<u8>> {
     if let Some(p) = mfdash::playready_pssh(init).or_else(|| mfdash::playready_pssh(header)) {
         return Ok(p);
     }

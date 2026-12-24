@@ -9,6 +9,7 @@ pub mod browse;
 pub mod browse_anim;
 pub mod browse_details;
 pub mod browse_external;
+pub mod browse_feed;
 pub mod browse_home;
 pub mod browse_links;
 pub mod browse_nav;

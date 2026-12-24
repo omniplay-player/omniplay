@@ -833,6 +833,54 @@ pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize)
     .to_string()
 }
 
+pub(crate) const SUBGENRES_OPERATION: &str = "GetGenreSubgenres";
+pub(crate) const SUBGENRES_ID: &str = "563f7889-6145-41c4-a335-d3928c9edabd";
+pub(crate) const SUBGENRES_VERSION: u32 = 102;
+
+/// JSON body of a `GetGenreSubgenres` request for `category_id` (UX-NAV-GENRE, the 類型 menu of
+/// the 節目 and 電影 pages). The one variable is `categoryFilter`, as the web UI; its value is the
+/// `categoryId` string **[不確定]** (qa recorded the key, not the value).
+pub(crate) fn subgenres_body(category_id: &str) -> String {
+    json!({
+        "operationName": SUBGENRES_OPERATION,
+        "variables": {"categoryFilter": category_id},
+        "extensions": {"persistedQuery": {"id": SUBGENRES_ID, "version": SUBGENRES_VERSION}}
+    })
+    .to_string()
+}
+
+/// The genres of a `GetGenreSubgenres` answer: every object under `data` with a numeric
+/// `genreId` and a name (`name`, else `displayName`, `title` or `displayString`), in document
+/// order, each id once. **[不確定]** the shape of the answer. A GraphQL error is an error; no
+/// genre is an empty list (the page shows no menu).
+pub(crate) fn parse_subgenres(text: &str) -> Result<Vec<(u64, String)>, PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    fn walk(v: &Value, out: &mut Vec<(u64, String)>) {
+        match v {
+            Value::Object(o) => {
+                let id = o.get("genreId").and_then(|g| g.as_u64().or_else(|| g.as_str().and_then(|s| s.parse().ok())));
+                let name = ["name", "displayName", "title", "displayString"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|n| !n.is_empty());
+                if let (Some(id), Some(name)) = (id, name)
+                    && !out.iter().any(|(i, _)| *i == id)
+                {
+                    out.push((id, name.to_string()));
+                }
+                o.values().for_each(|c| walk(c, out));
+            }
+            Value::Array(a) => a.iter().for_each(|c| walk(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(d) = v.get("data") {
+        walk(d, &mut out);
+    }
+    Ok(out)
+}
+
 /// The page id and the sections of a `GetBrowsePage` answer (`data.page`, else
 /// `data.pinotBrowsePage`).
 pub(crate) fn parse_browse_page(text: &str) -> Result<(String, Sections), PinotError> {
@@ -1521,5 +1569,19 @@ pub(crate) mod tests {
         for n in ["x-netflix.nq.stack", "x-netflix.request.client.user.guid", "X-Netflix.osName"] {
             assert_eq!(get(n), None, "{n}");
         }
+    }
+
+    /// UX-NAV-GENRE: the genres of a `GetGenreSubgenres` answer, in document order, each once.
+    #[test]
+    fn subgenres_body_and_parse() {
+        let b: Value = serde_json::from_str(&subgenres_body("CAT-1")).unwrap();
+        assert_eq!(b["operationName"], "GetGenreSubgenres");
+        assert_eq!(b["variables"], json!({"categoryFilter": "CAT-1"}));
+        assert_eq!(b["extensions"]["persistedQuery"]["id"], "563f7889-6145-41c4-a335-d3928c9edabd");
+        let text = json!({"data": {"a": [{"genreId": 7, "displayName": "Seven"}, {"x": {"genreId": "8", "name": "Eight"}}, {"genreId": 7, "name": "Again"}, {"genreId": 9}, {"name": "No id"}]}}).to_string();
+        assert_eq!(parse_subgenres(&text), Ok(vec![(7, "Seven".to_string()), (8, "Eight".to_string())]));
+        assert_eq!(parse_subgenres(r#"{"data":{}}"#), Ok(Vec::new()));
+        assert_eq!(parse_subgenres(r#"{"errors":[{"message":"x"}]}"#), Err(PinotError::Errors));
+        assert_eq!(parse_subgenres("<html>"), Err(PinotError::Field("json")));
     }
 }

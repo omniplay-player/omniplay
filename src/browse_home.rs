@@ -243,6 +243,8 @@ pub enum Focus {
 pub struct Head {
     /// The billboard of each service that has one.
     pub billboards: BTreeMap<ServiceId, Billboard>,
+    /// The genre feed of each service on a 節目 or 電影 page (UX-NAV-GENRE, `browse_feed`).
+    pub feeds: BTreeMap<ServiceId, crate::browse_feed::Feed>,
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
     /// "播放" of the billboard or the card: play this title once its details (loaded without
@@ -328,6 +330,9 @@ impl Model {
         }
         if self.nav.menu.is_some() {
             self.menu_key(dir, now);
+            return true;
+        }
+        if self.feed_menu_key(dir, now) {
             return true;
         }
         if self.page() != PageKind::Home {

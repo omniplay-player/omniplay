@@ -2530,6 +2530,10 @@ fn load_sub(src: &SubSrc, lang: &str) -> Result<subs::Track> {
         SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
     let mut track = subs::parse(&text)?;
+    // Not for HLS: the merged document has no header and its times are already moved.
+    if !matches!(src, SubSrc::Segments(_)) {
+        subs::log_timing(&text, &track);
+    }
     crate::subs_twterms::apply(&mut track, lang);
     Ok(track)
 }

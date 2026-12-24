@@ -3172,3 +3172,35 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
    - 卡片圖已經有片名字樣，所以卡片上不另外疊片名圖。這樣也解決 `docs/ux-flow/research-nav.md` 第 2.3 節「片名出現 2 次」的問題。
    - 主打區照現有的 `LOGO_UNBRANDED_STACKED`，不改。
 5. 以上 4 個任務都是 UI 加資料，派給 design-N。順序由 pm 排。
+
+**決定 177：rm 的變數路徑由 hook 擋下（2026-12-24，coordinator 提出）**
+
+`rm` 的路徑有未加 `:?` 的變數時，Claude Code 停在權限確認，至少發生 5 次（qa、swe、design-254、design-256）。AGENTS.md 已經有這條規則，agent 常常漏看。
+
+1. 新增 PreToolUse(Bash) hook `tools/hooks/rm_guard.py`。`rm` 的參數有沒有加 `:?` 的 `$VAR` 或 `${VAR}` 時，擋下並回覆改寫方式，例如 `"${VAR:?}"/<檔名>`。agent 照回覆改寫，不停在使用者確認。
+2. 另開新檔，不改 `display_guard.py`，避免和 home 的 TD-HOOK-GUARD-FOLLOWUP（#532）衝突。
+3. 本機的開發名額已滿。這個任務只有 Python，不執行 cargo，屬於決定 170 的「非 CPU」工作，可以在本機另開 1 個 swe 並行。
+
+**決定 178：Disney+ 的預設音軌（2026-12-24，NF-OBS-BATCH2 第 30 項）**
+
+來源：`docs/qa/NF-OBS-BATCH2.md` 第 30 項（9df48511）。
+
+1. 開始播放時選音軌的順序：
+   - 先選設定檔 `languagePreferences.playbackLanguage` 的語言。讀取來源是 GraphQL `me` 的 `account.activeProfile.attributes`。
+   - 片子沒有這個語言時，選 `en`。
+   - 也沒有 `en` 時，照現在的規則。
+   - 換集時沿用目前音軌的規則（PLAY-NEXT-AUDIO）優先。
+2. 播放中換音軌時，網頁版會送 `updateProfileLanguagePreferences` 改設定檔。omniplay 不送這個請求。
+   - 理由 1：這會改帳號資料，播放本身不需要它。
+   - 理由 2：換集沿用音軌已經在本機做到。
+   - 使用者要求和網頁版相同時，再另開任務。
+3. 讀設定檔語言的請求：用 omniplay 已經送的 `me` 查詢時，不另外加請求的種類。現有查詢沒有這個欄位時，照網頁版的欄位補上。
+4. DSN-AUDIO-PREF 的前提已滿足：觀察已做。sa 補 REQ-DSN-017 後，pm 排序，lead 派 swe。
+
+**決定 179：UX-NAV-DSN-GRID 的做法（2026-12-24，REQ-UX-090）**
+
+1. 格狀頁的 2 種請求照網頁版用 `explore/v1.21`，分別是 `page/page-<id>` 和 `set/<id>`。omniplay 其他的 Disney+ 請求維持 v1.10，不一起升級，避免影響已經驗過的詳細頁與播放。
+2. `set` 的查詢值用容器的 `params`，`limit` 用 48。`after` 用上一次回應的 `cursorPagination.next`，標 [不確定]，qa 實測時核對。值不對時，請求失敗，留在目前的分頁，log 印 1 行（REQ-UX-090 (8)），不另外猜其他欄位。
+3. 新增 1 個檔 `src/disney_grid.rs`（`lib.rs` 加 1 行），放請求與解析。畫面放在 `src/browse_feed.rs` 或新的 UI 檔，由 designer 在設計文件決定。Netflix 的類型頁（UX-NAV-GENRE）不改。
+4. 已載入的分頁保存在頁面狀態裡，切回去時不重送請求（REQ-UX-090 (8)）。
+5. 派給 design-N，本機名額。順序由 pm 排。v0.18.0 的類型頁修正排在最前面。

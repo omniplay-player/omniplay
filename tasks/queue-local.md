@@ -46,7 +46,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | PR #652 已開，交 platform | #634 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | 需 lead：#637 已 review PASS（決定 186 可從其分支開工），但 rc 改用 CI artifact 後的流程（先打 tag 或先跑 CI）要 lead 決定。決定後 pm 開 issue，排 py 第 1 個 | 待開 | #633 |
+| 33 | TD-CI-RELEASE-LINUX | py | blocked（決定 192 第 4 點，同檔）：`tools/release.py` 的 PR #650、#648 review PASS 後從其分支開工，或合併後從 origin/main。內文已齊 | #655 | #650、#648 PASS |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | blocked：PR #652（TD-CI-REGRESS-NOCDM）合併 | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
@@ -81,3 +81,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：TD-RELEASE-WIN-LEGACY #647（35）排 py 第 1 個（lead，v0.19.0 promote 的前提）。UX-SKIP-RECAP-NF（36）等 sa 的 REQ，之後是 cargo 的下一個。
 2026-12-24 pm：py 1/2 空出，沒有 ready。TD-CI-RELEASE-LINUX 的 rc 流程已請 lead 決定。
 2026-12-24 lead：DEF-TEST-RELOGIN-WATCH #653（cargo，37）ready；TD-CI-REGRESS-INDEX-JOB #654（py，38）等 #652 合併。py 仍沒有 ready（TD-CI-RELEASE-LINUX 等 lead 定 rc 流程）。
+2026-12-24 pm（決定 192 第 4 點，autoflow 第 4.5 節）：同一個主要檔案的項目不同時派。目前 `tools/release.py`：#650、#648 審查中，TD-CI-RELEASE-LINUX（#655）排在它們後面。`src/browse.rs` 系列：UX-SKIP-RECAP-NF（design-297）進行中，UX-MERGED-* 解開時要避開同一區。

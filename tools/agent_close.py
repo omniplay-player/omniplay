@@ -10,11 +10,12 @@ close after the PR is opened, reopen with --resume on FAIL). --force skips the P
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
-The worktree is kept. Workspace: $NF_WORKSPACE (default w1A).
+The worktree is kept; a swe/design tab's target/ is removed (decision 185). Workspace: $NF_WORKSPACE (default w1A).
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -89,6 +90,18 @@ def close(a, force):
         f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {a.get('cwd', '')} | {sid} | {why} |\n")
     sh(HERDR, "tab", "close", a["tab_id"])
     print(f"CLOSED {a['name']} ({a['tab_id']}): {why}")
+    drop_target(a)
+
+
+def drop_target(a):
+    """Decision 185: a closed swe/design tab's worktree keeps its source but not target/ (disk)."""
+    cwd = a.get("cwd", "")
+    if kind(a) != "swe" or not re.search(r"[\\/]wt[\\/][^\\/]+[\\/]", cwd + "/"):
+        return
+    t = Path(cwd) / "target"
+    if t.is_dir() and not t.is_symlink():
+        shutil.rmtree(t, ignore_errors=True)
+        print(f"  removed {t}")
 
 
 for stream in (sys.stdout, sys.stderr):

@@ -41,7 +41,7 @@
 
 ### 關 tab（第 5 節）
 
-- swe、design 開 PR 後就關：`python3 -I tools/agent_close.py <名稱>`。worktree 保留。
+- swe、design 開 PR 後就關：`python3 -I tools/agent_close.py <名稱>`。worktree 保留，工具同時刪掉 worktree 的 `target/`（決定 185，`/home` 空間）。
 - 審查 tab 由 platform 關。
 - 關完更新 `tasks/inflight.md`：tab 改成「（已關）」，填 PR 與 session id。
 - 退回修正時，platform 用 `--resume` 開回作者的 tab。

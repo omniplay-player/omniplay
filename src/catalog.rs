@@ -6184,8 +6184,8 @@ mod tests {
         assert_eq!((&sent[0]["variables"]["pageSize"], &sent[0]["variables"]["sectionCount"], &sent[0]["variables"]["sectionsAfterCursor"]), (&json!(40), &json!(8), &Value::Null));
         assert!(sent[0]["variables"].get("pageId").is_none());
         assert_eq!(sent[0]["extensions"]["persistedQuery"]["id"], json!("45fea3f2-7662-4ecc-ad63-df2167acba79"));
-        assert_eq!(keys(&sent[1]), ["categoryFilter"]);
-        assert_eq!(sent[1]["variables"]["categoryFilter"], json!("genre-83"));
+        assert_eq!(keys(&sent[1]), ["options"]);
+        assert_eq!(sent[1]["variables"]["options"], json!({"aroGalleryEnabled": true, "categoryFilter": ["genre-83"]}));
         assert_eq!(sent[1]["extensions"]["persistedQuery"]["id"], json!("563f7889-6145-41c4-a335-d3928c9edabd"));
         // Rows, the billboard (its title from the same `videos` request), the menu.
         assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row One", "Row Two"]);

@@ -1,5 +1,5 @@
 **版本：** 0.20.0
-**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK TD-DSN-REFRESH-LOG DEF-DSN-IDENTITY-REFRESH X1-windows-ui TD-HOOK-GUARD-FOLLOWUP
+**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK TD-DSN-REFRESH-LOG DEF-DSN-IDENTITY-REFRESH X1-windows-ui TD-HOOK-GUARD-FOLLOWUP DSN-AUDIO-PREF
 **排除：** —
 
 ## v0.20.0 範圍
@@ -12,6 +12,7 @@
 - UX-NAV-GENRE（修正，2026-12-24）：0.19.0 的任務，Redo（子類型請求少 `options`）。只為了讓 `tools/issue.py merge` 放行修正分支（分支名稱以 `UX-NAV-GENRE` 開頭），列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.19.0`，出 v0.19.0-rc.2，不算 0.20.0 的內容。0.20.0 切線時不列入已切線表。
 - DEF-DSN-NOPLAYBACK（swe-266，#567，0.19.0 的修正，2026-12-24）：browse 執行中重新登入後，Disney+ 播放回 `NoPlayback`。使用者碰到的缺陷，pm 判定 pick 到 `release/v0.19.0`。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
 - TD-DSN-REFRESH-LOG（home，#568）、DEF-DSN-IDENTITY-REFRESH（home，#569，決定 182）：0.19.0 的修正（2026-12-24）。Disney+ 現在完全不能登入，pm 判定 pick 到 `release/v0.19.0`。2 個改同一段程式碼，#568 先合併，#569 接著做。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
+- DSN-AUDIO-PREF（修正，home，#559 重開，分支 DSN-AUDIO-PREF-R2，2026-12-24）：0.19.0 的任務 Redo（命令列播放路徑缺 `[disney] audio default` log）。lead 建議 pick：v0.19.0 的 rc.2 本來就在等其他修正，pick 後這個任務可以在 v0.19.0 判定 Done。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
 - 候補（0.19.0 切線前沒有 review PASS，改 0.20.0 候補）：
   - Netflix：UX-NAV-LANG（REQ-UX-060 (3)，本機順序第 5）。
   - 登入（決定 181）：UX-RELOGIN-VISIBLE（design-N，等 sa 改 REQ-MSV-040～043 與 triage）、DEF-DSN-PASSWORD-LOGIN（swe，等 triage 的根因）。使用者回報，排在其他候補之前。

@@ -54,14 +54,14 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
-| 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | 進行中（swe-334，cargo，基底 origin/main，0.21.0） | #698 | — |
+| 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | PR #705 審查中（swe-334 已交 PR）。0.21.0 | #698 | — |
 | 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | blocked：Y-LOGIN 合併後 ready（技術段落已寫）。和第 54、59 列不同檔，可同時派 | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | blocked：Y-LOGIN 合併後 ready。`--user-agent` 模式由 Y-PLAY 做，本列不改 `src/youtube_bg.rs`。改到 `src/browse.rs` 時只加分支；和第 48、60 列同時進行時，派前請 lead 判斷衝突範圍 | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
 | 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
 | 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
-| 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | ready（前提無，可和 Y-PLAY 同時做）。風險高，regress 要跑。0.21.0 | #703 | — |
+| 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | 進行中（swe-336，cargo，基底 origin/main）。風險高，regress 要跑。0.21.0 | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | blocked：#678 PASS 後開工。分支一定要含 `origin/DEF-CARD-RELOGIN`：先查 `git merge-base --is-ancestor origin/DEF-CARD-RELOGIN origin/DEF-SEARCH-RELOGIN-MSG`，0 時從 `origin/DEF-SEARCH-RELOGIN-MSG`，不是 0 時從 `origin/DEF-CARD-RELOGIN`（lead）。0.21.0 | #704 | #678 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |

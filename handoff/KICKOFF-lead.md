@@ -3235,3 +3235,16 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 3. 重新登入畫面照 Disney+ 現在能用的方法列步驟：密碼登入修好前，以 `--from-browser` 為主。畫面上仍然沒有輸入欄位，登入資料只在終端機輸入（M5 的原則不變）。
 4. Disney+ 密碼登入失敗（網頁版用同一組密碼可以登入）另開缺陷，由 triage 查根因。在 `docs/usage.md`，這是已知問題。
 5. 需求由 sa 改 REQ-MSV-040～043，pm 排序。UI 派 design-N，密碼登入的缺陷派 swe。
+
+**決定 182：Disney+ 登入與換新的方向（2026-12-24，`docs/triage/DEF-DSN-PASSWORD-LOGIN.md` 第 6～8 節 e70bfe9f）**
+
+1. **派 DEF-DSN-IDENTITY-REFRESH**，照 triage 文件 7.3 做：`--from-browser` 的 refresh token 改用 `login.disney.com/token` 換新。
+   - 和 TD-DSN-REFRESH-LOG（#568）改同一段換新程式碼。派給 home，在 #568 合併後由同一個 swe 接著做，避免衝突。
+   - 這一項應該能解決 12-24 的登入失效。是否列為 0.19.0 修正由 pm 決定。
+2. **終端機輸入密碼的登入停用。** 原因是 reCAPTCHA Enterprise。終端機產生它的 token 等於繞過機器人檢查。email 驗證碼也不做。
+3. **瀏覽器輔助登入（7.2）先由使用者手動實測 1 次。**
+   - triage 寫測試步驟與 1 個小腳本，放在 lead-build，不進 repo。腳本產生 PKCE 與 `state`，印出授權網址。使用者貼回登入後的網址時，輸入不顯示。
+   - 腳本只印 3 項：網址的主機與路徑、有沒有 `code`、`state` 是否相同。不印 `code` 的值，不換 token，不存檔。
+   - 結果是「有 `code`」時，DEF-DSN-PASSWORD-LOGIN 改成瀏覽器輔助登入，派 swe。結果是「沒有」時，`--from-browser` 是唯一的登入方法。
+4. **不送 `POST /device/authorize`。** 網頁版本身不用裝置碼。瀏覽器輔助登入可行時，不需要它。之後要做時，另行決定。
+5. `docs/usage.md` 的「密碼登入修好前」由 pm 併進 DEF-DSN-PASSWORD-LOGIN 改寫：密碼登入不會修好，改用 `--from-browser`。

@@ -60,6 +60,8 @@ struct Planes {
 /// Video layer. Call `upload` for each new picture and `paint` each UI pass.
 pub struct VideoOut {
     planes: Option<Planes>,
+    /// Size of a picture another layer draws (`outside`, X1-windows-ui).
+    outside: Option<(u32, u32)>,
     /// Display size of the title (`set_display`). None: the picture's own size.
     display: Option<(u32, u32)>,
 }
@@ -133,7 +135,7 @@ impl VideoOut {
             ..Default::default()
         });
         rs.renderer.write().callback_resources.insert(Gpu { pipeline, layout, sampler, bind_group: None });
-        Self { planes: None, display: None }
+        Self { planes: None, outside: None, display: None }
     }
 
     /// Upload one packed I420 picture (Y, then U, then V; no padding).
@@ -203,7 +205,18 @@ impl VideoOut {
 
     /// Pixel size of the current picture. None before the first picture.
     pub fn tex_size(&self) -> Option<(u32, u32)> {
-        self.planes.as_ref().map(|p| (p.width, p.height))
+        self.outside.or_else(|| self.planes.as_ref().map(|p| (p.width, p.height)))
+    }
+
+    /// A video layer that draws nothing: another layer under the UI shows the picture
+    /// (protected playback of Windows). Only its size is known (`set_outside`), for the
+    /// subtitle rectangle.
+    pub fn outside() -> Self {
+        VideoOut { planes: None, outside: None, display: None }
+    }
+
+    pub fn set_outside(&mut self, width: u32, height: u32) {
+        self.outside = (width > 0 && height > 0).then_some((width, height));
     }
 
     /// Where the current picture is drawn inside `area` (aspect-fit, centred).
@@ -215,6 +228,9 @@ impl VideoOut {
     /// Draw the current picture aspect-fit inside `ui.max_rect()`. The rest stays the clear
     /// color (set it to black in the app).
     pub fn paint(&self, ui: &egui::Ui) {
+        if self.planes.is_none() {
+            return;
+        }
         let Some(rect) = self.video_rect(ui.max_rect()) else { return };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, Draw));
     }

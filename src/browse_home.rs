@@ -245,6 +245,9 @@ pub struct Head {
     pub billboards: BTreeMap<ServiceId, Billboard>,
     /// The genre feed of each service on a 節目 or 電影 page (UX-NAV-GENRE, `browse_feed`).
     pub feeds: BTreeMap<ServiceId, crate::browse_feed::Feed>,
+    /// The grid page of each service that gives one on a 電影 or 影集 page (UX-NAV-DSN-GRID,
+    /// `browse_grid`).
+    pub grids: BTreeMap<ServiceId, crate::browse_grid::Grid>,
     /// None: the focus is on the rows.
     pub focus: Option<Focus>,
     /// "播放" of the billboard or the card: play this title once its details (loaded without

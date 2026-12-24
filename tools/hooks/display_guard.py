@@ -79,6 +79,52 @@ def heredocs(cmd):
     return HEREDOC.sub(cut, cmd), bodies
 
 
+# Shapes whose stdin text no program runs (TD-HOOK-GUARD-FOLLOWUP, lead decision 165). An allow list: the
+# whole command must match one; every other command is scanned as if this list did not exist. Do not widen
+# a piece to take in one more command without reading what bash / PowerShell do with every string it matches.
+#   Bash: [cd DIR && ] SINK <<'EOF' [2>&1] [| head -N | tail -N]  \n  body  \n  EOF   (nothing else)
+#   SINK: cat | gh issue|pr comment|create|edit|review ... --body-file - |
+#         [PYTHONUTF8=1] python [-I -B -u -X utf8] .../tools/issue.py open|comment|pr|review ... --body-file -
+# A quoted word holds no newline; in "..." also no $, backtick or backslash. A bare word: _BARE only.
+_BARE = r"[A-Za-z0-9_./:=,@+~-]+"
+# One bare character per repeat: `(?:x+|...)+` backtracks without end on a line that does not match.
+_WORD = rf"""(?:{_BARE[:-1]}|'[^'\n]*'|"[^"$`\\\n]*")+"""
+_ARGS = rf"(?:[ \t]+{_WORD})*?"
+_BODY_FILE = r"[ \t]+--body-file(?:[ \t]+|=)-"
+_GH = (rf"gh(?:[ \t]+-R[ \t]+{_BARE})?[ \t]+(?:issue|pr)[ \t]+(?:comment|create|edit|review)"
+       rf"{_ARGS}{_BODY_FILE}{_ARGS}")
+_ISSUE_PY = (r"(?:PYTHONUTF8=1[ \t]+)?(?:python3?|py)(?:[ \t]+(?:-I|-B|-u|-X[ \t]*utf8))*"
+             r"""[ \t]+(?P<q>["']?)(?:[A-Za-z0-9_.:~/-]*/)?tools/issue\.py(?P=q)"""
+             rf"[ \t]+(?:open|comment|pr|review){_ARGS}{_BODY_FILE}{_ARGS}")
+INERT_LINE = re.compile(
+    rf"(?:cd[ \t]+{_WORD}[ \t]*&&[ \t]*)?(?:cat|{_GH}|{_ISSUE_PY})"
+    r"""[ \t]*<<[ \t]*(?P<quote>['"]?)(?P<end>EOF|EOT|END|BODY|MD)(?P=quote)"""
+    r"(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*(?:head|tail)(?:[ \t]+-n)?[ \t]+-?\d+)?[ \t]*")
+# PowerShell: @'  body  '@ | SINK [2>&1], nothing else. SINK: gh or tools\issue.py as above, `--body-file -`.
+_PS_WORD = r"""(?:[A-Za-z0-9_./\\:~-]+|'[^'\n]*'|"[^"$`\n]*")"""
+_PS_ARGS = rf"(?:[ \t]+{_PS_WORD})*?"
+_PS_BODY_FILE = r"[ \t]+--body-file[ \t]+-"
+PS_INERT = re.compile(
+    r"\s*@'\n(?:(?!'@)[^\n]*\n)*'@[ \t]*\|[ \t]*"
+    rf"(?:gh(?:[ \t]+-R[ \t]+{_PS_WORD})?[ \t]+(?:issue|pr)[ \t]+(?:comment|create|edit|review)"
+    r"|(?:python3?|py)(?:[ \t]+(?:-I|-B|-u|-X[ \t]+utf8))*[ \t]+(?:[A-Za-z0-9_.:~\\/-]*[\\/])?tools[\\/]issue\.py"
+    r"[ \t]+(?:open|comment|pr|review))"
+    rf"{_PS_ARGS}{_PS_BODY_FILE}{_PS_ARGS}(?:[ \t]+2>&1)?\s*")
+
+
+def inert_bodies(cmd):
+    """True when cmd is exactly one INERT_LINE, its heredoc body and the end line, as bash reads them: the body
+    ends at the first line equal to the delimiter, and only empty lines follow. With an unquoted delimiter the
+    body also has no $, backtick or backslash (bash runs substitutions there and joins lines)."""
+    first, _, rest = cmd.partition("\n")
+    m = INERT_LINE.fullmatch(first)
+    lines = rest.split("\n")
+    if not m or m["end"] not in lines:
+        return False
+    i = lines.index(m["end"])
+    return not any(lines[i + 1:]) and (bool(m["quote"]) or not re.search(r"[$`\\]", "\n".join(lines[:i])))
+
+
 # A # after one of these (or at the start) starts a comment. Not after ( or ): `$((1))#x`, `$(a)#x`,
 # `@(#x)` are one word in bash, the # is no comment. Missing a comment only makes the hook stricter.
 COMMENT_AFTER = " \t\n;&|"
@@ -151,6 +197,21 @@ def first_word(toks):
     return ""
 
 
+GH_RUNS = {"alias", "extension", "extensions", "ext"}
+
+
+def gh_runs(toks):
+    """True for `gh alias ...` / `gh extension ...`: they store or run a command (TD-HOOK-GUARD-FOLLOWUP)."""
+    names = [t.rsplit("/", 1)[-1].lower().removesuffix(".exe") for t in toks]
+    if "gh" not in names:
+        return False
+    rest = list(toks[names.index("gh") + 1:])
+    while rest and rest[0].startswith("-"):
+        if rest.pop(0) in ("-R", "--repo") and rest:
+            rest.pop(0)
+    return bool(rest) and rest[0] in GH_RUNS
+
+
 def no_exec(toks):
     """True when the simple command only reads or inspects files: first word in NO_EXEC (find without
     -exec/-execdir/-ok/-okdir), or `command -v` / `command -V`."""
@@ -160,7 +221,7 @@ def no_exec(toks):
     if first == "command":
         rest = toks[[t.rsplit("/", 1)[-1] for t in toks].index("command") + 1:]
         return bool(rest) and rest[0] in ("-v", "-V")
-    return first in NO_EXEC
+    return first in NO_EXEC and not (first == "gh" and gh_runs(toks))
 
 
 def invocation(toks, strict=False):
@@ -405,13 +466,15 @@ OLD_GUI = re.compile(r"\b(omniplay|nfview)(-rc)?\b.*\b(test-video|test-play|test
                      r"|\bnfplay\b.*\b(play|test-play)\b|^(\S*/)?mpv\b|\bspectacle\b|^grim\b|import\s+-window\s+root")
 # TD-HOOK-REPO-NAME: gh and tools/issue.py only send the text they are given (a repo name `-R wusung/<repo>`, a
 # --body): old_rules does not read a segment that starts with them. gh is also in NO_EXEC (`scan`).
-OLD_TEXT_ONLY = re.compile(r"^(gh|(\S*/)?python3?(\s+-\S+)*\s+(\S*/)?tools/issue\.py)\s")
+OLD_TEXT_ONLY = re.compile(r"^(gh(?!(\s+(-R|--repo)\s+\S+)*\s+(alias|extension|extensions|ext)\b)|(\S*/)?python3?(\s+-\S+)*\s+(\S*/)?tools/issue\.py)\s")
 OLD_LEASE = re.compile(r"\bnfplay(-rc)?\b\S*\s+(.*\s)?play\b|--bin\s+nfplay\b.*\splay\b")
 
 
 def reader_text(cmd):
     """cmd without the heredoc bodies of lines whose commands only read text and print it to stdout
-    (`cat <<EOF`, TD-HOOK-REPO-NAME): prose there is no command. A `>` keeps the body: it may be a script file. `scan` still reads such a body as a script, line by line."""
+    (`cat <<EOF`, TD-HOOK-REPO-NAME), and all bodies when `inert_bodies`: prose there is no command. A `>` keeps the body: it may be a script file. `scan` still reads such a body as a script, line by line."""
+    if inert_bodies(cmd):
+        return cmd.partition("\n")[0]
     def cut(m):
         segs = segments(m.group(1))
         return m.group(1) if segs and all(no_exec(t) for t in segs) and not SHELL_IN.search(m.group(1)) and ">" not in m.group(1) else m.group(0)
@@ -443,7 +506,10 @@ def scan(cmd, depth=0):
              for p in re.split(r"[;&|\n]+" if quoted else r"[;&|\n`]+|\$\(", b)]
     lines += [p.strip().lstrip("(").split() for b, quoted in bodies if not quoted and depth < 3
               for p in re.split(r"[;&|\n]+", mask(b, substitutions(b, False)))]
-    words = [(t, False) for t in segments(text)] + [(t, True) for t in lines if t]
+    # A body that no program runs: a line `run <player> ...` is prose (decision 165). Only for the whole command
+    # (depth 0): an inner command may have its output written to a file.
+    inert = depth == 0 and inert_bodies(cmd)
+    words = [(t, False) for t in segments(text)] + [(t, True) for t in lines if t and not (inert and t[0] == "run")]
     if subs:
         words += [(t, False) for t in segments(mask(text, subs))]
     for toks, strict in dict.fromkeys((tuple(t), strict) for t, strict in words):
@@ -458,6 +524,11 @@ def scan(cmd, depth=0):
             window, lease = window or w, lease | uncovered(l, under_lease(toks[:i]))
         if not strict and not no_exec(toks) and OTHER_GUI.search(" ".join(toks)):
             window = True
+        if depth < 3 and not strict and gh_runs(toks) and not no_exec(toks):  # an alias value is a command
+            for t in toks:
+                if " " in t or t.startswith("!"):
+                    w, l = scan(t.lstrip("!"), depth + 1)
+                    window, lease = window or w, lease | uncovered(l, under_lease(toks))
         if not strict and first_word(toks) == "git":  # git is NO_EXEC, but a pager, alias or -c runs a command
             rest = toks[[t.rsplit("/", 1)[-1] for t in toks].index("git") + 1:]
             if git_runs(rest) and NAME.search(" ".join(git_args(rest))):
@@ -539,7 +610,7 @@ CARGO_PLAIN = {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", 
 SCRIPT_FILE = re.compile(r"\.(ps1|psm1|bat|cmd|vbs|js|sh|py)[. ]*$", re.I)
 QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", chr(39) * 4 + chr(34) * 3)
 PS_TOKEN = re.compile(r"""(?P<space>[ \t\r,]+)|(?P<sep>&&|\|\||[;\n|])|(?P<comment>(?<![^\s;|])\#[^\n]*)
-    |(?P<here>@'\r?\n.*?\n'@|@"\r?\n.*?\n"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
+    |(?P<here>@'\r?\n(?:[^\n]*\n)*?'@|@"\r?\n(?:[^\n]*\n)*?"@)|(?P<single>'(?:[^']|'')*')|(?P<double>"(?:`.|""|[^"`])*")
     |(?P<redirect>[\d*]?>>?(?:&\d)?)|(?P<call>&)|(?P<assign>=)|(?P<other>[(){}<`'"])
     |(?P<bare>(?:[^\s;|,'"`(){}<>&=\#]|(?<=[^\s;|])\#)+)""", re.S | re.X)
 
@@ -803,7 +874,7 @@ def ps_harmless(words):
     if base == "git":  # quoted words too (TD-HOOKS-PS-EDGE)
         return not git_runs(args) and not any(a.quoted and ps_mentions(a) for a in git_args(args))
     if base == "gh":
-        return args[:1] not in (["alias"], ["extension"])
+        return not gh_runs(words)
     if base == "cargo":
         return next((a for a in args if not a.startswith(("-", "+"))), "") in CARGO_PLAIN
     if base == "herdr":
@@ -827,6 +898,8 @@ def ps_strict(cmd):
     `python tools/nflease.py run ... --`; (2) a line of harmless plain commands and string
     assignments. Everything else: unknown service (ANY), refused."""
     refused = True, {ANY}
+    if PS_INERT.fullmatch(cmd.translate(QUOTES)):  # the here-string is sent as text, like a heredoc
+        return False, set()
     plain = ps_plain(cmd)
     if plain is None:
         return refused

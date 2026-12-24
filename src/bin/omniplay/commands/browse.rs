@@ -30,6 +30,7 @@ use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
 use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
+use omniplay::disney_grid;
 use omniplay::disney_play::{self, Account, BrowseProfile};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
@@ -95,8 +96,15 @@ pub fn run(args: &[String]) -> Result<()> {
     #[allow(unused_mut)]
     let mut external: Option<omniplay::browse_external::Player> = None;
     #[cfg(windows)]
+    let style = {
+        use omniplay::platform::windows::mfbrowse;
+        mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity }
+    };
+    #[cfg(windows)]
     if fake.is_some() {
-        external = Some(Arc::new(omniplay::platform::windows::mfbrowse::start));
+        use omniplay::platform::windows::mfbrowse;
+        let style = style.clone();
+        external = Some(Arc::new(move |req, wake| mfbrowse::start(req, wake, style.clone())));
     }
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
@@ -152,7 +160,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     let (msl, site) = live_msl(&nf)?;
                     let ui_version = msl::read_site(&site).ui_version.clone();
                     Ok((msl, ui_version))
-                })));
+                }), style));
             }
             services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener), trailer });
             auth.insert(ServiceId::Netflix, Auth { file: netflix_login_file(), reload: Arc::new(move || nf.reload()), cache_dir: remembered_cache(&base, ServiceId::Netflix) });
@@ -425,6 +433,13 @@ impl Source for DisneyLazy {
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
         self.catalog()?.page(kind, rows, per_row)
     }
+    /// UX-NAV-DSN-GRID: 電影 and 影集 are grid pages with tabs.
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        self.catalog()?.grid(kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        self.catalog()?.grid_set(tab, after)
+    }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED=<service id>[,<service id>]` (M5, docs/multiservice/plan.md 9):
@@ -558,6 +573,14 @@ impl Source for AuthExpired {
     fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::FeedPage, PageError> {
         self.gate()?;
         self.inner.feed(kind, rows, per_row)
+    }
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        self.gate()?;
+        self.inner.grid(kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        self.gate()?;
+        self.inner.grid_set(tab, after)
     }
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.gate()?;
@@ -774,6 +797,12 @@ impl Source for NetflixLogin {
     }
     fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::FeedPage, PageError> {
         Source::feed(self.catalog().map_err(PageError::Failed)?.as_ref(), kind, rows, per_row)
+    }
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        Source::grid(self.catalog().map_err(PageError::Failed)?.as_ref(), kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        Source::grid_set(self.catalog()?.as_ref(), tab, after)
     }
 }
 

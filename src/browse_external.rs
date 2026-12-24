@@ -1,7 +1,8 @@
 //! Playback of `browse` in a window of the platform (X1-WIN-PLAY-TEST): the interface between
 //! the browse window and the player. Portable and without a platform call. The only player is
-//! `platform::windows::mfbrowse` (path B, PlayReady test content), set by `browse --fake` on
-//! Windows; without one `browse` plays in its own window with the engine, as before.
+//! `platform::windows::mfbrowse` (path B), set by `browse` on Windows: PlayReady test content
+//! with `--fake`, else the Netflix title. Without one `browse` plays in its own window with the
+//! engine, as before.
 //!
 //! The player runs on its own thread. The browse window sends it [`Command`]s and reads its
 //! [`Event`]s; dropping the [`Session`] stops it.
@@ -19,6 +20,8 @@ pub struct Start {
     pub title: String,
     /// The browse window is full screen: the player starts full screen too.
     pub fullscreen: bool,
+    /// The title: ids and start position (the test content does not use them).
+    pub play: crate::playreport::Title,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

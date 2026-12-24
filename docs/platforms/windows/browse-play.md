@@ -1,6 +1,6 @@
-# Windows 版 `browse --fake` 的播放（X1-WIN-PLAY-TEST、X1-windows-ui）
+# Windows 版 `browse` 的播放（X1-WIN-PLAY-TEST、X1-windows-play、X1-windows-ui）
 
-`omniplay.exe browse --fake <資料夾>` 按播放時，開另一個視窗，用路徑 B（`mfplay`）播放 Microsoft 的公開 PlayReady 測試內容。安全等級固定 SL2000。每部片都播同一段內容。沒有 `--fake` 的行為不變。
+`omniplay.exe browse --fake <資料夾>` 按播放時，開另一個視窗，用路徑 B（`mfplay`）播放 Microsoft 的公開 PlayReady 測試內容。安全等級固定 SL2000。每部片都播同一段內容。沒有 `--fake` 時播 Netflix，見最後一節。
 
 ## 畫面
 
@@ -43,4 +43,16 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 
 ## log
 
-播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。受保護的畫面在截圖中是黑色。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
+
+## Netflix 播放（X1-windows-play，REQ-XPL-034）
+
+`omniplay.exe browse`（不加 `--fake`）。只有 Netflix，沒有 Disney+，預告停用。畫面和上面相同，但沒有字幕和音軌清單：「測試字幕」「測試音軌」只在 `--fake` 出現。
+
+- 身分：`msl::Client::windows_edge`（#463 實測的值）。目錄、海報、播放都用同一個 User-Agent。網站給的 ESN 字首不是 `NFCDIE-03-` 時不做握手。
+- 程式：`mfcontent.rs`（manifest、license、分段、進度回報）、`nfsession.rs`（結束順序、重建，單元測試在任何平台跑）、`mfbrowse.rs`（視窗與迴圈）。
+- 結束順序：`engage`＋`stop` 排入佇列 → license release → 關閉 CDM 工作階段。
+- 播畢停在播畢畫面，license 到離開該畫面才釋放。
+- 睡眠或硬體情境重設：釋放舊 license，重建工作階段、重取 license，從同一位置繼續，保留暫停、速度與字幕選擇。最多 3 次。
+- 每個工作階段只送 1 次 license 請求，失敗不重試。
+- 還沒做：下一集、選集、跳過片頭、字幕、音軌切換、串流網址過期後重開。

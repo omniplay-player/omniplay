@@ -152,6 +152,17 @@ pub const AUDIO_NAMES: [&str; 2] = ["測試音軌 1", "測試音軌 2"];
 /// The fake subtitle languages.
 pub const SUB_LANGS: [(&str, &str); 2] = [("zh-Hant", "測試字幕"), ("en", "Test subtitle")];
 
+/// The fake entries of a playback. The default is none: a Netflix title (X1-windows-play has no
+/// subtitles and no audio switch yet) shows neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fakes {
+    pub audio: &'static [&'static str],
+    pub subs: &'static [(&'static str, &'static str)],
+}
+
+/// The entries of the test content (`browse --fake`) only.
+pub const TEST_FAKES: Fakes = Fakes { audio: &AUDIO_NAMES, subs: &SUB_LANGS };
+
 /// A WebVTT file of fake cues for a film of `duration` s: one 3 s cue every 4 s, which names
 /// its own start time, so a picture of the screen shows whether it is in time.
 pub fn fake_vtt(text: &str, duration: f64) -> String {

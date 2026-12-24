@@ -255,6 +255,10 @@ pub struct FakeSource {
     /// of each later `genre_more`.
     persons: HashMap<u64, (String, Vec<TitleRef>)>,
     genres: HashMap<u64, Vec<Vec<FakeRow>>>,
+    /// What a genre file adds when its genre is a top bar page (UX-NAV-GENRE, `feed`): the
+    /// billboard (`"billboard": <title id>`) and the genres of the 類型 menu (`"genres":
+    /// [{"id", "name"}]`).
+    feeds: HashMap<u64, FakeFeed>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
     /// When the fake home was read last: the timeout event is `timeout_s` after it.
@@ -332,6 +336,12 @@ fn jid_value(v: &Value) -> Option<String> {
 
 fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
+}
+
+/// The billboard and the 類型 menu of a fake genre page that is a top bar page (`FakeSource::feeds`).
+struct FakeFeed {
+    billboard: Option<Box<Billboard>>,
+    genres: Vec<crate::catalog::Subgenre>,
 }
 
 /// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的清單 is the watchlist.
@@ -575,8 +585,8 @@ impl FakeSource {
             }
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
-        let (persons, genres) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -691,9 +701,10 @@ impl FakeSource {
     /// sections, as a page file) and `"more": [{"rows": [...]}, ...]` (one entry for each
     /// `FetchMoreSections`). A page of a title the fake does not have is an error.
     #[allow(clippy::type_complexity)]
-    fn link_pages(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<(HashMap<u64, (String, Vec<TitleRef>)>, HashMap<u64, Vec<Vec<FakeRow>>>)> {
+    fn link_pages(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<(HashMap<u64, (String, Vec<TitleRef>)>, HashMap<u64, Vec<Vec<FakeRow>>>, HashMap<u64, FakeFeed>)> {
         let mut persons = HashMap::new();
         let mut genres = HashMap::new();
+        let mut feeds = HashMap::new();
         let mut files: Vec<String> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
         files.sort();
         for name in files {
@@ -713,9 +724,17 @@ impl FakeSource {
                     batches.push(batch(m)?);
                 }
                 genres.insert(id, batches);
+                if j.get("billboard").is_some() || j.get("genres").is_some() {
+                    let billboard = match j.get("billboard") {
+                        Some(b) => Self::billboard_of(b, titles)?,
+                        None => None,
+                    };
+                    let menu = j.get("genres").and_then(Value::as_array).into_iter().flatten().filter_map(|g| Some(crate::catalog::Subgenre { id: ju64(g, "id")?, name: jstr(g, "name") })).collect();
+                    feeds.insert(id, FakeFeed { billboard, genres: menu });
+                }
             }
         }
-        Ok((persons, genres))
+        Ok((persons, genres, feeds))
     }
 
     /// `FAKE_PROFILES`: `{"profiles":[{id, name, kids, pin (null or digits), home, search}]}`.
@@ -827,10 +846,15 @@ impl FakeSource {
 
     /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
     fn genre_batch(&self, id: u64, batch: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        self.genre_batch_of(id, batch, "genre")
+    }
+
+    /// `genre_batch` whose failure window op is `op`.
+    fn genre_batch_of(&self, id: u64, batch: usize, op: &str) -> Result<crate::catalog::GenrePage, PageError> {
         if self.service != ServiceId::Netflix {
             return Err(PageError::Unsupported);
         }
-        self.gate("genre")?;
+        self.gate(op)?;
         let all = self.genres.get(&id).ok_or_else(|| CatalogError::Api("genre: no such genre".into()))?;
         let rows: Vec<Row> = all
             .get(batch)
@@ -1128,6 +1152,25 @@ impl Source for FakeSource {
         self.genre_batch(id, 0)
     }
 
+    /// The 節目 and 電影 pages of the Netflix fake (UX-NAV-GENRE): the genre files of the genres
+    /// 83 and 34399 (`catalog::feed_genre`), with the billboard and the menu genres they give.
+    /// Without such a file: `Unsupported`, the page file gives the rows (`page`). Failure
+    /// window op: `page`.
+    fn feed(&self, kind: NavPage, _rows: usize, _per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
+        let id = match kind {
+            NavPage::Shows => crate::catalog::GENRE_SHOWS,
+            NavPage::Movies => crate::catalog::GENRE_MOVIES,
+            _ => return Err(PageError::Unsupported),
+        };
+        if self.service != ServiceId::Netflix || !self.genres.contains_key(&id) {
+            return Err(PageError::Unsupported);
+        }
+        let mut page = self.genre_batch_of(id, 0, "page")?;
+        let extra = self.feeds.get(&id);
+        page.home.billboard = extra.and_then(|f| f.billboard.clone());
+        Ok(crate::catalog::FeedPage { page, genres: extra.map(|f| f.genres.clone()).unwrap_or_default() })
+    }
+
     fn genre_more(&self, more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
         let id = more.page_id.strip_prefix("fake-genre-").and_then(|n| n.parse().ok()).ok_or_else(|| CatalogError::Api("genre: bad cursor".into()))?;
         self.genre_batch(id, more.after.parse().map_err(|_| CatalogError::Api("genre: bad cursor".into()))?)
@@ -1280,6 +1323,10 @@ impl Source for Injected {
         self.gate("page")?;
         self.inner.page(kind, rows, per_row)
     }
+    fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
+        self.gate("page")?;
+        self.inner.feed(kind, rows, per_row)
+    }
     fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
         self.gate("postplay").ok()?;
         self.inner.postplay(id)
@@ -1334,6 +1381,9 @@ pub enum Job {
     Relogin(ServiceId),
     /// The rows of top bar page `kind` (UX-NAV-BAR, `Source::page`).
     Page { service: ServiceId, kind: NavPage },
+    /// The sections after those of a genre page `kind` (`Source::genre_more`, UX-NAV-GENRE,
+    /// `browse_feed`): the page scrolled to its end. Reply: `Reply::Genre`.
+    PageMore { service: ServiceId, kind: NavPage, more: crate::catalog::GenreMore },
     /// More items for row `index` of page `kind` (as `Row` for the home).
     PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
     /// The current episode of shows `ids` for their cards (UX-CARD, `Source::current`). Not in a
@@ -1389,6 +1439,7 @@ impl Job {
             Job::Person { .. } => 13 + NavPage::ALL.len(),
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
+            Job::PageMore { .. } => 16 + NavPage::ALL.len(),
         }
     }
 
@@ -1397,7 +1448,7 @@ impl Job {
     fn tab(&self) -> Option<Tab> {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
-            Job::Page { kind, .. } | Job::PageRow { kind, .. } => Some(Some(*kind)),
+            Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } => Some(Some(*kind)),
             _ => None,
         }
     }
@@ -1433,6 +1484,7 @@ impl Job {
             | Job::Relogin(s)
             | Job::Page { service: s, .. }
             | Job::PageRow { service: s, .. }
+            | Job::PageMore { service: s, .. }
             | Job::Current { service: s, .. }
             | Job::Person { service: s, .. }
             | Job::Genre { service: s, .. }
@@ -1449,7 +1501,7 @@ impl Job {
             Job::Details(_) | Job::Seasons(_) | Job::Similars(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
-            Job::Page { .. } | Job::PageRow { .. } => Slot::Nav,
+            Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
             Job::List { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
@@ -1472,6 +1524,8 @@ pub enum Reply {
     Search(Res<Page<TitleRef>>),
     /// The rows of a top bar page (UX-NAV-BAR).
     Page(Result<Home, PageError>),
+    /// A top bar page that is a genre page (UX-NAV-GENRE, `Source::feed`).
+    PageFeed(Result<crate::catalog::FeedPage, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
     /// not older than 7 days.
     Expired(Option<Cached>),
@@ -1506,7 +1560,12 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Seasons(k) => Reply::Seasons(src.seasons(&k.id)),
         Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
-        Job::Page { kind, .. } => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+        // A genre page first (UX-NAV-GENRE); a service without one gives the rows of `page`.
+        Job::Page { kind, .. } => match src.feed(*kind, HOME_ROWS, PER_ROW) {
+            Err(PageError::Unsupported) => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+            r => Reply::PageFeed(r),
+        },
+        Job::PageMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
@@ -1538,7 +1597,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Similars(_) => Reply::Similars(Err(e)),
         Job::CardDetails(_) => Reply::Card(Err(e)),
         Job::Person { .. } => Reply::Person(Err(PageError::Failed(e))),
-        Job::Genre { .. } | Job::GenreMore { .. } => Reply::Genre(Err(PageError::Failed(e))),
+        Job::Genre { .. } | Job::GenreMore { .. } | Job::PageMore { .. } => Reply::Genre(Err(PageError::Failed(e))),
         Job::PageUpdate { .. } => Reply::PageUpdate(Err(e)),
     }
 }
@@ -2110,6 +2169,8 @@ pub struct Model {
     /// opens its details page over the one it is on). One per `PageKind::Details` of `stack`
     /// below the top; `back` brings the last one back.
     pub details_prev: Vec<DetailsState>,
+    /// The open and close transition of the details page (UX-DETAIL-ANIM).
+    pub anim: crate::browse_anim::Anim,
     /// The person and genre pages opened from details pages (UX-DETAIL-LINKS, `browse_links`).
     pub links: crate::browse_links::Links,
 }
@@ -2216,6 +2277,7 @@ impl Model {
             card_meta: HashMap::new(),
             lists: Lists::default(),
             details_prev: Vec::new(),
+            anim: Default::default(),
             links: Default::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
@@ -2442,6 +2504,8 @@ impl Model {
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
+            (Job::Page { service, kind }, Reply::PageFeed(r)) => self.feed_done(service, kind, r, now),
+            (Job::PageMore { service, kind, .. }, Reply::Genre(r)) => self.feed_more_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
             (Job::CardDetails(k), Reply::Card(r)) => self.card_details_done(k, r, now),
@@ -2565,7 +2629,13 @@ impl Model {
             Err(_) => "error",
         };
         if event == PageEvent::ExitPlayer {
-            self.logs.push(format!("[{}] page update event={} result={result}", service.name(), event.name()));
+            let kind = match &r {
+                Err(CatalogError::PageUpdate(k)) => format!(" kind={k}"),
+                Err(CatalogError::Network) => " kind=network".to_string(),
+                Err(_) => " kind=other".to_string(),
+                Ok(_) => String::new(),
+            };
+            self.logs.push(format!("[{}] page update event={} result={result}{kind}", service.name(), event.name()));
         }
         match r {
             Ok(PageUpdate::Modified(h)) => self.rows_modified(service, h, now),
@@ -2863,7 +2933,7 @@ impl Model {
                     let range = self.rows_of(service);
                     let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
                     while self.page() != PageKind::Home {
-                        self.back(now);
+                        self.back_now(now);
                     }
                     self.open_details(service, t, now);
                     self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
@@ -4010,6 +4080,7 @@ impl Model {
 
     pub fn open_details(&mut self, service: ServiceId, t: TitleRef, now: Instant) {
         let (id, show) = self.load_details(service, t, false, now);
+        self.anim.begin_open(self.page() == PageKind::Details, service == ServiceId::Disney);
         self.stack.push(PageKind::Details);
         self.log(now, format!("page=details open id={} kind={}", id.id, if show { "show" } else { "movie" }));
     }
@@ -4194,8 +4265,17 @@ impl Model {
         self.search.last_edit = Some(now);
     }
 
-    /// Esc or the back button.
+    /// Esc or the back button. A details page first runs its close animation (UX-DETAIL-ANIM):
+    /// `back_now` pops it when that is over.
     pub fn back(&mut self, now: Instant) {
+        if self.page() == PageKind::Details && self.stack.len() > 1 && self.details.as_ref().is_some_and(|d| !d.direct) && self.anim.begin_close(self.details.as_ref().is_some_and(|d| d.key.service == ServiceId::Disney)) {
+            return;
+        }
+        self.back_now(now);
+    }
+
+    /// `back` without the animation.
+    pub fn back_now(&mut self, now: Instant) {
         if self.stack.len() < 2 {
             return;
         }
@@ -4206,6 +4286,7 @@ impl Model {
             PageKind::Details => {
                 self.bump(Slot::Details);
                 self.bump(Slot::Episodes);
+                self.anim.pop_origin();
                 self.details = None;
                 self.play_when_ready = None;
                 // The details page under it (UX-DETAIL-SIMILAR) comes back as it was.
@@ -5308,6 +5389,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             }
             let enabled = set.enabled();
             let mut model = Model::held(&enabled, &enabled, now);
+            model.anim.enable(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"));
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
                 model.set_pages(*id, s.source.pages());
@@ -5523,7 +5605,7 @@ impl App {
     /// Start `req` in a window of the platform (`Options::external`): no opener, no engine.
     fn start_external(&mut self, start: external::Player, req: PlayReq, now: Instant) {
         self.say(now, format!("play service={} id={} external", req.id.service.name(), req.log_id()));
-        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0 };
+        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0, play: self.model.play_title(&req) };
         let wake_ctx = self.ctx.clone();
         let session = start(req_start, Arc::new(move || wake_ctx.request_repaint()));
         self.mode = Mode::External(Box::new(External { req, session, playing: false, failed: None }));
@@ -6949,12 +7031,20 @@ impl App {
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
         }
-        let hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
+        let mut hit: Vec<Key> = keys.into_iter().filter(|k| take(*k)).collect();
+        // A details page opens or closes: no key but Esc (and Q) does anything (REQ-UX-088 (5)).
+        if page == PageKind::Details && self.model.anim.busy() {
+            hit.retain(|k| matches!(k, Key::Escape | Key::Q));
+        }
         for k in hit {
             // The 瀏覽 menu takes the arrows, Enter and Esc only: another key closes it first,
             // then does what it does (review F2 of #271).
             if self.model.nav.menu.is_some() && closes_menu(k) {
                 self.model.menu_close("key", now);
+            }
+            // The 類型 menu of the 節目 and 電影 pages takes the same keys (UX-NAV-GENRE).
+            if self.model.feed_menu_open() && closes_menu(k) {
+                self.model.feed_menu_close("key", now);
             }
             let dir = match k {
                 Key::ArrowUp => Some(Dir::Up),
@@ -6979,6 +7069,8 @@ impl App {
                         self.nav(n, "menu-enter", now);
                     }
                 }
+                // The 類型 menu is open: Enter opens the page of its highlighted genre.
+                Key::Enter if self.model.feed_menu_open() => self.model.feed_menu_enter(now),
                 Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
                     Some(Focus::Nav(n)) => self.nav(n, "enter", now),
                     Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
@@ -7506,7 +7598,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -7545,6 +7637,9 @@ impl App {
         let mut switch = None;
         let mut remove = None;
         let mut arrow = None;
+        // The 類型 button of a 節目 or 電影 page, and what the click on it or its menu did.
+        let mut genre_btn: Option<(ServiceId, Rect)> = None;
+        let mut genre_toggle = None;
         let empty = empty_text(self.model.nav.tab);
         let h = &self.model.home;
         for (line, y) in lines {
@@ -7561,6 +7656,25 @@ impl App {
                     if self.model.nav.tab == Some(NavPage::Genre) {
                         let name = self.model.links.genre_name().unwrap_or_default();
                         p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0 - 8.0), Align2::LEFT_CENTER, name, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        continue;
+                    }
+                    // The 節目 and 電影 pages of a service that gives genre pages (UX-NAV-GENRE):
+                    // the heading is the name of the page with the 類型 button, no service name
+                    // and no service entries.
+                    if crate::browse_feed::is_feed_tab(self.model.nav.tab)
+                        && let Some(feed) = h.head.feeds.get(&service)
+                    {
+                        let cy = y + SECTION_H / 2.0 - 8.0;
+                        let label = self.model.nav.tab.map_or("", NavPage::label);
+                        let r = p.text(Pos2::new(area.left() + edge, cy), Align2::LEFT_CENTER, label, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        if !feed.genres.is_empty() {
+                            use crate::theme::genre_menu as gm;
+                            let b = Rect::from_min_size(Pos2::new(r.right() + gm::BTN_GAP, cy - gm::BTN_H / 2.0), Vec2::new(gm::BTN_W, gm::BTN_H));
+                            if crate::browse_feed::draw_button(ui, b, feed.menu.is_some()).clicked() {
+                                genre_toggle = Some(service);
+                            }
+                            genre_btn = Some((service, b));
+                        }
                         continue;
                     }
                     let r = p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0), Align2::LEFT_CENTER, service.label(), FontId::proportional(FONT_SECTION_TITLE), Color32::WHITE);
@@ -7702,6 +7816,37 @@ impl App {
             }
         }
         ui.set_clip_rect(clip);
+        // The open 類型 menu, over the rows (UX-NAV-GENRE).
+        let mut genre_pick = None;
+        let mut genre_close = false;
+        let mut genre_line = None;
+        if let Some((service, b)) = genre_btn
+            && let Some(feed) = self.model.home.head.feeds.get(&service)
+        {
+            if self.layout_log {
+                let items: Vec<String> = (0..feed.genres.len()).filter(|_| feed.menu.is_some()).map(|i| crate::browse_feed::item_rect(b, i)).map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                genre_line = Some(format!("[ui] layout genre button={:.0},{:.0},{:.0},{:.0} genres={} open={} items={}", b.left(), b.top(), b.width(), b.height(), feed.genres.len(), feed.menu.is_some(), items.join(";")));
+            }
+            if let Some(sel) = feed.menu {
+                match crate::browse_feed::draw_menu(ui, b, &feed.genres, sel) {
+                    Some(crate::browse_feed::MenuHit::Pick(i)) => genre_pick = Some((service, i)),
+                    Some(crate::browse_feed::MenuHit::Close) => genre_close = true,
+                    None => {}
+                }
+            }
+        }
+        if let Some(line) = genre_line {
+            self.layout("genre", line);
+        }
+        if let Some(s) = genre_toggle {
+            self.model.feed_menu_toggle(s, now);
+        }
+        if let Some((s, i)) = genre_pick {
+            self.model.feed_menu_pick(s, i, now);
+        }
+        if genre_close && genre_pick.is_none() && genre_toggle.is_none() {
+            self.model.feed_menu_close("click", now);
+        }
         if self.layout_log {
             // Tile size, and the top of the tiles of each row in view (for `hover=` and `tap=`).
             // Then the band values (REQ-STY-003), the row titles (x, y, height) and the progress
@@ -7728,6 +7873,18 @@ impl App {
             let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
             self.layout("focus-tile", format!("[ui] layout focus tile={f}"));
         }
+        // The card a details page opens from and closes to (UX-DETAIL-ANIM): the open card and
+        // its tile, else the tile, else the tile with the keyboard focus. Taken before
+        // `hover_card`, which closes the card of a press. Not under a details page.
+        // A genre page (a `Home` entry of the stack) has no card to open from: centre scale (REQ-UX-088 (4)).
+        let hint = (self.model.page() != PageKind::Details && !self.model.links.is_genre_at(self.model.stack.len()))
+            .then(|| match (self.card_rect, self.hover.as_ref().map(|h| h.tile)) {
+                (Some(c), Some(t)) => Some(crate::browse_anim::Hint { from: c, to: t }),
+                (None, Some(t)) => Some(crate::browse_anim::Hint { from: t, to: t }),
+                _ => focus_ring.map(|r| crate::browse_anim::Hint { from: r, to: r }),
+            })
+            .flatten();
+        self.model.anim.set_hint(hint);
         let mut card = self.hover_card(ui.ctx(), area, under, hover_ok, now);
         if self.card_eats(ui.ctx(), now) {
             // A click on the growing card: no tile, billboard or row arrow under it.
@@ -7765,8 +7922,10 @@ impl App {
         if remove.is_some() {
             self.open_set(remove, now);
         }
-        // A genre page (UX-DETAIL-LINKS): more rows when the view reaches its last row.
+        // A genre page (UX-DETAIL-LINKS), the 節目 and 電影 pages (UX-NAV-GENRE): more rows when
+        // the view reaches the last row.
         self.model.genre_check(now);
+        self.model.feed_check(now);
     }
 
     /// Returns whether the text field has the keyboard focus.
@@ -8168,6 +8327,8 @@ impl eframe::App for App {
                 PageKind::Details => self.model.stack.iter().rev().nth(1).copied().unwrap_or(PageKind::Home),
                 p => p,
             };
+            // The card of the home page sets it again (`draw_home`): none for a search page.
+            self.model.anim.set_hint(None);
             ui.scope(|ui| {
                 // Under the re-login screen the page takes no clicks.
                 if relogin {
@@ -8316,6 +8477,11 @@ impl eframe::App for App {
         }
         self.art.was_loading = loading;
         self.art.end_frame();
+        // The close of the details page ran to its end: the page goes.
+        if self.model.anim.frame_end() {
+            self.model.back_now(now);
+            self.ctx.request_repaint();
+        }
         // A scroll animation runs: the next frame now; none once it ended (idle CPU).
         if self.scroll.settle(now) {
             self.ctx.request_repaint();
@@ -9921,7 +10087,7 @@ mod tests {
         m.page_event(ServiceId::Netflix, PageEvent::ExitPlayer);
         settle(&mut m, &src, t);
         let logs = m.take_logs();
-        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=error"]);
+        assert_eq!(logs.iter().filter(|l| l.contains("page ")).collect::<Vec<_>>(), ["[netflix] page update event=exit-player result=error kind=network"]);
         assert_eq!((0..m.home.rows.len()).map(|i| row_ids(&m, i)).collect::<Vec<_>>(), before);
     }
 

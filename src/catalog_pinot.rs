@@ -742,55 +742,30 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetGenreUnifiedEntityId`, then
-// `GetBrowsePage`, then `FetchMoreSections` as the home. Source of the request keys and ids:
-// docs/qa/NF-OBS-LINKS.md L2 and N, lead decision 163.
+// Genre pages (UX-DETAIL-LINKS, REQ-UX-087 (2), REQ-UX-060 (1)): `GetBrowsePage`, then
+// `FetchMoreSections` as the home. Source: docs/qa/NF-OBS-GENREID.md, lead decision 174.
 //
-// **[不確定]** qa recorded the keys of the requests, not the shape of the answers. Assumed here,
-// and to be checked by qa with the log lines of `Catalog::genre`:
-// - `GetGenreUnifiedEntityId`: the answer has a string `categoryId` somewhere under `data`
-//   (`parse_category_id` takes the first one in document order).
-// - `GetBrowsePage`: the answer has the page object, `data.page` (or `data.pinotBrowsePage`),
-//   with `id` and `sections`, as the answer of `FetchMoreSections` (`parse_browse_page`).
+// - The `categoryId` is `genre-<genreId>`, built by the web client (`genre_category_id`); the
+//   service gives no such field. `GetGenreUnifiedEntityId` is not sent.
 // - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
 //   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
-// - `genreIds` of `GetGenreUnifiedEntityId` is a list of numbers.
+//   The web UI also sends `options` (one `pageCapabilities` object); rc.2 left it out and the
+//   service answered `BAD_REQUEST`. Its text is `src/netflix_page_options.json`, copied from
+//   docs/qa/NF-OBS-GENREID.md (NF-OBS-BROWSEPAGE). `channelsCardV2Enabled` is in
+//   `FETCH_MORE_VARIABLES` already. `viewportWidthInBoxshots` stays 8, whatever the window.
 
-pub(crate) const GENRE_ENTITY_OPERATION: &str = "GetGenreUnifiedEntityId";
-pub(crate) const GENRE_ENTITY_ID: &str = "9a0eeda9-0276-4bf5-8325-104e2294fa33";
-pub(crate) const GENRE_ENTITY_VERSION: u32 = 102;
 pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
 pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
 pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
+/// The `options` variable of `GetBrowsePage`, as the web UI sends it (228 scalars, no account data).
+const BROWSE_PAGE_OPTIONS: &str = include_str!("netflix_page_options.json");
 
-/// JSON body of a `GetGenreUnifiedEntityId` request: `genreIds` with the one `genre_id`.
-pub(crate) fn genre_entity_body(genre_id: u64) -> String {
-    json!({
-        "operationName": GENRE_ENTITY_OPERATION,
-        "variables": {"genreIds": [genre_id]},
-        "extensions": {"persistedQuery": {"id": GENRE_ENTITY_ID, "version": GENRE_ENTITY_VERSION}}
-    })
-    .to_string()
+/// The `categoryId` of a genre or mood page: `genre-<genreId>`, as the web UI builds it.
+pub(crate) fn genre_category_id(genre_id: u64) -> String {
+    format!("genre-{genre_id}")
 }
 
-/// The `categoryId` of a `GetGenreUnifiedEntityId` answer: the first string value of a key
-/// `categoryId` under `data`, in document order. A GraphQL error, or no such key, is an error.
-pub(crate) fn parse_category_id(text: &str) -> Result<String, PinotError> {
-    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
-    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
-        return Err(PinotError::Errors);
-    }
-    fn find(v: &Value) -> Option<&str> {
-        match v {
-            Value::Object(o) => o.get("categoryId").and_then(Value::as_str).filter(|s| !s.is_empty()).or_else(|| o.values().find_map(find)),
-            Value::Array(a) => a.iter().find_map(find),
-            _ => None,
-        }
-    }
-    v.get("data").and_then(find).map(str::to_string).ok_or(PinotError::Field("categoryId"))
-}
-
-/// JSON body of a `GetBrowsePage` request for `category_id` (a string the service gave): the
+/// JSON body of a `GetBrowsePage` request for `category_id` (`genre_category_id`): the
 /// first `count` sections, each with up to `carousel` entities.
 pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize) -> String {
     let mut vars: serde_json::Map<String, Value> = serde_json::from_str(FETCH_MORE_VARIABLES).expect("FETCH_MORE_VARIABLES is JSON");
@@ -798,12 +773,61 @@ pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize)
     vars.insert("sectionsAfterCursor".into(), Value::Null);
     vars.insert("sectionCount".into(), json!(count));
     vars.insert("carouselPageSize".into(), json!(carousel));
+    vars.insert("options".into(), serde_json::from_str(BROWSE_PAGE_OPTIONS).expect("netflix_page_options.json is JSON"));
     json!({
         "operationName": BROWSE_PAGE_OPERATION,
         "variables": vars,
         "extensions": {"persistedQuery": {"id": BROWSE_PAGE_ID, "version": BROWSE_PAGE_VERSION}}
     })
     .to_string()
+}
+
+pub(crate) const SUBGENRES_OPERATION: &str = "GetGenreSubgenres";
+pub(crate) const SUBGENRES_ID: &str = "563f7889-6145-41c4-a335-d3928c9edabd";
+pub(crate) const SUBGENRES_VERSION: u32 = 102;
+
+/// JSON body of a `GetGenreSubgenres` request for `category_id` (UX-NAV-GENRE, the 類型 menu of
+/// the 節目 and 電影 pages). The one variable is `categoryFilter`, as the web UI; its value is the
+/// `categoryId` string **[不確定]** (qa recorded the key, not the value).
+pub(crate) fn subgenres_body(category_id: &str) -> String {
+    json!({
+        "operationName": SUBGENRES_OPERATION,
+        "variables": {"categoryFilter": category_id},
+        "extensions": {"persistedQuery": {"id": SUBGENRES_ID, "version": SUBGENRES_VERSION}}
+    })
+    .to_string()
+}
+
+/// The genres of a `GetGenreSubgenres` answer: every object under `data` with a numeric
+/// `genreId` and a name (`name`, else `displayName`, `title` or `displayString`), in document
+/// order, each id once. **[不確定]** the shape of the answer. A GraphQL error is an error; no
+/// genre is an empty list (the page shows no menu).
+pub(crate) fn parse_subgenres(text: &str) -> Result<Vec<(u64, String)>, PinotError> {
+    let v: Value = serde_json::from_str(text).map_err(|_| PinotError::Field("json"))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(PinotError::Errors);
+    }
+    fn walk(v: &Value, out: &mut Vec<(u64, String)>) {
+        match v {
+            Value::Object(o) => {
+                let id = o.get("genreId").and_then(|g| g.as_u64().or_else(|| g.as_str().and_then(|s| s.parse().ok())));
+                let name = ["name", "displayName", "title", "displayString"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|n| !n.is_empty());
+                if let (Some(id), Some(name)) = (id, name)
+                    && !out.iter().any(|(i, _)| *i == id)
+                {
+                    out.push((id, name.to_string()));
+                }
+                o.values().for_each(|c| walk(c, out));
+            }
+            Value::Array(a) => a.iter().for_each(|c| walk(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(d) = v.get("data") {
+        walk(d, &mut out);
+    }
+    Ok(out)
 }
 
 /// The page id and the sections of a `GetBrowsePage` answer (`data.page`, else
@@ -848,6 +872,17 @@ fn message_variable(msg: &str) -> Option<&str> {
     ok.then_some(name)
 }
 
+/// The kind of the first error of a GraphQL answer with a non-empty `errors`: the first of
+/// `errorType`, `classification` in its `extensions` (a name, else `-`). None when the answer has
+/// no errors. No `message` text and no other value.
+pub(crate) fn first_error_kind(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let e = v.get("errors").and_then(Value::as_array)?.first()?;
+    let ext = e.get("extensions");
+    let k = ["errorType", "classification"].iter().find_map(|key| ext.and_then(|x| x.get(*key)).and_then(Value::as_str));
+    Some(k.map_or("-", name_or_mark).to_string())
+}
+
 /// The structure of the `errors` of a GraphQL answer, for the log line
 /// `[catalog] pinot errors: <this>` (lead decision 122):
 /// `n=<count> kinds=<kinds> paths=<first path segments>`, plus ` vars=<names>` when a `message`
@@ -884,6 +919,24 @@ pub(crate) fn errors_diag(text: &str) -> String {
         line.push_str(&format!(" vars={}", vars.join(",")));
     }
     line
+}
+
+/// One more log line for an answer with `errors` (DEF-GENRE-CATEGORYID-R2), the first error only:
+/// `type=<errorType or classification, a name or ?, - if none> ext=<extensions key names, a name
+/// each, sorted> msg=<first 120 characters of message, control characters as spaces>`. No id,
+/// cursor or account value is looked for; the text is the service's own message.
+pub(crate) fn errors_detail(text: &str) -> String {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let Some(e) = v.get("errors").and_then(Value::as_array).and_then(|a| a.first()) else {
+        return "type=- ext=- msg=-".into();
+    };
+    let ext = e.get("extensions").and_then(Value::as_object);
+    let kind = ["errorType", "classification"].iter().find_map(|k| ext.and_then(|x| x.get(*k)).and_then(Value::as_str)).map_or("-", name_or_mark);
+    let mut keys: Vec<&str> = ext.map(|x| x.keys().map(|k| name_or_mark(k)).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    let keys = if keys.is_empty() { "-".to_string() } else { keys.join(",") };
+    let msg: String = e.get("message").and_then(Value::as_str).unwrap_or("-").chars().take(120).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    format!("type={kind} ext={keys} msg={msg}")
 }
 
 /// Headers of a `FetchMoreSections` request: the web UI GraphQL headers of the search request
@@ -1388,6 +1441,45 @@ pub(crate) mod tests {
         assert_eq!(message_variable("The Variable 'a'"), None);
     }
 
+    /// DEF-GENRE-CATEGORYID-R2: `GetBrowsePage` keys are the web UI's; `options` is the recorded text.
+    #[test]
+    fn browse_page_body_keys_and_options() {
+        let b: Value = serde_json::from_str(&browse_page_body("genre-81427756", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let v = b["variables"].as_object().unwrap();
+        let mut want: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(FETCH_MORE_VARIABLES).unwrap().keys().cloned().collect();
+        want.retain(|k| k != "pageId");
+        want.extend(["categoryId", "sectionsAfterCursor", "sectionCount", "carouselPageSize", "options"].map(String::from));
+        want.sort();
+        let mut got: Vec<String> = v.keys().cloned().collect();
+        got.sort();
+        got.dedup();
+        want.dedup();
+        assert_eq!(got, want);
+        assert_eq!(v["channelsCardV2Enabled"], json!(false));
+        assert_eq!(v["categoryId"], json!("genre-81427756"));
+        assert!(v["sectionsAfterCursor"].is_null());
+        let opt: Value = serde_json::from_str(include_str!("netflix_page_options.json")).unwrap();
+        assert_eq!(v["options"], opt);
+        assert_eq!(v["options"].as_object().unwrap().keys().collect::<Vec<_>>(), ["pageCapabilities"]);
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["viewportWidthInBoxshots"], json!(8));
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["maxTotalSections"], json!(72));
+        // The home requests do not carry `options`.
+        let m: Value = serde_json::from_str(&fetch_more_body("P", "C", 8, 13)).unwrap();
+        assert!(m["variables"].get("options").is_none());
+    }
+
+    /// DEF-GENRE-CATEGORYID-R2: the detail line has the kind, the key names and 120 characters.
+    #[test]
+    fn errors_detail_line() {
+        let long = "x".repeat(300);
+        let t = json!({"errors": [{"message": long, "extensions": {"errorType": "BAD_REQUEST", "zeta": 1, "alpha": {"id": "SECRET"}}}]}).to_string();
+        assert_eq!(errors_detail(&t), format!("type=BAD_REQUEST ext=alpha,errorType,zeta msg={}", "x".repeat(120)));
+        let t = json!({"errors": [{"message": "a\nb", "extensions": {"classification": "ValidationError"}}]}).to_string();
+        assert_eq!(errors_detail(&t), "type=ValidationError ext=classification msg=a b");
+        assert_eq!(errors_detail(r#"{"errors":[{}]}"#), "type=- ext=- msg=-");
+        assert_eq!(errors_detail("{}"), "type=- ext=- msg=-");
+    }
+
     #[test]
     fn request_headers() {
         let site = Site {
@@ -1415,5 +1507,19 @@ pub(crate) mod tests {
         for n in ["x-netflix.nq.stack", "x-netflix.request.client.user.guid", "X-Netflix.osName"] {
             assert_eq!(get(n), None, "{n}");
         }
+    }
+
+    /// UX-NAV-GENRE: the genres of a `GetGenreSubgenres` answer, in document order, each once.
+    #[test]
+    fn subgenres_body_and_parse() {
+        let b: Value = serde_json::from_str(&subgenres_body("CAT-1")).unwrap();
+        assert_eq!(b["operationName"], "GetGenreSubgenres");
+        assert_eq!(b["variables"], json!({"categoryFilter": "CAT-1"}));
+        assert_eq!(b["extensions"]["persistedQuery"]["id"], "563f7889-6145-41c4-a335-d3928c9edabd");
+        let text = json!({"data": {"a": [{"genreId": 7, "displayName": "Seven"}, {"x": {"genreId": "8", "name": "Eight"}}, {"genreId": 7, "name": "Again"}, {"genreId": 9}, {"name": "No id"}]}}).to_string();
+        assert_eq!(parse_subgenres(&text), Ok(vec![(7, "Seven".to_string()), (8, "Eight".to_string())]));
+        assert_eq!(parse_subgenres(r#"{"data":{}}"#), Ok(Vec::new()));
+        assert_eq!(parse_subgenres(r#"{"errors":[{"message":"x"}]}"#), Err(PinotError::Errors));
+        assert_eq!(parse_subgenres("<html>"), Err(PinotError::Field("json")));
     }
 }

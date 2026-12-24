@@ -138,7 +138,7 @@ impl Model {
             return;
         }
         while self.stack.len() > 1 {
-            self.back(now);
+            self.back_now(now);
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
         if first {
@@ -165,6 +165,8 @@ impl Model {
     pub fn escape(&mut self, now: Instant) {
         if self.nav.menu.is_some() {
             self.menu_close("esc", now);
+        } else if self.feed_menu_close("esc", now) {
+            // The 類型 menu of 節目 or 電影 closed (UX-NAV-GENRE); the page stays.
         } else if self.stack.len() > 1 {
             self.back(now);
         } else {
@@ -440,24 +442,24 @@ mod tests {
     fn page_rows_load_more_into_their_page() {
         let srcs = sources(&fixtures());
         let (mut m, t) = ready(&srcs);
-        m.open_page(NavPage::Movies, t);
+        m.open_page(NavPage::Languages, t);
         settle(&mut m, &srcs, t);
-        // Row 0 of 電影 has 40 titles, 20 at first.
-        assert_eq!((m.home.rows[0].row.items.len(), m.home.rows[0].row.length), (20, 40));
+        // Row 0 of 按照語言瀏覽 has 22 titles, 20 at first (the Netflix 節目 and 電影 pages are genre pages whose rows do not page, UX-NAV-GENRE).
+        assert_eq!((m.home.rows[0].row.items.len(), m.home.rows[0].row.length), (20, 22));
         for _ in 0..16 {
             m.move_focus(Dir::Right, t);
         }
         let job = m.out.iter().find(|(j, _)| matches!(j, Job::PageRow { .. })).cloned();
-        assert!(matches!(job, Some((Job::PageRow { kind: NavPage::Movies, index: 0, from: 20, .. }, _))), "{job:?}");
+        assert!(matches!(job, Some((Job::PageRow { kind: NavPage::Languages, index: 0, from: 20, .. }, _))), "{job:?}");
         // The reply comes after the user went back to the home: it goes to the page.
         let home_first = m.home_tab().rows[0].row.items.len();
         m.show_home_tab(t);
         settle(&mut m, &srcs, t);
         assert_eq!(m.home.rows[0].row.items.len(), home_first);
-        m.open_page(NavPage::Movies, t);
+        m.open_page(NavPage::Languages, t);
         let r = &m.home.rows[0];
         assert!(r.row.items.len() > 20 && !r.loading, "{}", r.row.items.len());
-        assert_eq!(r.row.items[20].id, "81030");
+        assert_eq!(r.row.items[20].id, "81110");
     }
 
     #[test]

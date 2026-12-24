@@ -266,3 +266,42 @@ fn merge_segments_order_and_empty() {
     assert!(merge_segments(&[s1, "<tt/>"]).is_err());
     assert!(merge_segments(&["WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:x,LOCAL:00:00:00.000\n"]).is_err());
 }
+
+// ---- timing log (Q-VTT-TSMAP, TD-VTT-TSMAP-LOG) ----
+
+fn log_lines(src: &str) -> Vec<String> {
+    timing_lines(src, &parse(src).unwrap())
+}
+
+#[test]
+fn timing_lines_with_header() {
+    // BOM and CRLF; 4 cues out of order: the first 3 by start time, no text.
+    let src = "\u{feff}WEBVTT\r\nX-TIMESTAMP-MAP=LOCAL:00:00:01.500,MPEGTS:900000\r\n\r\n\
+               00:05.000 --> 00:06.000\r\nc\r\n\r\n00:01.001 --> 00:02.000\r\na\r\n\r\n\
+               00:03.000 --> 00:04.000\r\nb\r\n\r\n00:07.000 --> 00:08.000\r\nd\r\n";
+    assert_eq!(
+        log_lines(src),
+        [
+            "[subs] tsmap mpegts=900000 local_ms=1500 applied=no",
+            "[subs] cue n=1 start_ms=1001",
+            "[subs] cue n=2 start_ms=3000",
+            "[subs] cue n=3 start_ms=5000",
+        ]
+    );
+    // `applied=no`: the header does not move the times.
+    assert_eq!(parse(src).unwrap().cues()[0].start, 1.001);
+}
+
+#[test]
+fn timing_lines_without_header() {
+    assert_eq!(log_lines("WEBVTT\n\n00:01.000 --> 00:02.000\nhi\n"), ["[subs] tsmap none", "[subs] cue n=1 start_ms=1000"]);
+    assert_eq!(log_lines("WEBVTT\n"), ["[subs] tsmap none"]);
+}
+
+#[test]
+fn timing_lines_bad_header() {
+    for map in ["MPEGTS:x,LOCAL:00:00:00.000", "MPEGTS:900000", ""] {
+        let src = format!("WEBVTT\nX-TIMESTAMP-MAP={map}\n\n00:01.000 --> 00:02.000\nhi\n");
+        assert_eq!(log_lines(&src), ["[subs] tsmap bad", "[subs] cue n=1 start_ms=1000"], "{map:?}");
+    }
+}

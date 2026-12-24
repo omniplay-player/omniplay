@@ -561,6 +561,13 @@ impl Player {
         self.script = parse_script(script);
     }
 
+    /// The subtitle setting the user chose, as a `Config::sub_lang` (`off`: none), for a player
+    /// that makes its screen again (Windows, a new key session). `None`: no choice.
+    #[cfg(windows)]
+    pub(crate) fn sub_choice(&self) -> Option<String> {
+        self.sub_chosen.then(|| self.sel.map_or_else(|| "off".to_string(), |i| self.subs[i].lang.clone()))
+    }
+
     /// It plays public test content (`Config::test_content`): a test screenshot may be taken.
     pub fn test_content(&self) -> bool {
         self.test_content
@@ -2563,6 +2570,10 @@ fn load_sub(src: &SubSrc, lang: &str) -> Result<subs::Track> {
         SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
     };
     let mut track = subs::parse(&text)?;
+    // Not for HLS: the merged document has no header and its times are already moved.
+    if !matches!(src, SubSrc::Segments(_)) {
+        subs::log_timing(&text, &track);
+    }
     crate::subs_twterms::apply(&mut track, lang);
     Ok(track)
 }

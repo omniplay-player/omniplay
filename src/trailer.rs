@@ -573,6 +573,9 @@ impl Model {
             }
             Err(e) => {
                 d.similar = crate::browse_similar::Similars::Failed;
+                if matches!(e, crate::catalog::CatalogError::NotLoggedIn(_)) {
+                    self.mark_expired(key.service, "details", now);
+                }
                 self.log(now, format!("error page=details detailmodal ({e})"));
                 self.trailer_detail_log();
             }

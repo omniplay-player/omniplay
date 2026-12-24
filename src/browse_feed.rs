@@ -131,6 +131,9 @@ impl Model {
             }
             Err(e) => {
                 feed.more = None;
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
                 self.log(now, format!("error page={} more ({e})", kind.name()));
             }
         }

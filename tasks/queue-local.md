@@ -9,11 +9,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
 | 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
-| 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72，PR #593） | #586 | — |
+| 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72） | #586 | — |
 | 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
-| 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |
+| 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
-| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | PR #604 已開（swe-277 已關 tab），交 platform | #592 | — |
+| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
 | 10 | UX-RATING-NF | swe | PR #605 已更新（swe-276 已關 tab），交 platform | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | PR #611 已開（design-280 已關 tab），交 platform。合併順序：#554 先 | #588 | #554 |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |

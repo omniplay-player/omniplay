@@ -155,6 +155,20 @@ impl Source for Delayed {
         self.gate("page");
         self.inner.feed(kind, rows, per_row)
     }
+    /// A grid page of the top bar (UX-NAV-DSN-GRID) and its cards: delayed as `page`.
+    fn grid(&self, kind: NavPage) -> Result<crate::disney_grid::GridPage, PageError> {
+        // A page that is not a grid page is asked for again as a genre or rows page: that one
+        // delays, so this one adds no delay of its own.
+        let r = self.inner.grid(kind);
+        if r != Err(PageError::Unsupported) {
+            self.gate("page");
+        }
+        r
+    }
+    fn grid_set(&self, tab: &crate::disney_grid::GridSetRef, after: Option<&str>) -> crate::service::Res<crate::disney_grid::GridSet> {
+        self.gate("page");
+        self.inner.grid_set(tab, after)
+    }
     /// Read in the background while a title plays: no delay.
     fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
         self.inner.postplay(id)

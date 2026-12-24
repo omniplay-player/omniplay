@@ -48,7 +48,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 30 | TD-CI-ARCH-BUILD | py | — | Merged（e5d672b3） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
-| 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa 實測第 5 點 | #676 | — |
+| 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f）。qa 第 5 點重測（第 1 次 23:13 沒有結果，lead 重排：搜尋找沒有進度的片，手動按播放） | #676 | — |
 | 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | blocked：UX-MERGED-LIST（第 19 列，本機線）review PASS 後從 `origin/UX-MERGED-LIST` 開工（同改 `src/browse.rs`）。跨平台，0.21.0 | #677 | #615 PASS |
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |

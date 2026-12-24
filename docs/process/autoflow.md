@@ -115,7 +115,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
    - `cargo check`、`cargo clippy`。
    - 自己改的模組的單一測試（`cargo test <名稱>`，debug）。
    - 要執行程式看畫面時，才做 debug build（`tools/headless.sh`）。
-   - 不在本機跑完整的 `cargo test --release` 與 release build。PR 內文貼 CI 的 run 連結與各 job 結果，代替本機輸出。
+   - 不在本機跑完整的 `cargo test --release` 與 release build。PR 內文不用貼 CI 的連結與結果（決定 191 補充）：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡。內文沒有 CI 連結不算 FAIL。
 3. review 引用 CI 結果，不在本機重跑。
 4. platform 合併：
    - PR head 已含最新 main，且這個 head 的 CI 通過：直接合併。

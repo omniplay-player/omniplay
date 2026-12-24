@@ -137,6 +137,7 @@ lead 開的 Chrome 測試視窗（YouTube 測試設定檔，使用者已登入�
 | 82 | 打開 1 個自己的播放清單：網頁送的 `POST /youtubei/v1/browse` 的 `browseId` 字首與長度（預期 `VL` 加播放清單 id） | REQ-YT-045（fdb96b56），lead `y-play-tech.md` 第 4 節 | sa，lead |
 | 83 | 列出自己的所有播放清單的頁面：網頁送的請求路徑與 `browseId` 字首、長度 | 同上 | sa，lead |
 | 84 | 網頁版播放 1 部沒有廣告的一般影片 2 分鐘：記錄 `/api/stats/watchtime` 每次送出的時間（從開始播放算起的秒數）。只記時間，不記參數值 | lead `yt-catalog-708-lead.md` 第 2 節 (2)（Y-PLAY 的 `WATCHTIME_FIRST_S=10`、`INTERVAL_S=30` 是暫定值） | lead，Y-PLAY-WIRE |
+| 85 | 和第 84 項同一次：網頁版送 `/api/stats/watchtime` 時有沒有帶 cookie。只記有或沒有，不記 cookie 的名稱與值 | lead `wt/lead-build/r713.md` B 第 4 點（Y-PLAY-WIRE 的統計請求現在只帶 User-Agent） | lead，Y-PLAY-WIRE（結果出來後照網頁版改） |
 
 ### 每次 Netflix 播放都看的項目
 

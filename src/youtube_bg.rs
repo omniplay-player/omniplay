@@ -6,7 +6,7 @@
 //! - stdin: 1 JSON line `{"cookies":[...], "content_bindings":["<video id>", ...]}`.
 //!   Cookies never go into argv or the environment. The helper only gets cookies and video ids.
 //! - stdout: 1 JSON line with exactly `po_tokens` (one `{"content_binding","po_token"}` per id,
-//!   in the order of the request), `ttl_s`, `innertube_context`, `user_agent`,
+//!   in the order of the request), `ttl_s`, `innertube_context`, `user_agent`, `player_js_url`,
 //!   or `{"error":"<kind>"}`.
 //! - `--user-agent`: no stdin, no network. Prints the engine's default User-Agent as one line of
 //!   plain text and exits (REQ-YT-047). See [`user_agent`].
@@ -95,7 +95,7 @@ impl std::fmt::Debug for BindingToken {
     }
 }
 
-/// What the helper hands back (REQ-YT-027): exactly these 4 items.
+/// What the helper hands back (REQ-YT-027): exactly these 5 items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PoTokens {
     pub tokens: Vec<BindingToken>,
@@ -103,9 +103,24 @@ pub struct PoTokens {
     pub innertube_context: Value,
     /// The engine's real User-Agent: every YouTube request uses it (REQ-YT-020).
     pub user_agent: String,
+    /// `PLAYER_JS_URL` of the page the engine loaded: a path like `/s/player/<8 hex>/…/base.js`.
+    /// It is a path, not a secret. The player downloads `base.js` from it.
+    pub player_js_url: String,
+}
+
+/// True for `/s/player/<8 hex>/<path of letters, digits, _ . - />` without `..`.
+pub fn valid_player_js_path(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^/s/player/[0-9a-f]{8}/[A-Za-z0-9_./-]+$").unwrap());
+    p.len() <= 256 && RE.is_match(p) && !p.contains("..")
 }
 
 impl PoTokens {
+    /// The 8-hex player version in `player_js_url`.
+    pub fn player_id(&self) -> &str {
+        self.player_js_url.get(10..18).unwrap_or("")
+    }
+
     /// The token minted for `id`.
     pub fn token_for(&self, id: &str) -> Option<&str> {
         self.tokens.iter().find(|t| t.content_binding == id).map(|t| t.po_token.as_str())
@@ -178,11 +193,12 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], ids: &[&str]) -> Result<PoTo
     let res = parse_output(&line, ids);
     match &res {
         Ok(t) => log(&format!(
-            "po_tokens n={} lens={:?} ttl_s={} user_agent len={}",
+            "po_tokens n={} lens={:?} ttl_s={} user_agent len={} player_js_url={}",
             t.tokens.len(),
             t.tokens.iter().map(|t| t.po_token.len()).collect::<Vec<_>>(),
             t.ttl_s,
-            t.user_agent.len()
+            t.user_agent.len(),
+            t.player_js_url
         )),
         Err(e) => log(&format!("{e}")),
     }
@@ -365,7 +381,7 @@ pub fn parse_output(line: &str, ids: &[&str]) -> Result<PoTokens, Error> {
         }
         return Err(Error::Helper(kind.to_string()));
     }
-    if obj.len() != 4 {
+    if obj.len() != 5 {
         return Err(Error::BadOutput);
     }
     let list = obj.get("po_tokens").and_then(Value::as_array).ok_or(Error::BadOutput)?;
@@ -386,7 +402,8 @@ pub fn parse_output(line: &str, ids: &[&str]) -> Result<PoTokens, Error> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
         .ok_or(Error::BadOutput)?;
-    Ok(PoTokens { tokens, ttl_s, innertube_context: ctx.clone(), user_agent: ua.to_string() })
+    let js = obj.get("player_js_url").and_then(Value::as_str).filter(|p| valid_player_js_path(p)).ok_or(Error::BadOutput)?;
+    Ok(PoTokens { tokens, ttl_s, innertube_context: ctx.clone(), user_agent: ua.to_string(), player_js_url: js.to_string() })
 }
 
 #[cfg(all(test, unix))]
@@ -596,12 +613,21 @@ mod tests {
     fn youtube_bg_parse_output_rules() {
         let ctx = r#"{"client":{"clientName":"WEB"}}"#;
         let ok = |toks: &str, extra: &str| {
-            format!(r#"{{"po_tokens":{toks},"ttl_s":10,"innertube_context":{ctx},"user_agent":"UA/1"{extra}}}"#)
+            format!(r#"{{"po_tokens":{toks},"ttl_s":10,"innertube_context":{ctx},"user_agent":"UA/1","player_js_url":"/s/player/6a2b8527/player_ias.vflset/en_US/base.js"{extra}}}"#)
         };
         let one = r#"[{"content_binding":"a","po_token":"t"}]"#;
         let r = parse_output(&ok(one, ""), &["a"]).unwrap();
         assert_eq!(r.token_for("a"), Some("t"));
         assert_eq!(r.user_agent, "UA/1");
+        assert_eq!(r.player_id(), "6a2b8527");
+        // The path must be a player path: no other host, query or `..`.
+        for bad in ["https://evil/s/player/6a2b8527/base.js", "/s/player/6a2b8527/../x", "/x/base.js", "/s/player/6a2b8527/b.js?x=1", ""] {
+            assert!(!valid_player_js_path(bad), "{bad}");
+        }
+        let with_bad = ok(one, "").replace("/s/player/6a2b8527/player_ias.vflset/en_US/base.js", "https://evil/base.js");
+        assert_eq!(parse_output(&with_bad, &["a"]), Err(Error::BadOutput));
+        let without = ok(one, "").replace(r#","player_js_url":"/s/player/6a2b8527/player_ias.vflset/en_US/base.js""#, "");
+        assert_eq!(parse_output(&without, &["a"]), Err(Error::BadOutput));
         // Extra field: only the 4 items are allowed.
         assert_eq!(parse_output(&ok(one, r#","x":1"#), &["a"]), Err(Error::BadOutput));
         // One token for each id, in order, with the same id.
@@ -616,15 +642,15 @@ mod tests {
             Err(Error::BadOutput)
         );
         assert_eq!(
-            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":-1,"innertube_context":{ctx},"user_agent":"u"}}"#), &["a"]),
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":-1,"innertube_context":{ctx},"user_agent":"u","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
             Err(Error::BadOutput)
         );
         assert_eq!(
-            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":{ctx},"user_agent":""}}"#), &["a"]),
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":{ctx},"user_agent":"","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
             Err(Error::BadOutput)
         );
         assert_eq!(
-            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":"x","user_agent":"u"}}"#), &["a"]),
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":"x","user_agent":"u","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
             Err(Error::BadOutput)
         );
         assert_eq!(parse_output(r#"{"error":"timeout","x":1}"#, &["a"]), Err(Error::BadOutput));

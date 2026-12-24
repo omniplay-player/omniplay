@@ -4,7 +4,7 @@
 //! 1. Read the cookie file. No cookie: stop, no request.
 //! 2. Run the helper `omniplay-ytbg` once ([`crate::youtube_bg`]): PO token, `INNERTUBE_CONTEXT`
 //!    and the engine's User-Agent. Every later request uses that User-Agent (REQ-YT-020, 021).
-//! 3. Load `base.js` (cached in the user cache directory, never in the repo) for
+//! 3. Load `base.js` from the `PLAYER_JS_URL` path the helper returns (cached in the user cache directory, never in the repo) for
 //!    `signatureTimestamp` and the `n` transform ([`crate::youtube_jsc`]).
 //! 4. `POST /youtubei/v1/player` with the helper's context and the PO token. `playabilityStatus`
 //!    other than `OK`: stop with the service's reason.
@@ -45,7 +45,6 @@ pub const PROTOCOL_MSG: &str = youtube_jsc::ProtocolChanged::USER_MESSAGE;
 
 const ORIGIN: &str = "https://www.youtube.com";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-const IFRAME_API_URL: &str = "https://www.youtube.com/iframe_api";
 /// Highest video height when the caller sets no limit.
 pub const DEFAULT_MAX_HEIGHT: u32 = 1080;
 /// The web client's numeric name for the `X-Youtube-Client-Name` header.
@@ -430,29 +429,19 @@ pub fn player_body(context: &Value, video_id: &str, po_token: &str, signature_ti
 // base.js and `n`
 // ---------------------------------------------------------------------------
 
-static PLAYER_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/s\\?/player\\?/([0-9a-f]{8})\\?/").unwrap());
-
-/// The 8-hex player version in the `iframe_api` script.
-fn player_id(iframe_api: &str) -> Option<&str> {
-    PLAYER_ID_RE.captures(iframe_api).and_then(|c| c.get(1)).map(|m| m.as_str())
-}
-
-fn base_js_url(id: &str) -> String {
-    format!("{ORIGIN}/s/player/{id}/player_es6.vflset/en_US/base.js")
-}
-
-/// `base.js` of the current player version. Cached as `base-<id>.js` in `cache_dir`. Requests
-/// carry the engine's User-Agent and no cookie.
-fn load_base_js(http: &dyn Http, client: &Client, cache_dir: &Path, log: fn(&str)) -> Result<String, Error> {
+/// `base.js` of the page the engine loaded: the helper hands back `PLAYER_JS_URL` (a path, already
+/// checked by `youtube_bg`). Cached as `base-<id>.js` in `cache_dir`. The request carries the
+/// engine's User-Agent and no cookie. No other request finds the player version.
+fn load_base_js(http: &dyn Http, client: &Client, bg: &youtube_bg::PoTokens, cache_dir: &Path, log: fn(&str)) -> Result<String, Error> {
     let ua = vec![("User-Agent".to_string(), client.user_agent.clone())];
-    let api = http.request("GET", IFRAME_API_URL, &ua, None)?;
-    let id = player_id(&api).ok_or(Error::Protocol("iframe_api player id"))?;
+    let id = bg.player_id();
+    let url = format!("{ORIGIN}{}", bg.player_js_url);
     let file = cache_dir.join(format!("base-{id}.js"));
     if let Ok(src) = std::fs::read_to_string(&file) {
         log(&format!("base.js player={id} cached len={}", src.len()));
         return Ok(src);
     }
-    let src = http.request("GET", &base_js_url(id), &ua, None)?;
+    let src = http.request("GET", &url, &ua, None)?;
     log(&format!("base.js player={id} downloaded len={}", src.len()));
     if let Err(e) = write_cache(cache_dir, &file, &src) {
         // A cache failure does not stop playback.
@@ -569,7 +558,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let client = Client::new(&bg.user_agent, &cookies, &bg.innertube_context)?;
     drop(cookies);
 
-    let src = load_base_js(cfg.http, &client, &cfg.cache_dir, log)?;
+    let src = load_base_js(cfg.http, &client, &bg, &cfg.cache_dir, log)?;
     let solver = Solver::from_base_js(&src)?;
     let sts = Solver::signature_timestamp(&src);
     drop(src);
@@ -716,7 +705,6 @@ mod tests {
     const FAKE_TOKEN: &str = "FAKEpoTOKEN-bgproto-MnAbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
     const FAKE_VISITOR: &str = "FAKEvisitorDATA-yplay-55e1";
     const ID: &str = "dQw4w9WgXcQ";
-    const IFRAME: &str = r#"var scriptUrl = 'https:\/\/www.youtube.com\/s\/player\/6a2b8527\/www-widgetapi.vflset\/www-widgetapi.js';"#;
     const BASE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/youtube/synthetic_a_base.js"));
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -752,9 +740,7 @@ mod tests {
     impl Http for Fake {
         fn request(&self, method: &str, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<String, Error> {
             self.recs.lock().unwrap().push(Rec { method: method.into(), url: url.into(), headers: headers.to_vec(), body: body.map(str::to_string) });
-            if url.contains("iframe_api") {
-                Ok(IFRAME.to_string())
-            } else if url.ends_with("/base.js") {
+            if url.ends_with("/base.js") {
                 *self.base_js_downloads.lock().unwrap() += 1;
                 Ok(BASE_JS.to_string())
             } else if url.contains("/youtubei/v1/player") {
@@ -893,8 +879,8 @@ mod tests {
         send_stat(&http, &p.client, &stats.watchtime_url(12.0, PlayState::Playing, 200.0).unwrap(), capture);
         let want = youtube_bg::user_agent_with(&bg_cfg("ok", &e.dir.join("rec"))).unwrap();
         let recs = http.recs();
-        // iframe_api, base.js, player, 2 stats.
-        assert_eq!(recs.len(), 5, "{:?}", recs.iter().map(|r| &r.url).collect::<Vec<_>>());
+        // base.js, player, 2 stats.
+        assert_eq!(recs.len(), 4, "{:?}", recs.iter().map(|r| &r.url).collect::<Vec<_>>());
         for r in &recs {
             let ua: Vec<&str> = r.headers.iter().filter(|(k, _)| k == "User-Agent").map(|(_, v)| v.as_str()).collect();
             assert_eq!(ua, [want.as_str()], "{}", r.url);
@@ -924,7 +910,7 @@ mod tests {
         assert_eq!(h("X-Youtube-Client-Version").as_deref(), Some("2.20261215.00.00"));
         assert!(h("Authorization").unwrap().starts_with("SAPISIDHASH "));
         assert!(h("Cookie").unwrap().contains("SAPISID="));
-        // base.js and iframe_api requests carry no cookie.
+        // The base.js request carries no cookie.
         for r in recs.iter().filter(|r| !r.url.contains("/youtubei/")) {
             assert!(!r.headers.iter().any(|(k, _)| k == "Cookie" || k == "Authorization"), "{}", r.url);
         }
@@ -1145,10 +1131,16 @@ mod tests {
     }
 
     #[test]
-    fn player_id_from_iframe_api() {
-        assert_eq!(player_id(IFRAME), Some("6a2b8527"));
-        assert_eq!(player_id("/s/player/0123abcd/x"), Some("0123abcd"));
-        assert_eq!(player_id("nothing"), None);
+    fn base_js_url_comes_from_the_helper_and_no_iframe_api_request() {
+        let e = env("pjs");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let recs = http.recs();
+        let js = recs.iter().find(|r| r.url.ends_with("/base.js")).unwrap();
+        assert_eq!(js.url, "https://www.youtube.com/s/player/6a2b8527/player_ias.vflset/en_US/base.js");
+        assert!(recs.iter().all(|r| !r.url.contains("iframe_api")));
+        assert!(e.cache.join("base-6a2b8527.js").exists());
+        let _ = std::fs::remove_dir_all(&e.dir);
         let _ = Instant::now();
     }
 

@@ -3,7 +3,7 @@
 //! Loads the real YouTube page in WebKitGTK and asks the page's own `WebPoClient` for a PO token.
 //! - stdin: 1 JSON line `{"cookies":[...], "content_bindings":["<video id>", ...]}`.
 //! - stdout: 1 JSON line `{"po_tokens":[{"content_binding":..., "po_token":...}, ...],
-//!   "ttl_s":..., "innertube_context":{...}, "user_agent":"..."}`
+//!   "ttl_s":..., "innertube_context":{...}, "user_agent":"...", "player_js_url":"/s/player/..."}`
 //!   or `{"error":"<kind>"}`. Nothing else is written to stdout.
 //! - `--user-agent`: prints the engine's default User-Agent and exits. It reads no stdin, makes
 //!   no network request, reads no cookie and writes no file (REQ-YT-047).
@@ -74,7 +74,9 @@ for (const id of bindings) {
     return JSON.stringify({ error: 'mint_failed' });
   }
 }
-return JSON.stringify({ po_tokens: tokens, innertube_context: ctx });
+const js = top.ytcfg.get('PLAYER_JS_URL');
+if (typeof js !== 'string' || js === '') return JSON.stringify({ error: 'player_js_url_unavailable' });
+return JSON.stringify({ po_tokens: tokens, innertube_context: ctx, player_js_url: js });
 "#;
 
 struct CookieIn {
@@ -352,11 +354,12 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
     }
     let tokens = v.get("po_tokens").and_then(Value::as_array);
     let ctx = v.get("innertube_context").filter(|c| c.is_object());
+    let js = v.get("player_js_url").and_then(Value::as_str).unwrap_or("");
     match (tokens, ctx) {
-        (Some(tokens), Some(ctx)) if !tokens.is_empty() && !user_agent.is_empty() => {
+        (Some(tokens), Some(ctx)) if !tokens.is_empty() && !user_agent.is_empty() && !js.is_empty() => {
             let lens: Vec<usize> = tokens.iter().map(|t| t.get("po_token").and_then(Value::as_str).map_or(0, str::len)).collect();
             log(&format!("po_tokens n={} lens={lens:?} ttl_s={TTL_S}", tokens.len()));
-            done.finish(json!({ "po_tokens": tokens, "ttl_s": TTL_S, "innertube_context": ctx, "user_agent": user_agent }));
+            done.finish(json!({ "po_tokens": tokens, "ttl_s": TTL_S, "innertube_context": ctx, "user_agent": user_agent, "player_js_url": js }));
         }
         _ => done.error("js_bad_result"),
     }

@@ -53,8 +53,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
 | 37 | DEF-TEST-RELOGIN-WATCH | swe | PR #658 已開（swe-299），交 platform | #653 | — |
 | 39 | TD-ROLES-PLATFORM-MERGE | py | 進行中（swe-300，py，基底 origin/main） | #656 | — |
-| 42 | TD-MERGE-GROUP | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | #661 | — |
-| 40 | TD-ORG-PATHS | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | #659 | — |
+| 42 | TD-MERGE-GROUP | py | 進行中（swe-302，py，基底 origin/main；改排 home 前已派） | #661 | — |
+| 40 | TD-ORG-PATHS | py | 進行中（swe-303，py，基底 origin/main；改排 home 前已派） | #659 | — |
 | 41 | TD-MERGE-QUEUE | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | 待開 | 移轉、ruleset |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |

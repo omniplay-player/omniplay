@@ -16,8 +16,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 11 | X1-WIN-AUTOUPDATE | swe | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
-| 14 | TD-MERGE-GROUP | swe | ready（第 1 個，決定 193：lead 設 ruleset 前要合併；只加 `build.yml` 的 `merge_group:` 1 行） | #661 | — |
-| 15 | TD-ORG-PATHS | swe | ready（第 2 個：工具寫死舊 repo 名稱，`issue.py` 曾回 GraphQL 找不到 repo；要在 TD-MERGE-QUEUE 之前合併） | #659 | — |
+| 14 | TD-MERGE-GROUP | swe | 本機已派 swe-302（改排 home 前），home 不派 | #661 | — |
+| 15 | TD-ORG-PATHS | swe | 本機已派 swe-303（改排 home 前），home 不派 | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | blocked（同檔，決定 192 第 4 點）：`release.py` 的 PR #650、#648 review PASS，`build.yml` 的 `on:` 等 TD-MERGE-GROUP。注意 `test_release.py` 在 Windows 不跑（release 只在 Linux），以 CI 的 linux job 為準 | #655 | #650、#648 PASS、#661 |
 | 17 | TD-MERGE-QUEUE | swe | 需 lead：TD-MERGE-GROUP 合併、lead 設好 ruleset 與 merge queue 後寫技術段落 | 待開 | #661、ruleset |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |

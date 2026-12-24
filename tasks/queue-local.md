@@ -4,7 +4,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
-| 1 | UX-NAV-GENRE-R3 | swe | 進行中（swe-269） | #545 | — |
+| 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
 | 3 | TD-AUTOFLOW-TOOLS | py | 進行中（swe-270） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |

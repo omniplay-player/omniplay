@@ -38,7 +38,7 @@ def git(*a, check=True, cwd=None):
 
 
 def gh_pr(pr):
-    r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "comments,headRefOid", "-R", "wusung/omniplay"],
+    r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "comments,headRefOid", "-R", "omniplay-player/omniplay"],
                        capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     if r.returncode != 0:
         die(f"gh pr view {pr}: {r.stderr.strip()[:300]}")

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent           # main tree
-REPO = os.environ.get("NF_REPO", "wusung/omniplay")
+REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 sys.path.insert(0, str(ROOT / "tools/hooks"))  # python -I leaves it out
 from notify_roles import override
 

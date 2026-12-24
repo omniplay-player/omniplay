@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 20:30（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 20:38（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -38,7 +38,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-303（`py`） | TD-ORG-PATHS | #659 | #664 | 已開 PR（8 個檔案改 repo 名稱），待 platform 審查 | f9c8a514-c046-47a7-8bdd-2cab477296e4 |
 | 本機 | （已關） | design-304 | UX-MERGED-HOME | #614 | #665 | 暫緩：基底 #620 未合併、和 main 衝突（browse.rs、browse_nav.rs）；#620 合併後 coordinator --resume 開回合併 main 再送 | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
 | 本機 | （已關） | design-305 | UX-MERGED-PAGES | #616 | #667 | 暫緩：基底 #620 未合併、和 main 衝突（browse_home.rs）；#620 合併後 coordinator --resume 開回合併 main 再送 | b7911390-0b43-49b2-9eb4-1e3cdd1e48ed |
-| 本機 | w1A:pXP | swe-306 | DEF-RELOGIN-POLL-RACE | #668 | — | 執行中（基底 origin/DEF-TEST-RELOGIN-WATCH，決定 186；cargo 1/2） | 1a97798f-7135-4dd2-90d5-a42a8da08e67 |
+| 本機 | （已關） | swe-306 | DEF-RELOGIN-POLL-RACE | #668 | #669 | 已開 PR，待 platform 審查（基底 #658 分支，#658 合併後先合併 main） | 1a97798f-7135-4dd2-90d5-a42a8da08e67 |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已合併 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |

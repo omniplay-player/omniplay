@@ -3172,3 +3172,11 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
    - 卡片圖已經有片名字樣，所以卡片上不另外疊片名圖。這樣也解決 `docs/ux-flow/research-nav.md` 第 2.3 節「片名出現 2 次」的問題。
    - 主打區照現有的 `LOGO_UNBRANDED_STACKED`，不改。
 5. 以上 4 個任務都是 UI 加資料，派給 design-N。順序由 pm 排。
+
+**決定 177：rm 的變數路徑由 hook 擋下（2026-12-24，coordinator 提出）**
+
+`rm` 的路徑有未加 `:?` 的變數時，Claude Code 停在權限確認，至少發生 5 次（qa、swe、design-254、design-256）。AGENTS.md 已經有這條規則，agent 常常漏看。
+
+1. 新增 PreToolUse(Bash) hook `tools/hooks/rm_guard.py`。`rm` 的參數有沒有加 `:?` 的 `$VAR` 或 `${VAR}` 時，擋下並回覆改寫方式，例如 `"${VAR:?}"/<檔名>`。agent 照回覆改寫，不停在使用者確認。
+2. 另開新檔，不改 `display_guard.py`，避免和 home 的 TD-HOOK-GUARD-FOLLOWUP（#532）衝突。
+3. 本機的開發名額已滿。這個任務只有 Python，不執行 cargo，屬於決定 170 的「非 CPU」工作，可以在本機另開 1 個 swe 並行。

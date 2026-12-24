@@ -147,6 +147,11 @@ impl Source for Delayed {
         self.gate("page");
         self.inner.page(kind, rows, per_row)
     }
+    /// A genre page of the top bar (UX-NAV-GENRE): delayed as `page`.
+    fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
+        self.gate("page");
+        self.inner.feed(kind, rows, per_row)
+    }
     /// Read in the background while a title plays: no delay.
     fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
         self.inner.postplay(id)

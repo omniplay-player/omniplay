@@ -749,12 +749,16 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
 //   service gives no such field. `GetGenreUnifiedEntityId` is not sent.
 // - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
 //   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
-//   The web UI also sends `channelsCardV2Enabled` and `options`; the report gives no values, so
-//   they are not sent (qa checks the answer on a real run).
+//   The web UI also sends `options` (one `pageCapabilities` object); rc.2 left it out and the
+//   service answered `BAD_REQUEST`. Its text is `src/netflix_page_options.json`, copied from
+//   docs/qa/NF-OBS-GENREID.md (NF-OBS-BROWSEPAGE). `channelsCardV2Enabled` is in
+//   `FETCH_MORE_VARIABLES` already. `viewportWidthInBoxshots` stays 8, whatever the window.
 
 pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
 pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
 pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
+/// The `options` variable of `GetBrowsePage`, as the web UI sends it (228 scalars, no account data).
+const BROWSE_PAGE_OPTIONS: &str = include_str!("netflix_page_options.json");
 
 /// The `categoryId` of a genre or mood page: `genre-<genreId>`, as the web UI builds it.
 pub(crate) fn genre_category_id(genre_id: u64) -> String {
@@ -769,6 +773,7 @@ pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize)
     vars.insert("sectionsAfterCursor".into(), Value::Null);
     vars.insert("sectionCount".into(), json!(count));
     vars.insert("carouselPageSize".into(), json!(carousel));
+    vars.insert("options".into(), serde_json::from_str(BROWSE_PAGE_OPTIONS).expect("netflix_page_options.json is JSON"));
     json!({
         "operationName": BROWSE_PAGE_OPERATION,
         "variables": vars,
@@ -914,6 +919,24 @@ pub(crate) fn errors_diag(text: &str) -> String {
         line.push_str(&format!(" vars={}", vars.join(",")));
     }
     line
+}
+
+/// One more log line for an answer with `errors` (DEF-GENRE-CATEGORYID-R2), the first error only:
+/// `type=<errorType or classification, a name or ?, - if none> ext=<extensions key names, a name
+/// each, sorted> msg=<first 120 characters of message, control characters as spaces>`. No id,
+/// cursor or account value is looked for; the text is the service's own message.
+pub(crate) fn errors_detail(text: &str) -> String {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let Some(e) = v.get("errors").and_then(Value::as_array).and_then(|a| a.first()) else {
+        return "type=- ext=- msg=-".into();
+    };
+    let ext = e.get("extensions").and_then(Value::as_object);
+    let kind = ["errorType", "classification"].iter().find_map(|k| ext.and_then(|x| x.get(*k)).and_then(Value::as_str)).map_or("-", name_or_mark);
+    let mut keys: Vec<&str> = ext.map(|x| x.keys().map(|k| name_or_mark(k)).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    let keys = if keys.is_empty() { "-".to_string() } else { keys.join(",") };
+    let msg: String = e.get("message").and_then(Value::as_str).unwrap_or("-").chars().take(120).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    format!("type={kind} ext={keys} msg={msg}")
 }
 
 /// Headers of a `FetchMoreSections` request: the web UI GraphQL headers of the search request
@@ -1416,6 +1439,45 @@ pub(crate) mod tests {
         assert_eq!(errors_diag(r#"{"errors":[{"path":[3]}]}"#), "n=1 kinds=- paths=#");
         assert_eq!(message_variable("Variable 'a b' x"), None);
         assert_eq!(message_variable("The Variable 'a'"), None);
+    }
+
+    /// DEF-GENRE-CATEGORYID-R2: `GetBrowsePage` keys are the web UI's; `options` is the recorded text.
+    #[test]
+    fn browse_page_body_keys_and_options() {
+        let b: Value = serde_json::from_str(&browse_page_body("genre-81427756", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let v = b["variables"].as_object().unwrap();
+        let mut want: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(FETCH_MORE_VARIABLES).unwrap().keys().cloned().collect();
+        want.retain(|k| k != "pageId");
+        want.extend(["categoryId", "sectionsAfterCursor", "sectionCount", "carouselPageSize", "options"].map(String::from));
+        want.sort();
+        let mut got: Vec<String> = v.keys().cloned().collect();
+        got.sort();
+        got.dedup();
+        want.dedup();
+        assert_eq!(got, want);
+        assert_eq!(v["channelsCardV2Enabled"], json!(false));
+        assert_eq!(v["categoryId"], json!("genre-81427756"));
+        assert!(v["sectionsAfterCursor"].is_null());
+        let opt: Value = serde_json::from_str(include_str!("netflix_page_options.json")).unwrap();
+        assert_eq!(v["options"], opt);
+        assert_eq!(v["options"].as_object().unwrap().keys().collect::<Vec<_>>(), ["pageCapabilities"]);
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["viewportWidthInBoxshots"], json!(8));
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["maxTotalSections"], json!(72));
+        // The home requests do not carry `options`.
+        let m: Value = serde_json::from_str(&fetch_more_body("P", "C", 8, 13)).unwrap();
+        assert!(m["variables"].get("options").is_none());
+    }
+
+    /// DEF-GENRE-CATEGORYID-R2: the detail line has the kind, the key names and 120 characters.
+    #[test]
+    fn errors_detail_line() {
+        let long = "x".repeat(300);
+        let t = json!({"errors": [{"message": long, "extensions": {"errorType": "BAD_REQUEST", "zeta": 1, "alpha": {"id": "SECRET"}}}]}).to_string();
+        assert_eq!(errors_detail(&t), format!("type=BAD_REQUEST ext=alpha,errorType,zeta msg={}", "x".repeat(120)));
+        let t = json!({"errors": [{"message": "a\nb", "extensions": {"classification": "ValidationError"}}]}).to_string();
+        assert_eq!(errors_detail(&t), "type=ValidationError ext=classification msg=a b");
+        assert_eq!(errors_detail(r#"{"errors":[{}]}"#), "type=- ext=- msg=-");
+        assert_eq!(errors_detail("{}"), "type=- ext=- msg=-");
     }
 
     #[test]

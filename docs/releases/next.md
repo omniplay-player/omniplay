@@ -19,6 +19,7 @@
   - Netflix 頂端列與卡片（決定 176，派 design-N，sa 改完 REQ 後派）：順序 UX-CARD-ART → UX-NOTIFY → UX-NAV-NEW → UX-NAV-LANG。後 2 個依賴 UX-NAV-GENRE 合併。UX-NAV-LANG 選項的位置等 NF-OBS-NEXT 第 76 項，先用假資料開發。
   - Disney+：DSN-AUDIO-PREF（決定 178，等 sa 補 REQ-DSN-017，派本機）。UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
   - review PASS 時列入目標任務。不擋切線。
+- 本機名額的派工順序（pm，2026-12-24）：(1) DEF-GENRE-CATEGORYID 的 Redo（v0.18.0 修正，等 qa 觀察）→ (2) DSN-AUDIO-PREF → (3) UX-NAV-NEW（類型頁修好後）→ (4) UX-NAV-DSN-GRID（決定 179）→ (5) UX-NAV-LANG（等第 76 項）。DSN-AUDIO-PREF 排在 UX-NAV-NEW 前面：它是使用者回報的缺陷，而且 UX-NAV-NEW 用類型頁的路徑，類型頁修好前不派。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.18.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 UX-DETAIL-ANIM（50537a3d）、DEF-HOME-UPDATEPAGE（5ffbeac2）都已合併。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不擋 0.19.0 切線。等 v0.18.0 promote 後切線。 2026-12-24 UX-NAV-GENRE 列入目標任務，切線也等它合併。
 
 ## v0.18.0 範圍

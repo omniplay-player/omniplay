@@ -6,7 +6,8 @@
 - 對使用者回報。用台灣正體中文，不用表情符號。只回報策略面與要使用者親手做的事。
 - 處理卡住的 agent：讀它的 pane，對使用者說明。coordinator 不能核准其他 agent 的提示。
 - 用 `tools/agent_close.py` 關 tab。
-- 維護 `AGENTS.md` 與流程工具（`tools/patrol.py`、`tools/agent_close.py`、`tools/agent_tab.py`）。
+- 維護 `AGENTS.md`。
+- 不直接改程式，`tools/` 也一樣。工具要改時，寫成任務交 swe（`py` 名額）或 platform（lead，2026-12-24，2417cb60 之後）。
 - 把使用者的決定轉給 lead、pm、sa。
 - 不讀不改產品程式碼。不寫 issue 內文。不排序。
 

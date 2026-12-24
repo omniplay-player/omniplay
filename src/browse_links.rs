@@ -414,7 +414,7 @@ impl Model {
                 for mut row in p.home.rows {
                     row.rank = rank;
                     rank += 1;
-                    self.home.rows.push(RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false });
+                    self.home.rows.push(RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() });
                 }
                 if let Some(g) = self.links.genres.last_mut() {
                     g.rank = rank;

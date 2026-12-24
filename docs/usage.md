@@ -873,7 +873,45 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 這一版的合併只改首頁的服務分區。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+- 合併只改首頁、我的清單頁與搜尋頁（4.9.2、4.9.3 節）。節目與電影頁在 2 種模式相同。
+
+### 4.9.2 合併模式的首頁
+
+合併模式的首頁把同類的排混成 1 排，不送新的請求。
+
+| 合併排 | Netflix 的排（`context`） | Disney+ 的排（`context`） |
+|---|---|---|
+| 繼續觀看 | `continueWatching` | `continueWatching` |
+| 熱門 | `trendingNow` | `featured` |
+| 新上架 | `newRelease` | `newMovies` |
+
+- 卡片 1:1 交錯，第 1 張是 Netflix。一邊用完後，接另一邊剩下的卡片。每張卡片左上角有服務名稱的純文字。
+- 「繼續觀看」是主打區之後的第 1 排。本機播放紀錄（`play_history.json`）中有的片排最前面，最近播的在前。其餘的片交錯。播放結束回到首頁時，這一排重新排序。
+- 其他排的順序和拆開模式相同，標題後面有服務名稱。
+- 一個服務有 2 排以上同一個 `context` 時，只有第 1 排合併。
+- 一個服務載入較慢時，合併排先只有另一個服務的卡片。載入後補進來，焦點留在原本的那張卡片。
+- 往右捲到最後時，程式向 2 個服務各要下一頁。新卡片接在最後，已顯示的卡片位置不變。
+- 切成拆開模式時，首頁和以前相同。
+- log：`[ui] merged row name=<排名> netflix=<張數> disney=<張數> local=<依紀錄排前面的張數> cards=<總張數>`。
+
+測試用的假資料：`browse --fake tests/fixtures/browse` 的 Disney+ 有「繼續觀看」排（4 張）。要試播放紀錄排序，在暫時的資料目錄放 `fake/play_history.json`，不要放進 `tests/fixtures`。
+
+### 4.9.3 合併模式的我的清單與搜尋
+
+合併模式、2 個服務都在時：
+
+- 「我的清單」頁是 1 排。Netflix 的我的片單與 Disney+ 的片單 1:1 交錯，第 1 張是 Netflix。卡片左上角有服務名稱。開頁時向 2 個服務各要 1 次。
+- 搜尋結果是 1 個結果格，2 個服務的結果 1:1 交錯。同一部片在 2 個服務都有時，各有 1 張卡片。
+- 一個服務搜尋失敗時，結果格上方有 1 行失敗提示，格內只有另一個服務的結果。
+- 一個服務較慢時，先顯示另一個服務的結果。慢的服務到了以後，已顯示的卡片位置不變，新卡片接在最後。
+- 2 頁上方都有篩選「全部｜Netflix｜Disney+」。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
+- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
+- 篩選用鍵盤操作：我的清單頁在第 1 排按 `↑`，搜尋頁在文字欄按 `↓`。`←` `→` 選項目，`Enter` 套用。也可以用滑鼠點。
+- 只有 1 個服務時沒有篩選。拆開模式的這 2 頁和以前相同（我的清單頁用服務切換，搜尋結果依服務分組）。
+- 切換模式時，我的清單頁的狀態丟掉，再開頁面時重新載入。切換當下不送請求。
+- log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
+
+測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
 
 ### 4.10 登入失效與重新登入
 
@@ -2192,3 +2230,25 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
+
+## 視窗狀態記憶
+
+選片畫面與播放畫面各自記住視窗狀態，下次開啟時還原（REQ-UX-096 到 098）。狀態存在 `settings.json` 的 `window` 欄位，其他欄位不變：
+
+```json
+{"window": {"browse": {"state": "normal", "w": 1280, "h": 720, "x": 100, "y": 80},
+            "player": {"state": "fullscreen", "w": 1280, "h": 720}}}
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `window.browse`、`window.player` | 選片畫面與播放畫面各 1 組。`player` 在使用者第 1 次改播放畫面的視窗後才出現。沒有 `player` 時，播放畫面沿用開始前的狀態。 |
+| `state` | `normal`、`maximized` 或 `fullscreen`。最小化不記，保留最小化前的值。 |
+| `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
+| `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
+
+- 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
+- 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
+- 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。
+- 設了 `OMNIPLAY_WINDOW_SIZE` 時，用它的大小以一般狀態開啟，這次執行不寫入視窗狀態。
+- log：還原時印 `[ui] window restore screen=<browse 或 player> state=<...> size=<寬>x<高> pos=<x>,<y 或 -> source=<settings、default 或 env>`。寫入時印 `[ui] window save screen=... state=... size=... pos=...`。

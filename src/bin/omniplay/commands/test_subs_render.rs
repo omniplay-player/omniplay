@@ -55,7 +55,7 @@ pub fn run(args: &[String]) -> Result<()> {
     events.dedup();
 
     let opts = eframe::NativeOptions {
-        viewport: omniplay::app_window::viewport("omniplay test-subs-render"),
+        viewport: omniplay::app_window::viewport("omniplay test-subs-render", None),
         ..Default::default()
     };
     eframe::run_native(

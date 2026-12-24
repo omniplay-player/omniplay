@@ -66,6 +66,8 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel git ffmpeg alsa-lib clang pkgconf rustup
       - uses: actions/checkout@v4
+      - name: Let build.rs read the commit id (checkout owner differs in the container)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal

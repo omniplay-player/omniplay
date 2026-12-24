@@ -53,7 +53,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | PR #706 review PASS（head c1feba2e）。0.21.0，切線後排 #696 之後合併 | #678 | #677 PASS |
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
-| 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | PR #712 審查中（swe-340 已交 PR）。0.21.0，切線後排 #710 之後合併 | #688 | #710 PASS |
+| 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | PR #712 第 2 輪 review PASS（head 7769986a）。0.21.0，切線後排 #710 之後合併 | #688 | #710 PASS |
 | 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | PR #705 review PASS（head 6a4b2b07）。0.21.0，切線後合併，獨立 | #698 | — |
 | 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | PR #708 review PASS（head 57d2bdb6）。0.21.0，切線後排 #705 之後合併 | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | PR #711 review PASS（head 1ede4bb8）。0.21.0，切線後排 #705 之後合併 | #700 | Y-LOGIN |

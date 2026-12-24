@@ -3447,3 +3447,12 @@ mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、�
 2. **右欄（REQ-UX-093）列全部 credits 組。** `credits[]` 沒有角色鍵，只有 `heading` 文字（帶全形冒號，順序導演→主演）。不靠 `heading` 文字比對（換語言就失效）。右欄每組 1 行：`heading` 原文加前 3 個名字，多於 3 個接「更多」，最多 2 行。「關於」區塊列全部組。
 3. **畫質標記（REQ-UX-092）：** 讀 `metastringParts.audioVisual.flags[]`，只顯示 1 個解析度標記：有 `uhd` 用它，否則 `hd`，文字用該項的 `tts`。其他標記（HDR、音效、字幕、口述影像）不顯示。`advisories[]` 有項目時才顯示內容說明。
 4. **影集的補觀察不換設定檔。** 下次 Disney+ 觀察時，用目前的設定檔搜尋 1 部看得到的影集（普遍級或保護級）。找不到就不補；影集的 `credits` 與 `standard_art` 先照電影的結構寫，不擋 #686。
+
+**決定 197：YouTube 開工（2026-12-25，使用者要求）**
+
+- 規格與計畫寫在 `docs/youtube/spec.md`、`docs/youtube/plan.md`。拆成 Y-LOGIN、Y-PLAY、Y-CATALOG（決定 68），另拆 Y-ADS-PLAY、Y-SUBS、Y-UI、UX-MOCKUP-YT。交辦檔 `wt/lead-build/yt-start.md`。
+- L5（決定 72）維持 A；L4（research-ads 第 8 節）暫定：輔助程序每次播放 1 次取得正片與已知廣告的 token，片中廣告 id 晚到時每個廣告時段最多再啟動 1 次；廣告拿不到時整部停止，不跳到正片。T2、T4、T6 之後 lead 確認。
+- Y-ADS-PLAY 合併前，Y-PLAY 只播沒有排定廣告的影片，有廣告就停止，不播正片。
+- 可以送的請求限 spec 第 3 節的表。不送 `log_event` 等遙測（比照決定 128、196）；`playbackTracking` 的播放統計照送，值來自實際的播放狀態。
+- YouTube 的畫面等 UX-MOCKUP-YT 經使用者確認才實作（使用者要求）。
+- 決定 84 第 5 點的 T6 文件修改：觀察照決定 84（只封鎖 2 個網址），research-ads 第 9 節不另外改，以本決定為準。T1～T6 用 Chrome 測試設定檔，由 qa 經 CDP 觀察；T5 的略過由 qa 用 CDP 按下。

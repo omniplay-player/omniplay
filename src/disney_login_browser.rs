@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn full_flow_with_cdp() {
         let evs = vec![nav("T1", "https://login.disney.com/relay/DTCI-DISNEYPLUS.WEB/passkey?code=NOPE&state=x"), nav("T1", &passkey(FAKE_CODE, "{STATE}"))];
-        let r = full("cdp", Some("127.0.0.1:9336"), FakeCdp::new(evs), None, None, http(200, ok_answer()), Duration::from_secs(5));
+        let r = full("fullcdp", Some("127.0.0.1:9336"), FakeCdp::new(evs), None, None, http(200, ok_answer()), Duration::from_secs(5));
         r.res.as_ref().unwrap();
         assert_eq!(r.asked, Some(Some("127.0.0.1:9336".to_string())));
         assert_eq!(r.logs, ["[disney] login browser step=open ok=1", "[disney] login browser step=code ok=1", "[disney] login browser step=token ok=1"]);
@@ -910,7 +910,7 @@ mod tests {
     fn fallbacks_paste_the_url() {
         let pasted = |s: &str| passkey(FAKE_CODE, s);
         // The state of the run is unknown to the test: read it from the printed URL.
-        for (name, fail, broken, want) in [("nb", Some((|| Fallback::NoBrowser) as fn() -> Fallback), false, "no-browser"), ("cdp", Some((|| Fallback::Cdp) as fn() -> Fallback), false, "cdp"), ("brk", None, true, "cdp"), ("to", None, false, "timeout")] {
+        for (name, fail, broken, want) in [("nb", Some((|| Fallback::NoBrowser) as fn() -> Fallback), false, "no-browser"), ("cdpfail", Some((|| Fallback::Cdp) as fn() -> Fallback), false, "cdp"), ("brk", None, true, "cdp"), ("to", None, false, "timeout")] {
             let mut f = FakeCdp::new(vec![]);
             f.broken = broken;
             let fake = std::rc::Rc::new(RefCell::new(f));

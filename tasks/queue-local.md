@@ -10,7 +10,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | 進行中（swe-272） | #586 | — |
 | 6 | UX-NAV-LANG | design | 進行中（design-267 開回，合併 origin/UX-NAV-NEW 與 main） | #574 | — |
-| 7 | TD-DEV-PROFILE-SIZE | swe | ready（lead 決定 185，排在前面） | #596 | — |
+| 7 | TD-DEV-PROFILE-SIZE | swe | 進行中（swe-274） | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | 進行中（swe-273） | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | blocked: 和 #591 改同檔，DEF-DSN-EXTXMAP-LIMIT 合併後派 | #592 | #591 |
 | 10 | UX-RATING-NF | swe | ready | #589 | — |

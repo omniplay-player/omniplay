@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 12:40（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 12:55（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -9,7 +9,8 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已修（95d9b7dd），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
 | 本機 | （已關） | swe-271（`py`） | TD-HOOK-RM-VAR-FIX | #584 | #587 | 已開 PR，待 platform 審查 | 83af0e67-7949-44a1-a1e0-7237cd529f9a |
 | 本機 | （已關） | swe-272 | TD-NF-MANIFEST-LOG | #586 | #593 | 已開 PR，待 platform 審查 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
-| 本機 | w1A:pTQ | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | — | 開發中 | a905c01d-2161-4385-b1a1-48ede6696e3c |
+| 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已開 PR，待 platform 審查 | a905c01d-2161-4385-b1a1-48ede6696e3c |
+| 本機 | w1A:pTS | swe-274 | TD-DEV-PROFILE-SIZE | #596 | — | 開發中 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
 | 本機 | w1A:pTF | design-267 | UX-NAV-LANG | #574 | #578 | 開回，合併 UX-NAV-NEW 與 main | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |
 | 本機 | — | platform | 合併佇列 | — | #577、#579（0.19.0 pick）、#563、#554、#580 | 已交 platform | — |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |

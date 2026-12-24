@@ -92,6 +92,20 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 - 有其他差異（作者改了自己的程式）：開審查 tab，只審那部分。
 - 之後由 TD-AUTOFLOW-TOOLS 做成 `tools/rereview.py`。
 
+### 4.2 合併的節流（決定 186）
+
+1. 只改 `tools/`、`docs/`、`tasks/`、`handoff/` 的 PR：不跑 `cargo build`、`cargo test`、`tools/regress.sh`，只跑 `python3 -m unittest`（有改 Python 時）與 CI。
+2. regress 一律用 `tools/lowload.sh --max 99 --hold 1`（決定 79），不長時間等低負載。
+3. 0.x 修正（要 pick 的）先合併，其他照 PR 的編號順序。
+
+### 4.3 以前提分支為基底先開工（決定 186）
+
+前提 PR 已 review PASS 時，後續任務可以用前提的分支為基底開工，不等前提合併：
+
+1. 開分支：`git worktree add ... -b <TaskID> origin/<前提分支>`。
+2. 前提合併到 main 後，作者把最新 `origin/main` 合併進來，再開 PR。開 PR 時和 main 沒有衝突。
+3. 前提 PR 還沒 PASS 時，不用它當基底。改的檔案不同時，直接從 `origin/main` 開工，後合併的一方解衝突。
+
 ## 5. tab 的生命週期
 
 1. 審查 tab：判定送出後立刻關（platform）。

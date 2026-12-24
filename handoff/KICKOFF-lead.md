@@ -3322,3 +3322,10 @@ lead 重啟後的步驟（取代對話記憶）：
    - platform 合併並清 worktree 時照舊整個刪掉。`platform-merge` 保留。
 3. **縮小 debug target：** TD-DEV-PROFILE-SIZE。`Cargo.toml` 加 `[profile.dev] debug = "line-tables-only"` 與 `[profile.dev.package."*"] debug = false`。backtrace 仍有行號。預估每份 target 小一半以上，PR 內文附改前改後的 `du -sh target`。
 4. 刪 target 只用絕對路徑或 `"${W:?}"/target`，不刪 `target` 以外的東西。
+
+**決定 186：合併節流與以前提分支開工（2026-12-24）**
+
+寫進 `docs/process/autoflow.md` 第 4.2、4.3 節：
+1. 只改 tools、docs、tasks、handoff 的 PR 不跑 cargo 與 regress，只跑 Python 測試與 CI。
+2. regress 用決定 79 的門檻，不長時間等低負載。0.x 修正先合併。
+3. 前提 PR 已 review PASS 時，後續任務可以用前提的分支為基底開工。前提沒 PASS 時，改的檔案不同就從 main 開工。

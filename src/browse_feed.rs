@@ -31,11 +31,13 @@ pub struct Feed {
     pub genres: Vec<Subgenre>,
     /// The 類型 menu is open, with this item highlighted by the keyboard.
     pub menu: Option<usize>,
+    /// The page is the 按照語言瀏覽 grid page (UX-NAV-LANG, `netflix_lang`): its menus and cards.
+    pub lang: Option<crate::netflix_lang::LangState>,
 }
 
-/// The page `tab` is a feed page: the 節目, 電影 or 最新熱門 tab.
+/// The page `tab` is a feed page: the 節目, 電影, 最新熱門 or 按照語言瀏覽 tab.
 pub fn is_feed_tab(tab: Option<NavPage>) -> bool {
-    matches!(tab, Some(NavPage::Shows | NavPage::Movies | NavPage::New))
+    matches!(tab, Some(NavPage::Shows | NavPage::Movies | NavPage::New | NavPage::Languages))
 }
 
 impl Model {
@@ -44,6 +46,12 @@ impl Model {
     pub(crate) fn feed_done(&mut self, service: ServiceId, kind: NavPage, r: Result<FeedPage, PageError>, now: Instant) {
         let Some(since) = self.home.sections.iter().find(|s| s.service == service).map(|s| s.since) else { return };
         match r {
+            // The grid page (UX-NAV-LANG): its cards are made into rows by `lang_sync`.
+            Ok(f) if f.lang.is_some() => {
+                if let Some(l) = f.lang {
+                    self.lang_ready(service, f.page.more, l, now);
+                }
+            }
             Ok(f) => {
                 let was_empty = self.home.rows.is_empty();
                 let mut home = f.page.home;
@@ -54,7 +62,7 @@ impl Model {
                     sec.load = Load::Ready;
                 }
                 let (more, genres) = (f.page.more.is_some(), f.genres.len());
-                self.home.head.feeds.insert(service, Feed { more: f.page.more, busy: false, rank, genres: f.genres, menu: None });
+                self.home.head.feeds.insert(service, Feed { more: f.page.more, busy: false, rank, genres: f.genres, menu: None, lang: None });
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
                     self.scroll_to(0.0);
@@ -110,7 +118,10 @@ impl Model {
     /// The reply of `Source::genre_more` for page `kind`: its rows go under the rows of the
     /// service. A failure keeps the rows and stops asking (one log line). Runs with the state of
     /// the page as `self.home` (`with_tab`).
-    pub(crate) fn feed_more_done(&mut self, service: ServiceId, kind: NavPage, r: Result<GenrePage, PageError>, now: Instant) {
+    pub(crate) fn feed_more_done(&mut self, service: ServiceId, kind: NavPage, more: &crate::catalog::GenreMore, r: Result<GenrePage, PageError>, now: Instant) {
+        if kind == NavPage::Languages {
+            return self.lang_more_done(service, more, r, now);
+        }
         let Some(feed) = self.home.head.feeds.get_mut(&service) else { return };
         feed.busy = false;
         match r {
@@ -159,7 +170,7 @@ impl Model {
 
     /// The 類型 menu is open.
     pub fn feed_menu_open(&self) -> bool {
-        self.feed_menu().is_some()
+        self.feed_menu().is_some() || self.lang_menu_open()
     }
 
     /// The 類型 button (click): open the menu, or close it when it is open (REQ-UX-060 (1)).
@@ -176,7 +187,7 @@ impl Model {
 
     /// Close the 類型 menu (`via`: what closed it). True: it was open.
     pub fn feed_menu_close(&mut self, via: &str, now: Instant) -> bool {
-        let mut closed = false;
+        let mut closed = self.lang_menu_close(via, now);
         for f in self.home.head.feeds.values_mut() {
             closed |= f.menu.take().is_some();
         }
@@ -190,6 +201,9 @@ impl Model {
     /// the menu's.
     pub fn feed_menu_key(&mut self, dir: crate::browse::Dir, now: Instant) -> bool {
         use crate::browse::Dir;
+        if self.lang_menu_open() {
+            return self.lang_menu_key(dir, now);
+        }
         let Some((service, i)) = self.feed_menu() else { return false };
         let Some(feed) = self.home.head.feeds.get_mut(&service) else { return false };
         let n = feed.genres.len();
@@ -207,6 +221,9 @@ impl Model {
 
     /// `Enter` while the 類型 menu is open: open the page of the highlighted genre.
     pub fn feed_menu_enter(&mut self, now: Instant) {
+        if self.lang_menu_open() {
+            return self.lang_menu_enter(now);
+        }
         if let Some((service, i)) = self.feed_menu() {
             self.feed_menu_pick(service, i, now);
         }

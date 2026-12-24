@@ -7,6 +7,7 @@
 use crate::catalog_gql::{self, GqlError};
 use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
+use crate::netflix_lang;
 use crate::netflix_latest;
 use crate::netinject::{self, Scope};
 use crate::service::{self, PageEvent, PageEvents, PageUpdate, Profile, ProfileError, Secret, ServiceId};
@@ -30,8 +31,8 @@ const HOME_SLACK: usize = 2;
 const FETCH_MORE_MAX: usize = 3;
 /// `context` of the home row of 我的清單 (UX-NAV-MY).
 const QUEUE: &str = "queue";
-/// The top bar pages of the Netflix catalog (UX-NAV-MY, UX-NAV-NEW, `Source::pages`).
-pub const PAGES: [service::NavPage; 4] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::New, service::NavPage::My];
+/// The top bar pages of the Netflix catalog (UX-NAV-MY, UX-NAV-NEW, UX-NAV-LANG, `Source::pages`).
+pub const PAGES: [service::NavPage; 5] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::New, service::NavPage::My, service::NavPage::Languages];
 
 /// The genre of the 節目 page (`/browse/genre/83`) and of the 電影 page (UX-NAV-GENRE, lead
 /// decision 163 point 4). The movie genre is **[不確定]**: not recorded by qa, 34399 until a
@@ -398,6 +399,9 @@ pub struct Subgenre {
 pub struct FeedPage {
     pub page: GenrePage,
     pub genres: Vec<Subgenre>,
+    /// The page is the 按照語言瀏覽 grid page (UX-NAV-LANG): the 2 menus and the first cards.
+    /// `page.home` has no rows then.
+    pub lang: Option<crate::netflix_lang::LangFeed>,
 }
 
 /// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
@@ -570,6 +574,10 @@ trait Http: Send + Sync {
     fn latest(&self, _cookies: &Cookies) -> Result<(u16, String), String> {
         Err("latest page is not supported".into())
     }
+    /// GET the `/browse/original-audio` HTML (the 按照語言瀏覽 page, UX-NAV-LANG); same result as `get`.
+    fn languages(&self, _cookies: &Cookies) -> Result<(u16, String), String> {
+        Err("languages page is not supported".into())
+    }
 }
 
 struct UreqHttp {
@@ -642,6 +650,12 @@ impl Http for UreqHttp {
             Some((base, _)) => format!("{base}/latest"),
             None => return Err("latest page address".into()),
         };
+        self.get(&url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
+    }
+
+    fn languages(&self, cookies: &Cookies) -> Result<(u16, String), String> {
+        // `/browse/original-audio`: under `/browse`.
+        let url = format!("{}/original-audio", self.browse_url.trim_end_matches('/'));
         self.get(&url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
     }
 }
@@ -1791,7 +1805,7 @@ impl Catalog {
             }
         };
         (self.log)(&format!("[catalog] genre subgenres n={}", genres.len()));
-        Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect() })
+        Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect(), lang: None })
     }
 
     /// The 最新熱門 page (UX-NAV-NEW, REQ-UX-060 (2), lead decision 176 point 1): GET `/latest`,
@@ -1805,7 +1819,7 @@ impl Catalog {
         let page = netflix_latest::parse_page(&html, per_row.clamp(1, PAGE as usize)).map_err(|e| CatalogError::Parse(format!("latest page: {e}")))?;
         let more = page.loco.map(|l| GenreMore { page_id: format!("{}{l}", netflix_latest::MORE_PREFIX), after: netflix_latest::CACHED_ROWS.to_string() });
         (self.log)(&format!("[catalog] latest page rows={} more={}", page.rows.len(), if more.is_some() { "yes" } else { "no" }));
-        Ok(FeedPage { page: GenrePage { home: Home { generation: 0, rows: page.rows, billboard: None }, more }, genres: Vec::new() })
+        Ok(FeedPage { page: GenrePage { home: Home { generation: 0, rows: page.rows, billboard: None }, more }, genres: Vec::new(), lang: None })
     }
 
     /// The rows 4 to 50 of the 最新熱門 page: one Falcor `pathEvaluator` request with the 3 paths
@@ -1816,6 +1830,29 @@ impl Catalog {
         let rows = netflix_latest::parse_more(&g, loco, per_row.clamp(1, PAGE as usize));
         (self.log)(&format!("[catalog] latest rows={}", rows.len()));
         Ok(GenrePage { home: Home { generation: 0, rows, billboard: None }, more: None })
+    }
+
+    /// The 按照語言瀏覽 page (UX-NAV-LANG, REQ-UX-060 (3), lead decisions 176 and 180): GET
+    /// `/browse/original-audio`, the 2 menus and the first cards from the `falcorCache` of the
+    /// page (no other request). Not cached. Logs counts only.
+    pub fn languages(&self) -> Res<FeedPage> {
+        let (code, html) = self.with_retry("languages page", || self.http.languages(&self.cookies))?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("languages page: HTTP {code}")));
+        }
+        let page = netflix_lang::parse_page(&html).map_err(|e| CatalogError::Parse(format!("languages page: {e}")))?;
+        (self.log)(&format!("[catalog] languages page items={} kinds={} options={}", page.items.len(), page.kinds.len(), page.kinds.iter().map(|k| k.languages.len()).sum::<usize>()));
+        Ok(netflix_lang::first(page))
+    }
+
+    /// The cards of genre `genre` from card `from` on: one Falcor `pathEvaluator` request with the
+    /// `path` values of the web page (`netflix_lang::paths`). `from` 0: the first cards of a
+    /// picked option.
+    fn languages_more(&self, genre: u64, from: usize) -> Res<GenrePage> {
+        let g = self.path_request("languages items", &netflix_lang::paths(genre, from))?;
+        let cards = netflix_lang::su_items(&g, genre);
+        (self.log)(&format!("[catalog] languages items={} from={from}", cards.len()));
+        Ok(netflix_lang::reply(genre, from, cards))
     }
 
     /// The next rows of a genre page: one `FetchMoreSections` (`sectionCount` 8) after `more`.
@@ -3583,6 +3620,9 @@ impl service::Source for Catalog {
         Ok(Catalog::genre(self, id, rows, per_row)?)
     }
     fn genre_more(&self, more: &GenreMore, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
+        if let Some((genre, from)) = netflix_lang::parse_cursor(more) {
+            return Ok(Catalog::languages_more(self, genre, from)?);
+        }
         match more.page_id.strip_prefix(netflix_latest::MORE_PREFIX) {
             Some(loco) => Ok(Catalog::latest_more(self, loco, per_row)?),
             None => Ok(Catalog::genre_more(self, more, rows, per_row)?),
@@ -3597,6 +3637,9 @@ impl service::Source for Catalog {
     fn feed(&self, kind: service::NavPage, _rows: usize, per_row: usize) -> Result<FeedPage, service::PageError> {
         if kind == service::NavPage::New {
             return Ok(Catalog::latest(self, per_row)?);
+        }
+        if kind == service::NavPage::Languages {
+            return Ok(Catalog::languages(self)?);
         }
         match feed_genre(kind) {
             Some(id) => Ok(Catalog::feed(self, id, per_row)?),
@@ -3709,6 +3752,10 @@ mod tests {
         }
         /// The test page is the `/latest` page too; the read is counted in `browses`.
         fn latest(&self, c: &Cookies) -> Result<(u16, String), String> {
+            self.browse(c)
+        }
+        /// The same for `/browse/original-audio` (UX-NAV-LANG).
+        fn languages(&self, c: &Cookies) -> Result<(u16, String), String> {
             self.browse(c)
         }
     }
@@ -6666,6 +6713,79 @@ mod tests {
         assert!(!logs.contains("row0") && !logs.contains("5000") && !logs.contains("NES_"), "{logs}");
     }
 
+    /// A graph of the 按照語言瀏覽 page: the genre `LANG_CURRENT` with `n` cards in `su`, and the 3 kind
+    /// genres with 2 languages each, the 2nd without a name.
+    const LANG_CURRENT: u64 = 107548;
+    const LANG_KINDS: [u64; 3] = [81555714, 81586477, 81586478];
+    fn lang_graph(n: usize) -> Value {
+        let entries: serde_json::Map<String, Value> = (0..n).map(|i| (i.to_string(), rf(json!(["videos", (6000 + i).to_string()])))).collect();
+        let videos: serde_json::Map<String, Value> = (0..n).map(|i| ((6000 + i).to_string(), json!({"itemSummary": atom(json!({"title": format!("t{i}"), "type": "movie", "boxArt": {"url": format!("https://img.invalid/{i}.jpg"), "width": 665, "height": 375}}))}))).collect();
+        let mut genres = serde_json::Map::new();
+        genres.insert(LANG_CURRENT.to_string(), json!({"id": atom(json!(LANG_CURRENT)), "su": entries}));
+        for (k, id) in LANG_KINDS.iter().enumerate() {
+            let base = 90000000 + k as u64 * 100;
+            genres.insert(id.to_string(), json!({"subgenres": {"0": {"id": atom(json!(base)), "name": atom(json!(format!("lang{k}a"))), "languageCode": atom(json!("ja"))}, "1": {"id": atom(json!(base + 1)), "name": {"$type": "atom"}}}}));
+        }
+        json!({"genres": genres, "videos": videos})
+    }
+
+    /// UX-NAV-LANG (REQ-UX-060 (3), AC (2), (3)): the page is one GET of `/browse/original-audio`;
+    /// the 2 menus and the first cards come from its `falcorCache`, no other request (a menu opens
+    /// with no request). A pick is one Falcor request with the `path` values of the web page for
+    /// the option's genre; the next cards are one request for the cards after the loaded ones.
+    #[test]
+    fn languages_page_reads_the_page_then_one_falcor_request_for_each_pick() {
+        use crate::service::{NavPage, Source};
+        let t = fake_gql(
+            |_, _| panic!("no GraphQL request"),
+            |p| {
+                let paths = serde_json::to_string(p).unwrap();
+                if paths.contains("\"to\":48") {
+                    assert_eq!(p, netflix_lang::paths(90000001, 0), "a pick: the first 49 cards with the fields of the genre");
+                    ok(json!({"genres": {"90000001": {"su": {"0": rf(json!(["videos", "7000"]))}}}, "videos": {"7000": {"itemSummary": atom(json!({"title": "x", "type": "movie", "boxArt": {"url": "https://img.invalid/x.jpg", "width": 665, "height": 375}}))}}}))
+                } else {
+                    assert_eq!(p, netflix_lang::paths(LANG_CURRENT, 49), "the next cards: from the number loaded");
+                    ok(json!({"genres": {LANG_CURRENT.to_string(): {"su": {}}}}))
+                }
+            },
+        );
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.falcorCache = {};</script>", lang_graph(49)));
+        let f = Source::feed(&t.cat, NavPage::Languages, 10, 20).unwrap();
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (1, 0), "one GET, no Falcor request for the page");
+        let lang = f.lang.expect("the grid page");
+        assert_eq!(lang.items.len(), 49);
+        assert_eq!(lang.kinds.iter().map(|k| (k.id, k.languages.len())).collect::<Vec<_>>(), [(LANG_KINDS[0], 1), (LANG_KINDS[1], 1), (LANG_KINDS[2], 1)], "the unnamed language is not listed");
+        assert!(f.page.home.rows.is_empty() && f.genres.is_empty() && f.page.home.billboard.is_none());
+        let more = f.page.more.expect("49 cards: there may be more");
+        assert_eq!(netflix_lang::parse_cursor(&more), Some((LANG_CURRENT, 49)));
+        // A pick of a language: one request, the genre is the option's id.
+        let g = Source::genre_more(&t.cat, &netflix_lang::cursor(90000001, 0), 10, 20).unwrap();
+        assert_eq!(t.posts(), 1);
+        assert_eq!(g.home.rows.iter().map(|r| r.items.len()).sum::<usize>(), 1);
+        assert!(g.more.is_none(), "fewer cards than asked for: the end of the list");
+        // The cards after the first 49: one request, an empty answer.
+        let g = Source::genre_more(&t.cat, &more, 10, 20).unwrap();
+        assert_eq!(t.posts(), 2);
+        assert!(g.home.rows.is_empty() && g.more.is_none());
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("languages page items=49 kinds=3 options=3") && logs.contains("languages items=1 from=0"), "{logs}");
+        assert!(!logs.contains("lang0a") && !logs.contains("t0") && !logs.contains("107548") && !logs.contains("90000001"), "counts only: {logs}");
+    }
+
+    /// A page without a readable cache is an error (the page shows its error); a page without
+    /// genres has no menus and no cards.
+    #[test]
+    fn languages_page_errors() {
+        use crate::service::{NavPage, Source};
+        let t = fake(|_| panic!("no request"));
+        *t.page.lock().unwrap() = Some("<html>no cache</html>".into());
+        assert!(matches!(Source::feed(&t.cat, NavPage::Languages, 10, 20), Err(service::PageError::Failed(CatalogError::Parse(_)))));
+        *t.page.lock().unwrap() = Some("<script>netflix.falcorCache = {\"genres\":{}};</script>".into());
+        let f = Source::feed(&t.cat, NavPage::Languages, 10, 20).unwrap();
+        let lang = f.lang.unwrap();
+        assert!(lang.items.is_empty() && lang.kinds.is_empty() && f.page.more.is_none());
+    }
+
     /// A page without a readable cache, and a page that is not 200, are errors (the page shows
     /// its error), not empty rows.
     #[test]
@@ -6715,7 +6835,7 @@ mod tests {
             assert!(is_home(p), "only the home is asked for");
             ok(home_graph(LISTS))
         });
-        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My]);
+        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages]);
         assert_eq!(t.posts(), 0, "pages sends no request");
         let home = Source::home(&t.cat, 10, 20).unwrap();
         assert_eq!(t.posts(), 1);

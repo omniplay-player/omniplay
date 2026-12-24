@@ -192,6 +192,15 @@ class SelfGrant(unittest.TestCase):
         self.assertIn("--self is not for --machine home", out)
         self.assertNotIn("holder", e.state())
 
+    def test_not_for_trial_slot(self):
+        e = Env("self-trial")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", "--slot", "trial", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn("--self has no trial slot", out)
+        self.assertNotIn("holder", e.state())
+        self.assertFalse((e.dir / "state/lease-trial.json").exists())
+        self.assertEqual(e.messages(), [])
+
     def test_coordinator_local_refused(self):
         e = Env("self-coord")
         for args in (("grant", "T-1", A), ("grant", "--self", "T-1", "--minutes", "10")):

@@ -216,6 +216,62 @@ pub struct PinotPage {
     pub(crate) meta: PageMeta,
     /// Where the GraphQL cache was read (lead decision 120).
     pub(crate) source: CacheSource,
+    /// The notifications of the same cache (UX-NOTIFY). None: the cache has none.
+    pub(crate) notifications: Option<Vec<Notification>>,
+}
+
+/// One notification of `ROOT_QUERY.notifications(...)` (UX-NOTIFY, REQ-UX-061): the texts and the
+/// picture as the service gives them. Never logged (only the counts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notification {
+    pub id: String,
+    pub is_read: bool,
+    /// `text.header` and `text.body`.
+    pub header: String,
+    pub body: String,
+    /// `image.url` (the size is the one the list draws).
+    pub image: Option<crate::catalog::Image>,
+    /// `trackingInfo.titleId`: the title the notification opens. None: it opens nothing.
+    pub title_id: Option<u64>,
+}
+
+/// Size of a notification picture in the list (`Notification::image`): the key of its cache file.
+pub const NOTIFICATION_IMAGE: (u32, u32) = (192, 108);
+
+/// The notifications of the GraphQL `cache`: `ROOT_QUERY.notifications(...)` (any arguments, the
+/// key starts with `notifications(`), a `NotificationsConnection` whose `edges[].node` links to a
+/// `Notification`. None: no `notifications` in the cache (not an error). A connection without
+/// edges gives an empty list. An edge without a node, or a node without `id`, is left out.
+pub fn notifications(cache: &Value) -> Option<Vec<Notification>> {
+    let root = cache.get("ROOT_QUERY")?;
+    let conn = deref(cache, arg_field(root, "notifications")?);
+    if !conn.is_object() {
+        return None;
+    }
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Some(
+        nodes(cache, conn)
+            .filter_map(|n| {
+                let id = n.get("id").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))?;
+                let t = n.get("text").map(|t| deref(cache, t));
+                let image = n
+                    .get("image")
+                    .map(|i| deref(cache, i))
+                    .and_then(|i| i.get("url").and_then(Value::as_str))
+                    .filter(|u| !u.is_empty())
+                    .map(|u| crate::catalog::Image { url: u.to_string(), width: NOTIFICATION_IMAGE.0, height: NOTIFICATION_IMAGE.1 });
+                let title_id = n.get("trackingInfo").map(|t| deref(cache, t)).and_then(|t| t.get("titleId")).and_then(id_num).filter(|id| *id != 0);
+                Some(Notification {
+                    id,
+                    is_read: n.get("isRead").and_then(Value::as_bool).unwrap_or(false),
+                    header: t.map_or(String::new(), |t| text(t, "header")),
+                    body: t.map_or(String::new(), |t| text(t, "body")),
+                    image,
+                    title_id,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// What the page says about its own update (REQ-UX-089, docs/design/UX-HOME-REFRESH.md).
@@ -496,7 +552,7 @@ fn from_graphql(graphql: &Value, at: Instant) -> Result<PinotPage, PinotError> {
     let page_id = page.get("id").and_then(Value::as_str).ok_or(PinotError::Field("id"))?.to_string();
     let conn = deref(cache, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?);
     let meta = page_meta(cache, page, conn);
-    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, meta, source: CacheSource::Context })
+    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, meta, source: CacheSource::Context, notifications: notifications(cache) })
 }
 
 /// Follow an Apollo `{"__ref": key}` link in `cache` (the object itself when it is not a link or
@@ -749,12 +805,16 @@ pub(crate) fn parse_fetch_more(text: &str) -> Result<Sections, PinotError> {
 //   service gives no such field. `GetGenreUnifiedEntityId` is not sent.
 // - The `variables` of `GetBrowsePage` are those of `FetchMoreSections` without `pageId` and
 //   `sectionsAfterCursor`, with `categoryId`, `sectionCount` and a null `sectionsAfterCursor`.
-//   The web UI also sends `channelsCardV2Enabled` and `options`; the report gives no values, so
-//   they are not sent (qa checks the answer on a real run).
+//   The web UI also sends `options` (one `pageCapabilities` object); rc.2 left it out and the
+//   service answered `BAD_REQUEST`. Its text is `src/netflix_page_options.json`, copied from
+//   docs/qa/NF-OBS-GENREID.md (NF-OBS-BROWSEPAGE). `channelsCardV2Enabled` is in
+//   `FETCH_MORE_VARIABLES` already. `viewportWidthInBoxshots` stays 8, whatever the window.
 
 pub(crate) const BROWSE_PAGE_OPERATION: &str = "GetBrowsePage";
 pub(crate) const BROWSE_PAGE_ID: &str = "45fea3f2-7662-4ecc-ad63-df2167acba79";
 pub(crate) const BROWSE_PAGE_VERSION: u32 = 102;
+/// The `options` variable of `GetBrowsePage`, as the web UI sends it (228 scalars, no account data).
+const BROWSE_PAGE_OPTIONS: &str = include_str!("netflix_page_options.json");
 
 /// The `categoryId` of a genre or mood page: `genre-<genreId>`, as the web UI builds it.
 pub(crate) fn genre_category_id(genre_id: u64) -> String {
@@ -769,6 +829,7 @@ pub(crate) fn browse_page_body(category_id: &str, count: usize, carousel: usize)
     vars.insert("sectionsAfterCursor".into(), Value::Null);
     vars.insert("sectionCount".into(), json!(count));
     vars.insert("carouselPageSize".into(), json!(carousel));
+    vars.insert("options".into(), serde_json::from_str(BROWSE_PAGE_OPTIONS).expect("netflix_page_options.json is JSON"));
     json!({
         "operationName": BROWSE_PAGE_OPERATION,
         "variables": vars,
@@ -782,12 +843,12 @@ pub(crate) const SUBGENRES_ID: &str = "563f7889-6145-41c4-a335-d3928c9edabd";
 pub(crate) const SUBGENRES_VERSION: u32 = 102;
 
 /// JSON body of a `GetGenreSubgenres` request for `category_id` (UX-NAV-GENRE, the 類型 menu of
-/// the 節目 and 電影 pages). The one variable is `categoryFilter`, as the web UI; its value is the
-/// `categoryId` string **[不確定]** (qa recorded the key, not the value).
+/// the 節目 and 電影 pages). The `variables` are those of the web UI (qa, NF-OBS-GENREID):
+/// `{"options":{"aroGalleryEnabled":true,"categoryFilter":["<categoryId>"]}}`.
 pub(crate) fn subgenres_body(category_id: &str) -> String {
     json!({
         "operationName": SUBGENRES_OPERATION,
-        "variables": {"categoryFilter": category_id},
+        "variables": {"options": {"aroGalleryEnabled": true, "categoryFilter": [category_id]}},
         "extensions": {"persistedQuery": {"id": SUBGENRES_ID, "version": SUBGENRES_VERSION}}
     })
     .to_string()
@@ -916,6 +977,24 @@ pub(crate) fn errors_diag(text: &str) -> String {
     line
 }
 
+/// One more log line for an answer with `errors` (DEF-GENRE-CATEGORYID-R2), the first error only:
+/// `type=<errorType or classification, a name or ?, - if none> ext=<extensions key names, a name
+/// each, sorted> msg=<first 120 characters of message, control characters as spaces>`. No id,
+/// cursor or account value is looked for; the text is the service's own message.
+pub(crate) fn errors_detail(text: &str) -> String {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let Some(e) = v.get("errors").and_then(Value::as_array).and_then(|a| a.first()) else {
+        return "type=- ext=- msg=-".into();
+    };
+    let ext = e.get("extensions").and_then(Value::as_object);
+    let kind = ["errorType", "classification"].iter().find_map(|k| ext.and_then(|x| x.get(*k)).and_then(Value::as_str)).map_or("-", name_or_mark);
+    let mut keys: Vec<&str> = ext.map(|x| x.keys().map(|k| name_or_mark(k)).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    let keys = if keys.is_empty() { "-".to_string() } else { keys.join(",") };
+    let msg: String = e.get("message").and_then(Value::as_str).unwrap_or("-").chars().take(120).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    format!("type={kind} ext={keys} msg={msg}")
+}
+
 /// Headers of a `FetchMoreSections` request: the web UI GraphQL headers of the search request
 /// (docs/qa/DEF-NF-WEB-ORDER-obs.md O1 item 4 has the same names), with this operation name and
 /// the home as the originating URL. No new identity value (lead decision 56).
@@ -969,6 +1048,74 @@ pub(crate) mod tests {
                 "entities({})": {"edges": [], "pageInfo": {}}}
         }}}});
         from_context(&ctx, Instant::now()).unwrap()
+    }
+
+    /// A cache with the notifications of a web page (UX-NOTIFY): the edges link to the nodes.
+    fn notify_cache() -> Value {
+        json!({
+            "ROOT_QUERY": {"notifications({\"first\":8,\"options\":{}})": {"__ref": "NotificationsConnection:1"}},
+            "NotificationsConnection:1": {"__typename": "NotificationsConnection", "totalCount": 3, "edges": [
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:a"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:b"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:gone"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:c"}}
+            ]},
+            "Notification:a": {"__typename": "Notification", "id": "a", "isRead": false, "landingPage": null,
+                "text": {"__typename": "NotificationText", "header": "H-A", "body": "B-A", "tts": "t", "textTarget": "x", "targetUrl": "u"},
+                "image": {"__typename": "NotificationImage", "url": "http://img/a.jpg", "altText": "alt", "imageTarget": "x", "targetUrl": "u"},
+                "trackingInfo": {"__typename": "TrackingInfo", "action": "x", "titleId": 81234567, "trackId": 9}},
+            "Notification:b": {"__typename": "Notification", "id": "b", "isRead": true,
+                "text": {"header": "H-B", "body": "B-B"}, "image": null,
+                "trackingInfo": {"titleId": null, "trackId": 9}},
+            "Notification:c": {"__typename": "Notification", "id": "c", "isRead": false,
+                "text": {"header": "H-C"}, "trackingInfo": {"titleId": "70000001"}}
+        })
+    }
+
+    #[test]
+    fn notifications_follow_the_references() {
+        let list = notifications(&notify_cache()).expect("has notifications");
+        // The edge whose node is not in the cache is left out; the rest keep their order.
+        assert_eq!(list.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        let a = &list[0];
+        assert_eq!((a.is_read, a.header.as_str(), a.body.as_str(), a.title_id), (false, "H-A", "B-A", Some(81234567)));
+        assert_eq!(a.image.as_ref().map(|i| i.url.as_str()), Some("http://img/a.jpg"));
+        // `isRead` true, `titleId` null, no image.
+        let b = &list[1];
+        assert_eq!((b.is_read, b.title_id, b.image.is_none()), (true, None, true));
+        // A title id as a string, and no body.
+        let c = &list[2];
+        assert_eq!((c.title_id, c.body.as_str()), (Some(70000001), ""));
+    }
+
+    #[test]
+    fn no_notifications_is_none_not_an_error() {
+        assert_eq!(notifications(&json!({"ROOT_QUERY": {"other": 1}})), None);
+        assert_eq!(notifications(&json!({})), None);
+        // A connection without edges: the page has the bell, the list is empty.
+        let c = json!({"ROOT_QUERY": {"notifications({})": {"edges": []}}});
+        assert_eq!(notifications(&c), Some(Vec::new()));
+        // The Pinot page of the fixture has none, and it still reads.
+        assert_eq!(page().notifications, None);
+    }
+
+    #[test]
+    fn the_page_has_its_notifications() {
+        let mut ctx: Value = crate::msl::react_context(fixture_html()).unwrap().unwrap();
+        let data = ctx.pointer_mut("/models/graphql/data").unwrap().as_object_mut().unwrap();
+        let more = notify_cache();
+        for (k, v) in more.as_object().unwrap() {
+            if k == "ROOT_QUERY" {
+                let root = data.get_mut("ROOT_QUERY").unwrap().as_object_mut().unwrap();
+                for (rk, rv) in v.as_object().unwrap() {
+                    root.insert(rk.clone(), rv.clone());
+                }
+            } else {
+                data.insert(k.clone(), v.clone());
+            }
+        }
+        let p = from_context(&ctx, Instant::now()).unwrap();
+        assert_eq!(p.notifications.as_ref().map(Vec::len), Some(3));
     }
 
     #[test]
@@ -1418,6 +1565,45 @@ pub(crate) mod tests {
         assert_eq!(message_variable("The Variable 'a'"), None);
     }
 
+    /// DEF-GENRE-CATEGORYID-R2: `GetBrowsePage` keys are the web UI's; `options` is the recorded text.
+    #[test]
+    fn browse_page_body_keys_and_options() {
+        let b: Value = serde_json::from_str(&browse_page_body("genre-81427756", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let v = b["variables"].as_object().unwrap();
+        let mut want: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(FETCH_MORE_VARIABLES).unwrap().keys().cloned().collect();
+        want.retain(|k| k != "pageId");
+        want.extend(["categoryId", "sectionsAfterCursor", "sectionCount", "carouselPageSize", "options"].map(String::from));
+        want.sort();
+        let mut got: Vec<String> = v.keys().cloned().collect();
+        got.sort();
+        got.dedup();
+        want.dedup();
+        assert_eq!(got, want);
+        assert_eq!(v["channelsCardV2Enabled"], json!(false));
+        assert_eq!(v["categoryId"], json!("genre-81427756"));
+        assert!(v["sectionsAfterCursor"].is_null());
+        let opt: Value = serde_json::from_str(include_str!("netflix_page_options.json")).unwrap();
+        assert_eq!(v["options"], opt);
+        assert_eq!(v["options"].as_object().unwrap().keys().collect::<Vec<_>>(), ["pageCapabilities"]);
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["viewportWidthInBoxshots"], json!(8));
+        assert_eq!(v["options"]["pageCapabilities"]["base"]["maxTotalSections"], json!(72));
+        // The home requests do not carry `options`.
+        let m: Value = serde_json::from_str(&fetch_more_body("P", "C", 8, 13)).unwrap();
+        assert!(m["variables"].get("options").is_none());
+    }
+
+    /// DEF-GENRE-CATEGORYID-R2: the detail line has the kind, the key names and 120 characters.
+    #[test]
+    fn errors_detail_line() {
+        let long = "x".repeat(300);
+        let t = json!({"errors": [{"message": long, "extensions": {"errorType": "BAD_REQUEST", "zeta": 1, "alpha": {"id": "SECRET"}}}]}).to_string();
+        assert_eq!(errors_detail(&t), format!("type=BAD_REQUEST ext=alpha,errorType,zeta msg={}", "x".repeat(120)));
+        let t = json!({"errors": [{"message": "a\nb", "extensions": {"classification": "ValidationError"}}]}).to_string();
+        assert_eq!(errors_detail(&t), "type=ValidationError ext=classification msg=a b");
+        assert_eq!(errors_detail(r#"{"errors":[{}]}"#), "type=- ext=- msg=-");
+        assert_eq!(errors_detail("{}"), "type=- ext=- msg=-");
+    }
+
     #[test]
     fn request_headers() {
         let site = Site {
@@ -1466,7 +1652,7 @@ pub(crate) mod tests {
     fn subgenres_body_and_parse() {
         let b: Value = serde_json::from_str(&subgenres_body("CAT-1")).unwrap();
         assert_eq!(b["operationName"], "GetGenreSubgenres");
-        assert_eq!(b["variables"], json!({"categoryFilter": "CAT-1"}));
+        assert_eq!(b["variables"], json!({"options": {"aroGalleryEnabled": true, "categoryFilter": ["CAT-1"]}}));
         assert_eq!(b["extensions"]["persistedQuery"]["id"], "563f7889-6145-41c4-a335-d3928c9edabd");
         let text = json!({"data": {"a": [{"genreId": 7, "displayName": "Seven"}, {"x": {"genreId": "8", "name": "Eight"}}, {"genreId": 7, "name": "Again"}, {"genreId": 9}, {"name": "No id"}]}}).to_string();
         assert_eq!(parse_subgenres(&text), Ok(vec![(7, "Seven".to_string()), (8, "Eight".to_string())]));

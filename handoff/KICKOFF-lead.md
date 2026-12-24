@@ -3180,3 +3180,71 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 1. 新增 PreToolUse(Bash) hook `tools/hooks/rm_guard.py`。`rm` 的參數有沒有加 `:?` 的 `$VAR` 或 `${VAR}` 時，擋下並回覆改寫方式，例如 `"${VAR:?}"/<檔名>`。agent 照回覆改寫，不停在使用者確認。
 2. 另開新檔，不改 `display_guard.py`，避免和 home 的 TD-HOOK-GUARD-FOLLOWUP（#532）衝突。
 3. 本機的開發名額已滿。這個任務只有 Python，不執行 cargo，屬於決定 170 的「非 CPU」工作，可以在本機另開 1 個 swe 並行。
+
+**決定 178：Disney+ 的預設音軌（2026-12-24，NF-OBS-BATCH2 第 30 項）**
+
+來源：`docs/qa/NF-OBS-BATCH2.md` 第 30 項（9df48511）。
+
+1. 開始播放時選音軌的順序：
+   - 先選設定檔 `languagePreferences.playbackLanguage` 的語言。讀取來源是 GraphQL `me` 的 `account.activeProfile.attributes`。
+   - 片子沒有這個語言時，選 `en`。
+   - 也沒有 `en` 時，照現在的規則。
+   - 換集時沿用目前音軌的規則（PLAY-NEXT-AUDIO）優先。
+2. 播放中換音軌時，網頁版會送 `updateProfileLanguagePreferences` 改設定檔。omniplay 不送這個請求。
+   - 理由 1：這會改帳號資料，播放本身不需要它。
+   - 理由 2：換集沿用音軌已經在本機做到。
+   - 使用者要求和網頁版相同時，再另開任務。
+3. 讀設定檔語言的請求：用 omniplay 已經送的 `me` 查詢時，不另外加請求的種類。現有查詢沒有這個欄位時，照網頁版的欄位補上。
+4. DSN-AUDIO-PREF 的前提已滿足：觀察已做。sa 補 REQ-DSN-017 後，pm 排序，lead 派 swe。
+
+**決定 179：UX-NAV-DSN-GRID 的做法（2026-12-24，REQ-UX-090）**
+
+1. 格狀頁的 2 種請求照網頁版用 `explore/v1.21`，分別是 `page/page-<id>` 和 `set/<id>`。omniplay 其他的 Disney+ 請求維持 v1.10，不一起升級，避免影響已經驗過的詳細頁與播放。
+2. `set` 的查詢值用容器的 `params`，`limit` 用 48。`after` 用上一次回應的 `cursorPagination.next`，標 [不確定]，qa 實測時核對。值不對時，請求失敗，留在目前的分頁，log 印 1 行（REQ-UX-090 (8)），不另外猜其他欄位。
+3. 新增 1 個檔 `src/disney_grid.rs`（`lib.rs` 加 1 行），放請求與解析。畫面放在 `src/browse_feed.rs` 或新的 UI 檔，由 designer 在設計文件決定。Netflix 的類型頁（UX-NAV-GENRE）不改。
+4. 已載入的分頁保存在頁面狀態裡，切回去時不重送請求（REQ-UX-090 (8)）。
+5. 派給 design-N，本機名額。順序由 pm 排。v0.18.0 的類型頁修正排在最前面。
+
+**決定 180：第 3 批的結果（2026-12-24，`docs/qa/NF-OBS-BATCH3.md` 4dcffb71）**
+
+1. **Q-VTT-TSMAP**：2 種字幕都是 `[subs] tsmap none`，沒有這個表頭，不會造成偏移。不開修正任務。是否結案由 pm 判定。
+2. **依語言瀏覽的選項**：選項在原始 HTML 內嵌的 falcor 資料裡，位置是 `genres[<id>].subgenres[<n>]`，鍵是 `id`、`name`、`languageCode`。這一點取代決定 176 第 3 點「從連結解析」的做法：
+   - 改從 GET 頁面的 `falcorCache` 讀這 3 個鍵，不解析 HTML 連結。
+   - 第 1 個選單（原音、配音、字幕）對應 3 個 genre id。
+   - 打開選單不送請求。
+3. **提醒與片單**：
+   - 服務的行為：`AddReminder` 會把片加入「我的片單」，`RemoveReminder` 不會移出。這是服務端的行為，omniplay 照實顯示，不另外送移出的請求。UX-REMIND 已經依回應的 `isInPlaylist` 更新加入清單按鈕，不用改。
+   - 第 1 批（UX-REMIND 請求）和第 3 批觀察的 2 部片，都是被提醒加進片單的，第 1 批原本不確定的那部也一樣。
+   - 還原：下一次 Netflix 租約時，qa 用 main 的 omniplay，在「我的清單」頁或詳細頁按移出清單，把 2 部片移出。這會送網頁版也用的 `RemoveFromPlaylist`。不在網頁版另外找方法。
+   - 移出後，用網頁版的「我的片單」確認 2 部片都不在了。
+
+**決定 181：登入失效時要看得出來，並能從畫面開始登入（2026-12-24，使用者回報）**
+
+使用者回報：Disney+ 登入失效時，browse 畫面看不出來。使用者的要求是「登出後要有登入機制」。
+
+現況（M5，REQ-MSV-040～043，`src/browse_relogin.rs`）：
+- 首頁回「沒有登入」時，該服務的區塊顯示快取的片子，沒有快取時只顯示登入提示。
+- 只有在加入服務或播放時，才開重新登入畫面。這個畫面列出要在終端機執行的指令，再等登入資料檔改變。
+- 推測的原因：有快取時，區塊和正常時幾乎一樣，所以看不出登入已失效。
+
+做法：
+1. triage 先從使用者這次的 browse log 確認原因，找出是哪一種情況：
+   - 有快取，只是標示不明顯。
+   - 根本沒有進入 expired 狀態，例如啟動失敗被當成網路錯誤。
+2. 標示：服務的區塊進入 expired 狀態時，區塊上方要有明顯的「登入已失效」列，附「重新登入」按鈕，按下就開 M5 的重新登入畫面。用中性的顏色與文字，不用服務的品牌配色。
+3. 重新登入畫面照 Disney+ 現在能用的方法列步驟：密碼登入修好前，以 `--from-browser` 為主。畫面上仍然沒有輸入欄位，登入資料只在終端機輸入（M5 的原則不變）。
+4. Disney+ 密碼登入失敗（網頁版用同一組密碼可以登入）另開缺陷，由 triage 查根因。在 `docs/usage.md`，這是已知問題。
+5. 需求由 sa 改 REQ-MSV-040～043，pm 排序。UI 派 design-N，密碼登入的缺陷派 swe。
+
+**決定 182：Disney+ 登入與換新的方向（2026-12-24，`docs/triage/DEF-DSN-PASSWORD-LOGIN.md` 第 6～8 節 e70bfe9f）**
+
+1. **派 DEF-DSN-IDENTITY-REFRESH**，照 triage 文件 7.3 做：`--from-browser` 的 refresh token 改用 `login.disney.com/token` 換新。
+   - 和 TD-DSN-REFRESH-LOG（#568）改同一段換新程式碼。派給 home，在 #568 合併後由同一個 swe 接著做，避免衝突。
+   - 這一項應該能解決 12-24 的登入失效。是否列為 0.19.0 修正由 pm 決定。
+2. **終端機輸入密碼的登入停用。** 原因是 reCAPTCHA Enterprise。終端機產生它的 token 等於繞過機器人檢查。email 驗證碼也不做。
+3. **瀏覽器輔助登入（7.2）先由使用者手動實測 1 次。**
+   - triage 寫測試步驟與 1 個小腳本，放在 lead-build，不進 repo。腳本產生 PKCE 與 `state`，印出授權網址。使用者貼回登入後的網址時，輸入不顯示。
+   - 腳本只印 3 項：網址的主機與路徑、有沒有 `code`、`state` 是否相同。不印 `code` 的值，不換 token，不存檔。
+   - 結果是「有 `code`」時，DEF-DSN-PASSWORD-LOGIN 改成瀏覽器輔助登入，派 swe。結果是「沒有」時，`--from-browser` 是唯一的登入方法。
+4. **不送 `POST /device/authorize`。** 網頁版本身不用裝置碼。瀏覽器輔助登入可行時，不需要它。之後要做時，另行決定。
+5. `docs/usage.md` 的「密碼登入修好前」由 pm 併進 DEF-DSN-PASSWORD-LOGIN 改寫：密碼登入不會修好，改用 `--from-browser`。

@@ -65,7 +65,7 @@ impl Link {
 }
 
 /// What is played and where it starts, from the catalog.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Title {
     pub video_id: u64,
     pub track_id: Option<u64>,
@@ -326,7 +326,7 @@ impl PlayReport {
         self.tick_at(s, Instant::now());
     }
 
-    fn tick_at(&self, s: Snapshot, now: Instant) {
+    pub(crate) fn tick_at(&self, s: Snapshot, now: Instant) {
         let mut g = self.lock();
         if g.finished {
             return;
@@ -340,7 +340,7 @@ impl PlayReport {
         let st = &mut *g;
         let Some(input) = st.feed.next(s, now, &st.link.streams) else { return };
         if let Some(r) = st.reporter() {
-            r.tick(&input);
+            r.tick_at(&input, now);
         }
     }
 
@@ -393,7 +393,7 @@ impl PlayReport {
 
     /// Events the fake sender got, in order.
     #[cfg(test)]
-    fn fake_sent(&self) -> Vec<String> {
+    pub(crate) fn fake_sent(&self) -> Vec<String> {
         match &self.lock().link.target {
             Target::Fake(seen) => seen.lock().unwrap().clone(),
             Target::Netflix(_) | Target::Observer(_) => Vec::new(),

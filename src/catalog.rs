@@ -679,6 +679,8 @@ struct PinotHome {
     /// The page version and its events (REQ-UX-089).
     meta: pinot::PageMeta,
     rows: HashMap<String, PinotRow>,
+    /// The notifications of the page that gave the home (UX-NOTIFY).
+    notifications: Option<Vec<pinot::Notification>>,
 }
 
 #[derive(Clone)]
@@ -963,6 +965,7 @@ impl Catalog {
         let page = self.pinot_page()?;
         let page_id = page.page_id;
         let meta = page.meta;
+        let notifications = page.notifications;
         let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
         let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
         // Why the loop stopped before `rows` rows (an error only when no row came at all).
@@ -1031,7 +1034,7 @@ impl Catalog {
             hr.fetched = per_row;
         }
         let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
-        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows }) })
+        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows, notifications }) })
     }
 
     /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
@@ -1731,6 +1734,7 @@ impl Catalog {
         let (page_id, sections) = pinot::parse_browse_page(&text).map_err(|e| {
             if e == PinotError::Errors {
                 (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+                (self.log)(&format!("[catalog] pinot error detail: {}", pinot::errors_detail(&text)));
             }
             CatalogError::Parse(format!("genre page: {e}"))
         })?;
@@ -1906,6 +1910,12 @@ impl Catalog {
         let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return PageEvents::default() };
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         PageEvents { exit_player: p.meta.can_update(), timeout_in: p.meta.timeout_in(now_ms) }
+    }
+
+    /// The notifications of the Pinot home page now (UX-NOTIFY, REQ-UX-061). Sends no request: the
+    /// page that gave the home has them. None: the page has none, or no Pinot home.
+    pub fn notifications(&self) -> Option<Vec<pinot::Notification>> {
+        self.lock().pinot.as_ref()?.notifications.clone()
     }
 
     /// Run page event `event` (REQ-UX-089). The log lines are the caller's.
@@ -3431,6 +3441,9 @@ impl service::Source for Catalog {
     }
     fn page_events(&self) -> PageEvents {
         Catalog::page_events(self)
+    }
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        Catalog::notifications(self)
     }
     fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
         Catalog::update_page(self, event, rows, per_row)
@@ -6070,9 +6083,11 @@ mod tests {
     #[test]
     fn genre_page_errors() {
         assert_eq!(pinot::genre_category_id(7_424_201), "genre-7424201");
-        let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret"}]}).to_string())), |p| panic!("{p:?}"));
+        let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret", "extensions": {"errorType": "BAD_REQUEST"}}]}).to_string())), |p| panic!("{p:?}"));
         assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: graphql error".into())));
         assert_eq!(t.posts(), 1);
+        let logs = t.logs.lock().unwrap().clone();
+        assert!(logs.contains(&"[catalog] pinot error detail: type=BAD_REQUEST ext=errorType msg=Secret".to_string()), "{logs:?}");
         let t = fake_gql(|_, _| Ok((200, json!({"data": {"other": {}}}).to_string())), |p| panic!("{p:?}"));
         assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: field data.page".into())));
         // Pinot answers `data.pinotBrowsePage` too; a page with no row is an empty page.
@@ -6137,8 +6152,8 @@ mod tests {
         assert_eq!((&sent[0]["variables"]["pageSize"], &sent[0]["variables"]["sectionCount"], &sent[0]["variables"]["sectionsAfterCursor"]), (&json!(40), &json!(8), &Value::Null));
         assert!(sent[0]["variables"].get("pageId").is_none());
         assert_eq!(sent[0]["extensions"]["persistedQuery"]["id"], json!("45fea3f2-7662-4ecc-ad63-df2167acba79"));
-        assert_eq!(keys(&sent[1]), ["categoryFilter"]);
-        assert_eq!(sent[1]["variables"]["categoryFilter"], json!("genre-83"));
+        assert_eq!(keys(&sent[1]), ["options"]);
+        assert_eq!(sent[1]["variables"]["options"], json!({"aroGalleryEnabled": true, "categoryFilter": ["genre-83"]}));
         assert_eq!(sent[1]["extensions"]["persistedQuery"]["id"], json!("563f7889-6145-41c4-a335-d3928c9edabd"));
         // Rows, the billboard (its title from the same `videos` request), the menu.
         assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Row One", "Row Two"]);

@@ -72,6 +72,7 @@ use crate::subs_render;
 use crate::browse_details as details;
 use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav};
 use crate::browse_nav::{NavState, Tab};
+use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
@@ -115,6 +116,8 @@ pub const NOT_WIRED: &str = "這個來源的播放還沒有接上";
 /// `HomeState::row_h` until the renderer sets it: a home row in the default window width.
 pub const ROW_H: f32 = crate::theme::home::row_h(crate::theme::WINDOW_SIZE_DEFAULT[0]);
 /// `HomeState::view_h` until the renderer sets it: a section title and 3 rows.
+/// The default of `HomeState::grid_h`: a line of grid cards at the default window width.
+pub const GRID_H: f32 = ROW_H - crate::theme::home::ROW_GAP - crate::theme::home::ROW_TITLE_GAP - crate::theme::home::band_style(crate::theme::WINDOW_SIZE_DEFAULT[0]).row_title_h + crate::theme::grid::ROW_GAP;
 pub const VIEW_H: f32 = PAGE_PAD + SECTION_H + 3.0 * ROW_H;
 /// Search (M2): one row of result tiles.
 const SEARCH_ROW_H: f32 = TILE_H + 24.0;
@@ -233,6 +236,8 @@ pub struct FakeSource {
     /// The top bar pages (UX-NAV-BAR): the rows of `page-<name>.json` (Netflix) or
     /// `disney-page-<name>.json` (Disney+), one file per page. No file: no such page.
     pages: BTreeMap<NavPage, Arc<Vec<FakeRow>>>,
+    /// The grid pages of the Disney+ fake: `disney-grid-<name>.json` (UX-NAV-DSN-GRID).
+    grids: BTreeMap<NavPage, Arc<FakeGrid>>,
     /// The billboard of `FAKE_HOME_UX` (UX-HOME), given with every home of the Netflix fake.
     billboard: Option<Box<Billboard>>,
     pub delay: Duration,
@@ -261,6 +266,8 @@ pub struct FakeSource {
     feeds: HashMap<u64, FakeFeed>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
+    /// The notifications of the Netflix fake (UX-NOTIFY, `FAKE_NOTIFICATIONS`). None: no file.
+    notifications: Option<Vec<crate::catalog_pinot::Notification>>,
     /// When the fake home was read last: the timeout event is `timeout_s` after it.
     loaded: Mutex<Instant>,
     /// Rows changed by the fake `UpdatePage` answer: row index in `rows` -> items. Cleared when
@@ -344,6 +351,17 @@ struct FakeFeed {
     genres: Vec<crate::catalog::Subgenre>,
 }
 
+/// The grid page of a Disney+ fake (UX-NAV-DSN-GRID, `disney-grid-<name>.json`): the name of the
+/// page, the text of an empty tab and the tabs with all their cards.
+struct FakeGrid {
+    title: String,
+    empty: String,
+    tabs: Vec<(String, Vec<TitleRef>)>,
+}
+
+/// The cursor of the fake `set` reply: `fake-cursor-<offset>`.
+const FAKE_CURSOR: &str = "fake-cursor-";
+
 /// The line of a section with no rows (UX-NAV-DSN lead decision 6): 我的清單 is the watchlist.
 fn empty_text(tab: Option<NavPage>) -> &'static str {
     if tab == Some(NavPage::My) { "片單中沒有內容" } else { "沒有內容" }
@@ -370,6 +388,8 @@ const FAKE_HOME: &str = "home.json";
 /// through the same mapping as Pinot (`catalog_pinot::promoted_entity`), `availability` through
 /// `catalog::availability`.
 pub const FAKE_HOME_UX: &str = "home-ux.json";
+/// The notifications of the Netflix fake (UX-NOTIFY), when the fake dir has the file.
+pub const FAKE_NOTIFICATIONS: &str = "notifications.json";
 /// `billboard` values for `FAKE_HOME_UX` to test the billboard of a season and of a title that is
 /// not out yet (DEF-BILLBOARD-UNAVAILABLE). Not read by the fake itself.
 pub const FAKE_BILLBOARD_VARIANTS: &str = "billboard-variants.json";
@@ -596,9 +616,11 @@ impl FakeSource {
                 pages.insert(k, Arc::new(Self::home_rows(dir, &file, &titles)?));
             }
         }
+        let grids = if service == ServiceId::Disney { Self::grid_pages(dir, &titles)? } else { BTreeMap::new() };
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -620,6 +642,66 @@ impl FakeSource {
             }
         }
         Ok(src)
+    }
+
+    /// The grid pages of `dir` (UX-NAV-DSN-GRID): `disney-grid-shows.json`, `disney-grid-movies.json`:
+    /// `{"title", "empty", "tabs": [{"name", "count", "from": [title ids]}]}`. A tab has `count`
+    /// cards, the titles of `from` in turn (so a tab of 100 cards needs a few titles only).
+    fn grid_pages(dir: &Path, titles: &HashMap<String, FakeTitle>) -> Result<BTreeMap<NavPage, Arc<FakeGrid>>> {
+        let mut grids = BTreeMap::new();
+        for kind in [NavPage::Shows, NavPage::Movies] {
+            let file = format!("disney-grid-{}.json", kind.name());
+            if !dir.join(&file).exists() {
+                continue;
+            }
+            let g = read_json(dir, &file)?;
+            let mut tabs = Vec::new();
+            for t in g.get("tabs").and_then(Value::as_array).ok_or_else(|| anyhow!("{file}: no tabs"))? {
+                let from: Vec<&FakeTitle> = t
+                    .get("from")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(jid_value)
+                    .map(|id| titles.get(&id).ok_or_else(|| anyhow!("{file}: unknown title {id}")))
+                    .collect::<Result<Vec<_>>>()?;
+                let count = ju64(t, "count").and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+                if count > 0 && from.is_empty() {
+                    bail!("{file}: a tab with cards needs `from`");
+                }
+                let cards = (0..count).map(|i| from[i % from.len()].item.clone()).collect();
+                tabs.push((jstr(t, "name"), cards));
+            }
+            grids.insert(kind, Arc::new(FakeGrid { title: jstr(&g, "title"), empty: jstr(&g, "empty"), tabs }));
+        }
+        Ok(grids)
+    }
+
+    /// The notifications of the Netflix fake (UX-NOTIFY): the file `FAKE_NOTIFICATIONS`, or the
+    /// file `NFVIEW_FAKE_NOTIFICATIONS` names (a file name in `dir`, to test other data). None:
+    /// no such file. `{"notifications": [{"id", "isRead", "header", "body", "image" (a file),
+    /// "titleId" (a number or none)}]}`, in the order shown.
+    fn fake_notifications(dir: &Path, name: &str) -> Result<Option<Vec<crate::catalog_pinot::Notification>>> {
+        if name.contains(['/', '\\']) || !dir.join(name).exists() {
+            return Ok(None);
+        }
+        let list = read_json(dir, name)?;
+        let items = list.get("notifications").and_then(Value::as_array).ok_or_else(|| anyhow!("{name}: no notifications"))?;
+        items
+            .iter()
+            .map(|n| {
+                let image = n.get("image").and_then(Value::as_str).map(|p| Image { url: dir.join(p).to_string_lossy().into_owned(), width: crate::catalog_pinot::NOTIFICATION_IMAGE.0, height: crate::catalog_pinot::NOTIFICATION_IMAGE.1 });
+                Ok(crate::catalog_pinot::Notification {
+                    id: jid(n, "id").ok_or_else(|| anyhow!("{name}: notification without id"))?,
+                    is_read: n.get("isRead").and_then(Value::as_bool).unwrap_or(false),
+                    header: jstr(n, "header"),
+                    body: jstr(n, "body"),
+                    image,
+                    title_id: ju64(n, "titleId"),
+                })
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
     }
 
     /// The page events of `config.json` (`FakePage`).
@@ -988,6 +1070,10 @@ impl Source for FakeSource {
         }))
     }
 
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        self.notifications.clone()
+    }
+
     fn page_events(&self) -> crate::service::PageEvents {
         let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
         let timeout_in = self.page.timeout_s.and_then(|s| Duration::try_from_secs_f64(s).ok()).and_then(|d| d.checked_sub(loaded)).filter(|d| !d.is_zero());
@@ -1168,6 +1254,47 @@ impl Source for FakeSource {
     /// 83 and 34399 (`catalog::feed_genre`), with the billboard and the menu genres they give.
     /// Without such a file: `Unsupported`, the page file gives the rows (`page`). Failure
     /// window op: `page`.
+    /// The tabs of the grid page file (UX-NAV-DSN-GRID). One log line for each request of the real
+    /// catalog: `[fake] gridpage page=<name> tabs=<n>`. Failure window op: `page`. No file:
+    /// `Unsupported`.
+    fn grid(&self, kind: NavPage) -> Result<crate::disney_grid::GridPage, PageError> {
+        let Some(g) = self.grids.get(&kind) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        eprintln!("[fake] gridpage page={} tabs={}", kind.name(), g.tabs.len());
+        let tabs = g
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| crate::disney_grid::GridTab {
+                name: name.clone(),
+                set: crate::disney_grid::GridSetRef { id: format!("fake-grid-{}-{i}", kind.name()), params: vec![("pageId".into(), format!("fake-page-{}", kind.name()))] },
+            })
+            .collect();
+        Ok(crate::disney_grid::GridPage { title: g.title.clone(), empty: g.empty.clone(), tabs })
+    }
+
+    /// 48 cards of a tab from `after` (`FAKE_CURSOR` and the offset; None: from 0). One log line
+    /// for each request of the real catalog: `[fake] gridset tab=<n> after=<yes|no> items=<n>`.
+    /// An `after` that is not the cursor of the batch before is an error. Failure window op:
+    /// `gridset`.
+    fn grid_set(&self, tab: &crate::disney_grid::GridSetRef, after: Option<&str>) -> Res<crate::disney_grid::GridSet> {
+        self.gate("gridset")?;
+        let bad = || CatalogError::Api("getSet: bad after".into());
+        let rest = tab.id.strip_prefix("fake-grid-").ok_or_else(bad)?;
+        let (name, n) = rest.rsplit_once('-').ok_or_else(bad)?;
+        let n: usize = n.parse().map_err(|_| bad())?;
+        let (_, cards) = NavPage::ALL.into_iter().find(|k| k.name() == name).and_then(|k| self.grids.get(&k)).and_then(|g| g.tabs.get(n)).ok_or_else(bad)?;
+        let from = match after {
+            None => 0,
+            Some(a) => a.strip_prefix(FAKE_CURSOR).and_then(|o| o.parse::<usize>().ok()).ok_or_else(bad)?,
+        };
+        let items: Vec<TitleRef> = cards.iter().skip(from).take(crate::disney_grid::LIMIT as usize).cloned().collect();
+        let end = from + items.len();
+        eprintln!("[fake] gridset tab={n} after={} items={}", if after.is_some() { "yes" } else { "no" }, items.len());
+        let more = end < cards.len();
+        Ok(crate::disney_grid::GridSet { items, more, next: more.then(|| format!("{FAKE_CURSOR}{end}")) })
+    }
+
     fn feed(&self, kind: NavPage, _rows: usize, _per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
         let id = match kind {
             NavPage::Shows => crate::catalog::GENRE_SHOWS,
@@ -1291,6 +1418,9 @@ impl Source for Injected {
     fn page_events(&self) -> crate::service::PageEvents {
         self.inner.page_events()
     }
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        self.inner.notifications()
+    }
     fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
         self.gate("update")?;
         self.inner.update_page(event, rows, per_row)
@@ -1338,6 +1468,19 @@ impl Source for Injected {
     fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
         self.gate("page")?;
         self.inner.feed(kind, rows, per_row)
+    }
+    fn grid(&self, kind: NavPage) -> Result<crate::disney_grid::GridPage, PageError> {
+        // A page that is no grid page goes on as a genre or rows page, which has its own gate: no
+        // second injected failure for the same page.
+        if self.service != ServiceId::Disney || crate::disney_grid::grid_ref(kind).is_none() {
+            return Err(PageError::Unsupported);
+        }
+        self.gate("page")?;
+        self.inner.grid(kind)
+    }
+    fn grid_set(&self, tab: &crate::disney_grid::GridSetRef, after: Option<&str>) -> Res<crate::disney_grid::GridSet> {
+        self.gate("gridset")?;
+        self.inner.grid_set(tab, after)
     }
     fn postplay(&self, id: &str) -> Option<crate::catalog::PostPlay> {
         self.gate("postplay").ok()?;
@@ -1396,6 +1539,9 @@ pub enum Job {
     /// The sections after those of a genre page `kind` (`Source::genre_more`, UX-NAV-GENRE,
     /// `browse_feed`): the page scrolled to its end. Reply: `Reply::Genre`.
     PageMore { service: ServiceId, kind: NavPage, more: crate::catalog::GenreMore },
+    /// The cards of tab `tab` of the grid page `kind` (`Source::grid_set`, UX-NAV-DSN-GRID,
+    /// `browse_grid`): the first batch, or the next one with `after`. Reply: `Reply::GridSet`.
+    GridSet { service: ServiceId, kind: NavPage, tab: usize, set: crate::disney_grid::GridSetRef, after: Option<String> },
     /// More items for row `index` of page `kind` (as `Row` for the home).
     PageRow { service: ServiceId, kind: NavPage, index: usize, row: Row, from: u32 },
     /// The current episode of shows `ids` for their cards (UX-CARD, `Source::current`). Not in a
@@ -1452,6 +1598,7 @@ impl Job {
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
             Job::PageMore { .. } => 16 + NavPage::ALL.len(),
+            Job::GridSet { .. } => 17 + NavPage::ALL.len(),
         }
     }
 
@@ -1460,7 +1607,7 @@ impl Job {
     fn tab(&self) -> Option<Tab> {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
-            Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } => Some(Some(*kind)),
+            Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } | Job::GridSet { kind, .. } => Some(Some(*kind)),
             _ => None,
         }
     }
@@ -1497,6 +1644,7 @@ impl Job {
             | Job::Page { service: s, .. }
             | Job::PageRow { service: s, .. }
             | Job::PageMore { service: s, .. }
+            | Job::GridSet { service: s, .. }
             | Job::Current { service: s, .. }
             | Job::Person { service: s, .. }
             | Job::Genre { service: s, .. }
@@ -1513,7 +1661,7 @@ impl Job {
             Job::Details(_) | Job::Seasons(_) | Job::Similars(_) => Slot::Details,
             Job::Episodes { .. } => Slot::Episodes,
             Job::Search { .. } => Slot::Search,
-            Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } => Slot::Nav,
+            Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } | Job::GridSet { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
             Job::List { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
@@ -1538,6 +1686,10 @@ pub enum Reply {
     Page(Result<Home, PageError>),
     /// A top bar page that is a genre page (UX-NAV-GENRE, `Source::feed`).
     PageFeed(Result<crate::catalog::FeedPage, PageError>),
+    /// A top bar page that is a grid page: its tabs (UX-NAV-DSN-GRID, `Source::grid`).
+    PageGrid(Result<crate::disney_grid::GridPage, PageError>),
+    /// The cards of a tab of a grid page (`Source::grid_set`).
+    GridSet(Result<crate::disney_grid::GridSet, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
     /// not older than 7 days.
     Expired(Option<Cached>),
@@ -1573,10 +1725,15 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::Episodes { season, from } => Reply::Episodes(src.episodes(&season.id, *from)),
         Job::Search { term, .. } => Reply::Search(src.search(term, 0)),
         // A genre page first (UX-NAV-GENRE); a service without one gives the rows of `page`.
-        Job::Page { kind, .. } => match src.feed(*kind, HOME_ROWS, PER_ROW) {
-            Err(PageError::Unsupported) => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
-            r => Reply::PageFeed(r),
+        // A grid page first (UX-NAV-DSN-GRID), then a genre page.
+        Job::Page { kind, .. } => match src.grid(*kind) {
+            Err(PageError::Unsupported) => match src.feed(*kind, HOME_ROWS, PER_ROW) {
+                Err(PageError::Unsupported) => Reply::Page(src.page(*kind, HOME_ROWS, PER_ROW)),
+                r => Reply::PageFeed(r),
+            },
+            r => Reply::PageGrid(r),
         },
+        Job::GridSet { set, after, .. } => Reply::GridSet(src.grid_set(set, after.as_deref()).map_err(PageError::Failed)),
         Job::PageMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
@@ -1603,6 +1760,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
         Job::Page { .. } => Reply::Page(Err(PageError::Failed(e))),
+        Job::GridSet { .. } => Reply::GridSet(Err(PageError::Failed(e))),
         Job::PageRow { .. } => Reply::Row(Err(e)),
         Job::Current { .. } => Reply::Current(Err(e)),
         Job::List { .. } => Reply::List(Err(e)),
@@ -1988,6 +2146,9 @@ pub struct HomeState {
     pub view_h: f32,
     pub vis_cols: usize,
     pub row_h: f32,
+    /// The height of a line of grid cards (UX-NAV-DSN-GRID, `browse_grid`): the card and the
+    /// space under it. Set by the renderer, as `row_h`.
+    pub grid_h: f32,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
 }
@@ -2144,6 +2305,8 @@ pub struct Model {
     pub away: bool,
     /// Log lines not yet printed.
     pub logs: Vec<String>,
+    /// `NFVIEW_UI_LAYOUT=1`: the lines for the layout tests (`[disney] grid set`, REQ-UX-090).
+    pub ui_layout: bool,
     /// Playback asked for (B3-PLAY), taken by the app.
     pub play: Option<PlayReq>,
     /// Message at the bottom of the page (a failed playback start), and when it was set.
@@ -2185,6 +2348,8 @@ pub struct Model {
     pub anim: crate::browse_anim::Anim,
     /// The person and genre pages opened from details pages (UX-DETAIL-LINKS, `browse_links`).
     pub links: crate::browse_links::Links,
+    /// The notification bell and its list (UX-NOTIFY).
+    pub notify: crate::browse_notify::Notify,
 }
 
 /// The current episode of a show card (`Model::cur`).
@@ -2266,7 +2431,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default() },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -2275,6 +2440,7 @@ impl Model {
             req_lines: Vec::new(),
             away: false,
             logs: Vec::new(),
+            ui_layout: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             play: None,
             notice: None,
             play_only: crate::playguard::from_env(),
@@ -2291,6 +2457,7 @@ impl Model {
             details_prev: Vec::new(),
             anim: Default::default(),
             links: Default::default(),
+            notify: Default::default(),
         };
         // Held services have no profile yet: no page of theirs opens before `load_service`.
         m.nav.held = held.iter().copied().filter(|s| list.contains(s)).collect();
@@ -2517,6 +2684,8 @@ impl Model {
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
             (Job::Page { service, kind }, Reply::PageFeed(r)) => self.feed_done(service, kind, r, now),
+            (Job::Page { service, kind }, Reply::PageGrid(r)) => self.grid_done(service, kind, r, now),
+            (Job::GridSet { service, kind, tab, after, .. }, Reply::GridSet(r)) => self.grid_set_done(service, kind, tab, after.is_some(), r, now),
             (Job::PageMore { service, kind, .. }, Reply::Genre(r)) => self.feed_more_done(service, kind, r, now),
             (Job::PageRow { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Current { service, ids }, Reply::Current(r)) => self.current_done(service, ids, r, now),
@@ -3413,11 +3582,13 @@ impl Model {
                 let block = match i.checked_sub(1).map(|j| lay[j]) {
                     _ if f == 0 => 0.0,
                     Some((Line::Title(_), ty)) => ty,
+                    // The first line of a grid: its tab bar and title go with it.
+                    Some((Line::Tabs(_), _)) => i.checked_sub(2).map_or(y, |j| lay[j].1),
                     _ => y,
                 };
                 self.scroll_to(block);
-            } else if y + self.home.row_h > s + v {
-                self.scroll_to(y + self.home.row_h - v);
+            } else if y + self.row_height(f) > s + v {
+                self.scroll_to(y + self.row_height(f) - v);
             }
         }
         self.fit_col(f);
@@ -3439,14 +3610,13 @@ impl Model {
     /// and `HomeState::top` with it.
     pub fn scroll_to(&mut self, y: f32) {
         let lay = home_layout(self);
-        let row_h = self.home.row_h;
-        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height(row_h)) + PAGE_PAD;
+        let end = lay.last().map_or(0.0, |&(l, ly)| ly + l.height(self)) + PAGE_PAD;
         let s = y.min(end - self.home.view_h).max(0.0);
         self.home.scroll = s;
         self.home.top = lay
             .iter()
             .find_map(|&(l, ly)| match l {
-                Line::Row(r) if ly + row_h > s => Some(r),
+                Line::Row(r) if ly + self.row_height(r) > s => Some(r),
                 _ => None,
             })
             .unwrap_or(0);
@@ -3469,9 +3639,15 @@ impl Model {
         self.scroll_to(y);
     }
 
+    /// The height of row `ri` in the page: a line of grid cards (UX-NAV-DSN-GRID) is lower than
+    /// a row with a title.
+    pub(crate) fn row_height(&self, ri: usize) -> f32 {
+        if self.home.rows.get(ri).is_some_and(|r| r.row.context == crate::browse_grid::GRID_CONTEXT) { self.home.grid_h } else { self.home.row_h }
+    }
+
     /// Whether row `ri` is fully in view.
     pub fn row_in_view(&self, ri: usize) -> bool {
-        let (s, v, h) = (self.home.scroll, self.home.view_h, self.home.row_h);
+        let (s, v, h) = (self.home.scroll, self.home.view_h, self.row_height(ri));
         row_y(self, ri).is_some_and(|y| y >= s && y + h <= s + v)
     }
 
@@ -3581,27 +3757,27 @@ impl Model {
     /// tile of a shorter row). The page does not scroll. A focus on the billboard goes the same
     /// way once the billboard is fully out of view; a focus on the top bar stays.
     fn focus_into_view(&mut self, down: bool, via: &str, now: Instant) {
-        let (s, v, row_h) = (self.home.scroll, self.home.view_h, self.home.row_h);
+        let (s, v) = (self.home.scroll, self.home.view_h);
         match self.home.head.focus {
             Some(Focus::Billboard(_)) if s >= home::BILLBOARD_H => {}
             Some(_) => return,
             None => {
                 let f = self.home.focus;
-                if row_y(self, f).is_none_or(|y| y + row_h > s && y < s + v) {
+                if row_y(self, f).is_none_or(|y| y + self.row_height(f) > s && y < s + v) {
                     return;
                 }
             }
         }
-        let rows: Vec<(usize, f32)> = home_layout(self)
+        let rows: Vec<(usize, f32, f32)> = home_layout(self)
             .into_iter()
             .filter_map(|(l, y)| match l {
-                Line::Row(r) => Some((r, y)),
+                Line::Row(r) => Some((r, y, self.row_height(r))),
                 _ => None,
             })
             .collect();
-        let pick = |want: &dyn Fn(f32) -> bool| if down { rows.iter().find(|r| want(r.1)) } else { rows.iter().rev().find(|r| want(r.1)) }.map(|r| r.0);
-        let full = |y: f32| y >= s && y + row_h <= s + v;
-        let part = |y: f32| y + row_h > s && y < s + v;
+        let pick = |want: &dyn Fn((f32, f32)) -> bool| if down { rows.iter().find(|r| want((r.1, r.2))) } else { rows.iter().rev().find(|r| want((r.1, r.2))) }.map(|r| r.0);
+        let full = |(y, h): (f32, f32)| y >= s && y + h <= s + v;
+        let part = |(y, h): (f32, f32)| y + h > s && y < s + v;
         let Some(ri) = pick(&full).or_else(|| pick(&part)) else { return };
         let col = self.home.rows.get(self.home.focus).map_or(0, |r| r.col);
         let r = &mut self.home.rows[ri];
@@ -4474,17 +4650,21 @@ pub enum Line {
     Title(usize),
     /// Section `i` has no rows: loading, failed or empty.
     Status(usize),
+    /// The tab bar of the grid page of section `i` (UX-NAV-DSN-GRID).
+    Tabs(usize),
     /// Row `i` of `HomeState::rows`.
     Row(usize),
 }
 
 impl Line {
-    /// The height of the line; a row is `row_h` high (`HomeState::row_h`).
-    fn height(self, row_h: f32) -> f32 {
+    /// The height of the line in `m`: a row is `row_h` high (`HomeState::row_h`), a line of grid
+    /// cards `grid_h`.
+    pub(crate) fn height(self, m: &Model) -> f32 {
         match self {
             Line::Title(_) => SECTION_H,
             Line::Status(_) => SECTION_BOX_H,
-            Line::Row(_) => row_h,
+            Line::Tabs(_) => crate::theme::grid::TABS_H,
+            Line::Row(r) => m.row_height(r),
         }
     }
 }
@@ -4499,13 +4679,17 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     for (si, sec) in h.sections.iter().enumerate() {
         let range = m.rows_of(sec.service);
         let mut lines = vec![Line::Title(si)];
+        // A grid page: the tab bar is under the title, also while the tab has no card.
+        if h.head.grids.contains_key(&sec.service) {
+            lines.push(Line::Tabs(si));
+        }
         if range.is_empty() {
             lines.push(Line::Status(si));
         }
         lines.extend(range.map(Line::Row));
         for l in lines {
             all.push((l, y));
-            y += l.height(h.row_h);
+            y += l.height(m);
         }
     }
     all
@@ -4524,8 +4708,8 @@ pub fn home_lines(m: &Model, y0: f32) -> Vec<(Line, f32)> {
 
 /// `home_lines` with the page scrolled to `s` points (the animated position, UX-SMOOTH-SCROLL).
 pub fn home_lines_at(m: &Model, y0: f32, s: f32) -> Vec<(Line, f32)> {
-    let (v, h) = (m.home.view_h, m.home.row_h);
-    home_layout(m).into_iter().filter(|&(l, y)| y + l.height(h) > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
+    let v = m.home.view_h;
+    home_layout(m).into_iter().filter(|&(l, y)| y + l.height(m) > s && y < s + v).map(|(l, y)| (l, y0 + y - s)).collect()
 }
 
 /// One line of the search results (M2), top to bottom.
@@ -4587,6 +4771,9 @@ pub struct Opened {
     pub source: nfsource::Source,
     pub cfg: ui::Config,
     pub link: playreport::Link,
+    /// Disney+: where the default audio language came from (`disney_play::default_audio`), for
+    /// the `[disney] audio default` line. None: no such line (Netflix, trailers, test content).
+    pub audio_source: Option<&'static str>,
 }
 
 /// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
@@ -4736,6 +4923,9 @@ fn start_work(
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
         let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
+        if let Some(line) = opened.audio_source.map(|s| audio_default_line(s, tracks.as_ref(), &content.audio)) {
+            eprintln!("{line}");
+        }
         let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
@@ -4751,6 +4941,14 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
+}
+
+/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
+/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
+/// `audio`: the tracks after the carry, the first one is what the engine starts with.
+fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[nfsource::AudioSource]) -> String {
+    let lang = audio.first().map_or("-", |a| a.lang.as_str());
+    crate::disney_play::audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -5617,7 +5815,7 @@ impl App {
     /// Start `req` in a window of the platform (`Options::external`): no opener, no engine.
     fn start_external(&mut self, start: external::Player, req: PlayReq, now: Instant) {
         self.say(now, format!("play service={} id={} external", req.id.service.name(), req.log_id()));
-        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0 };
+        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0, play: self.model.play_title(&req) };
         let wake_ctx = self.ctx.clone();
         let session = start(req_start, Arc::new(move || wake_ctx.request_repaint()));
         self.mode = Mode::External(Box::new(External { req, session, playing: false, failed: None }));
@@ -5639,7 +5837,13 @@ impl App {
                     self.loading_hide("playing", now);
                     self.transit_done(now);
                 }
-                external::Event::Ended(via) => self.end_external(via, now),
+                external::Event::Ended(via) => {
+                    self.end_external(via, now);
+                    // `Q` on the post-play screen ends the program, as in this window.
+                    if after_close(via) == AfterClose::Quit {
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
                 external::Event::Failed(msg) => {
                     x.failed = Some(msg.clone());
                     let line = format!("play error id={} ({msg})", x.req.log_id());
@@ -6121,6 +6325,17 @@ impl App {
         let Some(svc) = self.services.get(&service) else { return };
         let e = svc.source.page_events();
         self.events.insert(service, PageTimer { exit_player: e.exit_player, timeout_at: e.timeout_in.map(|d| now + d) });
+    }
+
+    /// Read the notifications of `service` again (`Source::notifications`: no request). Only
+    /// Netflix has a bell.
+    fn sync_notify(&mut self, service: ServiceId, now: Instant) {
+        if service != ServiceId::Netflix {
+            return;
+        }
+        let Some(svc) = self.services.get(&service) else { return };
+        let list = svc.source.notifications();
+        self.model.notify_set(list, now);
     }
 
     /// A timeout of a page that came while the browse view is shown: the page is read again
@@ -7048,6 +7263,10 @@ impl App {
             if self.model.nav.menu.is_some() && closes_menu(k) {
                 self.model.menu_close("key", now);
             }
+            // The notification list takes the same keys (UX-NOTIFY): another key closes it first.
+            if self.model.notify_is_open() && closes_menu(k) {
+                self.model.notify_close("key", now);
+            }
             // The 類型 menu of the 節目 and 電影 pages takes the same keys (UX-NAV-GENRE).
             if self.model.feed_menu_open() && closes_menu(k) {
                 self.model.feed_menu_close("key", now);
@@ -7069,6 +7288,8 @@ impl App {
             match k {
                 // The focused button of the open card (`Tab`, UX-MYLIST).
                 Key::Enter if page == PageKind::Home && self.card_focus.is_some() && self.card_full() => self.card_enter(now),
+                // The notification list stays open: Enter opens the highlighted notification.
+                Key::Enter if self.model.notify_sticky() => self.model.notify_enter(now),
                 // The 瀏覽 menu is open: Enter opens its highlighted item (UX-NAV-BAR2).
                 Key::Enter if self.model.nav.menu.is_some() => {
                     if let Some(n) = self.model.menu_pick(now) {
@@ -7085,6 +7306,8 @@ impl App {
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
                 Key::Enter if page == PageKind::Home && self.model.home.sections.is_empty() => self.open_set(None, now),
                 Key::Enter => self.model.enter(now),
+                // The notification list closes first (UX-NOTIFY, REQ-UX-061 (5)).
+                Key::Escape if self.model.notify_close("esc", now) => {}
                 // An open season list closes first; the page stays (REQ-UX-085 (4)).
                 Key::Escape if self.model.season_menu_close(now) => {}
                 // Closes the 瀏覽 menu; on the home view (the home or a page) stays (REQ-UX-060 (6)).
@@ -7131,6 +7354,9 @@ impl App {
             self.hwheel = 0.0;
             self.hwheel_at = at;
         }
+        // The wheel over the notification list scrolls the list (UX-NOTIFY), not the page.
+        let over_list = self.model.notify.panel().zip(self.ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p));
+        let (dy, dx, py) = if over_list { (0.0, 0.0, 0.0) } else { (dy, dx, py) };
         if page != PageKind::Search && (dy != 0.0 || dx != 0.0) {
             if dx.abs() > dy.abs() {
                 // Same as vertical, and a change of direction starts again from 0 (smooth
@@ -7230,7 +7456,7 @@ impl App {
             PageKind::Person => self.model.links.person().is_some_and(|p| p.top > 0),
             PageKind::Details => false,
         };
-        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open() };
         let (hit, items) = home::draw_bar(ui, r, &v);
         if self.layout_log {
             let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -7266,6 +7492,68 @@ impl App {
                 self.open_set(None, now);
             }
         }
+        self.notify_bar(ui.ctx(), r, &items, now);
+    }
+
+    /// The notification list (UX-NOTIFY, REQ-UX-061) under the bell of the bar `r`: the mouse on
+    /// the bell opens it, a click outside closes the one that stays. The list is drawn over the
+    /// page, in a layer of its own. `items`: the drawn bar items.
+    fn notify_bar(&mut self, ctx: &egui::Context, r: Rect, items: &[home::BarItem], now: Instant) {
+        let Some(bell) = items.iter().find(|i| i.name == "notify") else {
+            // No bell (none on this page, or the bar is too narrow): no list.
+            self.model.notify_close("no-bell", now);
+            return;
+        };
+        let (bell_rect, over_bell) = (bell.rect, bell.hovered);
+        let pointer = ctx.pointer_hover_pos();
+        let panel = self.model.notify.panel();
+        let in_list = panel.zip(pointer).is_some_and(|(p, m)| p.contains(m) || notify::gap_rect(bell_rect, p).contains(m));
+        if let Some(wait) = self.model.notify_hover(over_bell, in_list, now) {
+            ctx.request_repaint_after(wait);
+        }
+        let mut open = self.model.notify_is_open();
+        if self.layout_log {
+            let line = format!(
+                "[ui] layout notify bell={:.0},{:.0},{:.0},{:.0} dot={} count={}",
+                bell_rect.left(),
+                bell_rect.top(),
+                bell_rect.width(),
+                bell_rect.height(),
+                self.model.notify_unread(),
+                self.model.notify.list().map_or(0, <[_]>::len)
+            );
+            self.layout("notify", line);
+        }
+        if !open {
+            return;
+        }
+        let list = self.model.notify.list().map(<[_]>::to_vec).unwrap_or_default();
+        let reveal = self.model.notify_take_reveal();
+        let art = &mut self.art;
+        let out = notify::draw_panel(
+            ctx,
+            bell_rect,
+            r.union(ctx.content_rect()),
+            &list,
+            self.model.notify_sel(),
+            reveal,
+            self.model.notify.serial(),
+            &mut |n| n.image.as_ref().and_then(|img| art.texture(ctx, &TitleKey::new(ServiceId::Netflix, format!("notify-{}", n.id)), img)),
+        );
+        self.model.notify_drawn(out.rect);
+        if self.layout_log {
+            let line = format!("[ui] layout notify panel={:.0},{:.0},{:.0},{:.0} rows={}", out.rect.left(), out.rect.top(), out.rect.width(), out.rect.height(), list.len());
+            self.layout("notify-panel", line);
+        }
+        if let Some(i) = out.clicked {
+            self.model.notify_activate(i, "click", now);
+            open = self.model.notify_is_open();
+        }
+        // A press outside the bell and the list closes a list that stays.
+        let outside = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !bell_rect.contains(p) && !out.rect.contains(p)));
+        if open && outside && self.model.notify_sticky() {
+            self.model.notify_close("outside", now);
+        }
     }
 
     /// A top bar item (click or `Enter`): each goes to the home page first. 瀏覽 opens or closes
@@ -7284,6 +7572,7 @@ impl App {
             }
             Nav::Page(kind) => self.model.open_page(kind, now),
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
+            Nav::Notify => self.model.notify_press(via, now),
             Nav::Search => self.model.nav_search(now),
             Nav::Profile => {
                 let target = self.model.nav_profile(|s| self.profiles.supported(s), now);
@@ -7613,6 +7902,7 @@ impl App {
         let (gap, edge) = (crate::theme::home::CARD_GAP, band.left);
         h.vis_cols = vis;
         h.row_h = crate::theme::home::row_h(win_w);
+        h.grid_h = tile.y + crate::theme::grid::ROW_GAP;
         let row_h = h.row_h;
         let mut titles = Vec::new();
         let mut bars = Vec::new();
@@ -7622,7 +7912,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -7664,6 +7954,11 @@ impl App {
         // The 類型 button of a 節目 or 電影 page, and what the click on it or its menu did.
         let mut genre_btn: Option<(ServiceId, Rect)> = None;
         let mut genre_toggle = None;
+        // The tab bar of a grid page (UX-NAV-DSN-GRID): the tab clicked, where the bar moved to,
+        // and the layout line.
+        let mut grid_hit: Option<(ServiceId, usize)> = None;
+        let mut grid_move: Option<(ServiceId, f32)> = None;
+        let mut grid_line: Option<String> = None;
         let empty = empty_text(self.model.nav.tab);
         let h = &self.model.home;
         for (line, y) in lines {
@@ -7679,6 +7974,13 @@ impl App {
                     // service entries (profile, remove).
                     if self.model.nav.tab == Some(NavPage::Genre) {
                         let name = self.model.links.genre_name().unwrap_or_default();
+                        p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0 - 8.0), Align2::LEFT_CENTER, name, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
+                        continue;
+                    }
+                    // The 電影 and 影集 pages of a service that gives grid pages (UX-NAV-DSN-GRID):
+                    // the heading is the name of the page, the tab bar is the line under it.
+                    if let Some(grid) = h.head.grids.get(&service) {
+                        let name = if grid.title.is_empty() { self.model.nav.tab.map_or("", NavPage::label) } else { grid.title.as_str() };
                         p.text(Pos2::new(area.left() + edge, y + SECTION_H / 2.0 - 8.0), Align2::LEFT_CENTER, name, FontId::proportional(crate::theme::person::FONT_HEAD), Color32::WHITE);
                         continue;
                     }
@@ -7724,6 +8026,19 @@ impl App {
                         p.text(Pos2::new(note_x, y + SECTION_H / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(FONT_SECTION_NOTE), DIM);
                     }
                 }
+                Line::Tabs(si) => {
+                    let service = h.sections[si].service;
+                    if let Some(grid) = h.head.grids.get(&service) {
+                        let bar = Rect::from_min_max(Pos2::new(area.left() + edge, y), Pos2::new(area.right() - edge, y + crate::theme::grid::TABS_H));
+                        let out = crate::browse_grid::draw_tabs(ui, bar, grid);
+                        if self.layout_log {
+                            let rects: Vec<String> = out.rects.iter().map(|r| if *r == Rect::NOTHING { "-".to_string() } else { format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height()) }).collect();
+                            grid_line = Some(format!("[ui] layout grid tabs={} sel={} bar={:.0},{:.0},{:.0},{:.0} rects={}", grid.tabs.len(), grid.sel, bar.left(), bar.top(), bar.width(), bar.height(), rects.join(";")));
+                        }
+                        grid_hit = grid_hit.or(out.hit.map(|i| (service, i)));
+                        grid_move = grid_move.or(out.x.map(|x| (service, x)));
+                    }
+                }
                 Line::Status(si) => {
                     let r = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), SECTION_BOX_H));
                     // Loading and empty: one line under the title, so it shows even when only
@@ -7749,19 +8064,29 @@ impl App {
                                 retry = true;
                             }
                         }
-                        Load::Ready => line(empty),
+                        // A grid page: loading until its first batch is there, then the text of its
+                        // empty tab (REQ-UX-090 (7)).
+                        Load::Ready => match h.head.grids.get(&sec.service) {
+                            Some(g) if g.shown().is_some_and(|t| !t.loaded) => line("載入中…"),
+                            Some(g) => line(&g.empty),
+                            None => line(empty),
+                        },
                     }
                 }
                 Line::Row(ri) => {
                     let rs = &h.rows[ri];
-                    // The row title (REQ-STY-003): at L, centred in its line, `ROW_TITLE_GAP` above the cards.
-                    let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(band.font_row), Color32::WHITE);
-                    titles.push(format!("{ri}@{:.0},{:.0},{:.0}", tr.left(), tr.top(), tr.height()));
-                    // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
-                    if self.layout_log {
-                        p.text(Pos2::new(area.right() - edge, y + band.row_title_h / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(FONT_ROW_COUNT), DIM);
+                    // A line of grid cards (UX-NAV-DSN-GRID) has no title: the cards start at its top.
+                    let grid_row = rs.row.context == crate::browse_grid::GRID_CONTEXT;
+                    if !grid_row {
+                        // The row title (REQ-STY-003): at L, centred in its line, `ROW_TITLE_GAP` above the cards.
+                        let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(band.font_row), Color32::WHITE);
+                        titles.push(format!("{ri}@{:.0},{:.0},{:.0}", tr.left(), tr.top(), tr.height()));
+                        // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
+                        if self.layout_log {
+                            p.text(Pos2::new(area.right() - edge, y + band.row_title_h / 2.0), Align2::RIGHT_CENTER, format!("#{}  {}/{}", rs.row.rank, rs.row.items.len(), rs.row.length), FontId::proportional(FONT_ROW_COUNT), DIM);
+                        }
                     }
-                    let ty = y + band.row_title_h + crate::theme::home::ROW_TITLE_GAP;
+                    let ty = if grid_row { y } else { y + band.row_title_h + crate::theme::home::ROW_TITLE_GAP };
                     row_tops.push(format!("{ri}@{ty:.0}"));
                     let cw = rs.row.context == CONTINUE;
                     // The animated first column (UX-SMOOTH-SCROLL): from its whole part on, the
@@ -7829,14 +8154,16 @@ impl App {
                         p.text(r.center(), Align2::CENTER_CENTER, "載入失敗，按 → 重試", FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // Row arrows (UX-HOME, REQ-UX-003), after the tiles so they take the click.
-                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + row_h)).intersect(area);
+                    let row = Rect::from_min_max(Pos2::new(area.left(), y), Pos2::new(area.right(), y + if grid_row { h.grid_h } else { row_h })).intersect(area);
                     let band = Rect::from_min_size(Pos2::new(area.left(), ty), Vec2::new(area.width(), tile.y));
-                    self.flick.rows.push((ri, band.intersect(area)));
+                    if !grid_row {
+                        self.flick.rows.push((ri, band.intersect(area)));
+                    }
                     let vis = h.vis_cols.max(1);
                     // The right arrow also shows at the last loaded card while the service has
-                    // more (REQ-BRW-013).
+                    // more (REQ-BRW-013). A line of grid cards does not move sideways.
                     let (can_l, can_r) = (rs.left > 0, rs.left + vis < rs.row.items.len() || (rs.next.is_some() && !rs.failed));
-                    if let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
+                    if !grid_row && let Some(right) = home::row_arrows(ui, row, band, can_l, can_r, egui::Id::unique(("row-arrow", ri))) {
                         arrow = Some((ri, right));
                     }
                 }
@@ -7864,6 +8191,15 @@ impl App {
         }
         if let Some(line) = genre_line {
             self.layout("genre", line);
+        }
+        if let Some(line) = grid_line {
+            self.layout("grid", line);
+        }
+        if let Some((s, x)) = grid_move {
+            self.model.grid_tabs_move(s, x);
+        }
+        if let Some((s, i)) = grid_hit {
+            self.model.grid_select(s, i, now);
         }
         if let Some(s) = genre_toggle {
             self.model.feed_menu_toggle(s, now);
@@ -7954,6 +8290,7 @@ impl App {
         // the view reaches the last row.
         self.model.genre_check(now);
         self.model.feed_check(now);
+        self.model.grid_check(now);
     }
 
     /// Returns whether the text field has the keyboard focus.
@@ -8256,6 +8593,7 @@ impl eframe::App for App {
             self.model.apply(d, now);
             if let Some(s) = sync {
                 self.sync_events(s, now);
+                self.sync_notify(s, now);
             }
         }
         self.page_timers(now);
@@ -8742,6 +9080,24 @@ mod tests {
         r = Reopened { used: true, starting: true };
         assert_eq!(r.player_round(), Some(true), "the reopen start logs its result");
         assert_eq!(r.player_round(), Some(false), "a retry after the reopen: no second reopen");
+    }
+
+    /// DSN-AUDIO-PREF (e): the episode before played `ko`, the profile says `cmn-TW`: `source=next`.
+    /// Without a carry (or no match) the source of `default_audio` stays.
+    #[test]
+    fn disney_audio_next_line() {
+        use crate::player_next::{AudioKind, AudioPick, Carry, SubPick};
+        let mut a: Vec<nfsource::AudioSource> = ["cmn-TW", "ko", "en"]
+            .iter()
+            .map(|l| nfsource::AudioSource { lang: l.to_string(), name: l.to_string(), track: nfsource::Track { url: format!("https://example.invalid/{l}"), sidx: None } })
+            .collect();
+        let carry = Carry { audio: Some(AudioPick { lang: "ko".into(), kind: AudioKind::Regular }), subs: SubPick::Off };
+        let t = carry_audio(&mut a, carry);
+        assert_eq!(audio_default_line("profile", Some(&t), &a), "[disney] audio default lang=ko source=next");
+        let mut a2 = a.clone();
+        let t = carry_audio(&mut a2, Carry { audio: Some(AudioPick { lang: "fr".into(), kind: AudioKind::Regular }), subs: SubPick::Off });
+        assert_eq!(audio_default_line("profile", Some(&t), &a2), "[disney] audio default lang=ko source=profile");
+        assert_eq!(audio_default_line("en", None, &a), "[disney] audio default lang=ko source=en");
     }
 
     /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);
@@ -10277,6 +10633,25 @@ mod tests {
         assert_eq!(src.page_events().timeout_in, None, "a time that passed is no event");
         src.page = FakePage::default();
         assert_eq!(src.page_events(), crate::service::PageEvents::default());
+    }
+
+    /// The notifications of the fake (UX-NOTIFY): the default file, the 9 and the read ones, and a
+    /// dir or a name without a file (no notifications, no bell).
+    #[test]
+    fn fake_notifications_load() {
+        let dir = fixtures();
+        let ids = |name: &str| FakeSource::fake_notifications(&dir, name).unwrap().map(|l| l.iter().map(|n| (n.is_read, n.title_id)).collect::<Vec<_>>());
+        assert_eq!(ids(FAKE_NOTIFICATIONS), Some(vec![(false, Some(81000)), (false, Some(81001)), (false, None)]));
+        assert_eq!(ids("notifications-9.json").map(|l| l.len()), Some(9));
+        assert_eq!(ids("notifications-read.json").map(|l| l.iter().all(|n| n.0)), Some(true));
+        assert_eq!(ids("none.json"), None);
+        assert_eq!(ids("../titles.json"), None, "a file name only");
+        let all = FakeSource::fake_notifications(&dir, FAKE_NOTIFICATIONS).unwrap().unwrap();
+        assert!(all.iter().all(|n| n.image.as_ref().is_some_and(|i| std::path::Path::new(&i.url).exists())), "the pictures are files of the fixture");
+        // The source gives them without a request, and the Disney+ fake has none.
+        let src = FakeSource::load(&dir).unwrap();
+        assert_eq!(Source::notifications(&src).map(|l| l.len()), Some(3));
+        assert_eq!(Source::notifications(&FakeSource::load_disney(&dir).unwrap().unwrap()), None);
     }
 
     #[test]
@@ -12312,7 +12687,7 @@ mod tests {
         // Past the end: the page stops with its last line in view.
         m.scroll_to(1e9);
         let (last, ly) = *all.last().unwrap();
-        assert_eq!(m.home.scroll, ly + last.height(ROW_H) + PAGE_PAD - VIEW_H);
+        assert_eq!(m.home.scroll, ly + last.height(&m) + PAGE_PAD - VIEW_H);
         m.scroll_to(-5.0);
         assert_eq!((m.home.scroll, m.home.top), (0.0, 0));
         // One section only, as before M1 with a title line.

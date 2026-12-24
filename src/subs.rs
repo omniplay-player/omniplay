@@ -120,6 +120,32 @@ pub fn parse(text: &str) -> Result<Track> {
     Ok(Track { cues, max_dur, ..Track::default() })
 }
 
+/// Print `timing_lines` of one subtitle file (Q-VTT-TSMAP, REQ-PLAY-053). One write, so the
+/// lines of two files loaded at once do not mix.
+pub fn log_timing(text: &str, track: &Track) {
+    eprintln!("{}", timing_lines(text, track).join("\n"));
+}
+
+/// Log lines of a single-file WebVTT: its header `X-TIMESTAMP-MAP` and the start times of the
+/// first 3 cues of `track`, the parse of `text`. No cue text. `applied=no`: `parse` does not
+/// move cue times by the header.
+fn timing_lines(text: &str, track: &Track) -> Vec<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let header = split_blocks(&text).next().unwrap_or_default();
+    let tsmap = match header.iter().find_map(|l| l.strip_prefix("X-TIMESTAMP-MAP=")) {
+        Some(m) => match timestamp_map_values(m) {
+            Some((mpegts, local)) => format!("[subs] tsmap mpegts={mpegts} local_ms={} applied=no", (local * 1000.0).round() as u64),
+            None => "[subs] tsmap bad".to_string(),
+        },
+        None => "[subs] tsmap none".to_string(),
+    };
+    let cues = track.cues().iter().take(3).enumerate();
+    std::iter::once(tsmap)
+        .chain(cues.map(|(i, c)| format!("[subs] cue n={} start_ms={}", i + 1, (c.start * 1000.0).round() as u64)))
+        .collect()
+}
+
 /// Merge HLS WebVTT segments (in playlist order) into one WebVTT document for `parse`
 /// (D1-HLS, REQ-DSN-025). Each segment's cue times move by its `X-TIMESTAMP-MAP`:
 /// `MPEGTS / 90000 - LOCAL` seconds (0 without the header). A cue that spans a segment
@@ -179,6 +205,12 @@ pub fn merge_segments<S: AsRef<str>>(segments: &[S]) -> Result<String> {
 
 /// `MPEGTS:<90 kHz>,LOCAL:<time>` (either order) to the shift in seconds.
 fn timestamp_map(m: &str) -> Option<f64> {
+    let (mpegts, local) = timestamp_map_values(m)?;
+    Some(mpegts as f64 / 90000.0 - local)
+}
+
+/// The `MPEGTS` ticks and the `LOCAL` seconds of an `X-TIMESTAMP-MAP` value.
+fn timestamp_map_values(m: &str) -> Option<(u64, f64)> {
     let (mut ts, mut local) = (None, None);
     for kv in m.split(',') {
         let (k, v) = kv.split_once(':')?;
@@ -188,7 +220,7 @@ fn timestamp_map(m: &str) -> Option<f64> {
             _ => {}
         }
     }
-    Some(ts? as f64 / 90000.0 - local?)
+    Some((ts?, local?))
 }
 
 /// Seconds to `hh:mm:ss.ttt` (negative times become 0).

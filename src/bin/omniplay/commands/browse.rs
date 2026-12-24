@@ -30,6 +30,7 @@ use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
 use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
+use omniplay::disney_grid;
 use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
@@ -76,13 +77,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let t0 = Instant::now();
     let delay = netdelay::from_env();
     let Args { fake, fake_delay, fails, cache_dir, opacity } = parse(args)?;
-    // Windows (REQ-XPL-025): only fake data mode, decided on the parsed `--fake`, before any
-    // network or CDM use.
-    #[cfg(windows)]
-    if !omniplay::platform::windows::browse_supported(fake.as_deref()) {
-        eprintln!("{}", omniplay::platform::windows::NOT_SUPPORTED);
-        std::process::exit(1);
-    }
     let opacity = omniplay::subs_render::bg_opacity(opacity.as_deref());
     // Fake data mode (REQ-CLI-063): catalog and poster caches under `omniplay/fake/`.
     let fake_cache = omniplay::userenv::state_dirs().cache;
@@ -96,12 +90,22 @@ pub fn run(args: &[String]) -> Result<()> {
     let expired = parse_expired(&std::env::var("NFVIEW_FAKE_AUTH_EXPIRED").unwrap_or_default());
     let mut services = Services::new();
     let mut auth = Auths::new();
-    // Windows (X1-WIN-PLAY-TEST): `--fake` plays the PlayReady test content through path B in a
-    // window of its own. Elsewhere the engine plays in the browse window.
+    // Windows: playback is path B in a window of its own (`--fake`: the PlayReady test content,
+    // X1-WIN-PLAY-TEST; else Netflix, X1-windows-play, set below). Elsewhere the engine plays in
+    // the browse window.
+    #[allow(unused_mut)]
+    let mut external: Option<omniplay::browse_external::Player> = None;
     #[cfg(windows)]
-    let external: Option<omniplay::browse_external::Player> = Some(Arc::new(omniplay::platform::windows::mfbrowse::start));
-    #[cfg(not(windows))]
-    let external: Option<omniplay::browse_external::Player> = None;
+    let style = {
+        use omniplay::platform::windows::mfbrowse;
+        mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity }
+    };
+    #[cfg(windows)]
+    if fake.is_some() {
+        use omniplay::platform::windows::mfbrowse;
+        let style = style.clone();
+        external = Some(Arc::new(move |req, wake| mfbrowse::start(req, wake, style.clone())));
+    }
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
         Some(dir) => {
@@ -146,13 +150,25 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
-            let trailer = netflix_trailer(nf.clone(), opacity);
-            services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener), trailer: Some(trailer) });
+            // Windows: a trailer needs a Widevine CDM challenge: no trailer. The opener above is
+            // not called, the external player plays.
+            let trailer = (!cfg!(windows)).then(|| netflix_trailer(nf.clone(), opacity));
+            #[cfg(windows)]
+            {
+                let nf = nf.clone();
+                external = Some(omniplay::platform::windows::mfbrowse::netflix(Arc::new(move || {
+                    let (msl, site) = live_msl(&nf)?;
+                    let ui_version = msl::read_site(&site).ui_version.clone();
+                    Ok((msl, ui_version))
+                }), style));
+            }
+            services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener), trailer });
             auth.insert(ServiceId::Netflix, Auth { file: netflix_login_file(), reload: Arc::new(move || nf.reload()), cache_dir: remembered_cache(&base, ServiceId::Netflix) });
             // Disney+: only whether the login data file is there (its content is read by
             // `disney_auth` at the first catalog request).
             let login = disney_auth::login_file();
-            if login.exists() {
+            // Not on Windows: its playback needs the CDM and its requests say Linux (REQ-XPL-025).
+            if login.exists() && !cfg!(windows) {
                 eprintln!("[browse] service=disney logged in: added");
                 let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
                 let account = DisneyAccount::new(net, login.clone());
@@ -230,7 +246,7 @@ fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
     let source = content.source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
     let cfg = fake_config(format!("omniplay browse {id}"), audio, opacity);
-    Ok(Opened { source, cfg, link: playreport::Link::fake() })
+    Ok(Opened { source, cfg, link: playreport::Link::fake(), audio_source: None })
 }
 
 /// Real account: `netflix::open_title` with one `Msl` per login (`NetflixLogin`), made at the
@@ -243,7 +259,7 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = ui_config(&title, audio, opacity);
         let ui_version = msl::read_site(&site).ui_version.clone();
-        Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version) })
+        Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None })
     })
 }
 
@@ -402,6 +418,13 @@ impl Source for DisneyLazy {
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
         self.catalog()?.page(kind, rows, per_row)
     }
+    /// UX-NAV-DSN-GRID: 電影 and 影集 are grid pages with tabs.
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        self.catalog()?.grid(kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        self.catalog()?.grid_set(tab, after)
+    }
 }
 
 /// `NFVIEW_FAKE_AUTH_EXPIRED=<service id>[,<service id>]` (M5, docs/multiservice/plan.md 9):
@@ -482,6 +505,9 @@ impl Source for AuthExpired {
     fn page_events(&self) -> omniplay::service::PageEvents {
         self.inner.page_events()
     }
+    fn notifications(&self) -> Option<Vec<omniplay::catalog_pinot::Notification>> {
+        self.inner.notifications()
+    }
     fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
         self.gate()?;
         self.inner.update_page(event, rows, per_row)
@@ -532,6 +558,14 @@ impl Source for AuthExpired {
     fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::FeedPage, PageError> {
         self.gate()?;
         self.inner.feed(kind, rows, per_row)
+    }
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        self.gate()?;
+        self.inner.grid(kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        self.gate()?;
+        self.inner.grid_set(tab, after)
     }
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.gate()?;
@@ -671,6 +705,13 @@ impl Source for NetflixLogin {
             _ => omniplay::service::PageEvents::default(),
         }
     }
+    fn notifications(&self) -> Option<Vec<omniplay::catalog_pinot::Notification>> {
+        // No connect: a login that is not started or expired has no notifications.
+        match &*self.live.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(l)) => Source::notifications(l.catalog.as_ref()),
+            _ => None,
+        }
+    }
     fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
         Source::update_page(self.catalog()?.as_ref(), event, rows, per_row)
     }
@@ -742,6 +783,12 @@ impl Source for NetflixLogin {
     fn feed(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::FeedPage, PageError> {
         Source::feed(self.catalog().map_err(PageError::Failed)?.as_ref(), kind, rows, per_row)
     }
+    fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
+        Source::grid(self.catalog().map_err(PageError::Failed)?.as_ref(), kind)
+    }
+    fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
+        Source::grid_set(self.catalog()?.as_ref(), tab, after)
+    }
 }
 
 /// One GET of a public Disney+ page with the web client's User-Agent.
@@ -791,64 +838,26 @@ mod tests {
     use omniplay::disney_auth::{Secret, Tokens};
     use omniplay::platform::windows;
 
-    /// The Windows gates in the order of the program, without running anything: main takes the
-    /// `--sub-twterms` options (`subs_twterms::init`), checks the command name
-    /// (`windows::supported`) and dispatches as `main`; `browse` then checks its parsed `--fake`
-    /// (`windows::browse_supported`). True: the command would run. A parse error stops `browse`
-    /// before any request, so it counts as not run.
-    fn windows_runs(argv: &[&str]) -> bool {
-        let mut a: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        omniplay::subs_twterms::init(&mut a);
-        if !windows::supported(&a) {
-            return false;
-        }
-        let browse_args = match a.split_first() {
-            None => &[][..],
-            Some((c, _)) if matches!(c.as_str(), "--version" | "--help" | "-h" | "help") => return true,
-            Some((c, rest)) if c == "browse" => rest,
-            Some((c, _)) if c.starts_with('-') => &a[..],
-            Some(_) => return true,
+    /// The Windows gate of main: the `--sub-twterms` options (`subs_twterms::init`), then the
+    /// command name (`windows::supported`). `browse` runs with and without `--fake`
+    /// (X1-windows-play); the commands that say Linux to a service do not.
+    #[test]
+    fn windows_gate() {
+        let runs = |argv: &[&str]| {
+            let mut a: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            omniplay::subs_twterms::init(&mut a);
+            windows::supported(&a)
         };
-        parse(browse_args).is_ok_and(|p| windows::browse_supported(p.fake.as_deref()))
-    }
-
-    #[test]
-    fn windows_gate_review_cases() {
-        // PR #445 review F1: each one reached the services before.
-        for argv in [
-            &["browse", "--cache-dir", "--fake"][..],
-            &["browse", "--sub-bg-opacity", "--fake"],
-            &["--sub-twterms", "--fake"],
-            &["--sub-twterms", "on", "catalog", "home", "--fake"],
-        ] {
-            assert!(!windows_runs(argv), "{argv:?}");
-        }
-        // The parse result, not the text: `--fake` there is an option value.
-        assert!(parse(&["--cache-dir".into(), "--fake".into()]).unwrap().fake.is_none());
-    }
-
-    #[test]
-    fn windows_gate_runs() {
-        for argv in [
-            &["--version"][..],
-            &["--help"],
-            &["browse", "--fake", "tests/fixtures/browse"],
-            &["--fake", "tests/fixtures/browse"],
-            &["--sub-twterms", "on", "browse", "--fake", "tests/fixtures/browse"],
-            &["browse", "--cache-dir", "c", "--fake", "tests/fixtures/browse"],
-            &["test-play", "20"],
-        ] {
-            assert!(windows_runs(argv), "{argv:?}");
+        for argv in [&[][..], &["browse"], &["browse", "--fake", "tests/fixtures/browse"], &["--sub-twterms", "on", "browse"], &["test-play", "20"]] {
+            assert!(runs(argv), "{argv:?}");
         }
         for argv in [
-            &[][..],
-            &["browse"],
-            &["browse", "--cache-dir", "c"],
+            &["--sub-twterms", "on", "catalog", "home", "--fake"][..],
             &["login", "netflix"],
             &["play", "--fake", "80000000"],
             &["test-poster", "https://example.com/a.jpg"],
         ] {
-            assert!(!windows_runs(argv), "{argv:?}");
+            assert!(!runs(argv), "{argv:?}");
         }
     }
     use omniplay::disney_play::{PlayError, Request};

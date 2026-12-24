@@ -390,7 +390,7 @@ fn track_ids(tracks: &Value, url: &str) -> (Option<String>, Option<String>) {
 
 /// `events::Streams` of the chosen streams (B0 3.3), found by stream URL in the manifest the
 /// title was parsed from. Engine audio order: the default track first, then the others.
-fn event_streams(m: &Value, t: &nfsource::NfTitle) -> Vec<crate::events::Streams> {
+pub(crate) fn event_streams(m: &Value, t: &nfsource::NfTitle) -> Vec<crate::events::Streams> {
     let (video_track_id, video_downloadable_id) = track_ids(&m["video_tracks"], &t.video.stream.url);
     let text_track_id = m["timedtexttracks"]
         .as_array()

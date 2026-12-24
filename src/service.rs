@@ -341,6 +341,18 @@ pub trait Source: Send + Sync {
     fn feed(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
         Err(PageError::Unsupported)
     }
+    /// The page `kind` as a grid page with tabs (UX-NAV-DSN-GRID, REQ-UX-090): the tabs, not
+    /// their cards. Tried before `feed` when the user opens the page; `Unsupported` (the
+    /// default): `feed` or `page` gives it. A wrapper of another `Source` must pass this on.
+    fn grid(&self, _kind: NavPage) -> Result<crate::disney_grid::GridPage, PageError> {
+        Err(PageError::Unsupported)
+    }
+    /// The cards of one tab of a grid page, from `after` on (None: the first ones). Asked for
+    /// when the user opens a tab not read before, and when the grid is scrolled to its end. A
+    /// wrapper of another `Source` must pass this on.
+    fn grid_set(&self, _tab: &crate::disney_grid::GridSetRef, _after: Option<&str>) -> Res<crate::disney_grid::GridSet> {
+        Err(CatalogError::Api("grid: unsupported".into()))
+    }
     /// The postplay data of episode `id` while it plays (DEF-NEXT-START-POS, REQ-UX-036): where
     /// the next episode starts. Default: None (the service has no such data). A wrapper of
     /// another `Source` must pass this on, or the next episode silently starts at 0.
@@ -403,6 +415,12 @@ pub trait Source: Send + Sync {
     /// A wrapper of another `Source` must pass this on.
     fn page_events(&self) -> PageEvents {
         PageEvents::default()
+    }
+    /// The notifications of the home data now (UX-NOTIFY, REQ-UX-061). Sends no request: they are
+    /// in the page the home was read from. Default: None (no notifications: Disney+). A wrapper of
+    /// another `Source` must pass this on.
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        None
     }
     /// Run page event `event` (REQ-UX-089): `ExitPlayer` sends `UpdatePage`, `Timeout` reads the
     /// page again. Default: nothing changes. A wrapper of another `Source` must pass this on.

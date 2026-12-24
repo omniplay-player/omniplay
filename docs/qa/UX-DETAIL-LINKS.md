@@ -3,9 +3,12 @@
 - **Issue：** #528（PR #538）
 - **合併 commit：** `df4bcee1`（0.18.0）。測試報告 `docs/test-reports/UX-DETAIL-LINKS.md`。
 - **執行檔：** main `df4bcee1` 用 `git archive` 取出後 build（32893032 bytes）。
-- **版本：** v0.18.0-rc.1（`d69d90fb`）。`df4bcee1` 與 `d69d90fb` 的 `src`、`tests`、`cdm`、`Cargo.toml`、`Cargo.lock` 相同。
+- **版本：** v0.18.0-rc.3（`b5411412`，`omniplay-rc`）。rc.1（`d69d90fb`）的結果在下方各節，rc.2（`b87c9daa`）的結果在「rc.2 重測」。
+- **rc.1：** `d69d90fb`。`df4bcee1` 與 `d69d90fb` 的 `src`、`tests`、`cdm`、`Cargo.toml`、`Cargo.lock` 相同。
 - **日期：** 2026-12-24
-- **判定：** FAIL。假資料的 (1)～(7) 都 PASS。Netflix 實測 (9)：人物頁 PASS，類型頁與節目性質頁 FAIL（`GetGenreUnifiedEntityId` 的回應沒有 `categoryId`）。
+- **判定：** PASS（rc.3）。類型頁與節目性質頁都開得起來，往下捲會載入更多排。見「rc.3 重測」。
+- **rc.2 的判定：** FAIL。類型頁與節目性質頁開不起來（伺服器回 `BAD_REQUEST`）。
+- **rc.1 的判定：** FAIL。假資料的 (1)～(7) 都 PASS。Netflix 實測 (9)：人物頁 PASS，類型頁與節目性質頁 FAIL（`GetGenreUnifiedEntityId` 的回應沒有 `categoryId`）。
 
 ## 方式（假資料）
 
@@ -52,3 +55,40 @@
 - 從類型頁開的詳細頁按 `Esc` 回到類型頁時，log 寫的是 `page=home back top=0`。畫面是類型頁，只有 log 的名稱不對。
 - Disney+：假資料的 Disney+ 片子沒有演員資料，沒有用畫面確認。單元測試 `links_right=-` 有涵蓋。
 - 截圖只存在 qa 的暫存目錄，沒有進 repo。
+
+## rc.2 重測（(9) 類型頁與節目性質頁）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`，`omniplay 0.1.0 (b87c9daa)`。內含 DEF-GENRE-CATEGORYID。
+- **租約：** RC0180-RC2（Netflix），2026-12-24，執行 2 次 `tools/nflease.py run`，08:03 歸還。不播放。log 寫檔前過濾。
+- **操作：** 從首頁「請繼續觀賞」開影集 81205849 的詳細頁。第 1 次點右欄第 1 個類型，第 2 次點右欄第 1 個節目性質。
+
+| 核對項目 | 結果 | 判定 |
+|---|---|---|
+| 1. 類型頁開得起來，往下捲載入更多 | `detail link kind=genre id=81427756`。接著 `pinot errors: n=1 kinds=BAD_REQUEST paths=page`、`error page=genre (catalog: unexpected response: genre page: graphql error)`。留在詳細頁，沒有類型頁 | FAIL |
+| 1. 節目性質頁開得起來 | `detail link kind=mood id=81347806`，同一個錯誤（`BAD_REQUEST`，`paths=page`）。留在詳細頁 | FAIL |
+| 2. 沒有 `GetGenreUnifiedEntityId` | log 不印請求名稱，無法從 log 確認。錯誤已經不是 rc.1 的 `genre category: field categoryId`，表示這一步已經拿掉 [不確定] | 不能判定 |
+| 3. `GetBrowsePage` 少 2 個變數時是否正常 | 不正常：GraphQL 回 1 個 `BAD_REQUEST` 錯誤，路徑是 `page`。原因推測是少了 `channelsCardV2Enabled`、`options`（網頁版有送，見 `docs/qa/NF-OBS-GENREID.md`），或 `categoryId` 的格式不對 [不確定] | FAIL |
+| 4. 節目性質的個數 | 右欄 3 個（81347806、100050、100046），「關於」3 個（`about_lines=演員:13,類型:4,節目性質:3`）。`detailmodal right cast=13 genres=4 moods=10 displayable=3`。NF-OBS-GENREID 的記錄：影集 `isMood` 是 true 的有 3 個 | PASS |
+
+- 2 次執行都沒有 manifest、license、`E123` 的行。
+- 建議：錯誤時印 GraphQL 錯誤的 `message` 種類與 `extensions` 的鍵名（不印值），或先補上網頁版的 2 個變數再實測。
+
+## rc.3 重測（(9) 類型頁與節目性質頁）
+
+- **執行檔：** `~/.local/bin/omniplay-rc`，`omniplay 0.1.0 (b5411412)`。內含 DEF-GENRE-CATEGORYID-R2。
+- **租約：** RC0180-RC3（Netflix），2026-12-24。用 rc.3 執行 3 次 `tools/nflease.py run`，09:22 歸還。不播放。log 寫檔前過濾。
+- **操作：** 從首頁開影集 70136117 的詳細頁。第 1 次點右欄第 1 個類型，第 2 次點右欄的節目性質。開頁後用滾輪往下捲，再按 `Esc`。
+
+| 核對項目 | 結果 | 判定 |
+|---|---|---|
+| 類型頁開得起來 | `detail link kind=genre id=34028`，接著 `genre page rows=7 more=yes`，`page=genre open rows=7`（點選後 2.2 秒） | PASS |
+| 類型頁往下捲 | `page=genre more ready rows=2 total=9`，之後 `more=no` | PASS |
+| 類型頁按 `Esc` | `page=details resume id=70136117` | PASS |
+| 節目性質頁開得起來 | `detail link kind=mood id=108393`，接著 `genre page rows=6 more=yes`，`page=genre open rows=6`（點選後 2.1 秒） | PASS |
+| 節目性質頁往下捲 | `page=genre more ready rows=6 total=12` | PASS |
+| 節目性質頁按 `Esc` | `page=details resume id=70136117` | PASS |
+| 沒有 GraphQL 錯誤 | 2 次執行都沒有 `pinot error` 的行 | PASS |
+| 右欄的節目性質個數 | `detailmodal right cast=10 genres=3 moods=7 displayable=1`。右欄 1 個（108393），「關於」1 個（`節目性質:1`） | PASS |
+
+- 3 次執行都沒有 manifest、license、`E123` 的行。
+- 第 2 次執行沒有點中節目性質：首頁排序改變，開到別部片。第 3 次重做。

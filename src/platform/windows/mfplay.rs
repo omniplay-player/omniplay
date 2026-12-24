@@ -17,8 +17,10 @@
 //! Output protection: the window is given as `MF_MEDIA_ENGINE_OPM_HWND`; no HDCP level is set.
 
 use super::mfdash::{self, Level, Manifest, Track};
+use super::mfmedia::{self, Msg};
 use anyhow::{anyhow, bail, Context, Result};
 use std::cell::{Cell, RefCell};
+use eframe::egui::{CursorIcon, Modifiers};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -36,6 +38,8 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, Co
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Variant::{VT_BSTR, VT_UNKNOWN, VT_VARIANT, VT_VECTOR};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCreateMemoryPropertyStore};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, BSTR, GUID, IUnknown, Interface, OutRef, PCWSTR, Ref, implement, w};
 
@@ -370,17 +374,50 @@ pub(super) fn media_keys(levels: &[Level], m: &Media) -> Result<(IMFMediaKeys2, 
 thread_local! {
     static CLOSED: Cell<bool> = const { Cell::new(false) };
     static RESIZED: Cell<bool> = const { Cell::new(false) };
-    /// Virtual key codes of the key presses (no auto repeat).
-    static PRESSED: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    /// Keyboard, mouse and focus messages for the UI layer.
+    static INPUT: RefCell<Vec<Msg>> = const { RefCell::new(Vec::new()) };
+    /// The cursor the UI layer asks for.
+    static CURSOR: Cell<CursorIcon> = const { Cell::new(CursorIcon::Default) };
+}
+
+fn modifiers() -> Modifiers {
+    // SAFETY: the key state of this thread's input queue.
+    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
+    let ctrl = down(VK_CONTROL.0);
+    Modifiers { alt: down(VK_MENU.0), ctrl, shift: down(VK_SHIFT.0), mac_cmd: false, command: ctrl }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_SIZE {
         RESIZED.set(true);
     }
-    // Bit 30 of `lp`: the key was already down.
-    if msg == WM_KEYDOWN && lp.0 & (1 << 30) == 0 {
-        PRESSED.with_borrow_mut(|k| k.push(wp.0 as u16));
+    if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SETFOCUS | WM_KILLFOCUS | WM_MOUSEMOVE | WM_MOUSEWHEEL)
+        || matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | mfmedia::WM_MOUSELEAVE)
+    {
+        INPUT.with_borrow_mut(|q| q.push(Msg { msg, wparam: wp.0, lparam: lp.0, modifiers: modifiers() }));
+    }
+    // The capture keeps a drag (progress bar, volume) going outside the window; the leave
+    // message ends the hover.
+    // SAFETY: capture and leave tracking of our window.
+    unsafe {
+        match msg {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                SetCapture(hwnd);
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+                let _ = ReleaseCapture();
+            }
+            WM_MOUSEMOVE => {
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut t);
+            }
+            // Low word of `lp`: the part of the window under the pointer.
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                SetCursor(cursor(CURSOR.get()));
+                return LRESULT(1);
+            }
+            _ => {}
+        }
     }
     if msg == WM_DESTROY {
         CLOSED.set(true);
@@ -390,6 +427,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
     // SAFETY: default handling of a message of our window.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// The system cursor of `c`; `None` hides it.
+fn cursor(c: CursorIcon) -> Option<HCURSOR> {
+    let id = match c {
+        CursorIcon::None => return None,
+        CursorIcon::PointingHand => IDC_HAND,
+        CursorIcon::ResizeHorizontal => IDC_SIZEWE,
+        _ => IDC_ARROW,
+    };
+    // SAFETY: a system cursor.
+    unsafe { LoadCursorW(None, id) }.ok()
 }
 
 /// A window for the video, sized to `w`x`h` (client area), with no redirection bitmap: only
@@ -468,11 +517,14 @@ fn d3d_device() -> Result<ID3D11Device> {
     Ok(dev)
 }
 
-/// The DirectComposition tree: window target, one visual that shows the engine's swap chain.
+/// The DirectComposition tree: window target, a root visual, under it the visual that shows
+/// the engine's swap chain and above that the UI layer (`mfoverlay`, X1-windows-ui).
 struct Composition {
     device: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
+    ui: IDCompositionVisual,
+    _root: IDCompositionVisual,
     /// The swap chain handle the visual shows (owned by the engine).
     shown: Option<isize>,
 }
@@ -484,10 +536,15 @@ impl Composition {
         unsafe {
             let device: IDCompositionDevice = DCompositionCreateDevice(&dxgi).map_err(|e| hr("DCompositionCreateDevice", e))?;
             let target = device.CreateTargetForHwnd(hwnd, true).map_err(|e| hr("CreateTargetForHwnd", e))?;
+            let root = device.CreateVisual().map_err(|e| hr("CreateVisual", e))?;
             let visual = device.CreateVisual().map_err(|e| hr("CreateVisual", e))?;
-            target.SetRoot(&visual).map_err(|e| hr("SetRoot", e))?;
+            let ui = device.CreateVisual().map_err(|e| hr("CreateVisual", e))?;
+            root.AddVisual(&visual, false, None).map_err(|e| hr("AddVisual", e))?;
+            // Above the video.
+            root.AddVisual(&ui, true, &visual).map_err(|e| hr("AddVisual", e))?;
+            target.SetRoot(&root).map_err(|e| hr("SetRoot", e))?;
             device.Commit().map_err(|e| hr("Commit", e))?;
-            Ok(Composition { device, _target: target, visual, shown: None })
+            Ok(Composition { device, _target: target, visual, ui, _root: root, shown: None })
         }
     }
 
@@ -604,6 +661,8 @@ pub(super) struct Player {
     ended: bool,
     /// Window style and rectangle from before full screen.
     windowed: Option<(isize, RECT)>,
+    /// The position to start at, set once the engine has the metadata.
+    start_at: Option<f64>,
     // Kept alive for the engine.
     _keys: IMFMediaKeys2,
     _manager: IMFDXGIDeviceManager,
@@ -614,7 +673,8 @@ impl Player {
     /// its MSE source. The challenge comes as [`Out::Challenge`].
     pub fn new(keys: IMFMediaKeys2, media: Media, pssh: &[u8], title: &str) -> Result<Player> {
         CLOSED.set(false);
-        PRESSED.with_borrow_mut(Vec::clear);
+        INPUT.with_borrow_mut(Vec::clear);
+        CURSOR.set(CursorIcon::Default);
         let (tx, rx) = channel::<Ev>();
         let session_notify: IMFMediaKeySessionNotify2 = SessionNotify(tx.clone()).into();
         // SAFETY: a temporary session; the keys keep their reference to the notify.
@@ -699,6 +759,7 @@ impl Player {
             eos: false,
             ended: false,
             windowed: None,
+            start_at: None,
             _keys: keys,
             _manager: manager,
         })
@@ -755,8 +816,10 @@ impl Player {
             Ok(Ev::License(r)) => out = Out::License(r),
             Ok(Ev::KeyStatus) => eprintln!("[mfplay] key status changed"),
             Ok(Ev::KeyError(code, sys)) => {
-                eprintln!("{}", mfdash::line_license_error(&format!("{}/{}", code, mfdash::hresult_code(sys as i32))));
-                bail!("key error");
+                let code = format!("{}/{}", code, mfdash::hresult_code(sys as i32));
+                eprintln!("{}", mfdash::line_license_error(&code));
+                // The HRESULT tells a lost hardware context (`nfsession::hardware_reset`).
+                bail!("key error code={}", mfdash::hresult_code(sys as i32));
             }
             Ok(Ev::Encrypted(n)) => eprintln!("[mfplay] encrypted init data len={n}"),
             Ok(Ev::SourceOpen) => self.source_open()?,
@@ -817,6 +880,10 @@ impl Player {
                 Ok(h) => self.comp.show(h)?,
                 Err(e) => eprintln!("[mfplay] no swapchain yet code={}", mfdash::hresult_code(e.code().0)),
             }
+        }
+        if e == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA && let Some(t) = self.start_at.take() {
+            // SAFETY: a plain call on the live engine.
+            unsafe { self.engine.SetCurrentTime(t) }.map_err(|e| hr("SetCurrentTime", e))?;
         }
         if e == MF_MEDIA_ENGINE_EVENT_PLAYING && self.playing_since.is_none() {
             eprintln!("[mfplay] playing");
@@ -890,13 +957,131 @@ impl Player {
         Ok(())
     }
 
+    /// Start at `t` seconds: call before the first segments, then push those from `t` on.
+    pub(super) fn start_at(&mut self, t: f64) {
+        self.start_at = (t > 0.0).then_some(t);
+    }
+
     pub(super) fn hwnd(&self) -> HWND {
         self.hwnd
     }
 
-    /// The key presses since the last call.
-    pub(super) fn pressed(&self) -> Vec<u16> {
-        PRESSED.with_borrow_mut(std::mem::take)
+    /// The keyboard, mouse and focus messages since the last call.
+    pub(super) fn input(&self) -> Vec<Msg> {
+        INPUT.with_borrow_mut(std::mem::take)
+    }
+
+    /// The visual above the video, for the UI layer's swap chain.
+    pub(super) fn ui_visual(&self) -> *mut std::ffi::c_void {
+        self.comp.ui.as_raw()
+    }
+
+    pub(super) fn commit(&self) -> Result<()> {
+        // SAFETY: a plain call on the live composition device.
+        unsafe { self.comp.device.Commit() }.map_err(|e| hr("Commit", e))
+    }
+
+    pub(super) fn client_size(&self) -> (u32, u32) {
+        let r = client_rect(self.hwnd);
+        (r.right.max(0) as u32, r.bottom.max(0) as u32)
+    }
+
+    pub(super) fn pixels_per_point(&self) -> f32 {
+        // SAFETY: a query on our window.
+        (unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0).max(1.0)
+    }
+
+    pub(super) fn is_focused(&self) -> bool {
+        // SAFETY: a query on the focus of this thread.
+        unsafe { GetFocus() == self.hwnd }
+    }
+
+    pub(super) fn is_maximized(&self) -> bool {
+        // SAFETY: a query on our window.
+        unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
+    pub(super) fn set_cursor(&self, c: CursorIcon) {
+        if CURSOR.replace(c) != c {
+            // SAFETY: the pointer position is set again to make Windows ask for the cursor.
+            unsafe {
+                let mut p = Default::default();
+                if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd {
+                    SetCursor(cursor(c));
+                }
+            }
+        }
+    }
+
+    /// As the close button of the window.
+    pub(super) fn close_window(&self) {
+        // SAFETY: a message to our own window.
+        let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Move the window with the held button, as a drag of its title bar.
+    pub(super) fn drag_window(&self) {
+        // SAFETY: our own window; the call returns when the button is released.
+        unsafe {
+            let _ = ReleaseCapture();
+            SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+        }
+    }
+
+    /// The engine's own volume, 0.0 to 1.0; the system volume is not changed.
+    pub(super) fn set_volume(&self, v: f64) {
+        // SAFETY: a plain call on the live engine.
+        if let Err(e) = unsafe { self.engine.SetVolume(v) } {
+            eprintln!("[mfplay] volume failed code={}", mfdash::hresult_code(e.code().0));
+        }
+    }
+
+    pub(super) fn set_rate(&self, rate: f64) {
+        // SAFETY: plain calls on the live engine.
+        unsafe {
+            let _ = self.engine.SetDefaultPlaybackRate(rate);
+            if let Err(e) = self.engine.SetPlaybackRate(rate) {
+                eprintln!("[mfplay] rate failed code={}", mfdash::hresult_code(e.code().0));
+            }
+        }
+    }
+
+    /// The size of the picture, once the engine plays it into the video visual.
+    pub(super) fn picture(&self) -> Option<(u32, u32)> {
+        self.playing_since?;
+        self.comp.shown?;
+        let (mut cx, mut cy) = (0u32, 0u32);
+        // SAFETY: out values of the live engine.
+        unsafe { self.engine.GetNativeVideoSize(Some(&mut cx), Some(&mut cy)) }.ok()?;
+        (cx > 0 && cy > 0).then_some((cx, cy))
+    }
+
+    /// The end of what both tracks have from the play position on.
+    pub(super) fn buffered(&self) -> Option<f64> {
+        let now = self.time();
+        self.feeds.iter().flatten().map(|f| buffered_end(&f.sb, now)).reduce(f64::min).filter(|e| *e > 0.0)
+    }
+
+    /// Take another audio stream of the same codec from the play position on: drop what is
+    /// queued and buffered of the old one; the caller then pushes the init segment and the
+    /// segments of the new one. Another codec is not supported: during playback the Media
+    /// Engine refuses a new source buffer (`AddSourceBuffer` 0x80700016, quota exceeded), so
+    /// that needs a new media source.
+    pub(super) fn switch_audio(&mut self) -> Result<()> {
+        let Some(f) = self.feeds[1].as_mut() else { bail!("no audio source buffer") };
+        // SAFETY: calls on the live source buffer. Abort drops an append under way.
+        unsafe {
+            if f.sb.GetUpdating().as_bool() {
+                let _ = f.sb.Abort();
+            }
+            f.sb.Remove(0.0, self.media.duration).map_err(|e| hr("SourceBuffer::Remove", e))?;
+        }
+        f.queue.clear();
+        f.done = false;
+        f.appended = 0;
+        self.eos = false;
+        eprintln!("[mfplay] audio source buffer cleared");
+        Ok(())
     }
 
     /// Queue 1 segment of track `i` (0 video, 1 audio); `None`: the track has no more.

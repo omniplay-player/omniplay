@@ -15,7 +15,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(windows))]
 pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
+/// The Windows build says what it is: Edge on Windows (REQ-XPL-025, lead decision 171).
+#[cfg(windows)]
+pub const UA: &str = WINDOWS_UA;
+
+/// The values of the Windows player (path B, PlayReady), as measured by T3-P (#463) and
+/// accepted by the server. Changing one of them is a new license attempt that the lead
+/// decides (REQ-XPL-034).
+pub const WINDOWS_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
+/// The first 2 parts of the ESN the site gives this client.
+pub const WINDOWS_ESN_PREFIX: &str = "NFCDIE-03-";
+pub const WINDOWS_PROFILES: [&str; 4] = ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash"];
 /// The `profiles` of the manifest request (also the trailer manifest, `trailer::manifest_body`).
 pub const MANIFEST_PROFILES: [&str; 19] = [
     "heaac-2-dash", "heaac-2hq-dash", "BIF240", "BIF320",
@@ -26,8 +38,8 @@ pub const MANIFEST_PROFILES: [&str; 19] = [
     "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
 ];
 
-/// What the requests say about the client (REQ-XPL-025). [`Client::linux`] is the Linux player,
-/// and what `Msl::handshake` uses. The Windows PlayReady probe (REQ-XPL-033) fills it from its
+/// What the requests say about the client (REQ-XPL-025). `Msl::handshake` uses
+/// [`Client::current`]. The Windows PlayReady probe (REQ-XPL-033) fills it from its
 /// config file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Client {
@@ -40,6 +52,22 @@ pub struct Client {
 }
 
 impl Client {
+    /// Edge on Windows with PlayReady ([`WINDOWS_UA`]).
+    pub fn windows_edge() -> Client {
+        Client {
+            user_agent: WINDOWS_UA.into(),
+            browser_name: "edgeoss".into(),
+            drm_type: "playready".into(),
+            drm_version: 30,
+            profiles: WINDOWS_PROFILES.map(String::from).to_vec(),
+        }
+    }
+
+    /// The client of this build.
+    pub fn current() -> Client {
+        if cfg!(windows) { Client::windows_edge() } else { Client::linux() }
+    }
+
     pub fn linux() -> Client {
         Client {
             user_agent: UA.into(),
@@ -472,7 +500,11 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
 impl Msl {
     /// Fresh handshake: new RSA keypair, NONE entity auth with a new ESN.
     pub fn handshake(cookies: Cookies, site: Arc<RwLock<Site>>) -> Result<Msl> {
-        Self::handshake_as(cookies, site, Client::linux())
+        // Windows: only with the ESN prefix that was measured with these values (REQ-XPL-025).
+        if cfg!(windows) && !has_esn_prefix(&read_site(&site).esn, WINDOWS_ESN_PREFIX) {
+            bail!("the site's ESN prefix is not {WINDOWS_ESN_PREFIX}");
+        }
+        Self::handshake_as(cookies, site, Client::current())
     }
 
     /// `handshake` as `client`; every later request of this `Msl` says the same.
@@ -777,6 +809,11 @@ impl Msl {
     }
 }
 
+/// The first 2 parts of `esn` (with their `-`) are `prefix`.
+pub fn has_esn_prefix(esn: &str, prefix: &str) -> bool {
+    esn.split('-').take(2).flat_map(|p| [p, "-"]).collect::<String>() == prefix
+}
+
 /// Wrap a fetched `Site` for sharing between `Msl` and `catalog::Catalog`.
 pub fn shared(site: Site) -> Arc<RwLock<Site>> {
     Arc::new(RwLock::new(site))
@@ -795,6 +832,21 @@ pub fn new_xid() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-XPL-034 (7): the values of #463, nothing more.
+    #[test]
+    fn windows_client_values() {
+        let c = Client::windows_edge();
+        assert_eq!((c.drm_type.as_str(), c.drm_version, c.browser_name.as_str()), ("playready", 30, "edgeoss"));
+        assert_eq!(c.profiles, ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash"]);
+        assert!(c.user_agent.contains("(Windows NT 10.0; Win64; x64)") && c.user_agent.ends_with("Edg/159.0.0.0"));
+        assert!(!c.user_agent.contains("Linux"));
+        assert_eq!(Client::current(), if cfg!(windows) { c } else { Client::linux() });
+        assert_eq!(UA, Client::current().user_agent);
+        assert!(has_esn_prefix("NFCDIE-03-ABC", WINDOWS_ESN_PREFIX));
+        assert!(!has_esn_prefix("NFCDCH-02-ABC", WINDOWS_ESN_PREFIX));
+        assert!(!has_esn_prefix("NFCDIE-031-ABC", WINDOWS_ESN_PREFIX));
+    }
 
     #[test]
     fn cookies_clones_share_the_session() {

@@ -5,7 +5,8 @@
   agent_close.py --candidates          list tabs that can be closed (read-only)
 
 A tab can be closed when it is not working, it is a review tab, or it is a swe tab whose PR
-is merged or has a PASS review on its current head. --force skips the PR check (not the
+is merged, has a PASS review on its current head, or has a FAIL review on an older head
+(the author already pushed a fix). --force skips the PR check (not the
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
@@ -55,11 +56,17 @@ def pr_done(a):
     if p["state"] == "MERGED":
         return True, f"PR #{p['number']} merged"
     for c in reversed(p["comments"]):
-        v = re.search(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})", c["body"])
+        v = re.search(r"\*\*Review：\*\* (PASS|FAIL)(?:\s*\n\*\*Head：\*\* ([0-9a-f]{40}))?", c["body"])
         if v:
-            if v.group(1) == "PASS" and v.group(2) == p["headRefOid"]:
-                return True, f"PR #{p['number']} PASS"
-            return False, f"PR #{p['number']} latest review {v.group(1)}"
+            verdict, head = v.group(1), v.group(2)
+            n = p["number"]
+            if not head or not p.get("headRefOid"):
+                return False, f"PR #{n} latest review {verdict}, head unreadable"
+            if verdict == "PASS" and head == p["headRefOid"]:
+                return True, f"PR #{n} PASS"
+            if verdict == "FAIL" and head != p["headRefOid"]:
+                return True, f"FAIL on {head[:8]}, PR head now {p['headRefOid'][:8]}"
+            return False, f"PR #{n} latest review {verdict}"
     return False, f"PR #{p['number']} not reviewed"
 
 

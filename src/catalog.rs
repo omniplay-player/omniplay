@@ -1679,6 +1679,7 @@ impl Catalog {
         let (page_id, sections) = pinot::parse_browse_page(&text).map_err(|e| {
             if e == PinotError::Errors {
                 (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
+                (self.log)(&format!("[catalog] pinot error detail: {}", pinot::errors_detail(&text)));
             }
             CatalogError::Parse(format!("genre page: {e}"))
         })?;
@@ -5930,9 +5931,11 @@ mod tests {
     #[test]
     fn genre_page_errors() {
         assert_eq!(pinot::genre_category_id(7_424_201), "genre-7424201");
-        let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret"}]}).to_string())), |p| panic!("{p:?}"));
+        let t = fake_gql(|_, _| Ok((200, json!({"errors": [{"message": "Secret", "extensions": {"errorType": "BAD_REQUEST"}}]}).to_string())), |p| panic!("{p:?}"));
         assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: graphql error".into())));
         assert_eq!(t.posts(), 1);
+        let logs = t.logs.lock().unwrap().clone();
+        assert!(logs.contains(&"[catalog] pinot error detail: type=BAD_REQUEST ext=errorType msg=Secret".to_string()), "{logs:?}");
         let t = fake_gql(|_, _| Ok((200, json!({"data": {"other": {}}}).to_string())), |p| panic!("{p:?}"));
         assert_eq!(t.cat.genre(1, 20, 20).map(|_| ()), Err(CatalogError::Parse("genre page: field data.page".into())));
         // Pinot answers `data.pinotBrowsePage` too; a page with no row is an empty page.

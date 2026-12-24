@@ -15914,7 +15914,11 @@ mod tests {
                 assert_eq!(expired_lines(m, ds), 1, "{tag}: {:?}", m.logs);
             };
             match part {
-                "card" => deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now),
+                "card" => {
+                    // The card of this title is the open card (a late reply opens no screen).
+                    m.card_open = Some(key(ds, &item.id));
+                    deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now);
+                }
                 "current" => deliver(&mut m, Job::Current { service: ds, ids: vec![item.id.clone()] }, Reply::Current(Err(nli())), now),
                 "row" => {
                     let row = m.home.rows[m.rows_of(ds).start].row.clone();
@@ -15925,6 +15929,7 @@ mod tests {
             }
             ok(&mut m, part, part == "card");
             // A later request that says it again: no new line (REQ-MSV-040 (6)).
+            m.card_open = Some(key(ds, "other"));
             deliver(&mut m, Job::CardDetails(key(ds, "other")), Reply::Card(Err(nli())), now);
             ok(&mut m, part, true);
         }

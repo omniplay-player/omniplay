@@ -3391,3 +3391,18 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
 5. 本機的 Linux 是 CachyOS，Ubuntu runner 建的執行檔連結不同版本的 libav，不能直接在本機用。所以 rc 與 regress 要用的執行檔，要在 CI 用 Arch Linux 容器建（TD-CI-ARCH-BUILD）。做完前，rc 照舊在本機 build。
 6. pm 登錄的任務：TD-CI-MERGE-FLOW（`tools/issue.py merge` 改成 push 後等 CI）、TD-CI-ARCH-BUILD（linux job 加 Arch 容器的 release build 與 artifact）、TD-CI-RELEASE-LINUX（`tools/release.py rc`、`promote` 下載 CI artifact，前提 TD-CI-ARCH-BUILD 與 #628）、TD-CI-REGRESS-NOCDM（regress 中不需要 CDM 的項目搬到 CI，swe 先查哪些項目不需要 CDM）。TD-LINUX-PKG 照 `wt/lead-build/ci-pkg-191.md`。
 7. 硬界線不變：CI 不碰 cookie、token、ESN、license，不下載 CDM，不放需要帳號的測試。
+
+**決定 192：合併加速（2026-12-24，使用者問 platform 開 agent team 能否加速，peer 轉達）**
+
+審查已經平行（platform 同時審 9 個 PR），瓶頸在合併是序列的，而且每合併 1 個，其他 PR 要合併 main、重跑 CI、重審。platform 的 context 也接近滿。
+1. 不開 GitHub auto-merge 與 branch protection（目前）。理由：
+   - 主 tree 的 main 有其他角色還沒 push 的 commit（pm、sa、lead），由 platform 一起 push。GitHub 在伺服器端合併後，本機 main 會分岔。
+   - `issue.py merge` 還做目標任務放行（`next.md`）、關 issue、測試報告、通知，auto-merge 不會做。
+   - 不設「必須是最新 main」時，CI 測的是舊的合併結果，main 可能壞掉；設了又要每次手動更新分支，省不了時間。
+   - merge queue 要把 repo 移到 organization，這是使用者的決定，目前不提。
+2. 重審自動化：TD-CI-MERGE-FLOW（#632）驗收 3 讓「review 後只多 1 個乾淨的合併 main commit」不用重審；其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。platform 從現在起照這個做，不等工具合併。
+3. platform 拆成 2 個 session（coordinator 開 tab、改 AGENTS.md）：
+   - `platform`（審查）：收 PR 通知、開審查 tab、處理判定、FAIL 退回、重審比對。
+   - `platform-merge`（合併）：`issue.py merge`、push、pick、`release.py`、測試報告、清 worktree。只有它 push。
+   - 交接：platform 在 PASS 後 prompt platform-merge「PR #N PASS，head <sha>」。
+4. 派工避開同檔：pm 排佇列時，2 個 ready 項目改同一個主要檔案（例如 `src/browse_home.rs`、`src/browse.rs` 同一區）時，不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。

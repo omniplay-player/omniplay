@@ -13,7 +13,9 @@
   - `gh pr list`
   - 本檔
 - 租約照 `docs/process/autoflow.md` 第 6 節：
-  - 符合 6.1 節的 7 個條件時，可以自己領租約，不用等 lead。條件包括：沒有人持有、用途是驗收項目、30 分鐘以內、只播 1 部沒有進度的片、不切換設定檔、不輸入 PIN、不重新登入、播完確認 `license released`。
+    - 條件包括：沒有人持有、用途是驗收項目、30 分鐘以內。
+    - 播放只播 1 部沒有進度的片，播完確認 `license released`。
+    - 不切換設定檔，不輸入 PIN，不重新登入。
   - TD-AUTOFLOW-TOOLS 完成前，照舊向 lead 申請。lead 符合條件就直接發。
   - 工具完成後，用 `tools/nflease.py grant --self`。
   - 6.2 節的例外找 lead：超過 30 分鐘、同時用 2 個服務、要使用者操作、E123 或 license 沒有釋放。

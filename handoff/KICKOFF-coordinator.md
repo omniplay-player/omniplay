@@ -82,6 +82,8 @@
 
 - DEF-CARD-RELOGIN-LATE #704 派工前（lead，`wt/lead-build/platform-696-note.md` 最後一段）：先 `git fetch`，再跑 `git merge-base --is-ancestor origin/DEF-CARD-RELOGIN origin/DEF-SEARCH-RELOGIN-MSG`。結束碼 0：基底 `origin/DEF-SEARCH-RELOGIN-MSG`。不是 0（含分支不存在）：基底 `origin/DEF-CARD-RELOGIN`。
 
+- Y-PLAY-WIRE（lead，`wt/lead-build/yt-next-steps.md` 第 1 節）：pm 登錄後派。基底 `origin/Y-PLAY`，建 worktree 後在 worktree 內 `git merge origin/Y-PLAY-SABR`（衝突只會在 `src/lib.rs` 的清單行），再開 tab。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

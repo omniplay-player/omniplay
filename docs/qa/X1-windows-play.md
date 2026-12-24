@@ -5,7 +5,7 @@
 - **執行檔（Windows）：** `omniplay.exe`，用 `v0.19.0-rc.4` tag 建置，`--version` 的 commit 是 `043bc511`（和 tag 相同）。
 - **日期：** 2026-12-24
 - **來源：** win-lead 在 home 實機執行，結果在 #534 的留言（22:08）。qa 依留言寫本報告。本機 Linux 的部分由 qa 執行。
-- **判定：** 部分通過。(3)、(5)、(6) 的 `SL2000` 與 `960x540` PASS。(1)、(2) 與 (6) 的 profiles 等今晚的補測。(4) 未測，等 lead 決定。
+- **判定：** (1)、(2)、(3)、(5) PASS。(6) 的 `SL2000` 與 `960x540` PASS，profiles 與 `drmType` 不能判定（log 沒有印）。(4) 是 lead 裁定的例外（#672）。
 
 ## 方式
 
@@ -19,15 +19,24 @@
 
 | 驗收項目 | 結果 | 判定 |
 |---|---|---|
-| (1) 播 5 分鐘、60 秒內出現畫面、license、start、keepAlive | 按播放約 3 秒後 `[mfplay] playing`。`license ok`，`start position=0 ok`。票只有 120 秒，沒有播 5 分鐘，沒有 keepAlive | 未測 |
-| (2) 按返回：stop、release，網頁版進度 5 分鐘 ±30 秒 | 沒有做 | 未測 |
+| (1) 播 5 分鐘、60 秒內出現畫面、license、start、keepAlive | 補測（22:34）：按播放約 2 秒後 `playing`，連續播約 308 秒。`license ok level=SL2000`，`start position=0 ok`，`keepAlive position=60、120、181、241、302 ok`（5 次）。影格 7310（t=304.8 秒，約 24 fps），`dropped=0` | PASS |
+| (2) 按返回：stop、release，網頁版進度 5 分鐘 ±30 秒 | 補測：按 `Esc`，`stop position=308 ok`、`license released`、`session closed`、`end via=Esc`。網頁版沒有開，照 lead 的替代做法讀首頁的進度：重新啟動 `browse`，這個節目在「繼續觀看」第 1 個，進度條 36/168 px（21.4%），約 307 秒（±9 秒） | PASS |
 | (3) 播放中關閉視窗：stop、release | `[mfplay] window closed` → `license released` → `session closed` → `end via=window`，回到詳細頁。`stop position=22 ok`。之後已歸還租約 | PASS |
 | (3) 之後在 Linux 播 1 集沒有 E123 | 見「Linux 部分」：播 59 秒，`E123` 0 行 | PASS |
-| (4) 睡眠 30 秒再喚醒 | 沒有做 | 未測 |
-| (5) log 搜尋 cookie 的值、`eyJ`、`Bearer` | win-lead 交回的搜尋結果（同一份 log）：`eyJ` 0 筆，`Bearer` 0 筆，cookie 的值 0 筆。只有名稱的 1 行 `[catalog] cookies NetflixId SecureNetflixId updated` 不算（lead 裁定，#534）。`NetflixId=`、`SecureNetflixId=` 帶值的字串：win-lead 的「cookie 的值 0 筆」涵蓋，字面的搜尋結果請 win-lead 在今晚補測的 log 一併交回 | PASS |
+| (4) 睡眠 30 秒再喚醒 | 沒有做。lead 裁定列為 v0.19.0 的例外（#672） | 例外 |
+| (5) log 搜尋 cookie 的值、`eyJ`、`Bearer` | 22:08 的 log：`eyJ` 0 筆，`Bearer` 0 筆，cookie 的值 0 筆。補測的 log：`eyJ` 0 筆，`Bearer` 0 筆，`NetflixId=`（含 `SecureNetflixId=`）後面帶值 0 筆，重新啟動後的 log 也是 0 筆。只有名稱的 `[catalog] cookies NetflixId SecureNetflixId updated` 不算（lead 裁定，#534） | PASS |
 | (6) `license ok level=SL2000`、`size=960x540` | 都有 1 行 | PASS |
-| (6) profiles 與 `drmType` | 留言沒有寫 manifest 請求的 profiles | 不能判定 |
+| (6) profiles 與 `drmType` | 2 次的 log 都沒有印 manifest 請求的 profiles 與 `drmType`，沒有查 | 不能判定 |
 | (7) 請求參數和 #463 相同 | review 的項目 | 不適用 |
+
+## 補測（(1)、(2)、(5)，22:34～22:39）
+
+- 來源：win-lead 在 #534 的留言。
+- 租約：coordinator 發的 home 票（`--seconds 600`，播 1 次）。播放前前景閒置超過 5 分鐘。結束後 `license released`，已歸還。
+- 指令：`nflease.py run -- omniplay.exe browse`，靜音。license 請求 1 次。
+- 片子：節目 `81749761` 的 1 集（video id `81748512`，長度 1431 秒）。播放前卡片 `progress=false`，`start_ms=0`。
+- log 的 `E123` 0 筆。
+- 播放結束後，win-lead 為了讀進度另外開了 3 次 `omniplay.exe browse`，沒有經過 `nflease.py run`。這 3 次只讀目錄與首頁，沒有開播放器，沒有送 license 請求。
 
 ## Linux 部分（REQ-XPL-034 (3)）
 
@@ -43,10 +52,9 @@
 - 影格：t=4.3 到 19.4 秒，影格 108 到 469（約 24 fps），`dropped=0`。
 - 進度回報：`start position=0 ok`、`engage position=22 ok`、`stop position=22 ok`。
 - log 沒有 E123，沒有錯誤行。
-- 聲音沒有測（靜音執行）。
+- 聲音沒有測（靜音執行）。rc.4 的 Windows 版沒有音訊統計，只能看時間軸前進。
 
-## 要 lead 決定
+## 未完成
 
-- (5)：lead 已裁定 PASS，REQ-XPL-034 (5) 已改成「cookie 的值」（`3adb58c6`）。
-- (1)、(2)：補測要 1 張 `--seconds 420` 的票。
-- (2) 的網頁版進度與 (4) 的睡眠要使用者在場，或改判定方式。
+- (6) 的 profiles 與 `drmType`：log 沒有印。要確認時，請 lead 決定查法。
+- (4) 睡眠喚醒：v0.19.0 的例外（#672），使用者同意時再排。

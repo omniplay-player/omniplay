@@ -1,5 +1,5 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND X1-windows-play TD-VTT-TSMAP-LOG UX-CARD-ART
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND X1-windows-play TD-VTT-TSMAP-LOG UX-CARD-ART UX-NOTIFY DSN-AUDIO-PREF
 **排除：** —
 
 ## v0.19.0 範圍
@@ -12,13 +12,15 @@
 - X1-windows-play（home，#534，PR #539，決定 160、171）：Windows 版的 Netflix 播放（PlayReady）。2026-12-24 home review PASS，列入目標任務。改執行檔。
 - TD-VTT-TSMAP-LOG（home，#540，PR #541，REQ-PLAY-053）：字幕表頭與前 3 句時間的 log，不改字幕時間。2026-12-24 home review PASS，列入目標任務。改執行檔。合併後 qa 用 main 的 omniplay 量 Q-VTT-TSMAP（NF-OBS-NEXT 第 69 項）。
 - UX-CARD-ART（design-258，#552，PR #556，REQ-UX-063、064，決定 176）：Netflix 卡片圖，取消版本選擇，不另疊片名圖。2026-12-24 review PASS，列入目標任務。改執行檔。
+- UX-NOTIFY（design-259，#555，PR #557，REQ-UX-061，決定 176）：Netflix 通知鈴。2026-12-24 review PASS，列入目標任務。改執行檔。
+- DSN-AUDIO-PREF（swe-261，#559，PR #560，REQ-DSN-017，決定 178）：Disney+ 預設音軌照設定檔的 `playbackLanguage`，沒有時選 `en`；播放中換音軌不改設定檔。2026-12-24 review PASS，列入目標任務。改執行檔。
 - DEF-GENRE-CATEGORYID（UX-DETAIL-LINKS 的修正，2026-12-24）：v0.18.0-rc.1 類型頁 FAIL（`categoryId` 欄位推測錯），pm 判定 UX-DETAIL-LINKS Redo。前提：qa 的 NF-OBS-GENREID。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.18.0`，出 v0.18.0-rc.2，不算 0.19.0 的內容。0.19.0 切線時不列入已切線表的任務欄。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - Netflix 頂端列與卡片（決定 176，派 design-N，sa 改完 REQ 後派）：順序 UX-CARD-ART（已列入目標任務）→ UX-NOTIFY → UX-NAV-NEW → UX-NAV-LANG。後 2 個依賴 UX-NAV-GENRE 合併。UX-NAV-LANG 選項的位置等 NF-OBS-NEXT 第 76 項，先用假資料開發。
-  - Disney+：DSN-AUDIO-PREF（決定 178，等 sa 補 REQ-DSN-017，派本機）。UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
+  - Disney+：UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
   - review PASS 時列入目標任務。不擋切線。
 - 本機名額的派工順序（pm，2026-12-24）：(1) DEF-GENRE-CATEGORYID 的 Redo（v0.18.0 修正，等 qa 觀察）→ (2) DSN-AUDIO-PREF → (3) UX-NAV-NEW（類型頁修好後）→ (4) UX-NAV-DSN-GRID（決定 179）→ (5) UX-NAV-LANG（等第 76 項）。DSN-AUDIO-PREF 排在 UX-NAV-NEW 前面：它是使用者回報的缺陷，而且 UX-NAV-NEW 用類型頁的路徑，類型頁修好前不派。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.18.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 UX-DETAIL-ANIM（50537a3d）、DEF-HOME-UPDATEPAGE（5ffbeac2）都已合併。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不擋 0.19.0 切線。等 v0.18.0 promote 後切線。 2026-12-24 UX-NAV-GENRE 列入目標任務，切線也等它合併。
@@ -230,7 +232,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
 | 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | 正式版 `v0.17.0`（`381227e2`，同 v0.17.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.17.0。rc.1 報告 79171f66（1182+31 passed）。promote 檢查 4 個任務，都已判定 Done。TD-PLAYER-LEASE 只有設計文件，不列入。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
-| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS DEF-GENRE-CATEGORYID | `v0.18.0-rc.2`（b87c9daa，2026-12-24，報告 c78f0186），https://github.com/wusung/omniplay/releases/tag/v0.18.0-rc.2。rc.1 `d69d90fb`（ef30dd95）：UX-DETAIL-LINKS 類型頁 FAIL；rc.2 pick DEF-GENRE-CATEGORYID。rc.2 qa（b903d2fb）：2 個任務都 FAIL（類型頁 `BAD_REQUEST`），等修正與 rc.3。promote 檢查本列 2 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
+| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS DEF-GENRE-CATEGORYID | `v0.18.0-rc.3`（b5411412，2026-12-24，報告 0ba37fdc），https://github.com/wusung/omniplay/releases/tag/v0.18.0-rc.3。rc.1 `d69d90fb`：UX-DETAIL-LINKS 類型頁 FAIL（categoryId）；rc.2 b87c9daa pick DEF-GENRE-CATEGORYID：類型頁 FAIL（BAD_REQUEST）；rc.3 pick DEF-GENRE-CATEGORYID-R2（補 `options`）。promote 檢查本列 2 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

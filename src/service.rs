@@ -416,6 +416,12 @@ pub trait Source: Send + Sync {
     fn page_events(&self) -> PageEvents {
         PageEvents::default()
     }
+    /// The notifications of the home data now (UX-NOTIFY, REQ-UX-061). Sends no request: they are
+    /// in the page the home was read from. Default: None (no notifications: Disney+). A wrapper of
+    /// another `Source` must pass this on.
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        None
+    }
     /// Run page event `event` (REQ-UX-089): `ExitPlayer` sends `UpdatePage`, `Timeout` reads the
     /// page again. Default: nothing changes. A wrapper of another `Source` must pass this on.
     fn update_page(&self, _event: PageEvent, _rows: usize, _per_row: usize) -> Res<PageUpdate> {

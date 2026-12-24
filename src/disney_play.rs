@@ -68,7 +68,7 @@ pub const NO_ADS_ENTITLEMENT: &str = "DISNEY_PLUS_NO_ADS";
 /// Also the progress `subject` ids (triage DEF-DSN-PROGRESS-400 2.4): the service session id
 /// (`activeSession.sessionId`) and the active profile id (`account.activeProfile.id`, the field
 /// `disney_catalog::Q_PROFILES` reads in the same query).
-pub const Q_ENTITLEMENTS: &str = "query EntitledGraphMeQuery { me { account { id activeProfile { id } } activeSession { sessionId entitlements } } }";
+pub const Q_ENTITLEMENTS: &str = "query EntitledGraphMeQuery { me { account { id activeProfile { id attributes { languagePreferences { playbackLanguage } } } } activeSession { sessionId entitlements } } }";
 /// Where the entitlements may be in the answer. [不確定]
 pub const ENTITLEMENT_PATHS: [&str; 2] = ["/data/me/activeSession/entitlements", "/data/me/account/entitlements"];
 /// `getDeeplink` reference type of a page id `entity-<id>` and of the id of a `/play/<id>` URL.
@@ -551,6 +551,9 @@ pub struct Me {
     /// The service's device session id (`activeSession.sessionId`), not the playback session id.
     pub session_id: Option<String>,
     pub profile_id: Option<String>,
+    /// `languagePreferences.playbackLanguage` of the active profile (DSN-AUDIO-PREF): only this
+    /// field of the profile is read. None: not in the answer.
+    pub playback_language: Option<String>,
 }
 
 /// `application.id` of the login page's inline SDK settings, the object the web app gives the
@@ -645,7 +648,7 @@ impl Account {
     pub fn me(&self) -> Result<Me> {
         let v = self.with_session(|s| s.query("EntitledGraphMeQuery", Q_ENTITLEMENTS, json!({})))?;
         let id = |p: &str| v.pointer(p).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        let mut me = Me { ad_free: false, session_id: id("/data/me/activeSession/sessionId"), profile_id: id("/data/me/account/activeProfile/id") };
+        let mut me = Me { ad_free: false, session_id: id("/data/me/activeSession/sessionId"), profile_id: id("/data/me/account/activeProfile/id"), playback_language: id("/data/me/account/activeProfile/attributes/languagePreferences/playbackLanguage") };
         let Some(list) = ENTITLEMENT_PATHS.iter().find_map(|p| v.pointer(p).and_then(Value::as_array)) else {
             eprintln!("[disney] entitlements not found in the account answer");
             return Ok(me);
@@ -1491,6 +1494,9 @@ pub struct Opened {
     /// Subtitle tracks: (language, forced, media playlist URL).
     pub subs: Vec<(String, bool, String)>,
     pub progress: Arc<Progress>,
+    /// Where the default audio language came from (`default_audio`, `profile`, `en` or
+    /// `fallback`); None for a trailer. `browse::start_work` logs it (`audio_line`).
+    pub audio_source: Option<&'static str>,
 }
 
 /// Open `t` for playback: playback URL (`Account::playback_url`, one new playback session id),
@@ -1507,7 +1513,7 @@ pub fn open_with(account: &Arc<Account>, t: &TitleRef, playlists: impl FnOnce(&s
     let session_id = new_uuid();
     let pb = account.playback(t, &session_id)?;
     let title = playlists(&pb.master)?;
-    opened(account, t.id().to_string(), &title, || {
+    opened(account, t.id().to_string(), &title, pb.me.playback_language.as_deref(), || {
         let ctx = account.progress_context(&session_id, &pb);
         Progress::for_account(account, ctx, pb.target.pid.clone())
     })
@@ -1523,7 +1529,7 @@ pub fn open_trailer_with(account: &Arc<Account>, resource_id: &str, playlists: i
     let session_id = new_uuid();
     let master = account.trailer_url(resource_id, &session_id)?;
     let title = playlists(&master)?;
-    opened(account, "trailer".into(), &title, || Progress::new(no_progress(), session_id.clone(), String::new()))
+    opened(account, "trailer".into(), &title, None, || Progress::new(no_progress(), session_id.clone(), String::new()))
 }
 
 /// The progress sender of a trailer: nothing is sent (REQ-UX-072, REQ-DSN-016 not for a trailer).
@@ -1533,20 +1539,22 @@ pub fn no_progress() -> EventSender {
 
 /// The engine source of `title` named `name`: encrypted only (an error otherwise, before
 /// `progress` is made), the chosen audio and subtitle renditions, `DisneyLicense`.
-fn opened(account: &Arc<Account>, name: String, title: &crate::hls::Title, progress: impl FnOnce() -> Arc<Progress>) -> Result<Opened> {
+fn opened(account: &Arc<Account>, name: String, title: &crate::hls::Title, profile_lang: Option<&str>, progress: impl FnOnce() -> Arc<Progress>) -> Result<Opened> {
     if title.protection == crate::hls::Protection::Clear || title.pssh.is_empty() {
         bail!("這部片沒有可用的加密資訊，目前不支援，已停止播放。");
     }
     let sel = &title.selection;
     let lang = |r: &crate::hls::Rendition| r.lang.clone().unwrap_or_else(|| r.name.clone());
-    let audio = sel
+    let mut audio = sel
         .audio
         .iter()
         .filter_map(|r| {
             let track = crate::nfsource::Track { url: r.uri.clone()?, sidx: None };
             Some(crate::nfsource::AudioSource { lang: lang(r), name: if r.name.is_empty() { lang(r) } else { r.name.clone() }, track })
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // A trailer keeps the order of its playlist (no profile language, no log line).
+    let audio_source = (name != "trailer").then(|| default_audio(&mut audio, profile_lang).1);
     let subs = sel.subtitles.iter().filter_map(|r| Some((lang(r), r.forced, r.uri.clone()?))).collect();
     let progress = progress();
     let license = DisneyLicense { account: account.clone(), progress: progress.clone() };
@@ -1558,7 +1566,39 @@ fn opened(account: &Arc<Account>, name: String, title: &crate::hls::Title, progr
         pssh: title.pssh.clone(),
         license: Box::new(license),
     };
-    Ok(Opened { source, subs, progress })
+    Ok(Opened { source, subs, progress, audio_source })
+}
+
+/// A rendition name of an audio description track (never the default).
+fn described(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("descri")
+}
+
+/// The default audio language (REQ-DSN-017, DSN-AUDIO-PREF, lead decision 178): the track of the
+/// profile's playback language (case does not matter), else `en`, else the order of the playlist
+/// stays (the first track). The chosen track goes first (the engine starts with `audio[0]`); the
+/// others keep their order. An audio description track is not chosen. Returns the language and the
+/// source: `profile`, `en` or `fallback`. Nothing is sent and nothing is kept (no profile change).
+pub fn default_audio(audio: &mut Vec<crate::nfsource::AudioSource>, profile: Option<&str>) -> (String, &'static str) {
+    let find = |audio: &[crate::nfsource::AudioSource], l: &str| audio.iter().position(|a| a.lang.eq_ignore_ascii_case(l) && !described(&a.name));
+    let (i, source) = match profile.and_then(|l| find(audio, l)) {
+        Some(i) => (i, "profile"),
+        None => match find(audio, "en") {
+            Some(i) => (i, "en"),
+            None => (0, "fallback"),
+        },
+    };
+    if i < audio.len() {
+        let a = audio.remove(i);
+        audio.insert(0, a);
+    }
+    (audio.first().map_or_else(|| "-".into(), |a| a.lang.clone()), source)
+}
+
+/// The log line of the default audio (no title, no profile name).
+pub fn audio_line(lang: &str, source: &str) -> String {
+    format!("[disney] audio default lang={lang} source={source}")
 }
 
 #[cfg(test)]
@@ -2021,7 +2061,7 @@ mod tests {
 
     /// A context as `open_with` makes it, on an account whose login page gave `disneyplus`.
     fn full_context(a: &Account) -> ProgressContext {
-        let me = Me { ad_free: true, session_id: Some("FAKESESS-55".into()), profile_id: Some("FAKEPRF-77".into()) };
+        let me = Me { ad_free: true, session_id: Some("FAKESESS-55".into()), profile_id: Some("FAKEPRF-77".into()), playback_language: None };
         let pb = Playback { master: "https://cdn.example.invalid/ps01/disney/fake/ctr-all.m3u8".into(), me, ..Playback::default() };
         a.progress_context("sid-1", &pb)
     }
@@ -2114,16 +2154,89 @@ mod tests {
         assert_eq!(iso_time(1_800_000_000_123), "2027-01-15T08:00:00.123Z");
     }
 
+    // ---- DSN-AUDIO-PREF (REQ-DSN-017 default audio) ----
+
+    fn tracks(langs: &[&str]) -> Vec<crate::nfsource::AudioSource> {
+        langs
+            .iter()
+            .map(|l| crate::nfsource::AudioSource { lang: l.to_string(), name: l.to_string(), track: crate::nfsource::Track { url: format!("https://example.invalid/{l}"), sidx: None } })
+            .collect()
+    }
+
+    fn pick(langs: &[&str], profile: Option<&str>) -> (String, &'static str, Vec<String>) {
+        let mut a = tracks(langs);
+        let (l, s) = default_audio(&mut a, profile);
+        (l, s, a.iter().map(|t| t.lang.clone()).collect())
+    }
+
+    /// (a) the profile language is in the list; (b) not in the list, `en` is; (c) neither: the order stays.
+    #[test]
+    fn disney_audio_profile_en_fallback() {
+        assert_eq!(pick(&["ko", "cmn-TW", "en"], Some("cmn-TW")), ("cmn-TW".into(), "profile", vec!["cmn-TW".into(), "ko".into(), "en".into()]));
+        assert_eq!(pick(&["ko", "en"], Some("cmn-TW")), ("en".into(), "en", vec!["en".into(), "ko".into()]));
+        assert_eq!(pick(&["ko", "ja"], Some("cmn-TW")), ("ko".into(), "fallback", vec!["ko".into(), "ja".into()]));
+        // The profile language is `en` itself.
+        assert_eq!(pick(&["ko", "en"], Some("en")).1, "profile");
+    }
+
+    /// (d) no profile language: `en` when the title has it, else the playlist order.
+    #[test]
+    fn disney_audio_no_profile_language() {
+        assert_eq!(pick(&["ko", "en"], None), ("en".into(), "en", vec!["en".into(), "ko".into()]));
+        assert_eq!(pick(&["ko", "ja"], None).1, "fallback");
+        assert_eq!(pick(&[], None), ("-".into(), "fallback", vec![]));
+    }
+
+    /// (f) letter case of the profile language and the list differ.
+    #[test]
+    fn disney_audio_case_insensitive() {
+        assert_eq!(pick(&["ko", "CMN-tw"], Some("cmn-TW")), ("CMN-tw".into(), "profile", vec!["CMN-tw".into(), "ko".into()]));
+    }
+
+    /// An audio description track is not the default, whatever the language.
+    #[test]
+    fn disney_audio_description_not_default() {
+        let mut a = tracks(&["en", "en", "ko"]);
+        a[0].name = "English Audio Description".into();
+        let (l, s) = default_audio(&mut a, Some("en"));
+        assert_eq!((l.as_str(), s), ("en", "profile"));
+        assert_eq!(a[0].name, "en", "the regular en track goes first");
+        let mut a = tracks(&["en", "ko"]);
+        a[0].name = "English Audio Description".into();
+        assert_eq!(default_audio(&mut a, Some("en")).1, "fallback");
+    }
+
+    /// The log line has the language and the source, and nothing else.
+    #[test]
+    fn disney_audio_log_line() {
+        assert_eq!(audio_line("cmn-TW", "profile"), "[disney] audio default lang=cmn-TW source=profile");
+    }
+
+    /// The profile language comes from the one `me` request (the same operation name and a field of
+    /// the query), and nothing else of the profile is kept.
+    #[test]
+    fn disney_audio_me_reads_playback_language() {
+        let dir = tmp();
+        let v = json!({"data": {"me": {"account": {"id": "A", "activeProfile": {"id": "P", "attributes": {"languagePreferences": {"playbackLanguage": "cmn-TW", "appLanguage": "zh-Hant"}}}}, "activeSession": {"sessionId": "S", "entitlements": ["DISNEY_PLUS_NO_ADS"]}}}});
+        let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, v.to_string().into_bytes())]);
+        let a = account(net.clone(), &dir);
+        assert_eq!(a.me().unwrap().playback_language.as_deref(), Some("cmn-TW"));
+        assert_eq!(net.names(), ["me"]);
+        let seen = String::from_utf8_lossy(&net.seen()[0].body).into_owned();
+        assert!(!seen.contains("updateProfileLanguagePreferences"), "{seen}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The ids of `subject` come from the ad plan query (one request); missing ids are None.
     #[test]
     fn me_has_subject_ids() {
         let dir = tmp();
         let net = Fake::new(vec![("operationName=EntitledGraphMeQuery", 200, me_full()), ("operationName=EntitledGraphMeQuery", 200, fixture!("play_me_no_ads.json"))]);
         let a = account(net.clone(), &dir);
-        assert_eq!(a.me().unwrap(), Me { ad_free: true, session_id: Some("FAKESESS-55".into()), profile_id: Some("FAKEPRF-77".into()) });
-        assert_eq!(a.me().unwrap(), Me { ad_free: true, session_id: Some("fake-session-1".into()), profile_id: None });
+        assert_eq!(a.me().unwrap(), Me { ad_free: true, session_id: Some("FAKESESS-55".into()), profile_id: Some("FAKEPRF-77".into()), playback_language: None });
+        assert_eq!(a.me().unwrap(), Me { ad_free: true, session_id: Some("fake-session-1".into()), profile_id: None, playback_language: None });
         let q: Value = serde_json::from_slice(&net.seen()[0].body).unwrap();
-        assert!(q["query"].as_str().unwrap().contains("account { id activeProfile { id } }"), "{q}");
+        assert!(q["query"].as_str().unwrap().contains("account { id activeProfile { id attributes { languagePreferences { playbackLanguage } } } }"), "{q}");
         assert_eq!(net.names(), ["me", "me"]);
         std::fs::remove_dir_all(dir).unwrap();
     }

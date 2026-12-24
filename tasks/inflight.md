@@ -26,7 +26,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:pWN | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 和 main 衝突，platform 已開回合併 main | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
-| 本機 | w1A:pWK | swe-293（`py`） | TD-REREVIEW-WARN | #636 | — | 執行中（基底 origin/main；py 2/2） | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
+| 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
 | 本機 | w1A:pWM | swe-294（`py`） | TD-LINUX-PKG | #645 | — | 執行中（#641 已合併，基底 origin/main；py 2/2） | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | w1A:pWP | swe-295 | X1-WIN-AUTOUPDATE | #644 | — | 執行中（決定 189，cargo） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |

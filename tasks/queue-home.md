@@ -16,10 +16,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 11 | X1-WIN-AUTOUPDATE | swe | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
-| 14 | TD-MERGE-GROUP | swe | 本機已派 swe-302（改排 home 前），home 不派 | #661 | — |
+| 14 | TD-MERGE-GROUP | swe | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | 本機已派 swe-303（改排 home 前），home 不派 | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | blocked：#661 合併（`release/v*` 觸發併進 #661）；同檔等 `release.py` 的 PR #650、#648 review PASS。本任務不改 `build.yml`。`test_release.py` 在 Windows 不跑，以 CI 的 linux job 為準 | #655 | #661 合併、#650、#648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | 需 lead：TD-MERGE-GROUP 合併、lead 設好 ruleset 與 merge queue 後寫技術段落 | 待開 | #661、ruleset |
+| 16 | TD-CI-RELEASE-LINUX | swe | blocked（同檔）：`release.py` 的 PR #648 review PASS（#650 已合併 05696e41，#661 已合併 3c7ad86b）。和 TD-MERGE-QUEUE 也改 `release.py`（只改 `TASK`），後合併的一方解衝突 | #655 | #648 PASS |
+| 17 | TD-MERGE-QUEUE | swe | blocked（同檔，決定 192 第 4 點）：TD-ORG-PATHS（PR #664，`issue.py`）合併、TD-LINUX-PKG（PR #648，`release.py`）review PASS 後 ready。內文已齊 | #666 | #664 合併、#648 PASS |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

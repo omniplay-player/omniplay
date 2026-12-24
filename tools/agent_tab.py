@@ -145,6 +145,17 @@ def run(label, name, cwd, handoff, issue, extra, created):
     return pane
 
 
+def resumed_elsewhere(extra):
+    """Pane already running the session given by --resume, or None (2026-12-24: swe-270 opened twice)."""
+    if "--resume" not in extra or extra.index("--resume") + 1 >= len(extra):
+        return None
+    sid = extra[extra.index("--resume") + 1]
+    for a in herdr("agent", "list", check=False).get("result", {}).get("agents", []):
+        if (a.get("agent_session") or {}).get("value") == sid:
+            return a.get("pane_id") or "?"
+    return None
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -163,6 +174,8 @@ def main():
         sys.exit("AGENT_TAB FAIL handoff path must be absolute")
     if handoff and not os.path.exists(handoff):
         sys.exit(f"AGENT_TAB FAIL no such handoff: {handoff}")
+    if (busy := resumed_elsewhere(extra)):
+        sys.exit(f"AGENT_TAB FAIL session already running in {busy}; prompt that pane instead")
     created = {}
     try:
         pane = run(label, name, cwd, handoff, issue, extra, created)

@@ -56,5 +56,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | `w1A:pYG` | design-314（示意稿） | UX-MOCKUP-YT | #699 | #701 | review FAIL 退回（只缺使用者選擇結果檔名；使用者尚未送出表單），platform 已 --resume，等表單結果 | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
 | 本機 | （已關） | swe-335 | DEF-SEARCH-RELOGIN-MSG | #678 | #706 | 已開 PR，待 platform 審查（基底 #696 分支；只改 browse.rs） | aeadc116-deef-4229-bfe6-661d1c8d04a9 |
 | 本機 | `w1A:pYK` | swe-336 | Y-PLAY-SABR | #703 | #707 | CI 失敗退回（redirect 測試 linux、windows 都逾時），review 未開，platform 已 --resume | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
+| 本機 | `w1A:pYM` | swe-337 | Y-PLAY | #702 | — | 進行中（cargo，基底 origin/Y-LOGIN，#705 未合併） | 6ff5a16c-5ff8-465f-90b7-6752e63f8c9b |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

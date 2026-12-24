@@ -36,12 +36,12 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：cargo 1/2、py 0/2，沒有 ready。可以補的只有 TD-DSN-TOKEN-SELFWRITE（home 佇列，等 DEF-DSN-PASSWORD-LOGIN）：已問 lead 能否移來本機，以 origin/DEF-DSN-PASSWORD-LOGIN 為基底，並寫技術段落（改到登入資料，需 lead）。
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
-| 16 | TD-PLAY-HISTORY | swe | 進行中（swe-283，基底 origin/main） | #612 | — |
-| 17 | UX-MERGED-MODE | design | 進行中（design-284，基底 origin/main） | #613 | — |
+| 16 | TD-PLAY-HISTORY | swe | PR #618 已開，交 platform | #612 | — |
+| 17 | UX-MERGED-MODE | design | PR #620 已開（design-284 已關 tab），交 platform。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #613（UX-MERGED-MODE）與 #612（TD-PLAY-HISTORY）都 review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
-| 21 | TD-TEST-TWTERMS-SPEED | swe | 進行中（swe-285，基底 origin/main） | #617 | — |
+| 21 | TD-TEST-TWTERMS-SPEED | swe | PR #621 已開（swe-285 已關 tab），交 platform | #617 | — |
 | 22 | UX-SKIP-NF | swe | 進行中（swe-286，基底 origin/main） | #619 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
@@ -51,3 +51,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead：TD-TEST-TWTERMS-SPEED #617（platform 回報的不穩定測試），ready，0.20.0。
 2026-12-24 TD-NF-MANIFEST-LOG qa PASS。UX-SKIP-NF 的前提滿足，等 lead 寫技術段落、開 issue 後排進來。
 2026-12-24 lead 開 UX-SKIP-NF #619，ready，0.20.0。
+2026-12-24 pm：沒有 ready。PR #620（UX-MERGED-MODE）review PASS 後，PAGES 馬上 ready；#618（TD-PLAY-HISTORY）也 PASS 後 HOME ready。已請 platform 先審 #620、#618。

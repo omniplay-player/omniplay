@@ -41,12 +41,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 25 | X1-WIN-INSTALL-DOC | py | 進行中（swe-292，py，基底 origin/X1-WIN-PKG，已在 main 133bce37） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | 進行中（swe-291，py，基底 origin/X1-WIN-PKG） | #628 | #624 |
-| 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
+| 28 | TD-LINUX-PKG | py | ready（基底 `origin/X1-WIN-RELEASE-EXE`，PR #641 已 review PASS，決定 186） | #645 | #641 PASS |
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |
+| 34 | X1-WIN-AUTOUPDATE | swe | ready（lead 移本機；Windows 程式以 CI 的 windows job 驗，本機只做 Linux 的 `cargo check`、clippy） | #644 | — |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
@@ -71,3 +72,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm（決定 191）：py 名額的派工順序：X1-WIN-INSTALL-DOC（25）、X1-WIN-RELEASE-EXE（27）ready 時先派；之後 TD-CI-MERGE-FLOW（29）→ TD-CI-ARCH-BUILD（30）→ TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。cargo 名額照舊：Windows 項目先於 UX-MERGED-*。
 2026-12-24 pm：#626 review PASS。py 的下 2 個：X1-WIN-RELEASE-EXE（27）→ X1-WIN-INSTALL-DOC（25），都從 `origin/X1-WIN-PKG` 開工；之後 TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。
 2026-12-24 pm：py 只剩 1 個 ready（TD-CI-REGRESS-NOCDM #634），cargo 沒有 ready（UX-MERGED-* 等 #620，Windows 項目都要實機）。已請 lead 判斷能否把不需要 Windows 實機的項目（例如 X1-WIN-NF-AUDIO 的診斷 log）排本機，或補新任務。
+2026-12-24 lead 補本機佇列（`wt/lead-build/local-queue-fill.md`）：X1-WIN-AUTOUPDATE #644（cargo，34，排在 UX-MERGED-* 前面）、TD-LINUX-PKG #645（py，28）ready。X1-WIN-NF-AUDIO 不移：win-lead 已在 home 做完，PR #643 審查中。py 順序：TD-LINUX-PKG（28）→ TD-CI-REGRESS-NOCDM（32）。

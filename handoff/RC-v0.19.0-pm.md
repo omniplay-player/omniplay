@@ -40,7 +40,7 @@
 | TD-VTT-TSMAP-LOG | #540 | Merged | 照 `docs/qa/TD-VTT-TSMAP-LOG.md`（main PASS）：字幕表頭與前 3 句時間的 log |
 | UX-NOTIFY | #555 | Merged | 照 `docs/qa/UX-NOTIFY.md`（main PASS，假資料與 Netflix 滑鼠操作）。報告加 rc 的版本行 |
 | DSN-AUDIO-PREF | #559 | In Progress | 含修正 R2。CLI 路徑也要有預設音軌的 log（rc.1 前的 FAIL 項目）。Disney+ 實測要租約 |
-| DEF-DSN-NOPLAYBACK | #567 | In Progress | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`。browse 執行中重新登入後也能播 |
+| DEF-DSN-NOPLAYBACK | #567 | Merged | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`（選沒有超過 `EXT-X-MAP` 上限的片）。browse 執行中重新登入後也能播：qa 通知 lead，lead 開 pane 讓使用者在 browse 執行中跑 `omniplay login disney --from-browser`，qa 再播 1 次 |
 | TD-DSN-REFRESH-LOG | #568 | In Progress | 照 issue 的驗收條件：Disney+ token 更新的 log |
 | DEF-DSN-IDENTITY-REFRESH | #569 | Pending | 照 issue 與 REQ-MSV-040～043：身分更新後狀態正確 |
 

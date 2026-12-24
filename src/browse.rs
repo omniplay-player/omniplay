@@ -8542,7 +8542,8 @@ impl App {
                             break;
                         }
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
-                        let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
+                        // One focus: not on a card while it is on a "重新登入" button.
+                        let focused = h.head.focus.is_none() && h.head.bar.is_none() && ri == h.focus && ci == rs.col;
                         let t = &rs.row.items[ci];
                         let bar = self.model.card_progress(rs.service, t, cw, false).0.map(|w| w.0);
                         if let Some(f) = bar.filter(|_| self.layout_log && r.right() <= area.right()) {
@@ -15252,6 +15253,49 @@ mod tests {
         assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none(), r.from)), Some((ds, true, ReloginFrom::Home)));
         assert_eq!(m.home.head.bar, None);
         assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=- from=Home")));
+    }
+
+    /// qa (a) of UX-RELOGIN-VISIBLE: Disney+ expired with no cache and Netflix with many rows. The
+    /// Disney+ bar is the last line of the page, after the Netflix rows, in the layout once they
+    /// are loaded. `Down` from the last Netflix row moves to its button and scrolls to it; `Enter`
+    /// opens the re-login screen; `Up` goes back to the row. The cards show no focus while the
+    /// button has it (`head.bar`).
+    #[test]
+    fn bar_after_many_rows_is_reached_with_the_keys() {
+        let ds = ServiceId::Disney;
+        let dir = m5_dir("barlast");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ds], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        m.home.view_h = 600.0;
+        let nf = m.rows_of(ServiceId::Netflix);
+        assert!(nf.len() >= 5, "many Netflix rows: {}", nf.len());
+        assert!(m.rows_of(ds).is_empty() && m.expired(ds) == Some(Expired { fetched: None }));
+        let si = m.home.sections.iter().position(|s| s.service == ds).unwrap();
+        let lay = home_layout(&m);
+        let (last_row_y, bar_y) = (lay.iter().rev().find(|(l, _)| matches!(l, Line::Row(_))).unwrap().1, lay.iter().find(|(l, _)| *l == Line::Expired(si)).expect("the bar in the layout").1);
+        assert!(bar_y > last_row_y);
+        // Down to the last Netflix row, one more Down: the button.
+        m.home.focus = 0;
+        for _ in 0..nf.len() {
+            assert!(m.home.head.bar.is_none());
+            if !m.head_key(Dir::Down, now) {
+                m.move_focus(Dir::Down, now);
+            }
+        }
+        assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), nf.end - 1));
+        // The bar is in view.
+        let (s, v) = (m.home.scroll, m.home.view_h);
+        assert!(bar_y >= s && bar_y + EXPIRED_BAR_H <= s + v + 1.0, "bar {bar_y} in view {s}..{}", s + v);
+        // Down does nothing more; Up goes back to the row; Down again; Enter opens the screen.
+        assert!(m.head_key(Dir::Down, now));
+        assert_eq!(m.home.head.bar, Some(ds));
+        assert!(m.head_key(Dir::Up, now));
+        assert_eq!((m.home.head.bar, m.home.focus), (None, nf.end - 1));
+        assert!(m.head_key(Dir::Down, now));
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ds, true)));
     }
 
     /// REQ-MSV-043 (i): from the bar, the re-login with a good login: the bar goes, no play starts.

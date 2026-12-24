@@ -357,19 +357,47 @@ impl Model {
         // The bar of an expired section (UX-RELOGIN-VISIBLE): Up from the first row of the
         // section goes to its button; from the button Down goes back, Up goes on above.
         if let Some(s) = self.home.head.bar {
+            // A section without rows (expired, no cache) has the bar as its only line: the focus
+            // stays on the last row of the section above, and Up goes back to it.
+            let alone = self.rows_of(s).is_empty();
             match dir {
-                Dir::Down => {
+                Dir::Down if !alone => {
                     self.home.head.bar = None;
                     self.ensure_visible();
                     self.log(now, format!("focus bar-relogin={} off", s.name()));
                     return true;
                 }
-                Dir::Left | Dir::Right => return true,
+                Dir::Up if alone => {
+                    self.home.head.bar = None;
+                    self.ensure_visible();
+                    self.log(now, format!("focus bar-relogin={} off", s.name()));
+                    return true;
+                }
                 Dir::Up => {
                     self.home.head.bar = None;
                     return false;
                 }
+                _ => return true,
             }
+        }
+        // Down from the last row of a section to the bar of the next section when it has no
+        // rows (expired, no cache): else the bar is below the last row and the keys never reach
+        // it (UX-RELOGIN-VISIBLE, qa (a)).
+        if dir == Dir::Down
+            && self.home.head.focus.is_none()
+            && let Some(rs) = self.home.rows.get(self.home.focus)
+            && self.rows_of(rs.service).end == self.home.focus + 1
+            && let Some(i) = self.home.sections.iter().position(|x| x.service == rs.service)
+            && let Some(next) = self.home.sections.get(i + 1)
+            && next.expired.is_some()
+            && self.rows_of(next.service).is_empty()
+        {
+            let s = next.service;
+            self.home.head.bar = Some(s);
+            // The bar is the last line of the page: scroll to the end.
+            self.scroll_to(f32::MAX);
+            self.log(now, format!("focus bar-relogin={}", s.name()));
+            return true;
         }
         if dir == Dir::Up
             && self.home.head.focus.is_none()

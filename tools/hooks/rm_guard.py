@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash): `rm` with an unguarded variable in an argument makes Claude Code stop at a permission prompt
+"""PreToolUse(Bash): `rm` and `rmdir` with an unguarded variable in an argument makes Claude Code stop at a permission prompt
 (TD-HOOK-RM-VAR, lead decision 177). Deny it and give the rewrite: `rm -rf $S/x` -> `rm -rf "${S:?}/x"`.
 Fail open: a parse error allows the command. Standard library only (Windows too)."""
 import json
@@ -43,7 +43,7 @@ def unsafe(m):
 
 
 def rm_args(toks):
-    """(prefix tokens, arguments) of `rm` when the simple command runs it (after assignments and wrappers), else None."""
+    """(prefix tokens, arguments) of `rm` or `rmdir` when the simple command runs it (after assignments and wrappers), else None."""
     i = 0
     while i < len(toks):
         t = toks[i]
@@ -55,7 +55,7 @@ def rm_args(toks):
             while i < len(toks) and toks[i].startswith("-"):
                 i += 2 if toks[i] in WRAPPER_ARG.get(base, ()) else 1
         else:
-            return (toks[:i + 1], toks[i + 1:]) if base == "rm" else None
+            return (toks[:i + 1], toks[i + 1:]) if base in ("rm", "rmdir") else None
     return None
 
 
@@ -99,7 +99,7 @@ def decide(cmd):
         return None
     if new is None:
         return None
-    return ("rm 的路徑有沒加 :? 的變數，Claude Code 會停在權限確認；改寫成 `%s`（變數寫成 \"${VAR:?}\"）後再執行。" % new)
+    return ("rm、rmdir 的路徑有沒加 :? 的變數，Claude Code 會停在權限確認；改寫成 `%s`（變數寫成 \"${VAR:?}\"）後再執行。" % new)
 
 
 def main():

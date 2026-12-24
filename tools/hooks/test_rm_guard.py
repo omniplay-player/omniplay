@@ -29,11 +29,17 @@ BLOCK = {
     "LC_ALL=C rm $X/a": 'LC_ALL=C rm "${X:?}/a"',
     "sudo rm $X/a": 'sudo rm "${X:?}/a"',
     "rm ${S:-/tmp}/x": 'rm "${S:?}/x"',
+    'rmdir "$W/$d"': 'rmdir "${W:?}/${d:?}"',
+    "sudo rmdir $X/a": 'sudo rmdir "${X:?}/a"',
+    "/usr/bin/rmdir $X/a": '/usr/bin/rmdir "${X:?}/a"',
+    "/bin/rmdir $X/a": '/bin/rmdir "${X:?}/a"',
+    "command rmdir $X/a": 'command rmdir "${X:?}/a"',
+    "X=1 rmdir $S/x": 'X=1 rmdir "${S:?}/x"',
 }
 ALLOW = [
     'rm "${S:?}"/x', 'rm -rf "${S:?}/x"', "rm -rf /tmp/a/b", "echo $S; rm /tmp/a",
     'git commit -m "rm $X"', "echo 'rm $X'", "cat <<'EOF'\nrm $X\nEOF", "cat <<EOF\nrm $X\nEOF",
-    "rmdir $S/x", "git rm $S/x", "cargo rm $S", "npm rm $S", "rm '$S/x'", "rm \\$S/x", "ls $S", "rm 'unbalanced $S", 'rm "$X', "rm '$X",
+    'rmdir "${W:?}/x"', "rmdir /tmp/a", "rmdir '$S/x'", "git rmdir $S", "git rm $S/x", "cargo rm $S", "npm rm $S", "rm '$S/x'", "rm \\$S/x", "ls $S", "rm 'unbalanced $S", 'rm "$X', "rm '$X",
     "", "# rm $X",
 ]
 

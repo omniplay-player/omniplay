@@ -44,7 +44,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
-| 31 | TD-REREVIEW-WARN | py | ready（基底 `origin/TD-AUTOFLOW-TOOLS`，#590 已 review PASS） | #636 | #590 PASS |
+| 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |

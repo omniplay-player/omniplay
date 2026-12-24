@@ -206,7 +206,12 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 
 1. **mxl 的資源上限：** cargo 一律用 `nice -n 19`，`CARGO_BUILD_JOBS=8`，並用 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G` 包起來。mxl 的 load 超過 48 時不開新的 swe。mxl 上的其他服務容器不動。
 2. **mxl 的 repo：** 獨立 clone（`omniplay-player/omniplay`），每個任務 1 個 worktree、自己的 target（決定 185）。fake 測試照例用暫時的 HOME 與 XDG 變數。做完清 target。
-3. **mxl 的回報：** mxl 看不到本機的 herdr pane。swe 用 `issue.py pr --notify none` 開 PR，在 issue 留言。coordinator 開 tab 時背景等 `herdr --machine mxl` 的 tab 閒置，收到後通知 platform、關 tab。
+3. **mxl 與 x1 不做 GitHub 操作（使用者決定）：** 不裝 GitHub token，不執行 gh、`tools/issue.py`，不 push，不開 PR，不在 issue 留言。x1 上別的專案的 gh 設定不動。
+   - **派工：** coordinator 用 `herdr --machine <機器>` 開 tab，把 issue 內文寫成檔案傳到遠端（`scp`），prompt 寫「請執行 <檔案>」。遠端 agent 只在自己的 worktree commit。
+   - **回報：** 遠端 agent 把結果寫在 worktree 的 `REPORT.md`（不 commit），做完後閒置。coordinator 背景等 tab 閒置，讀回 `REPORT.md`，代貼到 issue。
+   - **取回 commit：** coordinator 在本機的 worktree 執行 `git fetch ssh://<機器>/<遠端 worktree 路徑> <分支>:<分支>`，確認只有這個任務的 commit（`git log origin/main..<分支>`）後，在本機執行 `tools/issue.py pr <N> --body-file <REPORT.md 轉成的內文>`（push 分支、開 PR、通知 platform）。
+   - **FAIL 退回：** platform 照常在 issue 寫要修的項目。coordinator 把留言轉成檔案傳回遠端，同一個 tab（或 `--resume`）修完，再取回、再執行 `issue.py pr`。
+   - **x1：** win-lead 定 x1 做哪些任務、寫 issue 內文。傳送、取回、開 PR 由本機的 coordinator 做（本機能 `ssh x1`）。
 4. **佇列：** pm 在 `tasks/queue-local.md` 加「機器」欄（`本機`／`mxl`／`都可`）。不需要 CDM、帳號、畫面檢查的 swe 與 py 任務標 `mxl` 或 `都可`，本機負載高時優先派 mxl。Windows 項目照舊在 `tasks/queue-home.md`，win-lead 分給 home 與 x1。
 5. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
 

@@ -3426,3 +3426,7 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
 **決定 194：多台機器分工（2026-12-24，使用者授權 x1、mxl、home、winni）**
 
 規則寫在 `docs/process/autoflow.md` 第 9 節。要點：mxl 做不需要 CDM 與帳號的 swe、py 任務（先 2 個名額，nice 加 cgroup 上限，不放登入資料、不播放）；home 與 x1 做 Windows 線（x1 不 build linux-gnu，上線後由 win-lead 定名額）；winni 只做 Windows 驗收，不裝開發工具。佇列加「機器」欄，由 pm 標。mxl 的回報經 issue，coordinator 等 tab 閒置後轉 platform。
+
+**決定 194 補充（2026-12-24，使用者決定）：mxl 與 x1 不做 GitHub 操作**
+
+mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、不開 PR、不留言。遠端 agent 只在 worktree commit，結果寫在 `REPORT.md`。coordinator 經 `herdr --machine` 派工、讀回報告代貼 issue、用 `git fetch ssh://...` 取回分支，在本機執行 `issue.py pr`。x1 的任務內容由 win-lead 定，傳送與取回由 coordinator 做。x1 上別的專案的 gh 設定不動。細節在 autoflow 第 9 節第 3 點。TD-ISSUE-NOTIFY-NONE 不需要了。

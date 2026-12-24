@@ -51,7 +51,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 44 | TD-AGENT-TAB-MACHINE | py | 都可 | ready | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | mxl | ready（決定 194 移回本機佇列，派 mxl；基底 origin/TD-LINUX-PKG（決定 186）；和第 41 列都改 `release.py`，後合併的一方解衝突） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
-| 34 | X1-WIN-AUTOUPDATE | swe | 本機 | PR #651 review PASS，交 platform-merge | #644 | — |
+| 34 | X1-WIN-AUTOUPDATE | swe | — | Merged（f0afdef5） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | — | Merged（05696e41） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | — | Merged（00b61331） | #649 | — |
 | 37 | DEF-TEST-RELOGIN-WATCH | swe | — | Merged（2399f44f） | #653 | — |

@@ -2,7 +2,7 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-remote 是 GitHub public repo `wusung/omniplay`，PR 有 linux 與 windows CI。測試結果看 PR 的 CI（決定 191，`docs/process/autoflow.md` 第 4.4 節）。swe、design 在自己的 worktree 只跑 `cargo check`、clippy、自己模組的單一測試。合併由 platform-merge 在主 tree 執行（決定 192）。
+remote 是 GitHub public repo `omniplay-player/omniplay`（決定 193，原 `wusung/omniplay`），PR 有 linux 與 windows CI。測試結果看 PR 的 CI（決定 191，`docs/process/autoflow.md` 第 4.4 節）。swe、design 在自己的 worktree 只跑 `cargo check`、clippy、自己模組的單一測試。合併由 platform-merge 在主 tree 執行（決定 192）。
 
 分工、佇列、派工、審查與租約的正本是 `docs/process/autoflow.md`（lead 決定 184）。本檔和它有出入時，以它為準。
 
@@ -35,7 +35,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 ## 流程
 
-派工、回報、審查一律用 GitHub issue 與 PR（`wusung/omniplay`），工具是 `tools/issue.py`。規則正本是 `docs/workflow/issues.md`。2026-12-14 切換前派出的任務照舊的交接單流程做完。
+派工、回報、審查一律用 GitHub issue 與 PR（`omniplay-player/omniplay`），工具是 `tools/issue.py`。規則正本是 `docs/workflow/issues.md`。2026-12-14 切換前派出的任務照舊的交接單流程做完。
 
 ```
 sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree、tab）→ swe-N／design-N（commit、PR --notify platform）

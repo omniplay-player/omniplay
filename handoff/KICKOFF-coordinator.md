@@ -16,8 +16,8 @@
 重啟後先讀這 4 項：
 
 - `tasks/inflight.md`
-- `gh issue list -R wusung/omniplay --label status:in-progress`、`--label status:review`
-- `gh pr list -R wusung/omniplay`
+- `gh issue list -R omniplay-player/omniplay --label status:in-progress`、`--label status:review`
+- `gh pr list -R omniplay-player/omniplay`
 - 本檔
 
 ### 派本機名額

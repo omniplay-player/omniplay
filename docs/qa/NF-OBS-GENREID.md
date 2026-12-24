@@ -128,3 +128,34 @@
 
 - `channelsCardV2Enabled`：omniplay 已經有送，值也是 false。
 - 結論：omniplay 和網頁版只差 `options`。rc.2 的 `BAD_REQUEST`（路徑 `page`）推測是少了 `options` [不確定]。補上上面的 `options` 全文後，再實測 1 次可以確認。
+
+## GetGenreSubgenres variables
+
+- **租約：** NF-OBS-SUBGENRES（Netflix），2026-12-24，09:26 歸還。不播放。
+- **方式：** 9336 的 Chrome 開在 `tools/headless.sh` 裡，經 CDP 只讀。每頁做 2 次：
+  - 直接開網址 `/browse/genre/83`、`/browse/genre/34399`。
+  - 從首頁點頂端列的連結開。
+- 做完回到 `about:blank`，用 `Browser.close` 關閉，沒有登出。
+
+### 結果
+
+| 項目 | 值 |
+|---|---|
+| 請求 | `POST /graphql`（`www.netflix.com`），狀態 200。內文的鍵是 `operationName`、`variables`、`extensions` |
+| persisted query | id `563f7889-6145-41c4-a335-d3928c9edabd`，version 102。和 omniplay 的 `SUBGENRES_ID`、`SUBGENRES_VERSION` 相同 |
+| 節目頁的 `variables` | `{"options":{"aroGalleryEnabled":true,"categoryFilter":["genre-83"]}}` |
+| 電影頁的 `variables` | `{"options":{"aroGalleryEnabled":true,"categoryFilter":["genre-34399"]}}` |
+| 電影頁的 genreId | 34399。首頁頂端列的「電影」連結是 `/browse/genre/34399`，電影頁的 `GetBrowsePage` 的 `categoryId` 是 `genre-34399` |
+
+- `variables` 只有 1 個鍵 `options`，裡面有 2 個鍵：
+  - `aroGalleryEnabled`：布林 true。
+  - `categoryFilter`：字串陣列，1 個元素 `genre-<genreId>`。
+- 這個 `options` 和 `GetBrowsePage` 的 `options` 不同。`GetBrowsePage` 的 `options` 是 `pageCapabilities` 等內容（見上一節）。
+- 直接開網址時，網頁不送 `GetGenreSubgenres`。資料在頁面的 `ROOT_QUERY`，鍵是 `navigationMenuCategories({"options":{"aroGalleryEnabled":true,"categoryFilter":["genre-83"]}})`。從首頁點連結時才送這個請求。
+- 2 頁的請求順序都是 `GetBrowsePage`、`GetGenreSubgenres`、`GetGenreUnifiedEntityId`。
+
+### 和 omniplay main（`0ba37fdc`）比較
+
+- omniplay 送 `{"categoryFilter":"genre-83"}`：鍵在 `variables` 的第 1 層，值是字串。
+- 網頁版把 `categoryFilter` 放在 `options` 裡，值是陣列，另外有 `aroGalleryEnabled`。
+- 伺服器回 `ValidationError`，log 是 `vars=options`，符合「少了 `options`」。UX-NAV-GENRE (8) FAIL 的原因推測是這個差異 [不確定]。改成網頁版的 `variables` 後，再實測 1 次可以確認。

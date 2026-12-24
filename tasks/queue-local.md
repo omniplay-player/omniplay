@@ -12,7 +12,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 6 | UX-NAV-LANG | design | PR #578 已更新（design-267 已關 tab），交 platform | #574 | — |
 | 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
-| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | ready：基底 origin/main，不等 PR #597（改的區塊不同，後合併的一方解衝突，決定 186） | #592 | — |
+| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | 進行中（swe-277，基底 origin/main） | #592 | — |
 | 10 | UX-RATING-NF | swe | 進行中（swe-276） | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | ready：基底 origin/UX-REMIND（PR #554 PASS，決定 186） | #588 | — |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |

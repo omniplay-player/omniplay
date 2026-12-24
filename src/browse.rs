@@ -5220,6 +5220,8 @@ fn start_work(
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
         opened.cfg.bar_title = bar;
         opened.cfg.episodes = episodes;
+        // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
+        let intro = intro.or(opened.cfg.intro);
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.end();

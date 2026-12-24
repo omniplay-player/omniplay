@@ -148,6 +148,7 @@ pub fn config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, o
         test_content: false,
         exit_on_error: false,
         episodes: None,
+        intro: None,
     }
 }
 

@@ -104,6 +104,8 @@ pub fn run(args: &[String]) -> Result<()> {
         // A failed play closes the window after the message (REQ-PLAY-087), exit code 1 below.
         exit_on_error: true,
         episodes: None,
+        intro: None,
+        recap: None,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm before main

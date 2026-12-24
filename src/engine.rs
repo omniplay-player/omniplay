@@ -58,6 +58,25 @@ use crate::atempo::{Stretch, RESPEED_KEEP_FRAMES};
 use crate::audio::{AacDecoder, AudioOut, Pcm, Respeed, OUT_RATE};
 use crate::netinject::{self, Scope};
 use crate::hls;
+
+/// A title the player refuses on purpose (key set, segment format). The text is meant for the
+/// screen; `start_error_text` finds it in an error chain (DEF-PLAY-ERRMSG-CAUSE).
+#[derive(Debug)]
+pub struct Unsupported(pub String);
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// Screen text for a failed `Engine::start`: the `Unsupported` text when the chain has one,
+/// else `fallback` (the network text).
+pub fn start_error_text(e: &anyhow::Error, fallback: &str) -> String {
+    e.chain().find_map(|c| c.downcast_ref::<Unsupported>()).map_or_else(|| fallback.to_string(), |u| u.0.clone())
+}
 use crate::seek_index::{self, Fragment, SegIndex};
 use crate::nfsource::{LicenseProvider, Source, Track};
 use crate::testcontent;
@@ -651,7 +670,9 @@ impl HlsSegs {
 /// Largest init segment read (bytes).
 const MAX_INIT_BYTES: u64 = 4 << 20;
 /// Most `EXT-X-MAP` init segments read for one HLS media playlist.
-const MAX_INITS: usize = 16;
+const MAX_INITS: usize = 256;
+/// Most bytes of all init segments of one HLS media playlist together (DEF-DSN-EXTXMAP-LIMIT).
+const MAX_INIT_TOTAL_BYTES: usize = 32 << 20;
 /// A discontinuity region whose time differs from the `EXTINF` times by less than this
 /// keeps its sample times (rounding of `EXTINF`, DEF-DSN-MULTIMAP).
 const SHIFT_MIN_US: i64 = 500_000;
@@ -714,22 +735,25 @@ fn load_hls(url: &str) -> Result<Indexed> {
 fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     let p = hls::parse_media(&hls::fetch_text(agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
     if let hls::Protection::Unsupported(r) = hls::combine(p.key_sets.iter().map(|s| hls::key_set_protection(s))) {
-        bail!("這部片的加密方式不支援（{r}），已停止播放。");
+        return Err(Unsupported(format!("這部片的加密方式不支援（{r}），已停止播放。")).into());
     }
     if p.maps.is_empty() {
-        bail!("這部片的分段格式不支援（沒有 EXT-X-MAP，只支援 fMP4 分段），已停止播放。");
+        return Err(Unsupported("這部片的分段格式不支援（沒有 EXT-X-MAP，只支援 fMP4 分段），已停止播放。".into()).into());
     }
     if let Some(i) = p.first_unmapped() {
-        bail!("這部片的分段格式不支援（分段 {} 沒有 EXT-X-MAP，TS 分段不支援），已停止播放。", i + 1);
+        return Err(Unsupported(format!("這部片的分段格式不支援（分段 {} 沒有 EXT-X-MAP，TS 分段不支援），已停止播放。", i + 1)).into());
     }
     if p.maps.len() > MAX_INITS {
-        bail!("這部片的分段格式不支援（{} 個 EXT-X-MAP，上限 {MAX_INITS}），已停止播放。", p.maps.len());
+        return Err(Unsupported(format!("這部片的分段格式不支援（{} 個 EXT-X-MAP，上限 {MAX_INITS}），已停止播放。", p.maps.len())).into());
     }
     let mut maps = Vec::with_capacity(p.maps.len());
     let mut bytes = 0;
     for map in &p.maps {
         let init = read_init(agent, map)?;
         bytes += init.len();
+        if bytes > MAX_INIT_TOTAL_BYTES {
+            return Err(Unsupported("這部片的分段格式不支援（init segment 合計超過 32 MiB），已停止播放。".into()).into());
+        }
         maps.push(HlsMap::new(moov_of(&init, &map.uri)?));
     }
     let first = &maps[p.segments[0].map.unwrap_or(0)];
@@ -5003,6 +5027,56 @@ mod tests {
         // The ok playlist fails only on the missing init segment (404), not on its structure.
         let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ok.m3u8")).err().unwrap());
         assert!(e.contains("HTTP 404"), "{e}");
+    }
+
+    /// DEF-DSN-EXTXMAP-LIMIT: 19 different init segments load; 257 stop on the count;
+    /// more than 32 MiB together stops on the total.
+    #[test]
+    fn hls_init_count_and_total_limits() {
+        let pl = |n: usize| {
+            let mut s = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+            for i in 0..n {
+                s += &format!("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"i{i}.mp4\"\n#EXTINF:4.0,\ns.m4s\n");
+            }
+            s + "#EXT-X-ENDLIST\n"
+        };
+        let name = |i: usize| -> &'static str { Box::leak(format!("i{i}.mp4").into_boxed_str()) };
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("n19.m3u8", pl(19).into_bytes()), ("n257.m3u8", pl(257).into_bytes()), ("big.m3u8", pl(9).into_bytes()), ("s.m4s", moof_tfdt(0))];
+        for i in 0..19 {
+            files.push((name(i), tagged_moov(i as u8)));
+        }
+        let base = serve(files);
+        let ix = load_hls_with(&ureq::agent(), &format!("{base}n19.m3u8")).unwrap();
+        assert_eq!(ix.2.as_ref().unwrap().maps.len(), 19);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}n257.m3u8")).err().unwrap());
+        assert!(e.contains("257 個 EXT-X-MAP") && e.contains("上限 256"), "{e}");
+        let err = load_hls_with(&ureq::agent(), &format!("{base}n257.m3u8")).err().unwrap();
+        assert!(start_error_text(&err, "網路").starts_with("這部片的分段格式不支援"));
+        // 9 inits of 4 MiB are 36 MiB: over the total, each within its own limit.
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("big.m3u8", pl(9).into_bytes())];
+        for i in 0..9 {
+            files.push((name(i), [tagged_moov(1), bx(b"free", &vec![0u8; MAX_INIT_BYTES as usize - 1000])].concat()));
+        }
+        let base = serve(files);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}big.m3u8")).err().unwrap());
+        assert!(e.contains("合計超過 32 MiB") && e.starts_with("這部片"), "{e}");
+        let err = load_hls_with(&ureq::agent(), &format!("{base}big.m3u8")).err().unwrap();
+        assert!(start_error_text(&err, "網路").contains("合計超過 32 MiB"));
+    }
+
+    /// DEF-PLAY-ERRMSG-CAUSE: the screen text of a failed start is the `Unsupported` text, also
+    /// through `context` wrappers; any other error gets the network text.
+    #[test]
+    fn start_error_text_picks_unsupported() {
+        const NET: &str = "無法開始下載影片。請檢查網路後重新播放。";
+        let base = serve(vec![("none.m3u8", b"#EXTM3U\n#EXTINF:4.0,\ns0.ts\n".to_vec())]);
+        let e = load_hls_with(&ureq::agent(), &format!("{base}none.m3u8")).err().unwrap();
+        let t = start_error_text(&e, NET);
+        assert!(t.starts_with("這部片的分段格式不支援") && !t.contains("網路"), "{t}");
+        let wrapped = Err::<(), _>(e).context("engine start").context("again").unwrap_err();
+        assert_eq!(start_error_text(&wrapped, NET), t);
+        assert_eq!(start_error_text(&anyhow!("HTTP 503"), NET), NET);
+        assert_eq!(start_error_text(&anyhow!("x").context("y"), NET), NET);
     }
 
     /// Mixed cenc and cbcs parts stop the play (decision 54, triage 5).

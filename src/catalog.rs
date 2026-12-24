@@ -7,6 +7,8 @@
 use crate::catalog_gql::{self, GqlError};
 use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
+use crate::netflix_lang;
+use crate::netflix_latest;
 use crate::netinject::{self, Scope};
 use crate::service::{self, PageEvent, PageEvents, PageUpdate, Profile, ProfileError, Secret, ServiceId};
 use serde_json::{json, Value};
@@ -29,8 +31,8 @@ const HOME_SLACK: usize = 2;
 const FETCH_MORE_MAX: usize = 3;
 /// `context` of the home row of 我的清單 (UX-NAV-MY).
 const QUEUE: &str = "queue";
-/// The top bar pages of the Netflix catalog (UX-NAV-MY, `Source::pages`).
-pub const PAGES: [service::NavPage; 3] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::My];
+/// The top bar pages of the Netflix catalog (UX-NAV-MY, UX-NAV-NEW, UX-NAV-LANG, `Source::pages`).
+pub const PAGES: [service::NavPage; 5] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::New, service::NavPage::My, service::NavPage::Languages];
 
 /// The genre of the 節目 page (`/browse/genre/83`) and of the 電影 page (UX-NAV-GENRE, lead
 /// decision 163 point 4). The movie genre is **[不確定]**: not recorded by qa, 34399 until a
@@ -131,6 +133,18 @@ pub struct TitleRef {
     pub runtime_s: Option<u32>,
     /// None: no bookmark (-1).
     pub bookmark_s: Option<u32>,
+    /// The title's own title logo for its card (UX-CARD-ART, REQ-UX-063). The version without a
+    /// service badge when the service gives both (`pick_unbadged`, REQ-UX-064). None: the card
+    /// shows the title as text. Netflix never fills it: its card picture has the title on it.
+    pub logo: Option<Image>,
+}
+
+/// Picks the version of a picture without a service badge, else the first one as it is
+/// (UX-CARD-ART, REQ-UX-064, lead decision 94): `versions` are `(picture, has_badge)`. The
+/// picture is never cropped, covered or changed. Netflix has no such program: its badge is in
+/// the picture itself (lead decision 176 point 4).
+pub fn pick_unbadged(versions: &[(Image, bool)]) -> Option<&Image> {
+    versions.iter().find(|(_, badged)| !badged).or_else(|| versions.first()).map(|(i, _)| i)
 }
 
 /// Names one row of one home: the list id is valid only with the home `generation` it came from.
@@ -176,6 +190,9 @@ pub struct Billboard {
     /// Falcor `availability.isPlayable` (DEF-BILLBOARD-UNAVAILABLE). `Some(false)`: not out yet,
     /// the billboard has 更多資訊 only. None: not given.
     pub playable: Option<bool>,
+    /// Falcor `inRemindMeList` (UX-REMIND-BILLBOARD, REQ-UX-082): the first state of the bell.
+    /// None: not given, taken as not set.
+    pub in_remind_list: Option<bool>,
 }
 
 /// Falcor `availability` of a video (`availability`).
@@ -203,6 +220,9 @@ pub struct Details {
     /// Intro (start, end), seconds (UX-SKIP, REQ-UX-030): the "跳過片頭" button. None: not
     /// known. Netflix gives none yet (the source is not observed, `docs/ux-flow/research.md`).
     pub intro_s: Option<(u32, u32)>,
+    /// Recap (start, end), seconds (UX-SKIP-RECAP-NF, REQ-UX-037): the "略過前情提要" button.
+    /// None: not known. Only the fake data and Netflix's manifest give it; Disney+ gives none.
+    pub recap_s: Option<(u32, u32)>,
     /// For progress reports (B4).
     pub request_id: Option<String>,
     /// trackId_jaw (movie) or trackId_jawEpisode (episode).
@@ -241,6 +261,12 @@ pub struct DetailsExtra {
     /// service gives one yet (the source is lead decision 144's second part); the fake reads
     /// `logo`.
     pub logo: Option<Image>,
+    /// Falcor `availability.isPlayable` of the title (UX-REMIND, lead decision 175). `Some(false)`:
+    /// not out yet, the page has the 提醒我 bell. None: not given, the title is taken as out.
+    pub playable: Option<bool>,
+    /// Falcor `inRemindMeList` (UX-REMIND, lead decision 175 item 4). None: not given, taken as
+    /// not set.
+    pub in_remind_list: Option<bool>,
 }
 
 /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the heading as the
@@ -325,6 +351,9 @@ pub struct DetailModal {
     /// `links.cast` is `cast` and `links.genres` is `genres`, entry for entry; `links.traits` has
     /// the `moodTags[]` with `isMood` true, as `traits`. Never logged.
     pub links: DetailLinks,
+    /// `thumbRating` of the entity (UX-RATING-NF), e.g. `THUMBS_UP`, `THUMBS_UNRATED`. None: the
+    /// key is missing or not a string; the page takes it as not rated. Never logged.
+    pub thumb_rating: Option<String>,
 }
 
 /// A name of the details page that may link to a page of its service (UX-DETAIL-LINKS,
@@ -391,6 +420,9 @@ pub struct Subgenre {
 pub struct FeedPage {
     pub page: GenrePage,
     pub genres: Vec<Subgenre>,
+    /// The page is the 按照語言瀏覽 grid page (UX-NAV-LANG): the 2 menus and the first cards.
+    /// `page.home` has no rows then.
+    pub lang: Option<crate::netflix_lang::LangFeed>,
 }
 
 /// A series membership of a `DetailModal` (`titleGroupMemberships[0]`): its `title` (the heading
@@ -455,6 +487,8 @@ pub struct Episode {
     pub credits_offset_s: Option<u32>,
     /// Intro (start, end), seconds, as in `Details`.
     pub intro_s: Option<(u32, u32)>,
+    /// Recap (start, end), seconds, as in `Details`.
+    pub recap_s: Option<(u32, u32)>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
     /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
@@ -559,6 +593,14 @@ trait Http: Send + Sync {
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
     /// GET the `/browse` HTML (the Pinot home, TD-NF-HOME-PINOT); same result as `get`.
     fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String>;
+    /// GET the `/latest` HTML (the 最新熱門 page, UX-NAV-NEW); same result as `get`.
+    fn latest(&self, _cookies: &Cookies) -> Result<(u16, String), String> {
+        Err("latest page is not supported".into())
+    }
+    /// GET the `/browse/original-audio` HTML (the 按照語言瀏覽 page, UX-NAV-LANG); same result as `get`.
+    fn languages(&self, _cookies: &Cookies) -> Result<(u16, String), String> {
+        Err("languages page is not supported".into())
+    }
 }
 
 struct UreqHttp {
@@ -623,6 +665,21 @@ impl Http for UreqHttp {
 
     fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String> {
         self.get(&self.browse_url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
+    }
+
+    fn latest(&self, cookies: &Cookies) -> Result<(u16, String), String> {
+        // `/latest` is a sibling of `/browse`.
+        let url = match self.browse_url.rsplit_once('/') {
+            Some((base, _)) => format!("{base}/latest"),
+            None => return Err("latest page address".into()),
+        };
+        self.get(&url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
+    }
+
+    fn languages(&self, cookies: &Cookies) -> Result<(u16, String), String> {
+        // `/browse/original-audio`: under `/browse`.
+        let url = format!("{}/original-audio", self.browse_url.trim_end_matches('/'));
+        self.get(&url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
     }
 }
 
@@ -1056,7 +1113,7 @@ impl Catalog {
         if let Some(a) = a.as_ref().filter(|a| !a.playable) {
             (self.log)(&format!("[catalog] billboard: not playable cause={}", cause_name(a.cause.as_deref())));
         }
-        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable) }))
+        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable), in_remind_list: field(g, v, "inRemindMeList").and_then(flag_value) }))
     }
 
     /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis,
@@ -1074,6 +1131,7 @@ impl Catalog {
             paths.push(json!(["videos", [b.to_string()], "synopsis"]));
             paths.push(json!(["videos", [b.to_string()], "boxarts", BACKDROP.0, "jpg"]));
             paths.push(json!(["videos", [b.to_string()], "availability"]));
+            paths.push(json!(["videos", [b.to_string()], "inRemindMeList"]));
         }
         self.path_request(what, &paths)
     }
@@ -1311,7 +1369,7 @@ impl Catalog {
         };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
-            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "numSeasonsLabel", "delivery", "inRemindMeList",
         ];
         // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
         // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
@@ -1320,6 +1378,8 @@ impl Catalog {
             json!(["videos", [id], fields]),
             json!(["videos", [id], "boxarts", BACKDROP.0, "jpg"]),
             json!(["videos", [id], "current", "summary"]),
+            // UX-REMIND (lead decision 175 item 3): `isPlayable` false is a title not out yet.
+            json!(["videos", [id], "availability"]),
         ];
         let g = self.path_request("details", &paths)?;
         let v = g
@@ -1347,6 +1407,7 @@ impl Catalog {
             credits_offset_s: secs(field(&g, v, "creditsOffset")),
             // UX-SKIP: the intro source is not observed yet (lead decision, issue #325).
             intro_s: None,
+            recap_s: None,
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
@@ -1356,6 +1417,8 @@ impl Catalog {
                 kind_text: facts.kind_text,
                 quality: facts.quality,
                 maturity_reason: facts.maturity_reason,
+                playable: availability(v).map(|a| a.playable),
+                in_remind_list: field(&g, v, "inRemindMeList").and_then(flag_value),
                 ..Default::default()
             }),
         };
@@ -1442,6 +1505,7 @@ impl Catalog {
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 intro_s: None,
+                recap_s: None,
                 still: image(&g, v, "interestingMoment", POSTER),
                 synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
                 unreleased: false,
@@ -1605,6 +1669,37 @@ impl Catalog {
         Ok(add)
     }
 
+    /// Set the reminder of title `id` (`add`) or take it off (UX-REMIND, REQ-UX-082): one GraphQL
+    /// `AddReminder` or `RemoveReminder`, with the same `variables` as the list requests (lead
+    /// decision 175 item 1). Returns the `isInRemindMeList` and `isInPlaylist` of the answer. The cached
+    /// details of `id` take the new state. The log line has no id and no title.
+    pub fn set_reminder(&self, id: u64, add: bool) -> Res<service::Reminder> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let op = if add { ADD_REMINDER_OPERATION } else { REMOVE_REMINDER_OPERATION };
+        let text = self.persisted("remind", op, &reminder_body(id, track_id, add))?;
+        let ans = parse_reminder_answer(&text, add)?;
+        (self.log)(&format!("[catalog] reminder op={op} track_id={}", if track_id.is_some() { "yes" } else { "no" }));
+        if let Some(c) = self.lock().details.get_mut(&id) {
+            c.value.extra.in_remind_list = Some(ans.on);
+        }
+        Ok(ans)
+    }
+
+    /// Set the thumb rating of title `id` to 讚 (`up`) or to none (UX-RATING-NF): one GraphQL
+    /// `SetEntityThumbRating`. `trackId` is the `track_id` of the cached details of `id` as a
+    /// number, else `null` (no extra request). Returns whether the title is rated 讚 after the
+    /// call, as the answer says (`check_thumb_answer`). The cached `DetailModal` follows.
+    pub fn set_thumb(&self, id: u64, up: bool) -> Res<bool> {
+        let track_id = self.lock().details.get(&id).and_then(|c| c.value.track_id);
+        let text = self.persisted("thumb", THUMB_OPERATION, &thumb_body(id, track_id, up))?;
+        let now_up = check_thumb_answer(&text, up)?;
+        if let Some(c) = self.lock().modals.get_mut(&id) {
+            c.value.thumb_rating = Some(if now_up { THUMB_UP } else { THUMB_UNRATED }.to_string());
+        }
+        (self.log)(&format!("[catalog] thumb rating={} track_id={}", if now_up { "UP" } else { "UNRATED" }, if track_id.is_some() { "yes" } else { "no" }));
+        Ok(now_up)
+    }
+
     /// The trailer items of `ids` (UX-TRAILER-LIST, lead decision 141 addendum): one GraphQL
     /// `DetailModalTrailers` with `videoIds` (the `supplemental_ids` of the `DetailModal`). Not
     /// cached. Logs one line of key names and counts (`parse_trailers`).
@@ -1737,7 +1832,12 @@ impl Catalog {
         let category = pinot::genre_category_id(genre_id);
         let page = self.genre_of(&category, per_row, true)?;
         let genres = match self.persisted("genre subgenres", pinot::SUBGENRES_OPERATION, &pinot::subgenres_body(&category)).and_then(|text| {
-            pinot::parse_subgenres(&text).map_err(|e| {
+            pinot::parse_subgenres(&text).map(|(g, skipped)| {
+                if skipped > 0 && g.is_empty() {
+                    (self.log)(&format!("[netflix] genre subgenres skipped={skipped}"));
+                }
+                g
+            }).map_err(|e| {
                 if e == PinotError::Errors {
                     (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
                 }
@@ -1751,7 +1851,54 @@ impl Catalog {
             }
         };
         (self.log)(&format!("[catalog] genre subgenres n={}", genres.len()));
-        Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect() })
+        Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect(), lang: None })
+    }
+
+    /// The 最新熱門 page (UX-NAV-NEW, REQ-UX-060 (2), lead decision 176 point 1): GET `/latest`,
+    /// the rows 0 to 3 from the `falcorCache` of the page (no other request), and in `more` the
+    /// loco of the next rows. No billboard and no 類型 menu. Not cached. Logs counts only.
+    pub fn latest(&self, per_row: usize) -> Res<FeedPage> {
+        let (code, html) = self.with_retry("latest page", || self.http.latest(&self.cookies))?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("latest page: HTTP {code}")));
+        }
+        let page = netflix_latest::parse_page(&html, per_row.clamp(1, PAGE as usize)).map_err(|e| CatalogError::Parse(format!("latest page: {e}")))?;
+        let more = page.loco.map(|l| GenreMore { page_id: format!("{}{l}", netflix_latest::MORE_PREFIX), after: netflix_latest::CACHED_ROWS.to_string() });
+        (self.log)(&format!("[catalog] latest page rows={} more={}", page.rows.len(), if more.is_some() { "yes" } else { "no" }));
+        Ok(FeedPage { page: GenrePage { home: Home { generation: 0, rows: page.rows, billboard: None }, more }, genres: Vec::new(), lang: None })
+    }
+
+    /// The rows 4 to 50 of the 最新熱門 page: one Falcor `pathEvaluator` request with the 3 paths
+    /// of the web page (`netflix_latest::more_paths`). `loco` is the part of `more.page_id` after
+    /// `netflix_latest::MORE_PREFIX`. The last rows: `more` is None.
+    fn latest_more(&self, loco: &str, per_row: usize) -> Res<GenrePage> {
+        let g = self.path_request("latest rows", &netflix_latest::more_paths(loco))?;
+        let rows = netflix_latest::parse_more(&g, loco, per_row.clamp(1, PAGE as usize));
+        (self.log)(&format!("[catalog] latest rows={}", rows.len()));
+        Ok(GenrePage { home: Home { generation: 0, rows, billboard: None }, more: None })
+    }
+
+    /// The 按照語言瀏覽 page (UX-NAV-LANG, REQ-UX-060 (3), lead decisions 176 and 180): GET
+    /// `/browse/original-audio`, the 2 menus and the first cards from the `falcorCache` of the
+    /// page (no other request). Not cached. Logs counts only.
+    pub fn languages(&self) -> Res<FeedPage> {
+        let (code, html) = self.with_retry("languages page", || self.http.languages(&self.cookies))?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("languages page: HTTP {code}")));
+        }
+        let page = netflix_lang::parse_page(&html).map_err(|e| CatalogError::Parse(format!("languages page: {e}")))?;
+        (self.log)(&format!("[catalog] languages page items={} kinds={} options={}", page.items.len(), page.kinds.len(), page.kinds.iter().map(|k| k.languages.len()).sum::<usize>()));
+        Ok(netflix_lang::first(page))
+    }
+
+    /// The cards of genre `genre` from card `from` on: one Falcor `pathEvaluator` request with the
+    /// `path` values of the web page (`netflix_lang::paths`). `from` 0: the first cards of a
+    /// picked option.
+    fn languages_more(&self, genre: u64, from: usize) -> Res<GenrePage> {
+        let g = self.path_request("languages items", &netflix_lang::paths(genre, from))?;
+        let cards = netflix_lang::su_items(&g, genre);
+        (self.log)(&format!("[catalog] languages items={} from={from}", cards.len()));
+        Ok(netflix_lang::reply(genre, from, cards))
     }
 
     /// The next rows of a genre page: one `FetchMoreSections` (`sectionCount` 8) after `more`.
@@ -1787,6 +1934,7 @@ impl Catalog {
                 poster: Some(Image { url: c.poster.0.clone(), width: c.poster.1, height: c.poster.2 }),
                 runtime_s: None,
                 bookmark_s: None,
+                logo: None,
             })
         };
         let mut missing: Vec<u64> = Vec::new();
@@ -2214,7 +2362,7 @@ fn unwrap_ref(v: &Value) -> &Value {
 }
 
 /// The path of a ref (after `unwrap_ref`), as strings.
-fn ref_path(v: &Value) -> Option<Vec<String>> {
+pub(crate) fn ref_path(v: &Value) -> Option<Vec<String>> {
     let v = unwrap_ref(v);
     if v.get("$type").and_then(Value::as_str) != Some("ref") {
         return None;
@@ -2223,7 +2371,7 @@ fn ref_path(v: &Value) -> Option<Vec<String>> {
     p.iter().map(key_str).collect()
 }
 
-fn ref_id(v: &Value) -> Option<u64> {
+pub(crate) fn ref_id(v: &Value) -> Option<u64> {
     ref_path(v)?.last()?.parse().ok()
 }
 
@@ -2236,7 +2384,7 @@ fn key_str(v: &Value) -> Option<String> {
 }
 
 /// Follow `path` from the graph root, resolving refs on the way.
-fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value> {
+pub(crate) fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value> {
     let mut cur = graph;
     for k in path {
         cur = resolve(graph, cur)?.get(k.as_ref())?;
@@ -2248,7 +2396,7 @@ fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value
 const REF_BUDGET: u32 = 16;
 
 /// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
-fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
+pub(crate) fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
     let mut budget = REF_BUDGET;
     resolve_in(graph, v, &mut budget)
 }
@@ -2280,7 +2428,7 @@ fn resolve_in<'a>(graph: &'a Value, v: &'a Value, budget: &mut u32) -> Option<&'
 
 /// Numeric keys of a list node in order, with their raw values, up to the first empty one.
 /// Entries that point to `characters` (kids profiles) are skipped.
-fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)> {
+pub(crate) fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)> {
     let Some(obj) = list.as_object() else { return Vec::new() };
     let mut keys: Vec<(usize, &Value)> = obj.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
     keys.sort_by_key(|(k, _)| *k);
@@ -2303,11 +2451,11 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value> {
     list_entries(graph, list).into_iter().filter_map(|(_, v)| resolve(graph, v)).collect()
 }
 
-fn field<'a>(g: &'a Value, v: &'a Value, k: &str) -> Option<&'a Value> {
+pub(crate) fn field<'a>(g: &'a Value, v: &'a Value, k: &str) -> Option<&'a Value> {
     v.get(k).and_then(|x| resolve(g, x))
 }
 
-fn str_field(g: &Value, v: &Value, k: &str) -> String {
+pub(crate) fn str_field(g: &Value, v: &Value, k: &str) -> String {
     field(g, v, k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
@@ -2340,7 +2488,7 @@ fn image(g: &Value, v: &Value, kind: &str, (size, width, height): (&str, u32, u3
 /// The card of video `id` from the `itemSummary` of a Falcor answer (the person page): title
 /// `title`, kind `type`, poster `boxArt.url` **[不確定]** (kodi `itemSummary.value`, not observed
 /// on the web UI answer). None when the title or the poster is missing: the caller asks `videos`.
-fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
+pub(crate) fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
     let v = get_path(g, &["videos", &id.to_string()]).and_then(|n| resolve(g, n))?;
     let sum = field(g, v, "itemSummary")?;
     let title = sum.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())?;
@@ -2354,10 +2502,11 @@ fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
         poster: Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) }),
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: None,
+        logo: None,
     })
 }
 
-fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
+pub(crate) fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
     let v = resolve(g, entry)?;
     let sum = field(g, v, "summary");
     let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry))?;
@@ -2368,6 +2517,7 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         poster: image(g, v, "boxarts", POSTER),
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
+        logo: None,
     })
 }
 
@@ -2614,6 +2764,7 @@ pub(crate) fn parse_season_episodes(text: &str) -> Res<(Vec<Episode>, bool)> {
             bookmark_s: secs(node.pointer("/bookmark/position")),
             credits_offset_s: None,
             intro_s: None,
+            recap_s: None,
             still,
             synopsis: text_of(node.get("contextualSynopsis")),
             unreleased,
@@ -2661,6 +2812,93 @@ pub(crate) fn check_list_answer(text: &str) -> Res<()> {
         return Err(CatalogError::Api("list: GraphQL error".into()));
     }
     Ok(())
+}
+
+/// GraphQL operation that sets the reminder of a title not out yet (UX-REMIND, REQ-UX-082,
+/// docs/qa/NF-OBS-1219.md item 38).
+pub(crate) const ADD_REMINDER_OPERATION: &str = "AddReminder";
+/// Persisted query of `AddReminder`: a constant of the web UI (docs/qa/NF-OBS-BATCH1.md). A new
+/// web UI build can drop it; the bell then shows the error.
+pub(crate) const ADD_REMINDER_ID: &str = "f207ca26-730b-46d5-955c-cbbe1b8c98cf";
+/// GraphQL operation that takes the reminder off.
+pub(crate) const REMOVE_REMINDER_OPERATION: &str = "RemoveReminder";
+/// Persisted query of `RemoveReminder` (docs/qa/NF-OBS-BATCH1.md): as `ADD_REMINDER_ID`.
+pub(crate) const REMOVE_REMINDER_ID: &str = "9068e090-bcd4-40ef-97cb-4503f8573a72";
+
+/// JSON body of an `AddReminder` (`add`) or `RemoveReminder` request for title `id`: the keys and
+/// the `variables` values of `list_body` (lead decision 175 item 1, observed). Nothing else is
+/// sent; the web UI's `UpdatePage` after each press is not sent (decision 164).
+pub(crate) fn reminder_body(id: u64, track_id: Option<u64>, add: bool) -> String {
+    let (op, qid) = if add { (ADD_REMINDER_OPERATION, ADD_REMINDER_ID) } else { (REMOVE_REMINDER_OPERATION, REMOVE_REMINDER_ID) };
+    json!({
+        "operationName": op,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "trackId": track_id.map(|t| t.to_string())
+        },
+        "extensions": {"persistedQuery": {"id": qid, "version": LIST_VERSION}}
+    })
+    .to_string()
+}
+
+/// A boolean, or an atom `{"value": <bool>}` of a Falcor graph.
+fn flag_value(v: &Value) -> Option<bool> {
+    v.as_bool().or_else(|| v.get("value").and_then(Value::as_bool))
+}
+
+/// The state after a reminder write: `isInRemindMeList` and `isInPlaylist` of
+/// `data.addUnifiedEntityToRemindMe` (`add`) or `data.removeUnifiedEntityFromRemindMe`. A missing
+/// `isInRemindMeList` is the asked state; a missing `isInPlaylist` is None. A GraphQL error is an
+/// error; its text has no answer content.
+pub(crate) fn parse_reminder_answer(text: &str, add: bool) -> Res<service::Reminder> {
+    check_list_answer(text).map_err(|e| match e {
+        CatalogError::Parse(_) => CatalogError::Parse("reminder: GraphQL answer is not JSON".into()),
+        _ => CatalogError::Api("reminder: GraphQL error".into()),
+    })?;
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("reminder: GraphQL answer is not JSON".into()))?;
+    let node = v.get("data").and_then(|d| d.get(if add { "addUnifiedEntityToRemindMe" } else { "removeUnifiedEntityFromRemindMe" }));
+    let flag = |k: &str| node.and_then(|n| n.get(k)).and_then(Value::as_bool);
+    Ok(service::Reminder { on: flag("isInRemindMeList").unwrap_or(add), in_list: flag("isInPlaylist") })
+}
+
+/// GraphQL operation that sets the thumb rating of a title (UX-RATING-NF, docs/qa/NF-OBS-BATCH1.md
+/// item 71).
+pub(crate) const THUMB_OPERATION: &str = "SetEntityThumbRating";
+/// Persisted query of `SetEntityThumbRating`: a constant of the web UI. A new web UI build can
+/// drop it; the button then shows the error.
+pub(crate) const THUMB_ID: &str = "41504e1e-dbdf-4ef9-9883-ddcca93eed94";
+pub(crate) const THUMB_VERSION: u32 = 102;
+/// The `rating` values this client sends. 不喜歡 and 超讚 are not observed, so not sent.
+pub(crate) const THUMB_UP: &str = "THUMBS_UP";
+pub(crate) const THUMB_UNRATED: &str = "THUMBS_UNRATED";
+
+/// JSON body of a `SetEntityThumbRating` request for title `id`: the 4 `variables` keys of the web
+/// UI. `entityId` is `"Video:<id>"`; `rating` is `THUMBS_UP` (`up`) or `THUMBS_UNRATED`; `trackId`
+/// is a JSON number (not a string as in `list_body`, as observed), `null` when unknown.
+pub(crate) fn thumb_body(id: u64, track_id: Option<u64>, up: bool) -> String {
+    json!({
+        "operationName": THUMB_OPERATION,
+        "variables": {
+            "enableEntityCapabilityStates": false,
+            "entityId": format!("Video:{id}"),
+            "rating": if up { THUMB_UP } else { THUMB_UNRATED },
+            "trackId": track_id
+        },
+        "extensions": {"persistedQuery": {"id": THUMB_ID, "version": THUMB_VERSION}}
+    })
+    .to_string()
+}
+
+/// A thumb write answer is a success when it is JSON and has no non-empty `errors`. Returns
+/// whether the title is rated 讚 after it: `data.setEntityThumbRating.entity.thumbRating`, or
+/// `up` (what was asked) when the answer has no such string. The error text has no answer content.
+pub(crate) fn check_thumb_answer(text: &str, up: bool) -> Res<bool> {
+    let v: Value = serde_json::from_str(text).map_err(|_| CatalogError::Parse("thumb: GraphQL answer is not JSON".into()))?;
+    if v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
+        return Err(CatalogError::Api("thumb: GraphQL error".into()));
+    }
+    Ok(v.pointer("/data/setEntityThumbRating/entity/thumbRating").and_then(Value::as_str).map_or(up, |r| r == THUMB_UP))
 }
 
 /// GraphQL operation of the details data with the trailer id and the similar ids (lead decision
@@ -2753,7 +2991,7 @@ pub(crate) fn parse_detail_modal(text: &str) -> Res<(DetailModal, String)> {
     };
     let names = |l: &[Linked]| l.iter().map(|x| x.name.clone()).collect::<Vec<String>>();
     let (cast, genres, traits) = (names(&links.cast), names(&links.genres), names(&links.traits));
-    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits, links }, diag))
+    Ok((DetailModal { trailer_id, similar_ids, supplemental_ids, trailers: Vec::new(), entity: e.clone(), title_group, collection: None, cast, genres, traits, links, thumb_rating: e.get("thumbRating").and_then(Value::as_str).map(str::to_string) }, diag))
 }
 
 /// The `moodTags[]` of a `DetailModal` entity, in answer order.
@@ -2951,6 +3189,7 @@ fn similar_entity(e: &Value) -> Option<Similar> {
             poster: entity_image(e),
             runtime_s: facts.runtime_s,
             bookmark_s: None,
+            logo: None,
         },
         facts,
         synopsis,
@@ -3458,6 +3697,18 @@ impl service::Source for Catalog {
     fn set_in_list(&self, id: &str, add: bool) -> Res<bool> {
         Catalog::set_in_list(self, source_id(id)?, add)
     }
+    fn remind_supported(&self) -> bool {
+        true
+    }
+    fn set_reminder(&self, id: &str, add: bool) -> Res<service::Reminder> {
+        Catalog::set_reminder(self, source_id(id)?, add)
+    }
+    fn thumb_supported(&self) -> bool {
+        true
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        Catalog::set_thumb(self, source_id(id)?, up)
+    }
     fn person(&self, id: u64) -> Result<PersonPage, service::PageError> {
         Ok(Catalog::person(self, id)?)
     }
@@ -3465,14 +3716,27 @@ impl service::Source for Catalog {
         Ok(Catalog::genre(self, id, rows, per_row)?)
     }
     fn genre_more(&self, more: &GenreMore, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
-        Ok(Catalog::genre_more(self, more, rows, per_row)?)
+        if let Some((genre, from)) = netflix_lang::parse_cursor(more) {
+            return Ok(Catalog::languages_more(self, genre, from)?);
+        }
+        match more.page_id.strip_prefix(netflix_latest::MORE_PREFIX) {
+            Some(loco) => Ok(Catalog::latest_more(self, loco, per_row)?),
+            None => Ok(Catalog::genre_more(self, more, rows, per_row)?),
+        }
     }
-    /// 節目, 電影 (UX-NAV-GENRE) and 我的清單 (UX-NAV-MY). No request.
+    /// 節目, 電影 (UX-NAV-GENRE), 最新熱門 (UX-NAV-NEW) and 我的清單 (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
         PAGES.to_vec()
     }
-    /// 節目 and 電影 are genre pages (UX-NAV-GENRE): `Catalog::feed`.
+    /// 節目 and 電影 are genre pages (UX-NAV-GENRE): `Catalog::feed`. 最新熱門 is the page of
+    /// `/latest` (UX-NAV-NEW): `Catalog::latest`.
     fn feed(&self, kind: service::NavPage, _rows: usize, per_row: usize) -> Result<FeedPage, service::PageError> {
+        if kind == service::NavPage::New {
+            return Ok(Catalog::latest(self, per_row)?);
+        }
+        if kind == service::NavPage::Languages {
+            return Ok(Catalog::languages(self)?);
+        }
         match feed_genre(kind) {
             Some(id) => Ok(Catalog::feed(self, id, per_row)?),
             None => Err(service::PageError::Unsupported),
@@ -3581,6 +3845,14 @@ mod tests {
         fn browse(&self, _: &Cookies) -> Result<(u16, String), String> {
             self.browses.fetch_add(1, Ordering::SeqCst);
             Ok((200, self.page.lock().unwrap().clone().unwrap_or_default()))
+        }
+        /// The test page is the `/latest` page too; the read is counted in `browses`.
+        fn latest(&self, c: &Cookies) -> Result<(u16, String), String> {
+            self.browse(c)
+        }
+        /// The same for `/browse/original-audio` (UX-NAV-LANG).
+        fn languages(&self, c: &Cookies) -> Result<(u16, String), String> {
+            self.browse(c)
         }
     }
 
@@ -3808,6 +4080,7 @@ mod tests {
                 poster: Some(Image { url: "https://example.invalid/b/2000.jpg?sig=QSECRET".into(), width: 665, height: 375 }),
                 runtime_s: Some(6000),
                 bookmark_s: Some(1200),
+                logo: None,
             }
         );
         assert_eq!(cw.items[1].bookmark_s, None, "bookmark -1");
@@ -4071,6 +4344,11 @@ mod tests {
                     let mut v = video(id, match id { 81 => "show", 83 => "season", _ => "movie" });
                     v["synopsis"] = atom(json!(format!("Synopsis {id}")));
                     v["availability"] = atom(json!({"isPlayable": id != 82, "unplayableCause": if id == 82 { json!("NOT_AVAILABLE_FOR_ED") } else { Value::Null }}));
+                    match id {
+                        82 => v["inRemindMeList"] = atom(json!(true)),
+                        84 => v["inRemindMeList"] = atom(json!(false)),
+                        _ => {}
+                    }
                     videos.insert(k.as_str().unwrap().into(), v);
                 }
                 ok(json!({ "videos": videos }))
@@ -4142,6 +4420,40 @@ mod tests {
         let (h, _, logs) = bb_home(json!({"__typename": "Show", "videoId": 81}), json!({}));
         assert_eq!(h.billboard.unwrap().playable, Some(true));
         assert!(logs.is_empty(), "{logs:?}");
+    }
+
+    /// UX-REMIND-BILLBOARD (REQ-UX-082): the billboard path list has `inRemindMeList` of the
+    /// billboard title, in the same `videos` request; `billboard_of` reads true, false, none.
+    #[test]
+    fn billboard_in_remind_list() {
+        let (h, paths, _) = bb_home(json!({"__typename": "Movie", "videoId": 82}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, Some(true));
+        assert!(paths.contains(&json!(["videos", ["82"], "inRemindMeList"])), "{paths:?}");
+        assert_eq!(paths.iter().filter(|p| p[2] == json!("inRemindMeList")).count(), 1, "one path, one title");
+        let (h, _, _) = bb_home(json!({"__typename": "Movie", "videoId": 84}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, Some(false));
+        let (h, _, _) = bb_home(json!({"__typename": "Movie", "videoId": 85}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, None, "no field");
+        // Same request count as before: one `videos` request for rows and billboard.
+        let calls = Arc::new(Mutex::new(0usize));
+        let c = calls.clone();
+        let t = fake_gql(
+            |b, _| panic!("unexpected FetchMoreSections {b}"),
+            move |p| {
+                *c.lock().unwrap() += 1;
+                let mut videos = serde_json::Map::new();
+                for k in p[0][1].as_array().unwrap() {
+                    let id: u64 = k.as_str().unwrap().parse().unwrap();
+                    let mut v = video(id, "movie");
+                    v["synopsis"] = atom(json!("s"));
+                    videos.insert(k.as_str().unwrap().into(), v);
+                }
+                ok(json!({ "videos": videos }))
+            },
+        );
+        *t.page.lock().unwrap() = Some(bb_page(json!({"__typename": "Movie", "videoId": 85}), json!({})));
+        assert!(t.cat.home(1, 1).unwrap().billboard.is_some());
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 
     /// `availability`: an atom with a boolean `isPlayable` only.
@@ -4744,6 +5056,7 @@ mod tests {
                 bookmark_s: None,
                 credits_offset_s: Some(5200),
                 intro_s: None,
+                recap_s: None,
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
@@ -4764,7 +5077,7 @@ mod tests {
     #[test]
     fn details_extra_netflix() {
         let t = fake(|p| {
-            assert_eq!(p.len(), 3, "same 3 paths");
+            assert_eq!(p.len(), 4, "same 4 paths (availability, UX-REMIND)");
             let fields: Vec<&str> = p[0][2].as_array().unwrap().iter().filter_map(Value::as_str).collect();
             assert!(fields.contains(&"numSeasonsLabel") && fields.contains(&"delivery"), "{fields:?}");
             assert_eq!(p[2], json!(["videos", [81205851], "current", "summary"]));
@@ -4997,7 +5310,7 @@ mod tests {
     #[test]
     fn details_current_episode() {
         let t = fake(|p| {
-            assert_eq!(p.len(), 3);
+            assert_eq!(p.len(), 4, "details, backdrop, current, availability (UX-REMIND)");
             let id = p[0][1][0].as_u64().unwrap();
             assert_eq!(p[2], json!(["videos", [id], "current", "summary"]));
             let mut v = json!({"title": atom(json!("影集")), "summary": atom(json!({"id": id, "type": if id == 1 { "movie" } else { "show" }}))});
@@ -5162,6 +5475,7 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: None,
                 intro_s: None,
+                recap_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 640, height: 360 }),
                 synopsis: Some("簡介 1".into()),
                 unreleased: false,
@@ -5231,6 +5545,7 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
                 intro_s: None,
+                recap_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
                 synopsis: Some("第 1 集簡介".into()),
                 unreleased: false,
@@ -5780,6 +6095,167 @@ mod tests {
         assert!(check_list_answer(r#"{"data":{},"errors":[]}"#).is_ok());
     }
 
+    /// UX-REMIND (REQ-UX-082, lead decision 175): `AddReminder` and `RemoveReminder` requests: the
+    /// 3 keys of the body and the 3 `variables` keys, nothing else; `trackId` from the cached
+    /// details or null; the state of the answer; the log line has no id.
+    #[test]
+    fn reminder_requests_and_answers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = sent.clone();
+        let t = fake_gql(
+            move |b, _| {
+                s2.lock().unwrap().push(b.clone());
+                let on = b["operationName"] == "AddReminder";
+                let k = if on { "addUnifiedEntityToRemindMe" } else { "removeUnifiedEntityFromRemindMe" };
+                Ok((200, json!({"data": {k: {"isInRemindMeList": on, "isInPlaylist": true}}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286})),
+                    "availability": atom(json!({"isPlayable": false})),
+                    "inRemindMeList": atom(json!(false))
+                }}}))
+            },
+        );
+        assert!(service::Source::remind_supported(&t.cat));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", true), Ok(service::Reminder { on: true, in_list: Some(true) }));
+        assert_eq!(t.posts(), 1);
+        assert_eq!(sent.lock().unwrap()[0]["extensions"]["persistedQuery"], json!({"id": "f207ca26-730b-46d5-955c-cbbe1b8c98cf", "version": 102}));
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "AddReminder");
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "trackId": null}));
+            let mut bk: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+            bk.sort_unstable();
+            assert_eq!(bk, ["extensions", "operationName", "variables"]);
+            let mut vk: Vec<&str> = b["variables"].as_object().unwrap().keys().map(String::as_str).collect();
+            vk.sort_unstable();
+            assert_eq!(vk, ["enableEntityCapabilityStates", "entityId", "trackId"]);
+        }
+        // Details read: the state and the track id; the reminder changes the cached state.
+        let d = t.cat.details(11111111).unwrap();
+        assert_eq!((d.extra.playable, d.extra.in_remind_list), (Some(false), Some(false)));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", true).map(|r| r.on), Ok(true));
+        assert_eq!(t.cat.details(11111111).unwrap().extra.in_remind_list, Some(true));
+        assert_eq!(service::Source::set_reminder(&t.cat, "11111111", false).map(|r| r.on), Ok(false));
+        assert_eq!(t.cat.details(11111111).unwrap().extra.in_remind_list, Some(false));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[2]["operationName"], "RemoveReminder");
+        assert_eq!(sent[2]["extensions"]["persistedQuery"], json!({"id": "9068e090-bcd4-40ef-97cb-4503f8573a72", "version": 102}));
+        assert_eq!(sent[2]["variables"]["trackId"], "14170286");
+        assert!(t.logs.lock().unwrap().iter().filter(|l| l.starts_with("[catalog] reminder op=")).all(|l| !l.contains("11111111")));
+    }
+
+    /// UX-REMIND: the state of an answer; a missing `isInRemindMeList` is the asked state; an error
+    /// answer or a bad one is an error without answer content.
+    #[test]
+    fn reminder_answer_parse() {
+        let r = |on, in_list| service::Reminder { on, in_list };
+        let add = r#"{"data":{"addUnifiedEntityToRemindMe":{"isInRemindMeList":true,"isInPlaylist":true}}}"#;
+        assert_eq!(parse_reminder_answer(add, true), Ok(r(true, Some(true))));
+        let rem = r#"{"data":{"removeUnifiedEntityFromRemindMe":{"isInRemindMeList":false,"isInPlaylist":false}}}"#;
+        assert_eq!(parse_reminder_answer(rem, false), Ok(r(false, Some(false))));
+        // The other operation's node, or no values: the asked state, no list state.
+        assert_eq!(parse_reminder_answer(rem, true), Ok(r(true, None)));
+        assert_eq!(parse_reminder_answer(r#"{"data":{}}"#, true), Ok(r(true, None)));
+        for bad in [r#"{"errors":[{"message":"Secret"}]}"#, "<html>"] {
+            let r = parse_reminder_answer(bad, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{r:?}");
+        }
+    }
+
+    /// UX-REMIND: no `availability` and no `inRemindMeList` in the details: out, not set.
+    #[test]
+    fn details_without_reminder_fields() {
+        let t = fake_gql(|_, _| Ok((200, "{}".into())), |p| {
+            let id = p[0][1][0].as_u64().unwrap();
+            ok(json!({"videos": {id.to_string(): {"summary": atom(json!({"id": id, "type": "movie"}))}}}))
+        });
+        let d = t.cat.details(5).unwrap();
+        assert_eq!((d.extra.playable, d.extra.in_remind_list), (None, None));
+    }
+
+    /// UX-RATING-NF: the `SetEntityThumbRating` request (operation, persisted query, the 4
+    /// `variables` keys, `trackId` a number or null, the headers) and the state of the answer.
+    #[test]
+    fn thumb_requests_and_answers() {
+        let sent: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::new(Mutex::new(Vec::<Vec<(String, String)>>::new()));
+        let (s2, h2) = (sent.clone(), heads.clone());
+        let t = fake_gql(
+            move |b, h| {
+                let v = b.clone();
+                let rating = v["variables"]["rating"].clone();
+                s2.lock().unwrap().push(v);
+                h2.lock().unwrap().push(h.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+                Ok((200, json!({"data": {"setEntityThumbRating": {"entity": {"thumbRating": rating}}}}).to_string()))
+            },
+            |p| {
+                let id = p[0][1][0].as_u64().unwrap();
+                ok(json!({"videos": {id.to_string(): {
+                    "summary": atom(json!({"id": id, "type": "movie"})),
+                    "trackIds": atom(json!({"trackId_jaw": 14170286}))
+                }}}))
+            },
+        );
+        // Details not read yet: trackId null, no extra request.
+        assert_eq!(service::Source::set_thumb(&t.cat, "11111111", true), Ok(true));
+        assert_eq!(t.posts(), 1);
+        {
+            let sent = sent.lock().unwrap();
+            let b = &sent[0];
+            assert_eq!(b["operationName"], "SetEntityThumbRating");
+            assert_eq!(b["extensions"]["persistedQuery"], json!({"id": "41504e1e-dbdf-4ef9-9883-ddcca93eed94", "version": 102}));
+            assert_eq!(b["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "rating": "THUMBS_UP", "trackId": null}));
+            assert_eq!(b["variables"].as_object().unwrap().len(), 4);
+            let h = &heads.lock().unwrap()[0];
+            assert!(h.iter().any(|(k, v)| k == "x-netflix.context.operation-name" && v == "SetEntityThumbRating"));
+            assert!(h.iter().any(|(k, v)| k == "Cookie" && v.contains(COOKIE_VAL)));
+        }
+        // Details read: trackId is its track id as a number.
+        t.cat.details(11111111).unwrap();
+        assert_eq!(service::Source::set_thumb(&t.cat, "11111111", false), Ok(false));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent[1]["variables"], json!({"enableEntityCapabilityStates": false, "entityId": "Video:11111111", "rating": "THUMBS_UNRATED", "trackId": 14170286}));
+        drop(sent);
+        assert!(service::Source::thumb_supported(&t.cat));
+        // Not a video id: an error, no request.
+        let before = t.posts();
+        assert!(service::Source::set_thumb(&t.cat, "x", true).is_err());
+        assert_eq!(t.posts(), before);
+    }
+
+    #[test]
+    fn thumb_answers() {
+        for (code, body) in [(500, String::new()), (200, r#"{"errors":[{"message":"Secret"}]}"#.to_string()), (200, "<html>".to_string())] {
+            let b = body.clone();
+            let t = fake_gql(move |_, _| Ok((code, b.clone())), |p| panic!("{p:?}"));
+            let r = t.cat.set_thumb(5, true);
+            assert!(matches!(&r, Err(CatalogError::Api(m) | CatalogError::Parse(m)) if !m.contains("Secret")), "{code} {body}: {r:?}");
+        }
+        assert_eq!(check_thumb_answer(r#"{"data":{},"errors":[]}"#, true), Ok(true));
+        assert_eq!(check_thumb_answer(r#"{"data":{}}"#, false), Ok(false));
+        let a = |r: &str| json!({"data": {"setEntityThumbRating": {"entity": {"thumbRating": r}}}}).to_string();
+        assert_eq!(check_thumb_answer(&a("THUMBS_UP"), false), Ok(true), "the answer wins");
+        assert_eq!(check_thumb_answer(&a("THUMBS_UNRATED"), true), Ok(false));
+        assert!(matches!(check_thumb_answer("<html>", true), Err(CatalogError::Parse(_))));
+        assert!(matches!(check_thumb_answer(r#"{"errors":[{"message":"x"}]}"#, true), Err(CatalogError::Api(_))));
+    }
+
+    /// UX-RATING-NF: `DetailModal::thumb_rating` is the `thumbRating` string of the entity.
+    #[test]
+    fn detail_modal_thumb_rating() {
+        let mut v = detail_modal_answer(None, 0);
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating, None);
+        v["data"]["unifiedEntities"][0]["thumbRating"] = json!("THUMBS_UP");
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating.as_deref(), Some("THUMBS_UP"));
+        v["data"]["unifiedEntities"][0]["thumbRating"] = json!(3);
+        assert_eq!(parse_detail_modal(&v.to_string()).unwrap().0.thumb_rating, None);
+    }
+
     /// `DetailModalTrailers` answers: a bad id is left out, no picture or title is None; a
     /// GraphQL error, no `data.videos` or not JSON is an error without values.
     #[test]
@@ -6106,11 +6582,11 @@ mod tests {
                     }
                     "GetGenreSubgenres" => Ok((
                         200,
-                        json!({"data": {"genre": {"subgenres": {"edges": [
-                            {"node": {"genreId": 1001, "name": "Alpha Genre"}},
-                            {"node": {"genreId": 1002, "name": "Beta Genre"}},
-                            {"node": {"genreId": 1001, "name": "Alpha Genre"}}
-                        ]}}}})
+                        json!({"data": {"navigationMenuCategories": [{"id": "genre-83", "title": "Page", "subGenres": [
+                            {"id": "genre-1001", "title": "Alpha Genre"},
+                            {"id": "genre-1002", "title": "Beta Genre"},
+                            {"id": "genre-1001", "title": "Alpha Genre"}
+                        ]}]}})
                         .to_string(),
                     )),
                     other => panic!("unexpected {other}"),
@@ -6406,6 +6882,141 @@ mod tests {
         assert_eq!(t.posts(), 4);
     }
 
+    /// A graph of the 最新熱門 page: `n` rows from rank `first` of loco `LATEST_LOCO`, 2 titles each.
+    const LATEST_LOCO: &str = "NES_0123456789ABCDEFGHIJKLMNOPQRST_p_1234567890123";
+    fn latest_graph(first: usize, n: usize) -> Value {
+        let (mut loco, mut lists, mut videos) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+        for r in first..first + n {
+            let ids = [5000 + r as u64 * 10, 5001 + r as u64 * 10];
+            let entries: serde_json::Map<String, Value> = ids.iter().enumerate().map(|(i, id)| (i.to_string(), json!({"$type": "ref", "value": ["videos", id.to_string()]}))).collect();
+            lists.insert(format!("L{r}"), json!({"componentSummary": atom(json!({"context": "comingSoon", "displayName": format!("row{r}")})), "page": {"0": entries}}));
+            loco.insert(r.to_string(), json!({"$type": "ref", "value": ["lists", format!("L{r}")]}));
+            for id in ids {
+                videos.insert(id.to_string(), json!({"itemSummary": atom(json!({"title": format!("t{id}"), "type": "show", "boxArt": {"url": format!("https://img.invalid/{id}.jpg"), "width": 665, "height": 375}}))}));
+            }
+        }
+        json!({"lolomoByCategory": {"comingSoon": {"$type": "ref", "value": ["locos", LATEST_LOCO]}}, "locos": {LATEST_LOCO: loco}, "lists": lists, "videos": videos})
+    }
+
+    /// UX-NAV-NEW (REQ-UX-060 (2), AC (4)): the page is one GET of `/latest`; its first 4 rows come
+    /// from the page and send no Falcor request. The next rows are one Falcor request with the 3
+    /// paths of the web page, sent when `more` is asked for; no `CLCSInterstitialLolomo`. Logs
+    /// have counts only.
+    #[test]
+    fn latest_page_reads_the_page_then_one_falcor_request() {
+        use crate::service::{NavPage, Source};
+        let t = fake_gql(
+            |_, _| panic!("no GraphQL request: the interstitial lolomo is not sent"),
+            |p| {
+                assert_eq!(p, netflix_latest::more_paths(LATEST_LOCO), "the 3 paths of the web page");
+                ok(latest_graph(4, 2))
+            },
+        );
+        // 6 rows in the page: the page uses 4.
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.falcorCache = {};</script>", latest_graph(0, 6)));
+        let f = Source::feed(&t.cat, NavPage::New, 10, 20).unwrap();
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (1, 0), "one GET, no Falcor request for rows 0 to 3");
+        assert!(f.genres.is_empty() && f.page.home.billboard.is_none(), "no 類型 menu and no billboard");
+        assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["row0", "row1", "row2", "row3"]);
+        let more = f.page.more.expect("the loco is the cursor");
+        let g = Source::genre_more(&t.cat, &more, 10, 20).unwrap();
+        assert_eq!(t.posts(), 1, "one Falcor request for the rest");
+        assert_eq!(g.home.rows.iter().map(|r| (r.rank, r.name.as_str())).collect::<Vec<_>>(), [(4, "row4"), (5, "row5")]);
+        assert!(g.more.is_none(), "the request has the ranks 4 to 50: nothing after it");
+        let body = t.bodies.lock().unwrap().join("\n");
+        assert!(!body.contains("CLCSInterstitialLolomo") && body.contains("locos"), "{body}");
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("latest page rows=4 more=yes") && logs.contains("latest rows=2"), "{logs}");
+        assert!(!logs.contains("row0") && !logs.contains("5000") && !logs.contains("NES_"), "{logs}");
+    }
+
+    /// A graph of the 按照語言瀏覽 page: the genre `LANG_CURRENT` with `n` cards in `su`, and the 3 kind
+    /// genres with 2 languages each, the 2nd without a name.
+    const LANG_CURRENT: u64 = 107548;
+    const LANG_KINDS: [u64; 3] = [81555714, 81586477, 81586478];
+    fn lang_graph(n: usize) -> Value {
+        let entries: serde_json::Map<String, Value> = (0..n).map(|i| (i.to_string(), rf(json!(["videos", (6000 + i).to_string()])))).collect();
+        let videos: serde_json::Map<String, Value> = (0..n).map(|i| ((6000 + i).to_string(), json!({"itemSummary": atom(json!({"title": format!("t{i}"), "type": "movie", "boxArt": {"url": format!("https://img.invalid/{i}.jpg"), "width": 665, "height": 375}}))}))).collect();
+        let mut genres = serde_json::Map::new();
+        genres.insert(LANG_CURRENT.to_string(), json!({"id": atom(json!(LANG_CURRENT)), "su": entries}));
+        for (k, id) in LANG_KINDS.iter().enumerate() {
+            let base = 90000000 + k as u64 * 100;
+            genres.insert(id.to_string(), json!({"subgenres": {"0": {"id": atom(json!(base)), "name": atom(json!(format!("lang{k}a"))), "languageCode": atom(json!("ja"))}, "1": {"id": atom(json!(base + 1)), "name": {"$type": "atom"}}}}));
+        }
+        json!({"genres": genres, "videos": videos})
+    }
+
+    /// UX-NAV-LANG (REQ-UX-060 (3), AC (2), (3)): the page is one GET of `/browse/original-audio`;
+    /// the 2 menus and the first cards come from its `falcorCache`, no other request (a menu opens
+    /// with no request). A pick is one Falcor request with the `path` values of the web page for
+    /// the option's genre; the next cards are one request for the cards after the loaded ones.
+    #[test]
+    fn languages_page_reads_the_page_then_one_falcor_request_for_each_pick() {
+        use crate::service::{NavPage, Source};
+        let t = fake_gql(
+            |_, _| panic!("no GraphQL request"),
+            |p| {
+                let paths = serde_json::to_string(p).unwrap();
+                if paths.contains("\"to\":48") {
+                    assert_eq!(p, netflix_lang::paths(90000001, 0), "a pick: the first 49 cards with the fields of the genre");
+                    ok(json!({"genres": {"90000001": {"su": {"0": rf(json!(["videos", "7000"]))}}}, "videos": {"7000": {"itemSummary": atom(json!({"title": "x", "type": "movie", "boxArt": {"url": "https://img.invalid/x.jpg", "width": 665, "height": 375}}))}}}))
+                } else {
+                    assert_eq!(p, netflix_lang::paths(LANG_CURRENT, 49), "the next cards: from the number loaded");
+                    ok(json!({"genres": {LANG_CURRENT.to_string(): {"su": {}}}}))
+                }
+            },
+        );
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.falcorCache = {};</script>", lang_graph(49)));
+        let f = Source::feed(&t.cat, NavPage::Languages, 10, 20).unwrap();
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (1, 0), "one GET, no Falcor request for the page");
+        let lang = f.lang.expect("the grid page");
+        assert_eq!(lang.items.len(), 49);
+        assert_eq!(lang.kinds.iter().map(|k| (k.id, k.languages.len())).collect::<Vec<_>>(), [(LANG_KINDS[0], 1), (LANG_KINDS[1], 1), (LANG_KINDS[2], 1)], "the unnamed language is not listed");
+        assert!(f.page.home.rows.is_empty() && f.genres.is_empty() && f.page.home.billboard.is_none());
+        let more = f.page.more.expect("49 cards: there may be more");
+        assert_eq!(netflix_lang::parse_cursor(&more), Some((LANG_CURRENT, 49)));
+        // A pick of a language: one request, the genre is the option's id.
+        let g = Source::genre_more(&t.cat, &netflix_lang::cursor(90000001, 0), 10, 20).unwrap();
+        assert_eq!(t.posts(), 1);
+        assert_eq!(g.home.rows.iter().map(|r| r.items.len()).sum::<usize>(), 1);
+        assert!(g.more.is_none(), "fewer cards than asked for: the end of the list");
+        // The cards after the first 49: one request, an empty answer.
+        let g = Source::genre_more(&t.cat, &more, 10, 20).unwrap();
+        assert_eq!(t.posts(), 2);
+        assert!(g.home.rows.is_empty() && g.more.is_none());
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("languages page items=49 kinds=3 options=3") && logs.contains("languages items=1 from=0"), "{logs}");
+        assert!(!logs.contains("lang0a") && !logs.contains("t0") && !logs.contains("107548") && !logs.contains("90000001"), "counts only: {logs}");
+    }
+
+    /// A page without a readable cache is an error (the page shows its error); a page without
+    /// genres has no menus and no cards.
+    #[test]
+    fn languages_page_errors() {
+        use crate::service::{NavPage, Source};
+        let t = fake(|_| panic!("no request"));
+        *t.page.lock().unwrap() = Some("<html>no cache</html>".into());
+        assert!(matches!(Source::feed(&t.cat, NavPage::Languages, 10, 20), Err(service::PageError::Failed(CatalogError::Parse(_)))));
+        *t.page.lock().unwrap() = Some("<script>netflix.falcorCache = {\"genres\":{}};</script>".into());
+        let f = Source::feed(&t.cat, NavPage::Languages, 10, 20).unwrap();
+        let lang = f.lang.unwrap();
+        assert!(lang.items.is_empty() && lang.kinds.is_empty() && f.page.more.is_none());
+    }
+
+    /// A page without a readable cache, and a page that is not 200, are errors (the page shows
+    /// its error), not empty rows.
+    #[test]
+    fn latest_page_errors() {
+        use crate::service::{NavPage, Source};
+        let t = fake(|_| panic!("no request"));
+        *t.page.lock().unwrap() = Some("<html>no cache</html>".into());
+        assert!(matches!(Source::feed(&t.cat, NavPage::New, 10, 20), Err(service::PageError::Failed(CatalogError::Parse(_)))));
+        // No `comingSoon`: a page without rows and without `more`.
+        *t.page.lock().unwrap() = Some("<script>netflix.falcorCache = {\"locos\":{}};</script>".into());
+        let f = Source::feed(&t.cat, NavPage::New, 10, 20).unwrap();
+        assert!(f.page.home.rows.is_empty() && f.page.more.is_none());
+    }
+
     #[test]
     fn continue_watching_row() {
         let t = fake(|p| {
@@ -6441,7 +7052,7 @@ mod tests {
             assert!(is_home(p), "only the home is asked for");
             ok(home_graph(LISTS))
         });
-        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My, NavPage::Languages]);
         assert_eq!(t.posts(), 0, "pages sends no request");
         let home = Source::home(&t.cat, 10, 20).unwrap();
         assert_eq!(t.posts(), 1);
@@ -7627,6 +8238,7 @@ mod tests {
             bookmark_s: None,
             credits_offset_s: None,
             intro_s: None,
+            recap_s: None,
             request_id: None,
             track_id: None,
             backdrop: None,
@@ -7975,5 +8587,18 @@ mod tests {
         for s in PRF.iter().chain(&["FAKEPRF", PIN, BAD_PIN, "Fake &", "Fake Kids", "Locked"]) {
             assert!(!all.contains(s), "{s} in {all}");
         }
+    }
+
+    /// UX-CARD-ART (REQ-UX-064): the version without a service badge; only a badged one as it is.
+    #[test]
+    fn pick_unbadged_versions() {
+        let img = |u: &str| Image { url: u.into(), width: 600, height: 160 };
+        let both = [(img("badged"), true), (img("plain"), false)];
+        assert_eq!(pick_unbadged(&both), Some(&img("plain")));
+        let both = [(img("plain"), false), (img("badged"), true)];
+        assert_eq!(pick_unbadged(&both), Some(&img("plain")));
+        let only = [(img("badged"), true)];
+        assert_eq!(pick_unbadged(&only), Some(&img("badged")));
+        assert_eq!(pick_unbadged(&[]), None);
     }
 }

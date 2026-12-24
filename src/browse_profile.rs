@@ -631,9 +631,14 @@ impl LoginWatch {
             if f.watch.as_ref().is_some_and(|w| !w.take_changed()) {
                 continue;
             }
-            let now = browse_relogin::mtime(&f.file);
+            // The time is read and compared with the own write under 1 lock (DEF-RELOGIN-POLL-RACE).
+            let (now, external) = crate::disney_auth::external_change(&f.file, f.mtime);
             if now != f.mtime {
                 f.mtime = now;
+                if !external {
+                    eprintln!("[relogin] service={} login file written by this program, skipped", s.name());
+                    continue;
+                }
                 out.push(*s);
             }
         }
@@ -674,6 +679,8 @@ pub enum Click {
     PinOk,
     PinCancel,
     Close,
+    /// The "設定" button: the app opens the settings screen (UX-MERGED-MODE).
+    Settings,
 }
 
 // Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`. Layout:
@@ -865,6 +872,15 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
         if resp.clicked() {
             click = Some(Click::Close);
         }
+        // The settings entry (UX-MERGED-MODE, REQ-MSV-070): right of the close button.
+        let g2 = painter.layout_no_wrap("設定（S）".to_string(), FontId::proportional(FONT_CLOSE), FG);
+        let r2 = Rect::from_center_size(Pos2::new(r.right() + 12.0 + (g2.size().x + 2.0 * CLOSE_PAD[1]) / 2.0, lay.close_y), Vec2::new(g2.size().x + 2.0 * CLOSE_PAD[1], CLOSE_H));
+        let resp2 = ui.interact(r2, egui::Id::unique("profile-settings"), Sense::click());
+        painter.rect_filled(r2, RADIUS_CLOSE, if resp2.hovered() { CLOSE_HOVER_BG } else { CLOSE_BG });
+        painter.galley(r2.center() - g2.size() / 2.0, g2, FG);
+        if resp2.clicked() {
+            click = Some(Click::Settings);
+        }
         if log {
             lines.push(("close".into(), format!("close={} radius={RADIUS_CLOSE} pad={},{} font={FONT_CLOSE} weight=400 color={} bg={} state={}", xywh(r), CLOSE_PAD[0], CLOSE_PAD[1], rgba(FG), rgba(bg), state(resp.hovered(), false))));
         }
@@ -926,6 +942,7 @@ pub fn click(p: &mut Profiles, c: Click) {
         Click::PinOk => p.pin_ok(),
         Click::PinCancel => p.pin_cancel(),
         Click::Close => p.close(),
+        Click::Settings => {}
     }
 }
 
@@ -1601,6 +1618,43 @@ mod tests {
         assert_eq!(w.poll(), vec![NF]);
         w.rebase(ServiceId::Netflix);
         assert!(w.poll().is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// TD-DSN-TOKEN-SELFWRITE: a token refresh by this program (`save_tokens`) is not a
+    /// replacement; a write by another program after it is.
+    #[test]
+    fn own_write_token_refresh_is_skipped() {
+        let file = login_file("own-write");
+        let tokens = |a: &str| crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new(a), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens("a1")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let mut w = LoginWatch::new([(ServiceId::Disney, file.clone())]);
+        assert!(w.poll().is_empty());
+        crate::disney_auth::save_tokens(&file, &tokens("a2")).unwrap();
+        assert!(crate::disney_auth::own_write(&file).is_some());
+        assert!(w.poll().is_empty(), "own write skipped");
+        touch(&file, 7);
+        assert_eq!(w.poll(), vec![ServiceId::Disney], "external write");
+        assert!(w.poll().is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    /// DEF-RELOGIN-POLL-RACE: without a `Watch`, `poll` skips this program's own write and
+    /// reports an external change of the time.
+    #[test]
+    fn poll_without_watch_uses_external_change() {
+        let file = login_file("poll-race");
+        let tokens = crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new("a"), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let mut w = LoginWatch::new([(ServiceId::Disney, file.clone())]);
+        crate::disney_auth::save_tokens(&file, &tokens).unwrap();
+        assert!(w.poll().is_empty(), "own write");
+        touch(&file, 9);
+        assert_eq!(w.poll(), vec![ServiceId::Disney], "external time");
         let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
     }
 

@@ -1,6 +1,6 @@
 # 交接改用 GitHub issue 與 PR
 
-從 2026-12-14 起，新任務的派工、回報、審查一律用 GitHub issue 與 PR（repo `wusung/omniplay`）。舊的 `handoff/*.md` 保留當歷史紀錄。切換前已經派出的任務照舊流程做完。
+從 2026-12-14 起，新任務的派工、回報、審查一律用 GitHub issue 與 PR（repo `omniplay-player/omniplay`）。舊的 `handoff/*.md` 保留當歷史紀錄。切換前已經派出的任務照舊流程做完。
 
 所有 issue、PR 操作都用 `tools/issue.py`，不要直接用 `gh issue`、`gh pr` 寫入。讀取可以直接用 `gh`。
 

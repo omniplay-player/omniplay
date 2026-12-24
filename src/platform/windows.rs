@@ -34,6 +34,7 @@ pub mod mfoverlay;
 pub mod mfplay;
 pub mod nfprobe;
 pub mod nfsession;
+pub mod selfupdate;
 use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {

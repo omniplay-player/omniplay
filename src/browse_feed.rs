@@ -1,6 +1,8 @@
 //! The 節目 and 電影 pages of a service that gives them as genre pages (UX-NAV-GENRE,
 //! REQ-UX-060 (1), `docs/design/UX-NAV-GENRE.md`): a top bar page (`NavPage::Shows`, `Movies`)
 //! with a billboard, rows that load more when the page is scrolled to its end, and the 類型 menu.
+//! The 最新熱門 page (`NavPage::New`, UX-NAV-NEW, `docs/design/UX-NAV-NEW.md`) is the same page
+//! without the billboard and without the 類型 menu: its feed has no genres.
 //!
 //! - The page is a tab of the home view as every top bar page (`browse_nav`). Its first reply is
 //!   `Source::feed` (`Job::Page`, `Reply::PageFeed`); the sections after it are `Source::genre_more`
@@ -29,11 +31,13 @@ pub struct Feed {
     pub genres: Vec<Subgenre>,
     /// The 類型 menu is open, with this item highlighted by the keyboard.
     pub menu: Option<usize>,
+    /// The page is the 按照語言瀏覽 grid page (UX-NAV-LANG, `netflix_lang`): its menus and cards.
+    pub lang: Option<crate::netflix_lang::LangState>,
 }
 
-/// The page `tab` is a genre feed page: the 節目 or 電影 tab.
+/// The page `tab` is a feed page: the 節目, 電影, 最新熱門 or 按照語言瀏覽 tab.
 pub fn is_feed_tab(tab: Option<NavPage>) -> bool {
-    matches!(tab, Some(NavPage::Shows | NavPage::Movies))
+    matches!(tab, Some(NavPage::Shows | NavPage::Movies | NavPage::New | NavPage::Languages))
 }
 
 impl Model {
@@ -42,6 +46,12 @@ impl Model {
     pub(crate) fn feed_done(&mut self, service: ServiceId, kind: NavPage, r: Result<FeedPage, PageError>, now: Instant) {
         let Some(since) = self.home.sections.iter().find(|s| s.service == service).map(|s| s.since) else { return };
         match r {
+            // The grid page (UX-NAV-LANG): its cards are made into rows by `lang_sync`.
+            Ok(f) if f.lang.is_some() => {
+                if let Some(l) = f.lang {
+                    self.lang_ready(service, f.page.more, l, now);
+                }
+            }
             Ok(f) => {
                 let was_empty = self.home.rows.is_empty();
                 let mut home = f.page.home;
@@ -52,7 +62,7 @@ impl Model {
                     sec.load = Load::Ready;
                 }
                 let (more, genres) = (f.page.more.is_some(), f.genres.len());
-                self.home.head.feeds.insert(service, Feed { more: f.page.more, busy: false, rank, genres: f.genres, menu: None });
+                self.home.head.feeds.insert(service, Feed { more: f.page.more, busy: false, rank, genres: f.genres, menu: None, lang: None });
                 if was_empty || !self.home.moved {
                     self.home.focus = 0;
                     self.scroll_to(0.0);
@@ -70,7 +80,7 @@ impl Model {
 
     /// Every frame of a genre feed page: when the rows in view reach the last row of a service
     /// that has more sections, ask for them (REQ-UX-060 (1)). One request for each service at a
-    /// time.
+    /// time. The 最新熱門 page asks only when its last row is in view (no row ahead).
     pub fn feed_check(&mut self, now: Instant) {
         let Some(kind) = self.nav.tab.filter(|k| is_feed_tab(Some(*k))) else { return };
         if self.page() != PageKind::Home || self.home.head.feeds.is_empty() {
@@ -78,10 +88,18 @@ impl Model {
         }
         let rows_in_view = (self.home.view_h / self.home.row_h.max(1.0)).ceil() as usize;
         let top = self.home.top;
+        // 最新熱門 (UX-NAV-NEW, REQ-UX-060 (4)): the rows after the page cache come when the page
+        // is scrolled until its last row shows, as the web page does; the first 4 rows alone do not
+        // ask. The other pages look one row ahead.
+        let layout = (kind == NavPage::New).then(|| crate::browse::home_layout(self));
         let mut asks = Vec::new();
         for (service, feed) in self.home.head.feeds.iter() {
             let end = self.home.rows.partition_point(|x| x.service <= *service);
-            if feed.busy || top + rows_in_view + 1 < end {
+            let in_view = match &layout {
+                Some(lay) => lay.iter().any(|&(l, y)| l == crate::browse::Line::Row(end.saturating_sub(1)) && y < self.home.scroll + self.home.view_h),
+                None => top + rows_in_view + 1 >= end,
+            };
+            if feed.busy || !in_view {
                 continue;
             }
             if let Some(more) = feed.more.clone() {
@@ -100,7 +118,10 @@ impl Model {
     /// The reply of `Source::genre_more` for page `kind`: its rows go under the rows of the
     /// service. A failure keeps the rows and stops asking (one log line). Runs with the state of
     /// the page as `self.home` (`with_tab`).
-    pub(crate) fn feed_more_done(&mut self, service: ServiceId, kind: NavPage, r: Result<GenrePage, PageError>, now: Instant) {
+    pub(crate) fn feed_more_done(&mut self, service: ServiceId, kind: NavPage, more: &crate::catalog::GenreMore, r: Result<GenrePage, PageError>, now: Instant) {
+        if kind == NavPage::Languages {
+            return self.lang_more_done(service, more, r, now);
+        }
         let Some(feed) = self.home.head.feeds.get_mut(&service) else { return };
         feed.busy = false;
         match r {
@@ -149,7 +170,7 @@ impl Model {
 
     /// The 類型 menu is open.
     pub fn feed_menu_open(&self) -> bool {
-        self.feed_menu().is_some()
+        self.feed_menu().is_some() || self.lang_menu_open()
     }
 
     /// The 類型 button (click): open the menu, or close it when it is open (REQ-UX-060 (1)).
@@ -166,7 +187,7 @@ impl Model {
 
     /// Close the 類型 menu (`via`: what closed it). True: it was open.
     pub fn feed_menu_close(&mut self, via: &str, now: Instant) -> bool {
-        let mut closed = false;
+        let mut closed = self.lang_menu_close(via, now);
         for f in self.home.head.feeds.values_mut() {
             closed |= f.menu.take().is_some();
         }
@@ -180,6 +201,9 @@ impl Model {
     /// the menu's.
     pub fn feed_menu_key(&mut self, dir: crate::browse::Dir, now: Instant) -> bool {
         use crate::browse::Dir;
+        if self.lang_menu_open() {
+            return self.lang_menu_key(dir, now);
+        }
         let Some((service, i)) = self.feed_menu() else { return false };
         let Some(feed) = self.home.head.feeds.get_mut(&service) else { return false };
         let n = feed.genres.len();
@@ -197,6 +221,9 @@ impl Model {
 
     /// `Enter` while the 類型 menu is open: open the page of the highlighted genre.
     pub fn feed_menu_enter(&mut self, now: Instant) {
+        if self.lang_menu_open() {
+            return self.lang_menu_enter(now);
+        }
         if let Some((service, i)) = self.feed_menu() {
             self.feed_menu_pick(service, i, now);
         }
@@ -367,7 +394,7 @@ mod tests {
         assert_eq!(m.home.head.feeds.len(), 1, "Disney+ has no feed");
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
         assert!(m.home.rows.iter().filter(|r| r.service == ServiceId::Netflix).all(|r| r.next.is_none()), "the rows of a genre page do not page");
-        assert_eq!(logged(&m, "page=shows ready"), 2, "{:?}", m.logs);
+        assert_eq!(logged(&m, "page=shows ready"), 1, "only the service shown is asked for: {:?}", m.logs);
         let log = m.logs.join("\n");
         assert!(log.contains("service=netflix rows=3 more=yes genres=3") && !log.contains("動作冒險"), "{log}");
         // 電影 is the other genre; its billboard is its own.
@@ -402,6 +429,65 @@ mod tests {
         assert!(m.home.head.feeds[&ServiceId::Netflix].more.is_none());
         assert_eq!(logged(&m, "page=shows more ready"), 2, "{:?}", m.logs);
         assert!(m.logs.iter().any(|l| l.contains("page=shows more ready rows=2 total=7")));
+    }
+
+    /// UX-NAV-NEW (REQ-UX-060 (2)): the 最新熱門 page is a feed page without a billboard and
+    /// without a 類型 menu. The page file `page-new.json` is the page; the first 4 rows of
+    /// `latest.json` are the page cache (one read, no `PageMore`), the other 2 come with one
+    /// request when the view reaches the last row. Disney+ has no such page.
+    #[test]
+    fn latest_page_is_a_feed_page_without_billboard_and_menu() {
+        let srcs = sources(netflix());
+        let (mut m, t) = open(&srcs, NavPage::New);
+        assert_eq!(names(&m, ServiceId::Netflix), ["本週新上架", "本週熱門", "即將上線", "大家都在看"], "the first 4 rows");
+        assert!(m.home.head.shown().is_none(), "no billboard");
+        let f = &m.home.head.feeds[&ServiceId::Netflix];
+        assert_eq!((f.genres.len(), f.more.is_some(), f.menu), (0, true, None), "no 類型 menu, more rows to come");
+        assert!(!m.feed_menu_open());
+        assert_eq!(logged(&m, "page=new ready"), 1, "{:?}", m.logs);
+        assert!(m.logs.iter().any(|l| l.contains("service=netflix rows=4 more=yes genres=0")), "{:?}", m.logs);
+        // The first 4 rows alone (the page cache) do not ask: the view has not reached the last row.
+        m.feed_check(t);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        // Scrolled to the last row: one request for the rest, then no more.
+        m.scroll_to(1000.0);
+        m.feed_check(t);
+        m.feed_check(t);
+        assert!(matches!(m.out.as_slice(), [(Job::PageMore { kind: NavPage::New, service: ServiceId::Netflix, .. }, _)]), "{:?}", m.out);
+        settle(&mut m, &srcs, t);
+        assert_eq!(names(&m, ServiceId::Netflix)[4..], ["下週開播", "搶先預告"]);
+        assert_eq!(m.home.rows[m.rows_of(ServiceId::Netflix)].iter().map(|r| r.row.rank).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        m.feed_check(t);
+        assert!(m.out.is_empty());
+        assert_eq!(logged(&m, "page=new more ready rows=2 total=6"), 1, "{:?}", m.logs);
+        let log = m.logs.join("\n");
+        assert!(!log.contains("本週") && !log.contains("locos"), "counts only: {log}");
+    }
+
+    /// Without `latest.json` the 最新熱門 page is the rows of its page file: no feed.
+    #[test]
+    fn latest_page_without_the_file_is_a_plain_page() {
+        let dir = std::env::temp_dir().join(format!("omniplay-uxnavnew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in std::fs::read_dir(fixtures()).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            if e.file_type().unwrap().is_file() && name.ends_with(".json") && name != "latest.json" {
+                std::fs::copy(e.path(), dir.join(&name)).unwrap();
+            }
+        }
+        assert!(dir.join("page-new.json").exists(), "the copy has the page file");
+        let mut nf = FakeSource::load(&dir).unwrap();
+        nf.delay = Duration::ZERO;
+        nf.fail.clear();
+        let srcs = sources(nf);
+        let (mut m, t) = open(&srcs, NavPage::New);
+        assert!(m.home.head.feeds.is_empty());
+        assert_eq!(names(&m, ServiceId::Netflix), ["本週新上架", "本週熱門"]);
+        m.feed_check(t);
+        assert!(m.out.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A failed request for more rows keeps the rows and stops asking (one log line, no more

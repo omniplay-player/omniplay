@@ -11,6 +11,26 @@
 4. commit：`git -C ~/Projects/netflix-linux-poc/netflix-linux-poc commit -m "pm: backlog" -- tasks/backlog.md`（新檔先 git add 該檔），在 Reply 區貼 `git log -1 --stat`。
 5. 通知 lead：`herdr agent prompt w1A:p8 "backlog 已建立，見 ~/Projects/netflix-linux-poc/netflix-linux-poc/tasks/backlog.md"`。
 
+## 現行分工（lead 決定 184，2026-12-24 起，正本 `docs/process/autoflow.md`）
+
+重啟後先讀：`tasks/inflight.md`、`gh issue list --label status:in-progress`、`--label status:review`、`gh pr list`、本檔。
+
+pm 的工作：
+
+1. 維護 `tasks/queue-local.md`、`tasks/queue-home.md` 的排序與狀態。
+   - 每個佇列保持 2 個以上 `ready`。少於 2 個時補項目。
+   - 0.x 的修正（release 分支要 pick 的）排在最前面。
+   - `ready` 的條件：issue 已開、內文齊全、前提滿足。
+2. 一般任務由 pm 照 REQ 的驗收條件寫 issue 內文（`AGENTS.md` 的派工內容範本），用 `tools/issue.py open <TaskID> --role swe --status pending --body-file <檔>` 開。Worktree、Assignee 寫「coordinator 派工時填」。PR 的通知對象寫 `--notify platform`。
+3. 下面的任務標「需 lead」，通知 lead 補技術段落：新的服務請求或協定；改到 DRM、license、MSL、登入資料；新增模組或相依套件；改到硬界線列出的行為。
+4. 缺 REQ 的項目通知 sa。sa 寫完 REQ 後自己改佇列的前提。
+5. Windows 專屬的 `X1-*` 後續任務，win-lead 可以自己寫 issue 內文，pm 登錄 backlog。
+6. 不變的工作：backlog 唯一登錄者、`docs/releases/next.md` 與 `docs/changelog.md`、依 qa 結果判定 Done／Redo／判定保留、rc 驗收計畫 `handoff/RC-vX.Y.Z-pm.md`、NF-OBS-NEXT 觀察批次。
+7. 派工改由 coordinator（本機）與 win-lead（home）做；審查與合併由 platform 處理。pm 收到派工通知時，在 backlog 記錄負責人與 issue。
+8. 新任務要合併前，記得加進 `next.md` 的目標任務行（`issue.py merge` 的放行條件）。
+9. CI 優先（lead 決定 191，`docs/process/autoflow.md` 第 4.4 節）：測試結果看 PR 的 CI。issue 內文要求 PR 內文貼 CI 的 run 連結與各 job 結果，不要求本機的完整 `cargo test --release` 輸出。本機只留帳號、租約、license、CDM 播放、看畫面聽聲音的實測。只改 Python 或 workflow 的 CI 任務排 py 名額。
+10. 派工避開同檔（lead 決定 192 第 4 點，`docs/process/autoflow.md` 第 4.5 節）：2 個項目改同一個主要檔案時不同時標 ready。後一個等前一個 review PASS 後從它的分支開工（決定 186），或排到後面。
+
 ## Reply
 backlog 已建立：~/Projects/netflix-linux-poc/netflix-linux-poc/tasks/backlog.md
 

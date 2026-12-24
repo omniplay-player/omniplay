@@ -1,0 +1,4 @@
+{"titles": [
+{"id": 89611, "kind": "movie", "title": "前情測試電影", "synopsis": "虛構的測試電影，用來檢查「略過前情提要」按鈕（UX-SKIP-RECAP-NF，REQ-UX-037）。前情提要在第 5～35 秒。", "year": 2026, "maturity": "普遍級", "runtime_s": 888, "recap_s": [5, 35], "poster": "posters/p03.png", "backdrop": "backdrops/b0.png"},
+{"id": 89612, "kind": "show", "title": "前情測試影集", "synopsis": "虛構的測試影集，用來檢查單集的「略過前情提要」按鈕（UX-SKIP-RECAP-NF，REQ-UX-037）。第 1 集的前情提要在第 5～35 秒，片頭在第 10～40 秒，兩者重疊的位置只顯示「跳過片頭」。第 2 集只有前情提要。第 3 集兩者都沒有。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p05.png", "backdrop": "backdrops/b1.png", "seasons": [{"id": 89662, "number": 1, "short_name": "第 1 季", "episodes": [{"id": 89612101, "number": 1, "title": "第 1 集：片頭與前情提要重疊", "runtime_s": 888, "intro_s": [10, 40], "recap_s": [5, 35]}, {"id": 89612102, "number": 2, "title": "第 2 集：只有前情提要", "runtime_s": 888, "recap_s": [5, 35]}, {"id": 89612103, "number": 3, "title": "第 3 集：都沒有", "runtime_s": 888}]}]}
+]}

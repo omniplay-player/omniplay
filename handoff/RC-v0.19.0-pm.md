@@ -32,7 +32,7 @@
 
 | 任務 | issue | 狀態 | 項目 |
 |---|---|---|---|
-| UX-DETAIL-ANIM | #537 | Merged | 照 `docs/qa/UX-DETAIL-ANIM.md`（main PASS）：詳細頁開啟、關閉的轉場 |
+| UX-DETAIL-ANIM | #537 | Done | 照 `docs/qa/UX-DETAIL-ANIM.md`（main PASS）：詳細頁開啟、關閉的轉場 |
 | DEF-HOME-UPDATEPAGE | #543 | Done | 照 `docs/qa/DEF-HOME-UPDATEPAGE.md`：UpdatePage 失敗時 log 印錯誤種類。範圍只到 log（第 1 步） |
 | UX-NAV-GENRE | #566 | Done | 含修正 R2。(8) 節目頁、電影頁用 Netflix，不播放。其他項目照 `docs/qa/UX-NAV-GENRE.md` |
 | TD-HOOK-RM-VAR | #551 | Done | 照 `docs/qa/TD-HOOK-RM-VAR.md`（main PASS）。只有工具，在最終 rc 的 commit 確認 hook 行為相同 |
@@ -40,9 +40,9 @@
 | TD-VTT-TSMAP-LOG | #540 | Done | 照 `docs/qa/TD-VTT-TSMAP-LOG.md`（main PASS）：字幕表頭與前 3 句時間的 log |
 | UX-NOTIFY | #555 | Done | 照 `docs/qa/UX-NOTIFY.md`（main PASS，假資料與 Netflix 滑鼠操作）。報告加 rc 的版本行 |
 | DSN-AUDIO-PREF | #559 | Done | 含修正 R2。CLI 路徑也要有預設音軌的 log（rc.1 前的 FAIL 項目）。Disney+ 實測要租約 |
-| DEF-DSN-NOPLAYBACK | #567 | Merged | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`（選沒有超過 `EXT-X-MAP` 上限的片）。browse 執行中重新登入後也能播：qa 通知 lead，lead 開 pane 讓使用者在 browse 執行中跑 `omniplay login disney --from-browser`，qa 再播 1 次 |
+| DEF-DSN-NOPLAYBACK | #567 | Done | Disney+ 從首頁卡片播放成功，不出現 `[play] NoPlayback`（選沒有超過 `EXT-X-MAP` 上限的片）。browse 執行中重新登入後也能播：qa 通知 lead，lead 開 pane 讓使用者在 browse 執行中跑 `omniplay login disney --from-browser`，qa 再播 1 次 |
 | TD-DSN-REFRESH-LOG | #568 | Done | 照 issue 的驗收條件：Disney+ token 更新的 log |
-| DEF-DSN-IDENTITY-REFRESH | #569 | Merged | 照 issue 與 REQ-MSV-040～043：身分更新後狀態正確 |
+| DEF-DSN-IDENTITY-REFRESH | #569 | Done | 照 issue 與 REQ-MSV-040～043：身分更新後狀態正確 |
 
 ## 4. pm 的判定
 
@@ -77,3 +77,6 @@
     3. DEF-DSN-IDENTITY-REFRESH：第 1～5、7 點。和 2 同一次登入，lead 重排。
     4. X1-windows-play：win-lead 用 rc.4 在 home 實測（17:00～22:00 以外）。
   - promote 前還要：TD-RELEASE-WIN-LEGACY（#647，PR #650）合併、changelog 的 v0.19.0 段落（4 個都 Done 後 pm 寫）。
+- 2026-12-24 lead 判讀（`wt/lead-build/rc0190-rc4-lead.md`）：DEF-DSN-NOPLAYBACK (1)、DEF-DSN-IDENTITY-REFRESH 第 1～5、7 點、UX-DETAIL-ANIM (6) 不擋 promote。pm 判定 Done 附例外，列在 changelog v0.19.0 的「未驗證的項目」。重測結果之後補在 qa 報告，不重出 rc。
+  - changelog 的 v0.19.0 段落已寫入。
+  - promote 只剩 2 項：X1-windows-play（win-lead 用 rc.4 驗收，22:00 以後或明天 17:00 前）、#650（TD-RELEASE-WIN-LEGACY）合併。2 項都好了 pm 通知 platform-merge promote。

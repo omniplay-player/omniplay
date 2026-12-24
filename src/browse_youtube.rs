@@ -1206,7 +1206,8 @@ mod tests {
         assert_eq!(ids(&y, &Sec::Home), want);
         let c = &y.cards_of(&Sec::Home)[0];
         assert_eq!((c.title.as_str(), c.channel.as_str(), c.length_secs > 0), ("三十分鐘做完的夜市小吃", "夜市料理研究室", true));
-        assert!(c.thumbnail.ends_with("backdrops/b1.png") && c.thumbnail.starts_with('/'), "a file of the directory");
+        let t = Path::new(&c.thumbnail);
+        assert!(t.is_absolute() && t.ends_with(Path::new("backdrops").join("b1.png")), "a file of the directory");
     }
 
     /// REQ-YT-062: views and age follow the answer; a card without them shows neither.

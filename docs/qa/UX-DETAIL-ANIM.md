@@ -11,7 +11,10 @@
 - 指令：主 tree 的 `tools/headless.sh` 加 `browse --fake <ac9e90d1 的 tests/fixtures/browse>`。每次執行都設暫時的 `HOME` 與 XDG 變數，加 `NFVIEW_UI_LAYOUT=1`、`OMNIPLAY_NO_AUDIO=1`。
 - 操作：用 `NFVIEW_UI_SCRIPT`。選設定檔後，滑鼠停在「繼續觀看」排第 2 張卡片（row 0 col 1），展開後操作。
 - 展開卡片的矩形：`card=227,363,341,357`。展開鍵 `info=513,570,38,38`。原本卡片的矩形：x 283.4（48＋235.4），寬 227.4，高 127.9，y 486。詳細頁的矩形：`182,112,917,608`。
-- 數值用 1 個 Python 程式從 `[ui] detail anim` 行計算：第 1 行、最後 1 行、`ms` 範圍、相鄰 2 行的最大間隔、`w` 是否只增加、中心的偏移，以及 `ms` 約 150 時的 `w` 進度和 `cubic-bezier(0.25, 0.1, 0.35, 1)` 的差。
+- 數值用 1 個 Python 程式從 `[ui] detail anim` 行計算：
+  - 第 1 行、最後 1 行、`ms` 範圍。
+  - 相鄰 2 行的最大間隔、`w` 是否只增加、中心的偏移。
+  - `ms` 約 150 時，`w` 的進度和 `cubic-bezier(0.25, 0.1, 0.35, 1)` 的差。
 
 ## 結果
 

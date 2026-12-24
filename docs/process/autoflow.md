@@ -198,12 +198,17 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 
 | 機器 | 做什麼 | 不做什麼 | 名額 | 誰派 |
 |---|---|---|---|---|
-| 本機 | 常駐角色、qa 的真實播放、需要 CDM 或帳號的 swe、design（`tools/headless.sh`） | — | cargo 2、py 2 | coordinator |
-| home（Windows） | Windows 線的開發與實機驗收。本機負載高時，不需要 CDM、帳號的 py、文件、CI workflow 任務也派到這裡 | 不 build linux-gnu | 4，保持用滿 | win-lead |
+| 本機（本機線） | 常駐角色；Linux 專屬的工作：Widevine CDM、Wayland、PipeWire、Linux 播放與驗收、Disney+ 播放修正、需要 Linux 帳號實測的項目 | — | cargo 2、py 另計 2 | coordinator |
+| home（home 線） | Windows 線全部；跨平台的工作：UI（design-N）、合併模式、資料解析、py 工具、文件、CI workflow | 不 build linux-gnu | 4，保持用滿 | win-lead |
 | winni（Windows，別人的電腦） | 只做 Windows 版驗收：安裝 CI 產出的 zip、`--fake`、租約下的實機播放 | 不裝 cargo、claude 或其他開發工具；可用記憶體少於 4 GB 時不執行 | — | win-lead |
 
 1. **mxl、x1：** 不使用。mxl 上 coordinator 先前裝的 rustup 與 clone 留著不動，不再派工、不再安裝。要恢復使用時由使用者決定，lead 再寫分工。
 2. **佇列：** `tasks/queue-local.md` 不用「機器」欄的 `mxl`。可以在 home 做的項目照決定 189 排進 `tasks/queue-home.md`。
 3. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
-4. **home 名額用滿：** queue-home 的 `ready` 少於 4 項時，pm 從本機佇列移跨平台的任務過去。跨平台是指不需要 Linux 的 CDM、Wayland、PipeWire，也不需要帳號的任務：UI（design-N，例如 UX-MERGED-*）、py、文件、CI workflow。win-lead 的名額一空就從 queue-home 補，不等通知。
+4. **home 名額用滿：** queue-home 的 `ready` 少於 4 項時，pm 把跨平台的任務排進 queue-home（決定 195 起新任務直接分流）。跨平台是指不需要 Linux 的 CDM、Wayland、PipeWire，也不需要帳號的任務：UI（design-N，例如 UX-MERGED-*）、py、文件、CI workflow。win-lead 的名額一空就從 queue-home 補，不等通知。
 5. **home 播 Netflix 時：** 只停會和播放搶 GPU 或開視窗的工作（headless 截圖、其他播放、GPU 測試）。不開視窗的工作（編輯、`cargo check`、build、單元測試）照常跑，build 用低優先權（PowerShell `Start-Process -Priority BelowNormal` 或等同的做法）。不要整個 swe 都停。
+6. **2 條線並行（決定 195）：** 本機線與 home 線同時開工，各自用滿名額。
+   - 佇列：本機線用 `tasks/queue-local.md`，home 線用 `tasks/queue-home.md`。pm 依「需不需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）」分流新任務。需要的進本機線，其他進 home 線。
+   - 每條線的 `ready` 不少於名額數（本機 cargo 2 加 py 2，home 4）。
+   - 同一個檔案不給 2 條線同時改。pm 分流時在佇列的「主要檔案」欄寫出主要檔案（例如 `src/browse.rs`），有線在改的檔案，另一條線的任務排在後面，或改用決定 186 從前一個的分支開工。
+   - 一條線因為租約、審查或實機時段卡住時，另一條線照常跑，不互等。

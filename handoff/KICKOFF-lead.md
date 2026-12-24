@@ -3434,3 +3434,7 @@ mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、�
 **決定 194 補充 2（2026-12-24，使用者指示）：只用 home，mxl 與 x1 先不用**
 
 撤回 mxl、x1 的分工（含補充 1 的 GitHub 取回流程）。遠端工作維持在 home，4 個名額用滿；本機負載高時，py、文件、CI workflow 任務也派 home。winni 照舊只做 Windows 驗收。mxl 已裝的 rustup 與 clone 留著不動，不再派工。TD-AGENT-TAB-MACHINE 取消。autoflow 第 9 節已改寫。
+
+**決定 195：本機線與 home 線並行（2026-12-24，使用者指示）**
+
+2 條線同時開工、各自用滿名額。本機線：Linux 專屬（Widevine CDM、Wayland、PipeWire、Linux 播放與驗收、Disney+ 播放修正、需要 Linux 帳號實測），cargo 2、py 另計。home 線：Windows 線全部與跨平台（UI、合併模式、資料解析、py 工具、文件、CI），4 個名額，win-lead 自己派。各用自己的佇列，pm 依「需不需要 Linux」分流，每條線 ready 不少於名額數。同一個檔案不給 2 條線同時改（佇列加「主要檔案」欄）。一條線卡住時另一條線照常跑。寫在 autoflow 第 9 節第 6 點。qa 的驗收（含 UI 的假資料驗收）仍在本機。

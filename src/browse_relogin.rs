@@ -121,10 +121,10 @@ impl Watch {
                 if s.load(Ordering::SeqCst) {
                     return;
                 }
-                let now = mtime(&file);
+                let (now, external) = crate::disney_auth::external_change(&file, last);
                 if now != last {
                     last = now;
-                    if now.is_some() && now == crate::disney_auth::own_write(&file) {
+                    if !external {
                         continue;
                     }
                     eprintln!("[relogin] service={} login file changed", service.name());
@@ -307,6 +307,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DEF-TEST-RELOGIN-WATCH: many own writes against a 1 ms check never count as a change.
+    #[test]
+    fn watch_own_write_stress() {
+        let dir = std::env::temp_dir().join(format!("omniplay-own-write-stress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("login.json");
+        let tokens = |a: &str| crate::disney_auth::Tokens { access: crate::disney_auth::Secret::new(a), refresh: crate::disney_auth::Secret::new("r"), expires_at: 1 };
+        crate::disney_auth::save_tokens(&file, &tokens("a0")).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w2 = wakes.clone();
+        let watch = Watch::start(ServiceId::Disney, file.clone(), Duration::from_millis(1), Arc::new(move || {
+            w2.fetch_add(1, Ordering::SeqCst);
+        }));
+        for i in 0..200 {
+            crate::disney_auth::save_tokens(&file, &tokens(&format!("a{i}"))).unwrap();
+            assert!(!watch.take_changed(), "own write {i}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!watch.take_changed(), "own write, after");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
         drop(watch);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 16:35（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 16:40（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -16,7 +16,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | 已開 PR，待 platform 審查（高風險：登入） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
 | 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已開 PR，待 platform 審查 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
 | 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
-| 本機 | w1A:pVJ | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | — | 開發中（基底 origin/main） | a21df067-8228-4c70-8bfa-021c911eca03 |
+| 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |
 | 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | 已開 PR，待 platform 審查 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |
 | 本機 | w1A:pVM | swe-286 | UX-SKIP-NF | #619 | — | 開發中（基底 origin/main） | d0434727-243e-4182-add7-44292353bf04 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |

@@ -59,11 +59,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | PR #711 review PASS（head 1ede4bb8）。0.21.0，切線後排 #705 之後合併 | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
-| 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
-| 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
+| 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | PR #701（design-314）：使用者已送出表單（決定 199），補結果檔名後重審 | #699 | — |
+| 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | blocked：sa 依決定 199 寫 REQ。之後從 `origin/Y-CATALOG` 開工（#711 PASS，決定 186），派 design。0.21.0 | 待開 | 決定 199、REQ |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
+| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | blocked：sa 的 REQ、第 58 列 Y-UI PASS、第 63 列 Y-CATALOG-NEXT PASS。開工分支派前請 lead 確認 | 待開 | Y-UI、Y-CATALOG-NEXT |
+| 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | blocked：sa 的 REQ、lead 的技術段落（需 lead）。從 `origin/Y-CATALOG` 開工 | 待開 | Y-CATALOG（PASS） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -130,3 +132,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：補正上一行。UX-WINDOW-STATE #688（第 50 列）的前提已滿足，ready，基底 `origin/DEF-CARD-RELOGIN-LATE`。本機 cargo ready 1 項。
 2026-12-25 pm（lead `yt-next-steps.md` 第 1 節）：#707 PASS，Y-PLAY-WIRE #709 ready（基底 origin/Y-PLAY 加 merge origin/Y-PLAY-SABR）。UX-WINDOW-STATE 派 swe-340。本機 cargo 1/2，ready 1 項（第 61 列）。
 2026-12-25 pm：#711 PASS。本機 cargo 的 Linux 專屬 ready 0 項。等切線合併的 Y 系列：#705 → #708、#711；#707；#713 審查中。
+2026-12-25 pm（決定 199）：Y-UI 改成 V2 格狀與獨立分頁，另拆 Y-UI-WATCH（第 62 列）與 Y-CATALOG-NEXT（第 63 列）。3 項都等 sa 的 REQ；Y-CATALOG-NEXT 另等 lead 的技術段落。

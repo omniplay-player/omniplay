@@ -2,7 +2,7 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-remote 是 GitHub public repo `wusung/omniplay`，PR 有 linux 與 windows CI。測試結果看 PR 的 CI（決定 191，`docs/process/autoflow.md` 第 4.4 節）。swe、design 在自己的 worktree 只跑 `cargo check`、clippy、自己模組的單一測試。合併由 platform 在主 tree 執行。
+remote 是 GitHub public repo `wusung/omniplay`，PR 有 linux 與 windows CI。測試結果看 PR 的 CI（決定 191，`docs/process/autoflow.md` 第 4.4 節）。swe、design 在自己的 worktree 只跑 `cargo check`、clippy、自己模組的單一測試。合併由 platform-merge 在主 tree 執行（決定 192）。
 
 分工、佇列、派工、審查與租約的正本是 `docs/process/autoflow.md`（lead 決定 184）。本檔和它有出入時，以它為準。
 
@@ -17,7 +17,8 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、維護 `tasks/queue-local.md` 與 `tasks/queue-home.md` 的排序與狀態、照 REQ 寫一般任務的 issue 內文、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
 | triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
-| platform | `w1A:pC` | `nf-platform` | 收 PR 通知、開審查 tab、處理判定、合併 main 後用 range-diff 重審、review PASS 且 head 的 CI 通過後在主 tree 合併（決定 191）、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107） | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
+| platform | `w1A:pC` | `nf-platform` | 審查（決定 192）：收 PR 通知、查衝突與 CI、開審查 tab、處理判定、FAIL 退回、重審比對（review 後只多 1 個乾淨的合併 main commit 不重審，其他先用 `tools/rereview.py`）。PASS 後 prompt platform-merge「PR #N PASS，head <sha>」 | 不改功能程式碼、不合併、不 push |
+| platform-merge | `w1A:pX3` | `nf-platform-merge` | 合併（決定 192）：review PASS 且 head 的 CI 通過後用 `tools/issue.py merge` 在主 tree 合併（決定 191）、push、pick、`tools/release.py`（cut、rc、promote）、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107）。KICKOFF 是 `handoff/KICKOFF-platform-merge.md` | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
 | qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約 | 不改程式碼 |
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。完整測試看 PR 的 CI（決定 191） | 不碰主 tree、不合併、不播 Netflix、本機不跑完整 `cargo test --release` 與 release build |
 | design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。要看畫面時才 debug build（`tools/headless.sh`） | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼、本機不跑完整 `cargo test --release` 與 release build |
@@ -27,9 +28,10 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 - design-N 和 swe 共用同一組名額（本機 2 個、home 2 個，合計 4 個）。UI/UX 任務（UX-*、TD-UI-*）一律派給 design-N，不派給 swe。worktree 是 `../wt/<TaskID>-design-<N>/`，流程和 swe 相同：PR、review、platform 合併、qa。designer 依 qa 的網頁版觀察紀錄設計。需求分工：sa 寫行為與驗收條件，designer 寫版面與樣式。硬界線不變。不用服務的品牌配色、標誌、專用字型。測試視窗一律用 `tools/headless.sh`（coordinator 決定，2026-12-17，使用者要求「UI/UX 由獨立的 designer 規畫實作」）。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
 - 名額保持用滿：本機由 coordinator、home 由 win-lead，依 `tasks/queue-local.md`、`tasks/queue-home.md` 的順序派 `ready` 的項目。pm 讓每個佇列保持 2 個以上 `ready`。`py` 任務（只改 Python 或文件）不佔 cargo 名額，本機最多同時 2 個。
+- 派工避開同檔（決定 192，autoflow 第 4.5 節第 4 點）：2 個 ready 項目改同一個主要檔案時不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。
 - 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
-- 出版（cut、rc、promote）由 pm、platform、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc（使用者要求）。規則見 `docs/workflow/release.md` 的「自主出版」。
+- 出版（cut、rc、promote）由 pm、platform-merge、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc（使用者要求）。規則見 `docs/workflow/release.md` 的「自主出版」。
 
 ## 流程
 
@@ -37,7 +39,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 ```
 sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree、tab）→ swe-N／design-N（commit、PR --notify platform）
-  → platform 開 review → PASS → platform（issue.py merge：head 的 CI 通過後合併、push）→ qa（實測）→ pm（Done／Redo）
+  → platform 開 review → PASS → platform-merge（issue.py merge：head 的 CI 通過後合併、push）→ qa（實測）→ pm（Done／Redo）
                        → FAIL → platform 在 issue 留言退回，用 --resume 開回作者的 tab
 ```
 
@@ -49,7 +51,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify platform`，開 PR 並通知 platform。證據是 CI 的 run 連結與各 job 結果（`gh pr checks`），不貼本機完整測試的輸出（決定 191）。之後 coordinator 用 `tools/agent_close.py` 關 tab，worktree 保留。
 7. platform 查衝突與 CI。有衝突時退回作者合併 main。CI 過、沒有衝突時，platform 在 issue 留 `--status review`，開 review tab：`python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。cwd 一定要是主 tree。高風險 PR 先請 lead 寫審查重點。review 用 `gh pr diff` 審查，測試結果引用 CI，不在本機重跑（決定 191）。判定用 1 個單獨的指令送出，內文走標準輸入：`tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。review tab 沒有 Write 工具，不先寫判定檔。判定送出後 platform 立刻關 review tab。
 8. 判定 FAIL：platform 在 issue 留言寫要修的項目，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。swe 修完再執行一次 `issue.py pr`，同一個 PR 會更新。作者合併 main 後的重審，platform 先用 range-diff 比對（`docs/process/autoflow.md` 第 4.1 節）。
-9. 判定 PASS 且在目標任務行：platform 執行 `tools/issue.py merge <PR>`：PR head 已含最新 main 且這個 head 的 CI 通過時直接合併；否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併（決定 191，autoflow 第 4.4 節第 4 點）。合併後 push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），通知 qa 與 pm。失敗時不合併，在 issue 留言並通知作者。 只有機械式衝突時，platform 自己解，不退回 swe。範圍只有 5 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，CI 的 clippy 沒有 `unused import` 警告才算解完）、同一個結構初始值或結構定義的欄位清單 2 邊各新增不同欄位（只新增、沒有刪除或改值時才算；取聯集，加在原本加的位置，不重排其他欄位；合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位，決定 187）。在 `../wt/platform-merge` 把 main 合併進功能分支，`cargo check` 通過後 push 功能分支，等 CI 通過才合併。regress 只在改到播放、解碼、CDM 路徑時本機跑（決定 191）。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充（第 5 種見決定 187，`handoff/KICKOFF-lead.md`）。
+9. 判定 PASS 且在目標任務行：platform prompt platform-merge「PR #N PASS，head <sha>」，platform-merge 執行 `tools/issue.py merge <PR>`（決定 192）：PR head 已含最新 main 且這個 head 的 CI 通過時直接合併；否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併（決定 191，autoflow 第 4.4 節第 4 點）。合併後 push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），通知 qa 與 pm。失敗時不合併，在 issue 留言並通知作者。 只有機械式衝突時，platform-merge 自己解，不退回 swe。範圍只有 5 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，CI 的 clippy 沒有 `unused import` 警告才算解完）、同一個結構初始值或結構定義的欄位清單 2 邊各新增不同欄位（只新增、沒有刪除或改值時才算；取聯集，加在原本加的位置，不重排其他欄位；合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位，決定 187）。在 `../wt/platform-merge` 把 main 合併進功能分支，`cargo check` 通過後 push 功能分支，等 CI 通過才合併。regress 只在改到播放、解碼、CDM 路徑時本機跑（決定 191）。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充（第 5 種見決定 187，`handoff/KICKOFF-lead.md`）。
 10. qa 依 issue 的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，在 issue 留言結果並通知 pm。
 11. pm 判定 Done 或 Redo，更新 backlog。Redo 時 pm 重新開啟 issue，排回佇列。
 
@@ -66,7 +68,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 規則正本是 `docs/workflow/release.md`，工具是 `tools/release.py`。重點：
 
 - 功能版從 main 切 `release/vX.Y.0` 一次，切下去就凍結。修正先進 main，再 cherry-pick 到 release 分支。
-- 候選版 `vX.Y.Z-rc.N` 由 platform 用 `tools/release.py rc` 出。qa 用 `~/.local/bin/omniplay-rc` 實測。
+- 候選版 `vX.Y.Z-rc.N` 由 platform-merge 用 `tools/release.py rc` 出（決定 192）。qa 用 `~/.local/bin/omniplay-rc` 實測。
 - 正式版 `vX.Y.Z` 打在最新 rc 的同一個 commit。條件：每個任務都有對這個 rc 的 qa 報告與 pm 判定，changelog 有該版段落。
 - 版號計畫 `docs/releases/next.md` 與 `docs/changelog.md` 只由 pm 修改。
 
@@ -119,8 +121,8 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。
   - 例外（只有 1 次）：公開 repo 前的去識別化。platform 用 `git filter-repo` 改寫所有分支與 tag，再強制 push。順序與範圍見 lead 決定 116（`handoff/KICKOFF-lead.md`）。這次做完後，改寫歷史與強制 push 仍然禁止。
-- push：只有 platform 可以執行。main 在合併、build、test 都通過後執行 `git push origin main`。release 分支與 `v*` tag 只經 `tools/release.py` push。其他角色不 push。
+- push：只有 platform-merge 可以執行（決定 192）。main 在合併、build、test 都通過後執行 `git push origin main`。release 分支與 `v*` tag 只經 `tools/release.py` push。其他角色不 push。
 - 交接單不清楚時，在 Reply 區寫 `Needs Clarification` 並列出缺少的資訊，再通知派工方。不要猜。
 - 通知別的角色：`herdr agent prompt <pane> "<TaskID> <狀態>，見 <檔案絕對路徑>"`。內容寫在檔案裡，prompt 只放一句。不要 prompt 自己的 pane。
-- 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform 執行。
+- 主 tree 的 commit 只提交自己的檔案。backlog 只由 pm commit，需求只由 sa commit，合併只由 platform-merge 執行。
 - 效能量測用 `tools/measure.sh`，pattern 用 `^` 開頭，例如 `'^\./target/release/omniplay test-video'`。

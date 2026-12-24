@@ -22,6 +22,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約 | 不改程式碼 |
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。完整測試看 PR 的 CI（決定 191） | 不碰主 tree、不合併、不播 Netflix、本機不跑完整 `cargo test --release` 與 release build |
 | design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。要看畫面時才 debug build（`tools/headless.sh`） | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼、本機不跑完整 `cargo test --release` 與 release build |
+| designer（示意稿） | 臨時 tab | `design-N` | UI 示意稿（mockup）專用（決定 198，`docs/process/autoflow.md` 第 3.3 節）。coordinator 在本機開，worktree 照 design 的規則。tab 內用 `/frontend-design:frontend-design` skill 做示意稿。多版本要有版面上的實質差異，每版附 1 句取捨說明。頁面有 mockup-confirm 確認表單，做完直接 `xdg-open` 開給使用者。使用者送出表單後開 PR，結果交 sa 寫 REQ。只有文件，不佔 cargo 名額 | 不改程式碼、不用任何服務的商標、標誌、品牌配色與專用字型、示意稿確認前不實作對應的 UI |
 | review | 臨時 tab `review` | `nf-review` | 由 platform 開。只讀審查一個 PR 的 diff，用 `tools/issue.py review` 寫判定 | 不改程式碼、不合併 |
 
 - swe 與 design 分 2 條線並行（決定 195，`docs/process/autoflow.md` 第 9 節第 6 點）：本機線做 Linux 專屬的任務（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測），cargo 2 個加 py 2 個，coordinator 派；home 線做 Windows 與跨平台的任務，4 個，win-lead 派。home 用自己的 token（使用者決定，lead 決定 168，90ec0aec，取代決定 85）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。

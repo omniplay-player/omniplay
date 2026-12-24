@@ -25,10 +25,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
-| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
+| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：本機線的 DEF-WIN-PKG-DEMO（#687）review PASS 後從 `origin/DEF-WIN-PKG-DEMO` 開工（同改 `build.yml` 的 windows job；它本身從 #679 的分支開工） | #673 | #687 PASS |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | blocked：技術段落已齊。#684（UX-MERGED-LIST，本機線）同改 `browse_details.rs`、`browse.rs`、`gen-disney.py`，review PASS 後從 `origin/UX-MERGED-LIST` 開工（決定 192 第 4 點）。0.21.0 | #686 | #684 PASS |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
+| 25 | UX-WINDOW-STATE | design | 設定檔讀寫、視窗狀態（待 sa 的 REQ 與 lead 的 Scope） | blocked：sa 寫 REQ。跨平台部分排 home 線，Wayland 實測排本機線。0.21.0 | 待開 | REQ |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

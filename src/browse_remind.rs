@@ -82,7 +82,7 @@ impl Model {
     /// The bell of the billboard on the page. None: no bell there.
     pub fn billboard_remind(&self) -> Option<RemindButton> {
         let (service, b) = self.home.head.shown()?;
-        self.remind_of(&TitleKey::new(service, b.item.id.clone()), b.playable, None)
+        self.remind_of(&TitleKey::new(service, b.item.id.clone()), b.playable, b.in_remind_list)
     }
 
     /// A press of the bell of `item` (`via`: `details` or `billboard`): set the reminder, or take

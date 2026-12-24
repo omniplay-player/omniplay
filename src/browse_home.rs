@@ -2559,6 +2559,25 @@ mod tests {
         assert_eq!(m.home.head.buttons(), [BbButton::Play, BbButton::Info]);
     }
 
+    /// REQ-UX-082 (UX-REMIND-BILLBOARD): the bell of the billboard starts as `inRemindMeList`
+    /// says; false or no field: 提醒我.
+    #[test]
+    fn billboard_remind_first_state() {
+        for (name, label) in [("not_playable_remind_on", crate::browse_remind::REMIND_ON), ("not_playable_remind_off", crate::browse_remind::REMIND_ADD), ("not_playable", crate::browse_remind::REMIND_ADD)] {
+            let f = variant(name);
+            let (mut m, t) = ready(&f);
+            m.home.head.remind.insert(ServiceId::Netflix);
+            m.reminders.supported.insert(ServiceId::Netflix);
+            assert_eq!(m.billboard_remind().unwrap().label(), label, "{name}");
+            if name == "not_playable_remind_on" {
+                // A press takes the reminder off.
+                m.billboard_press(BbButton::Remind, t);
+                m.billboard_press(BbButton::Remind, t);
+                assert!(matches!(m.out.as_slice(), [(Job::Remind { add: false, .. }, _)]), "{:?}", m.out);
+            }
+        }
+    }
+
     /// A title that is not out yet (`playable == Some(false)`): 更多資訊 only; the focus and
     /// `Enter` stay on it; no play request.
     #[test]
@@ -2649,7 +2668,7 @@ mod tests {
         let f = fake();
         let (mut m, t) = ready(&f);
         let show = f.home(5, 5).unwrap().rows.iter().flat_map(|r| r.items.clone()).find(|i| i.kind == Kind::Show).unwrap();
-        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None });
+        m.home.head.billboards.insert(ServiceId::Netflix, Billboard { item: show.clone(), synopsis: String::new(), backdrop: None, playable: None, in_remind_list: None });
         m.billboard_press(BbButton::Play, t);
         // Details first, then seasons and episodes: the play comes with the episodes.
         let mut seen_details_without_play = false;

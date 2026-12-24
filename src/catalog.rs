@@ -178,6 +178,9 @@ pub struct Billboard {
     /// Falcor `availability.isPlayable` (DEF-BILLBOARD-UNAVAILABLE). `Some(false)`: not out yet,
     /// the billboard has 更多資訊 only. None: not given.
     pub playable: Option<bool>,
+    /// Falcor `inRemindMeList` (UX-REMIND-BILLBOARD, REQ-UX-082): the first state of the bell.
+    /// None: not given, taken as not set.
+    pub in_remind_list: Option<bool>,
 }
 
 /// Falcor `availability` of a video (`availability`).
@@ -1090,7 +1093,7 @@ impl Catalog {
         if let Some(a) = a.as_ref().filter(|a| !a.playable) {
             (self.log)(&format!("[catalog] billboard: not playable cause={}", cause_name(a.cause.as_deref())));
         }
-        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable) }))
+        Some(Box::new(Billboard { item, synopsis: str_field(g, v, "synopsis"), backdrop: image(g, v, "boxarts", BACKDROP), playable: a.map(|a| a.playable), in_remind_list: field(g, v, "inRemindMeList").and_then(flag_value) }))
     }
 
     /// Falcor `videos` of `ids` (title fields, poster) and of `billboard` (also synopsis,
@@ -1108,6 +1111,7 @@ impl Catalog {
             paths.push(json!(["videos", [b.to_string()], "synopsis"]));
             paths.push(json!(["videos", [b.to_string()], "boxarts", BACKDROP.0, "jpg"]));
             paths.push(json!(["videos", [b.to_string()], "availability"]));
+            paths.push(json!(["videos", [b.to_string()], "inRemindMeList"]));
         }
         self.path_request(what, &paths)
     }
@@ -4247,6 +4251,11 @@ mod tests {
                     let mut v = video(id, match id { 81 => "show", 83 => "season", _ => "movie" });
                     v["synopsis"] = atom(json!(format!("Synopsis {id}")));
                     v["availability"] = atom(json!({"isPlayable": id != 82, "unplayableCause": if id == 82 { json!("NOT_AVAILABLE_FOR_ED") } else { Value::Null }}));
+                    match id {
+                        82 => v["inRemindMeList"] = atom(json!(true)),
+                        84 => v["inRemindMeList"] = atom(json!(false)),
+                        _ => {}
+                    }
                     videos.insert(k.as_str().unwrap().into(), v);
                 }
                 ok(json!({ "videos": videos }))
@@ -4318,6 +4327,40 @@ mod tests {
         let (h, _, logs) = bb_home(json!({"__typename": "Show", "videoId": 81}), json!({}));
         assert_eq!(h.billboard.unwrap().playable, Some(true));
         assert!(logs.is_empty(), "{logs:?}");
+    }
+
+    /// UX-REMIND-BILLBOARD (REQ-UX-082): the billboard path list has `inRemindMeList` of the
+    /// billboard title, in the same `videos` request; `billboard_of` reads true, false, none.
+    #[test]
+    fn billboard_in_remind_list() {
+        let (h, paths, _) = bb_home(json!({"__typename": "Movie", "videoId": 82}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, Some(true));
+        assert!(paths.contains(&json!(["videos", ["82"], "inRemindMeList"])), "{paths:?}");
+        assert_eq!(paths.iter().filter(|p| p[2] == json!("inRemindMeList")).count(), 1, "one path, one title");
+        let (h, _, _) = bb_home(json!({"__typename": "Movie", "videoId": 84}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, Some(false));
+        let (h, _, _) = bb_home(json!({"__typename": "Movie", "videoId": 85}), json!({}));
+        assert_eq!(h.billboard.unwrap().in_remind_list, None, "no field");
+        // Same request count as before: one `videos` request for rows and billboard.
+        let calls = Arc::new(Mutex::new(0usize));
+        let c = calls.clone();
+        let t = fake_gql(
+            |b, _| panic!("unexpected FetchMoreSections {b}"),
+            move |p| {
+                *c.lock().unwrap() += 1;
+                let mut videos = serde_json::Map::new();
+                for k in p[0][1].as_array().unwrap() {
+                    let id: u64 = k.as_str().unwrap().parse().unwrap();
+                    let mut v = video(id, "movie");
+                    v["synopsis"] = atom(json!("s"));
+                    videos.insert(k.as_str().unwrap().into(), v);
+                }
+                ok(json!({ "videos": videos }))
+            },
+        );
+        *t.page.lock().unwrap() = Some(bb_page(json!({"__typename": "Movie", "videoId": 85}), json!({})));
+        assert!(t.cat.home(1, 1).unwrap().billboard.is_some());
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 
     /// `availability`: an atom with a boolean `isPlayable` only.

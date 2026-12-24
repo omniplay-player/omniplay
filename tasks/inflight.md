@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:16（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:17（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -23,7 +23,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-287 | X1-WIN-PKG | #624 | #626 | review PASS，待 platform 合併（決定 189 優先） | 957d56af-3453-4a02-8d9b-dd8c08c95462 |
 | 本機 | （已關） | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | #629 | 已開 PR，待 platform 審查（設定檔有 PlayReady 端點，未排除路徑 B；第 2 步歸 win-lead） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
 | 本機 | （已關） | swe-289（`py`） | TD-CI-MERGE-FLOW | #632 | #639 | 已開 PR，待 platform 審查（新 head 的 CI 未確認；合併工具，需 lead 審查重點） | d72f8078-84eb-460e-9d95-4a4287d028f2 |
-| 本機 | （已關） | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 已開 PR，待 platform 審查（容器 libav 和本機只差 pkgrel，寫在 PR 內文） | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
+| 本機 | w1A:pWN | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | #637 | 和 main 衝突，platform 已開回合併 main | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | w1A:pWK | swe-293（`py`） | TD-REREVIEW-WARN | #636 | — | 執行中（基底 origin/main；py 2/2） | 9a49e401-a54c-42b3-bae6-01bc6fa811df |

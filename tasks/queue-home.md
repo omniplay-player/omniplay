@@ -4,13 +4,17 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
-| 1 | UX-CARD-ART 合併 main | swe | ready（PR #556 又和 main 衝突） | #552 | — |
+| 1 | UX-CARD-ART 合併 main | swe | ready（PR #556 合併 main 後測試編譯失敗，platform 退回作者，見 #552。決定 189 優先） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | ready（Netflix 租約已發，home，到 12:20）。正式驗收等 0.19.0 最終 rc | #534 | — |
-| 3 | DEF-WIN-SEEK-STALL | swe | 進行中 | #575 | — |
-| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | 進行中 | #576 | — |
-| 5 | TD-WIN-PLAY-VERIFY | swe | 進行中 | #529 | — |
-| 7 | X1-WIN-NF-TRACKS | win-lead | 需 lead：先由 win-lead 查 Windows 版 Netflix 字幕與音軌是空清單的原因，寫 `docs/triage/X1-WIN-NF-TRACKS.md`，不改程式 | 待開 | — |
-| 8 | X1-WIN-PKG | swe | ready（pm 確認內文） | 待開 | X1-windows-ui 已合併 |
+| 3 | DEF-WIN-SEEK-STALL | swe | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
+| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | ready（inflight 沒有對應的 swe，issue 沒有開工留言。決定 189：和 #575 同時派；第 3 項 `switch_audio` 等 #575 合併） | #576 | — |
+| 5 | TD-WIN-PLAY-VERIFY | swe | ready（inflight 沒有對應的 swe，issue 沒有開工留言。決定 189：和 #575 同時派） | #529 | — |
+| 7 | X1-WIN-NF-TRACKS | win-lead | 調查已交 PR #595（只改文件），platform 優先審（決定 189）。字幕修法要改 profiles，等 lead 決定後由 win-lead 開修正任務 | #594 | — |
+| 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
+| 10 | X1-WIN-DSN-FEAS | win-lead | 需 lead：Disney+ 在 Windows 的可行性（路徑 B、REQ-XPL-025），lead 寫技術段落後 ready | 待開 | — |
+| 11 | X1-WIN-AUTOUPDATE | swe | 需 lead：做法與更新來源；sa 寫 REQ | 待開 | X1-WIN-PKG 合併 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
+2026-12-24 pm（決定 189）：Windows 線排在 UI 候補前面。#576、#529 在 `tasks/inflight.md` 沒有對應的 swe，改回 ready，請 win-lead 對齊實際狀態（#534 留言）。X1-WIN-PKG（#624）移本機。新登：DEF-WIN-APPEND-QUOTA #625（等 #575）、X1-WIN-DSN-FEAS 與 X1-WIN-AUTOUPDATE（需 lead）。安裝說明 X1-WIN-INSTALL-DOC 排本機 py。

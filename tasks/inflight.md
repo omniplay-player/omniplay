@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 17:30（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 17:35（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -13,7 +13,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-274 | TD-DEV-PROFILE-SIZE | #596 | #601 | 已開 PR，待 platform 審查 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
 | 本機 | w1A:pVQ | swe-276 | UX-RATING-NF | #589 | #605 | platform 開回，#554 合併後和 main 6 檔衝突（非機械式） | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
-| 本機 | w1A:pVT | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | platform 開回，CI linux 失敗（full_flow_with_cdp 寫檔目錄不存在） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
+| 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | CI 修正已推（5b562d16），待 platform 審查 | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
 | 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已合併 main（013cf6f2），待 platform 重審 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
 | 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
 | 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |

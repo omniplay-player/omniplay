@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:27（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:29（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -31,7 +31,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:pWP | swe-295 | X1-WIN-AUTOUPDATE | #644 | — | 執行中（決定 189，cargo） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
-| 本機 | w1A:pWW | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | — | 執行中（只查與寫文件；py 2/2） | b3127395-5b8d-48c0-94c7-c87853550284 |
+| 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已開 PR，待 platform 審查；lead 要決定 CI 能否下載公開 Sintel 檔 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

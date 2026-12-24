@@ -54,6 +54,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
+| 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | ready（決定 197，YouTube 第 1 個派）。0.21.0 | #698 | — |
+| 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、新 `commands/yt_play.rs`、`src/youtube_bg.rs` | blocked：Y-LOGIN 合併、lead 的技術段落（需 lead） | 待開 | Y-LOGIN |
+| 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | blocked：Y-LOGIN 合併、sa 的 REQ | 待開 | Y-LOGIN |
+| 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
+| 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
+| 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
+| 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -110,3 +117,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 改回本機線。cargo 2 個：DEF-HOME-UPDATEPAGE-2（進行中）與 UX-MERGED-LIST（ready）。`src/browse.rs` 只給本機線，依序 19 → 47 → 48。本機 py 名額沒有本機專屬任務，空著（lead：不為填名額開任務）。
 2026-12-24 pm：本機線 cargo 0/2、py 0/2，沒有 ready。Linux 專屬只有 DEF-HOME-UPDATEPAGE-2（PR #682）。跨平台的 ready 都已由 home 開工（#679、#675、#681、#683）；#677 等 #684 PASS。照 lead `local-fill-195b.md` 不為填名額開任務，已請 lead 判斷。
 2026-12-24 本機線暫時空，lead 同意：Linux 專屬已做完，跨平台都在 home 開工，本機 load 高，資源留給 qa 實測與 platform。#684 PASS 後 #677 接本機；DEF-HOME-UPDATEPAGE-2 合併後 qa 實測；新的 Linux 需求（qa 報告、使用者回報、REQ）進來再排。
+2026-12-25 pm（lead 決定 197，`yt-start.md` 第 1、2 節）：YouTube 7 項排本機線第 52～58 列。ready 2 項：Y-LOGIN #698（cargo，先派）、UX-MOCKUP-YT #699（決定 198 專用 designer tab，不佔 cargo）。Y-PLAY、Y-ADS-PLAY 需 lead；Y-CATALOG、Y-UI 等 sa 的 REQ。

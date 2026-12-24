@@ -2,7 +2,7 @@
 
 本專案用 herdr 多 tab 讓多個 Claude Code agent 分工開發。分工方式參考 oh-my-moda，簡化成本機版。
 
-remote 是 GitHub public repo `wusung/omniplay`，PR 有 linux 與 windows CI。build 與測試由 swe 在自己的 worktree 執行。合併由 platform 在主 tree 執行。
+remote 是 GitHub public repo `wusung/omniplay`，PR 有 linux 與 windows CI。測試結果看 PR 的 CI（決定 191，`docs/process/autoflow.md` 第 4.4 節）。swe、design 在自己的 worktree 只跑 `cargo check`、clippy、自己模組的單一測試。合併由 platform 在主 tree 執行。
 
 分工、佇列、派工、審查與租約的正本是 `docs/process/autoflow.md`（lead 決定 184）。本檔和它有出入時，以它為準。
 
@@ -17,10 +17,10 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、維護 `tasks/queue-local.md` 與 `tasks/queue-home.md` 的排序與狀態、照 REQ 寫一般任務的 issue 內文、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
 | triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
-| platform | `w1A:pC` | `nf-platform` | 收 PR 通知、開審查 tab、處理判定、合併 main 後用 range-diff 重審、review PASS 後在主 tree 合併、build、`cargo test`、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107） | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
+| platform | `w1A:pC` | `nf-platform` | 收 PR 通知、開審查 tab、處理判定、合併 main 後用 range-diff 重審、review PASS 且 head 的 CI 通過後在主 tree 合併（決定 191）、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107） | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
 | qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約 | 不改程式碼 |
-| swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix |
-| design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、build、測試、commit | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼 |
+| swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。完整測試看 PR 的 CI（決定 191） | 不碰主 tree、不合併、不播 Netflix、本機不跑完整 `cargo test --release` 與 release build |
+| design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。要看畫面時才 debug build（`tools/headless.sh`） | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼、本機不跑完整 `cargo test --release` 與 release build |
 | review | 臨時 tab `review` | `nf-review` | 由 platform 開。只讀審查一個 PR 的 diff，用 `tools/issue.py review` 寫判定 | 不改程式碼、不合併 |
 
 - swe 同時最多 4 個：本機 2 個、home 2 個。home 用自己的 token（使用者決定，lead 決定 168，90ec0aec，取代決定 85）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
@@ -37,7 +37,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 
 ```
 sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree、tab）→ swe-N／design-N（commit、PR --notify platform）
-  → platform 開 review → PASS → platform（issue.py merge：build、test、合併、push）→ qa（實測）→ pm（Done／Redo）
+  → platform 開 review → PASS → platform（issue.py merge：head 的 CI 通過後合併、push）→ qa（實測）→ pm（Done／Redo）
                        → FAIL → platform 在 issue 留言退回，用 --resume 開回作者的 tab
 ```
 
@@ -46,10 +46,10 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 3. pm 開 issue：`tools/issue.py open <TaskID> --title <摘要> --role swe --body-file <檔>`。內文照下方「派工內容範本」。「需 lead」的任務（`docs/process/autoflow.md` 第 2 節第 3 點）由 lead 寫技術段落。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
 4. coordinator 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID> origin/main`。分支名稱就是 Task ID。
 5. coordinator 開 tab：`python3 -I tools/agent_tab.py swe-N <agent 名稱> <worktree> issue:<N>`。腳本處理信任資料夾的確認畫面，等 agent 就緒後送出「請執行 issue #N」。agent 名稱和其他 workspace 重複時，改用 `nf-swe-N`。之後更新 `tasks/inflight.md`，在 issue 留言 `--status in-progress` 並通知 pm。home 由 win-lead 照同樣步驟自己派。
-6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify platform`，開 PR 並通知 platform。之後 coordinator 用 `tools/agent_close.py` 關 tab，worktree 保留。
-7. platform 查衝突與 CI。有衝突時退回作者合併 main。CI 過、沒有衝突時，platform 在 issue 留 `--status review`，開 review tab：`python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。cwd 一定要是主 tree。高風險 PR 先請 lead 寫審查重點。review 用 `gh pr diff` 審查，用 `tools/issue.py review <PR> PASS|FAIL` 寫判定。判定送出後 platform 立刻關 review tab。
+6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify platform`，開 PR 並通知 platform。證據是 CI 的 run 連結與各 job 結果（`gh pr checks`），不貼本機完整測試的輸出（決定 191）。之後 coordinator 用 `tools/agent_close.py` 關 tab，worktree 保留。
+7. platform 查衝突與 CI。有衝突時退回作者合併 main。CI 過、沒有衝突時，platform 在 issue 留 `--status review`，開 review tab：`python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。cwd 一定要是主 tree。高風險 PR 先請 lead 寫審查重點。review 用 `gh pr diff` 審查，測試結果引用 CI，不在本機重跑（決定 191）。判定用 1 個單獨的指令送出，內文走標準輸入：`tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。review tab 沒有 Write 工具，不先寫判定檔。判定送出後 platform 立刻關 review tab。
 8. 判定 FAIL：platform 在 issue 留言寫要修的項目，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。swe 修完再執行一次 `issue.py pr`，同一個 PR 會更新。作者合併 main 後的重審，platform 先用 range-diff 比對（`docs/process/autoflow.md` 第 4.1 節）。
-9. 判定 PASS 且在目標任務行：platform 執行 `tools/issue.py merge <PR>`：在 `../wt/platform-merge` 合併最新 main 並 build、test，通過後在主 tree 合併、push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），通知 qa 與 pm。失敗時不合併，在 issue 留言並通知作者。 只有機械式衝突時，platform 自己解，不退回 swe。範圍只有 5 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，build 與 clippy 沒有 `unused import` 警告才算解完）、同一個結構初始值或結構定義的欄位清單 2 邊各新增不同欄位（只新增、沒有刪除或改值時才算；取聯集，加在原本加的位置，不重排其他欄位；合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位，決定 187）。在 `../wt/platform-merge` 把 main 合併進功能分支，build、test、clippy、regress 都通過後才合併。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充（第 5 種見決定 187，`handoff/KICKOFF-lead.md`）。
+9. 判定 PASS 且在目標任務行：platform 執行 `tools/issue.py merge <PR>`：PR head 已含最新 main 且這個 head 的 CI 通過時直接合併；否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併（決定 191，autoflow 第 4.4 節第 4 點）。合併後 push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），通知 qa 與 pm。失敗時不合併，在 issue 留言並通知作者。 只有機械式衝突時，platform 自己解，不退回 swe。範圍只有 5 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，CI 的 clippy 沒有 `unused import` 警告才算解完）、同一個結構初始值或結構定義的欄位清單 2 邊各新增不同欄位（只新增、沒有刪除或改值時才算；取聯集，加在原本加的位置，不重排其他欄位；合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位，決定 187）。在 `../wt/platform-merge` 把 main 合併進功能分支，`cargo check` 通過後 push 功能分支，等 CI 通過才合併。regress 只在改到播放、解碼、CDM 路徑時本機跑（決定 191）。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充（第 5 種見決定 187，`handoff/KICKOFF-lead.md`）。
 10. qa 依 issue 的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，在 issue 留言結果並通知 pm。
 11. pm 判定 Done 或 Redo，更新 backlog。Redo 時 pm 重新開啟 issue，排回佇列。
 
@@ -113,7 +113,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 
 ## 執行紀律
 
-- 宣稱完成時，附上真實的指令輸出：`git log -1 --stat`、`cargo build` 結果、測試輸出。
+- 宣稱完成時，附上 `git log -1 --stat` 與 PR 的 CI run 連結和各 job 結果（決定 191）。本機只附 `cargo check`、clippy、單一測試的真實輸出。本機保留的實測（帳號、租約、license、需要 CDM 的播放、看畫面或聽聲音）附真實的指令輸出。
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
 - `rm` 的路徑有變數時，寫成 `"${S:?}"/<檔名>`，或寫完整路徑。只寫 `$S/<檔名>` 的 `rm` 會停在權限確認，hook `tools/hooks/rm_guard.py` 會擋下這種 `rm`，並回改寫方式（決定 177）。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。

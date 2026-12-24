@@ -5,18 +5,18 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
 | 0 | UX-MOCKUP-MERGED | py（design） | Done（7f41ebe5） | #608 | — |
-| 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
-| 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
-| 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
+| 1 | UX-NAV-GENRE-R3 | swe | PR #585 review PASS，交 platform 合併。0.19.0 修正，合併後 pick | #545 | — |
+| 2 | UX-NAV-SVC-SWITCH | design | PR #583 review PASS，交 platform（0.20.0） | #581 | — |
+| 3 | TD-AUTOFLOW-TOOLS | py | PR #590 review PASS，交 platform（0.20.0） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72） | #586 | — |
 | 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
 | 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
-| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
+| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 review PASS，交 platform（0.20.0） | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
 | 10 | UX-RATING-NF | swe | PR #605，swe-276 開回修 clippy | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | Merged（6fa3392a） | #588 | #554 |
-| 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 review PASS，交 platform（0.20.0） | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |
 | 15 | TD-DSN-TOKEN-SELFWRITE | swe | Merged（68ba359d） | #607 | — |
@@ -36,14 +36,19 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：cargo 1/2、py 0/2，沒有 ready。可以補的只有 TD-DSN-TOKEN-SELFWRITE（home 佇列，等 DEF-DSN-PASSWORD-LOGIN）：已問 lead 能否移來本機，以 origin/DEF-DSN-PASSWORD-LOGIN 為基底，並寫技術段落（改到登入資料，需 lead）。
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
-| 16 | TD-PLAY-HISTORY | swe | PR #618 已開，交 platform | #612 | — |
-| 24 | X1-WIN-PKG | swe | 進行中（swe-287，基底 origin/main） | #624 | — |
-| 25 | X1-WIN-INSTALL-DOC | py | blocked: #624 review PASS（決定 186 可從其分支開工）；issue 待開 | 待開 | #624 |
+| 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
+| 24 | X1-WIN-PKG | swe | PR #626 review PASS（swe-287），交 platform（0.20.0） | #624 | — |
+| 25 | X1-WIN-INSTALL-DOC | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | PR #629 已開（swe-288 已關 tab），交 platform。第 2 步在 home 佇列第 10 列 | #627 | — |
-| 27 | X1-WIN-RELEASE-EXE | py | blocked：#624（PR #626）review PASS 後 ready，從 X1-WIN-PKG 分支開工（兩者都改 `build.yml`，決定 186）。lead 已決定 artifact 來源（#628） | #628 | #624 |
+| 27 | X1-WIN-RELEASE-EXE | py | ready（基底 `origin/X1-WIN-PKG`，#626 已 review PASS；artifact 來源已由 lead 決定，見 #628） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
+| 29 | TD-CI-MERGE-FLOW | py | 進行中（swe-289，py，基底 origin/main） | #632 | — |
+| 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
+| 31 | TD-REREVIEW-WARN | py | ready（基底 `origin/TD-AUTOFLOW-TOOLS`，#590 已 review PASS） | #636 | #590 PASS |
+| 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
+| 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
-| 18 | UX-MERGED-HOME | design | blocked: #613（UX-MERGED-MODE）與 #612（TD-PLAY-HISTORY）都 review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
+| 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |
@@ -63,3 +68,5 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm（決定 189）：Windows 項目排在 UI 候補前面。派工順序：X1-WIN-PKG（24）→ UX-MERGED-*（17～20）。X1-WIN-INSTALL-DOC（25，py）在 #624 review PASS 後 ready。
 2026-12-24 pm：py 名額新增 X1-WIN-DSN-FEAS 第 1 步（26，ready）與 X1-WIN-RELEASE-EXE（27，blocked）。派工順序：X1-WIN-DSN-FEAS（26）先於 UX-MERGED-*。
 2026-12-24 pm：py 0/2，沒有 ready。X1-WIN-INSTALL-DOC（25）與 X1-WIN-RELEASE-EXE（27）都等 #624（PR #626）review PASS，PASS 後立即 ready。
+2026-12-24 pm（決定 191）：py 名額的派工順序：X1-WIN-INSTALL-DOC（25）、X1-WIN-RELEASE-EXE（27）ready 時先派；之後 TD-CI-MERGE-FLOW（29）→ TD-CI-ARCH-BUILD（30）→ TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。cargo 名額照舊：Windows 項目先於 UX-MERGED-*。
+2026-12-24 pm：#626 review PASS。py 的下 2 個：X1-WIN-RELEASE-EXE（27）→ X1-WIN-INSTALL-DOC（25），都從 `origin/X1-WIN-PKG` 開工；之後 TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。

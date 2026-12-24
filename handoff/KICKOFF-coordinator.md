@@ -27,6 +27,7 @@
 1. 名額空出來時，讀 `tasks/queue-local.md`，派順序最小的 `ready` 項目。只派 `ready`。
 2. N 全域遞增，不重用。先查 `handoff/closed-agents.md` 與 `tasks/inflight.md` 的最大 N。
 3. 建 worktree：`git fetch origin`，再執行 `git worktree add ../wt/<TaskID>-<swe|design>-N/netflix-linux-poc -b <TaskID> origin/main`。
+   - 前提 PR 已 review PASS、還沒合併時，基底改用 `origin/<前提分支>`（決定 186，autoflow 第 4.3 節）。在 issue 留言寫明基底，並提醒作者：前提合併後先合併 `origin/main` 再開 PR。
 4. 拿掉上游：`git branch --unset-upstream <TaskID>`。
 5. 開 tab：`python3 -I tools/agent_tab.py <swe|design>-N <swe|design>-N <worktree 絕對路徑> issue:<N>`。
 6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）。

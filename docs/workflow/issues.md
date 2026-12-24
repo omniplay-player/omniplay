@@ -51,8 +51,8 @@ tools/issue.py merge <PR> [--force|--update]
   3. 確認 head 含最新 `origin/main`。沒有時，`merge` 印出 `merge <PR> --update` 並結束，不合併。
   4. 確認這個 head 的 CI 通過。`linux` 必過。diff 改到 `src/platform/windows/` 或 `.github/workflows/` 時，`windows` 也必過。check 失敗、還在跑或沒有 check：`merge` 拒絕，結束碼是 1。`--force` 不略過這項檢查。
   5. diff 改到 `src/engine*`、`src/cdm*`、`src/decode*`、`src/audio*`、`src/video*`、`src/testcontent.rs` 時，`merge` 印 1 行提示。platform 先在本機跑 `tools/regress.sh`。工具不自動跑。
-  6. 合併前再 fetch 一次，確認本機 `main` 等於 `origin/main`，而且 `origin/main` 是 head 的祖先。任 1 項不成立就停止，不合併。
-  7. 在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），合併後比對 `HEAD^{tree}` 和 head 的 tree。不同時不 push、不回復，通知 lead 人工處理。相同才 push main。不在本機 build 或 test。
+  6. 合併前再 fetch 一次，確認主 tree 在 `main` 分支，`origin/main` 是 head 的祖先，而且本機 `main` 等於 `origin/main`。本機 `main` 可以多出只改 `docs/`、`tasks/`、`handoff/` 的 commit（合併時一起 push）。落後、分岔或有其他路徑：停止，不合併。
+  7. 在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），合併後檢查：和 head 不同的檔案，必須是上面那些本機 commit 改的檔案，內容等於合併前的本機 `main`。不符合時不 push、不回復，通知 lead 人工處理。相同才 push main。不在本機 build 或 test。
   8. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
   - `merge <PR> --update`：在 `../wt/platform-merge` 把 `origin/main` 合併進功能分支，只跑 `cargo check --locked --all-targets`，通過後 push 功能分支，然後結束。等這個新 head 的 CI 通過，再執行 `merge <PR>`。有衝突時不合併，退回作者。
   - 合併後 platform 刪除 swe 的 worktree（分支保留），也刪除該 swe 的 scratchpad 內的 build 輸出（lead 要求，2026-12-15，`/tmp` 是 32G 的 tmpfs）：

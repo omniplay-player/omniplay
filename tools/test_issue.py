@@ -591,7 +591,7 @@ class MergeCi(unittest.TestCase):
         self.feature()
         r = self.merge()
         self.assertEqual(r[0], "refused", r[1])
-        self.assertIn("local main is not origin/main", r[1])
+        self.assertIn("local main differs from origin/main", r[1])
         self.assert_main_untouched()
 
     def test_tree_mismatch_after_merge_is_not_pushed(self):
@@ -601,9 +601,9 @@ class MergeCi(unittest.TestCase):
         issue.notify = lambda role, text: notified.append(role)
         orig_run = self.fake_run
 
-        def run(cmd, cwd=None, check=True, inp=None):   # make the tree check see a different head tree
-            if cmd[0] == "git" and cmd[-1].endswith("^{tree}") and cmd[-1] != "HEAD^{tree}":
-                return "0" * 40
+        def run(cmd, cwd=None, check=True, inp=None):   # the merged tree shows a file nobody allowed
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] != "origin/main":
+                return "evil.txt"
             return orig_run(cmd, cwd=cwd, check=check, inp=inp)
         issue.run = run
         self.addCleanup(lambda: setattr(issue, "notify", old_notify))
@@ -613,6 +613,32 @@ class MergeCi(unittest.TestCase):
         self.assertIn("NOT pushed", r[1])
         self.assertEqual(notified, ["lead"])
         self.assertEqual(self.origin_ref("main"), before)
+
+    def test_local_main_ahead_by_notes_merges_and_pushes_them(self):
+        self.feature()
+        self.commit(self.main, "tasks/note.md", "n\n")
+        note = self.git(self.main, "rev-parse", "HEAD")
+        r = self.merge()
+        self.assertEqual(r[0], "ok", r[1])
+        self.git(self.origin, "merge-base", "--is-ancestor", note, "main")
+        self.assertEqual(self.git(self.origin, "show", "main:tasks/note.md"), "n")
+        self.assertEqual(self.git(self.origin, "show", "main:f.txt"), "f")
+
+    def test_local_main_ahead_by_source_is_refused(self):
+        self.feature()
+        self.commit(self.main, "src/x.rs", "x\n")
+        before = self.origin_ref("main")
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("Nothing was merged", r[1])
+        self.assertEqual(self.origin_ref("main"), before)
+
+    def test_main_tree_off_main_is_refused(self):
+        self.feature()
+        self.git(self.main, "checkout", "-q", "--detach")
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("not on branch main", r[1])
 
     def test_windows_check_not_needed_otherwise(self):
         self.feature("docs/x.md")

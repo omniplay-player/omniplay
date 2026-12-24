@@ -278,6 +278,7 @@ def ci_failure(pr, head, windows=False):
     return None
 
 
+EXTRA_OK_DIRS = ("docs/", "tasks/", "handoff/")
 WINDOWS_PATHS = ("src/platform/windows/", ".github/workflows/")
 # Autoflow 4.4 point 4: a PR that touches play, decode or CDM code gets tools/regress.sh on this machine.
 REGRESS_PATHS = ("src/engine", "src/cdm", "src/decode", "src/audio", "src/video", "src/testcontent.rs")
@@ -360,11 +361,18 @@ def c_merge(a):
         die(ci)
     if any(f.startswith(REGRESS_PATHS) for f in files):
         print(f"NOTE PR #{a.pr} touches play, decode or CDM code: platform, run tools/regress.sh on this machine before the merge")
-    # Re-check right before the merge (main may have moved since the checks above). With local main equal to
-    # origin/main and origin/main an ancestor of head, the --no-ff merge has exactly head's tree.
+    # Re-check right before the merge (main may have moved since the checks above). Local main may be ahead of
+    # origin/main only by commits that touch EXTRA_OK_DIRS (pm and lead notes); anything else stops the merge.
     run(["git", "fetch", "-q", "origin", "main"])
-    if run(["git", "rev-parse", "refs/heads/main"]) != run(["git", "rev-parse", "origin/main"]):
-        die("local main is not origin/main; update the main tree, then run merge again. Nothing was merged")
+    if run(["git", "symbolic-ref", "--short", "HEAD"], check=False) != "main":
+        die("the main tree is not on branch main. Nothing was merged")
+    main_before = run(["git", "rev-parse", "refs/heads/main"])
+    extra = []
+    if main_before != run(["git", "rev-parse", "origin/main"]):
+        extra = run(["git", "diff", "--name-only", "origin/main", "main"]).splitlines()
+        if not git_ok("merge-base", "--is-ancestor", "origin/main", "main") or not all(f.startswith(EXTRA_OK_DIRS) for f in extra):
+            die("local main differs from origin/main by more than docs/, tasks/, handoff/ notes (behind, diverged or other paths); "
+                "update the main tree, then run merge again. Nothing was merged")
     if not git_ok("merge-base", "--is-ancestor", "origin/main", head):
         die(f"origin/main moved after the checks; PR #{a.pr} head {head[:9]} lacks it. Run merge again. Nothing was merged")
     # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
@@ -375,10 +383,13 @@ def c_merge(a):
         run(["git", "merge", "--abort"], check=False)
         die(f"{branch} conflicts with main; swe must merge main into the branch" if "onflict" in (r.stdout + r.stderr)
             else f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
-    if run(["git", "rev-parse", "HEAD^{tree}"]) != run(["git", "rev-parse", f"{head}^{{tree}}"]):
+    # The merged tree is head's tree plus the allowed local notes, byte for byte as local main had them.
+    changed = run(["git", "diff", "--name-only", head, "HEAD"]).splitlines()
+    if any(f not in extra or run(["git", "rev-parse", "-q", f"HEAD:{f}"], check=False) != run(["git", "rev-parse", "-q", f"{main_before}:{f}"], check=False)
+           for f in changed):
         # No automatic undo: lead handles it by hand.
-        notify("lead", f"PR #{a.pr}（{branch}）合併後的 tree 和 head 不同，未 push。主 tree 的 main 要人工處理")
-        die(f"merged tree of PR #{a.pr} differs from head {head[:9]}; NOT pushed, nothing reverted. Lead was notified")
+        notify("lead", f"PR #{a.pr}（{branch}）合併後的 tree 和預期不同，未 push。主 tree 的 main 要人工處理")
+        die(f"merged tree of PR #{a.pr} differs from head {head[:9]} beyond the local notes; NOT pushed, nothing reverted. Lead was notified")
     sha = run(["git", "rev-parse", "--short", "HEAD"])
     run(["git", "push", "-q", "origin", "main"])
     gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（head {head[:9]} 含最新 main，CI 通過；本機未 build）。")

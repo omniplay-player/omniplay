@@ -380,7 +380,7 @@ impl Model {
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
+            (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
                 // An item that went into the menu (the window got narrower): from 瀏覽.

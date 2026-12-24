@@ -2049,6 +2049,7 @@ mod tests {
     }
     use crate::browse::{run_job, Done, FakeSource, Source, FAKE_HOME_UX, PER_ROW};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
@@ -2066,8 +2067,11 @@ mod tests {
     }
 
     /// A copy of the fixture JSON files (no images) without `FAKE_HOME_UX`: the fake as on main.
+    /// A new folder on each call: tests run in parallel and two may ask for the same `name`.
     fn plain_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}", std::process::id()));
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("browse-home-{name}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for e in std::fs::read_dir(fixtures()).unwrap() {

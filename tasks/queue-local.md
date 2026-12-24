@@ -45,7 +45,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
-| 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
+| 32 | TD-CI-REGRESS-NOCDM | py | 進行中（swe-298，py，基底 origin/main） | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD（#633）合併；#628 已合併。issue 待開 | 待開 | #633 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |

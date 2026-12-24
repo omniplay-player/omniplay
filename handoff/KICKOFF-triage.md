@@ -1,5 +1,5 @@
 **Task ID:** KICKOFF-triage
-**Assignee:** triage（nf-triage，w1A:pB）
+**Assignee:** triage（`nf-triage`，`w1A:pB`）
 **Background:** 查擋路的缺陷（當機、E123、播放失敗、rc 的 build 或 test 失敗），找根因，寫修正交接單交 lead 派工。不直接改 main，不播 Netflix。
 
 ## CI 優先（決定 191）

@@ -30,7 +30,7 @@
    - 前提 PR 已 review PASS、還沒合併時，基底改用 `origin/<前提分支>`（決定 186，autoflow 第 4.3 節）。在 issue 留言寫明基底，並提醒作者：前提合併後先合併 `origin/main` 再開 PR。
 4. 拿掉上游：`git branch --unset-upstream <TaskID>`。
 5. 開 tab：`python3 -I tools/agent_tab.py <swe|design>-N <swe|design>-N <worktree 絕對路徑> issue:<N>`。
-6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）。
+6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）；本機只跑 `cargo check`、clippy、自己模組的單一測試，看畫面才 debug build，不跑完整 `cargo test --release` 與 release build；PR 內文貼 CI 的 run 連結與各 job 結果（`gh pr checks`）；target 只放在 worktree 內（決定 191，autoflow 第 4.4 節）。
 7. 在 issue 留言：`tools/issue.py comment <N> --role coordinator --body-file - --status in-progress --notify pm`。內文寫 tab、worktree（用 `../wt/...`，不寫絕對路徑）、分支。
 8. 更新 `tasks/inflight.md` 與 `wt/lead-build/restart-tabs.sh` 的列。session id 用 `herdr agent get <pane>` 查。
 9. 佇列沒有 `ready` 而名額空著時，通知 pm 補項目。
@@ -51,12 +51,14 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
+- py 名額空出時依序派：TD-LINUX-PKG #645（基底 `origin/X1-WIN-RELEASE-EXE`，若 #641 已合併改 `origin/main`）→ TD-CI-REGRESS-NOCDM #634。
+- cargo 名額空出時派：X1-WIN-AUTOUPDATE #644（基底 `origin/main`，排在 UX-MERGED-* 前面）。
 
 ### home 的租約票（lead，2026-12-24）
 
 - win-lead 申請 home 票、符合 `docs/process/autoflow.md` 第 6.1 節時，coordinator 直接發：`python3 -I tools/nflease.py grant <TaskID> <pane> --machine home --minutes N`（N ≤ 30）。
 - 不符合 6.1（超過 30 分鐘、要使用者操作、出現 E123 等）時轉給 lead。
-- 前提：PR #590（TD-AUTOFLOW-TOOLS）合併後，nflease.py 才讓 coordinator 發 home 票。合併前仍轉給 lead。
+- PR #590 已於 2026-12-24 合併：home 票由 coordinator 直接發。
 - 決定 189：試播失敗重試不排隊，直接再發。
 - home 看不到 w1A，win-lead 的申請寫在 issue（目前是 #534）。coordinator 回 win-lead 用 `herdr --machine home agent prompt w3:pA "<訊息>"`。
 

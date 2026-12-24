@@ -9,7 +9,8 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py pick X.Y.Z <sha>...         cherry-pick -x -m 1 main merges onto the line
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
-  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged;
+  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged and CI built the
+                                         Windows exe and zip for that commit (attached with SHA256SUMS; rc has none);
                                          links ~/.local/bin/omniplay to it.
                                          Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
@@ -36,10 +37,13 @@ gtk-update-icon-cache or update-desktop-database exists. A build without these f
 """
 import os
 import re
+import hashlib
+import json
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -235,11 +239,13 @@ def publish(*refs):
     git("push", "-q", "origin", *refs)
 
 
-def gh_release(tag, notes, asset, prerelease):
+def gh_release(tag, notes, assets, prerelease):
     if not PUBLISH:
         print(f"  (RELEASE_PUBLISH=0: no GitHub Release for {tag})")
         return
-    cmd = ["gh", "release", "create", tag, str(asset), "--title", tag, "--notes", notes, "--verify-tag"]
+    if not isinstance(assets, (list, tuple)):
+        assets = [assets]
+    cmd = ["gh", "release", "create", tag, *map(str, assets), "--title", tag, "--notes", notes, "--verify-tag"]
     if prerelease:
         cmd.append("--prerelease")
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, **UTF8)
@@ -484,6 +490,47 @@ def rc_dir(rc):
     die(f"rc {rc} is not installed in {tilde(INSTALL)}")
 
 
+def windows_assets(v, commit, out):
+    """Fetch the Windows exe and zip built by CI for `commit`; write omniplay-windows-<v>.exe/.zip
+    and SHA256SUMS into `out`. Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE)."""
+    fix = f"fix: gh workflow run build.yml --ref v{v}-rc.N (rc tag), wait for success, run promote again"
+    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
+    if not PUBLISH:
+        return [out / n for n in names] + [out / "SHA256SUMS"], []
+
+    def gh(*a):
+        return subprocess.run(["gh", *a], cwd=ROOT, capture_output=True, **UTF8)
+    r = gh("run", "list", "--commit", commit, "--workflow", "build.yml", "--status", "success",
+           "--json", "databaseId,headSha", "--limit", "10")
+    try:
+        runs = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        runs = None
+    if runs is None:
+        return [], [f"gh run list failed (exit {r.returncode}); {fix}"]
+    if not runs:
+        return [], [f"no successful build.yml run for commit {commit[:9]}; {fix}"]
+    bad = [x for x in runs if x.get("headSha") != commit]
+    if bad:
+        return [], [f"CI run {bad[0].get('databaseId')} is for {str(bad[0].get('headSha'))[:9]}, tag commit is {commit[:9]}"]
+    run_id = str(runs[0]["databaseId"])
+    dl = out / "dl"
+    dl.mkdir(parents=True, exist_ok=True)
+    r = gh("run", "download", run_id, "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-D", str(dl))
+    if r.returncode != 0:
+        return [], [f"artifact download from run {run_id} failed (expired after 7 days?); {fix}"]
+    exe = dl / "omniplay-windows" / "omniplay.exe"
+    zips = list((dl / "omniplay-windows-zip").glob("*.zip"))
+    if not exe.is_file() or len(zips) != 1:
+        return [], [f"run {run_id}: expected omniplay.exe and 1 zip in the artifacts; {fix}"]
+    files = [out / names[0], out / names[1]]
+    shutil.copy2(exe, files[0])
+    shutil.copy2(zips[0], files[1])
+    sums = out / "SHA256SUMS"
+    sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files), encoding="utf-8")
+    return files + [sums], []
+
+
 def tarball(tag, dest):
     out = dest.parent / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
@@ -543,22 +590,36 @@ def cmd_promote(a):
             waits.append(f"{t} qa report has no **版本：** {rc}")
     if not changelog_section(f"v{v}"):
         waits.append(f"docs/changelog.md has no ## v{v}")
-    if waits:
-        print(f"PROMOTE WAIT v{v} ({rc}):")
-        for w in waits:
-            print(f"  WAIT {w}")
-        sys.exit(2)
-    if check:
-        print(f"PROMOTE READY v{v} on {rc}")
-        return
     commit = git("rev-parse", f"{rc}^{{commit}}")
+    out = Path(tempfile.mkdtemp(prefix="omniplay-promote-"))
+    try:
+        win, problems = windows_assets(v, commit, out)
+        waits += problems
+        if waits:
+            print(f"PROMOTE WAIT v{v} ({rc}):")
+            for w in waits:
+                print(f"  WAIT {w}")
+            sys.exit(2)
+        if check:
+            print(f"PROMOTE READY v{v} on {rc}")
+            if not PUBLISH:
+                print(f"  (RELEASE_PUBLISH=0) would attach: {' '.join(f.name for f in win)}")
+            return
+        finish_promote(v, rc, commit, win)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def finish_promote(v, rc, commit, win):
     dest = rc_dir(rc)
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
     asset = tarball(f"v{v}", dest)
     links = link(dest, "")
     install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
-    gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
+    if not PUBLISH:
+        print(f"  (RELEASE_PUBLISH=0) would attach: {asset.name} {' '.join(f.name for f in win)}")
+    gh_release(f"v{v}", changelog_section(f"v{v}"), [asset, *win], False)
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
 
 

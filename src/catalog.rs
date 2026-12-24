@@ -1795,7 +1795,12 @@ impl Catalog {
         let category = pinot::genre_category_id(genre_id);
         let page = self.genre_of(&category, per_row, true)?;
         let genres = match self.persisted("genre subgenres", pinot::SUBGENRES_OPERATION, &pinot::subgenres_body(&category)).and_then(|text| {
-            pinot::parse_subgenres(&text).map_err(|e| {
+            pinot::parse_subgenres(&text).map(|(g, skipped)| {
+                if skipped > 0 && g.is_empty() {
+                    (self.log)(&format!("[netflix] genre subgenres skipped={skipped}"));
+                }
+                g
+            }).map_err(|e| {
                 if e == PinotError::Errors {
                     (self.log)(&format!("[catalog] pinot errors: {}", pinot::errors_diag(&text)));
                 }
@@ -6408,11 +6413,11 @@ mod tests {
                     }
                     "GetGenreSubgenres" => Ok((
                         200,
-                        json!({"data": {"genre": {"subgenres": {"edges": [
-                            {"node": {"genreId": 1001, "name": "Alpha Genre"}},
-                            {"node": {"genreId": 1002, "name": "Beta Genre"}},
-                            {"node": {"genreId": 1001, "name": "Alpha Genre"}}
-                        ]}}}})
+                        json!({"data": {"navigationMenuCategories": [{"id": "genre-83", "title": "Page", "subGenres": [
+                            {"id": "genre-1001", "title": "Alpha Genre"},
+                            {"id": "genre-1002", "title": "Beta Genre"},
+                            {"id": "genre-1001", "title": "Alpha Genre"}
+                        ]}]}})
                         .to_string(),
                     )),
                     other => panic!("unexpected {other}"),

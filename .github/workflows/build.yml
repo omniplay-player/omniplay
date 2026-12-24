@@ -7,7 +7,7 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -109,6 +109,33 @@ jobs:
         with:
           name: omniplay-windows
           path: target/release/omniplay.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Zip package (omniplay-windows-zip)
+        shell: pwsh
+        run: |
+          $short = (git rev-parse --short=8 HEAD).Trim()
+          $stage = Join-Path $env:RUNNER_TEMP 'pkg'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target/release/omniplay.exe $stage
+          Copy-Item assets/windows/README.txt $stage
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zip = "dist/omniplay-windows-$short.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          # Unpack and check the packed exe reports this commit.
+          $chk = Join-Path $env:RUNNER_TEMP 'chk'
+          Expand-Archive $zip -DestinationPath $chk
+          Get-ChildItem $chk | Format-Table Name, Length
+          $names = (Get-ChildItem $chk | Sort-Object Name | ForEach-Object Name) -join ','
+          if ($names -ne 'omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          $out = (& "$chk/omniplay.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "--version exit code $LASTEXITCODE" }
+          Write-Host $out
+          if ($out -notmatch "\($short\)") { throw "commit mismatch: expected $short, got: $out" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniplay-windows-zip
+          path: dist/*.zip
           retention-days: 7
           if-no-files-found: error
       # After the upload, so a failed test still leaves the exe.

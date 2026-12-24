@@ -2,3 +2,4 @@
 *.png binary
 *.jpg binary
 *.ump binary
+assets/windows/README.txt text eol=crlf

@@ -74,6 +74,7 @@ use crate::browse_home::{self as home, BarHit, BarView, Focus, Head, Lists, Nav}
 use crate::browse_nav::{NavState, Tab};
 use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
+use crate::browse_settings as bset;
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
@@ -2451,6 +2452,9 @@ pub struct Model {
     added: Vec<ServiceId>,
     /// The top bar pages (UX-NAV-BAR, `browse_nav`).
     pub nav: NavState,
+    /// Merged or split display (UX-MERGED-MODE). A new model is split (the page before this
+    /// feature); the app sets the saved choice at the start.
+    pub view_mode: crate::browse_settings::ViewMode,
     /// The current episode of show cards (UX-CARD, lead decision 112), by title, until the home
     /// of the service loads again. Shared by the open cards and the "continue watching" row.
     pub cur: HashMap<TitleKey, Cur>,
@@ -2578,6 +2582,7 @@ impl Model {
             profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
+            view_mode: crate::browse_settings::ViewMode::Split,
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
@@ -3800,6 +3805,20 @@ impl Model {
         }
     }
 
+    /// The home shows the services merged (UX-MERGED-MODE, REQ-MSV-070): the home tab, merged
+    /// mode, two or more services. The other pages are the same in both modes for now.
+    pub fn merged_home(&self) -> bool {
+        self.view_mode == crate::browse_settings::ViewMode::Merged && self.nav.tab.is_none() && self.home.sections.len() > 1
+    }
+
+    /// Show `mode` (a layout change only: no request, no reload). The focus stays on its row;
+    /// the page is scrolled to keep it in view.
+    pub fn set_view_mode(&mut self, mode: crate::browse_settings::ViewMode) {
+        self.view_mode = mode;
+        self.scroll_to(self.home.scroll);
+        self.ensure_visible();
+    }
+
     /// Scroll so the focused tile is fully visible. The page scrolls only when the focused row
     /// is not fully in view (REQ-BRW-011): up to the row (with its section title, or to the page
     /// top for the first row), or down until its bottom is in view.
@@ -4916,12 +4935,17 @@ impl Line {
 /// its section; a section without rows has a status line.
 pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
+    let merged = m.merged_home();
     let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
     for (si, sec) in h.sections.iter().enumerate() {
         let range = m.rows_of(sec.service);
-        let mut lines = vec![Line::Title(si)];
+        // The merged home has no service section: a section with rows and a valid login has no
+        // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
+        // its status, error or "重新登入" bar must say which service it is.
+        let titled = !merged || range.is_empty() || sec.expired.is_some();
+        let mut lines = if titled { vec![Line::Title(si)] } else { Vec::new() };
         // An expired section has the bar under its title, with or without rows; the bar also
         // says what a status line would (UX-RELOGIN-VISIBLE).
         if sec.expired.is_some() {
@@ -5738,6 +5762,8 @@ struct App {
     profile_worker: profile::Worker,
     /// Removed services and the remove and add screens (M6, `browse_services`).
     set: ServiceSet,
+    /// The settings screen (UX-MERGED-MODE), when open.
+    settings_ui: Option<bset::Screen>,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
     /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
@@ -5846,6 +5872,13 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             }
             let enabled = set.enabled();
             let mut model = Model::held(&enabled, &enabled, now);
+            // The display mode (UX-MERGED-MODE, REQ-MSV-070): one log line, a warning for a bad value.
+            let (mode, source, warn) = bset::read(crate::settings::Settings::load(&crate::settings::file()));
+            if let Some(w) = warn {
+                eprintln!("{w}");
+            }
+            eprintln!("{}", bset::log_line(mode, source));
+            model.view_mode = mode;
             model.anim.enable(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"));
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
@@ -5892,6 +5925,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
+                settings_ui: None,
                 flow: Flow { external: opts.external, ..Flow::default() },
                 hover: None,
                 card_rect: None,
@@ -6901,6 +6935,44 @@ impl App {
         self.apply_change(None, now);
     }
 
+    /// Open the settings screen (from the profile menu, UX-MERGED-MODE).
+    fn open_settings(&mut self) {
+        if self.settings_ui.is_none() {
+            self.settings_ui = Some(bset::Screen::open(self.model.view_mode, &self.model.home_services()));
+        }
+    }
+
+    /// Apply a choice or a close of the settings screen: the display changes at once, the file is
+    /// written, a failed write only prints a warning (REQ-MSV-070).
+    fn settings_act(&mut self, a: Option<bset::Action>) {
+        match a {
+            Some(bset::Action::Close) => self.settings_ui = None,
+            Some(bset::Action::Choose(m)) => {
+                self.settings_ui = None;
+                self.model.set_view_mode(m);
+                eprintln!("{}", bset::log_line(m, "switch"));
+                if let Err(w) = bset::save(&crate::settings::file(), m) {
+                    eprintln!("{w}");
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Keys of the settings screen.
+    fn settings_input(&mut self) {
+        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc)];
+        let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
+            self.settings_act(a);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// Keys of the remove and add screens.
     fn set_input(&mut self, now: Instant) {
         let keys = [(Key::ArrowUp, SetKey::Up), (Key::ArrowDown, SetKey::Down), (Key::Enter, SetKey::Enter), (Key::Escape, SetKey::Esc)];
@@ -7144,6 +7216,7 @@ impl App {
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
             && !self.ctxmenu.is_open()
@@ -7471,8 +7544,12 @@ impl App {
         }
         // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
         // closes, whatever opened the screen (review F3 of #271).
-        if self.profiles.menu.is_some() || self.set.dialog.is_some() {
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() {
             self.model.menu_close("dialog", now);
+        }
+        if self.settings_ui.is_some() {
+            self.settings_input();
+            return;
         }
         if self.profiles.menu.is_some() {
             self.profile_input();
@@ -7676,6 +7753,12 @@ impl App {
         if !self.profiles.pin_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
             eprintln!("[browse] quit via=Q");
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // `S` opens the settings screen (not in the PIN box, not at the first choice).
+        if !self.profiles.pin_open() && self.profiles.menu.as_ref().is_some_and(|m| !m.first) && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::S)) {
+            self.profiles.close();
+            self.open_settings();
             return;
         }
         let mut keys = vec![
@@ -8228,6 +8311,7 @@ impl App {
         let mut grid_move: Option<(ServiceId, f32)> = None;
         let mut grid_line: Option<String> = None;
         let empty = empty_text(self.model.nav.tab);
+        let merged = self.model.merged_home();
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -8376,8 +8460,10 @@ impl App {
                     // A line of grid cards (UX-NAV-DSN-GRID) has no title: the cards start at its top.
                     let grid_row = rs.row.context == crate::browse_grid::GRID_CONTEXT;
                     if !grid_row {
+                        // The merged home: the plain source name after the row name (REQ-MSV-072).
+                        let row_title = if merged { format!("{}　{}", rs.row.name, rs.service.label()) } else { rs.row.name.clone() };
                         // The row title (REQ-STY-003): at L, centred in its line, `ROW_TITLE_GAP` above the cards.
-                        let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(band.font_row), Color32::WHITE);
+                        let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &row_title, FontId::proportional(band.font_row), Color32::WHITE);
                         titles.push(format!("{ri}@{:.0},{:.0},{:.0}", tr.left(), tr.top(), tr.height()));
                         // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
                         if self.layout_log {
@@ -8793,6 +8879,7 @@ impl App {
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
     }
@@ -9013,9 +9100,18 @@ impl eframe::App for App {
                 art.texture(ctx, &key, &Image { url: url.clone(), width: 320, height: 320 })
             };
             if let Some(c) = profile::draw(ui, full, &mut self.profiles, &mut avatar) {
-                profile::click(&mut self.profiles, c);
+                if c == profile::Click::Settings {
+                    self.profiles.close();
+                    self.open_settings();
+                } else {
+                    profile::click(&mut self.profiles, c);
+                }
             }
             self.sync_profiles(now);
+        } else if let Some(sc) = self.settings_ui {
+            // The settings screen (UX-MERGED-MODE), full screen like the profile menu.
+            let a = bset::draw(ui, full, &sc, self.model.view_mode);
+            self.settings_act(a);
         } else if self.set.dialog.is_some() {
             // The remove and add screens (M6), full screen like the profile menu.
             if let Some(c) = svcset::draw(ui, full, &self.set) {
@@ -9568,6 +9664,7 @@ mod tests {
             watch: None,
             login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            settings_ui: None,
             flow: Flow::default(),
             hover: None,
             card_rect: None,
@@ -12715,6 +12812,36 @@ mod tests {
                 m.apply(Done { job, pgen, reply }, now);
             }
         }
+    }
+
+    /// UX-MERGED-MODE (REQ-MSV-070): the merged home has no section title; the split home is the
+    /// page before. A switch changes only the layout: the focus row stays, and no job is sent.
+    #[test]
+    fn merged_home_has_no_section_titles() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        let titles = |m: &Model| home_layout(m).iter().filter(|(l, _)| matches!(l, Line::Title(_))).count();
+        assert_eq!(m.view_mode, crate::browse_settings::ViewMode::Split);
+        assert_eq!(titles(&m), 2);
+        let rows: Vec<Line> = home_layout(&m).into_iter().map(|(l, _)| l).filter(|l| matches!(l, Line::Row(_))).collect();
+        m.home.focus = 2;
+        m.out.clear();
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        assert!(m.merged_home());
+        assert_eq!(titles(&m), 0);
+        let merged_rows: Vec<Line> = home_layout(&m).into_iter().map(|(l, _)| l).filter(|l| matches!(l, Line::Row(_))).collect();
+        assert_eq!(merged_rows, rows, "same rows in the same order");
+        assert_eq!((m.home.focus, m.out.len()), (2, 0), "focus stays, no request");
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        assert_eq!((titles(&m), m.home.focus, m.out.len()), (2, 2, 0));
+        // One service: the same in both modes.
+        let mut one = Model::new(&[ServiceId::Netflix], t);
+        settle_all(&mut one, &srcs, t);
+        one.view_mode = crate::browse_settings::ViewMode::Merged;
+        assert!(!one.merged_home());
+        assert_eq!(titles(&one), 1);
     }
 
     /// UX-HOME review nit 1: 設定檔 of the top bar opens the menu of the service `P` gives (the

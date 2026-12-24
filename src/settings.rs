@@ -63,6 +63,15 @@ impl Settings {
         self.root.insert(key.to_string(), Value::Bool(v));
     }
 
+    /// The string field `key`. Missing or not a string: None.
+    pub fn str(&self, key: &str) -> Option<&str> {
+        self.root.get(key).and_then(Value::as_str)
+    }
+
+    pub fn set_str(&mut self, key: &str, v: &str) {
+        self.root.insert(key.to_string(), Value::String(v.to_string()));
+    }
+
     /// The integer field `key`. Missing: Ok(None). Not an integer: Err (the error has no value).
     pub fn int(&self, key: &str) -> Result<Option<i64>, String> {
         match self.root.get(key) {
@@ -190,6 +199,25 @@ mod tests {
         assert!(t.int("a").is_err());
         assert_eq!(t.int("b"), Ok(Some(150)));
         assert!(t.has("volume") && !t.has("muted"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_str_round_trip() {
+        let d = tmpdir("str");
+        let p = d.join("settings.json");
+        let mut s = Settings::default();
+        assert_eq!(s.str("view_mode"), None);
+        s.set_int("volume", 70);
+        s.set_str("view_mode", "split");
+        s.save(&p).unwrap();
+        let mut back = Settings::load(&p).unwrap();
+        assert_eq!(back.str("view_mode"), Some("split"));
+        assert_eq!(back.int("volume"), Ok(Some(70)));
+        back.set_str("view_mode", "merged");
+        assert_eq!(back.str("view_mode"), Some("merged"));
+        std::fs::write(&p, r#"{"view_mode":3}"#).unwrap();
+        assert_eq!(Settings::load(&p).unwrap().str("view_mode"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

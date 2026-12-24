@@ -9,8 +9,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 3 | DEF-WIN-SEEK-STALL | swe | 進行中 | #575 | — |
 | 4 | TD-WIN-PLAYER-FOLLOWUP | swe | 進行中 | #576 | — |
 | 5 | TD-WIN-PLAY-VERIFY | swe | 進行中 | #529 | — |
-| 6 | DEF-DSN-PASSWORD-LOGIN | swe | 需 lead（內文）、blocked: PR #579 合併 | 待開 | #579 |
 | 7 | X1-WIN-NF-TRACKS | win-lead | 需 lead：先由 win-lead 查 Windows 版 Netflix 字幕與音軌是空清單的原因，寫 `docs/triage/X1-WIN-NF-TRACKS.md`，不改程式 | 待開 | — |
 | 8 | X1-WIN-PKG | swe | ready（pm 確認內文） | 待開 | X1-windows-ui 已合併 |
 | 9 | TD-DSN-TOKEN-SELFWRITE | swe | blocked: DEF-DSN-PASSWORD-LOGIN 合併 | 待開 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
+2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。

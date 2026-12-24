@@ -17,6 +17,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 11 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | blocked: PR #587（TD-HOOK-RM-VAR-FIX）合併後，改同一個 `rm_guard.py` | #599 | #587 |
+| 14 | DEF-DSN-PASSWORD-LOGIN | swe | blocked: PR #579（DEF-DSN-IDENTITY-REFRESH）合併後，改同一段登入程式 | #602 | #579 |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -27,3 +28,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead：新 py 任務 TD-AGENTCLOSE-FAILHEAD #598（`tools/agent_close.py` 的缺口），內文已齊，ready。
 2026-12-24 lead：新 py 任務 TD-HOOK-RMDIR #599（rm_guard 涵蓋 rmdir），等 PR #587 合併。
 2026-12-24 pm：本機沒有 ready。3 項等 PR（#597、#554、#587），platform 合併佇列有 16 個 PR。已請 lead 判斷能否像 UX-NAV-LANG 一樣，以前提分支為基底先開工（#592 基於 DEF-DSN-EXTXMAP-LIMIT、#588 基於 UX-REMIND、#599 基於 TD-HOOK-RM-VAR-FIX）。
+2026-12-24 lead：DEF-DSN-PASSWORD-LOGIN 開 issue #602（技術段落已齊），從 home 佇列移來本機，等 PR #579。本機沒有其他無前提的任務；UX-SKIP-NF 等 #593 合併與 qa 的 `[nfmanifest]` 結果。

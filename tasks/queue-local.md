@@ -45,13 +45,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
-| 32 | TD-CI-REGRESS-NOCDM | py | PR #652 已開，交 platform | #634 | — |
+| 32 | TD-CI-REGRESS-NOCDM | py | PR #652 review PASS，交 platform-merge | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked（決定 192 第 4 點，同檔）：`tools/release.py` 的 PR #650、#648 review PASS 後從其分支開工，或合併後從 origin/main。內文已齊 | #655 | #650、#648 PASS |
-| 38 | TD-CI-REGRESS-INDEX-JOB | py | blocked：PR #652（TD-CI-REGRESS-NOCDM）合併 | #654 | #652 合併 |
+| 38 | TD-CI-REGRESS-INDEX-JOB | py | ready（py；基底 `origin/TD-CI-REGRESS-NOCDM`，PR #652 已 review PASS）。`build.yml` 只加新 job 與檔頭註解，和 #648、#651 改的 job 不同區 | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
-| 37 | DEF-TEST-RELOGIN-WATCH | swe | 進行中（swe-299，cargo，基底 origin/main） | #653 | — |
+| 37 | DEF-TEST-RELOGIN-WATCH | swe | PR #658 已開（swe-299），交 platform | #653 | — |
 | 39 | TD-ROLES-PLATFORM-MERGE | py | 進行中（swe-300，py，基底 origin/main） | #656 | — |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
@@ -83,3 +83,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：py 1/2 空出，沒有 ready。TD-CI-RELEASE-LINUX 的 rc 流程已請 lead 決定。
 2026-12-24 lead：DEF-TEST-RELOGIN-WATCH #653（cargo，37）ready；TD-CI-REGRESS-INDEX-JOB #654（py，38）等 #652 合併。py 仍沒有 ready（TD-CI-RELEASE-LINUX 等 lead 定 rc 流程）。
 2026-12-24 pm（決定 192 第 4 點，autoflow 第 4.5 節）：同一個主要檔案的項目不同時派。目前 `tools/release.py`：#650、#648 審查中，TD-CI-RELEASE-LINUX（#655）排在它們後面。`src/browse.rs` 系列：UX-SKIP-RECAP-NF（design-297）進行中，UX-MERGED-* 解開時要避開同一區。
+2026-12-24 pm：cargo 1/2 空出，沒有 ready。UX-MERGED-HOME、LIST、PAGES 等 #620 重審：判定 FAIL（06:40）後作者 07:07 用說明回覆、沒有改程式，到現在沒有重審，已請 platform 先審 #620。也已請 lead 補 cargo 任務。

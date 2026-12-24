@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 18:50（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 18:56（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -24,7 +24,8 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-288（`py`） | X1-WIN-DSN-FEAS 第 1 步 | #627 | #629 | 已開 PR，待 platform 審查（設定檔有 PlayReady 端點，未排除路徑 B；第 2 步歸 win-lead） | 33a8c0bd-f1f2-44b3-a515-7f6491711561 |
 | 本機 | （已關） | swe-289（`py`） | TD-CI-MERGE-FLOW | #632 | #639 | 已開 PR，待 platform 審查（新 head 的 CI 未確認；合併工具，需 lead 審查重點） | d72f8078-84eb-460e-9d95-4a4287d028f2 |
 | 本機 | w1A:pWC | swe-290（`py`） | TD-CI-ARCH-BUILD | #633 | — | 執行中（決定 191，py 2/2） | 9eff690a-52ca-4b08-ba1e-8611e183bf26 |
-| 本機 | w1A:pWE | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | — | 執行中（基底 origin/X1-WIN-PKG，決定 186；py 2/2） | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
+| 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已開 PR，待 platform 審查（基底 X1-WIN-PKG，#626 合併後先合併 main；CI 結果待補進內文） | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
+| 本機 | w1A:pWF | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | — | 執行中（基底 origin/X1-WIN-PKG，決定 186；py 2/2） | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

@@ -2,7 +2,7 @@
 
 pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 2 個，`py` 另計最多 2 個。
 
-「機器」欄（決定 194，autoflow 第 9 節）：`本機`＝需要 CDM、帳號、畫面檢查，或 design；`mxl`＝只靠 CI 與單元測試驗證，派 mxl（名額 2）；`都可`＝本機負載高時優先派 mxl。已結束的列寫 `—`，進行中的列寫實際的機器。
+「機器」欄（決定 194 補充 2，autoflow 第 9 節）：mxl、x1 不使用，只寫 `本機`。可以在 home 做的項目排進 `tasks/queue-home.md`（決定 189）。已結束的列寫 `—`。
 
 | 順序 | TaskID | 角色 | 機器 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
@@ -48,8 +48,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 30 | TD-CI-ARCH-BUILD | py | — | Merged（e5d672b3） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
-| 44 | TD-AGENT-TAB-MACHINE | py | 都可 | ready | #671 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | mxl | ready（決定 194 移回本機佇列，派 mxl；基底 origin/TD-LINUX-PKG（決定 186）；和第 41 列都改 `release.py`，後合併的一方解衝突） | #655 | #650、#648 PASS、#661 |
+| 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
+| 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | — | Merged（f0afdef5） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | — | Merged（05696e41） | #647 | — |
@@ -58,7 +58,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 39 | TD-ROLES-PLATFORM-MERGE | py | — | Merged（c9329faf） | #656 | — |
 | 42 | TD-MERGE-GROUP | py | — | Merged（3c7ad86b） | #661 | — |
 | 40 | TD-ORG-PATHS | py | — | Merged（d8ff05fc） | #659 | — |
-| 41 | TD-MERGE-QUEUE | py | mxl | ready（決定 194 移回本機佇列，派 mxl；#664 已合併、#648 review PASS；基底 origin/TD-LINUX-PKG） | #666 | 移轉、ruleset |
+| 41 | TD-MERGE-QUEUE | py | — | 移到 `tasks/queue-home.md` 第 17 列（決定 194 補充 2） | #666 | 移轉、ruleset |
 | 45 | TD-ISSUE-NOTIFY-NONE | py | — | Cancelled（決定 194 補充，mxl 不做 GitHub 操作） | #670 | — |
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |

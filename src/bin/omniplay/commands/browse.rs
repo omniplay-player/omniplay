@@ -255,9 +255,9 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
         let (msl, site) = live_msl(&login)?;
-        let (source, title, ids, intro) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+        let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-        let cfg = omniplay::ui::Config { intro, ..ui_config(&title, audio, opacity) };
+        let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
         Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None })
     })

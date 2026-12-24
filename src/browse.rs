@@ -333,7 +333,8 @@ fn ju32(v: &Value, k: &str) -> Option<u32> {
     ju64(v, k).and_then(|n| u32::try_from(n).ok())
 }
 
-/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP). Else None.
+/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP; `recap_s`,
+/// UX-SKIP-RECAP-NF). Else None.
 fn jrange(v: &Value, k: &str) -> Option<(u32, u32)> {
     let a = v.get(k)?.as_array()?;
     let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -521,6 +522,7 @@ impl FakeSource {
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
                         intro_s: jrange(e, "intro_s"),
+                        recap_s: jrange(e, "recap_s"),
                         still: img(e, "still", 665, 375),
                         synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                         // REQ-UX-071: `"unreleased": true`, and its text `"availability_text"`.
@@ -544,6 +546,7 @@ impl FakeSource {
                 bookmark_s: ju32(t, "bookmark_s"),
                 credits_offset_s: ju32(t, "credits_offset_s"),
                 intro_s: jrange(t, "intro_s"),
+                recap_s: jrange(t, "recap_s"),
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
@@ -4388,6 +4391,15 @@ impl Model {
         d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.intro_s
     }
 
+    /// The recap of `req` (UX-SKIP-RECAP-NF, REQ-UX-037): as `play_intro`, `recap_s`.
+    pub fn play_recap(&self, req: &PlayReq) -> Option<(u32, u32)> {
+        let d = self.details.as_ref()?;
+        if req.id == req.title {
+            return d.data.as_ref()?.recap_s;
+        }
+        d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.recap_s
+    }
+
     /// The player closed with an episode to play (UX-NEXT): play it like a pick on this page.
     /// The next season: load its episodes first (the request of a season pick), then play its
     /// first episode. `unattended`: the count for that episode (`NextPlay::unattended`).
@@ -5200,8 +5212,10 @@ pub struct Started {
     audio_langs: Vec<String>,
     /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
     tracks: Option<crate::player_next::NextTracks>,
-    /// The intro of the title (UX-SKIP), for `Player::set_intro`.
+    /// The intro of the title (UX-SKIP), for `Player::set_skips`.
     intro: Option<(u32, u32)>,
+    /// The recap of the title (UX-SKIP-RECAP-NF), for `Player::set_skips`.
+    recap: Option<(u32, u32)>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -5215,7 +5229,7 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// state of an earlier playback); finished here when no engine starts.
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
 /// `carry`: the next episode of a show starts with the choice of the episode before
-/// (REQ-PLAY-063, `carry_audio`). `intro`: `Started::intro` (UX-SKIP).
+/// (REQ-PLAY-063, `carry_audio`). `intro`, `recap`: `Started::intro`, `Started::recap` (UX-SKIP).
 #[allow(clippy::too_many_arguments)]
 fn start_work(
     opener: Opener,
@@ -5225,6 +5239,7 @@ fn start_work(
     episodes: Option<crate::player_next::Episodes>,
     carry: Option<crate::player_next::Carry>,
     intro: Option<(u32, u32)>,
+    recap: Option<(u32, u32)>,
     t0: Instant,
     log_id: String,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
@@ -5236,6 +5251,7 @@ fn start_work(
         opened.cfg.episodes = episodes;
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
+        let recap = recap.or(opened.cfg.recap);
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -5262,7 +5278,7 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap })
     }
 }
 
@@ -6264,7 +6280,7 @@ impl App {
         // Lead decision 166: no credits position (the GraphQL episode list has none): read it
         // while the episode plays (`App::prefetch_credits`).
         self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -6549,7 +6565,7 @@ impl App {
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
                     }
-                    player.set_intro(st.intro);
+                    player.set_skips(st.intro, st.recap);
                     if req.trailer {
                         player.close_at_end();
                     } else {
@@ -12286,6 +12302,32 @@ mod tests {
         }
     }
 
+    /// UX-SKIP-RECAP-NF: the recap of `titles-ux-skip-recap.json` reaches the playing screen
+    /// (`play_recap`): the movie and episodes 1 and 2 have one (5-35 s), episode 3 and the
+    /// intro-only titles of `titles-ux-skip.json` have none; episode 1 also has an intro.
+    #[test]
+    fn skip_recap_from_fixture() {
+        let f = fake();
+        let hits = f.search("前情測試", 0).unwrap().items;
+        let ids: Vec<&str> = hits.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let (mut m, t) = ready_model(&f);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89611").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play_recap(&play_req("89611", "89611")), Some((5, 35)));
+        assert_eq!(m.play_intro(&play_req("89611", "89611")), None);
+        m.back(t);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89612").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        let ep = |n: &str| play_req(n, "89612");
+        assert_eq!((m.play_recap(&ep("89612101")), m.play_intro(&ep("89612101"))), (Some((5, 35)), Some((10, 40))));
+        assert_eq!((m.play_recap(&ep("89612102")), m.play_intro(&ep("89612102"))), (Some((5, 35)), None));
+        assert_eq!((m.play_recap(&ep("89612103")), m.play_intro(&ep("89612103"))), (None, None));
+        for bad in [r#"{"recap_s": [35, 5]}"#, r#"{"recap_s": [5]}"#, r#"{"recap_s": "5-35"}"#, "{}"] {
+            assert_eq!(jrange(&serde_json::from_str(bad).unwrap(), "recap_s"), None, "{bad}");
+        }
+    }
+
     /// Lead decision 166: `read_credits` reads the credits position of the episode with one
     /// `details` call and fills the shared slot of the episode list; no value or a failure leaves
     /// it empty (no countdown) and does not panic; a long episode without it keeps the 90 % rule.
@@ -12302,7 +12344,7 @@ mod tests {
             fn details(&self, id: &str) -> Res<Details> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let c = self.1.clone()?;
-                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
+                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, recap_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
             }
             fn seasons(&self, _: &str) -> Res<Vec<Season>> {
                 Err(CatalogError::Network)

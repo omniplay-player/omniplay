@@ -53,6 +53,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-312（`py`） | DEF-WIN-PKG-DEMO | #687 | #693 | 已開 PR，待 platform 審查（0.20.0 最小集合；驗收 5 由 win-lead 在 winni 合併後做） | 82158155-2847-4a9b-b6ff-1d1a37232341 |
 | 本機 | （已關） | swe-313 | DEF-CARD-RELOGIN | #677 | #696 | 已開 PR，待 platform 審查（基底 #684 分支；只改 browse.rs） | 8e0c368d-e0cf-45d8-af58-36718c7051be |
 | 本機 | `w1A:pYB` | swe-334 | Y-LOGIN | #698 | — | 進行中（cargo，基底 origin/main，決定 197 YouTube 第 1 個） | 4fa863ce-0e6c-4dff-a4ca-4c419abb8073 |
-| 本機 | `w1A:pYA` | design-314（示意稿） | UX-MOCKUP-YT | #699 | — | 進行中（lead 開，決定 198 專用 designer tab，不佔 cargo；做完直接 xdg-open 給使用者） | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
+| 本機 | （已關） | design-314（示意稿） | UX-MOCKUP-YT | #699 | #701 | 已開 PR，示意稿已 xdg-open 給使用者（127.0.0.1:18760/p/netflix-linux-poc/UX-MOCKUP-YT.html），等使用者送出表單；結果由 coordinator 交 sa 與 lead（mockup-confirm 未登記通知對象） | f212624d-8ba8-40ae-bbb3-3c55230b5b5b |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

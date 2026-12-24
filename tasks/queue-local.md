@@ -43,6 +43,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | PR #621 已開（swe-285 已關 tab），交 platform | #617 | — |
 | 22 | UX-SKIP-NF | swe | 進行中（swe-286，基底 origin/main） | #619 | — |
+| 23 | UX-RELOGIN-VISIBLE-R2 | design | 需 lead（qa FAIL 的修正做法；0.20.0，排在 0.21.0 任務前面） | #565 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
 2026-12-24 pm 依決定 188 拆 UX-MERGED-MODE #613、HOME #614、LIST #615、PAGES #616（0.21.0），內文的行為與驗收已寫，Scope 等 lead 補。lead 補完 #613 後改 ready。
@@ -52,3 +53,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 TD-NF-MANIFEST-LOG qa PASS。UX-SKIP-NF 的前提滿足，等 lead 寫技術段落、開 issue 後排進來。
 2026-12-24 lead 開 UX-SKIP-NF #619，ready，0.20.0。
 2026-12-24 pm：沒有 ready。PR #620（UX-MERGED-MODE）review PASS 後，PAGES 馬上 ready；#618（TD-PLAY-HISTORY）也 PASS 後 HOME ready。已請 platform 先審 #620、#618。
+2026-12-24 UX-RELOGIN-VISIBLE qa FAIL，pm 判定 Redo，修正 R2 等 lead 的技術段落。

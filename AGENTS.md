@@ -113,7 +113,7 @@ sa（REQ）→ pm（backlog Pending）→ lead（issue＋worktree）→ swe-N（
 
 - 宣稱完成時，附上真實的指令輸出：`git log -1 --stat`、`cargo build` 結果、測試輸出。
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
-- `rm` 的路徑有變數時，寫成 `"${S:?}"/<檔名>`，或寫完整路徑。只寫 `$S/<檔名>` 的 `rm` 會停在權限確認，沒有人核准時，Claude Code 會擋下這個指令。
+- `rm` 的路徑有變數時，寫成 `"${S:?}"/<檔名>`，或寫完整路徑。只寫 `$S/<檔名>` 的 `rm` 會停在權限確認，hook `tools/hooks/rm_guard.py` 會擋下這種 `rm`，並回改寫方式（決定 177）。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。
   - 例外（只有 1 次）：公開 repo 前的去識別化。platform 用 `git filter-repo` 改寫所有分支與 tag，再強制 push。順序與範圍見 lead 決定 116（`handoff/KICKOFF-lead.md`）。這次做完後，改寫歷史與強制 push 仍然禁止。

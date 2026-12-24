@@ -10,6 +10,7 @@
 - UX-NAV-GENRE（修正，2026-12-24）：0.19.0 的任務，Redo（子類型請求少 `options`）。只為了讓 `tools/issue.py merge` 放行修正分支（分支名稱以 `UX-NAV-GENRE` 開頭），列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.19.0`，出 v0.19.0-rc.2，不算 0.20.0 的內容。0.20.0 切線時不列入已切線表。
 - 候補（0.19.0 切線前沒有 review PASS，改 0.20.0 候補）：
   - Netflix：UX-NAV-LANG（REQ-UX-060 (3)，本機順序第 5）。
+  - 播放（決定 181，使用者回報，最優先）：DEF-DSN-NOPLAYBACK（swe，等 triage 的根因）。
   - 登入（決定 181）：UX-RELOGIN-VISIBLE（design-N，等 sa 改 REQ-MSV-040～043 與 triage）、DEF-DSN-PASSWORD-LOGIN（swe，等 triage 的根因）。使用者回報，排在其他候補之前。
   - 播放：TD-NF-MANIFEST-LOG（swe，等名額）：UX-SKIP-NF 的前提。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532）、TD-HOOK-RM-VAR-FIX（條件式，低優先）。

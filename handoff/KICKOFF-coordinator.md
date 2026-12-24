@@ -30,7 +30,7 @@
    - 前提 PR 已 review PASS、還沒合併時，基底改用 `origin/<前提分支>`（決定 186，autoflow 第 4.3 節）。在 issue 留言寫明基底，並提醒作者：前提合併後先合併 `origin/main` 再開 PR。
 4. 拿掉上游：`git branch --unset-upstream <TaskID>`。
 5. 開 tab：`python3 -I tools/agent_tab.py <swe|design>-N <swe|design>-N <worktree 絕對路徑> issue:<N>`。
-6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）；本機只跑 `cargo check`、clippy、自己模組的單一測試，看畫面才 debug build，不跑完整 `cargo test --release` 與 release build；PR 內文貼 CI 的 run 連結與各 job 結果（`gh pr checks`）；target 只放在 worktree 內（決定 191，autoflow 第 4.4 節）。
+6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）；本機只跑 `cargo check`、clippy、自己模組的單一測試，看畫面才 debug build，不跑完整 `cargo test --release` 與 release build；PR 內文不用貼 CI 連結、不用等 CI 跑完，開 PR 就結束（決定 191 補充）；target 只放在 worktree 內（決定 191，autoflow 第 4.4 節）。
 7. 在 issue 留言：`tools/issue.py comment <N> --role coordinator --body-file - --status in-progress --notify pm`。內文寫 tab、worktree（用 `../wt/...`，不寫絕對路徑）、分支。
 8. 更新 `tasks/inflight.md` 與 `wt/lead-build/restart-tabs.sh` 的列。session id 用 `herdr agent get <pane>` 查。
 9. 佇列沒有 `ready` 而名額空著時，通知 pm 補項目。

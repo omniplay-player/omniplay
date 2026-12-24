@@ -72,6 +72,7 @@ pub mod testcontent;
 pub mod theme;
 pub mod trailer;
 pub mod ui;
+pub mod update;
 pub mod userenv;
 pub mod video_out;
 pub mod youtube_bg;

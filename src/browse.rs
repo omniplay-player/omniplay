@@ -5898,6 +5898,8 @@ struct App {
     profile_worker: profile::Worker,
     /// Removed services and the remove and add screens (M6, `browse_services`).
     set: ServiceSet,
+    /// Windows self-update (X1-WIN-AUTOUPDATE): the check, the download, the replace.
+    upd: crate::update::Updater,
     /// The settings screen (UX-MERGED-MODE), when open.
     settings_ui: Option<bset::Screen>,
     /// The transition to the next episode (REQ-UX-035).
@@ -5998,6 +6000,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
             let mut loader = Loader::new(sources(&services), wake.clone());
             loader.set_auth(opts.auth.clone());
+            let wake_for_update = wake.clone();
             let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
@@ -6070,6 +6073,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
+                upd: crate::update::Updater::start(wake_for_update),
                 settings_ui: None,
                 flow: Flow { external: opts.external, ..Flow::default() },
                 hover: None,
@@ -7083,7 +7087,10 @@ impl App {
     /// Open the settings screen (from the profile menu, UX-MERGED-MODE).
     fn open_settings(&mut self) {
         if self.settings_ui.is_none() {
-            self.settings_ui = Some(bset::Screen::open(self.model.view_mode, &self.model.home_services()));
+            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services());
+            // Windows only (REQ-XPL-037): the 檢查新版 row.
+            sc.update_on = self.upd.active().then(|| self.upd.enabled());
+            self.settings_ui = Some(sc);
         }
     }
 
@@ -7100,13 +7107,24 @@ impl App {
                     eprintln!("{w}");
                 }
             }
+            Some(bset::Action::ToggleUpdate) => {
+                let on = !self.upd.enabled();
+                if self.upd.set_enabled(on) {
+                    eprintln!("[update] switch on={on}");
+                    if let Some(sc) = self.settings_ui.as_mut() {
+                        sc.update_on = Some(on);
+                    }
+                } else {
+                    eprintln!("[update] switch not saved: settings.json cannot be written");
+                }
+            }
             None => {}
         }
     }
 
     /// Keys of the settings screen.
     fn settings_input(&mut self) {
-        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc)];
+        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update)];
         let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
         for k in hit {
             let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
@@ -7749,6 +7767,9 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
+            if self.upd.active() {
+                keys.push(Key::U);
+            }
         }
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
@@ -7818,6 +7839,7 @@ impl App {
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::L if page == PageKind::Home => self.model.relogin_key(now),
                 Key::P => self.open_profiles(self.profile_target()),
+                Key::U => self.upd.request_download(),
                 Key::Delete => {
                     if let Some(s) = self.remove_target() {
                         self.open_set(Some(s), now);
@@ -9158,6 +9180,10 @@ impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_interrupt(Instant::now());
         self.poll_external(Instant::now());
+        // A finished download is put in place on the browse screen, not while a play runs.
+        if self.upd.tick(!matches!(self.mode, Mode::Browse), &crate::update::Updater::replace_self) {
+            self.ctx.request_repaint();
+        }
     }
 
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
@@ -9471,6 +9497,18 @@ impl eframe::App for App {
             } else {
                 self.model.notice = None;
             }
+        }
+        // The update line (REQ-XPL-038): only on the browse screen, not in a transition.
+        if matches!(self.mode, Mode::Browse)
+            && !transit
+            && !starting
+            && let Some(line) = self.upd.line()
+        {
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("browse-update")));
+            let g = p.layout(line, FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
+            let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 108.0), g.size() + Vec2::new(32.0, 20.0));
+            p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
+            p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
         }
         // Visible poster state changes (evidence for REQ-BRW-040).
         let (loading, shown) = (self.art.loading, self.art.shown);
@@ -9905,6 +9943,7 @@ mod tests {
             watch: None,
             login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            upd: crate::update::Updater::inert(),
             settings_ui: None,
             flow: Flow::default(),
             hover: None,

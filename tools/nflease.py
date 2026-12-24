@@ -4,6 +4,8 @@ one license at a time. The leases of 2 services may exist at the same time (REQ-
 
   nflease.py status [--service S] [--slot trial]  the holder of each service (all services without --service)
   nflease.py grant <TaskID> <role|pane> [--minutes N] [--service S]  (lead only)  give the lease (expires after N min, default 120)
+  nflease.py grant --self <TaskID> --minutes N [--service S] [--machine home]  (qa, win-lead)  take the lease
+                                           yourself: nobody else holds the service, N <= 30; marked "self", lead is told
   nflease.py revoke [reason] [--service S] (lead only)  take the lease back; a running playback gets SIGINT (license released)
   nflease.py run [--service S] -- <command...>  (holder)  run one playback of the service under its lock
   nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead
@@ -400,9 +402,38 @@ def c_trial(a):
     print(f"{S['name']} trial {a[0]}")
 
 
+SELF_MAX = 30  # minutes of a lease taken with `grant --self` (docs/process/autoflow.md 6.1)
+
+
+def self_roles():
+    return [ROLES[r] for r in ("qa", "win-lead") if r in ROLES]
+
+
+def self_grant(a, machine):
+    """`grant --self <TaskID> --minutes N`: qa or win-lead takes the lease itself (no trial slot)."""
+    if ME not in self_roles():
+        die(f"only the qa and win-lead panes ({', '.join(self_roles())}) may use --self; you are {ME or '?'}")
+    if SLOT != "main":
+        die("--self has no trial slot")
+    if "--minutes" not in a or a.index("--minutes") + 1 >= len(a) or not a[a.index("--minutes") + 1].isdigit():
+        die("usage: grant --self <TaskID> --minutes N [--service S] [--machine home]")
+    i = a.index("--minutes")
+    minutes = int(a[i + 1])
+    a = a[:i] + a[i + 2:]
+    if len(a) != 1:
+        die("usage: grant --self <TaskID> --minutes N [--service S] [--machine home]")
+    if not 0 < minutes <= SELF_MAX:
+        die(f"--self takes at most {SELF_MAX} minutes (asked {minutes}); ask lead for a longer lease")
+    if machine == "home":
+        return grant_home([a[0], ME, "--minutes", str(minutes)], mine=True)
+    return grant_local(a[0], ME, minutes, mine=True)
+
+
 def c_grant(a):
-    require_lead()
     machine, a = option(a, "--machine", ["local", "home"])
+    if "--self" in a:
+        return self_grant([x for x in a if x != "--self"], machine)
+    require_lead()
     if machine == "home":
         return grant_home(a)
     minutes = 30 if SLOT == "trial" else 120
@@ -416,6 +447,10 @@ def c_grant(a):
     pane = ROLES.get(who, who)
     if SLOT == "trial":
         return grant_trial(task, pane, minutes)
+    grant_local(task, pane, minutes)
+
+
+def grant_local(task, pane, minutes, mine=False):
     with account():
         d = load()
         if d.get("holder"):
@@ -430,7 +465,11 @@ def c_grant(a):
         exp = time.time() + minutes * 60
         d["holder"] = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
                        "expires": time.strftime("%H:%M", time.localtime(exp))}
+        if mine:
+            d["holder"]["self"] = True
         save(d)
+    if mine:
+        log_self(task, pane, minutes)
     print(f"granted {task} to {pane} until {d['holder']['expires']}" + ("" if SVC == "netflix" else f" ({SVC})"))
     if t.get("blocked") or t.get("unreleased"):
         why = t.get("unreleased") or f"{t['blocked']['reason']}: {t['blocked'].get('note', '')}"
@@ -439,6 +478,13 @@ def c_grant(a):
         prompt(NOTIFY["lead"], msg)
     prompt(pane, f"{S['label']} 核准 {task}。播放指令：{ROOT}/tools/nflease.py run{opt()} -- {ROOT}/tools/headless.sh omniplay play <id>（rc 用 omniplay-rc）。"
                  f"一次一部，播完確認 license released。租約 {d['holder']['expires']} 到期，做完或到期一定要執行 {ROOT}/tools/nflease.py return{opt()}；lead 可隨時收回")
+
+
+def log_self(task, pane, minutes, machine="local"):
+    """Append the self grant to the lease log and tell lead in 1 line."""
+    with open(STATE / "grants.log", "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} self {SVC} {machine} {task} {pane} {minutes}min\n")
+    prompt(NOTIFY["lead"], f"{S['label']} {task} 自領租約（self，{pane}，{minutes} 分鐘）")
 
 
 def trial_ready(main, t):
@@ -798,7 +844,7 @@ def home_call(cmd, data):
     return None
 
 
-def grant_home(a):
+def grant_home(a, mine=False):
     values = {"--minutes": HOME_MINUTES, "--seconds": HOME_SECONDS}
     for name in values:
         if name in a:
@@ -810,7 +856,7 @@ def grant_home(a):
     if SLOT != "main" or len(a) != 2:
         die("usage: grant <TaskID> <home pane> --machine home [--service S] [--minutes N] [--seconds N] (no trial slot on home)")
     task, pane = a
-    if pane in ROLES:
+    if pane in ROLES and not mine:
         die(f"{pane} is a role of this machine; give the pane id on home")
     with account():
         d, t = load(), load("trial")
@@ -829,7 +875,11 @@ def grant_home(a):
         h = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
              "expires": time.strftime("%H:%M", time.localtime(exp)), "machine": "home",
              "grant_id": uuid.uuid4().hex, "max_seconds": values["--seconds"], "home_state": "unknown"}
+        if mine:
+            h["self"] = True
         update(lambda d: d.__setitem__("holder", h))
+    if mine:
+        log_self(task, pane, values["--minutes"], "home")
     r = home_call("receive", {"grant_id": h["grant_id"], "task": task, "pane": pane, "expires_ts": exp,
                               "max_seconds": h["max_seconds"], "now": time.time()})
     if r is None:

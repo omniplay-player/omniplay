@@ -156,6 +156,46 @@ class Services(unittest.TestCase):
 
 
 @LINUX_ONLY
+class SelfGrant(unittest.TestCase):
+    """`grant --self`: qa takes the lease itself (autoflow 6.1)."""
+
+    def test_allowed(self):
+        e = Env("self-ok")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "30", pane=A)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, rf"^granted T-1 to {A} until \d\d:\d\d\n$")
+        self.assertTrue(e.state()["holder"]["self"])
+        self.assertIn("self", (e.dir / "state/grants.log").read_text())
+        msgs = e.messages()
+        self.assertTrue(msgs[0].startswith(f"agent prompt {LEAD} NETFLIX T-1 自領租約"), msgs)
+        self.assertEqual(e.run("run", "--", *e.play("ok", "rel"))[0], 0)
+
+    def test_other_holder(self):
+        e = Env("self-held")
+        self.assertEqual(e.run("grant", "T-0", B, admin=True)[0], 0)
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"lease already held by T-0 {B}", out)
+        self.assertEqual(e.state()["holder"]["task"], "T-0")
+
+    def test_over_30(self):
+        e = Env("self-long")
+        rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "31", pane=A)
+        self.assertEqual(rc, 1)
+        self.assertIn("at most 30 minutes", out)
+        self.assertNotIn("holder", e.state())
+
+    def test_other_pane(self):
+        e = Env("self-pane")
+        for pane in (B, LEAD):
+            rc, out, _ = e.run("grant", "--self", "T-1", "--minutes", "10", pane=pane)
+            self.assertEqual(rc, 1)
+            self.assertIn("may use --self", out)
+        self.assertNotIn("holder", e.state())
+        self.assertEqual(e.messages(), [])
+
+
+@LINUX_ONLY
 class Run(unittest.TestCase):
     """`run` per service: holder, lock, NF_LEASE_GAP, unreleased license."""
 

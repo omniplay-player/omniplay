@@ -60,7 +60,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
 | 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | PR #701（design-314）：使用者已送出表單（決定 199），補結果檔名後重審 | #699 | — |
-| 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | ready：基底 `origin/Y-CATALOG`（#711 PASS，決定 186），派 design。REQ-YT-060～065 lead 已確認。0.21.0 | #715 | — |
+| 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | 進行中（design-343，cargo，基底 origin/Y-CATALOG）。0.21.0 | #715 | — |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |

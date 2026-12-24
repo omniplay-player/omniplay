@@ -82,6 +82,7 @@ pub const THUMB_UNSUPPORTED: &str = "thumb rating: not supported by this service
 pub enum ServiceId {
     Netflix,
     Disney,
+    YouTube,
 }
 
 impl ServiceId {
@@ -90,6 +91,7 @@ impl ServiceId {
         match self {
             ServiceId::Netflix => "netflix",
             ServiceId::Disney => "disney",
+            ServiceId::YouTube => "youtube",
         }
     }
 
@@ -99,6 +101,7 @@ impl ServiceId {
         match self {
             ServiceId::Netflix => "Netflix",
             ServiceId::Disney => "Disney+",
+            ServiceId::YouTube => "YouTube",
         }
     }
 }

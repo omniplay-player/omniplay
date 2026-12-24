@@ -1,0 +1,786 @@
+//! YouTube catalog data layer (Y-CATALOG, REQ-YT-040..047, docs/youtube/plan.md section 4).
+//!
+//! No screen here: the data for the browse pages. Only three requests go to the service:
+//! `POST /youtubei/v1/browse`, `/search` and `/next` (REQ-YT-047). No telemetry, no write
+//! request.
+//!
+//! - The User-Agent comes from the helper `omniplay-ytbg --user-agent`. It runs once per
+//!   process and the value stays in memory. No helper or a failed helper: no request is sent
+//!   and the error is `Error::NotInstalled`. The code has no fixed User-Agent string.
+//! - The login cookie is read by `Config::production` and sent as a header. Its value is never
+//!   written to a log line or an error.
+//! - A bad answer is `Error::ProtocolChanged(<field>)`. The field name only, never a value.
+//!   There is no fallback to another client identity (lead decision 68, L5).
+//! - YouTube has no profiles: `profiles` and `switch_profile` give `Unsupported`.
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::service::{Profile, ProfileError, Secret};
+
+/// The shown text when the helper is missing or fails (REQ-YT-047).
+pub const NOT_INSTALLED_MSG: &str = "YouTube 元件沒有安裝";
+/// The service origin (the production base URL).
+pub const ORIGIN: &str = "https://www.youtube.com";
+/// The `browseId` of the home recommendations (research 7.2).
+pub const BROWSE_HOME: &str = "FEwhat_to_watch";
+/// The `browseId` of the subscriptions (research 7.2).
+pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
+/// The `browseId` that lists the account's playlists. Not confirmed: qa records the prefix and
+/// length with T1..T6 (REQ-YT-045).
+pub const BROWSE_PLAYLISTS: &str = "FEplaylist_aggregation";
+/// The prefix of the `browseId` of one playlist (lead; to be confirmed by qa, REQ-YT-045).
+pub const PLAYLIST_PREFIX: &str = "VL";
+/// The widest thumbnail that is taken when there is one (REQ-YT-041).
+const THUMB_MAX_WIDTH: u64 = 720;
+const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One video card (REQ-YT-041).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub length_secs: u64,
+    pub thumbnail: String,
+}
+
+/// One playlist of the account (REQ-YT-045).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistInfo {
+    pub id: String,
+    pub title: String,
+    pub count: u64,
+}
+
+/// Which request a continuation belongs to. The next page uses the same one (REQ-YT-046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Browse,
+    Search,
+    Next,
+}
+
+impl Kind {
+    fn path(self) -> &'static str {
+        match self {
+            Kind::Browse => "/youtubei/v1/browse",
+            Kind::Search => "/youtubei/v1/search",
+            Kind::Next => "/youtubei/v1/next",
+        }
+    }
+}
+
+/// The token of the next page and the request it goes with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Continuation {
+    pub kind: Kind,
+    pub token: String,
+}
+
+/// Cards in the order of the service and the token of the next page, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardPage {
+    pub cards: Vec<Card>,
+    pub next: Option<Continuation>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The helper is missing or failed. No request was sent.
+    NotInstalled,
+    /// No login cookie. No request was sent.
+    NotLoggedIn,
+    Network,
+    Http(u16),
+    /// The answer is not as expected. The value is the failed field.
+    ProtocolChanged(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotInstalled => f.write_str(NOT_INSTALLED_MSG),
+            Error::NotLoggedIn => f.write_str("youtube: not logged in (run `omniplay login youtube`)"),
+            Error::Network => f.write_str("youtube: network error"),
+            Error::Http(c) => write!(f, "youtube: http {c}"),
+            Error::ProtocolChanged(field) => write!(f, "youtube: unexpected response, field {field}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Res<T> = Result<T, Error>;
+
+/// YouTube has no profiles (REQ-YT-040).
+pub fn profiles() -> Result<Vec<Profile>, ProfileError> {
+    Err(ProfileError::Unsupported)
+}
+
+/// YouTube has no profiles (REQ-YT-040).
+pub fn switch_profile(_id: &str, _pin: Option<Secret>) -> Result<(), ProfileError> {
+    Err(ProfileError::Unsupported)
+}
+
+/// How the catalog reaches the service. No `Debug`: the cookie is in here.
+pub struct Config {
+    /// `https://www.youtube.com` in production, a fake server in tests.
+    pub base_url: String,
+    /// `INNERTUBE_CONTEXT.client.clientVersion` from the web page's `ytcfg` (research 2.4). Not
+    /// written in code.
+    pub client_version: String,
+    /// The helper that prints the User-Agent with `--user-agent`.
+    pub helper: PathBuf,
+    /// The value of the `Cookie` header. None: not logged in.
+    pub cookie: Option<String>,
+}
+
+impl Config {
+    /// The production setting: the saved login cookie and the helper next to the executable.
+    pub fn production(client_version: &str) -> Config {
+        let cookie = std::fs::read_to_string(crate::youtube_login::cookies_file())
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        Config {
+            base_url: ORIGIN.to_string(),
+            client_version: client_version.to_string(),
+            helper: crate::youtube_bg::helper_path(),
+            cookie,
+        }
+    }
+}
+
+type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub struct Catalog {
+    cfg: Config,
+    ua: Mutex<Option<String>>,
+    agent: ureq::Agent,
+    log: Log,
+}
+
+impl Catalog {
+    pub fn new(cfg: Config) -> Catalog {
+        Catalog::with_log(cfg, Arc::new(|l: &str| eprintln!("{l}")))
+    }
+
+    pub fn with_log(cfg: Config, log: Log) -> Catalog {
+        let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+        Catalog { cfg, ua: Mutex::new(None), agent, log }
+    }
+
+    /// The home recommendations (REQ-YT-042).
+    pub fn home(&self) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        cards_page(&body, Kind::Browse, false, &self.log)
+    }
+
+    /// The videos of the subscribed channels (REQ-YT-044).
+    pub fn subscriptions(&self) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_SUBSCRIPTIONS }))?;
+        cards_page(&body, Kind::Browse, false, &self.log)
+    }
+
+    /// Search: the term only, video cards only (REQ-YT-043).
+    pub fn search(&self, term: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Search, json!({ "query": term }))?;
+        cards_page(&body, Kind::Search, true, &self.log)
+    }
+
+    /// The playlists of the account (REQ-YT-045).
+    pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
+        playlists_of(&body)
+    }
+
+    /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
+    pub fn playlist(&self, id: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
+        cards_page(&body, Kind::Browse, false, &self.log)
+    }
+
+    /// The recommended videos of a video (REQ-YT-046).
+    pub fn related(&self, video_id: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Next, json!({ "videoId": video_id }))?;
+        cards_page(&body, Kind::Next, false, &self.log)
+    }
+
+    /// The next page of `page`. None, and no request, when `page` has no token (REQ-YT-046).
+    pub fn next_page(&self, page: &CardPage) -> Res<Option<CardPage>> {
+        let Some(c) = &page.next else { return Ok(None) };
+        let body = self.send(c.kind, json!({ "continuation": c.token }))?;
+        cards_page(&body, c.kind, c.kind == Kind::Search, &self.log).map(Some)
+    }
+
+    /// The User-Agent: the helper runs once, the value stays in memory (REQ-YT-047).
+    fn user_agent(&self) -> Res<String> {
+        let mut slot = self.ua.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ua) = slot.as_ref() {
+            return Ok(ua.clone());
+        }
+        let ua = helper_user_agent(&self.cfg.helper).ok_or(Error::NotInstalled)?;
+        *slot = Some(ua.clone());
+        Ok(ua)
+    }
+
+    fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
+        let ua = self.user_agent()?;
+        let cookie = self.cfg.cookie.as_deref().ok_or(Error::NotLoggedIn)?;
+        body["context"] = json!({ "client": {
+            "clientName": "WEB",
+            "clientVersion": self.cfg.client_version,
+            "hl": "zh-TW",
+        }});
+        let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
+        let mut req = self
+            .agent
+            .post(&url)
+            .set("User-Agent", &ua)
+            .set("Content-Type", "application/json")
+            .set("Cookie", cookie)
+            .set("Origin", ORIGIN)
+            .set("X-Origin", ORIGIN)
+            .set("X-Goog-AuthUser", "0");
+        if let Some(auth) = sapisid_hash(cookie) {
+            req = req.set("Authorization", &auth);
+        }
+        match req.send_string(&body.to_string()) {
+            Ok(r) => r.into_string().map_err(|_| Error::Network),
+            Err(ureq::Error::Status(code, _)) => Err(Error::Http(code)),
+            Err(_) => Err(Error::Network),
+        }
+    }
+}
+
+/// Run `helper --user-agent` and take its one line. None: no helper, a non-zero exit, a time
+/// out or no output.
+fn helper_user_agent(helper: &PathBuf) -> Option<String> {
+    let mut child = Command::new(helper)
+        .arg("--user-agent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < HELPER_TIMEOUT => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    let line = out.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// `SAPISIDHASH <time>_<sha1 of "<time> <SAPISID> <origin>">` (research 2.2). None when the
+/// cookie has no `SAPISID`.
+fn sapisid_hash(cookie: &str) -> Option<String> {
+    let sid = cookie
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .find(|(n, _)| matches!(n.trim(), "SAPISID" | "__Secure-3PAPISID"))
+        .map(|(_, v)| v.trim())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let digest = Sha1::digest(format!("{now} {sid} {ORIGIN}").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("SAPISIDHASH {now}_{hex}"))
+}
+
+fn protocol(field: &str) -> Error {
+    Error::ProtocolChanged(field.to_string())
+}
+
+/// The renderers in document order. A renderer is not searched inside.
+fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Value)>) {
+    const NAMES: [&str; 6] =
+        ["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "gridPlaylistRenderer", "playlistRenderer"];
+    match v {
+        Value::Object(m) => {
+            for (k, child) in m {
+                match NAMES.iter().find(|n| **n == k.as_str()).filter(|n| keys.contains(n)) {
+                    Some(n) => out.push((n, child)),
+                    None => collect(child, keys, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|c| collect(c, keys, out)),
+        _ => {}
+    }
+}
+
+/// The last continuation token of the answer.
+fn last_token(v: &Value) -> Option<String> {
+    fn walk(v: &Value, found: &mut Option<String>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(t) = m.get("continuationCommand").and_then(|c| c.get("token")).and_then(Value::as_str) {
+                    *found = Some(t.to_string());
+                }
+                m.values().for_each(|c| walk(c, found));
+            }
+            Value::Array(a) => a.iter().for_each(|c| walk(c, found)),
+            _ => {}
+        }
+    }
+    let mut found = None;
+    walk(v, &mut found);
+    found
+}
+
+/// A text object: `simpleText`, or the `runs` joined.
+fn text(v: &Value) -> Option<String> {
+    if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    let runs = v.get("runs")?.as_array()?;
+    runs.iter().map(|r| r.get("text").and_then(Value::as_str)).collect::<Option<Vec<_>>>().map(|p| p.concat())
+}
+
+/// `1:02:03` or `12:34` as seconds.
+fn clock(s: &str) -> Option<u64> {
+    let mut total = 0u64;
+    for part in s.trim().split(':') {
+        total = total.checked_mul(60)?.checked_add(part.parse::<u64>().ok()?)?;
+    }
+    Some(total)
+}
+
+/// The thumbnail: the widest one that is at most 720 wide; the smallest when all are wider.
+fn thumbnail(r: &Value) -> Option<String> {
+    let list = r.get("thumbnail")?.get("thumbnails")?.as_array()?;
+    let mut items: Vec<(u64, &str)> = Vec::new();
+    for t in list {
+        items.push((t.get("width")?.as_u64()?, t.get("url")?.as_str()?));
+    }
+    let best = items.iter().filter(|(w, _)| *w <= THUMB_MAX_WIDTH).max_by_key(|(w, _)| *w).or_else(|| items.iter().min_by_key(|(w, _)| *w))?;
+    Some(best.1.to_string())
+}
+
+#[derive(Default)]
+struct Skipped {
+    live: u32,
+    shorts: u32,
+    members: u32,
+}
+
+enum Class {
+    Video,
+    Live,
+    Shorts,
+    Members,
+}
+
+/// Live, Shorts or members only (REQ-YT-041). Checked on the badges, the overlays and the link.
+fn classify(r: &Value) -> Class {
+    let overlay_styles: Vec<&str> = r
+        .get("thumbnailOverlays")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|o| o.get("thumbnailOverlayTimeStatusRenderer")?.get("style")?.as_str()).collect())
+        .unwrap_or_default();
+    let badge_styles: Vec<&str> = r
+        .get("badges")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|b| b.get("metadataBadgeRenderer")?.get("style")?.as_str()).collect())
+        .unwrap_or_default();
+    let url = r
+        .get("navigationEndpoint")
+        .and_then(|n| n.get("commandMetadata")?.get("webCommandMetadata")?.get("url")?.as_str())
+        .unwrap_or("");
+    if badge_styles.contains(&"BADGE_STYLE_TYPE_MEMBERS_ONLY") {
+        Class::Members
+    } else if overlay_styles.contains(&"SHORTS") || url.starts_with("/shorts/") || r.get("navigationEndpoint").is_some_and(|n| n.get("reelWatchEndpoint").is_some()) {
+        Class::Shorts
+    } else if overlay_styles.iter().any(|s| matches!(*s, "LIVE" | "UPCOMING")) || badge_styles.contains(&"BADGE_STYLE_TYPE_LIVE_NOW") {
+        Class::Live
+    } else {
+        Class::Video
+    }
+}
+
+fn card(r: &Value) -> Res<Card> {
+    let str_field = |v: Option<&Value>, name: &str| -> Res<String> {
+        v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| protocol(name))
+    };
+    let video_id = str_field(r.get("videoId"), "videoId")?;
+    let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
+    let channel = ["ownerText", "longBylineText", "shortBylineText"]
+        .iter()
+        .find_map(|k| r.get(*k).and_then(text))
+        .ok_or_else(|| protocol("channel"))?;
+    let length = r.get("lengthText").and_then(text).ok_or_else(|| protocol("lengthText"))?;
+    let length_secs = clock(&length).ok_or_else(|| protocol("lengthText"))?;
+    let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
+    Ok(Card { video_id, title, channel, length_secs, thumbnail })
+}
+
+/// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
+fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
+    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    let keys: &[&str] = if video_only {
+        &["videoRenderer"]
+    } else {
+        &["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer"]
+    };
+    let mut found = Vec::new();
+    collect(&root, keys, &mut found);
+    let mut skipped = Skipped::default();
+    let mut cards = Vec::new();
+    for (_, r) in found {
+        match classify(r) {
+            Class::Live => skipped.live += 1,
+            Class::Shorts => skipped.shorts += 1,
+            Class::Members => skipped.members += 1,
+            Class::Video => cards.push(card(r)?),
+        }
+    }
+    if skipped.live + skipped.shorts + skipped.members > 0 {
+        log(&format!("[youtube] catalog skipped live={} shorts={} members={}", skipped.live, skipped.shorts, skipped.members));
+    }
+    let next = last_token(&root).map(|token| Continuation { kind, token });
+    Ok(CardPage { cards, next })
+}
+
+fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
+    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    let mut found = Vec::new();
+    collect(&root, &["gridPlaylistRenderer", "playlistRenderer"], &mut found);
+    found
+        .into_iter()
+        .map(|(_, r)| {
+            let id = r.get("playlistId").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| protocol("playlistId"))?;
+            let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
+            let count = ["videoCountText", "videoCountShortText", "videoCount"]
+                .iter()
+                .find_map(|k| r.get(*k))
+                .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
+                .and_then(|s| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok())
+                .ok_or_else(|| protocol("videoCount"))?;
+            Ok(PlaylistInfo { id: id.to_string(), title, count })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+
+    const COOKIE: &str = "SAPISID=fakesecretvalue; SID=other";
+    const UA: &str = "Fake/1.0 (test agent)";
+
+    #[derive(Clone, Debug)]
+    struct Seen {
+        path: String,
+        ua: String,
+        body: Value,
+    }
+
+    /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
+    /// repeats).
+    fn server(replies: Vec<String>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for (i, conn) in listener.incoming().enumerate() {
+                let Ok(mut s) = conn else { return };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head_end, len) = loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                            .unwrap_or(0);
+                        break (p + 4, len);
+                    }
+                    if n == 0 {
+                        return;
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let path = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                let ua = head
+                    .lines()
+                    .find_map(|l| l.to_lowercase().starts_with("user-agent:").then(|| l[11..].trim().to_string()))
+                    .unwrap_or_default();
+                let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
+                log.lock().unwrap().push(Seen { path, ua, body });
+                let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply);
+            }
+        });
+        (base, seen)
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nf-ytcat-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A fake helper: prints `UA` for `--user-agent` and counts its runs in `runs`.
+    fn helper(dir: &std::path::Path, code: i32) -> PathBuf {
+        let p = dir.join("fake-helper");
+        let script = format!("#!/bin/sh\necho x >> '{}'\n[ \"$1\" = --user-agent ] || exit 9\necho '{UA}'\nexit {code}\n", dir.join("runs").display());
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn runs(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("runs")).map(|s| s.lines().count()).unwrap_or(0)
+    }
+
+    fn catalog(base: &str, dir: &std::path::Path) -> (Catalog, Arc<Mutex<Vec<String>>>) {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let cfg = Config { base_url: base.to_string(), client_version: "9.9.test".into(), helper: helper(dir, 0), cookie: Some(COOKIE.into()) };
+        (Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()))), lines)
+    }
+
+    fn thumbs(widths: &[u64]) -> Value {
+        json!({ "thumbnails": widths.iter().map(|w| json!({"url": format!("https://img.test/{w}.jpg"), "width": w, "height": w / 2})).collect::<Vec<_>>() })
+    }
+
+    fn video(id: &str) -> Value {
+        json!({
+            "videoId": id,
+            "title": { "runs": [{ "text": format!("title {id}") }] },
+            "ownerText": { "runs": [{ "text": "channel A" }] },
+            "lengthText": { "simpleText": "1:02:03" },
+            "thumbnail": thumbs(&[320, 720, 1280]),
+        })
+    }
+
+    fn token(t: &str) -> Value {
+        json!({ "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": t } } } })
+    }
+
+    fn grid(items: Vec<Value>) -> String {
+        let contents: Vec<Value> = items.into_iter().map(|v| if v.get("continuationItemRenderer").is_some() { v } else { json!({"richItemRenderer": {"content": {"videoRenderer": v}}}) }).collect();
+        json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {"contents": contents}}}}]}}}).to_string()
+    }
+
+    fn ids(p: &CardPage) -> Vec<&str> {
+        p.cards.iter().map(|c| c.video_id.as_str()).collect()
+    }
+
+    #[test]
+    fn service_name_and_no_profiles() {
+        assert_eq!(crate::service::ServiceId::YouTube.name(), "youtube");
+        assert_eq!(profiles().err(), Some(ProfileError::Unsupported));
+        assert_eq!(switch_profile("x", None).err(), Some(ProfileError::Unsupported));
+    }
+
+    #[test]
+    fn home_cards_five_fields_in_order() {
+        let dir = tmp("home");
+        let (base, seen) = server(vec![grid(vec![video("aaa"), video("bbb"), video("ccc")])]);
+        let (c, _) = catalog(&base, &dir);
+        let page = c.home().unwrap();
+        assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
+        assert_eq!(
+            page.cards[0],
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into() }
+        );
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].path, "/youtubei/v1/browse");
+        assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
+    }
+
+    #[test]
+    fn subscriptions_browse_id() {
+        let dir = tmp("subs");
+        let (base, seen) = server(vec![grid(vec![video("s1"), video("s2")])]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
+        assert_eq!(seen.lock().unwrap()[0].body["browseId"], "FEsubscriptions");
+    }
+
+    #[test]
+    fn thumbnail_rule() {
+        let mut v = video("t");
+        v["thumbnail"] = thumbs(&[1280, 1920]);
+        assert_eq!(thumbnail(&v).unwrap(), "https://img.test/1280.jpg");
+        v["thumbnail"] = thumbs(&[320, 720, 1280]);
+        assert_eq!(thumbnail(&v).unwrap(), "https://img.test/720.jpg");
+    }
+
+    #[test]
+    fn skips_live_shorts_members_and_logs() {
+        let dir = tmp("skip");
+        let mut live = video("live1");
+        live["thumbnailOverlays"] = json!([{"thumbnailOverlayTimeStatusRenderer": {"style": "LIVE"}}]);
+        let mut short = video("short1");
+        short["navigationEndpoint"] = json!({"commandMetadata": {"webCommandMetadata": {"url": "/shorts/short1"}}});
+        let mut member = video("mem1");
+        member["badges"] = json!([{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]);
+        let (base, _) = server(vec![grid(vec![video("ok1"), live, short, member, video("ok2")])]);
+        let (c, lines) = catalog(&base, &dir);
+        assert_eq!(ids(&c.home().unwrap()), ["ok1", "ok2"]);
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] catalog skipped live=1 shorts=1 members=1"));
+    }
+
+    #[test]
+    fn search_takes_videos_only() {
+        let dir = tmp("search");
+        let body = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [
+            {"videoRenderer": video("v1")},
+            {"channelRenderer": {"channelId": "UC1", "title": {"simpleText": "a channel"}}},
+            {"videoRenderer": video("v2")},
+            {"playlistRenderer": {"playlistId": "PL1", "title": {"simpleText": "a list"}, "videoCount": "4"}},
+            {"videoRenderer": video("v3")},
+        ]}}]}}}}}).to_string();
+        let (base, seen) = server(vec![body]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(ids(&c.search("hello world").unwrap()), ["v1", "v2", "v3"]);
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0].path, "/youtubei/v1/search");
+        assert_eq!(s[0].body["query"], "hello world");
+        let keys: Vec<&String> = s[0].body.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["context", "query"], "no sort or filter parameter");
+    }
+
+    #[test]
+    fn playlists_and_one_playlist() {
+        let dir = tmp("pl");
+        let list = json!({"contents": [{"gridPlaylistRenderer": {"playlistId": "PLtest", "title": {"runs": [{"text": "mine"}]}, "videoCountText": {"runs": [{"text": "1,234"}, {"text": " videos"}]}}}]}).to_string();
+        let items = json!({"contents": {"playlistVideoListRenderer": {"contents": [
+            {"playlistVideoRenderer": {"videoId": "p1", "title": {"runs": [{"text": "one"}]}, "shortBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "0:30"}, "thumbnail": thumbs(&[168])}},
+            {"playlistVideoRenderer": {"videoId": "p2", "title": {"runs": [{"text": "two"}]}, "shortBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "5:00"}, "thumbnail": thumbs(&[168])}},
+        ]}}}).to_string();
+        let (base, seen) = server(vec![list, items]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: 1234 }]);
+        assert_eq!(ids(&c.playlist("PLtest").unwrap()), ["p1", "p2"]);
+        let s = seen.lock().unwrap();
+        assert_eq!(s[1].path, "/youtubei/v1/browse");
+        assert_eq!(s[1].body["browseId"], "VLPLtest");
+    }
+
+    #[test]
+    fn related_and_continuation() {
+        let dir = tmp("next");
+        let compact = |id: &str| json!({"compactVideoRenderer": {"videoId": id, "title": {"simpleText": "t"}, "longBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "3:21"}, "thumbnail": thumbs(&[168, 336])}});
+        let first = json!({"contents": {"twoColumnWatchNextResults": {"secondaryResults": {"secondaryResults": {"results": [compact("r1"), compact("r2"), token("TOK1")]}}}}}).to_string();
+        let second = json!({"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": [compact("r3")]}}]}).to_string();
+        let (base, seen) = server(vec![first, second]);
+        let (c, _) = catalog(&base, &dir);
+        let page = c.related("vid123").unwrap();
+        assert_eq!(ids(&page), ["r1", "r2"]);
+        assert_eq!(page.cards[0].thumbnail, "https://img.test/336.jpg");
+        let more = c.next_page(&page).unwrap().unwrap();
+        assert_eq!(ids(&more), ["r3"]);
+        assert!(more.next.is_none());
+        assert!(c.next_page(&more).unwrap().is_none());
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 2, "no request without a token");
+        assert_eq!(s[0].path, "/youtubei/v1/next");
+        assert_eq!(s[0].body["videoId"], "vid123");
+        assert_eq!(s[1].path, s[0].path);
+        assert_eq!(s[1].body["continuation"], "TOK1");
+    }
+
+    #[test]
+    fn only_three_paths_one_helper_run_same_user_agent_no_cookie_in_log() {
+        let dir = tmp("paths");
+        let (base, seen) = server(vec![grid(vec![video("a"), token("T")])]);
+        let (c, lines) = catalog(&base, &dir);
+        let p = c.home().unwrap();
+        c.subscriptions().unwrap();
+        c.search("x").unwrap();
+        c.playlists().unwrap();
+        c.playlist("PL1").unwrap();
+        c.related("v").unwrap();
+        c.next_page(&p).unwrap();
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 7);
+        for r in s.iter() {
+            assert!(["/youtubei/v1/browse", "/youtubei/v1/search", "/youtubei/v1/next"].contains(&r.path.as_str()), "{}", r.path);
+            assert_eq!(r.ua, UA);
+            assert_eq!(r.body["context"]["client"]["clientName"], "WEB");
+        }
+        assert_eq!(runs(&dir), 1, "the helper runs once");
+        assert!(lines.lock().unwrap().iter().all(|l| !l.contains("fakesecretvalue")));
+    }
+
+    #[test]
+    fn no_helper_or_failed_helper_sends_nothing() {
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let dir = tmp("nohelper");
+        let missing = Config { base_url: base.clone(), client_version: "1".into(), helper: dir.join("none"), cookie: Some(COOKIE.into()) };
+        let err = Catalog::new(missing).home().unwrap_err();
+        assert_eq!(err, Error::NotInstalled);
+        assert_eq!(err.to_string(), "YouTube 元件沒有安裝");
+        let dir2 = tmp("failhelper");
+        let failing = Config { base_url: base, client_version: "1".into(), helper: helper(&dir2, 3), cookie: Some(COOKIE.into()) };
+        assert_eq!(Catalog::new(failing).home().unwrap_err(), Error::NotInstalled);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_cookie_sends_nothing() {
+        let dir = tmp("nocookie");
+        let (base, seen) = server(vec![grid(vec![])]);
+        let cfg = Config { base_url: base, client_version: "1".into(), helper: helper(&dir, 0), cookie: None };
+        assert_eq!(Catalog::new(cfg).home().unwrap_err(), Error::NotLoggedIn);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn broken_answers_are_protocol_changed_with_the_field() {
+        let dir = tmp("broken");
+        let mut no_id = video("x");
+        no_id.as_object_mut().unwrap().remove("videoId");
+        let mut bad_type = video("x");
+        bad_type["videoId"] = json!(12345);
+        let full = grid(vec![video("ok")]);
+        let truncated = full[..full.len() - 10].to_string();
+        let (base, _) = server(vec![grid(vec![no_id]), grid(vec![bad_type]), truncated]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("videoId".into()));
+        assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("videoId".into()));
+        let e = c.home().unwrap_err();
+        assert_eq!(e, Error::ProtocolChanged("response".into()));
+        assert!(e.to_string().contains("response"));
+    }
+
+    #[test]
+    fn sapisid_hash_needs_the_cookie() {
+        assert!(sapisid_hash(COOKIE).unwrap().starts_with("SAPISIDHASH "));
+        assert!(sapisid_hash("SID=1").is_none());
+    }
+}

@@ -69,3 +69,4 @@
   - DSN-AUDIO-PREF 照上面 lead 的做法 (a)～(d)。UX-NAV-GENRE 含 R2、R3：(8) 節目頁、電影頁的子類型（`navigationMenuCategories[].subGenres[]`），不播放。
   - X1-windows-play 由 win-lead 用 rc.4 實測，報告要有 rc.4 的版本行（lead 轉 win-lead；home 開視窗的驗收排在 17:00～22:00 以外）。
   - rc 報告的「只在 next.md」列有 DEF-DSN-NOPLAYBACK：release 分支上是 pick 單一 commit（c5a09d51），沒有 `Merge branch` 的訊息，所以合併紀錄比對不到。不影響 promote，next.md 不用改。
+- 2026-12-24 promote 的前提多 1 項（lead #628）：TD-RELEASE-WIN-LEGACY（#647，py 第 1 個）合併到 main。rc.4 的 workflow 沒有 tag 觸發，沒有 Windows artifact，不合併時 promote 會停在 REQ-XPL-036 (3)。v0.19.0 不附 Windows 檔案，不出 rc.5。

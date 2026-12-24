@@ -81,7 +81,7 @@ class Env:
         return json.loads(f.read_text()) if f.exists() else {}
 
     def messages(self):
-        return self.log.read_text().splitlines() if self.log.exists() else []
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
 
 @LINUX_ONLY
@@ -165,7 +165,7 @@ class SelfGrant(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, rf"^granted T-1 to {A} until \d\d:\d\d\n$")
         self.assertTrue(e.state()["holder"]["self"])
-        self.assertIn("self", (e.dir / "state/grants.log").read_text())
+        self.assertIn("self", (e.dir / "state/grants.log").read_text(encoding="utf-8"))
         msgs = e.messages()
         self.assertTrue(msgs[0].startswith(f"agent prompt {LEAD} NETFLIX T-1 自領租約"), msgs)
         self.assertEqual(e.run("run", "--", *e.play("ok", "rel"))[0], 0)
@@ -1245,8 +1245,8 @@ class Home(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertRegex(out, rf"^granted QA-H to home {HP} until \d\d:\d\d, 120 s\n$")
         self.assertEqual(self.json("local/lease.json")["holder"]["by"], "coordinator")
-        self.assertIn("coordinator", (self.dir / "local/grants.log").read_text())
-        self.assertIn(f"agent prompt {LEAD} NETFLIX QA-H 自領租約", (self.dir / "herdr.log").read_text())
+        self.assertIn("coordinator", (self.dir / "local/grants.log").read_text(encoding="utf-8"))
+        self.assertIn(f"agent prompt {LEAD} NETFLIX QA-H 自領租約", (self.dir / "herdr.log").read_text(encoding="utf-8"))
 
     def test_00_coordinator_other_holder(self):
         self.grant()

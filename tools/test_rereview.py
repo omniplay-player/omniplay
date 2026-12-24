@@ -37,7 +37,7 @@ class Repo(unittest.TestCase):
         return subprocess.run(["git", *a], cwd=self.dir, check=True, capture_output=True, text=True).stdout.strip()
 
     def write(self, name, text):
-        (self.dir / name).write_text(text)
+        (self.dir / name).write_text(text, encoding="utf-8")
 
     def commit(self, msg):
         self.g("add", "-A")

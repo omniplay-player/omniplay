@@ -42,19 +42,20 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | Merged（afaf612e） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | 進行中（swe-294，py，基底 origin/main，含 X1-WIN-RELEASE-EXE） | #645 | #641 PASS |
-| 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
-| 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
+| 29 | TD-CI-MERGE-FLOW | py | Closed（決定 193，被 merge queue 取代；PR #639 關閉） | #632 | — |
+| 30 | TD-CI-ARCH-BUILD | py | Merged（e5d672b3） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | PR #652 review PASS，交 platform-merge | #634 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | blocked（決定 192 第 4 點，同檔）：`tools/release.py` 的 PR #650、#648 review PASS 後從其分支開工，或合併後從 origin/main。內文已齊 | #655 | #650、#648 PASS |
+| 33 | TD-CI-RELEASE-LINUX | py | blocked（同檔，決定 192 第 4 點）：`release.py` 的 PR #650、#648 review PASS，且 `build.yml` 的 `on:` 等 TD-MERGE-GROUP（#661）。TD-CI-ARCH-BUILD 已合併 | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | 進行中（swe-301，py，基底 origin/TD-CI-REGRESS-NOCDM） | #654 | #652 合併 |
 | 34 | X1-WIN-AUTOUPDATE | swe | 進行中（swe-295，cargo，基底 origin/main） | #644 | — |
 | 35 | TD-RELEASE-WIN-LEGACY | py | 進行中（swe-296，py，基底 origin/main） | #647 | — |
 | 36 | UX-SKIP-RECAP-NF | design | 進行中（design-297，cargo，基底 origin/main） | #649 | — |
 | 37 | DEF-TEST-RELOGIN-WATCH | swe | PR #658 已開（swe-299），交 platform | #653 | — |
 | 39 | TD-ROLES-PLATFORM-MERGE | py | 進行中（swe-300，py，基底 origin/main） | #656 | — |
-| 40 | TD-ORG-PATHS | py | blocked：repo 移轉到 omniplay-player 完成後 ready（py 第 1 個） | #659 | 移轉完成 |
-| 41 | TD-MERGE-QUEUE | py | 需 lead：移轉完成、ruleset 與 merge queue 設好後 lead 寫技術段落 | 待開 | 移轉、ruleset |
+| 42 | TD-MERGE-GROUP | py | ready（py 第 1 個，決定 193；只加 `on:` 的 1 行） | #661 | — |
+| 40 | TD-ORG-PATHS | py | ready（py 第 2 個；移轉完成。工具寫死舊名稱，要在 TD-MERGE-QUEUE 之前合併） | #659 | — |
+| 41 | TD-MERGE-QUEUE | py | 需 lead：TD-MERGE-GROUP 合併、lead 設好 ruleset 與 merge queue 後寫技術段落 | 待開 | 移轉、ruleset |
 | 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
 | 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
@@ -87,3 +88,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm（決定 192 第 4 點，autoflow 第 4.5 節）：同一個主要檔案的項目不同時派。目前 `tools/release.py`：#650、#648 審查中，TD-CI-RELEASE-LINUX（#655）排在它們後面。`src/browse.rs` 系列：UX-SKIP-RECAP-NF（design-297）進行中，UX-MERGED-* 解開時要避開同一區。
 2026-12-24 pm：cargo 1/2 空出，沒有 ready。UX-MERGED-HOME、LIST、PAGES 等 #620 重審：判定 FAIL（06:40）後作者 07:07 用說明回覆、沒有改程式，到現在沒有重審，已請 platform 先審 #620。也已請 lead 補 cargo 任務。
 2026-12-24 lead（`wt/lead-build/slot-fill-2.md`）：cargo 這次不補，空 1 個到 #620 重審或 #643 合併（合併因 repo 移轉暫停）為止，不為填名額開新任務。py：移轉後 TD-ORG-PATHS（40）ready，TD-MERGE-QUEUE（41）等 lead 的技術段落。
+2026-12-24 lead 決定 193：repo 移到 `omniplay-player/omniplay`，改用 merge queue。py 順序：TD-MERGE-GROUP（42）→ TD-ORG-PATHS（40）。#632 關閉。

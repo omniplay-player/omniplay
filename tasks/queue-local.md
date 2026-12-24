@@ -63,7 +63,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
-| 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 審查中（lead 審查重點 `r713.md`）。風險中高。0.21.0 | #709 | #707、#708 PASS |
+| 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |

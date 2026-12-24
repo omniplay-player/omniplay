@@ -1098,6 +1098,8 @@ pub mod relogin {
     pub const PANEL_MAX_W: f32 = 640.0;
     /// Height of the re-login panel.
     pub const PANEL_H: f32 = 300.0;
+    /// Line pitch of a step or note line (16 pt text) of a login method; the panel grows by it.
+    pub const STEP_PITCH: f32 = 34.0;
     /// Size of the 重新檢查（Enter） button.
     pub const CHECK_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
     /// Size of the 取消（Esc） button.

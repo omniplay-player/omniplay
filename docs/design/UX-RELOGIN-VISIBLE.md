@@ -73,10 +73,18 @@ Disney+   [設定檔：…　切換] [移除]
 ## 5. 重新登入成功（REQ-MSV-043）
 
 - 重新登入畫面照 M5：畫面沒有輸入欄位，使用者在終端機執行登入指令。登入資料檔 2 秒檢查 1 次，只看修改時間。
-- Disney+ 的畫面照 REQ-MSV-041：第 1 個方法是 `omniplay login disney --from-browser`，第 2 個是 `omniplay login disney`（注明目前可能失敗）。
+- Disney+ 的畫面列出 2 個方法（REQ-MSV-041，決定 181、182）。Netflix 的畫面不變（1 個指令）。
+
+| 方法 | 內容 |
+|---|---|
+| 方法 1（建議）：用網頁版的登入狀態 | 指令 `omniplay login disney --from-browser`。3 步：先在 Chrome 登入 Disney+ 網頁版；在終端機執行指令；貼上網頁版的 refresh token（步驟見 `docs/usage.md`） |
+| 方法 2：用密碼登入 | 指令 `omniplay login disney`。註明「目前可能失敗，是已知問題。」 |
+
+- 步驟與註明用 16 px 字。面板高度隨行數增加，每行 34 px（`STEP_PITCH`）：Netflix 300 px，Disney+ 約 500 px，最高不超過視窗。
+- 畫面沒有輸入欄位。
 - 成功後：重新讀這個服務的首頁，該區塊的列消失（`home_done`）。其他分頁的這個服務：沒開的分頁丟掉狀態，下次開啟時重讀；正在顯示的分頁立即重讀。從按鈕開啟時沒有選片，不開始播放。
 
 ## 6. 驗證
 
-- 單元測試（`src/browse.rs`）：卡片詳細資料、選單頁、列換新、類型頁各 1 個，收到 `NotLoggedIn` 後區塊進入失效狀態、片子保留、沒有開畫面、沒有新請求、log 只 1 行；排版有 `Line::Expired`；鍵盤 `↑`、`Enter` 開畫面；登入成功後狀態清掉。
+- 單元測試：卡片詳細資料、列換新（`src/browse.rs`）、選單頁（`browse_nav.rs`）、類型頁（`browse_links.rs`）各 1 個，另有重新登入畫面的方法清單（`browse_relogin.rs`），收到 `NotLoggedIn` 後區塊進入失效狀態、片子保留、沒有開畫面、沒有新請求、log 只 1 行；排版有 `Line::Expired`；鍵盤 `↑`、`Enter` 開畫面；登入成功後狀態清掉。
 - 視窗：`NFVIEW_UI_LAYOUT=1 tools/headless.sh ./target/release/omniplay browse --fake …`，log 有 `[ui] layout expired …`，截圖放 `docs/design/UX-RELOGIN-VISIBLE/`。

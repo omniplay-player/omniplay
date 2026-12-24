@@ -255,7 +255,12 @@ impl Model {
                 self.links.persons.push(PersonState { service, name: p.name, items: p.items, focus: 0, top: 0, cols: 5, view_lines: 3 });
                 self.log(now, format!("page=person open items={n}"));
             }
-            Err(e) => self.log(now, format!("error page=person ({e})")),
+            Err(e) => {
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
+                self.log(now, format!("error page=person ({e})"));
+            }
         }
     }
 
@@ -324,6 +329,9 @@ impl Model {
         let page = match r {
             Ok(p) => p,
             Err(e) => {
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
                 self.log(now, format!("error page=genre ({e})"));
                 return;
             }
@@ -416,6 +424,9 @@ impl Model {
             }
             Err(e) => {
                 g.more = None;
+                if matches!(e, PageError::Failed(crate::catalog::CatalogError::NotLoggedIn(_))) {
+                    self.mark_expired(service, "page", now);
+                }
                 self.log(now, format!("error page=genre more ({e})"));
             }
         }

@@ -22,7 +22,7 @@
 //!   the error, not the login prompt of the home (M5). Decide this when the real page is there.
 
 use crate::browse::{HomeState, Job, Load, Model, Section};
-use crate::catalog::Home;
+use crate::catalog::{CatalogError, Home};
 use crate::service::{NavPage, PageError, ServiceId};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
@@ -224,6 +224,13 @@ impl Model {
                     self.show_home_tab(now);
                     self.nav.parked.remove(&Some(kind));
                 }
+            }
+            // The login expired: the bar of the section, not an error box (REQ-MSV-040 (3)).
+            Err(PageError::Failed(CatalogError::NotLoggedIn(_))) => {
+                if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
+                    sec.load = Load::Ready;
+                }
+                self.mark_expired(service, "page", now);
             }
             Err(PageError::Failed(e)) => {
                 if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {

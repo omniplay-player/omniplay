@@ -5605,7 +5605,7 @@ impl App {
     /// Start `req` in a window of the platform (`Options::external`): no opener, no engine.
     fn start_external(&mut self, start: external::Player, req: PlayReq, now: Instant) {
         self.say(now, format!("play service={} id={} external", req.id.service.name(), req.log_id()));
-        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0 };
+        let req_start = external::Start { title: self.model.bar_title(&req).text(), fullscreen: self.window_state().0, play: self.model.play_title(&req) };
         let wake_ctx = self.ctx.clone();
         let session = start(req_start, Arc::new(move || wake_ctx.request_repaint()));
         self.mode = Mode::External(Box::new(External { req, session, playing: false, failed: None }));

@@ -254,7 +254,7 @@ impl Reporter {
         self.shared.clone()
     }
 
-    fn tick_at(&mut self, input: &Input, now: Instant) {
+    pub(crate) fn tick_at(&mut self, input: &Input, now: Instant) {
         if self.done {
             return;
         }

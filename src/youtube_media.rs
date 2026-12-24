@@ -136,7 +136,7 @@ impl SegmentProvider for SabrTrack {
             if let Some(f) = &st.fatal {
                 return Err(Fatal(f.clone()).into());
             }
-            if st.closed {
+            if st.closed || st.s[self.k].closed {
                 return Err(anyhow!("the connection is closed"));
             }
             let s = &st.s[self.k];
@@ -195,7 +195,7 @@ impl SegmentProvider for SabrTrack {
             if let Some(f) = &st.fatal {
                 return Err(Fatal(f.clone()).into());
             }
-            if st.closed || st.s[k].era != era {
+            if st.closed || st.s[k].closed || st.s[k].era != era {
                 return Ok(None);
             }
             let s = &mut st.s[k];
@@ -212,15 +212,19 @@ impl SegmentProvider for SabrTrack {
         }
     }
 
+    /// This track is done. The connection and its thread end when both tracks are.
     fn close(&self) {
         let mut st = self.inner.lock();
-        st.closed = true;
+        st.s[self.k].closed = true;
+        st.closed = st.s.iter().all(|s| s.closed);
         self.inner.cv.notify_all();
     }
 }
 
 struct Stream {
     format: FormatId,
+    /// The engine closed the track (`SegmentProvider::close`).
+    closed: bool,
     /// The engine loads this track: the init segment is needed.
     want_init: bool,
     /// The init segment (ftyp, moov, sidx) and the index from its sidx.
@@ -244,7 +248,7 @@ struct Stream {
 
 impl Stream {
     fn new(format: FormatId) -> Self {
-        Stream { format, want_init: false, init: None, index: None, era: 0, fresh: true, window_start: 0, cursor: None, consumed: 0, segs: BTreeMap::new(), last: None }
+        Stream { format, closed: false, want_init: false, init: None, index: None, era: 0, fresh: true, window_start: 0, cursor: None, consumed: 0, segs: BTreeMap::new(), last: None }
     }
 
     /// A new request of the track: the window and the segments held are dropped; the init
@@ -260,13 +264,13 @@ impl Stream {
     }
 
     fn needs_init(&self) -> bool {
-        self.want_init && self.init.is_none()
+        !self.closed && self.want_init && self.init.is_none()
     }
 
     /// The track has room for more segments and fragments left.
     fn needs_media(&self) -> bool {
         match (self.cursor, &self.index) {
-            (Some(c), Some(ix)) => c < ix.fragments.len() && self.segs.len() < PREFETCH,
+            (Some(c), Some(ix)) => !self.closed && c < ix.fragments.len() && self.segs.len() < PREFETCH,
             _ => false,
         }
     }
@@ -1005,6 +1009,28 @@ mod tests {
         assert_eq!(at.player_ms, 14_500);
         assert_eq!(&*v.segment(8).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, 8)[..]);
         v.close();
+    }
+
+    #[test]
+    fn closing_one_track_keeps_the_connection_for_the_other() {
+        let (m, _) = start(Fake { per_response: 1, ..Fake::default() });
+        let url = (m.video.url.clone(), m.audio.url.clone());
+        let v = provider_of(&url.0).unwrap();
+        v.load().unwrap();
+        // No audio output: the engine closes the audio track.
+        crate::nfsource::close_provider(&url.1);
+        assert!(provider_of(&url.1).is_none());
+        v.begin(None);
+        for i in 0..SEGS {
+            assert_eq!(&*v.segment(i).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, i)[..], "video {i}");
+        }
+        // The thread (and `m`) still hold the connection; closing the video ends it.
+        assert!(!m.inner.lock().closed);
+        crate::nfsource::close_provider(&url.0);
+        assert!(provider_of(&url.0).is_none());
+        drop(v);
+        wait_for("the sabr thread ends", || Arc::strong_count(&m.inner) == 1);
+        assert!(m.inner.lock().closed);
     }
 
     #[test]

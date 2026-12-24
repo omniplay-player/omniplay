@@ -932,6 +932,36 @@ fn lowres_after_license(keys: &[(Vec<u8>, u32)], kid: Option<[u8; 16]>) -> Lowre
     }
 }
 
+/// The providers (`nfsource::SegmentProvider`) of the tracks of a `Source`, while
+/// `Engine::start` runs. A download thread closes the providers of its own tracks when it
+/// ends (`download_main`); the guard closes the others: all of them when start fails before
+/// the threads run, and the ones no thread takes (the audio tracks without audio output).
+/// The tracks of a thread are not closed here, since the threads of the video and the audio
+/// end at different times and a connection may serve both.
+struct ProviderGuard(Vec<String>);
+
+impl ProviderGuard {
+    fn new(c: &Source) -> Self {
+        let mut urls = vec![c.video.url.clone()];
+        urls.extend(c.video_alternates.iter().map(|a| a.1.url.clone()));
+        urls.extend(c.audio.iter().map(|a| a.track.url.clone()));
+        ProviderGuard(urls)
+    }
+
+    /// A download thread owns `urls` now.
+    fn hand_off(&mut self, urls: &[String]) {
+        self.0.retain(|u| !urls.contains(u));
+    }
+}
+
+impl Drop for ProviderGuard {
+    fn drop(&mut self) {
+        for u in &self.0 {
+            nfsource::close_provider(u);
+        }
+    }
+}
+
 /// Owner of the playback threads. Keep it in main; give the `View` to the GUI.
 pub struct Engine {
     sh: Arc<Shared>,
@@ -943,6 +973,8 @@ pub struct Engine {
 impl Engine {
     pub fn start(opts: Options) -> Result<(Engine, View)> {
         let content = opts.content;
+        // Closes the providers of tracks that no download thread owns when start ends or fails.
+        let mut guard = ProviderGuard::new(&content);
         // Plan A: the alternate video file nearest 480p (its height is checked below).
         let heights: Vec<u32> = content.video_alternates.iter().map(|a| a.0).collect();
         let alt = pick_lowres(u32::MAX, &heights).map(|i| content.video_alternates[i].1.clone());
@@ -1016,13 +1048,17 @@ impl Engine {
             }
             Err(_) => None,
         };
+        let vown: Vec<String> = vurls.iter().map(|t| t.url.clone()).collect();
         let mut downloads = vec![spawn_download("download-video", vurls, vcache, vtx, sh.clone(), VIDEO)?];
+        guard.hand_off(&vown);
         let (arx, autx) = match &pcm {
             Some(p) => {
                 let (atx, arx) = mpsc::sync_channel(FRAG_CHAN);
-                let urls = content.audio.iter().map(|t| t.track.clone()).collect();
+                let urls: Vec<Track> = content.audio.iter().map(|t| t.track.clone()).collect();
+                let aown: Vec<String> = urls.iter().map(|t| t.url.clone()).collect();
                 let acache = HashMap::from([(content.audio[0].track.url.clone(), aidx)]);
                 downloads.push(spawn_download("download-audio", urls, acache, atx, sh.clone(), AUDIO)?);
+                guard.hand_off(&aown);
                 let (autx, aurx) = mpsc::sync_channel(AU_CHAN);
                 let (p, s) = (p.clone(), sh.clone());
                 let h = std::thread::Builder::new().name("audio-decode".into()).spawn(move || {
@@ -4165,6 +4201,53 @@ mod tests {
         // Resume does nothing now.
         v.pause(false);
         assert!(v.is_paused());
+    }
+
+    /// The guard of `Engine::start` closes the providers that no download thread owns.
+    #[test]
+    fn provider_guard_closes_what_no_thread_owns() {
+        struct P(Arc<AtomicUsize>);
+        impl nfsource::SegmentProvider for P {
+            fn service(&self) -> &'static str {
+                "test"
+            }
+            fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+                Err(nfsource::Fatal("停止".into()).into())
+            }
+            fn begin(&self, _: Option<i64>) {}
+            fn position(&self, _: i64) {}
+            fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
+                Ok(None)
+            }
+            fn close(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let closed = Arc::new(AtomicUsize::new(0));
+        let track = || Track { url: nfsource::register_provider(Arc::new(P(closed.clone()))), sidx: None };
+        let src = |v: Track, a: Track| Source {
+            name: "t".into(),
+            video: v,
+            video_alternates: Vec::new(),
+            audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: a }],
+            pssh: Vec::new(),
+            license: Box::new(testcontent::ProxyLicense),
+        };
+        // Start fails at the index: both are closed and forgotten.
+        let (v, a) = (track(), track());
+        let urls = (v.url.clone(), a.url.clone());
+        let e = Engine::start(Options { limit_secs: 1.0, no_audio: true, inject_decode_err: Vec::new(), content: src(v, a) }).err().expect("load fails");
+        assert_eq!(start_error_text(&e, "網路"), "停止");
+        assert_eq!(closed.load(Ordering::SeqCst), 2);
+        assert!(nfsource::provider_of(&urls.0).is_none() && nfsource::provider_of(&urls.1).is_none());
+        // Video owned by a thread, audio not (no audio output): only the audio is closed.
+        let (v, a) = (track(), track());
+        let urls = (v.url.clone(), a.url.clone());
+        let mut g = ProviderGuard::new(&src(v, a));
+        g.hand_off(std::slice::from_ref(&urls.0));
+        drop(g);
+        assert!(nfsource::provider_of(&urls.0).is_some() && nfsource::provider_of(&urls.1).is_none());
+        nfsource::close_provider(&urls.0);
     }
 
     /// A provider's `Fatal` error (SSAP, protocol change) is not retried; the text is the

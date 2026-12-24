@@ -51,7 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- 本機線待 ready：DEF-VERSION-SOURCE #691（cargo，優先，等 #679、#675 PASS）、DEF-WIN-PKG-DEMO #687（py，等 #679 PASS）、#677（等 #684 PASS）。
+- 本機線待 ready：#677（等 #684 PASS）。
 
 ### home 的租約票（lead，2026-12-24）
 

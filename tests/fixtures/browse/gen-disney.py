@@ -6,7 +6,7 @@ Output (next to this file): disney-titles.json, disney-home.json. Ids are string
 gen.py (no logo, no brand colour). All names and texts are made up, no real title.
 "Shared title": title SHARED has the same name as Netflix fake title 81000, so each home section
 has one (REQ-MSV-003: not merged). Row ranks have gaps (1, 2, 5), as the service gives them.
-Run from anywhere: python3 -I tests/fixtures/browse/gen-disney.py
+Run from anywhere: python3 -I tests/fixtures/browse/gen-disney.py, then gen-ux-card-art.py (it adds the title logos to disney-titles.json).
 """
 import json
 import os
@@ -20,7 +20,10 @@ def eid(n):
 
 
 names = [SHARED, "Harbor Lights", "山城夜話", "Silver Comet", "月台記事", "Lantern Bay",
-         "竹林小徑", "Quiet Meadow", "雲端旅人", "Amber Valley", "海灣來信", "Paper Moon"]
+         "竹林小徑", "Quiet Meadow", "雲端旅人", "Amber Valley", "海灣來信", "Paper Moon",
+         # UX-MERGED-LIST: 3 more titles with 「海」, so a search for it has several results in
+         # both services (Netflix 17, Disney+ 5 with SHARED and 海灣來信).
+         "海岸燈塔", "深海旅程", "海邊的信"]
 titles = []
 for i, name in enumerate(names):
     show = i % 4 == 2

@@ -145,7 +145,10 @@ impl Model {
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
         // A page of 2 services or more shows one at a time (UX-NAV-SVC-SWITCH).
-        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2;
+        // In merged mode 我的清單 is one list of the services with a filter, not the switch
+        // (UX-MERGED-LIST): every service is asked for at once.
+        let merged_list = kind == NavPage::My && self.view_mode == crate::browse_settings::ViewMode::Merged;
+        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2 && !merged_list;
         let selected = if multi { self.switch_first(kind, &services) } else { services[0] };
         if first {
             let mut state = new_state(&services, now);

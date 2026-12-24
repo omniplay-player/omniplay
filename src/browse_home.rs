@@ -241,6 +241,8 @@ pub enum Focus {
     Billboard(BbButton),
     /// An item of the service switch of the page (UX-NAV-SVC-SWITCH, `browse_switch`).
     Switch(ServiceId),
+    /// An item of the filter of the merged list of 我的清單 (UX-MERGED-LIST, `merge::ListFilter`).
+    Filter(crate::merge::ListFilter),
 }
 
 /// The billboard and the focus above the rows (part of `HomeState`).
@@ -418,7 +420,7 @@ impl Model {
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
         // The service switch of the page, between the top bar and the billboard.
-        let switch = self.switch_selected().map(Focus::Switch);
+        let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.list_filter)));
         let next = match (self.home.head.focus, dir) {
             (None, Dir::Up) if self.home.focus == 0 => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
@@ -433,6 +435,9 @@ impl Model {
             (Some(Focus::Switch(s)), Dir::Left | Dir::Right) => self.switch_neighbour(s, dir).map(Focus::Switch).or(switch),
             (Some(Focus::Switch(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Switch(_)), Dir::Down) => first(bb),
+            (Some(Focus::Filter(f)), Dir::Left | Dir::Right) => Some(Focus::Filter(f.neighbour(dir == Dir::Right))),
+            (Some(Focus::Filter(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Filter(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
             (Some(Focus::Billboard(_)), Dir::Up) => switch.or(Some(Focus::Nav(bar[0]))),
@@ -449,6 +454,7 @@ impl Model {
             Some(Focus::Nav(n)) => self.log(now, format!("focus bar={}", n.name())),
             Some(Focus::Billboard(b)) => self.log(now, format!("focus billboard={}", b.name())),
             Some(Focus::Switch(s)) => self.log(now, format!("focus switch={}", s.name())),
+            Some(Focus::Filter(f)) => self.log(now, format!("focus filter={}", f.name())),
             None => self.log_focus(now),
         }
         true
@@ -1994,8 +2000,12 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
 /// table, `docs/requirements/multi-service.md` 13.1). Rows are found by `context`, not by name.
 const MERGED: &[(&str, &str, &str)] = &[("繼續觀看", "continueWatching", "continueWatching"), ("熱門", "trendingNow", "featured"), ("新上架", "newRelease", "newMovies")];
 
+/// The merged list of the 我的清單 page (UX-MERGED-LIST, REQ-MSV-073): the first row of each
+/// service (`*`: any `context`; the page is the list).
+const MERGED_MY: &[(&str, &str, &str)] = &[("我的清單", "*", "*")];
+
 /// How long the cards of a merged row show before they stay in place for the cards that come later.
-const MIX_GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+pub(crate) const MIX_GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Font size of the plain source name on a card of a merged row.
 const FONT_SOURCE_TAG: f32 = 11.0;
@@ -2055,6 +2065,8 @@ pub struct MixState {
     pub since: HashMap<&'static str, Instant>,
     /// Tests: the history file. None: `play_history::path()`.
     pub history: Option<std::path::PathBuf>,
+    /// The last `merged list` line of the 我的清單 page (a line only when it changes).
+    list_logged: Option<(crate::merge::ListFilter, usize)>,
 }
 
 impl MixState {
@@ -2127,8 +2139,55 @@ impl Model {
         self.unmix();
     }
 
+    /// What `mix` merges on the page shown, and the filter of its cards (all but on the 我的清單
+    /// page).
+    fn mix_table(&self) -> (&'static [(&'static str, &'static str, &'static str)], crate::merge::ListFilter) {
+        match self.nav.tab {
+            None => (MERGED, crate::merge::ListFilter::All),
+            Some(NavPage::My) => (MERGED_MY, self.list_filter),
+            Some(_) => (&[], crate::merge::ListFilter::All),
+        }
+    }
+
+    /// The filter of the merged list is drawn on the page shown: the merged 我的清單 page.
+    pub fn filter_shown(&self) -> bool {
+        self.page() == PageKind::Home && self.nav.tab == Some(NavPage::My) && self.merged_home() && !self.home.rows.is_empty()
+    }
+
+    /// Show only the cards of `filter` on the merged lists (REQ-MSV-073, 074). A view change:
+    /// no request. Kept for the run, shared by the 2 pages; never written to a file.
+    pub fn set_list_filter(&mut self, filter: crate::merge::ListFilter, now: Instant) {
+        if filter == self.list_filter {
+            return;
+        }
+        self.list_filter = filter;
+        self.log(now, format!("list filter={}", filter.name()));
+        if self.filter_shown() {
+            self.unmix();
+            // The cards come in the order of the services again, not by what showed before.
+            self.home.mix.memo.clear();
+            self.sync_mix();
+            self.home.focus = 0;
+            if let Some(r) = self.home.rows.get_mut(0) {
+                r.col = 0;
+                r.left = 0;
+            }
+            self.scroll_to(0.0);
+            self.home.head.focus = Some(Focus::Filter(filter));
+        }
+        if self.page() == PageKind::Search {
+            self.search.focus = None;
+            self.search.top = 0;
+            if self.search.filter_focus.is_some() {
+                self.search.filter_focus = Some(filter);
+            }
+        }
+        self.search_sync();
+    }
+
     /// Make the merged rows when the merged home shows, take them back when it does not.
     pub(crate) fn sync_mix(&mut self) {
+        self.search_sync();
         let want = self.merged_home() && !self.home.rows.is_empty();
         match (want, self.home.mix.cur.is_some()) {
             (true, false) => self.mix(),
@@ -2184,18 +2243,22 @@ impl Model {
         let vc = self.home.vis_cols.max(1);
         let rows = std::mem::take(&mut self.home.rows);
         // The first row of each service with the `context`; only that one is merged.
-        let find = |s: ServiceId, ctx: &str| rows.iter().position(|r| r.service == s && r.row.context == ctx);
+        let find = |s: ServiceId, ctx: &str| rows.iter().position(|r| r.service == s && (ctx == "*" || r.row.context == ctx));
+        let (table, filter) = self.mix_table();
         let mut built: Vec<(usize, Slot, RowState)> = Vec::new();
         let mut lines = Vec::new();
-        for &(name, nf, ds) in MERGED {
+        let mut list_line = None;
+        for &(name, nf, ds) in table {
             let (a, b) = (find(ServiceId::Netflix, nf), find(ServiceId::Disney, ds));
             let Some(first) = a.or(b) else { continue };
-            let cards_of = |o: Option<usize>| o.map_or_else(Vec::new, |o| rows[o].row.items.iter().enumerate().map(|(i, t)| (rows[o].service_at(i), t.clone())).collect::<Vec<_>>());
+            // The filter of the list page leaves out the cards of the other service.
+            let shown = |o: Option<usize>| o.filter(|&o| filter.allows(rows[o].service));
+            let cards_of = |o: Option<usize>| shown(o).map_or_else(Vec::new, |o| rows[o].row.items.iter().enumerate().map(|(i, t)| (rows[o].service_at(i), t.clone())).collect::<Vec<_>>());
             let memo = self.home.mix.memo.get(name);
             let settled = self.home.mix.since.entry(name).or_insert_with(Instant::now).elapsed() >= MIX_GRACE;
             let prev: &[(ServiceId, String)] = memo.filter(|_| settled).map_or(&[], |m| &m.order);
             let (cards, local) = merge_cards(name == MERGED[0].0, cards_of(a), cards_of(b), prev, &at, resort);
-            let src = |o: Option<usize>| o.map(|o| &rows[o]);
+            let src = |o: Option<usize>| shown(o).map(|o| &rows[o]);
             let length = src(a).map_or(0, |r| r.row.length) + src(b).map_or(0, |r| r.row.length);
             let (n, d) = (cards.iter().filter(|c| c.0 == ServiceId::Netflix).count(), cards.iter().filter(|c| c.0 == ServiceId::Disney).count());
             let any = |f: &dyn Fn(&RowState) -> bool| src(a).is_some_and(f) || src(b).is_some_and(f);
@@ -2211,6 +2274,9 @@ impl Model {
             let next = (row.items.len() < row.length && any(&|r| r.next.is_some())).then_some(row.items.len() as u32);
             let rs = RowState { service: base.service, row, next, loading: any(&|r| r.loading), failed: any(&|r| r.failed), col, left, asked: None, end_wait: false, svc };
             lines.push((name, (n, d, local, rs.row.items.len())));
+            if self.nav.tab.is_some() {
+                list_line = Some((filter, rs.row.items.len()));
+            }
             built.push((first, Slot::Mixed { name, a, b }, rs));
         }
         let mut display: Vec<(Slot, RowState)> = Vec::new();
@@ -2243,6 +2309,11 @@ impl Model {
         self.home.focus = focus;
         self.home.top = top;
         self.restore(anchor);
+        if let Some(sig) = list_line
+            && self.home.mix.list_logged.replace(sig) != Some(sig)
+        {
+            self.logs.push(format!("[ui] merged list page=my filter={} items={}", sig.0.name(), sig.1));
+        }
         for (name, sig) in lines {
             if self.home.mix.logged.insert(name, sig) != Some(sig) {
                 self.logs.push(format!("[ui] merged row name={name} netflix={} disney={} local={} cards={}", sig.0, sig.1, sig.2, sig.3));
@@ -2256,6 +2327,7 @@ impl Model {
     pub(crate) fn mixed_more(&mut self, i: usize, now: Instant) {
         let vc = self.home.vis_cols.max(1);
         let Some(Slot::Mixed { a, b, .. }) = self.home.mix.cur.as_ref().and_then(|m| m.slots.get(i).copied()) else { return };
+        let filter = self.mix_table().1;
         let Some(r) = self.home.rows.get(i) else { return };
         let retry = !r.failed;
         if !crate::browse::prefetch(r.left, vc, r.row.items.len(), r.next.is_some(), r.loading || r.failed) {
@@ -2264,6 +2336,10 @@ impl Model {
         self.unmix();
         for o in [a, b].into_iter().flatten() {
             let Some(rs) = self.home.rows.get_mut(o) else { continue };
+            // The filter shows one service: no page is asked for the other.
+            if !filter.allows(rs.service) {
+                continue;
+            }
             if retry {
                 rs.failed = false;
             }

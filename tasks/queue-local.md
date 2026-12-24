@@ -56,7 +56,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 42 | TD-MERGE-GROUP | py | 進行中（swe-302，py，基底 origin/main；改排 home 前已派） | #661 | — |
 | 40 | TD-ORG-PATHS | py | 進行中（swe-303，py，基底 origin/main；改排 home 前已派） | #659 | — |
 | 41 | TD-MERGE-QUEUE | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | 待開 | 移轉、ruleset |
-| 17 | UX-MERGED-MODE | design | PR #620 review PASS（head 69f16017）。0.21.0，合併等 0.20.0 切線 | #613 | — |
+| 17 | UX-MERGED-MODE | design | PR #620 review PASS（head 69f16017）。pm 決定移進 0.20.0（#651 的開關依賴它），交 platform-merge | #613 | — |
 | 18 | UX-MERGED-HOME | design | ready（cargo 第 1 個）：基底 `origin/UX-MERGED-MODE`，再合併 `origin/TD-PLAY-HISTORY`（決定 186；建 worktree 時或作者第 1 步做）。合併等 0.20.0 切線 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked：UX-MERGED-HOME review PASS 後從它的分支開工（2 個都改 `gen-disney.py`，決定 192 第 4 點） | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | ready（cargo 第 2 個）：基底 `origin/UX-MERGED-MODE`。主要檔案 `browse_grid.rs`、`browse_feed.rs`，和 HOME 不同檔，可以同時派。合併等 0.20.0 切線 | #616 | #613 |
@@ -91,3 +91,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead 決定 193：repo 移到 `omniplay-player/omniplay`，改用 merge queue。py 順序：TD-MERGE-GROUP（42）→ TD-ORG-PATHS（40）。#632 關閉。
 2026-12-24 lead：本機負載高。py、文件、CI workflow 任務改排 home：TD-MERGE-GROUP、TD-ORG-PATHS、TD-CI-RELEASE-LINUX、TD-MERGE-QUEUE 移到 queue-home。已派的 swe-300（#656）、swe-301（#654）照舊做完。本機 py 名額不再補，cargo 照 lead 不補。
 2026-12-24 #620 重審 PASS：cargo ready 2 個，HOME（18）→ PAGES（20）；LIST（19）等 HOME PASS。3 項都是 0.21.0，合併等 0.20.0 切線。`src/browse.rs` 的接線和 UX-SKIP-RECAP-NF（design-297）不同區。
+2026-12-24 pm：UX-MERGED-MODE 移進 0.20.0（#651 X1-WIN-AUTOUPDATE 的開關在它的設定畫面）。HOME、LIST、PAGES 仍是 0.21.0，合併等 0.20.0 切線；從 `origin/UX-MERGED-MODE` 開工不變。

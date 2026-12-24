@@ -51,7 +51,7 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- py 名額空出時依序派：TD-REREVIEW-WARN #636（基底 `origin/TD-AUTOFLOW-TOOLS`）→ TD-CI-REGRESS-NOCDM #634。
+- py 名額空出時依序派：TD-REREVIEW-WARN #636（#590 已合併，基底改 `origin/main`）→ TD-CI-REGRESS-NOCDM #634。
 
 ### home 的租約票（lead，2026-12-24）
 

@@ -55,7 +55,7 @@
 | 74 | Netflix 類型頁的 `GetGenreUnifiedEntityId`（persistedQuery `9a0eeda9-0276-4bf5-8325-104e2294fa33`）：從詳細頁點 1 個類型與 1 個節目性質（mood）。記錄 (1) `variables` 的鍵名與值的型別；(2) 回應 `data` 下到 `categoryId`（或對應欄位）的完整鍵路徑與型別、`__typename`；(3) 下一個 `GetBrowsePage` 的 `variables` 中用哪個值（只記鍵名，與「和 (2) 的值相同或不同」）。不記 id 的值以外的帳號資料。不播放 | pm（UX-DETAIL-LINKS v0.18.0-rc.1 FAIL：`genre category: field categoryId`，`wt/lead-build/qa-detail-links.md`，2026-12-24） | lead（DEF-GENRE-CATEGORYID 的前提，急）。2026-12-24 lead 已另發租約，qa 做 NF-OBS-GENREID（30 分鐘），不排進下面的批次 |
 | 75 | Netflix 提醒與「我的片單」：找 1 部還沒上線、`queue.inQueue` 是 false 的片。按鈴鐺加入提醒，記錄回應的 `isInPlaylist` 與之後的 `inQueue`；再按 1 次取消，記錄同樣的項目。結束時 `inQueue` 是 true 時，用網頁版的「從我的片單移除」還原；提醒也要取消。只記布林值與鍵名，不記 id。不播放 | lead `wt/lead-build/obs-batch1-lead.md`，2026-12-24 第 1 點（OBS-BATCH-1 無法確定提醒會不會加入片單） | lead（UX-REMIND 的片單處理） 2026-12-24 第 3 批做完：加入提醒會加入片單，取消提醒不會移出；片單還沒還原，交 lead（`docs/qa/NF-OBS-BATCH3.md`，4dcffb71）。 |
 | 76 | Netflix「依語言瀏覽」頁的選項：2 個選單的選項（原音、配音或字幕；語言）是不是在 `/browse/original-audio` 的原始 HTML 裡（用 CDP `Network.getResponseBody` 讀，HTML 不存檔）。不在時，記錄它在哪裡（哪個請求、`operationName` 或 Falcor 路徑、欄位名稱與型別）。只記名稱、鍵名與型別。不點卡片，不播放 | lead 決定 176（99493a06，`wt/lead-build/obs-batch1-176-pm-sa.md`，2026-12-24） 第 3 點 | lead，sa（REQ-UX-060 (3)），UX-NAV-LANG 2026-12-24 第 3 批做完：選項在原始 HTML 的內嵌 Falcor（`docs/qa/NF-OBS-BATCH3.md`，4dcffb71）。 |
-| 77 | 片單還原：用 main 的 omniplay「我的清單」的移出，把第 1 批（UX-REMIND 請求）與第 3 批第 75 項加入片單的 2 部片移出。片的 id 與找回的方法照 `docs/qa/NF-OBS-BATCH1.md`、`docs/qa/NF-OBS-BATCH3.md`。不在網頁版另外操作。做完後用網頁版的「我的片單」確認 2 部都不在。不播放 | lead 決定 180（66138412，`wt/lead-build/obs-batch3-lead.md`，2026-12-24） | lead |
+| 77 | 片單還原：用 main 的 omniplay「我的清單」的移出，把第 1 批（UX-REMIND 請求）與第 3 批第 75 項加入片單的 2 部片移出。片的 id 與找回的方法照 `docs/qa/NF-OBS-BATCH1.md`、`docs/qa/NF-OBS-BATCH3.md`。不在網頁版另外操作。做完後用網頁版的「我的片單」確認 2 部都不在。不播放 | lead 決定 180（66138412，`wt/lead-build/obs-batch3-lead.md`，2026-12-24） | lead 2026-12-24 取消：lead 決定不移出（認不出是哪 2 部片）。 |
 
 ## 下一批（pm，2026-12-24）
 
@@ -112,7 +112,7 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 
 ### 下一次 Netflix 網頁觀察
 
-- 第 77 項：片單還原（main 的 omniplay 移出 2 部片，網頁版確認）。不播放。
+- 第 77 項：取消（lead 決定不移出，認不出是哪 2 部片）。
 - 第 75、76 項與 E123 的確認已在第 3 批做完（4dcffb71）。
 
 第 2 批結果（2026-12-24，OBS-BATCH-2（`docs/qa/NF-OBS-BATCH2.md`，9df48511），租約 07:55 歸還）：第 70、21、30 項與第 28 項 O5、O6 做完。副作用交 lead：第 30 項 (c) 改了設定檔的 `playbackLanguage`，07:53 已改回；共播放 10 次，3 部原本沒有進度的電影現在有 10～20 秒的進度，離開播放頁沒有看到 license 釋放的請求（之後的播放都成功）。

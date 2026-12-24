@@ -29,3 +29,5 @@
 
 - 2026-12-24 切線與 rc.1 完成（platform，main `d69d90fb`，報告 ef30dd95）。
 - 2026-12-24 qa v0.18.0-rc.1（014e011e，`wt/lead-build/qa-detail-links.md`）：UX-DETAIL-LINKS FAIL。假資料與人物頁 PASS，類型頁回 `genre category: field categoryId`。pm 判定 Redo。修正進 main 後 pick 到 `release/v0.18.0`，出 rc.2；修正登錄 DEF-GENRE-CATEGORYID，經 0.19.0 目標任務行放行。欄位由 qa 的 NF-OBS-GENREID 觀察。rc.2 的驗收對 UX-DETAIL-LINKS 與 DEF-GENRE-CATEGORYID 各寫 1 份報告，promote 檢查已切線表 0.18.0 列的任務（pm 在 rc.2 前把 DEF-GENRE-CATEGORYID 加進該列）。
+- 2026-12-24 DEF-GENRE-CATEGORYID（#546，PR #548）review PASS。pm 把它加進已切線表 0.18.0 列。rc.2 驗收：UX-DETAIL-LINKS 重驗 (9) 類型頁與節目性質頁（Netflix，不播放）；DEF-GENRE-CATEGORYID 驗類型頁開得起來、右欄節目性質只顯示 `isDisplayable` 的項目。2 份報告都要有 `**版本：** v0.18.0-rc.2`。
+- 2026-12-24 v0.18.0-rc.2 出版（b87c9daa，報告 c78f0186），pick DEF-GENRE-CATEGORYID。qa 用 omniplay-rc 驗收 2 個任務（項目見上一行），2 份報告都要有 `**版本：** v0.18.0-rc.2`。Netflix 只開詳細頁與類型頁，不播放。

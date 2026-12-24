@@ -10,6 +10,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 |---|---|---|---|
 | `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
 | `PreToolUse`（`Bash`、`PowerShell`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
+| `PreToolUse`（`Bash`） | `rm_guard.py` | agent 執行的 `rm` 有沒加 `:?` 的變數（`rm -rf $S/x`）。這種指令會停在權限確認，沒有人核准 | 擋下，回覆改寫後的指令（`rm -rf "${S:?}/x"`）。`git rm`、`rmdir`、字串或 heredoc 裡的 `rm` 不擋。解析失敗時放行 |
 | `Notification` | `notify.py` | agent 停在權限提示或對話方塊 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
 | `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
 

@@ -5,7 +5,7 @@
 來源：
 
 - 網頁版紀錄：`docs/qa/NF-OBS-LINKS.md` L 節（連結、請求、返回）與 N 節（節目、電影頁的請求）。
-- lead 決定 163 第 2 點與補充（`handoff/KICKOFF-lead.md`）：資料來自 `DetailModal`；類型頁的 `categoryId` 先送 `GetGenreUnifiedEntityId` 取得，依 `genreId` 快取，不自己組字串。
+- lead 決定 163 第 2 點與補充（`handoff/KICKOFF-lead.md`）：資料來自 `DetailModal`；類型頁的 `categoryId` 照決定 174（NF-OBS-GENREID）自己組成 `genre-<genreId>`，類型與節目性質相同，不送 `GetGenreUnifiedEntityId`。
 
 本任務不做：
 
@@ -33,7 +33,7 @@
 
 ### 1.1 節目性質的顯示條件
 
-`moodTags[]` 有 9 個，網頁版右欄只顯示 1 個（NF-OBS-LINKS L1）。條件 **[不確定]**。現在的做法不變（DEF-DETAIL-RIGHTCOL-NF）：只列 `isDisplayable` 是 true 的項目，順序照回應。「關於」區塊列同一份。`[catalog] detailmodal right` 的 `moods=` 與 `displayable=` 兩個數字，讓 qa 對照網頁版。
+`moodTags[]` 有 9 個，網頁版右欄只顯示 1 個（NF-OBS-LINKS L1）。條件 **[不確定]**。現在的做法不變（DEF-DETAIL-RIGHTCOL-NF）：只列 `isMood` 是 true 的項目（決定 174；觀察 NF-OBS-GENREID：個數相符，沒有逐項對照 id），順序照回應。「關於」區塊列同一份。`[catalog] detailmodal right` 的 `moods=` 與 `displayable=` 兩個數字，讓 qa 對照網頁版。
 
 ## 2. 「關於《片名》」區塊（REQ-UX-080）
 
@@ -84,17 +84,15 @@
 - 節目性質（`moodTags`）的連結和類型相同：都是 `/browse/genre/<id>`。log 的 `kind` 分 `genre` 與 `mood`，其他相同。
 - 頂端列沒有項目被選取。點頂端列的項目，先關掉這一頁（及其下的詳細頁）再開那一頁。
 
-請求（網頁版的 3 種，NF-OBS-LINKS L2、N 節；決定 163 補充）：
+請求（網頁版的 2 種，NF-OBS-LINKS L2、N 節；決定 174）：
 
-1. `GetGenreUnifiedEntityId`（`9a0eeda9-0276-4bf5-8325-104e2294fa33`），變數 `genreIds`。從回應取 `categoryId`；依 `genreId` 快取到換設定檔。
-2. `GetBrowsePage`（`45fea3f2-7662-4ecc-ad63-df2167acba79`），變數 `categoryId`（字串）、`pageSize` 40、`sectionCount` 8、`sectionsAfterCursor` null。
-3. `FetchMoreSections`（`23353d4c-804d-4494-8461-d534c2761004`），變數 `pageId`、`sectionsAfterCursor`、`sectionCount`、`pageSize`、`carouselPageSize`（首頁已有的請求）。
+1. `GetBrowsePage`（`45fea3f2-7662-4ecc-ad63-df2167acba79`），變數 `categoryId`（字串 `genre-<genreId>`）、`pageSize` 40、`sectionCount` 8、`sectionsAfterCursor` null。
+2. `FetchMoreSections`（`23353d4c-804d-4494-8461-d534c2761004`），變數 `pageId`、`sectionsAfterCursor`、`sectionCount`、`pageSize`、`carouselPageSize`（首頁已有的請求）。
 
 **[不確定]**（qa 實測時補記，程式照這些假設寫，`catalog_pinot.rs` 的段落註解有同一份）：
 
-- `GetGenreUnifiedEntityId` 的回應：`data` 底下有字串欄位 `categoryId`（取文件順序的第 1 個）。`genreIds` 是數字的陣列。
 - `GetBrowsePage` 的回應：`data.page`（或 `data.pinotBrowsePage`）有 `id` 與 `sections`，格式和 `FetchMoreSections` 的 `data.page` 相同。
-- `GetBrowsePage` 的變數：`FetchMoreSections` 的常數（圖片參數等）加 `categoryId`、`sectionCount`、`carouselPageSize`、null 的 `sectionsAfterCursor`，沒有 `pageId`。
+- `GetBrowsePage` 的變數：`FetchMoreSections` 的常數（圖片參數等）加 `categoryId`、`sectionCount`、`carouselPageSize`、null 的 `sectionsAfterCursor`，沒有 `pageId`。網頁版另有 `channelsCardV2Enabled` 與 `options`，觀察報告沒有記值，所以不送（qa 實測時核對）。
 
 ## 5. 頁面堆疊與返回（REQ-UX-087 (4)）
 

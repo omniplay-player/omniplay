@@ -3138,3 +3138,45 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 2. 連結（UX-DETAIL-LINKS 的 Disney+ 部分）：網頁版的演員、類型是純文字，沒有 id。omniplay 的 Disney+ 名稱維持文字，不能點。REQ-UX-087 的 Disney+ [待觀察] 改成確定。
 3. 動畫（UX-DETAIL-ANIM 的 Disney+ 部分）：網頁版的詳細頁是整頁，只有約 200 ms 的淡入，沒有放大與縮回。omniplay 的 Disney+ 詳細頁照這個做。
 4. 頂端列（UX-NAV-GENRE 的 Disney+ 部分）：首頁、我的片單、電影（格狀，分頁）、影集（格狀，分頁）、原創系列、搜尋。電影與影集的格狀頁另登錄任務，請求名稱與欄位等補觀察（電影詳細頁也沒做完）。
+
+**決定 174：類型頁的 categoryId 照網頁版自己組（2026-12-24，NF-OBS-GENREID）**
+
+來源：`docs/qa/NF-OBS-GENREID.md`（ac9e90d1）。網頁版的 `categoryId` 是用戶端組的字串 `genre-<genreId>`，`GetBrowsePage` 最先送；`GetGenreUnifiedEntityId` 的回應沒有 `categoryId`。取代決定 163 補充的「不自己組 `categoryId` 字串」。
+
+1. `categoryId` = `genre-<genreId>`，類型與節目性質相同。先送 `GetBrowsePage`。不送 `GetGenreUnifiedEntityId`（omniplay 用不到它的回應，少送 1 種請求）。`GetGenreSubgenres` 只在需要「類型」選單時送（UX-NAV-GENRE）。
+2. `GetBrowsePage` 的 `variables` 補網頁版有、omniplay 少的 2 個鍵：`channelsCardV2Enabled`、`options`，值照觀察報告。
+3. 右欄與「關於」區塊的節目性質只顯示 `isMood` 是 true 的項目（觀察：個數相符，沒有逐項對照 id）。
+4. 修正任務 DEF-GENRE-CATEGORYID，合併到 main 後 pick 到 `release/v0.18.0`。UX-NAV-GENRE（#545）用同一個函式。
+
+**決定 175：UX-REMIND 的請求值與「還沒上線」的判斷（2026-12-24，REQ-UX-082）**
+
+來源：`docs/qa/NF-OBS-1219.md` 第 38 項（只記鍵名），`docs/qa/DEF-BILLBOARD-UNAVAILABLE.md`（`isPlayable` false 的片在網頁版有「提醒我」）。
+
+1. `variables` 的值和加入清單（`list_body`）相同：`enableEntityCapabilityStates` false，`entityId` 是 `"Video:<id>"`，`trackId` 是詳細資料的 track id 字串，沒有時送 null。觀察沒有記錄值，標 [不確定]，qa 實測時核對。
+2. `AddReminder`、`RemoveReminder` 的 persisted query id 沒有記錄。qa 下一次網頁觀察時記錄，同時記錄 `variables` 的值和回應中 `isInRemindMeList` 的位置。實作先用常數，id 記錄後由 lead 補進 issue，再填入。
+3. 「還沒上線」：詳細頁與主打區都用 Falcor `availability.isPlayable` 是 false（`Availability.playable`、`Billboard.playable`）。`isPlayable` 沒有值時當作已上線，不顯示鈴鐺。季的 id 不適用（REQ-UX-001）。
+4. 目前的狀態用回應的 `isInRemindMeList`。詳細資料沒有這個欄位時，當作沒有設定。
+5. UX-REMIND 是 UI 加請求的任務，派給 design-N（AGENTS.md）。
+
+**決定 176：最新熱門、通知、依語言瀏覽、卡片圖的資料來源（2026-12-24，NF-OBS-BATCH1）**
+
+來源：`docs/qa/NF-OBS-BATCH1.md`（963498d4）第 67、72、73 項。網頁版這 3 頁的第 1 份資料都在頁面內建的快取（`netflix.reactContext`、`netflix.falcorCache`），不另送請求。omniplay 已經會 GET `/browse` 並解析 `reactContext`（`msl::react_context`），所以照網頁版的做法：GET 頁面，解析頁面內的快取，之後的請求照網頁版送。
+
+1. **UX-NAV-NEW（最新熱門）**：GET `/latest`，從 `falcorCache` 的 `lolomoByCategory.comingSoon` 取各排的 loco id，前 4 排用快取的內容。往下捲送 Falcor `locos` 的 3 個 `path`，格式照觀察。觀察的條件已滿足，可以派工。`CLCSInterstitialLolomo` 不送：omniplay 用不到它的回應。
+2. **UX-NOTIFY（通知鈴）**：從 GET `/browse` 頁面的 `reactContext.models.graphql.data` 取 `ROOT_QUERY.notifications(…)`。按鈴不送請求。未讀照 `isRead`。點 1 個通知：`trackingInfo.titleId` 有值時開那部片的詳細頁，沒有值時不動作。不送「已讀」請求，網頁版也沒有送。通知的文字與圖片照原樣顯示。
+3. **UX-NAV-LANG（依語言瀏覽）**：GET `/browse/original-audio`，從頁面取 2 個選單的選項。選項是連結 `/browse/<original-audio|audio|subtitles>/<genre id>/<語言代碼>`，從連結解析 genre id 與語言代碼。選單的文字用連結的文字。
+   - 改選項：GET 該連結的頁面，取得同樣的選單與第 1 份 `genres.<id>.su`。之後往下捲送 Falcor `genres.<id>.su`，每次 49 項。
+   - 選項是不是在伺服器送的 HTML 裡（不是 JS 之後產生的）**[待觀察]**。qa 下一次 Netflix 網頁觀察時，用 `curl` 以外的方式確認：在 CDP 取頁面原始 HTML（`Network.getResponseBody`），搜尋這種連結。不在 HTML 裡時，記錄選項在 `reactContext` 或 `falcorCache` 的位置。swe 先用假資料實作解析，位置確定後再接上。
+4. **UX-CARD-ART（卡片圖）**：卡片圖的參數照網頁版：`artworkType` `SDP`，`dimension` 342×192 與 665×375，`features` `{"enableLockBadgeChecks":true,"fallbackStrategy":"STILL"}`。
+   - 服務的角標和片名字樣在圖片本身，沒有獨立欄位，所以不能選「沒有角標的版本」。REQ-UX-064 的版本選擇在 Netflix 取消，照網頁版顯示同一張圖。圖是服務提供的內容，不算 omniplay 介面使用商標。
+   - 卡片圖已經有片名字樣，所以卡片上不另外疊片名圖。這樣也解決 `docs/ux-flow/research-nav.md` 第 2.3 節「片名出現 2 次」的問題。
+   - 主打區照現有的 `LOGO_UNBRANDED_STACKED`，不改。
+5. 以上 4 個任務都是 UI 加資料，派給 design-N。順序由 pm 排。
+
+**決定 177：rm 的變數路徑由 hook 擋下（2026-12-24，coordinator 提出）**
+
+`rm` 的路徑有未加 `:?` 的變數時，Claude Code 停在權限確認，至少發生 5 次（qa、swe、design-254、design-256）。AGENTS.md 已經有這條規則，agent 常常漏看。
+
+1. 新增 PreToolUse(Bash) hook `tools/hooks/rm_guard.py`。`rm` 的參數有沒有加 `:?` 的 `$VAR` 或 `${VAR}` 時，擋下並回覆改寫方式，例如 `"${VAR:?}"/<檔名>`。agent 照回覆改寫，不停在使用者確認。
+2. 另開新檔，不改 `display_guard.py`，避免和 home 的 TD-HOOK-GUARD-FOLLOWUP（#532）衝突。
+3. 本機的開發名額已滿。這個任務只有 Python，不執行 cargo，屬於決定 170 的「非 CPU」工作，可以在本機另開 1 個 swe 並行。

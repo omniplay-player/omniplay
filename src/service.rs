@@ -348,6 +348,13 @@ pub trait Source: Send + Sync {
     fn page(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<Home, PageError> {
         Err(PageError::Unsupported)
     }
+    /// The page `kind` as a genre page (UX-NAV-GENRE, REQ-UX-060 (1)): its first rows and the
+    /// billboard, where the next rows are, and the genres of its 類型 menu. Tried before `page`
+    /// when the user opens the page; `Unsupported` (the default): `page` gives the rows. A
+    /// wrapper of another `Source` must pass this on.
+    fn feed(&self, _kind: NavPage, _rows: usize, _per_row: usize) -> Result<crate::catalog::FeedPage, PageError> {
+        Err(PageError::Unsupported)
+    }
     /// The postplay data of episode `id` while it plays (DEF-NEXT-START-POS, REQ-UX-036): where
     /// the next episode starts. Default: None (the service has no such data). A wrapper of
     /// another `Source` must pass this on, or the next episode silently starts at 0.

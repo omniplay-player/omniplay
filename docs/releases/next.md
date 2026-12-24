@@ -1,19 +1,24 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND
 **排除：** —
 
 ## v0.19.0 範圍
 
 - UX-DETAIL-ANIM（design-252，#537，PR #542，REQ-UX-088，決定 163、173）：詳細頁的動畫（含 Disney+ 約 200 ms 淡入）。0.18.0 切線後 review PASS，2026-12-24 列入目標任務。改執行檔。
 - DEF-HOME-UPDATEPAGE（swe-253，#543，PR #544，REQ-UX-089 (10)）：第 1 步，`page update ... result=error` 加錯誤種類的 log。2026-12-24 review PASS，列入目標任務（lead 建議，診斷 log，不 pick 到 `release/v0.18.0`）。改執行檔。合併後 qa 用 Netflix 播 1 次取得錯誤種類，再決定第 2 步。
+- UX-NAV-GENRE（design-254，#545，PR #547，REQ-UX-060）：頂端列的「節目」「電影」用類型頁。2026-12-24 review PASS，列入目標任務。改執行檔。DEF-GENRE-CATEGORYID 合併後，PR 合併 main 再 review，之後才交 platform。
+- TD-HOOK-RM-VAR（swe-257，#551，PR #553，決定 177）：`rm` 變數路徑的 PreToolUse hook。2026-12-24 review PASS，列入目標任務。只有工具。
+- UX-REMIND（design-256，#549，PR #554，REQ-UX-082，決定 175）：還沒上線的片的鈴鐺（提醒我）。2026-12-24 review PASS，列入目標任務。改執行檔。後續 UX-REMIND-BILLBOARD（主打區鈴鐺的初始狀態）另登錄，不擋本任務。
 - DEF-GENRE-CATEGORYID（UX-DETAIL-LINKS 的修正，2026-12-24）：v0.18.0-rc.1 類型頁 FAIL（`categoryId` 欄位推測錯），pm 判定 UX-DETAIL-LINKS Redo。前提：qa 的 NF-OBS-GENREID。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.18.0`，出 v0.18.0-rc.2，不算 0.19.0 的內容。0.19.0 切線時不列入已切線表的任務欄。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
+  - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
-  - 條件式：UX-NAV-GENRE（前提已滿足：REQ-UX-060，UX-DETAIL-LINKS 已合併，名額空出時派）。UX-NAV-NEW、UX-NOTIFY 等 NF-OBS-NEXT 第 67 項。UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。
+  - Netflix 頂端列與卡片（決定 176，派 design-N，sa 改完 REQ 後派）：順序 UX-CARD-ART → UX-NOTIFY → UX-NAV-NEW → UX-NAV-LANG。後 2 個依賴 UX-NAV-GENRE 合併。UX-NAV-LANG 選項的位置等 NF-OBS-NEXT 第 76 項，先用假資料開發。
+  - 條件式：UX-NAV-DSN-GRID（等 NF-OBS-NEXT 第 70 項）。
   - review PASS 時列入目標任務。不擋切線。
-- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.18.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。
+- 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.18.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 UX-DETAIL-ANIM（50537a3d）、DEF-HOME-UPDATEPAGE（5ffbeac2）都已合併。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不擋 0.19.0 切線。等 v0.18.0 promote 後切線。 2026-12-24 UX-NAV-GENRE 列入目標任務，切線也等它合併。
 
 ## v0.18.0 範圍
 
@@ -222,7 +227,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.15.0 | `release/v0.15.0` @ main `fc0977db` | UX-KIND-LABEL-NF | 正式版 `v0.15.0`（`fc0977db`，同 v0.15.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.15.0。rc.1 報告 9796953e（1148+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.15.0-pm.md` |
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
 | 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | 正式版 `v0.17.0`（`381227e2`，同 v0.17.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.17.0。rc.1 報告 79171f66（1182+31 passed）。promote 檢查 4 個任務，都已判定 Done。TD-PLAYER-LEASE 只有設計文件，不列入。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
-| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS | `v0.18.0-rc.1`（2026-12-24，報告 ef30dd95），https://github.com/wusung/omniplay/releases/tag/v0.18.0-rc.1。rc.1 qa：UX-DETAIL-LINKS FAIL（類型頁），等修正與 rc.2。promote 檢查本列 1 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
+| 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS DEF-GENRE-CATEGORYID | `v0.18.0-rc.2`（b87c9daa，2026-12-24，報告 c78f0186），https://github.com/wusung/omniplay/releases/tag/v0.18.0-rc.2。rc.1 `d69d90fb`（ef30dd95）：UX-DETAIL-LINKS 類型頁 FAIL；rc.2 pick DEF-GENRE-CATEGORYID。promote 檢查本列 2 個任務。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

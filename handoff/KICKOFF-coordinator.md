@@ -51,13 +51,13 @@
 ### 待辦
 
 - （已完成）design-267 已於 2026-12-24 12:20 開回。
-- py 名額空出時依序派：X1-WIN-RELEASE-EXE #628、X1-WIN-INSTALL-DOC #638（都基底 `origin/X1-WIN-PKG`，決定 186）→ TD-REREVIEW-WARN #636（基底 `origin/TD-AUTOFLOW-TOOLS`）→ TD-CI-REGRESS-NOCDM #634。
+- py 名額空出時依序派：X1-WIN-INSTALL-DOC #638（都基底 `origin/X1-WIN-PKG`，決定 186）→ TD-REREVIEW-WARN #636（基底 `origin/TD-AUTOFLOW-TOOLS`）→ TD-CI-REGRESS-NOCDM #634。
 
 ### home 的租約票（lead，2026-12-24）
 
 - win-lead 申請 home 票、符合 `docs/process/autoflow.md` 第 6.1 節時，coordinator 直接發：`python3 -I tools/nflease.py grant <TaskID> <pane> --machine home --minutes N`（N ≤ 30）。
 - 不符合 6.1（超過 30 分鐘、要使用者操作、出現 E123 等）時轉給 lead。
-- 前提：PR #590（TD-AUTOFLOW-TOOLS）合併後，nflease.py 才讓 coordinator 發 home 票。合併前仍轉給 lead。
+- PR #590 已於 2026-12-24 合併：home 票由 coordinator 直接發。
 - 決定 189：試播失敗重試不排隊，直接再發。
 - home 看不到 w1A，win-lead 的申請寫在 issue（目前是 #534）。coordinator 回 win-lead 用 `herdr --machine home agent prompt w3:pA "<訊息>"`。
 

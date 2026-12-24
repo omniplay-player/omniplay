@@ -36,6 +36,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：cargo 1/2、py 0/2，沒有 ready。可以補的只有 TD-DSN-TOKEN-SELFWRITE（home 佇列，等 DEF-DSN-PASSWORD-LOGIN）：已問 lead 能否移來本機，以 origin/DEF-DSN-PASSWORD-LOGIN 為基底，並寫技術段落（改到登入資料，需 lead）。
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
-| — | TD-PLAY-HISTORY | swe | 需 lead（新增模組與本機資料檔）＋等 sa 的 REQ（決定 188） | 待開 | — |
+| 16 | TD-PLAY-HISTORY | swe | ready：基底 origin/main（REQ 並行，定案後有差異由 lead 裁定） | #612 | — |
 | — | UX-MERGED-* | design | 等 sa 的 REQ（決定 188），pm 拆任務 | 待開 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
+2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。

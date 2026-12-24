@@ -259,6 +259,9 @@ pub struct FakeSource {
     /// billboard (`"billboard": <title id>`) and the genres of the 類型 menu (`"genres":
     /// [{"id", "name"}]`).
     feeds: HashMap<u64, FakeFeed>,
+    /// The rows of the 最新熱門 page of the Netflix fake (UX-NAV-NEW, `latest.json`): the first
+    /// `catalog::netflix_latest::CACHED_ROWS` come with the page, the others with one request.
+    latest: Option<Vec<FakeRow>>,
     /// The page events of the Netflix fake (REQ-UX-089, `config.json` `page_events`, `update_page`).
     page: FakePage,
     /// When the fake home was read last: the timeout event is `timeout_s` after it.
@@ -337,6 +340,11 @@ fn jid_value(v: &Value) -> Option<String> {
 fn jid(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(jid_value)
 }
+
+/// The rows of the 最新熱門 page of the Netflix fake (UX-NAV-NEW); the format of a page file.
+pub const FAKE_LATEST: &str = "latest.json";
+/// `GenreMore::page_id` of the rows after the first ones of the fake 最新熱門 page.
+const FAKE_LATEST_MORE: &str = "locos:fake";
 
 /// The billboard and the 類型 menu of a fake genre page that is a top bar page (`FakeSource::feeds`).
 struct FakeFeed {
@@ -586,7 +594,8 @@ impl FakeSource {
         }
         let billboard = if service == ServiceId::Netflix { Self::billboard(dir, &titles)? } else { None };
         let (persons, genres, feeds) = if service == ServiceId::Netflix { Self::link_pages(dir, &titles)? } else { Default::default() };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let latest = if service == ServiceId::Netflix && dir.join(FAKE_LATEST).exists() { Some(Self::home_rows(dir, FAKE_LATEST, &titles)?) } else { None };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, page: FakePage::default(), loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -847,6 +856,38 @@ impl FakeSource {
     /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
     fn genre_batch(&self, id: u64, batch: usize) -> Result<crate::catalog::GenrePage, PageError> {
         self.genre_batch_of(id, batch, "genre")
+    }
+
+    /// The 最新熱門 page of the Netflix fake (UX-NAV-NEW): the page file `page-new.json` is the
+    /// page; `latest.json` gives its rows, as the `falcorCache` of `/latest` and the Falcor
+    /// request do. One line for the page read (`[fake] latest page get rows=<n>`), as the one GET
+    /// of the real catalog. No billboard and no 類型 menu. Without the file or without the page
+    /// file: `Unsupported`. Failure window op: `page`.
+    fn feed_latest(&self) -> Result<crate::catalog::FeedPage, PageError> {
+        let (Some(all), true) = (&self.latest, self.pages.contains_key(&NavPage::New)) else { return Err(PageError::Unsupported) };
+        self.gate("page")?;
+        let cached = crate::netflix_latest::CACHED_ROWS.min(all.len());
+        eprintln!("[fake] latest page get rows={cached}");
+        let more = (all.len() > cached).then(|| crate::catalog::GenreMore { page_id: FAKE_LATEST_MORE.into(), after: cached.to_string() });
+        let rows = self.latest_rows(0, cached);
+        Ok(crate::catalog::FeedPage { page: crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more }, genres: Vec::new() })
+    }
+
+    /// The rows after the first ones of the 最新熱門 page: the Falcor request of the web page
+    /// (`[fake] latest locos path from=4 to=50 rows=<n>`).
+    fn latest_more(&self) -> Result<crate::catalog::GenrePage, PageError> {
+        let all = self.latest.as_ref().ok_or_else(|| CatalogError::Api("latest: no such page".into()))?;
+        self.gate("page")?;
+        let from = crate::netflix_latest::CACHED_ROWS.min(all.len());
+        let rows = self.latest_rows(from, all.len().min(crate::netflix_latest::LAST_RANK + 1));
+        eprintln!("[fake] latest locos path from={from} to={} rows={}", crate::netflix_latest::LAST_RANK, rows.len());
+        Ok(crate::catalog::GenrePage { home: Home { generation: 0, rows, billboard: None }, more: None })
+    }
+
+    /// Rows `from..to` of `latest.json`.
+    fn latest_rows(&self, from: usize, to: usize) -> Vec<Row> {
+        let all = self.latest.as_deref().unwrap_or_default();
+        all[from..to].iter().enumerate().map(|(i, r)| Row { rank: from + i, id: RowId { generation: 0, list_id: format!("fake-latest-{}", from + i) }, context: r.context.clone(), name: r.name.clone(), length: r.items.len(), items: r.items.clone() }).collect()
     }
 
     /// `genre_batch` whose failure window op is `op`.
@@ -1160,6 +1201,7 @@ impl Source for FakeSource {
         let id = match kind {
             NavPage::Shows => crate::catalog::GENRE_SHOWS,
             NavPage::Movies => crate::catalog::GENRE_MOVIES,
+            NavPage::New => return self.feed_latest(),
             _ => return Err(PageError::Unsupported),
         };
         if self.service != ServiceId::Netflix || !self.genres.contains_key(&id) {
@@ -1172,6 +1214,9 @@ impl Source for FakeSource {
     }
 
     fn genre_more(&self, more: &crate::catalog::GenreMore, _rows: usize, _per_row: usize) -> Result<crate::catalog::GenrePage, PageError> {
+        if more.page_id == FAKE_LATEST_MORE {
+            return self.latest_more();
+        }
         let id = more.page_id.strip_prefix("fake-genre-").and_then(|n| n.parse().ok()).ok_or_else(|| CatalogError::Api("genre: bad cursor".into()))?;
         self.genre_batch(id, more.after.parse().map_err(|_| CatalogError::Api("genre: bad cursor".into()))?)
     }

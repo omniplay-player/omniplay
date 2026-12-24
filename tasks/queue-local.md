@@ -51,6 +51,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
 | 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | blocked：UX-MERGED-LIST（第 19 列，本機線）review PASS 後從 `origin/UX-MERGED-LIST` 開工（同改 `src/browse.rs`）。跨平台，0.21.0 | #677 | #615 PASS |
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
+| 51 | DEF-VERSION-SOURCE | swe | `tools/release.py`、`Cargo.toml`、`Cargo.lock`、`src/update.rs`（只加測試） | blocked（優先，0.20.0）：#679 與 #675（home）都 review PASS 後，從 `origin/TD-MERGE-QUEUE` 開工並合併 `origin/TD-CI-RELEASE-LINUX`（同改 `release.py`） | #691 | #679、#675 PASS |
 | 49 | DEF-WIN-PKG-DEMO | py | `.github/workflows/build.yml`（Windows 打包步驟） | blocked：#679（TD-CI-RELEASE-LINUX，home）review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`）。0.20.0 | #687 | #679 PASS |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |

@@ -30,6 +30,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | blocked：技術段落已齊。#684（UX-MERGED-LIST，本機線）同改 `browse_details.rs`、`browse.rs`、`gen-disney.py`，review PASS 後從 `origin/UX-MERGED-LIST` 開工（決定 192 第 4 點）。0.21.0 | #686 | #684 PASS |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
+| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | ready（0.20.0；winni 驗收由 win-lead） | #692 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
@@ -41,3 +42,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-24 pm：UX-SKIP-WEB-RULES #680 ready。home 線 ready 4 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項。19 與 22 都是 design，主要檔案不重疊。
 2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 移回本機線。home 線 ready 3 項（16 #655、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 #673 ready。
 2026-12-24 pm：home 線 ready 只剩 21 TD-CI-WIN-CLIPPY（等 #679 PASS）與 win-lead 實機 2 項（10、18）。
+2026-12-24 pm（lead `win-pkg-defects.md`）：DEF-WIN-CONSOLE ready。DEF-VERSION-SOURCE 排本機線（`release.py` 等 #679、#675 PASS），DEF-WIN-PKG-DEMO 在本機線（`build.yml` 等 #679 PASS）。

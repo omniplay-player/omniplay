@@ -865,6 +865,22 @@ pub mod genre_menu {
     pub const PAD: f32 = 4.0;
 }
 
+/// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after
+/// the heading (the first has the size of the 類型 button, `genre_menu`), and a grid of cards.
+pub mod lang_grid {
+    /// The space between the 2 buttons.
+    pub const BTN_SPACE: f32 = 12.0;
+    /// The width of the language button (the names are up to 6 characters).
+    pub const LANGUAGE_BTN_W: f32 = 168.0;
+    /// The space under a line of cards, in a grid without row titles. A row of the home view has
+    /// `home::ROW_GAP`.
+    pub const LINE_GAP: f32 = 20.0;
+    /// The page height of a line of the grid: the card and `LINE_GAP`.
+    pub const fn line_h(w: f32) -> f32 {
+        super::home::card_w(w) * 9.0 / 16.0 + LINE_GAP
+    }
+}
+
 /// The person page (UX-DETAIL-LINKS, `docs/design/UX-DETAIL-LINKS.md` 3).
 pub mod person {
     /// The heading (the person's name): space above, font, line height, space under.

@@ -678,6 +678,8 @@ pub enum Click {
     PinOk,
     PinCancel,
     Close,
+    /// The "設定" button: the app opens the settings screen (UX-MERGED-MODE).
+    Settings,
 }
 
 // Style constants (colours, font sizes, gaps, radii, sizes) live in `theme::profile`. Layout:
@@ -869,6 +871,15 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, p: &mut Profiles, avatar: &mut dyn Fn
         if resp.clicked() {
             click = Some(Click::Close);
         }
+        // The settings entry (UX-MERGED-MODE, REQ-MSV-070): right of the close button.
+        let g2 = painter.layout_no_wrap("設定（S）".to_string(), FontId::proportional(FONT_CLOSE), FG);
+        let r2 = Rect::from_center_size(Pos2::new(r.right() + 12.0 + (g2.size().x + 2.0 * CLOSE_PAD[1]) / 2.0, lay.close_y), Vec2::new(g2.size().x + 2.0 * CLOSE_PAD[1], CLOSE_H));
+        let resp2 = ui.interact(r2, egui::Id::unique("profile-settings"), Sense::click());
+        painter.rect_filled(r2, RADIUS_CLOSE, if resp2.hovered() { CLOSE_HOVER_BG } else { CLOSE_BG });
+        painter.galley(r2.center() - g2.size() / 2.0, g2, FG);
+        if resp2.clicked() {
+            click = Some(Click::Settings);
+        }
         if log {
             lines.push(("close".into(), format!("close={} radius={RADIUS_CLOSE} pad={},{} font={FONT_CLOSE} weight=400 color={} bg={} state={}", xywh(r), CLOSE_PAD[0], CLOSE_PAD[1], rgba(FG), rgba(bg), state(resp.hovered(), false))));
         }
@@ -930,6 +941,7 @@ pub fn click(p: &mut Profiles, c: Click) {
         Click::PinOk => p.pin_ok(),
         Click::PinCancel => p.pin_cancel(),
         Click::Close => p.close(),
+        Click::Settings => {}
     }
 }
 

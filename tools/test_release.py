@@ -324,7 +324,7 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT
 CARGO = ('#!/bin/sh\necho "cargo $*" >> "$CARGO_LOG"\n'
          'echo "   Compiling omniplay v0.5.0 ($PWD)"\necho "$HOME/.cargo/registry: fake warning" >&2\n'
          'echo "keep ${HOME}x/sibling"\n'
-         'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\n" > target/release/omniplay '
+         'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\necho omniplay ${FAKE_VERSION:-0.5.0} abc\\n" > target/release/omniplay '
          '&& chmod 755 target/release/omniplay; fi\n')
 
 
@@ -383,6 +383,51 @@ class Range(unittest.TestCase):
                 "report": (self.repo / "docs/releases/v0.5.0-rc.1.md").exists(),
                 "log": (self.repo / "docs/releases/v0.5.0-rc.1.log").exists(),
                 "cargo": self.cargo_log.exists()}
+
+    def add_cargo_toml(self, version):
+        (self.repo / "Cargo.toml").write_text(f'[package]\nname = "omniplay"\nversion = "{version}"\nedition = "2024"\n')
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-q", "-m", "add Cargo.toml")
+
+    def toml_version(self, rev):
+        return self.git("show", f"{rev}:Cargo.toml").split('version = "')[1].split('"')[0]
+
+    @LINUX_ONLY
+    def test_cut_sets_versions(self):
+        """DEF-VERSION-SOURCE AC 2: cut 0.5.0 -> release branch 0.5.0, main 0.6.0-dev."""
+        self.add_cargo_toml("0.5.0-dev")
+        r = self.release("cut", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.toml_version("release/v0.5.0"), "0.5.0")
+        self.assertEqual(self.toml_version("main"), "0.6.0-dev")
+        self.assertIn("cargo update -w", self.cargo_log.read_text())
+
+    @LINUX_ONLY
+    def test_rc_fix_version_sets_version(self):
+        """AC 2: rc 0.5.1 commits version 0.5.1 on the release branch first; the tag follows."""
+        self.add_cargo_toml("0.5.0")
+        self.git("branch", "release/v0.5.1", "main")
+        env = self.env
+        self.env = {**env, "FAKE_VERSION": "0.5.1"}
+        r = self.release("rc", "0.5.1")
+        self.env = env
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.toml_version("release/v0.5.1"), "0.5.1")
+        self.assertEqual(self.git("tag", "-l", "v0.5.1-rc.1"), "v0.5.1-rc.1")
+
+    @LINUX_ONLY
+    def test_rc_version_mismatch_stops(self):
+        """AC 2: --version differs from the tag -> rc stops, no tag, no install."""
+        self.add_cargo_toml("0.5.0")
+        self.git("branch", "release/v0.5.0", "main")
+        env = self.env
+        self.env = {**env, "FAKE_VERSION": "0.1.0"}
+        r = self.release("rc", "0.5.0")
+        self.env = env
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("--version prints '0.1.0'", r.stdout)
+        self.assertEqual(self.git("tag", "-l", "v0.5.0-rc.*"), "")
+        self.assertFalse(self.root.exists())
 
     @LINUX_ONLY
     def test_stale_base_stops_before_build(self):

@@ -62,11 +62,13 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 1. 確認 `**目標任務：**` 的任務都已合併到 main。
 2. 執行 `python3 -I tools/release.py cut X.Y.0`。
 3. release.py 從 main 建立 `release/vX.Y.0` 與 worktree `../wt/release-vX.Y.0/netflix-linux-poc`，並 revert 排除的任務。
+4. 版號（DEF-VERSION-SOURCE）：`Cargo.toml` 的 `version` 跟著出版走。release.py 在 release 分支 commit `version = "X.Y.0"`，在 main commit 下一版 `X.(Y+1).0-dev`，兩處都用 `cargo update -w` 更新 `Cargo.lock`。main 的 commit 要由 platform-merge push。更新功能用 `X.Y.0-dev` 比 `X.Y.0` 舊的規則比對。
 4. 切線後，這條線凍結。新任務照常合併到 main，屬於下一條線。pm 把 `**版本：**` 改成下一個 MINOR。
 
 ### 2. 出候選版（platform）
 
-1. 執行 `python3 -I tools/release.py rc X.Y.Z`。
+1. 執行 `python3 -I tools/release.py rc X.Y.Z`。Z 大於 0 時，release.py 先在 release 分支 commit `version = "X.Y.Z"`。rc 號不寫進 `version`。
+   - build 後、打 tag 前，release.py 檢查 `omniplay --version` 印的版號等於 `X.Y.Z`。不同就停止，不打 tag。
 2. release.py 在 release worktree 執行 `cargo build --release --locked --bins` 與 `cargo test --release --locked`。
 3. 通過時，release.py 做下列動作：
    - 打 tag `vX.Y.Z-rc.N`。

@@ -131,7 +131,8 @@ fn parse_version(s: &str) -> Option<([u64; 3], bool)> {
 /// `latest` is a final release (no `-rc`) and higher than `current` (REQ-XPL-037 (1)).
 pub fn is_newer(current: &str, latest: &str) -> bool {
     match (parse_version(current), parse_version(latest)) {
-        (Some((c, _)), Some((l, false))) => l > c,
+        // `X.Y.0-dev` (main) is older than the final `X.Y.0`.
+        (Some((c, c_pre)), Some((l, false))) => l > c || (l == c && c_pre),
         _ => false,
     }
 }
@@ -406,6 +407,8 @@ mod tests {
         assert!(!is_newer("0.20.0", "v0.20.0"), "same version");
         assert!(!is_newer("0.21.0", "0.20.0"));
         assert!(is_newer("0.9.0", "v0.10.0"), "numbers, not text");
+        assert!(is_newer("0.20.0-dev", "0.20.0"), "dev build is older than its final");
+        assert!(!is_newer("0.20.0", "0.20.0"));
         assert!(!is_newer("0.20.0", "garbage"));
     }
 

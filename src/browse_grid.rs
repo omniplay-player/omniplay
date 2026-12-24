@@ -230,6 +230,15 @@ impl Model {
             self.home.rows[r].col = (card % cols).min(last);
         }
         self.home.focus = self.home.focus.min(self.home.rows.len().saturating_sub(1));
+        if switched && !range.is_empty() {
+            // A tab picked (REQ-UX-090): the focus is on the first card of the tab, wherever it
+            // was (also on the billboard, the top bar or the service switch).
+            self.home.head.focus = None;
+            self.home.focus = range.start;
+            let r = &mut self.home.rows[range.start];
+            r.col = 0;
+            r.left = 0;
+        }
         if switched {
             // The top of the page section: its title line is the one before the tab bar.
             let si = self.home.sections.iter().position(|s| s.service == service);
@@ -420,6 +429,8 @@ mod tests {
         }
         settle(&mut m, &srcs, t);
         m.open_page(kind, t);
+        // The page of 2 services shows one (UX-NAV-SVC-SWITCH): the grid is the one of Disney+.
+        m.switch_to(ServiceId::Disney, t);
         settle(&mut m, &srcs, t);
         (m, srcs, t)
     }
@@ -561,6 +572,7 @@ mod tests {
             }
             settle(&mut m, &srcs, t);
             m.open_page(NavPage::Movies, t);
+            m.switch_to(ServiceId::Disney, t);
             (m, srcs, t)
         };
         // The page job runs, the first set fails.
@@ -615,6 +627,30 @@ mod tests {
         assert_eq!(m.rows_of(ServiceId::Disney).len(), 31usize.div_ceil(4));
         assert_eq!((m.home.focus - start, m.home.rows[m.home.focus].col), (1, 3));
         assert_eq!(cards(&m), 31);
+    }
+
+    /// REQ-UX-090 (new item): after a tab change the focus is on the first card of the tab,
+    /// also when it was on a card far down, or on the top bar or the service switch.
+    #[test]
+    fn tab_change_puts_the_focus_on_the_first_card() {
+        let (mut m, srcs, t) = open(NavPage::Movies);
+        let start = m.rows_of(ServiceId::Disney).start;
+        // A card of the last line, then the tab changes (a read tab: no request).
+        let last = m.home.rows.len() - 1;
+        m.home.focus = last;
+        m.home.rows[last].col = 1;
+        m.grid_select(ServiceId::Disney, 1, t);
+        settle(&mut m, &srcs, t);
+        assert_eq!((m.home.focus, m.home.rows[m.home.focus].col, m.home.head.focus), (start, 0, None), "tab read by a request");
+        m.home.focus = m.home.rows.len() - 1;
+        m.home.rows[m.home.focus].col = 2;
+        m.grid_select(ServiceId::Disney, 0, t);
+        assert!(m.out.is_empty());
+        assert_eq!((m.home.focus, m.home.rows[m.home.focus].col, m.home.head.focus), (start, 0, None), "tab read before");
+        // The keyboard focus is on the service switch: the pick of a tab leaves it.
+        m.home.head.focus = Some(crate::browse_home::Focus::Switch(ServiceId::Disney));
+        m.grid_select(ServiceId::Disney, 1, t);
+        assert_eq!((m.home.focus, m.home.head.focus), (start, None));
     }
 
     /// Going to another page and back keeps the tabs and the cards: no request.

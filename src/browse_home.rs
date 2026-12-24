@@ -236,6 +236,8 @@ impl BbButton {
 pub enum Focus {
     Nav(Nav),
     Billboard(BbButton),
+    /// An item of the service switch of the page (UX-NAV-SVC-SWITCH, `browse_switch`).
+    Switch(ServiceId),
 }
 
 /// The billboard and the focus above the rows (part of `HomeState`).
@@ -345,8 +347,10 @@ impl Model {
         let bb = !buttons.is_empty();
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
+        // The service switch of the page, between the top bar and the billboard.
+        let switch = self.switch_selected().map(Focus::Switch);
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
+            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
                 // An item that went into the menu (the window got narrower): from 瀏覽.
@@ -355,10 +359,13 @@ impl Model {
                 Some(Focus::Nav(bar[i]))
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
-            (Some(Focus::Nav(_)), Dir::Down) => first(bb),
+            (Some(Focus::Nav(_)), Dir::Down) => switch.or(first(bb)),
+            (Some(Focus::Switch(s)), Dir::Left | Dir::Right) => self.switch_neighbour(s, dir).map(Focus::Switch).or(switch),
+            (Some(Focus::Switch(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Switch(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
-            (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Billboard(_)), Dir::Up) => switch.or(Some(Focus::Nav(bar[0]))),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
         self.home.head.focus = next;
@@ -371,6 +378,7 @@ impl Model {
         match next {
             Some(Focus::Nav(n)) => self.log(now, format!("focus bar={}", n.name())),
             Some(Focus::Billboard(b)) => self.log(now, format!("focus billboard={}", b.name())),
+            Some(Focus::Switch(s)) => self.log(now, format!("focus switch={}", s.name())),
             None => self.log_focus(now),
         }
         true

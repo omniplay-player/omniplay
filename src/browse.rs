@@ -1592,7 +1592,7 @@ impl Job {
 
     /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
     /// another page (details, search).
-    fn tab(&self) -> Option<Tab> {
+    pub(crate) fn tab(&self) -> Option<Tab> {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
             Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } | Job::GridSet { kind, .. } => Some(Some(*kind)),
@@ -2139,6 +2139,8 @@ pub struct HomeState {
     pub grid_h: f32,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
+    /// The service switch of a page of 2 services or more (UX-NAV-SVC-SWITCH, `browse_switch`).
+    pub switch: Option<crate::browse_switch::Switch>,
 }
 
 pub struct DetailsState {
@@ -2419,7 +2421,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default(), switch: None },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -2651,16 +2653,16 @@ impl Model {
         // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
         match d.job.tab() {
             Some(tab) if tab != self.nav.tab => {
-                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                if self.with_tab(tab, |m| m.dispatch_page(d, now)).is_none() {
                     self.log(now, "drop reply of a page not loaded");
                 }
             }
-            _ => self.dispatch(d, now),
+            _ => self.dispatch_page(d, now),
         }
         self.billboard_play_check(now);
     }
 
-    fn dispatch(&mut self, d: Done, now: Instant) {
+    pub(crate) fn dispatch(&mut self, d: Done, now: Instant) {
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
             (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
@@ -7289,6 +7291,7 @@ impl App {
                 Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
                     Some(Focus::Nav(n)) => self.nav(n, "enter", now),
                     Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
+                    Some(Focus::Switch(s)) => self.model.switch_to(s, now),
                     None => {}
                 },
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
@@ -7864,6 +7867,28 @@ impl App {
             }
             return;
         }
+        // The service switch of a page with 2 services or more: a strip at the top of the page
+        // area that does not scroll (UX-NAV-SVC-SWITCH). The page is under it.
+        let mut switch_hit = None;
+        let area = match self.model.switch_items() {
+            Some(items) => {
+                let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
+                let selected = self.model.switch_selected().unwrap_or(items[0]);
+                let focus = match self.model.home.head.focus {
+                    Some(Focus::Switch(s)) => Some(s),
+                    _ => None,
+                };
+                let edge = crate::theme::home::band_style(area.width()).left;
+                let out = crate::browse_switch::draw(ui, strip, area.left() + edge, &items, selected, focus);
+                switch_hit = out.hit;
+                if self.layout_log {
+                    let rects: Vec<String> = out.rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                    self.layout("switch", format!("[ui] layout switch items={} sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", items.len(), items.iter().position(|s| *s == selected).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rects.join(";")));
+                }
+                Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
+            }
+            None => area,
+        };
         let h = &mut self.model.home;
         h.view_h = area.height();
         // 16:9 cards from the band table, the next one partly in view at the right end
@@ -8167,6 +8192,9 @@ impl App {
         }
         if let Some((s, i)) = grid_hit {
             self.model.grid_select(s, i, now);
+        }
+        if let Some(s) = switch_hit {
+            self.model.switch_to(s, now);
         }
         if let Some(s) = genre_toggle {
             self.model.feed_menu_toggle(s, now);

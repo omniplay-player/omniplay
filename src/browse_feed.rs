@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(m.home.head.feeds.len(), 1, "Disney+ has no feed");
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
         assert!(m.home.rows.iter().filter(|r| r.service == ServiceId::Netflix).all(|r| r.next.is_none()), "the rows of a genre page do not page");
-        assert_eq!(logged(&m, "page=shows ready"), 2, "{:?}", m.logs);
+        assert_eq!(logged(&m, "page=shows ready"), 1, "only the service shown is asked for: {:?}", m.logs);
         let log = m.logs.join("\n");
         assert!(log.contains("service=netflix rows=3 more=yes genres=3") && !log.contains("動作冒險"), "{log}");
         // 電影 is the other genre; its billboard is its own.

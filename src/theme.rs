@@ -865,6 +865,25 @@ pub mod genre_menu {
     pub const PAD: f32 = 4.0;
 }
 
+/// The service switch of the 節目, 電影 and 我的清單 pages (UX-NAV-SVC-SWITCH,
+/// `docs/design/UX-NAV-SVC-SWITCH.md` section 2). Logical points.
+pub mod switch {
+    use eframe::egui::Color32;
+
+    /// The strip of the switch above the page: its height. The page starts under it.
+    pub const STRIP_H: f32 = 56.0;
+    /// The pill that holds the items: its height, corner radius, and the space round the items.
+    pub const H: f32 = 40.0;
+    pub const RADIUS: f32 = 20.0;
+    pub const INSET: f32 = 4.0;
+    /// An item: space left and right of its label, space between two items, label font.
+    pub const PAD_X: f32 = 22.0;
+    pub const GAP: f32 = 4.0;
+    pub const FONT: f32 = 16.0;
+    /// The line under the strip (the page edge): none, a plain colour for the separation.
+    pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+}
+
 /// The grid pages of Disney+ (UX-NAV-DSN-GRID, `docs/design/UX-NAV-DSN-GRID.md` section 3): the
 /// tab bar over the cards, and the space between the card lines.
 pub mod grid {

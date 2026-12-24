@@ -3456,3 +3456,7 @@ mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、�
 - 可以送的請求限 spec 第 3 節的表。不送 `log_event` 等遙測（比照決定 128、196）；`playbackTracking` 的播放統計照送，值來自實際的播放狀態。
 - YouTube 的畫面等 UX-MOCKUP-YT 經使用者確認才實作（使用者要求）。
 - 決定 84 第 5 點的 T6 文件修改：觀察照決定 84（只封鎖 2 個網址），research-ads 第 9 節不另外改，以本決定為準。T1～T6 用 Chrome 測試設定檔，由 qa 經 CDP 觀察；T5 的略過由 qa 用 CDP 按下。
+
+**決定 198：UI 示意稿用專用的 designer tab（2026-12-25，使用者要求）**
+
+UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designer tab，tab 內用 `/frontend-design:frontend-design` skill 做。版本之間要有實質差異，有 mockup-confirm 表單，做完由 designer 直接 `xdg-open`。寫在 autoflow 第 3.3 節。第 1 個適用的是 UX-MOCKUP-YT。AGENTS.md 的角色表由 coordinator 同步。

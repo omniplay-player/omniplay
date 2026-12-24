@@ -67,6 +67,15 @@ lead 保留的工作：
 3. Windows 專屬的後續任務（`X1-*`），win-lead 可以自己寫 issue 內文，再請 pm 登錄。技術上有疑問時問 lead。
 4. PR 照常用 `tools/issue.py pr <N> --notify platform`。
 
+### 3.3 UI 示意稿（決定 198，使用者要求，2026-12-25）
+
+1. UI 示意稿（mockup）的任務不派給一般的 swe 或 design。coordinator 在本機開 1 個專用的 designer tab（`design-N`，worktree 照 design 的規則）。
+2. designer 在 tab 內用 `/frontend-design:frontend-design` skill 做示意稿。
+3. 多個版本時，版本之間要有版面上的實質差異，不能只換配色。每版附 1 句取捨說明。
+4. 頁面有確認表單（skill `mockup-confirm`），用 `mockup-confirm open <稿.html>` 開啟。做完後 designer 直接用 `xdg-open` 開給使用者。
+5. 不用任何服務的商標、標誌、品牌配色與專用字型。
+6. 示意稿只有文件，不佔 cargo 名額。使用者送出表單後，designer 照常開 PR，結果交 sa 寫 REQ。
+
 ## 4. 審查與合併（platform）
 
 1. swe、design 開 PR 時用 `--notify platform`，不再通知 lead。

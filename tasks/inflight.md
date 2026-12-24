@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:36（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:43（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -31,7 +31,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | 已開 PR，待 platform 審查（實機更新由 win-lead 在下個正式版後驗） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
-| 本機 | w1A:pX1 | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | — | 執行中（cargo） | 86918da6-5023-4058-a665-0c991411d3c7 |
+| 本機 | （已關） | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | #658 | 已開 PR，CI pending；驗收要 linux 連續 3 次通過，尚未湊滿 | 86918da6-5023-4058-a665-0c991411d3c7 |
 | 本機 | w1A:pX4 | swe-300（`py`） | TD-ROLES-PLATFORM-MERGE | #656 | — | 執行中（py 1/2） | b7cdf2dc-616d-4edb-9f1e-96bff1a12aa9 |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已開 PR，待 platform 審查；lead 要決定 CI 能否下載公開 Sintel 檔 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |

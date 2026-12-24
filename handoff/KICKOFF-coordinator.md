@@ -71,7 +71,8 @@
 - cargo 一律 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G nice -n 19`，`CARGO_BUILD_JOBS=8`。做完清 target。
 - 開 tab：`herdr --machine mxl ...`（`agent_tab.py` 還不支援 mxl）。開好後背景等 tab 閒置，看 PR 開了就通知 platform、關 tab。
 - swe 開 PR 用 `issue.py pr --notify none`（工具支援前先不加 `--notify`），進度寫在 issue。
-- 前提（2026-12-24 未完成）：使用者在 mxl 裝 libav 等套件、`gh auth login`。
+- 前提（2026-12-24 未完成）：使用者在 mxl 裝 apt 套件、設好 gh（fine-grained token，之後 `gh auth setup-git`）。mxl 的 claude 已可用。py 任務只需要 gh。
+- 待開：swe-307（TD-CI-RELEASE-LINUX #655）、swe-308（TD-MERGE-QUEUE #666），worktree 已建在 mxl，基底 origin/TD-LINUX-PKG。
 
 ## 安全規則
 

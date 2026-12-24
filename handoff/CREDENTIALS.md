@@ -10,7 +10,8 @@
 |---|---|---|---|
 | Netflix | `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`） | omniplay 播放與瀏覽 | 長期保留 |
 | YouTube | `~/.cache/omniplay/yt-test/webkit/`（MiniBrowser，WebKitGTK 4.1） | R-youtube-free 的 T1 | 保留到 R-youtube-free 的重測做完，之後由 lead 刪除 |
-| YouTube | `~/.cache/omniplay/yt-test/chrome/`（Chrome） | R-youtube-free 的 T5～T7 | 同上 |
+| YouTube | `~/.cache/omniplay/yt-test/chrome/`（Chrome） | R-youtube-free 的 T5～T7；YouTube 的 T1～T6 觀察與 U2 取 cookie（決定 197） | 保留到 Y-ADS-PLAY 的實測做完，之後由 lead 刪除 |
+| YouTube | `~/.config/omniplay/youtube/`（omniplay 的 cookie，`omniplay login youtube`） | omniplay 的 YouTube 播放與選片 | 長期保留 |
 | Netflix 網頁版 | `~/.cache/omniplay/nf-web/chrome/`（Chrome，CDP `127.0.0.1:9336`，啟動時加 `--disable-extensions`） | UX-FLOW 的網頁版觀察（lead 決定 73） | 保留到 UX-FLOW 的觀察做完，之後由 lead 刪除 |
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
 

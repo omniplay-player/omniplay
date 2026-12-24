@@ -156,6 +156,33 @@ class Services(unittest.TestCase):
 
 
 @LINUX_ONLY
+class PlatformMergeNoLease(unittest.TestCase):
+    """TD-ROLES-PLATFORM-MERGE: platform-merge is in roles.json but gets no lease right (same as platform)."""
+
+    PM = ROLES["platform-merge"]
+
+    def outcome(self, name, pane, *args):
+        e = Env(name)
+        rc, out, _ = e.run(*args, pane=pane)
+        return rc, out.replace(pane, "<pane>"), e
+
+    def test_cannot_grant_run_or_self_grant(self):
+        cases = {"grant": ("grant", "T-1", A), "self": ("grant", "--self", "T-1", "--minutes", "10"),
+                 "run": ("run", "--", "true")}
+        for key, args in cases.items():
+            with self.subTest(key):
+                rc, out, e = self.outcome("pm-" + key, self.PM, *args)
+                rc_b, out_b, _ = self.outcome("pf-" + key, B, *args)  # platform: no lease right either
+                self.assertEqual(rc, 1, out)
+                self.assertEqual((rc, out), (rc_b, out_b))
+                self.assertNotIn("holder", e.state())
+                self.assertEqual(e.messages(), [])
+        self.assertIn("only lead", self.outcome("pm-g", self.PM, *cases["grant"])[1])
+        self.assertIn("may use --self", self.outcome("pm-s", self.PM, *cases["self"])[1])
+        self.assertIn("no lease", self.outcome("pm-r", self.PM, *cases["run"])[1])
+
+
+@LINUX_ONLY
 class SelfGrant(unittest.TestCase):
     """`grant --self`: qa takes the lease itself (autoflow 6.1)."""
 

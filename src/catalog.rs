@@ -208,6 +208,9 @@ pub struct Details {
     /// Intro (start, end), seconds (UX-SKIP, REQ-UX-030): the "跳過片頭" button. None: not
     /// known. Netflix gives none yet (the source is not observed, `docs/ux-flow/research.md`).
     pub intro_s: Option<(u32, u32)>,
+    /// Recap (start, end), seconds (UX-SKIP-RECAP-NF, REQ-UX-037): the "略過前情提要" button.
+    /// None: not known. Only the fake data and Netflix's manifest give it; Disney+ gives none.
+    pub recap_s: Option<(u32, u32)>,
     /// For progress reports (B4).
     pub request_id: Option<String>,
     /// trackId_jaw (movie) or trackId_jawEpisode (episode).
@@ -469,6 +472,8 @@ pub struct Episode {
     pub credits_offset_s: Option<u32>,
     /// Intro (start, end), seconds, as in `Details`.
     pub intro_s: Option<(u32, u32)>,
+    /// Recap (start, end), seconds, as in `Details`.
+    pub recap_s: Option<(u32, u32)>,
     /// interestingMoment _665x375
     pub still: Option<Image>,
     /// Synopsis of the episode (UX-DETAILS, REQ-UX-013). None: the service gave none.
@@ -1387,6 +1392,7 @@ impl Catalog {
             credits_offset_s: secs(field(&g, v, "creditsOffset")),
             // UX-SKIP: the intro source is not observed yet (lead decision, issue #325).
             intro_s: None,
+            recap_s: None,
             request_id: field(&g, v, "requestId").and_then(|r| r.as_str().map(str::to_string).or_else(|| r.as_u64().map(|n| n.to_string()))),
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
@@ -1484,6 +1490,7 @@ impl Catalog {
                 bookmark_s: secs(field(&g, v, "bookmarkPosition")),
                 credits_offset_s: secs(field(&g, v, "creditsOffset")),
                 intro_s: None,
+                recap_s: None,
                 still: image(&g, v, "interestingMoment", POSTER),
                 synopsis: Some(str_field(&g, v, "synopsis")).filter(|s| !s.is_empty()),
                 unreleased: false,
@@ -2724,6 +2731,7 @@ pub(crate) fn parse_season_episodes(text: &str) -> Res<(Vec<Episode>, bool)> {
             bookmark_s: secs(node.pointer("/bookmark/position")),
             credits_offset_s: None,
             intro_s: None,
+            recap_s: None,
             still,
             synopsis: text_of(node.get("contextualSynopsis")),
             unreleased,
@@ -4968,6 +4976,7 @@ mod tests {
                 bookmark_s: None,
                 credits_offset_s: Some(5200),
                 intro_s: None,
+                recap_s: None,
                 request_id: Some("req-1".into()),
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
@@ -5386,6 +5395,7 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: None,
                 intro_s: None,
+                recap_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 640, height: 360 }),
                 synopsis: Some("簡介 1".into()),
                 unreleased: false,
@@ -5455,6 +5465,7 @@ mod tests {
                 bookmark_s: Some(600),
                 credits_offset_s: Some(2880),
                 intro_s: None,
+                recap_s: None,
                 still: Some(Image { url: "https://example.invalid/s.jpg".into(), width: 665, height: 375 }),
                 synopsis: Some("第 1 集簡介".into()),
                 unreleased: false,
@@ -8069,6 +8080,7 @@ mod tests {
             bookmark_s: None,
             credits_offset_s: None,
             intro_s: None,
+            recap_s: None,
             request_id: None,
             track_id: None,
             backdrop: None,

@@ -1543,6 +1543,8 @@ pub mod player_skip {
     // --- 尺寸與間距 ---
     /// Button size.
     pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Size of the recap button (UX-SKIP-RECAP-NF): the same height, wide enough for its label.
+    pub const SIZE_RECAP: egui::Vec2 = egui::Vec2::new(228.0, 40.0);
     /// Outline width.
     pub const STROKE: f32 = 2.0;
     /// Corner radius.

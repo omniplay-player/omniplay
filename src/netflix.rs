@@ -316,8 +316,9 @@ impl std::fmt::Display for OpenError {
 impl std::error::Error for OpenError {}
 
 /// What `open_title` returns: the source, the parsed title, the progress report ids and the intro
-/// `(start, end)` in seconds of the manifest (`intro_range`, UX-SKIP-NF).
-pub type OpenedTitle = (nfsource::Source, nfsource::NfTitle, EventIds, Option<(u32, u32)>);
+/// `(start, end)` in seconds of the manifest (`intro_range`, UX-SKIP-NF), and the recap range
+/// (`recap_range`, UX-SKIP-RECAP-NF).
+pub type OpenedTitle = (nfsource::Source, nfsource::NfTitle, EventIds, Option<(u32, u32)>, Option<(u32, u32)>);
 
 /// Open a title for the engine (G7-PLAY, B3-PLAY): manifest (from a CDM used only for that
 /// request) -> `nfsource::from_manifest` (H.264 up to `MAX_HEIGHT`) -> `Source::from_title` with
@@ -335,6 +336,11 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<Open
     match intro {
         Some((s, e)) => eprintln!("[nfmanifest] intro start={s} end={e}"),
         None => eprintln!("[nfmanifest] intro none"),
+    }
+    let recap = recap_range(&m);
+    match recap {
+        Some((s, e)) => eprintln!("[nfmanifest] recap start={s} end={e}"),
+        None => eprintln!("[nfmanifest] recap none"),
     }
     let title = nfsource::from_manifest(&m, Some(MAX_HEIGHT))
         .map_err(|detail| OpenError { detail, message: "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。" })?;
@@ -355,14 +361,24 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<Open
     license.expiry = nfsource::expiration_s(&m);
     let ids = EventIds { live: license.live.clone(), streams: event_streams(&m, &title) };
     let source = nfsource::Source::from_title(&title, title_pssh(&m), Box::new(license));
-    Ok((source, title, ids, intro))
+    Ok((source, title, ids, intro, recap))
 }
 
 /// The intro of a manifest (UX-SKIP-NF): the first `timecodeAnnotations[]` entry whose `type` is
 /// `skip_credits`, as whole seconds `(start, end)`: start rounded up, end rounded down. None: no
 /// such entry, a field missing or of the wrong type, or end <= start. Nothing else is read.
 pub fn intro_range(m: &Value) -> Option<(u32, u32)> {
-    let e = m["timecodeAnnotations"].as_array()?.iter().find(|a| a["type"].as_str() == Some("skip_credits"))?;
+    annotation_range(m, "skip_credits")
+}
+
+/// The recap of a manifest (UX-SKIP-RECAP-NF, REQ-UX-037): as `intro_range`, for the first
+/// `timecodeAnnotations[]` entry whose `type` is `recap`.
+pub fn recap_range(m: &Value) -> Option<(u32, u32)> {
+    annotation_range(m, "recap")
+}
+
+fn annotation_range(m: &Value, kind: &str) -> Option<(u32, u32)> {
+    let e = m["timecodeAnnotations"].as_array()?.iter().find(|a| a["type"].as_str() == Some(kind))?;
     let ms = |k: &str| e[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0 && *v / 1000.0 < f64::from(u32::MAX));
     let start = (ms("startOffsetMs")? / 1000.0).ceil() as u32;
     let end = (ms("endOffsetMs")? / 1000.0).floor() as u32;
@@ -591,6 +607,39 @@ mod tests {
         assert_eq!(intro_range(&m), Some((6, 61)));
         let exact = serde_json::json!({"timecodeAnnotations": [{"type": "skip_credits", "startOffsetMs": 5000, "endOffsetMs": 61000}]});
         assert_eq!(intro_range(&exact), Some((5, 61)));
+    }
+
+    #[test]
+    fn recap_from_recap_rounds_inward_and_takes_the_first() {
+        let m = serde_json::json!({"timecodeAnnotations": [
+            {"type": "skip_credits", "startOffsetMs": 100000, "endOffsetMs": 160000},
+            {"type": "recap", "startOffsetMs": 5001, "endOffsetMs": 34999},
+            {"type": "recap", "startOffsetMs": 1000, "endOffsetMs": 2000},
+        ]});
+        assert_eq!(recap_range(&m), Some((6, 34)));
+        assert_eq!(intro_range(&m), Some((100, 160)));
+        let exact = serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 5000, "endOffsetMs": 35000}]});
+        assert_eq!(recap_range(&exact), Some((5, 35)));
+    }
+
+    #[test]
+    fn no_recap_without_recap_or_with_bad_fields() {
+        let none = [
+            serde_json::json!({}),
+            serde_json::json!({"timecodeAnnotations": []}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "start", "startOffsetMs": 0, "endOffsetMs": 5000}, {"type": "ending", "startOffsetMs": 1, "endOffsetMs": 9000}, {"type": "skip_credits", "startOffsetMs": 1, "endOffsetMs": 9000}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 10000, "endOffsetMs": 10000}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 1500, "endOffsetMs": 2400}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 9000, "endOffsetMs": 1000}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 1000}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": "1000", "endOffsetMs": 5000}]}),
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": -1000, "endOffsetMs": 5000}]}),
+            // the first `recap` is bad: no fallback to a later one
+            serde_json::json!({"timecodeAnnotations": [{"type": "recap", "startOffsetMs": 9000, "endOffsetMs": 1000}, {"type": "recap", "startOffsetMs": 1000, "endOffsetMs": 9000}]}),
+        ];
+        for m in &none {
+            assert_eq!(recap_range(m), None, "{m}");
+        }
     }
 
     #[test]

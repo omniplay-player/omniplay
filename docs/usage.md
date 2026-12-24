@@ -680,6 +680,15 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 「片頭測試電影 沒有片頭」：沒有片頭位置。
 - 「片頭測試影集」：第 1 集的片頭在第 10～40 秒，第 2 集沒有片頭位置。
 
+#### 略過前情提要
+
+Netflix 影片的 manifest 有前情提要範圍時，播放位置在範圍內，右下出現「略過前情提要（Enter）」按鈕（REQ-UX-037）。規則和「跳過片頭」相同：點按鈕或按 `Enter` 跳到前情提要結束，離開範圍就消失。同一個位置同時在片頭和前情提要範圍內時，只顯示「跳過片頭」。Disney+、`test-*` 指令與沒有這筆資料的影片不顯示。
+
+- 資料來自 manifest 的 `timecodeAnnotations[]` 中第 1 筆 `type` 是 `recap` 的項目。log 有 `[nfmanifest] recap start=<秒> end=<秒>`，沒有時是 `recap none`。
+- 播放開始時 log 有 `[ui] skip recap: <開始>-<結束>s`，沒有時是 `[ui] skip recap: (none)`。
+- 設 `NFVIEW_UI_LAYOUT=1` 時印 `[ui] t=<秒> skip recap show=<位置>` 與 `[ui] t=<秒> skip recap hide=<位置> reason=<end、skip、seek 或 none>`。跳轉的 log 是 `seek via=skip-recap-Enter` 或 `seek via=skip-recap-click`。
+- 假目錄的前情提要寫在片名或單集的 `recap_s` 欄位，格式同 `intro_s`。`tests/fixtures/browse/titles-ux-skip-recap.json`，在搜尋頁輸入「前情測試」可以找到：「前情測試電影」前情提要在第 5～35 秒；「前情測試影集」第 1 集前情提要 5～35 秒、片頭 10～40 秒（重疊），第 2 集只有前情提要，第 3 集都沒有。
+
 ### 4.6 首頁分區
 
 首頁依服務分區。規則如下：

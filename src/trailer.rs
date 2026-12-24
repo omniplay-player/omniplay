@@ -496,6 +496,7 @@ pub fn config(audio: Vec<String>, opacity: u8, test_content: bool) -> ui::Config
         exit_on_error: false,
         episodes: None,
         intro: None,
+        recap: None,
     }
 }
 

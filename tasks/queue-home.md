@@ -27,7 +27,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
-| 23 | UX-DSN-DETAIL-LAYOUT | design | 詳細頁（`src/browse_details.rs` 等；`src/browse.rs` 只給本機線） | blocked：sa 寫 REQ，[待觀察] 的欄位先由 qa 觀察；「＋」等 lead 判斷。0.21.0 | 待開 | REQ |
+| 23 | UX-DETAIL-DSN | design | 詳細頁（`src/browse_details.rs` 等；`src/browse.rs` 只給本機線） | blocked：需 lead（假資料、Scope、2 個 sa 預設）。REQ-UX-092～094 已寫，[待觀察] 的欄位不顯示，不等 qa 觀察。0.21.0 | 待開 | lead 技術段落 |
+| 24 | UX-DETAIL-DSN-WATCHLIST | design | 詳細頁的按鈕列、Disney+ 片單寫入 | blocked：qa 觀察第 80 項，lead 依決定 74 同意並補請求內容。排在第 23 列之後（同檔）。0.21.0 | 待開 | NF-OBS 第 80 項、lead |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

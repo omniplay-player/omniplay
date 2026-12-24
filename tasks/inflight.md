@@ -13,7 +13,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-274 | TD-DEV-PROFILE-SIZE | #596 | #601 | 已開 PR，待 platform 審查 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
 | 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | 已合併 main（fb20ebd3），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
-| 本機 | w1A:pV6 | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | — | 開發中（基底 origin/main） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
+| 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | 已開 PR，待 platform 審查（高風險：登入） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
 | 本機 | w1A:pV9 | design-280 | UX-REMIND-BILLBOARD | #588 | — | 開發中（基底 origin/UX-REMIND） | 6875a04e-0f2a-490b-acec-ff21a6989732 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |
 | 本機 | （已關） | swe-278（`py`） | TD-HOOK-RMDIR | #599 | #603 | 已開 PR，待 platform 審查 | 21dd8883-6ab7-4132-8eee-983fd0facd99 |

@@ -20,13 +20,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | ready：基底 origin/TD-LINUX-PKG（決定 186）。#666、TD-CI-WIN-CLIPPY 等本任務 PASS 後從它的分支開工 | #655 | #648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | blocked（決定 195 第 6 點，同改 `release.py`）：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（#664 已合併、#648 review PASS） | #666 | #664 合併、#648 PASS |
+| 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | PR #679 審查中 | #655 | #648 PASS |
+| 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | PR #675 已開（swe-333，和 #679 並行，同改 `release.py`，後合併的一方解衝突） | #666 | #664 合併、#648 PASS |
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
-| 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | ready（0.20.0；只有文件） | #674 | PR #620、#651、#662 已合併 |
+| 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
-| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | ready（REQ-UX-030 定案；主要檔案 `src/player_skip.rs`，不改 `src/browse.rs`；要改 `src/browse.rs` 時排到本機線第 48 列之後；0.21.0） | #680 | — |
+| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
@@ -37,3 +37,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-24 pm（lead `home-fill-195.md`）：ready 3 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 TD-CI-WIN-CLIPPY ready。
 2026-12-24 pm：UX-SKIP-WEB-RULES #680 ready。home 線 ready 4 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項。19 與 22 都是 design，主要檔案不重疊。
 2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 移回本機線。home 線 ready 3 項（16 #655、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 #673 ready。
+2026-12-24 pm：home 線 ready 只剩 21 TD-CI-WIN-CLIPPY（等 #679 PASS）與 win-lead 實機 2 項（10、18）。

@@ -58,6 +58,16 @@
 5. TD-CI-MERGE-FLOW 完成前，照現在的 `tools/issue.py merge` 做，不另外跑工具以外的 build。
 6. 審查交辦的判定寫法：`tools/issue.py review <PR> PASS|FAIL --body-file -`，內文用標準輸入給。review tab 沒有 Write 工具，不叫審查者寫檔。
 
+### 審查與合併分開（決定 192）
+
+正本是 `docs/process/autoflow.md` 第 4.5 節。要點：
+
+1. `platform` 只管審查：收 PR 通知、開審查 tab、處理判定、FAIL 退回、重審比對。
+2. `platform-merge` 管合併、push、pick、`release.py`、測試報告、清 worktree。只有它 push。
+3. PASS 後 prompt platform-merge：「PR #N PASS，head <sha>」。
+4. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審。其他情況先用 `tools/rereview.py <PR>`，只有作者改了自己的程式才開審查 tab。
+5. platform-merge 開好之前，platform 照舊合併。
+
 ## Reply
 Received（platform / nf-platform，`w1A:pC`）。已讀 AGENTS.md，閒置待命。
 2026-12-24：已讀決定 184 與 `docs/process/autoflow.md`，上面的分工已寫入本檔，立即照做。

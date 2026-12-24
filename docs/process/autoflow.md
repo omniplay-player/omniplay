@@ -133,6 +133,13 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
    - log 與 artifact 不可以有 cookie、token、ESN、license 資料。
 8. `cargo fmt --check` 暫不加：現在有 5323 處格式差異，一次格式化會讓所有開著的分支衝突。等 lead 另定時機。
 
+### 4.5 合併加速（決定 192）
+
+1. 不用 GitHub auto-merge 與 branch protection（理由見決定 192）。
+2. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審（#632 驗收 3）。其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。
+3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
+4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
+
 ## 5. tab 的生命週期
 
 1. 審查 tab：判定送出後立刻關（platform）。

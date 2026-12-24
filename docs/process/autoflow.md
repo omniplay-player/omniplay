@@ -192,21 +192,24 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 2. `tools/nflease.py grant --self`：只給本機的 qa。coordinator 可以代發 home 的票（`--machine home`）。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。發出時寫 log，通知 lead。
 3. `tools/issue.py pr` 的 `--notify` 預設改成 platform。
 
-## 9. 多台機器（決定 194）
+## 9. 機器（決定 194，2026-12-24 使用者改成只用 home）
 
-使用者授權 4 台機器加本機。登入資料與租約規則照舊：Netflix、Disney+ 租約各 1 個；cookie 只由使用者複製；不登出。
+使用者指示：遠端工作維持在 home。mxl 與 x1 先不用，不派工、不裝工具。登入資料與租約規則照舊。
 
 | 機器 | 做什麼 | 不做什麼 | 名額 | 誰派 |
 |---|---|---|---|---|
-| 本機 | 常駐角色、qa 的真實播放、需要 CDM 或帳號的 swe、design（`tools/headless.sh`） | — | cargo 2、py 2 | coordinator |
-| mxl（Linux） | 不需要 CDM 與帳號的 swe、py 任務。驗證靠 PR 的 CI 與單元測試 | 不放任何服務的登入資料，不播放，不下載 CDM，不跑開視窗的測試（沒有 `headless.sh` 的環境前不派 design） | 2（先 2 個，看 mxl 的 load 再調） | coordinator（`herdr --machine mxl`） |
-| home（Windows） | Windows 線的開發與實機驗收 | 不 build linux-gnu | 4 | win-lead |
-| x1（Windows） | Windows target 的開發與測試，和 home 同一條線 | 不 build linux-gnu（使用者規定） | 上線並探測後由 win-lead 定，先 2 | win-lead |
+| 本機（本機線） | 常駐角色；Linux 專屬的工作：Widevine CDM、Wayland、PipeWire、Linux 播放與驗收、Disney+ 播放修正、需要 Linux 帳號實測的項目 | — | cargo 2、py 另計 2 | coordinator |
+| home（home 線） | Windows 線全部；跨平台的工作：UI（design-N）、合併模式、資料解析、py 工具、文件、CI workflow | 不 build linux-gnu | 4，保持用滿 | win-lead |
 | winni（Windows，別人的電腦） | 只做 Windows 版驗收：安裝 CI 產出的 zip、`--fake`、租約下的實機播放 | 不裝 cargo、claude 或其他開發工具；可用記憶體少於 4 GB 時不執行 | — | win-lead |
 
-1. **mxl 的資源上限：** cargo 一律用 `nice -n 19`，`CARGO_BUILD_JOBS=8`，並用 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G` 包起來。mxl 的 load 超過 48 時不開新的 swe。mxl 上的其他服務容器不動。
-2. **mxl 的 repo：** 獨立 clone（`omniplay-player/omniplay`），每個任務 1 個 worktree、自己的 target（決定 185）。fake 測試照例用暫時的 HOME 與 XDG 變數。做完清 target。
-3. **mxl 的回報：** mxl 看不到本機的 herdr pane。swe 用 `issue.py pr --notify none` 開 PR，在 issue 留言。coordinator 開 tab 時背景等 `herdr --machine mxl` 的 tab 閒置，收到後通知 platform、關 tab。
-4. **佇列：** pm 在 `tasks/queue-local.md` 加「機器」欄（`本機`／`mxl`／`都可`）。不需要 CDM、帳號、畫面檢查的 swe 與 py 任務標 `mxl` 或 `都可`，本機負載高時優先派 mxl。Windows 項目照舊在 `tasks/queue-home.md`，win-lead 分給 home 與 x1。
-5. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
-
+1. **mxl、x1：** 不使用。mxl 上 coordinator 先前裝的 rustup 與 clone 留著不動，不再派工、不再安裝。要恢復使用時由使用者決定，lead 再寫分工。
+2. **佇列：** `tasks/queue-local.md` 不用「機器」欄的 `mxl`。可以在 home 做的項目照決定 189 排進 `tasks/queue-home.md`。
+3. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
+4. **home 名額用滿：** queue-home 的 `ready` 少於 4 項時，pm 把跨平台的任務排進 queue-home（決定 195 起新任務直接分流）。跨平台是指不需要 Linux 的 CDM、Wayland、PipeWire，也不需要帳號的任務：UI（design-N，例如 UX-MERGED-*）、py、文件、CI workflow。win-lead 的名額一空就從 queue-home 補，不等通知。
+5. **home 播 Netflix 時：** 只停會和播放搶 GPU 或開視窗的工作（headless 截圖、其他播放、GPU 測試）。不開視窗的工作（編輯、`cargo check`、build、單元測試）照常跑，build 用低優先權（PowerShell `Start-Process -Priority BelowNormal` 或等同的做法）。不要整個 swe 都停。
+6. **2 條線並行（決定 195）：** 本機線與 home 線同時開工，各自用滿名額。
+   - 佇列：本機線用 `tasks/queue-local.md`，home 線用 `tasks/queue-home.md`。pm 依「需不需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）」分流新任務。需要的進本機線，其他進 home 線。
+   - 每條線的 `ready` 不少於名額數（本機 cargo 2 加 py 2，home 4）。
+   - 同一個檔案不給 2 條線同時改。pm 分流時在佇列的「主要檔案」欄寫出主要檔案（例如 `src/browse.rs`），有線在改的檔案，另一條線的任務排在後面，或改用決定 186 從前一個的分支開工。
+   - 一條線因為租約、審查或實機時段卡住時，另一條線照常跑，不互等。
+   - 本機線沒有 Linux 專屬的 `ready` 時，可以拿 home 線的跨平台任務，條件是主要檔案沒有 home 線在改。home 線保留 Windows 項目與 home 已經開工的任務。

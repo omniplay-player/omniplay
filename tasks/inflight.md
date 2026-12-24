@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 21:53（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 22:38（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -37,8 +37,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-302（`py`） | TD-MERGE-GROUP | #661 | #663 | 已開 PR（含 merge_group 與 release/v*），待 platform 審查 | a6be726c-e24e-4498-a6a0-60bc8c009c4b |
 | 本機 | （已關） | swe-303（`py`） | TD-ORG-PATHS | #659 | #664 | 已開 PR（8 個檔案改 repo 名稱），待 platform 審查 | f9c8a514-c046-47a7-8bdd-2cab477296e4 |
 | 本機 | （已關） | design-304 | UX-MERGED-HOME | #614 | #665 | FAIL 後已修（head ee145206），待 platform 重審（0.21.0） | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
-| mxl | （待開） | swe-307（`py`） | TD-CI-RELEASE-LINUX | #655 | — | worktree 已建（基底 origin/TD-LINUX-PKG）；等 mxl 的 gh 登入後開 tab | — |
-| mxl | （待開） | swe-308（`py`） | TD-MERGE-QUEUE | #666 | — | worktree 已建（基底 origin/TD-LINUX-PKG）；等 mxl 的 gh 登入後開 tab | — |
 | 本機 | （已關） | design-305 | UX-MERGED-PAGES | #616 | #667 | 已合併 main（head 8c82d85d），待 platform 重審；#665 合併後 docs/usage.md、browse.rs 會再衝突（0.21.0） | b7911390-0b43-49b2-9eb4-1e3cdd1e48ed |
 | 本機 | （已關） | swe-306 | DEF-RELOGIN-POLL-RACE | #668 | #669 | 已開 PR，待 platform 審查（基底 #658 分支，#658 合併後先合併 main） | 1a97798f-7135-4dd2-90d5-a42a8da08e67 |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已合併 | b3127395-5b8d-48c0-94c7-c87853550284 |
@@ -49,5 +47,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-275（`py`） | TD-AGENTCLOSE-FAILHEAD | #598 | #600 | 已開 PR，待 platform 審查 | 2a0f067e-693f-4626-9bf7-2ca36315890a |
 | 本機 | （已關） | design-267 | UX-NAV-LANG | #574 | #578 | 已更新（2e85cb9e），待 platform 重審 | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |
 | 本機 | — | platform | 合併佇列 | — | #577、#579（0.19.0 pick）、#563、#554、#580 | 已交 platform | — |
+| 本機 | （已關） | swe-309 | DEF-HOME-UPDATEPAGE-2 | #676 | #682 | 已開 PR，待 platform 審查（驗收 5 實機播放由 qa；0.20.0） | 1552f27f-d13d-4616-996a-50b567d79d8d |
+| 本機 | w1A:pY1 | design-310 | UX-MERGED-LIST | #615 | — | 執行中（基底 origin/UX-MERGED-HOME，決定 186；0.21.0；cargo 2/2） | 617ab8e4-e465-41e4-b909-dd76f1c513ba |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

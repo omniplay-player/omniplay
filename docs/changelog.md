@@ -49,6 +49,8 @@ Netflix 有節目、電影頁與通知鈴。Disney+ 的登入換新改走 MyDisn
 - Disney+ 用新的登入資料換新 token 的流程（DEF-DSN-IDENTITY-REFRESH 第 1～5、7 點）。原因同上。第 6、8 點已驗收。
 - Disney+ 預設音軌照設定檔語言選擇（`source=profile`）。rc 驗收時得到 `source=fallback`，判定依據是單元測試與 log 行（DSN-AUDIO-PREF）。
 - 詳細頁轉場動畫的每格間隔（UX-DETAIL-ANIM 第 6 項）。rc 驗收時本機負載過高，不能判定，負載低時重測。其他項目已驗收。
+- Windows 版播放中讓電腦睡眠再喚醒後恢復播放（X1-windows-play 驗收第 4 項）。讓電腦睡眠會中斷使用者，rc 驗收時沒有做，v0.20.0 補測（X1-WIN-SLEEP-TEST）。
+- Windows 版的聲音。rc 驗收時靜音執行，這一版的 Windows 版沒有音訊統計，判定依據是時間軸前進。音訊統計加入後（TD-WIN-PLAY-VERIFY）在下一版驗證。
 
 ## v0.18.0
 

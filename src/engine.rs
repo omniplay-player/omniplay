@@ -651,7 +651,9 @@ impl HlsSegs {
 /// Largest init segment read (bytes).
 const MAX_INIT_BYTES: u64 = 4 << 20;
 /// Most `EXT-X-MAP` init segments read for one HLS media playlist.
-const MAX_INITS: usize = 16;
+const MAX_INITS: usize = 256;
+/// Most bytes of all init segments of one HLS media playlist together (DEF-DSN-EXTXMAP-LIMIT).
+const MAX_INIT_TOTAL_BYTES: usize = 32 << 20;
 /// A discontinuity region whose time differs from the `EXTINF` times by less than this
 /// keeps its sample times (rounding of `EXTINF`, DEF-DSN-MULTIMAP).
 const SHIFT_MIN_US: i64 = 500_000;
@@ -730,6 +732,9 @@ fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     for map in &p.maps {
         let init = read_init(agent, map)?;
         bytes += init.len();
+        if bytes > MAX_INIT_TOTAL_BYTES {
+            bail!("這部片的分段格式不支援（init segment 合計超過 32 MiB），已停止播放。");
+        }
         maps.push(HlsMap::new(moov_of(&init, &map.uri)?));
     }
     let first = &maps[p.segments[0].map.unwrap_or(0)];
@@ -5003,6 +5008,37 @@ mod tests {
         // The ok playlist fails only on the missing init segment (404), not on its structure.
         let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ok.m3u8")).err().unwrap());
         assert!(e.contains("HTTP 404"), "{e}");
+    }
+
+    /// DEF-DSN-EXTXMAP-LIMIT: 19 different init segments load; 257 stop on the count;
+    /// more than 32 MiB together stops on the total.
+    #[test]
+    fn hls_init_count_and_total_limits() {
+        let pl = |n: usize| {
+            let mut s = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+            for i in 0..n {
+                s += &format!("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"i{i}.mp4\"\n#EXTINF:4.0,\ns.m4s\n");
+            }
+            s + "#EXT-X-ENDLIST\n"
+        };
+        let name = |i: usize| -> &'static str { Box::leak(format!("i{i}.mp4").into_boxed_str()) };
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("n19.m3u8", pl(19).into_bytes()), ("n257.m3u8", pl(257).into_bytes()), ("big.m3u8", pl(9).into_bytes()), ("s.m4s", moof_tfdt(0))];
+        for i in 0..19 {
+            files.push((name(i), tagged_moov(i as u8)));
+        }
+        let base = serve(files);
+        let ix = load_hls_with(&ureq::agent(), &format!("{base}n19.m3u8")).unwrap();
+        assert_eq!(ix.2.as_ref().unwrap().maps.len(), 19);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}n257.m3u8")).err().unwrap());
+        assert!(e.contains("257 個 EXT-X-MAP") && e.contains("上限 256"), "{e}");
+        // 9 inits of 4 MiB are 36 MiB: over the total, each within its own limit.
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("big.m3u8", pl(9).into_bytes())];
+        for i in 0..9 {
+            files.push((name(i), [tagged_moov(1), bx(b"free", &vec![0u8; MAX_INIT_BYTES as usize - 1000])].concat()));
+        }
+        let base = serve(files);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}big.m3u8")).err().unwrap());
+        assert!(e.contains("合計超過 32 MiB") && e.starts_with("這部片"), "{e}");
     }
 
     /// Mixed cenc and cbcs parts stop the play (decision 54, triage 5).

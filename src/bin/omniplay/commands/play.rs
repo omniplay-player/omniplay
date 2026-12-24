@@ -179,6 +179,15 @@ fn guard(only: Option<&str>, t: &Target) -> Result<(), omniplay::playguard::Refu
     omniplay::playguard::check(only, service.name())
 }
 
+/// The parts of an opened Disney+ title for `play`. `log` gets the `[disney] audio default` line
+/// (REQ-DSN-017), the same as from `browse`; a title without `audio_source` has none.
+fn disney_parts(o: omniplay::browse::Opened, log: impl FnOnce(String)) -> (nfsource::Source, ui::Config, PlayReport) {
+    if let Some(s) = o.audio_source {
+        log(disney_play::audio_default_line(s, None, &o.source.audio));
+    }
+    (o.source, o.cfg, PlayReport::new(o.link, Title::default()))
+}
+
 fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     eprintln!("[play] service=disney title {} ({})", t.id(), t.kind());
     let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
@@ -189,7 +198,7 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     // The same steps again after a retry: a new playback session id and progress reports.
     let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
         let o = disney_open::open(account, &t, opacity, &playlists)?;
-        Ok((o.source, o.cfg, PlayReport::new(o.link, Title::default())))
+        Ok(disney_parts(o, |line| eprintln!("{line}")))
     });
     let (source, cfg, report) = open(&account)?;
     exit_if_interrupted();
@@ -218,9 +227,9 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     eprintln!("handshake ok");
     exit_if_interrupted();
     let since = Instant::now();
-    let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+    let (source, title, ids, intro) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
-    let cfg = ui_config(&title, audio_names(&source), opacity);
+    let cfg = ui::Config { intro, ..ui_config(&title, audio_names(&source), opacity) };
     // No catalog here: no bookmark (start at 0), no track id or request id (B4-WIRE).
     let new_report = move |msl: Arc<Msl>, ids| PlayReport::new(Link::netflix(msl, ids, ui_version.clone()), Title { video_id: id, ..Title::default() });
     let report = new_report(msl.clone(), ids);
@@ -230,11 +239,11 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     let restart: Restart = Arc::new(move |cancelled| {
         // The old engine is finished: its `stop` goes out before the new `start`.
         events::wait_sent();
-        let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
+        let (source, title, ids, intro) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message).to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let cfg = ui_config(&title, audio_names(&source), opacity);
+        let cfg = ui::Config { intro, ..ui_config(&title, audio_names(&source), opacity) };
         start(source, cfg, new_report(msl.clone(), ids), &cur).map_err(|e| e.to_string())
     });
     play(title.movie_id, source, cfg, report, since, restart, current)
@@ -277,7 +286,8 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
     let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
     let (engine, view) = Engine::start(opts).map_err(|e| {
         report.end();
-        user_error(e, "無法開始下載影片。請檢查網路後重新播放。")
+        let text = omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。");
+        user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
     Ok(Session { engine, view, cfg, report: Some(report) })
@@ -369,6 +379,7 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         test_content: false,
         exit_on_error: false,
         episodes: None,
+        intro: None,
     }
 }
 
@@ -383,7 +394,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None }
 }
 
 /// Log the detail, return the Chinese message for the user.
@@ -563,6 +574,23 @@ mod tests {
                 other => panic!("{arg}: {other:?}"),
             }
         }
+    }
+
+    /// DSN-AUDIO-PREF-R2: `play` logs the default audio line of an opened Disney+ title once; a
+    /// title without `audio_source` (trailer) has no line.
+    #[test]
+    fn disney_audio_line_from_play() {
+        let lines = |audio_source| {
+            let mut source = testcontent::sintel().source();
+            source.audio[0].lang = "cmn-TW".into();
+            let cfg = omniplay::trailer::config(Vec::new(), 0, true);
+            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source };
+            let mut lines = Vec::new();
+            disney_parts(o, |l| lines.push(l));
+            lines
+        };
+        assert_eq!(lines(Some("profile")), ["[disney] audio default lang=cmn-TW source=profile"]);
+        assert!(lines(None).is_empty());
     }
 
     /// The error line does not show the query or fragment of the argument.

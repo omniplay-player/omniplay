@@ -637,7 +637,7 @@ pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
         protection.name()
     );
     if let Protection::Unsupported(r) = protection {
-        bail!("這部片的加密方式不支援（{r}），已停止播放。");
+        return Err(crate::engine::Unsupported(format!("這部片的加密方式不支援（{r}），已停止播放。")).into());
     }
     Ok(Title { pssh: widevine_pssh(&master, &refs), selection, protection })
 }

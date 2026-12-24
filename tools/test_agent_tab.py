@@ -313,5 +313,24 @@ class AgentTab(unittest.TestCase):
         self.assertEqual(f.count("tab", "close"), 0)
 
 
+class ResumeGuard(unittest.TestCase):
+    """--resume of a session that already runs in another pane is refused before a tab opens."""
+
+    def setUp(self):
+        self.orig = at.herdr
+        listing = {"result": {"agents": [{"pane_id": "w1A:pX", "agent_session": {"value": "sid-1"}}]}}
+        at.herdr = lambda *a, check=True: listing if a[:2] == ("agent", "list") else self.fail(f"unexpected herdr {a}")
+
+    def tearDown(self):
+        at.herdr = self.orig
+
+    def test_running_session_found(self):
+        self.assertEqual(at.resumed_elsewhere(["--resume", "sid-1"]), "w1A:pX")
+
+    def test_other_session_or_no_resume(self):
+        self.assertIsNone(at.resumed_elsewhere(["--resume", "sid-2"]))
+        self.assertIsNone(at.resumed_elsewhere([]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

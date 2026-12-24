@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash): `rm` with an unguarded variable in an argument makes Claude Code stop at a permission prompt
+"""PreToolUse(Bash): `rm` and `rmdir` with an unguarded variable in an argument makes Claude Code stop at a permission prompt
 (TD-HOOK-RM-VAR, lead decision 177). Deny it and give the rewrite: `rm -rf $S/x` -> `rm -rf "${S:?}/x"`.
 Fail open: a parse error allows the command. Standard library only (Windows too)."""
 import json
@@ -43,7 +43,7 @@ def unsafe(m):
 
 
 def rm_args(toks):
-    """Arguments of `rm` when the simple command runs it (after assignments and wrappers), else None."""
+    """(prefix tokens, arguments) of `rm` or `rmdir` when the simple command runs it (after assignments and wrappers), else None."""
     i = 0
     while i < len(toks):
         t = toks[i]
@@ -55,7 +55,7 @@ def rm_args(toks):
             while i < len(toks) and toks[i].startswith("-"):
                 i += 2 if toks[i] in WRAPPER_ARG.get(base, ()) else 1
         else:
-            return toks[i + 1:] if base == "rm" else None
+            return (toks[:i + 1], toks[i + 1:]) if base in ("rm", "rmdir") else None
     return None
 
 
@@ -72,24 +72,34 @@ def fix(tok):
 
 def find(cmd):
     """The rewritten `rm` command of the first unguarded rm, or None."""
-    from display_guard import heredocs, segments
+    from display_guard import heredocs, segments, strip_comments
     text, _ = heredocs(cmd)
+    lex = shlex.shlex(strip_comments(text), posix=True, punctuation_chars="();<>|&\n`")
+    lex.commenters = ""
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    list(lex)  # ValueError on unbalanced quotes: fail open
     for toks in segments(mask_literal(text)):
-        args = rm_args(toks)
-        if args is None:
+        found = rm_args(toks)
+        if found is None:
             continue
+        prefix, args = found
         if any(unsafe(m) for a in args for m in VAR.finditer(a)):
             parts = [fix(a) if any(unsafe(m) for m in VAR.finditer(a)) else shlex.quote(a.replace(LIT, "$"))
                      for a in args]
-            return "rm " + " ".join(parts)
+            return " ".join([shlex.quote(t.replace(LIT, "$")) for t in prefix] + parts)
     return None
 
 
 def decide(cmd):
-    new = find(cmd)
+    try:
+        new = find(cmd)
+    except ValueError:
+        print("rm_guard：引號不成對，解析失敗，放行。", file=sys.stderr)
+        return None
     if new is None:
         return None
-    return ("rm 的路徑有沒加 :? 的變數，Claude Code 會停在權限確認；改寫成 `%s`（變數寫成 \"${VAR:?}\"）後再執行。" % new)
+    return ("rm、rmdir 的路徑有沒加 :? 的變數，Claude Code 會停在權限確認；改寫成 `%s`（變數寫成 \"${VAR:?}\"）後再執行。" % new)
 
 
 def main():

@@ -51,10 +51,10 @@ class Close(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def close(self, *args, cwd="/p/wt/TASK-X-swe-3/sub", ws="w1A", **env):
+    def close(self, *args, cwd="/p/wt/TASK-X-swe-3/sub", ws="w1A", prs=None, **env):
         agent = {"name": "swe-3", "workspace_id": ws, "agent_status": "idle", "pane_id": f"{ws}:pA", "tab_id": f"{ws}:tA",
                  "cwd": cwd, "agent_session": {"value": "sid-1"}, "terminal_title": "中文標題 ✓ 結果"}
-        prs = [{"number": 8, "state": "MERGED", "headRefOid": "a" * 40, "comments": [{"body": "審查：通過 ✓"}]}]
+        prs = prs or [{"number": 8, "state": "MERGED", "headRefOid": "a" * 40, "comments": [{"body": "審查：通過 ✓"}]}]
         (self.t / "data.json").write_text(json.dumps({"agents": [agent], "prs": prs}, ensure_ascii=False), encoding="utf-8")
         base = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "NF_WORKSPACE")}
         r = subprocess.run([sys.executable, "-X", "utf8=0", "-B", str(self.t / "runner.py"), str(self.t / "tools/agent_close.py"),
@@ -76,9 +76,38 @@ class Close(unittest.TestCase):
         heads = {c[c.index("--head") + 1] for c in calls if "--head" in c}
         self.assertEqual(heads, {"TASK-X"})
 
+    def test_close_removes_target_keeps_source(self):
+        wt = self.t / "wt/TASK-X-swe-3/repo"
+        (wt / "target/debug").mkdir(parents=True)
+        (wt / "src").mkdir()
+        out = self.close("swe-3", cwd=str(wt))
+        self.assertTrue(out.startswith("CLOSED swe-3 (w1A:tA): PR #8 merged\n  removed "), out)
+        self.assertFalse((wt / "target").exists())
+        self.assertTrue((wt / "src").is_dir())
+
     def test_workspace_from_env(self):
         self.assertEqual(self.close("swe-3", ws="w3"), "SKIP swe-3: no such agent in w1A\n")
         self.assertEqual(self.close("swe-3", ws="w3", NF_WORKSPACE="w3"), "CLOSED swe-3 (w3:tA): PR #8 merged\n")
+
+    def review(self, body, head="b" * 40):
+        prs = [{"number": 9, "state": "OPEN", "headRefOid": head, "comments": [{"body": body}]}]
+        return self.close("--candidates", prs=prs)
+
+    def test_fail_on_older_head_closes(self):
+        out = self.review("**Review：** FAIL\n**Head：** " + "a" * 40)
+        self.assertEqual(out, "CLOSEABLE swe-3 w1A:pA: FAIL on aaaaaaaa, PR head now bbbbbbbb\n")
+
+    def test_fail_on_same_head_refused(self):
+        self.assertNotIn("CLOSEABLE", self.review("**Review：** FAIL\n**Head：** " + "b" * 40))
+
+    def test_fail_without_head_refused(self):
+        out = self.review("**Review：** FAIL\n內容")
+        self.assertNotIn("CLOSEABLE", out)
+        self.assertIn("head unreadable", out)
+
+    def test_pass_unchanged(self):
+        self.assertIn("CLOSEABLE swe-3 w1A:pA: PR #9 PASS", self.review("**Review：** PASS\n**Head：** " + "b" * 40))
+        self.assertNotIn("CLOSEABLE", self.review("**Review：** PASS\n**Head：** " + "a" * 40))
 
 
 if __name__ == "__main__":

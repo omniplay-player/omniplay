@@ -128,6 +128,15 @@ Disney+ 網頁版（9336 測試瀏覽器，使用者已登入）。不播放。�
 | 80 | 加入片單的請求：找 1 部 `personalization.userState.inWatchlist` 是 false 的片，按 `add-to-watchlist-button` 加入，再按 1 次移除。記錄 2 次請求的路徑、方法、本文的鍵名與型別，回應的狀態碼。不記值、id 與 header。結束時確認 `inWatchlist` 回到 false，片單和觀察前相同 | ux-flow 第 3.1 節觀察項目 (3)，REQ-UX-095 | lead（決定 74 判斷），sa 2026-12-24 做完：網頁版送 `POST /envelope`（事件，本文帶 `action_info_block`），不是 GraphQL。片單已還原。`event_type` 的值沒有記。交 lead（決定 74）。 |
 | 81 | 下次 Disney+ 觀察時順便做：用目前的設定檔（不切換）找 1 部看得到的影集，記錄詳細頁 `getPage` 的 `details` 容器 `credits[]`（`heading` 與順序）與 `standard_art` 容器的 `items[]` 數量。找不到就不補，記「沒有看得到的影集」 | lead 決定 196 第 2 點 | sa（REQ-UX-093、094） |
 
+### YouTube 播放清單（T1～T6 的同一次，2026-12-25）
+
+lead 開的 Chrome 測試視窗（YouTube 測試設定檔，使用者已登入免費帳號）。和 T1～T6 同一次做，不另外安排。只記 `browseId` 的字首與長度，不記播放清單 id 與帳號資料。結果交 sa（REQ-YT-045）與 lead。
+
+| # | 項目 | 來源 | 結果給誰 |
+|---|---|---|---|
+| 82 | 打開 1 個自己的播放清單：網頁送的 `POST /youtubei/v1/browse` 的 `browseId` 字首與長度（預期 `VL` 加播放清單 id） | REQ-YT-045（fdb96b56），lead `y-play-tech.md` 第 4 節 | sa，lead |
+| 83 | 列出自己的所有播放清單的頁面：網頁送的請求路徑與 `browseId` 字首、長度 | 同上 | sa，lead |
+
 ### 每次 Netflix 播放都看的項目
 
 - omniplay 播完回首頁時，log 有 `page update ... result=error` 就記 `kind=` 的值，通知 lead（DEF-HOME-UPDATEPAGE，lead `wt/lead-build/updatepage-kind-lead.md`）。

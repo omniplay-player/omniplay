@@ -49,18 +49,20 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
-| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | 進行中（swe-313，cargo，基底 origin/UX-MERGED-LIST）。0.21.0。之後第 48、50 列依序 | #677 | — |
-| 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
+| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | PR #696 review PASS（head b10d7e3f）。0.21.0，等 0.20.0 切線，排 #684 之後合併 | #677 | — |
+| 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | ready：基底 `origin/DEF-CARD-RELOGIN`（#696 PASS，決定 186）。跨平台，0.21.0 | #678 | #677 PASS |
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
 | 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | 進行中（swe-334，cargo，基底 origin/main，0.21.0） | #698 | — |
-| 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、新 `commands/yt_play.rs`、`src/youtube_bg.rs` | blocked：Y-LOGIN 合併、lead 的技術段落（需 lead） | 待開 | Y-LOGIN |
-| 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`）、`src/youtube_bg.rs`（`--user-agent` 模式，和第 53 列同檔） | blocked：Y-LOGIN 合併後 ready（REQ 定案 7d883eef）。和第 53 列 Y-PLAY 同改 `src/youtube_bg.rs`，不同時派 | #700 | Y-LOGIN |
+| 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | blocked：Y-LOGIN 合併後 ready（技術段落已寫）。和第 54、59 列不同檔，可同時派 | #702 | Y-LOGIN |
+| 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | blocked：Y-LOGIN 合併後 ready。`--user-agent` 模式由 Y-PLAY 做，本列不改 `src/youtube_bg.rs`。改到 `src/browse.rs` 時只加分支；和第 48、60 列同時進行時，派前請 lead 判斷衝突範圍 | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
 | 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | ready。派工照決定 198：專用 designer tab，`/frontend-design:frontend-design`。不佔 cargo 名額 | #699 | — |
 | 58 | Y-UI | design | 依示意稿（`src/browse*.rs`） | blocked：UX-MOCKUP-YT 使用者確認、Y-CATALOG 合併、sa 的 REQ | 待開 | UX-MOCKUP-YT、Y-CATALOG |
+| 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | ready（前提無，可和 Y-PLAY 同時做）。風險高，regress 要跑。0.21.0 | #703 | — |
+| 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | blocked：#678 PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工（同處，決定 186、192 第 4 點）。0.21.0 | #704 | #678 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -120,3 +122,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 197，`yt-start.md` 第 1、2 節）：YouTube 7 項排本機線第 52～58 列。ready 2 項：Y-LOGIN #698（cargo，先派）、UX-MOCKUP-YT #699（決定 198 專用 designer tab，不佔 cargo）。Y-PLAY、Y-ADS-PLAY 需 lead；Y-CATALOG、Y-UI 等 sa 的 REQ。
 2026-12-25 pm：sa 寫 Y-CATALOG 的 REQ-YT-040～047（c3d25540）。第 54 列改成等 Y-LOGIN 合併與 lead 確認 6 處預設。
 2026-12-25 pm：Y-CATALOG REQ 定案（7d883eef），開 issue #700。Y-LOGIN 合併後 ready；Y-PLAY 和 Y-CATALOG 同改 `src/youtube_bg.rs`，先 ready 的先派，另一個等它 PASS 後從它的分支開工。
+2026-12-25 pm（lead `y-play-tech.md`）：Y-PLAY 拆成 Y-PLAY #702（第 53 列，等 Y-LOGIN 合併）與 Y-PLAY-SABR #703（第 59 列，ready）。`--user-agent` 模式歸 Y-PLAY，Y-CATALOG 不改 `src/youtube_bg.rs`。#696 PASS，第 48 列 DEF-SEARCH-RELOGIN-MSG ready（基底 `origin/DEF-CARD-RELOGIN`）。本機 cargo ready 2 項：48、59。

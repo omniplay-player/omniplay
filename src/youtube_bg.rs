@@ -96,7 +96,7 @@ impl std::fmt::Debug for BindingToken {
 }
 
 /// What the helper hands back (REQ-YT-027): exactly these 5 items.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct PoTokens {
     pub tokens: Vec<BindingToken>,
     pub ttl_s: u64,
@@ -113,6 +113,22 @@ pub fn valid_player_js_path(p: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^/s/player/[0-9a-f]{8}/[A-Za-z0-9_./-]+$").unwrap());
     p.len() <= 256 && RE.is_match(p) && !p.contains("..")
+}
+
+/// `Debug` shows lengths only: the tokens and the `visitorData` in the context never reach a log.
+impl std::fmt::Debug for PoTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let visitor = self.innertube_context.pointer("/client/visitorData").and_then(Value::as_str).map_or(0, str::len);
+        write!(
+            f,
+            "PoTokens {{ tokens: {:?}, ttl_s: {}, innertube_context: <{} bytes, visitorData {visitor} bytes>, user_agent: <{} bytes>, player_js_url: {:?} }}",
+            self.tokens,
+            self.ttl_s,
+            self.innertube_context.to_string().len(),
+            self.user_agent.len(),
+            self.player_js_url
+        )
+    }
 }
 
 impl PoTokens {
@@ -369,7 +385,7 @@ fn terminate(child: &mut Child, grace: Duration, log: fn(&str)) {
     }
 }
 
-/// Parses the helper's stdout line. Only the 4 result fields, or only `error`, are accepted.
+/// Parses the helper's stdout line. Only the 5 result fields, or only `error`, are accepted.
 /// `ids` are the ids of the request: there must be one token for each, in the same order.
 pub fn parse_output(line: &str, ids: &[&str]) -> Result<PoTokens, Error> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|_| Error::BadOutput)?;
@@ -411,6 +427,22 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::sync::Mutex;
+
+    #[test]
+    fn po_tokens_debug_shows_lengths_only() {
+        let t = PoTokens {
+            tokens: vec![BindingToken { content_binding: "dQw4w9WgXcQ".into(), po_token: "FAKEtokenVALUE-debug-1".into() }],
+            ttl_s: 60,
+            innertube_context: serde_json::json!({"client": {"clientName": "WEB", "visitorData": "FAKEvisitorVALUE-debug-2"}}),
+            user_agent: "FAKE-UA-debug-3".into(),
+            player_js_url: "/s/player/6a2b8527/player_ias.vflset/en_US/base.js".into(),
+        };
+        let text = format!("{t:?}");
+        for secret in ["FAKEtokenVALUE-debug-1", "FAKEvisitorVALUE-debug-2", "FAKE-UA-debug-3"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(text.contains("<22 bytes>") && text.contains("visitorData 24 bytes"), "{text}");
+    }
 
     const FAKE_COOKIE_VALUE: &str = "FAKEcookieVALUE-bgproto-7f3a";
     const FAKE_COOKIE_VALUE_2: &str = "FAKEsecondCOOKIE-bgproto-91c2";
@@ -628,7 +660,7 @@ mod tests {
         assert_eq!(parse_output(&with_bad, &["a"]), Err(Error::BadOutput));
         let without = ok(one, "").replace(r#","player_js_url":"/s/player/6a2b8527/player_ias.vflset/en_US/base.js""#, "");
         assert_eq!(parse_output(&without, &["a"]), Err(Error::BadOutput));
-        // Extra field: only the 4 items are allowed.
+        // Extra field: only the 5 items are allowed.
         assert_eq!(parse_output(&ok(one, r#","x":1"#), &["a"]), Err(Error::BadOutput));
         // One token for each id, in order, with the same id.
         assert_eq!(parse_output(&ok(one, ""), &["a", "b"]), Err(Error::BadOutput));

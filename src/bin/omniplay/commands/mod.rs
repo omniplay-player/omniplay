@@ -41,7 +41,7 @@ const DEV: &[(&str, Run, &str)] = &[
     ("test-subs", test_subs::run, "[lang]  Sintel WebVTT: parse and print cues"),
     ("test-subs-render", test_subs_render::run, "<file|lang> [--at secs] [--from secs]  draw subtitles in a window"),
     ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),
-    ("yt-play", yt_play::run, "<video id> [secs] [--max-height <px>]  YouTube: helper, player request, format choice (prints the chosen formats; playback comes with Y-PLAY-SABR)"),
+    ("yt-play", yt_play::run, "<video id> [secs] [--max-height <px>]  YouTube: play a video in the window (helper, player request, SABR)"),
 ];
 
 /// Help text: user commands, then the development commands.

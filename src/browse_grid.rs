@@ -283,6 +283,7 @@ impl Model {
     /// next batch when the rows in view reach the last line (REQ-UX-090 (4)). One request for
     /// each grid at a time; none once `hasMore` is false.
     pub fn grid_check(&mut self, now: Instant) {
+        self.switch_sync();
         let Some(kind) = self.nav.tab else { return };
         if self.page() != PageKind::Home || self.home.head.grids.is_empty() {
             return;
@@ -1019,17 +1020,21 @@ mod tests {
     fn switching_the_mode_keeps_the_cards() {
         let (mut m, srcs, t) = open_merged(NavPage::Movies, None);
         run(&mut m, &srcs, t);
+        assert!(m.switch_items().is_none(), "no switch in the merged page");
         m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        assert!(m.switch_items().is_some());
+        m.switch_to(ServiceId::Disney, t);
         let jobs = run(&mut m, &srcs, t);
-        assert!(sets(&jobs).is_empty(), "{jobs:?}");
+        assert!(sets(&jobs).is_empty() && !jobs.iter().any(|j| matches!(j, Job::Page { .. })), "{jobs:?}");
         assert!(!grid(&m).merged);
         assert_eq!(cards(&m), 31);
         assert!(crate::browse::home_layout(&m).iter().any(|(l, _)| matches!(l, Line::Tabs(_))));
         m.set_view_mode(crate::browse_settings::ViewMode::Merged);
         let jobs = run(&mut m, &srcs, t);
-        assert!(sets(&jobs).is_empty(), "{jobs:?}");
+        assert!(sets(&jobs).is_empty() && !jobs.iter().any(|j| matches!(j, Job::Page { .. })), "{jobs:?}");
         assert!(grid(&m).merged);
         assert_eq!(m.home.rows[m.rows_of(ServiceId::Disney).start].row.items.len(), 31);
+        assert_eq!(m.row_order().len(), m.home.rows.len());
     }
 
     /// One service: the page is the same in both modes.

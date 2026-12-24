@@ -169,6 +169,8 @@ impl Model {
             let rows = self.home.rows.len();
             self.log(now, format!("page={} shown rows={rows}", kind.name()));
         }
+        // The merged pages (UX-MERGED-PAGES): all the services of the page, no switch.
+        self.switch_sync();
     }
 
     /// `Esc` (UX-NAV-BAR2, REQ-UX-060 (6)): close the 瀏覽 menu when it is open; else back from

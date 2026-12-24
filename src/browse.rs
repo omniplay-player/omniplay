@@ -3947,7 +3947,7 @@ impl Model {
 
     /// `merged_pages` for the page `tab`, whose state is `self.home` (`with_tab`).
     pub(crate) fn merged_tab(&self, tab: Option<NavPage>) -> bool {
-        self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(tab, Some(NavPage::Shows | NavPage::Movies)) && self.home.sections.len() > 1
+        self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(tab, Some(NavPage::Shows | NavPage::Movies)) && (self.home.sections.len() > 1 || self.home.switch.as_ref().is_some_and(|s| s.order.len() >= 2))
     }
 
     /// The rows of `home.rows` in the order of the screen, top to bottom. The rows of a service
@@ -3965,6 +3965,7 @@ impl Model {
     /// the page is scrolled to keep it in view.
     pub fn set_view_mode(&mut self, mode: crate::browse_settings::ViewMode) {
         self.view_mode = mode;
+        self.switch_sync();
         self.scroll_to(self.home.scroll);
         self.ensure_visible();
     }

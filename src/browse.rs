@@ -1893,7 +1893,8 @@ pub enum Reply {
     List(Res<bool>),
     /// Whether the reminder is set after the change (UX-REMIND).
     Remind(Res<crate::service::Reminder>),
-    Similars(Res<crate::catalog::DetailMore>),
+    /// Boxed: `DetailMore` is the largest reply (clippy `large_enum_variant`).
+    Similars(Res<Box<crate::catalog::DetailMore>>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
     Card(Res<home::CardMeta>),
@@ -1937,7 +1938,7 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
         Job::Thumb { item, up, .. } => Reply::Thumb(src.set_thumb(&item.id, *up)),
         Job::Remind { item, add, .. } => Reply::Remind(src.set_reminder(&item.id, *add)),
-        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id).map(Box::new)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
         Job::GenreMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
@@ -2943,7 +2944,8 @@ impl Model {
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Remind { service, item, add }, Reply::Remind(r)) => self.remind_done(service, item, add, r, now),
-            (Job::Similars(k), Reply::Similars(mut r)) => {
+            (Job::Similars(k), Reply::Similars(r)) => {
+                let mut r = r.map(|b| *b);
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
             }

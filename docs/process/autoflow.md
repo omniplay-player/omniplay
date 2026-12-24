@@ -113,7 +113,11 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
 6. home 開視窗或播放前，前景閒置 5 分鐘以上。
 7. 播完確認 `license released`，沒有 E123。
 
-領租約的方式：TD-AUTOFLOW-TOOLS 完成前，`nflease.py grant` 只有 lead 能執行。這段期間照舊向 lead 申請，lead 符合條件就直接發，不追問。工具完成後，用 `nflease.py grant --self`。
+領租約的方式：
+
+- 本機的 qa：用 `nflease.py grant --self`。
+- home 的 win-lead：租約紀錄只存在本機（決定 151），home 執行不到。win-lead 向 coordinator 申請，coordinator 用 `grant <TaskID> <home pane> --machine home` 代發，條件相同。
+- TD-AUTOFLOW-TOOLS 合併前，照舊向 lead 申請。lead 符合條件就直接發，不追問。
 
 ### 6.2 例外（找 lead）
 
@@ -137,5 +141,5 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
 TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 
 1. `tools/rereview.py <PR>`：算出舊 head 與新 head 的 range-diff，分成「只有 main」與「有作者改動」2 種，印出摘要。
-2. `tools/nflease.py grant --self`：給 qa 與 win-lead 用。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。領到時寫 log，通知 lead。
+2. `tools/nflease.py grant --self`：只給本機的 qa。coordinator 可以代發 home 的票（`--machine home`）。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。發出時寫 log，通知 lead。
 3. `tools/issue.py pr` 的 `--notify` 預設改成 platform。

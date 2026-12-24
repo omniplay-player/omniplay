@@ -120,7 +120,7 @@ class NotPlayback(unittest.TestCase):
                   "cargo clippy --all-targets -- -D warnings", "file ~/.local/bin/nfview ~/.local/bin/omniplay-rc",
                   "ls -l target/release/omniplay", "readlink -f ~/.local/bin/omniplay-rc",
                   "rg -n 'nfview play|omniplay browse' docs", "git commit -m 'omniplay play 123' -- x",
-                  "gh pr diff 5 -R wusung/omniplay", "gh issue view 134 -R wusung/omniplay",
+                  "gh pr diff 5 -R omniplay-player/omniplay", "gh issue view 134 -R omniplay-player/omniplay",
                   "pgrep -f omniplay", "command -v omniplay", "command -V nfview",
                   "find ~/.local/opt -name omniplay", "find . -name omniplay -print", "pkill -INT -f 'target/release/omniplay play'", "killall omniplay",
                   "cd ~/.local/opt/omniplay", "cp target/release/omniplay /tmp/x/omniplay",
@@ -782,18 +782,18 @@ class ExecutedProgramOnly(unittest.TestCase):
     """TD-HOOK-REPO-NAME (issue #518): the program that runs counts, not a player name in text, a repo name or a path."""
 
     TEXT_ONLY = [
-        # gh with the repo name wusung/omniplay, alone and in chains
-        "gh issue view 1 -R wusung/omniplay",
-        "gh issue view 1 -R wusung/omniplay && gh pr list -R wusung/omniplay",
-        "gh issue view 1 -R wusung/omniplay; echo done",
-        "gh issue view 1 --repo wusung/omniplay | head -5",
-        "gh pr view 3 -R wusung/omniplay --json title | jq .title",
-        "sleep 1 && gh issue view 1 -R wusung/omniplay",
+        # gh with the repo name omniplay-player/omniplay, alone and in chains
+        "gh issue view 1 -R omniplay-player/omniplay",
+        "gh issue view 1 -R omniplay-player/omniplay && gh pr list -R omniplay-player/omniplay",
+        "gh issue view 1 -R omniplay-player/omniplay; echo done",
+        "gh issue view 1 --repo omniplay-player/omniplay | head -5",
+        "gh pr view 3 -R omniplay-player/omniplay --json title | jq .title",
+        "sleep 1 && gh issue view 1 -R omniplay-player/omniplay",
         # player name and play in a string or a heredoc body that is no command line
         'echo "run omniplay play 123 now"',
         "rg 'omniplay play' docs",
         "cat <<'EOF'\nsee omniplay play 123 and omniplay browse\nEOF",
-        "gh issue comment 5 -R wusung/omniplay --body 'omniplay browse play'",
+        "gh issue comment 5 -R omniplay-player/omniplay --body 'omniplay browse play'",
         "python3 -I tools/issue.py comment 5 --body 'omniplay play fails'",
         "python3 tools/issue.py comment 1 --body-file /tmp/omniplay-play.md",
         # a path with the name, another program runs
@@ -805,8 +805,8 @@ class ExecutedProgramOnly(unittest.TestCase):
     RUNS = ["omniplay play 123", "omniplay browse", "omniplay test-play 20",
             "env A=1 omniplay play 123", "timeout 60 omniplay browse", "nice omniplay play 5",
             "setsid omniplay test-play 3", "env A=1 timeout 5 nice omniplay browse",
-            "echo hi && omniplay play 123", "gh issue view 1 -R wusung/omniplay && omniplay browse",
-            "gh issue view 1 -R wusung/omniplay; ./target/release/omniplay test-play 20",
+            "echo hi && omniplay play 123", "gh issue view 1 -R omniplay-player/omniplay && omniplay browse",
+            "gh issue view 1 -R omniplay-player/omniplay; ./target/release/omniplay test-play 20",
             "cat x | omniplay play 123"]
 
     def test_text_is_not_a_run_linux(self):
@@ -829,11 +829,11 @@ class ExecutedProgramOnlyWindows(Windows):
     """The same, on Windows (Bash and PowerShell tools)."""
 
     PS_TEXT_ONLY = [
-        "gh issue view 1 -R wusung/omniplay",
-        "gh issue view 1 -R wusung/omniplay && gh pr list -R wusung/omniplay",
-        "gh issue view 1 -R wusung/omniplay; gh pr list -R wusung/omniplay",
-        "gh issue view 1 --repo wusung/omniplay | head -5",
-        "gh pr view 3 -R wusung/omniplay --json title | jq .title",
+        "gh issue view 1 -R omniplay-player/omniplay",
+        "gh issue view 1 -R omniplay-player/omniplay && gh pr list -R omniplay-player/omniplay",
+        "gh issue view 1 -R omniplay-player/omniplay; gh pr list -R omniplay-player/omniplay",
+        "gh issue view 1 --repo omniplay-player/omniplay | head -5",
+        "gh pr view 3 -R omniplay-player/omniplay --json title | jq .title",
         'echo "run omniplay play 123 now"',
         "rg 'omniplay play' docs",
         "git -C C:\\x\\omniplay log --oneline",
@@ -847,12 +847,12 @@ class ExecutedProgramOnlyWindows(Windows):
 
     def test_runs_are_blocked(self):
         runs = ["omniplay play 123", "omniplay browse", "& .\\omniplay.exe play 123",
-                "gh issue view 1 -R wusung/omniplay && omniplay browse"]
+                "gh issue view 1 -R omniplay-player/omniplay && omniplay browse"]
         self.check(runs, "lease", ("PowerShell",))
         self.check(["env A=1 omniplay play 123", "timeout 60 omniplay browse", "nice omniplay play 5",
                     "setsid omniplay browse", "echo hi && omniplay play 123"], "lease", ("Bash",))
         self.check(["omniplay test-play 20"], "display", ("PowerShell",))
-        self.assertIn(self.kind("gh issue view 1 -R wusung/omniplay; .\\omniplay.exe test-play 20", "PowerShell"),
+        self.assertIn(self.kind("gh issue view 1 -R omniplay-player/omniplay; .\\omniplay.exe test-play 20", "PowerShell"),
                       ("lease", "display"))
 
 
@@ -865,7 +865,7 @@ class Followup:
 
     SINKS = ["cat", "python3 -I tools/issue.py comment 5 --body-file -", "python tools/issue.py pr 5 --body-file=-",
              "PYTHONUTF8=1 python -X utf8 tools/issue.py comment 5 --role swe --body-file -",
-             "cd /x && gh issue comment 5 -R wusung/omniplay --body-file -",
+             "cd /x && gh issue comment 5 -R omniplay-player/omniplay --body-file -",
              "gh pr create --title 'a (b) > c' --body-file -"]
     PROSE = "see omniplay play 123 and omniplay browse"
     RUN_LINE = "run omniplay play 123"
@@ -874,10 +874,10 @@ class Followup:
                  "herdr pane run w1", "ssh host", "cat | sh", "cat | ssh host", "cat | herdr pane run w1",
                  "gh alias import -", "gh alias set x --shell -"]
     GH_BLOCKED = ["gh alias set x '!omniplay play 1'", "gh alias set x 'omniplay browse'",
-                  "gh -R wusung/omniplay alias set x '!omniplay play 1'",
+                  "gh -R omniplay-player/omniplay alias set x '!omniplay play 1'",
                   "gh extension exec omniplay play 1", "gh ext exec omniplay browse"]
     GH_ALLOWED = ["gh alias list", "gh alias set co 'pr checkout'", "gh extension list",
-                  "gh issue view 1 -R wusung/omniplay"]
+                  "gh issue view 1 -R omniplay-player/omniplay"]
 
 
 class FollowupLinux(Followup, unittest.TestCase):
@@ -920,7 +920,7 @@ class FollowupWindows(Followup, unittest.TestCase):
     kind = Windows.kind
     check = Windows.check
 
-    PS_SINKS = ["gh issue comment 5 -R wusung/omniplay --body-file -",
+    PS_SINKS = ["gh issue comment 5 -R omniplay-player/omniplay --body-file -",
                 "python tools\\issue.py comment 5 --body-file -",
                 "python -X utf8 C:\\x\\tools\\issue.py pr 5 --body-file -"]
     PS_NOT_INERT = ["Set-Content t.ps1", "Out-File t.txt", "Tee-Object t.cmd", "sh", "bash", "ssh host",
@@ -970,7 +970,7 @@ class FollowupBypass(unittest.TestCase):
     kind = Windows.kind
     check = Windows.check
 
-    SINK = "gh issue comment 5 -R wusung/omniplay --body-file -"
+    SINK = "gh issue comment 5 -R omniplay-player/omniplay --body-file -"
 
     def test_powershell_between_here_strings(self):
         tail = f"@'\ny\n'@ | {self.SINK}"
@@ -1034,7 +1034,7 @@ class FollowupShapes(unittest.TestCase):
         return [f"cat <<'EOF'\n{run}\nEOF", f'cat <<"END"\n{run}\nEND\n', f"cat <<MD\n{run}\nMD",
                 f"cd /x && {s} <<'EOF' 2>&1 | tail -3\n{run}\nEOF", f"{s} <<'BODY' | head -n 5\n{run}\nBODY",
                 f'PYTHONUTF8=1 python -I -X utf8 "C:/x/tools/issue.py" pr 5 --body-file - <<\'EOF\'\n{run}\n  EOF\nEOF',
-                f"gh -R wusung/omniplay pr create --title 't <<B' --body-file - <<'EOF'\n{run}\nEOF"]
+                f"gh -R omniplay-player/omniplay pr create --title 't <<B' --body-file - <<'EOF'\n{run}\nEOF"]
 
     def refused(self):
         run, s, then = self.RUN, self.S, "if true; then omniplay play 1; fi"
@@ -1093,7 +1093,7 @@ class FollowupShapes(unittest.TestCase):
 
     def test_powershell_shapes(self):
         head = f"@'\n{self.RUN}\n'@ | "
-        sink = "gh issue comment 5 -R wusung/omniplay --body-file -"
+        sink = "gh issue comment 5 -R omniplay-player/omniplay --body-file -"
         for tail in [sink, f"{sink} 2>&1", "py -I .\\tools\\issue.py review 5 PASS --body-file -"]:
             with self.subTest(cmd=head + tail):
                 self.assertEqual(self.kind(head + tail, "PowerShell"), "allow")

@@ -173,8 +173,8 @@ class BadRolesFile(unittest.TestCase):
         (self.dir / "runner.py").write_text(RUNNER, encoding="utf-8")
         (self.dir / "body.md").write_text("ok", encoding="utf-8")
 
-    def notify(self, roles):
-        """`comment --notify lead`: (panes prompted, stderr). roles: the file; None: variable not set."""
+    def notify(self, roles, role="lead"):
+        """`comment --notify <role>`: (panes prompted, stderr). roles: the file; None: variable not set."""
         log = self.dir / "herdr.jsonl"
         log.unlink(missing_ok=True)
         env = {k: v for k, v in os.environ.items() if k != "NF_ROLES_FILE"}
@@ -182,7 +182,7 @@ class BadRolesFile(unittest.TestCase):
             env["NF_ROLES_FILE"] = str(roles)
         r = subprocess.run([sys.executable, str(self.dir / "runner.py"), str(ROOT / "tools/issue.py"),
                             str(self.dir / "gh.py"), "comment", "7", "--role", "swe", "--body-file",
-                            str(self.dir / "body.md"), "--notify", "lead"], capture_output=True, env=env, timeout=60)
+                            str(self.dir / "body.md"), "--notify", role], capture_output=True, env=env, timeout=60)
         err = r.stderr.decode("utf-8", "replace")
         self.assertEqual(r.returncode, 0, err)
         return [json.loads(x)[2] for x in log.read_text(encoding="utf-8").splitlines()], err
@@ -191,6 +191,12 @@ class BadRolesFile(unittest.TestCase):
         self.assertEqual(self.notify(None), ([self.REPO["lead"]], ""))
         (self.dir / "good.json").write_text('{"lead": "w9:pL"}', encoding="utf-8")
         self.assertEqual(self.notify(self.dir / "good.json"), (["w9:pL"], ""))
+
+    def test_platform_merge_role(self):
+        """TD-ROLES-PLATFORM-MERGE: `--notify platform-merge` prompts w1A:pX3 (fake herdr, nothing sent)."""
+        self.assertEqual(self.REPO["platform-merge"], "w1A:pX3")
+        self.assertEqual(self.notify(None, "platform-merge"), (["w1A:pX3"], ""))
+        self.assertEqual(self.notify(None, "platform"), ([self.REPO["platform"]], ""))
 
     def test_bad_file(self):
         files = {"missing": None, "cut": b"{", "bytes": bytes([255, 254, 0]), "list": b"[]", "no-key": b"{}",

@@ -29,4 +29,4 @@ Windows 版還不能登入，也不能播放加密內容。
 五、注意
 - 只裝在自己的電腦。不要公開散布。
 - 要移除時，刪除解壓縮的資料夾與上面的資料夾。
-GitHub 上的完整安裝說明：https://github.com/wusung/omniplay/blob/main/docs/platforms/windows/install.md
+GitHub 上的完整安裝說明：https://github.com/omniplay-player/omniplay/blob/main/docs/platforms/windows/install.md

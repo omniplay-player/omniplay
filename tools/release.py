@@ -490,9 +490,43 @@ def rc_dir(rc):
     die(f"rc {rc} is not installed in {tilde(INSTALL)}")
 
 
+def tag_triggered(commit):
+    """True when build.yml at `commit` runs on a push of v* tags (on: push: tags). A commit that
+    predates it never gets a CI artifact, and `gh workflow run --ref <tag>` cannot help."""
+    r = subprocess.run(["git", "show", f"{commit}:.github/workflows/build.yml"], cwd=ROOT, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        return False
+    lines = [l.split("#")[0].rstrip() for l in r.stdout.splitlines()]
+
+    def indent(l):
+        return len(l) - len(l.lstrip())
+
+    def block(name, start, end, base):
+        """Range of the lines under key `name` (indent >= base) inside lines[start:end]."""
+        for i in range(start, end):
+            if lines[i].strip().startswith(name + ":") and indent(lines[i]) >= base:
+                k = i + 1
+                while k < end and (not lines[k].strip() or indent(lines[k]) > indent(lines[i])):
+                    k += 1
+                return i, k
+        return None
+    top = block("on", 0, len(lines), 0)
+    if not top or indent(lines[top[0]]) != 0:
+        return False
+    push = block("push", top[0] + 1, top[1], 1)
+    if not push:
+        return False
+    body = "\n".join(lines[push[0] + 1:push[1]])
+    return re.search(r"^\s*tags:", body, re.M) is not None and re.search(r"""['"]?v\*['"]?""", body) is not None
+
+
 def windows_assets(v, commit, out):
     """Fetch the Windows exe and zip built by CI for `commit`; write omniplay-windows-<v>.exe/.zip
-    and SHA256SUMS into `out`. Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE)."""
+    and SHA256SUMS into `out`. Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE).
+    A commit whose build.yml has no v* tag trigger gets no Windows files (TD-RELEASE-WIN-LEGACY)."""
+    if not tag_triggered(commit):
+        print(f"windows assets skipped: v{v} predates tag-triggered CI")
+        return [], []
     fix = f"fix: gh workflow run build.yml --ref v{v}-rc.N (rc tag), wait for success, run promote again"
     names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
     if not PUBLISH:

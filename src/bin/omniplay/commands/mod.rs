@@ -22,7 +22,7 @@ type Run = fn(&[String]) -> Result<()>;
 /// User commands: first part of the help (REQ-CLI-010, 050). No command opens `browse`.
 const USER: &[(&str, Run, &str)] = &[
     ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (same as no command)"),
-    ("login", login::run, "<service> [--from-browser]  log in (services: netflix, disney; disney --from-browser: paste the web refresh token)"),
+    ("login", login::run, "<service> [--cdp <host:port> | --from-browser]  log in (services: netflix, disney; disney opens a browser window, --cdp: a running Chrome; --from-browser: paste the web refresh token)"),
     ("play", play::run, "<url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)"),
 ];
 

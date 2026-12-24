@@ -2,6 +2,54 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.19.0
+
+Netflix 有節目、電影頁與通知鈴。Disney+ 的登入換新改走 MyDisney，從首頁播放不再失敗。Windows 版可以播放 Netflix。
+
+### 選片畫面
+
+- 頂端列的節目、電影頁（Netflix）。頁首的類型選單照網頁版的類型清單，選類型後開類型頁（UX-NAV-GENRE）。
+- 通知鈴（只有 Netflix）：頂端列的鈴顯示未讀數，打開後列出服務的通知（UX-NOTIFY）。
+- 按預覽卡的展開鈕開詳細頁時，預覽卡從原位置放大成詳細頁。關閉時反向。Disney+ 用同一個介面（UX-DETAIL-ANIM）。
+
+### 播放
+
+- Disney+ 從首頁卡片播放不再出現 `[play] NoPlayback`（DEF-DSN-NOPLAYBACK）。
+- Disney+ 的預設音軌照網頁版的規則選，不只看主播放清單的 `DEFAULT=YES`。命令列播放也印 `[disney] audio default` 的 log（DSN-AUDIO-PREF）。
+
+### 登入
+
+- Disney+ 用 `--from-browser` 取得的登入資料改用 MyDisney 換新。4xx 判成登入失效。5xx、429、網路錯誤保留登入資料。舊的登入資料照舊可以用，直到重新登入（DEF-DSN-IDENTITY-REFRESH）。
+- Disney+ 換新失敗時，log 印 HTTP 狀態與錯誤碼，不印值（TD-DSN-REFRESH-LOG）。
+
+### Windows
+
+- Windows 版可以播放 Netflix：manifest、PlayReady license、進度回報與 license 釋放（X1-windows-play）。
+- 本版的 GitHub Release 不附 Windows 檔案。Windows 檔案從 v0.20.0 起附上。
+
+### 記錄
+
+- Netflix 播完回首頁的更新請求失敗時，log 印錯誤種類（例如 `kind=parse:<欄位>`），不印回應內容（DEF-HOME-UPDATEPAGE）。
+- 單一檔 WebVTT 字幕印 `X-TIMESTAMP-MAP` 表頭與前 3 句的開始時間，每個字幕檔 1 次，不印字幕文字（TD-VTT-TSMAP-LOG）。
+
+### 開發工具
+
+- hook 擋下參數裡有沒寫成 `${VAR:?}` 的變數的 `rm`，並回覆改寫方式（TD-HOOK-RM-VAR）。
+
+### 已知問題
+
+- Netflix 播完回首頁送的更新請求仍回錯誤（`kind=parse:modifiedPage.sections`）。這時畫面不動，本機更新的進度保留。修正另外排（DEF-HOME-UPDATEPAGE 第 2 步）。
+- Disney+ 有些片因為 `EXT-X-MAP` 超過上限而不能播，v0.20.0 修正（DEF-DSN-EXTXMAP-LIMIT）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋正式版：
+
+- Disney+ 在 browse 執行中重新登入後播放（DEF-DSN-NOPLAYBACK）。rc 驗收時使用者的登入沒有成功，原因在使用者端，不是程式。從首頁播放已驗收。
+- Disney+ 用新的登入資料換新 token 的流程（DEF-DSN-IDENTITY-REFRESH 第 1～5、7 點）。原因同上。第 6、8 點已驗收。
+- Disney+ 預設音軌照設定檔語言選擇（`source=profile`）。rc 驗收時得到 `source=fallback`，判定依據是單元測試與 log 行（DSN-AUDIO-PREF）。
+- 詳細頁轉場動畫的每格間隔（UX-DETAIL-ANIM 第 6 項）。rc 驗收時本機負載過高，不能判定，負載低時重測。其他項目已驗收。
+
 ## v0.18.0
 
 Netflix 詳細頁的演員、導演、編劇、類型與節目性質可以點，開人物頁或類型頁。

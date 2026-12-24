@@ -3418,3 +3418,7 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
 3. #639（TD-CI-MERGE-FLOW）的 `--update`、tree 比對被 merge queue 取代。#639 不合併，關閉 PR；有用的部分（CI 對到 head SHA 的判斷、regress 提示）併進 TD-MERGE-QUEUE。
 4. TD-ORG-PATHS（py）：tools 與文件裡的 `wusung/omniplay` 改成新路徑（範圍見 `wt/lead-build/slot-fill-2.md`）。舊網址轉址期間不急，但要在 TD-MERGE-QUEUE 之前合併。
 5. 合併從現在起恢復（照現在的流程），ruleset 設好前不變。
+
+**決定 191 補充（2026-12-24）：PR 內文不用貼 CI 連結**
+
+#651、#664 都因為「PR 內文缺 CI 連結」被判 FAIL，程式沒有問題，多跑 1 輪退回與重審。CI 結果在 PR 上本來就看得到。改成：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡，內文沒有 CI 連結不算 FAIL（autoflow 第 4.4 節第 2 點）。已開的 issue 驗收若寫了「PR 內文貼 CI」，照這條處理，不用改 issue。

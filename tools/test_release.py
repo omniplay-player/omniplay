@@ -525,11 +525,21 @@ esac
 @LINUX_ONLY
 class WindowsAssets(unittest.TestCase):
     """X1-WIN-RELEASE-EXE: promote fetches the CI exe and zip with a fake gh."""
-    SHA = "a" * 40
+    WORKFLOW = "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n  pull_request:\n"
+
+    def repo(self, workflow):
+        """Temp git repo with one commit holding build.yml; return the commit sha."""
+        d = self.t / "repo"
+        (d / ".github/workflows").mkdir(parents=True)
+        (d / ".github/workflows/build.yml").write_text(workflow)
+        for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
+            subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, check=True, capture_output=True, text=True).stdout.strip()
 
     def setUp(self):
         self.t = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.t, True)
+        self.SHA = self.repo(self.WORKFLOW)
         (self.t / "bin").mkdir()
         (self.t / "bin/gh").write_text(FAKE_GH)
         (self.t / "bin/gh").chmod(0o755)
@@ -540,6 +550,7 @@ class WindowsAssets(unittest.TestCase):
         env = {**self.env, "GH_MODE": mode, "RELEASE_PUBLISH": publish}
         with mock.patch.dict(os.environ, env):
             r = load(self.t / "root")
+            r.ROOT = self.t / "repo"
             out = self.t / "out"
             out.mkdir(exist_ok=True)
             return r.windows_assets("0.5.0", self.SHA, out)
@@ -573,6 +584,20 @@ class WindowsAssets(unittest.TestCase):
         self.assertEqual(files, [])
         self.assertIn("expired", problems[0])
         self.assertIn("gh workflow run build.yml --ref", problems[0])
+
+    def test_no_tag_trigger_skips(self):
+        for wf in ("on:\n  push:\n    branches: [main]\n  pull_request:\n",
+                   "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"):
+            self.SHA = self.repo_again(wf)
+            with self.subTest(wf=wf):
+                (files, problems), out = quiet(self.fetch, "none")
+                self.assertEqual((files, problems), ([], []))
+                self.assertEqual(out, "windows assets skipped: v0.5.0 predates tag-triggered CI\n")
+                self.assertEqual(self.log(), "")
+
+    def repo_again(self, workflow):
+        shutil.rmtree(self.t / "repo")
+        return self.repo(workflow)
 
     def test_publish_off_does_not_call_gh(self):
         files, problems = self.fetch("ok", publish="0")

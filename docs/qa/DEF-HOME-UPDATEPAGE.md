@@ -32,3 +32,24 @@
 
 - 2 次的操作相同。這次的請求成功，回應沒有 `modifiedPage`。
 - 06:28 的錯誤原因不明。可能是一時的錯誤，也可能和當時的首頁資料有關。只有 2 個樣本，不能判斷。
+
+## v0.19.0-rc.4 驗收（最終 rc）
+
+- **版本：** v0.19.0-rc.4
+- **執行檔：** `omniplay-rc`，`omniplay 0.1.0 (043bc511)`。
+- **租約：** RC0190-RC4-NF（Netflix，lead 核准），2026-12-24 20:07。執行 1 次 `tools/nflease.py run -- tools/headless.sh omniplay-rc browse`。
+- **片子：** 《怪奇物語》第 1 季第 3 集 `80077370`。播放前的書籤 `-`，先由 qa 用命令列播 31 秒（TD-VTT-TSMAP-LOG）。這次接著 qa 自己的進度播（lead 核准）。
+- **操作：** 在首頁「請繼續觀賞」第 1 張（`80057281`）開詳細頁，按播放，播約 35 秒，按 `Esc`。
+
+### 結果
+
+| 項目 | 結果 | 判定 |
+|---|---|---|
+| 播放 | `play pick season=1 episode=3 id=80077370 resume=true`，`play start position id=80077370 start_s=31 (bookmark)` | 參考 |
+| 結束 | `play end id=80077370 via=Esc license released report_ms=0 release_ms=366`。沒有 E123 | PASS |
+| 首頁進度 | `[netflix] home progress local pos=62 watched=0 row=moved` | 參考 |
+| UpdatePage 失敗時印錯誤種類 | `[netflix] page update event=exit-player result=error kind=parse:modifiedPage.sections`。只有 1 行 | PASS |
+
+- 這次重現了錯誤，取得 `kind`：回應的 `modifiedPage.sections` 解析失敗。原因的調查不在本任務範圍（第 1 步只到 log）。
+- 第 3 集播後的書籤是 61 秒（`stop position=61`）。之後的正片實測不選這集。
+- **判定：** PASS。

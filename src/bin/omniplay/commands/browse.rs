@@ -255,9 +255,9 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
         let (msl, site) = live_msl(&login)?;
-        let (source, title, ids, intro) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+        let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-        let cfg = omniplay::ui::Config { intro, ..ui_config(&title, audio, opacity) };
+        let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
         Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None })
     })
@@ -616,6 +616,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.set_reminder(id, add)
     }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate()?;
+        self.inner.set_thumb(id, up)
+    }
 }
 
 /// One Netflix login: the cookies, the `Site`, the catalog and the playback `Msl` (made at the
@@ -800,6 +807,13 @@ impl Source for NetflixLogin {
     }
     fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
         Source::set_reminder(self.catalog()?.as_ref(), id, add)
+    }
+    /// No connect, no request, as `list_supported` (UX-RATING-NF).
+    fn thumb_supported(&self) -> bool {
+        true
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        Source::set_thumb(self.catalog()?.as_ref(), id, up)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.

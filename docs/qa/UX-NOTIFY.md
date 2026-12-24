@@ -60,3 +60,56 @@
   - 這次執行把 omniplay 記住的 Disney+ 設定檔切到 #3，已回報 lead。
   - 按鍵操作只有假資料的結果（上面的 (5)）。
 - 2 次執行都沒有 manifest、license、`E123` 的行。
+
+## v0.19.0-rc.4 驗收（最終 rc）：假資料
+
+- **版本：** v0.19.0-rc.4
+- **執行檔：** `omniplay-rc`，`omniplay 0.1.0 (043bc511)`。
+- **判定（假資料）：** PASS。Netflix 實測另外記錄。
+
+### 方式
+
+- 指令：主 tree 的 `tools/headless.sh` 加 `omniplay-rc browse --fake <043bc511 的 tests/fixtures/browse>`。
+- 每次執行都設暫時的 `HOME` 與 XDG 變數，加 `NFVIEW_UI_LAYOUT=1`、`OMNIPLAY_NO_AUDIO=1`。
+- 通知檔用 `NFVIEW_FAKE_NOTIFICATIONS` 指定（假資料目錄中的檔名）：預設 `notifications.json`（3 則未讀）、`notifications-9.json`、`notifications-read.json`、`none.json`（不存在）。
+- 鈴：`bell=1010,18,44,44`。清單：`panel=654,68,400,264`，每則高 88。
+
+### 結果
+
+| 項目 | 結果 | 判定 |
+|---|---|---|
+| (1) 點，沒有數字 | `layout notify bell=1010,18,44,44 dot=true count=3`，`notify count=3 unread=3`。截圖：鈴的右上角有 1 個白點，沒有數字 | PASS |
+| (2) 滑鼠停在鈴上 | 3.500 秒移到鈴上，3.684 秒 `notify open via=hover count=3`（0.184 秒）。截圖的 3 則和假資料相同：圖、標題、內文，各最多 2 行，超過用「…」，右側有未讀的點 | PASS |
+| (2) 移開後點鈴 | 移開後 `notify close via=leave`。點鈴：`nav=notify via=click`，`notify open via=click count=3` | PASS |
+| (3) 開啟清單不送請求 | 開啟到點選之間，log 沒有 `request` 的行 | PASS |
+| (4) 9 則可以捲到最後 | `panel=654,68,400,528 rows=9`。滾輪 15 格後，截圖看得到第 4～9 則，最後 1 則完整顯示 | PASS |
+| (5) 只用按鍵 | 從首頁按 `↑` 2 次、`→` 6 次到 `focus bar=notify`。`Enter`：`notify open via=enter`。`↓`：`notify focus index=0`，截圖第 1 則有白色焦點框。`Esc`：`notify close via=esc` | PASS |
+| (5) 按鍵開詳細頁 | 再按 `Enter`、`↓`、`Enter`：`notify click index=0 via=enter open=details`，同一刻 `page=details open id=81000` | PASS |
+| (6) 都已讀 | `dot=false count=3`，`notify count=3 unread=0` | PASS |
+| (6) 沒有通知資料 | log 沒有 `notify` 的行，`shown=` 沒有 `notify` | PASS |
+| (7) 點沒有 `titleId` 的那則 | `notify click index=2 via=click open=none`。截圖：清單保持開啟，畫面不變。log 沒有請求 | PASS |
+| (7) 點有 `titleId` 的那則 | `notify click index=0 via=click open=details`，`notify close via=pick`，`page=details open id=81000` | PASS |
+| (7) 沒有「已讀」請求 | 點選後只有詳細頁自己的請求（`page=details similars request id=81000`） | PASS |
+| 圖示 | 截圖的鈴是白色線條的中性圖示，頂端列沒有服務的圖示與配色 | PASS |
+| log 只印數量 | log 沒有通知的標題文字與 id（搜尋「測試通知」與 `81001`：0 筆） | PASS |
+
+- (4) 滾輪 3 格時看到第 2～8 則，6 格時第 9 則下緣還在清單外。15 格後到底。main 的驗收是 3 格到底。執行時主機 load 約 85～100，捲動的動畫可能還沒跑完 [不確定]。
+- 截圖只存在 qa 的暫存目錄，沒有進 repo。
+
+## v0.19.0-rc.4 驗收（最終 rc）：Netflix 實測
+
+- **版本：** v0.19.0-rc.4
+- **執行檔：** `omniplay-rc`，`omniplay 0.1.0 (043bc511)`。
+- **租約：** RC0190-RC4-NF（Netflix，lead 核准），2026-12-24 19:48。執行 1 次 `tools/nflease.py run`，不播放。log 寫檔前過濾，沒有截圖。
+- **設定檔：** Netflix #2、Disney+ #2 in use，沒有設定檔選單。
+
+| 項目 | 結果 | 判定 |
+|---|---|---|
+| 通知資料 | `notify count=9 unread=1`。頂端列有鈴（`shown=…,notify,…`），`bell=1010,18,44,44 dot=true count=9` | PASS |
+| 滑鼠停在鈴上 | 6.004 秒移到鈴上，6.176 秒 `notify open via=hover count=9`。`panel=654,68,400,528 rows=9` | PASS |
+| 點鈴 | `notify open via=click count=9 stay` | PASS |
+| 開清單不送請求 | 開啟到點選之間，log 沒有 `request` 的行 | PASS |
+| 點第 1 則 | `notify click index=0 via=click open=details`，同一刻 `page=details open id=83030819`，0.201 秒 `ready` | PASS |
+
+- log 沒有 manifest、license、`E123` 的行。
+- **判定：** PASS。假資料也 PASS（上一節）。按鍵操作只用假資料驗過，和 main 的驗收相同。

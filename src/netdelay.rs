@@ -220,6 +220,15 @@ impl Source for Delayed {
         self.gate("list");
         self.inner.set_reminder(id, add)
     }
+    /// No request: no delay.
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    /// A catalog request (UX-RATING-NF): delayed as the others (op `thumb`).
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate("thumb");
+        self.inner.set_thumb(id, up)
+    }
 }
 
 #[cfg(test)]
@@ -317,7 +326,7 @@ mod tests {
     }
 
     fn similar() -> crate::catalog::Similar {
-        let item = TitleRef { id: "8".into(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: Some(7620), bookmark_s: None };
+        let item = TitleRef { id: "8".into(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: Some(7620), bookmark_s: None, logo: None };
         crate::catalog::Similar { item, facts: Default::default(), synopsis: None }
     }
 

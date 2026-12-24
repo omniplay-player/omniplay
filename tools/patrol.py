@@ -98,7 +98,7 @@ def backlog_pending(held):
 
 def issue_flags():
     flags = {}  # label -> [(number, TaskID)]
-    r = subprocess.run(["gh", "issue", "list", "-R", "wusung/omniplay", "--state", "open", "--limit", "200",
+    r = subprocess.run(["gh", "issue", "list", "-R", "omniplay-player/omniplay", "--state", "open", "--limit", "200",
                         "--json", "number,title,labels"], capture_output=True, **UTF8)
     for i in (json.loads(r.stdout) if r.returncode == 0 else []):
         m = re.match(r"\[([^\]]+)\]", i["title"])

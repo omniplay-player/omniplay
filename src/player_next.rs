@@ -902,17 +902,17 @@ mod tests {
     /// state stays; with the panel closed `Enter` skips to the intro end (40 s).
     #[test]
     fn skip_waits_for_the_panel() {
-        use crate::player_skip::{enter_skips, SkipChange, SkipState};
+        use crate::player_skip::{enter_skips, SkipChange, SkipKind, SkipState};
         let mut n = NextState::new(eps(4, 0, false));
-        let mut s = SkipState::new(Some((10, 40)));
-        assert_eq!(s.update(Some(12.0)), Some(SkipChange::Show));
+        let mut s = SkipState::new(Some((10, 40)), None);
+        assert_eq!(s.update(Some(12.0)), Some((SkipKind::Intro, SkipChange::Show)));
         n.panel = Some((0, false));
-        assert!(!enter_skips(s.shown(), n.overlay_open()), "panel open: Enter goes to the panel");
+        assert!(!enter_skips(s.shown().is_some(), n.overlay_open()), "panel open: Enter goes to the panel");
         assert_eq!(s.update(Some(13.0)), None);
-        assert!(s.shown(), "state unchanged");
+        assert!(s.shown().is_some(), "state unchanged");
         n.panel = None;
-        assert!(enter_skips(s.shown(), n.overlay_open()), "panel closed: the button shows again");
-        assert_eq!(s.skip(), Some(40));
-        assert!(!s.shown());
+        assert!(enter_skips(s.shown().is_some(), n.overlay_open()), "panel closed: the button shows again");
+        assert_eq!(s.skip(), Some((SkipKind::Intro, 40)));
+        assert!(s.shown().is_none());
     }
 }

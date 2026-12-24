@@ -711,6 +711,7 @@ impl Source for DisneyCatalog {
             bookmark_s: if show { None } else { bookmark(page.pointer("/personalization/userState/progress"), runtime_s) },
             credits_offset_s: None,
             intro_s: None,
+            recap_s: None,
             request_id: None,
             track_id: None,
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
@@ -766,6 +767,7 @@ impl Source for DisneyCatalog {
                     bookmark_s: None,
                     credits_offset_s: None,
                     intro_s: None,
+                    recap_s: None,
                     still: image(v, &["thumbnail", "tile"], "1.78", POSTER),
                     // **[不確定]** the episode's `visuals.description`, as for a title (UX-DETAILS).
                     synopsis: description(Some(v)),
@@ -1082,6 +1084,7 @@ pub(crate) fn title_ref(v: &Value) -> Option<TitleRef> {
         runtime_s,
         // REQ-DSN-041 (3): the item's own progress ("continue watching"), no other request.
         bookmark_s: bookmark(v.pointer("/personalization/userState/progress"), runtime_s),
+        logo: None,
     })
 }
 

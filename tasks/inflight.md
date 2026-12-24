@@ -28,7 +28,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
 | 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | platform 退回（照 lead 決定修改）；swe-294 要等 #647（PR #650）合併後合併 main 再修，屆時 coordinator --resume 開回 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
-| 本機 | w1A:pWP（待關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | 已開 PR，待 platform 審查（實機更新由 win-lead 在下個正式版後驗） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
+| 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | 已開 PR，待 platform 審查（實機更新由 win-lead 在下個正式版後驗） | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
 | 本機 | w1A:pX1 | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | — | 執行中（cargo） | 86918da6-5023-4058-a665-0c991411d3c7 |

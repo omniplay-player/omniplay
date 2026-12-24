@@ -58,6 +58,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-336 | Y-PLAY-SABR | #703 | #707 | 已更新（ProviderGuard 關未接手的 provider；track 各自關閉），待 platform 重審；regress 由 platform-merge 跑 | aa726a31-b2a5-4492-8b34-20b073e3d0cd |
 | 本機 | （已關） | swe-337 | Y-PLAY | #702 | #708 | 已更新（PLAYER_JS_URL 由輔助程序交回，刪 iframe_api），待 platform 審查；讀真網頁由 qa 實測 | 6ff5a16c-5ff8-465f-90b7-6752e63f8c9b |
 | 本機 | （已關） | swe-338 | DEF-CARD-RELOGIN-LATE | #704 | #710 | CI 修正已推（既有測試 2 處沒設展開中卡片，斷言未放寬），待 platform 審查 | 09a999f9-9a58-4f6a-accc-362dece8a58e |
-| 本機 | （已關） | swe-339 | Y-CATALOG | #700 | #711 | 已開 PR，待 platform 審查（基底 Y-LOGIN；browse.rs 只加 1 個 match 分支；播放清單 browseId 暫用猜測值，待 T 觀察） | 1b6f2347-1df8-400a-a076-6a54001b5c41 |
+| 本機 | `w1A:pYX` | swe-339 | Y-CATALOG | #700 | #711 | CI 失敗退回（windows 編譯：測試用 unix 權限），review 未開，platform 已 --resume | 1b6f2347-1df8-400a-a076-6a54001b5c41 |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

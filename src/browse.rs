@@ -6280,7 +6280,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                winstate: Some(crate::window_state::Tracker::new(&win, crate::settings::file())),
+                winstate: Some({
+                    let t = crate::window_state::Tracker::new(&win, crate::settings::file());
+                    t.register();
+                    t
+                }),
                 // Each home loads once the profile of its service is set (P2).
                 model,
                 loader,

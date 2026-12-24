@@ -10,6 +10,7 @@ use crate::settings::Settings;
 use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// `settings.json` key of the window state.
@@ -408,14 +409,59 @@ impl Snapshot {
     }
 }
 
-/// Keeps the state of both screens, says when to write.
-pub struct Tracker {
+/// The state of both screens and its delayed write. One per process (see `Tracker::register`):
+/// the tracker and `record_player_fullscreen` change this one copy, and each write is of all of
+/// it, so neither overwrites the change of the other.
+struct Core {
     ws: WindowState,
     path: PathBuf,
     off: bool,
     debounce: Debounce,
     /// The screen of the last change, for the save line.
     dirty: Which,
+}
+
+impl Core {
+    fn write_now(&mut self) -> bool {
+        if self.off {
+            return false;
+        }
+        if let Some(s) = self.ws.get(self.dirty) {
+            eprintln!("[ui] window save screen={} state={} size={}x{} pos={}", self.dirty.as_str(), s.state.as_str(), s.w, s.h, s.pos_text());
+        }
+        match write(&self.path, &self.ws) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("[ui] window save failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// The player went to fullscreen or back: only its state changes. Written at once.
+    #[cfg(any(windows, test))]
+    fn record_player(&mut self, fullscreen: bool) {
+        if self.off {
+            return;
+        }
+        self.ws.slot(Which::Player).state = if fullscreen { State::Fullscreen } else { State::Normal };
+        self.dirty = Which::Player;
+        self.debounce.clear();
+        self.write_now();
+    }
+}
+
+/// The core of the tracker of the browse window, for `record_player_fullscreen`.
+static ACTIVE: Mutex<Option<Arc<Mutex<Core>>>> = Mutex::new(None);
+
+fn lock(c: &Mutex<Core>) -> MutexGuard<'_, Core> {
+    c.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the state of both screens, says when to write.
+pub struct Tracker {
+    /// The one copy of the state of this process, shared with `record_player_fullscreen`.
+    core: Arc<Mutex<Core>>,
     cur: Which,
     /// The first snapshot of the screen: a change is a difference from it.
     baseline: Option<Snapshot>,
@@ -430,11 +476,7 @@ const SETTLE_MAX: Duration = Duration::from_millis(1500);
 impl Tracker {
     pub fn new(start: &Startup, path: PathBuf) -> Tracker {
         Tracker {
-            ws: start.state,
-            path,
-            off: start.off,
-            debounce: Debounce::new(WRITE_DELAY),
-            dirty: Which::Browse,
+            core: Arc::new(Mutex::new(Core { ws: start.state, path, off: start.off, debounce: Debounce::new(WRITE_DELAY), dirty: Which::Browse })),
             cur: Which::Browse,
             baseline: None,
             settling: None,
@@ -442,14 +484,20 @@ impl Tracker {
         }
     }
 
-    pub fn state(&self) -> &WindowState {
-        &self.ws
+    /// Make this the tracker `record_player_fullscreen` changes. Call once for the browse window.
+    pub fn register(&self) {
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.core.clone());
+    }
+
+    pub fn state(&self) -> WindowState {
+        lock(&self.core).ws
     }
 
     /// Take the snapshot of a frame. True when the state changed (a write is waiting).
     /// Minimized frames are not recorded: the state before the minimize stays (REQ-UX-096).
     pub fn observe(&mut self, which: Which, snap: Snapshot, now: Instant) -> bool {
-        if self.off || snap.minimized || which != self.cur {
+        let mut core = lock(&self.core);
+        if core.off || snap.minimized || which != self.cur {
             return false;
         }
         if let Some((want, since)) = self.settling {
@@ -468,7 +516,7 @@ impl Tracker {
             return false;
         }
         self.baseline = Some(snap);
-        let slot = self.ws.slot(which);
+        let slot = core.ws.slot(which);
         let before = *slot;
         slot.state = snap.state();
         if snap.state() == State::Normal {
@@ -484,37 +532,23 @@ impl Tracker {
         if *slot == before {
             return false;
         }
-        self.dirty = which;
-        self.debounce.touch(now);
+        core.dirty = which;
+        core.debounce.touch(now);
         true
     }
 
     /// Write when the changes have stopped. Returns true when it wrote.
     pub fn write_due(&mut self, now: Instant) -> bool {
-        if self.debounce.poll(now) { self.write_now() } else { false }
+        let mut core = lock(&self.core);
+        if core.debounce.poll(now) { core.write_now() } else { false }
     }
 
     /// Write a waiting change now (the window closes).
     pub fn flush(&mut self) {
-        if self.debounce.pending() {
-            self.debounce.clear();
-            self.write_now();
-        }
-    }
-
-    fn write_now(&mut self) -> bool {
-        if self.off {
-            return false;
-        }
-        if let Some(s) = self.ws.get(self.dirty) {
-            eprintln!("[ui] window save screen={} state={} size={}x{} pos={}", self.dirty.as_str(), s.state.as_str(), s.w, s.h, s.pos_text());
-        }
-        match write(&self.path, &self.ws) {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("[ui] window save failed: {e}");
-                false
-            }
+        let mut core = lock(&self.core);
+        if core.debounce.pending() {
+            core.debounce.clear();
+            core.write_now();
         }
     }
 
@@ -524,10 +558,12 @@ impl Tracker {
         self.cur = to;
         self.baseline = None;
         self.settling = None;
-        if self.off {
+        let core = lock(&self.core);
+        if core.off {
             return None;
         }
-        let s = *self.ws.get(to)?;
+        let s = *core.ws.get(to)?;
+        drop(core);
         let s = place_screen(s, &self.monitors);
         log_restore(to, &s, Source::Settings);
         self.settling = Some((s, now));
@@ -536,7 +572,7 @@ impl Tracker {
 
     /// One frame: switch when the screen changed, then observe and write.
     pub fn frame(&mut self, ctx: &eframe::egui::Context, which: Which, now: Instant) {
-        if self.off {
+        if lock(&self.core).off {
             return;
         }
         if which != self.cur
@@ -556,7 +592,8 @@ impl Tracker {
         });
         self.observe(which, snap, now);
         self.write_due(now);
-        if let Some(d) = self.debounce.remaining(now) {
+        let left = lock(&self.core).debounce.remaining(now);
+        if let Some(d) = left {
             ctx.request_repaint_after(d);
         }
     }
@@ -594,17 +631,13 @@ pub fn apply(ctx: &eframe::egui::Context, s: &Screen) {
 }
 
 /// The player (a window of the platform, not egui) went to `fullscreen` or back: record it for
-/// the player screen. Only the state; the normal size and position stay.
+/// the player screen in the state of the browse window. Only the state; the normal size and
+/// position stay.
 #[cfg(windows)]
 pub fn record_player_fullscreen(on: bool) {
-    if env_size_set() {
-        return;
-    }
-    let path = crate::settings::file();
-    let (mut ws, _) = read(&path);
-    ws.slot(Which::Player).state = if on { State::Fullscreen } else { State::Normal };
-    if let Err(e) = write(&path, &ws) {
-        eprintln!("[ui] window save failed: {e}");
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(core) = active {
+        lock(&core).record_player(on);
     }
 }
 
@@ -719,13 +752,13 @@ mod tests {
         let mut t = tracker(tmp("min"));
         t.observe(Which::Browse, snap(1000.0, 700.0), t0);
         assert!(t.observe(Which::Browse, snap(1100.0, 700.0), t0));
-        let kept = *t.state();
+        let kept = t.state();
         let mut m = snap(160.0, 30.0);
         m.minimized = true;
         assert!(!t.observe(Which::Browse, m, t0));
         m.fullscreen = true;
         assert!(!t.observe(Which::Browse, m, t0));
-        assert_eq!(*t.state(), kept);
+        assert_eq!(t.state(), kept);
         assert_eq!(t.state().browse.state, State::Normal);
         assert_eq!((t.state().browse.w, t.state().browse.h), (1100, 700));
     }
@@ -847,6 +880,25 @@ mod tests {
         t.flush();
         assert_eq!(read(&p).0.browse.w, 1200);
         t.flush();
+    }
+
+    /// The player records fullscreen in the same state: a later write of the tracker keeps it.
+    #[test]
+    fn player_record_survives_tracker_write() {
+        let p = tmp("rec");
+        let t0 = Instant::now();
+        let mut t = tracker(p.clone());
+        lock(&t.core).record_player(true);
+        assert_eq!(read(&p).0.player.unwrap().state, State::Fullscreen);
+        t.observe(Which::Browse, snap(1000.0, 700.0), t0);
+        assert!(t.observe(Which::Browse, snap(1100.0, 700.0), t0));
+        assert!(t.write_due(t0 + Duration::from_secs(1)));
+        let ws = read(&p).0;
+        assert_eq!(ws.player.unwrap().state, State::Fullscreen);
+        assert_eq!(ws.browse.w, 1100);
+        lock(&t.core).record_player(false);
+        t.flush();
+        assert_eq!(read(&p).0.player.unwrap().state, State::Normal);
     }
 
     fn mon(x: i32, y: i32, w: i32, h: i32, primary: bool) -> Monitor {

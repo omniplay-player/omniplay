@@ -38,7 +38,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
 | 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
 | 24 | X1-WIN-PKG | swe | Merged（133bce37） | #624 | — |
-| 25 | X1-WIN-INSTALL-DOC | py | ready（基底 `origin/main`，X1-WIN-PKG 已合併） | #638 | #624 |
+| 25 | X1-WIN-INSTALL-DOC | py | 進行中（swe-292，py，基底 origin/X1-WIN-PKG，已在 main 133bce37） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | 進行中（swe-291，py，基底 origin/X1-WIN-PKG） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |

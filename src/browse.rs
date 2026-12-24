@@ -588,6 +588,17 @@ impl FakeSource {
                         // UX-REMIND: `"playable": false` is a title not out yet; `"in_remind_list"`.
                         playable: t.get("playable").and_then(Value::as_bool),
                         in_remind_list: t.get("in_remind_list").and_then(Value::as_bool),
+                        // UX-DETAIL-DSN: `"credits": [{"heading", "names"}]`.
+                        credit_groups: t
+                            .get("credits")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|g| {
+                                let names = g.get("names")?.as_array()?.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+                                Some(crate::catalog::CreditGroup { heading: g.get("heading")?.as_str()?.to_string(), names })
+                            })
+                            .collect(),
                     })
                 },
             };

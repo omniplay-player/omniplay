@@ -34,3 +34,4 @@
 - 2026-12-24 qa v0.18.0-rc.2（b903d2fb，`wt/lead-build/qa-rc0180-rc2.md`）：UX-DETAIL-LINKS、DEF-GENRE-CATEGORYID 都 FAIL。節目性質篩選與 `categoryId` 取得 PASS；類型頁的 `GetBrowsePage` 回 `BAD_REQUEST`。pm 判定 2 個都 Redo，等 lead 的修正，合併到 main 後 pick，出 rc.3。0.19.0 切線也等 v0.18.0 promote。
 - 2026-12-24 lead：rc.3 的 Netflix 類型頁重測，同一次租約也做 UX-NAV-GENRE 的 (8)（節目頁、電影頁）。UX-NAV-GENRE 不在 `release/v0.18.0`，(8) 用 main 的執行檔（含 #558），寫在 `docs/qa/UX-NAV-GENRE.md`，不影響 v0.18.0 的判定。
 - 2026-12-24 v0.18.0-rc.3 出版（b5411412，報告 0ba37fdc），pick DEF-GENRE-CATEGORYID-R2。qa 用 omniplay-rc 驗收 UX-DETAIL-LINKS（Netflix 類型頁、節目性質頁）與 DEF-GENRE-CATEGORYID，2 份報告都要有 `**版本：** v0.18.0-rc.3`。同一次租約用 main 的執行檔做 UX-NAV-GENRE (8)。不播放。
+- 2026-12-24 qa v0.18.0-rc.3（5e602af1）：UX-DETAIL-LINKS、DEF-GENRE-CATEGORYID PASS，2 份報告都有 rc.3 版本行。pm 判定 2 個都 Done，寫 changelog 的 v0.18.0 段落，交 platform 在 `b5411412` promote。UX-NAV-GENRE (8)（main）FAIL，是 0.19.0 的任務，不影響 v0.18.0。

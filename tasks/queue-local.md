@@ -15,6 +15,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | blocked: 和 #591 改同檔，DEF-DSN-EXTXMAP-LIMIT 合併後派 | #592 | #591 |
 | 10 | UX-RATING-NF | swe | ready | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | ready（不佔 cargo 名額） | #598 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -22,3 +23,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：backlog 沒有 `py` 角色（只改 Python 或文件）的 Pending 任務，py 名額先空著。有新的工具或文件任務時補進來。
 2026-12-24 lead 開 issue：DEF-DSN-EXTXMAP-LIMIT #591、DEF-PLAY-ERRMSG-CAUSE #592（改同檔，先後派）。pm 排序：#591 排第 1 個 ready。
 2026-12-24 lead 決定 185：TD-DEV-PROFILE-SIZE #596（`Cargo.toml` 縮小 dev profile 的 debug info），排在 ready 的最前面。
+2026-12-24 lead：新 py 任務 TD-AGENTCLOSE-FAILHEAD #598（`tools/agent_close.py` 的缺口），內文已齊，ready。

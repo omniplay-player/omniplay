@@ -437,9 +437,9 @@ impl Model {
 
 /// The space under the heading line of the grid page, so that an open card of the first line
 /// (`CARD_SCALE` times the size of the tile, centred on it) does not cover the 2 buttons: it
-/// grows `(CARD_SCALE - 1) / 2` of the tile height up. `line_h` is the height of a line of the grid.
+/// grows `(CARD_SCALE - 1) / 2` of the tile height up. `line_h` is the height of a line of the grid (`HomeState::grid_h`).
 pub fn head_gap(line_h: f32) -> f32 {
-    (line_h - crate::theme::lang_grid::LINE_GAP) * (crate::browse_home::CARD_SCALE - 1.0) / 2.0 + 4.0
+    (line_h - crate::theme::grid::ROW_GAP) * (crate::browse_home::CARD_SCALE - 1.0) / 2.0 + 4.0
 }
 
 // ---------------------------------------------------------------------------------------------

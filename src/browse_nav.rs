@@ -71,7 +71,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, head: Default::default() }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default() }
 }
 
 impl Model {
@@ -435,9 +435,13 @@ mod tests {
         settle(&mut m, &srcs, t);
         assert_eq!(m.nav.tab, Some(NavPage::Shows));
         assert_eq!(m.home.sections.iter().map(|s| s.service).collect::<Vec<_>>(), [ServiceId::Netflix, ServiceId::Disney]);
-        let mut want: Vec<(ServiceId, String)> = file_rows("page-shows.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
-        want.extend(file_rows("disney-page-shows.json").into_iter().map(|n| (ServiceId::Disney, n)));
-        assert_eq!(row_names(&m), want);
+        let want: Vec<(ServiceId, String)> = file_rows("page-shows.json").into_iter().map(|n| (ServiceId::Netflix, n)).collect();
+        // The Disney+ 影集 page is a grid page (UX-NAV-DSN-GRID): lines of cards with no title,
+        // 7 cards in the first tab of the fake.
+        let (netflix, disney): (Vec<_>, Vec<_>) = row_names(&m).into_iter().partition(|(s, _)| *s == ServiceId::Netflix);
+        assert_eq!(netflix, want);
+        assert_eq!(disney.len(), 7usize.div_ceil(m.home.vis_cols));
+        assert!(disney.iter().all(|(_, n)| n.is_empty()));
         // Only the Netflix fake has 按照語言瀏覽: one section.
         m.open_page(NavPage::Languages, t);
         settle(&mut m, &srcs, t);
@@ -452,7 +456,8 @@ mod tests {
         assert_eq!(row_names(&m), home);
         m.open_page(NavPage::Shows, t);
         assert!(m.out.is_empty());
-        assert_eq!(row_names(&m), want);
+        assert_eq!(row_names(&m).into_iter().filter(|(s, _)| *s == ServiceId::Netflix).collect::<Vec<_>>(), want);
+        assert_eq!(row_names(&m).len(), want.len() + 7usize.div_ceil(m.home.vis_cols));
     }
 
     #[test]
@@ -497,7 +502,8 @@ mod tests {
             m.apply(Done { job, pgen, reply }, t);
         }
         assert_eq!(m.nav.tab, Some(NavPage::Movies));
-        assert_eq!(row_names(&m).len(), file_rows("page-movies.json").len() + file_rows("disney-page-movies.json").len());
+        // The Netflix rows, and the lines of the 31 cards of the first tab of the Disney+ grid.
+        assert_eq!(row_names(&m).len(), file_rows("page-movies.json").len() + 31usize.div_ceil(m.home.vis_cols));
         assert!(m.home_tab().sections.iter().all(|s| s.load == Load::Ready));
         assert!(!m.home_tab().rows.is_empty());
     }

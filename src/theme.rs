@@ -872,13 +872,24 @@ pub mod lang_grid {
     pub const BTN_SPACE: f32 = 12.0;
     /// The width of the language button (the names are up to 6 characters).
     pub const LANGUAGE_BTN_W: f32 = 168.0;
-    /// The space under a line of cards, in a grid without row titles. A row of the home view has
-    /// `home::ROW_GAP`.
-    pub const LINE_GAP: f32 = 20.0;
-    /// The page height of a line of the grid: the card and `LINE_GAP`.
-    pub const fn line_h(w: f32) -> f32 {
-        super::home::card_w(w) * 9.0 / 16.0 + LINE_GAP
-    }
+}
+
+/// The grid pages of Disney+ (UX-NAV-DSN-GRID, `docs/design/UX-NAV-DSN-GRID.md` section 3): the
+/// tab bar over the cards, and the space between the card lines.
+pub mod grid {
+    /// The line of the tab bar: the tabs, and the space under them.
+    pub const TABS_H: f32 = 56.0;
+    /// A tab: height, space left and right of its label, space between two tabs, label font.
+    pub const TAB_H: f32 = 36.0;
+    pub const TAB_PAD_X: f32 = 18.0;
+    pub const TAB_GAP: f32 = 8.0;
+    pub const FONT_TAB: f32 = 16.0;
+    /// The scroll buttons at the two ends of the bar when the tabs do not fit.
+    pub const ARROW_W: f32 = 32.0;
+    /// A click on a scroll button moves the tabs by this much.
+    pub const ARROW_STEP: f32 = 240.0;
+    /// The space under a line of cards (a home row has `ROW_GAP`, the title and its gap).
+    pub const ROW_GAP: f32 = 16.0;
 }
 
 /// The person page (UX-DETAIL-LINKS, `docs/design/UX-DETAIL-LINKS.md` 3).

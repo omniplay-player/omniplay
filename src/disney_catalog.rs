@@ -403,11 +403,17 @@ impl DisneyCatalog {
     /// The URL of endpoint `name`: template parameters `{x}` from the session and `args`, then
     /// `query` appended. A parameter without a value is an error (the URL would be wrong).
     fn url(&self, name: &str, args: &[(&str, &str)], query: &[(&str, String)]) -> Res<String> {
+        self.url_with(EXPLORE_VERSION, name, args, query)
+    }
+
+    /// `url` with `{version}` of `version` (the grid pages use `disney_grid::VERSION`, lead
+    /// decision 179 point 1).
+    pub(crate) fn url_with(&self, version: &str, name: &str, args: &[(&str, &str)], query: &[(&str, String)]) -> Res<String> {
         let href = self.endpoints.get(name).ok_or_else(|| CatalogError::Api(format!("{name}: endpoint not configured")))?;
         let s = &self.session();
         let maturity = s.implied_maturity_rating.unwrap_or(DEFAULT_MATURITY).to_string();
         let fixed = [
-            ("version", EXPLORE_VERSION),
+            ("version", version),
             ("apiVersion", API_VERSION),
             ("region", s.region.as_deref().unwrap_or(DEFAULT_REGION)),
             ("impliedMaturityRating", maturity.as_str()),
@@ -431,7 +437,7 @@ impl DisneyCatalog {
     }
 
     /// GET `url`; returns the `data` object. Connection errors are retried 3 times.
-    fn get(&self, what: &str, url: &str) -> Res<Value> {
+    pub(crate) fn get(&self, what: &str, url: &str) -> Res<Value> {
         let (code, body) = self.send(what, url, None, &self.retry)?;
         match code {
             200 => parse_data(what, &body),
@@ -585,6 +591,18 @@ impl DisneyCatalog {
         Ok((set, page))
     }
 
+    /// The page id of deeplink `ref_id`: `getDeeplink`, then the `pageId` of its `browse` action.
+    pub(crate) fn deeplink_page_id(&self, ref_id: &str) -> Res<String> {
+        let q = [("refId", ref_id.to_string()), ("refIdType", "deeplinkId".to_string()), ("action", "browse".to_string())];
+        let link = self.get("getDeeplink", &self.url("getDeeplink", &[], &q)?)?;
+        link.pointer("/deeplink/actions")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|x| str_at(x, "/type") == Some("browse")))
+            .and_then(|x| str_at(x, "/pageId"))
+            .map(str::to_string)
+            .ok_or_else(|| CatalogError::Parse("getDeeplink: no browse pageId".into()))
+    }
+
     /// A browse page by its deeplink `ref_id` (the home: `home`; the top bar pages:
     /// `page_ref`): `getDeeplink` gives the page id, `getPage` its rows. Hero and brand rows are
     /// left out (as the reference implementation), and so are empty rows. The rows are those of
@@ -601,15 +619,7 @@ impl DisneyCatalog {
             let st = self.profile_state();
             (st.switches, st.active.clone())
         };
-        let q = [("refId", ref_id.to_string()), ("refIdType", "deeplinkId".to_string()), ("action", "browse".to_string())];
-        let link = self.get("getDeeplink", &self.url("getDeeplink", &[], &q)?)?;
-        let page_id = link
-            .pointer("/deeplink/actions")
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().find(|x| str_at(x, "/type") == Some("browse")))
-            .and_then(|x| str_at(x, "/pageId"))
-            .ok_or_else(|| CatalogError::Parse("getDeeplink: no browse pageId".into()))?
-            .to_string();
+        let page_id = self.deeplink_page_id(ref_id)?;
         let q = [
             ("disableSmartFocus", "true".to_string()),
             ("limit", per_row.to_string()),
@@ -907,6 +917,15 @@ impl Source for DisneyCatalog {
         let ref_id = page_ref(kind).ok_or(PageError::Unsupported)?;
         Ok(self.browse_page(ref_id, Some(kind), rows, per_row)?)
     }
+
+    /// 電影 and 影集 as grid pages (UX-NAV-DSN-GRID, `disney_grid`). 我的清單: `Unsupported`.
+    fn grid(&self, kind: NavPage) -> Result<crate::disney_grid::GridPage, PageError> {
+        self.fetch_grid_page(kind)
+    }
+
+    fn grid_set(&self, tab: &crate::disney_grid::GridSetRef, after: Option<&str>) -> Res<crate::disney_grid::GridSet> {
+        self.fetch_grid_set(tab, after)
+    }
 }
 
 /// Request headers: the web client headers of `disney_auth::request_headers` (Chrome on Linux,
@@ -1041,7 +1060,7 @@ fn row_length(set: &Value, from: u32, count: usize) -> usize {
     if next_from(set, from, count).is_some() { seen + PAGE as usize } else { seen }
 }
 
-fn title_ref(v: &Value) -> Option<TitleRef> {
+pub(crate) fn title_ref(v: &Value) -> Option<TitleRef> {
     let vis = v.get("visuals")?;
     let meta = vis.get("metastringParts").filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
     let kind = if vis.get("episodeTitle").is_some() {
@@ -1166,7 +1185,7 @@ fn name_of(set: &Value) -> String {
     str_at(set, "/visuals/name").unwrap_or_default().to_string()
 }
 
-fn str_at<'a>(v: &'a Value, ptr: &str) -> Option<&'a str> {
+pub(crate) fn str_at<'a>(v: &'a Value, ptr: &str) -> Option<&'a str> {
     v.pointer(ptr).and_then(Value::as_str)
 }
 
@@ -2090,6 +2109,90 @@ mod tests {
         assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "playback", "deeplinkId": "d1"}]})), Some("d1".into()));
         assert_eq!(e(serde_json::json!({"id": "x", "actions": [{"type": "browse", "pageId": "entity-a"}, {"type": "playback", "deeplinkId": "d1"}]})), Some("entity-a".into()));
         assert_eq!(e(serde_json::json!({"id": "c"})), Some("entity-c".into()));
+    }
+
+    // ---- grid pages (UX-NAV-DSN-GRID, REQ-UX-090, lead decision 179)
+
+    /// The query keys of `url` after the keys of the endpoint template (`endpoints()`), with their
+    /// values.
+    fn grid_query(url: &str) -> Vec<(String, String)> {
+        let common = ["apiVersion", "region", "impliedMaturityRating", "kidsModeEnabled", "appLanguage", "partner"];
+        url.split_once('?')
+            .map(|(_, q)| q)
+            .unwrap_or("")
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .filter(|(k, _)| !common.contains(k))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn grid_route(url: &str) -> Reply {
+        let path = url.split('?').next().unwrap();
+        let card = |n: u32| serde_json::json!({"type": "view", "id": format!("c{n}"), "actions": [{"type": "browse", "pageId": format!("entity-{U}{n:02}")}], "visuals": {"title": format!("Card {n}"), "metastringParts": {"runtime": {"runtimeMs": 6000000}}}});
+        if path.ends_with("/getPage/fake-movies-page") {
+            let tab = |id: &str, name: &str| serde_json::json!({"type": "set", "id": id, "visuals": {"name": name}, "items": [], "params": {"pageStyle": "ps", "pageResolutionId": "pr", "setResolutionId": "sr", "setStyle": "ss", "skipEligibilityCheck": true, "pageId": "page-m", "layoutId": "ly"}});
+            let body = serde_json::json!({"data": {"page": {"visuals": {"title": "Movies", "emptyState": "empty"}, "containers": [tab("set-a", "A"), tab("set-b", "B")]}}});
+            Ok((200, body.to_string()))
+        } else if path.ends_with("/getSet/set-a") {
+            let after = url.split('&').find_map(|p| p.strip_prefix("after="));
+            let (items, more, next) = match after {
+                None => (vec![card(1), card(2)], true, serde_json::json!("CUR1")),
+                Some(_) => (vec![card(3)], false, serde_json::Value::Null),
+            };
+            Ok((200, serde_json::json!({"data": {"set": {"items": items, "pagination": {"hasMore": more}, "cursorPagination": {"next": next}}}}).to_string()))
+        } else {
+            fixtures(url)
+        }
+    }
+
+    /// REQ-UX-090 (1), lead decision 179 point 1: the page is `explore/v1.21` with the 3 query
+    /// keys; the deeplink stays `v1.10`.
+    #[test]
+    fn grid_page_request_is_v121() {
+        let t = make(grid_route, Session::default(), Ok(TOKEN.into()));
+        let p = Source::grid(&t.cat, NavPage::Movies).unwrap();
+        assert_eq!((p.title.as_str(), p.empty.as_str(), p.tabs.len()), ("Movies", "empty", 2));
+        let urls = t.urls();
+        assert_eq!(urls.len(), 2, "the deeplink, then the page");
+        assert!(urls[0].starts_with("https://explore.test/explore/v1.10/getDeeplink?"), "{}", urls[0]);
+        assert!(urls[1].starts_with("https://explore.test/explore/v1.21/getPage/fake-movies-page?"), "{}", urls[1]);
+        let q = grid_query(&urls[1]);
+        assert_eq!(q, [("disableSmartFocus".into(), "true".into()), ("enhancedContainersLimit".into(), "0".into()), ("limit".into(), "48".into())]);
+        // The rows page (我的清單) and the other pages are not grid pages: no request.
+        let n = t.count();
+        assert_eq!(Source::grid(&t.cat, NavPage::My), Err(PageError::Unsupported));
+        assert_eq!(t.count(), n);
+    }
+
+    /// REQ-UX-090 (3), (4): `set` without `after`, then with `after`; the values are those of the
+    /// container, `after` is the cursor of the reply before; the version is `v1.21`.
+    #[test]
+    fn grid_set_request_keys_and_values_without_and_with_after() {
+        let t = make(grid_route, Session::default(), Ok(TOKEN.into()));
+        let tab = Source::grid(&t.cat, NavPage::Movies).unwrap().tabs.remove(0).set;
+        let first = Source::grid_set(&t.cat, &tab, None).unwrap();
+        assert_eq!((first.items.len(), first.more, first.next.as_deref()), (2, true, Some("CUR1")));
+        let url = t.last_url();
+        assert!(url.starts_with("https://explore.test/explore/v1.21/getSet/set-a?"), "{url}");
+        let q = grid_query(&url);
+        let keys: Vec<&str> = q.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["layoutId", "limit", "pageId", "pageResolutionId", "pageStyle", "setResolutionId", "setStyle", "skipEligibilityCheck"]);
+        let get = |k: &str| q.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+        assert_eq!((get("layoutId"), get("limit"), get("pageId"), get("skipEligibilityCheck")), (Some("ly"), Some("48"), Some("page-m"), Some("true")));
+        let second = Source::grid_set(&t.cat, &tab, first.next.as_deref()).unwrap();
+        assert_eq!((second.items.len(), second.more), (1, false));
+        let q2 = grid_query(&t.last_url());
+        assert_eq!(q2.len(), 9);
+        assert_eq!(q2.last(), Some(&("after".to_string(), "CUR1".to_string())), "after is the cursor of the reply before");
+    }
+
+    /// REQ-UX-090 (8): an HTTP error of a `set` request is an error, not an empty tab.
+    #[test]
+    fn grid_set_http_error() {
+        let t = make(|u| if u.contains("/getSet/") { Ok((500, String::new())) } else { grid_route(u) }, Session::default(), Ok(TOKEN.into()));
+        let tab = Source::grid(&t.cat, NavPage::Movies).unwrap().tabs.remove(0).set;
+        assert_eq!(Source::grid_set(&t.cat, &tab, None), Err(CatalogError::Api("getSet: HTTP 500".into())));
     }
 
     // ---- top bar pages (UX-NAV-DSN)

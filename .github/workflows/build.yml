@@ -1,6 +1,7 @@
 # Linux: build, test, clippy, Python tool tests. Windows: build, test, Python tool tests.
 # The Windows job does not block a merge (decisions 153, 155).
-# No secrets, no CDM download, no service requests, no tests that open a window.
+# No secrets, no CDM download, no requests to streaming services, no tests that open a window.
+# Public test content (Sintel) may be downloaded.
 name: build
 
 on:
@@ -56,6 +57,49 @@ jobs:
             python3 -B "$f" || { echo "::error::$f failed"; rc=1; }
           done
           exit $rc
+
+  # Sintel test-index (public test content, no CDM, no window). Not a required job: it does not
+  # block a merge, but a DIFF or a failed download makes it red. Base file: tools/regress-index.base.
+  regress-index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (libav incl. libavfilter, ALSA, clang for bindgen)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libavcodec-dev libavutil-dev libswresample-dev libavfilter-dev libasound2-dev
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked
+      - name: Regress (index only)
+        shell: bash
+        run: |
+          set +e
+          run() { tools/regress.sh --only index --bin target/release/omniplay --out regress-index.txt --base tools/regress-index.base; }
+          run; rc=$?
+          # Exit 2 = test-index failed (for example a failed download): retry once. Exit 1 = DIFF: no retry.
+          if [ $rc = 2 ]; then echo "retry once"; run; rc=$?; fi
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: regress-index
+          path: |
+            regress-index.txt
+            regress-index.txt.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest

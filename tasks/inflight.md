@@ -1,12 +1,12 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 15:05（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 16:50（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
 | 本機 | （已關） | swe-269 | UX-NAV-GENRE-R3 | #545 | #585 | 已開 PR，待 platform 審查 | 311282c9-8d0a-4c82-88f9-824d22c918d2 |
 | 本機 | （已關） | design-268 | UX-NAV-SVC-SWITCH | #581 | #583 | 已開 PR，待 platform 審查 | 5cc15a82-cb4c-4f16-b770-48c73c73a8d6 |
-| 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已修（95d9b7dd），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
+| 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已補測試（7188b62c），待 platform 重審 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
 | 本機 | （已關） | swe-271（`py`） | TD-HOOK-RM-VAR-FIX | #584 | #587 | 已開 PR，待 platform 審查 | 83af0e67-7949-44a1-a1e0-7237cd529f9a |
 | 本機 | （已關） | swe-272 | TD-NF-MANIFEST-LOG | #586 | #593 | FAIL 後已修（12:30），待 platform 重審 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
 | 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已開 PR，待 platform 審查 | a905c01d-2161-4385-b1a1-48ede6696e3c |
@@ -14,9 +14,13 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | 已合併 main（fb20ebd3），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
 | 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | 已開 PR，待 platform 審查（高風險：登入） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
-| 本機 | w1A:pV9 | design-280 | UX-REMIND-BILLBOARD | #588 | — | 開發中（基底 origin/UX-REMIND） | 6875a04e-0f2a-490b-acec-ff21a6989732 |
-| 本機 | w1A:pVA | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | — | 開發中（基底 origin/main） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
-| 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 已開 PR，待 lead 開給使用者確認 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
+| 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已開 PR，待 platform 審查 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
+| 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
+| 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |
+| 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | 已開 PR，待 platform 審查 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |
+| 本機 | w1A:pVM | swe-286 | UX-SKIP-NF | #619 | — | 開發中（基底 origin/main） | d0434727-243e-4182-add7-44292353bf04 |
+| 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
+| 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |
 | 本機 | （已關） | swe-278（`py`） | TD-HOOK-RMDIR | #599 | #603 | 已開 PR，待 platform 審查 | 21dd8883-6ab7-4132-8eee-983fd0facd99 |
 | 本機 | （已關） | swe-275（`py`） | TD-AGENTCLOSE-FAILHEAD | #598 | #600 | 已開 PR，待 platform 審查 | 2a0f067e-693f-4626-9bf7-2ca36315890a |

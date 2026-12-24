@@ -58,6 +58,25 @@ use crate::atempo::{Stretch, RESPEED_KEEP_FRAMES};
 use crate::audio::{AacDecoder, AudioOut, Pcm, Respeed, OUT_RATE};
 use crate::netinject::{self, Scope};
 use crate::hls;
+
+/// A title the player refuses on purpose (key set, segment format). The text is meant for the
+/// screen; `start_error_text` finds it in an error chain (DEF-PLAY-ERRMSG-CAUSE).
+#[derive(Debug)]
+pub struct Unsupported(pub String);
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// Screen text for a failed `Engine::start`: the `Unsupported` text when the chain has one,
+/// else `fallback` (the network text).
+pub fn start_error_text(e: &anyhow::Error, fallback: &str) -> String {
+    e.chain().find_map(|c| c.downcast_ref::<Unsupported>()).map_or_else(|| fallback.to_string(), |u| u.0.clone())
+}
 use crate::seek_index::{self, Fragment, SegIndex};
 use crate::nfsource::{LicenseProvider, Source, Track};
 use crate::testcontent;
@@ -714,16 +733,16 @@ fn load_hls(url: &str) -> Result<Indexed> {
 fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     let p = hls::parse_media(&hls::fetch_text(agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
     if let hls::Protection::Unsupported(r) = hls::combine(p.key_sets.iter().map(|s| hls::key_set_protection(s))) {
-        bail!("這部片的加密方式不支援（{r}），已停止播放。");
+        return Err(Unsupported(format!("這部片的加密方式不支援（{r}），已停止播放。")).into());
     }
     if p.maps.is_empty() {
-        bail!("這部片的分段格式不支援（沒有 EXT-X-MAP，只支援 fMP4 分段），已停止播放。");
+        return Err(Unsupported("這部片的分段格式不支援（沒有 EXT-X-MAP，只支援 fMP4 分段），已停止播放。".into()).into());
     }
     if let Some(i) = p.first_unmapped() {
-        bail!("這部片的分段格式不支援（分段 {} 沒有 EXT-X-MAP，TS 分段不支援），已停止播放。", i + 1);
+        return Err(Unsupported(format!("這部片的分段格式不支援（分段 {} 沒有 EXT-X-MAP，TS 分段不支援），已停止播放。", i + 1)).into());
     }
     if p.maps.len() > MAX_INITS {
-        bail!("這部片的分段格式不支援（{} 個 EXT-X-MAP，上限 {MAX_INITS}），已停止播放。", p.maps.len());
+        return Err(Unsupported(format!("這部片的分段格式不支援（{} 個 EXT-X-MAP，上限 {MAX_INITS}），已停止播放。", p.maps.len())).into());
     }
     let mut maps = Vec::with_capacity(p.maps.len());
     let mut bytes = 0;
@@ -5003,6 +5022,21 @@ mod tests {
         // The ok playlist fails only on the missing init segment (404), not on its structure.
         let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ok.m3u8")).err().unwrap());
         assert!(e.contains("HTTP 404"), "{e}");
+    }
+
+    /// DEF-PLAY-ERRMSG-CAUSE: the screen text of a failed start is the `Unsupported` text, also
+    /// through `context` wrappers; any other error gets the network text.
+    #[test]
+    fn start_error_text_picks_unsupported() {
+        const NET: &str = "無法開始下載影片。請檢查網路後重新播放。";
+        let base = serve(vec![("none.m3u8", b"#EXTM3U\n#EXTINF:4.0,\ns0.ts\n".to_vec())]);
+        let e = load_hls_with(&ureq::agent(), &format!("{base}none.m3u8")).err().unwrap();
+        let t = start_error_text(&e, NET);
+        assert!(t.starts_with("這部片的分段格式不支援") && !t.contains("網路"), "{t}");
+        let wrapped = Err::<(), _>(e).context("engine start").context("again").unwrap_err();
+        assert_eq!(start_error_text(&wrapped, NET), t);
+        assert_eq!(start_error_text(&anyhow!("HTTP 503"), NET), NET);
+        assert_eq!(start_error_text(&anyhow!("x").context("y"), NET), NET);
     }
 
     /// Mixed cenc and cbcs parts stop the play (decision 54, triage 5).

@@ -3342,3 +3342,16 @@ lead 重啟後的步驟（取代對話記憶）：
 5. 合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位名稱。重審照 autoflow 4.1（range-diff），platform 可以自己寫判定。
 
 其他衝突照舊退回作者。`AGENTS.md` 流程第 9 步由 coordinator 同步成 5 種。
+
+**決定 188：整合介面（合併／拆開模式）的做法（2026-12-24，使用者勾選 UX-MOCKUP-MERGED）**
+
+使用者的選擇（`wt/lead-build/mockups/confirmations/UX-MOCKUP-MERGED-20261224-134837.json`）：要模式切換，放在設定畫面，預設「合併」並記住上次的選擇；繼續觀看、首頁同類排、我的片單、搜尋都要合併；節目、電影頁在拆開模式用服務切換（REQ-UX-091），合併模式混合。
+
+做法：
+1. 合併只改畫面，不加請求。各服務照現在的請求取得資料，合併在本程序內做。
+2. 排序一律「各服務保留服務給的順序，再 1:1 交錯」。不用時間戳記，所以不需要 triage 的帳號觀察 O1～O4（`docs/triage/UX-MERGED-DATA.md`）。
+3. 繼續觀看另加：omniplay 播過的片依本機最後播放時間排最前面，其餘再交錯。本機播放紀錄是新功能，另開任務（TD-PLAY-HISTORY）：只存服務、片 id、最後播放時間（unix 秒），存在 omniplay 的資料目錄，不存內容、不存登入資料、不送出。
+4. 首頁：同類排（例如「熱門」「新上架」）混成 1 排，其他排照現在。同類的對照表由 sa 依假資料與觀察紀錄定在 REQ，對照不到的排不合併。
+5. 我的片單、搜尋：交錯後加「全部｜Netflix｜Disney+」篩選。服務名稱只用純文字。
+6. 模式存在 `settings.json`。拆開模式就是現在的畫面。
+7. 拆任務：sa 寫 REQ 後，pm 拆成 TD-PLAY-HISTORY（swe）與 UX-MERGED-*（design-N）。版號由 pm 定。

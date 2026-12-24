@@ -23,6 +23,15 @@
 - 按鍵腳本：送按鍵之前，先在 log 確認是預期的頁面，例如 `page=home ready`。看到設定檔選單、PIN、登入畫面時，停下回報，不送按鍵（lead 決定，`disney-profile-lead.md`）。
 - 會改帳號資料的觀察，操作前先記下片子 id。
 
+## v0.19.0 最終 rc 待辦
+
+- 最終 rc 是 UX-NAV-GENRE-R3 pick 後的 rc。pm 通知後，確認 `omniplay-rc` 指向它。
+- 照 `handoff/RC-v0.19.0-pm.md` 第 3 節驗 11 個任務。版本行寫最終 rc。
+- 使用者登入與 DEF-DSN-IDENTITY-REFRESH：照 lead 的 `wt/lead-build/rc0190-final-user-session.md`。
+  - 第 1 步：領 Disney+ 租約，用 `omniplay-rc` 開 browse（真的設定目錄），確認首頁與設定檔 #2，再通知 lead「可以開始使用者登入」。
+  - 換新的檢查：每 20 分鐘領 1 次 5 分鐘的租約，browse 不播放，最多 12 次。
+- DSN-AUDIO-PREF：設定檔維持 #2，做法見 `docs/qa/DSN-AUDIO-PREF.md` 的「最終 rc 的驗法」。
+
 ## Reply
 Received
 2026-12-24：已讀決定 184（`docs/process/autoflow.md` d73c54d6），本檔已更新。

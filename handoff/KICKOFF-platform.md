@@ -40,6 +40,13 @@
 
 合併、build、test、測試報告、出版（cut、pick、rc、promote）、push、清 worktree，照 AGENTS.md 與 `docs/workflow/release.md`。
 
+### 機械式衝突（決定 107、187）
+
+- 共 5 種。前 4 種見 AGENTS.md 流程第 9 步。
+- 第 5 種（決定 187）：同一個結構初始值或結構定義，2 邊各新增不同欄位，沒有刪改。取聯集，照原本的位置。
+- 在 `../wt/platform-merge` 解，build、test、clippy、regress 都通過才算。失敗就退回作者。
+- 合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`。PR 留言列出 2 邊各加的欄位。重審用 range-diff，自己寫判定。
+
 ## Reply
 Received（platform / nf-platform，`w1A:pC`）。已讀 AGENTS.md，閒置待命。
 2026-12-24：已讀決定 184 與 `docs/process/autoflow.md`，上面的分工已寫入本檔，立即照做。

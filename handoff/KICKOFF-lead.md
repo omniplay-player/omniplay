@@ -3329,3 +3329,16 @@ lead 重啟後的步驟（取代對話記憶）：
 1. 只改 tools、docs、tasks、handoff 的 PR 不跑 cargo 與 regress，只跑 Python 測試與 CI。
 2. regress 用決定 79 的門檻，不長時間等低負載。0.x 修正先合併。
 3. 前提 PR 已 review PASS 時，後續任務可以用前提的分支為基底開工。前提沒 PASS 時，改的檔案不同就從 main 開工。
+
+**決定 107 補充 2（決定 187）：結構初始值 2 邊各加不同欄位，算機械式衝突（2026-12-24，platform 提案）**
+
+`src/browse.rs` 的 `FakeSource { ... }` 初始值這 1 行，今天讓 #563、#554、#605 各衝突 1～2 次。每個 PR 各加 1 個欄位。
+
+第 5 種機械式衝突，由 platform 解，不退回作者。條件全部符合才算：
+1. 衝突只在同一個結構初始值（`Name { a, b: x, ... }`），或同一個結構定義的欄位清單。
+2. 2 邊都只「新增」欄位，名稱不同。沒有刪除欄位，也沒有改既有欄位的值。
+3. 解法：取聯集，2 邊新增的欄位都保留，照原本的排列方式（加在原本加的位置，不重排其他欄位）。
+4. 解完後 build、test、clippy、regress 都通過。缺欄位或重複欄位會在 build 失敗，失敗就退回作者。
+5. 合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位名稱。重審照 autoflow 4.1（range-diff），platform 可以自己寫判定。
+
+其他衝突照舊退回作者。`AGENTS.md` 流程第 9 步由 coordinator 同步成 5 種。

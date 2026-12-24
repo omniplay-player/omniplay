@@ -480,13 +480,18 @@ fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::{Read, Write};
+    #[cfg(unix)]
     use std::net::TcpListener;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const COOKIE: &str = "SAPISID=fakesecretvalue; SID=other";
+    #[cfg(unix)]
     const UA: &str = "Fake/1.0 (test agent)";
 
+    #[cfg(unix)]
     #[derive(Clone, Debug)]
     struct Seen {
         path: String,
@@ -496,6 +501,7 @@ mod tests {
 
     /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
     /// repeats).
+    #[cfg(unix)]
     fn server(replies: Vec<String>) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -543,6 +549,7 @@ mod tests {
         (base, seen)
     }
 
+    #[cfg(unix)]
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nf-ytcat-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -551,6 +558,7 @@ mod tests {
     }
 
     /// A fake helper: prints `UA` for `--user-agent` and counts its runs in `runs`.
+    #[cfg(unix)]
     fn helper(dir: &std::path::Path, code: i32) -> PathBuf {
         let p = dir.join("fake-helper");
         let script = format!("#!/bin/sh\necho x >> '{}'\n[ \"$1\" = --user-agent ] || exit 9\necho '{UA}'\nexit {code}\n", dir.join("runs").display());
@@ -559,10 +567,12 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     fn runs(dir: &std::path::Path) -> usize {
         std::fs::read_to_string(dir.join("runs")).map(|s| s.lines().count()).unwrap_or(0)
     }
 
+    #[cfg(unix)]
     fn catalog(base: &str, dir: &std::path::Path) -> (Catalog, Arc<Mutex<Vec<String>>>) {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let l = lines.clone();
@@ -584,15 +594,18 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn token(t: &str) -> Value {
         json!({ "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": t } } } })
     }
 
+    #[cfg(unix)]
     fn grid(items: Vec<Value>) -> String {
         let contents: Vec<Value> = items.into_iter().map(|v| if v.get("continuationItemRenderer").is_some() { v } else { json!({"richItemRenderer": {"content": {"videoRenderer": v}}}) }).collect();
         json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {"contents": contents}}}}]}}}).to_string()
     }
 
+    #[cfg(unix)]
     fn ids(p: &CardPage) -> Vec<&str> {
         p.cards.iter().map(|c| c.video_id.as_str()).collect()
     }
@@ -604,6 +617,7 @@ mod tests {
         assert_eq!(switch_profile("x", None).err(), Some(ProfileError::Unsupported));
     }
 
+    #[cfg(unix)]
     #[test]
     fn home_cards_five_fields_in_order() {
         let dir = tmp("home");
@@ -621,6 +635,7 @@ mod tests {
         assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
     }
 
+    #[cfg(unix)]
     #[test]
     fn subscriptions_browse_id() {
         let dir = tmp("subs");
@@ -639,6 +654,7 @@ mod tests {
         assert_eq!(thumbnail(&v).unwrap(), "https://img.test/720.jpg");
     }
 
+    #[cfg(unix)]
     #[test]
     fn skips_live_shorts_members_and_logs() {
         let dir = tmp("skip");
@@ -654,6 +670,7 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] catalog skipped live=1 shorts=1 members=1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn search_takes_videos_only() {
         let dir = tmp("search");
@@ -674,6 +691,7 @@ mod tests {
         assert_eq!(keys, ["context", "query"], "no sort or filter parameter");
     }
 
+    #[cfg(unix)]
     #[test]
     fn playlists_and_one_playlist() {
         let dir = tmp("pl");
@@ -691,6 +709,7 @@ mod tests {
         assert_eq!(s[1].body["browseId"], "VLPLtest");
     }
 
+    #[cfg(unix)]
     #[test]
     fn related_and_continuation() {
         let dir = tmp("next");
@@ -714,6 +733,7 @@ mod tests {
         assert_eq!(s[1].body["continuation"], "TOK1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_three_paths_one_helper_run_same_user_agent_no_cookie_in_log() {
         let dir = tmp("paths");
@@ -737,6 +757,7 @@ mod tests {
         assert!(lines.lock().unwrap().iter().all(|l| !l.contains("fakesecretvalue")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_helper_or_failed_helper_sends_nothing() {
         let (base, seen) = server(vec![grid(vec![video("a")])]);
@@ -751,6 +772,7 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_cookie_sends_nothing() {
         let dir = tmp("nocookie");
@@ -760,6 +782,7 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn broken_answers_are_protocol_changed_with_the_field() {
         let dir = tmp("broken");

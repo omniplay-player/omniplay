@@ -99,7 +99,7 @@ impl Notify {
 /// A notification title as a card of the details page: only the id is known. The kind is the
 /// movie guess; the details of the page correct it (`details_done`).
 fn title(id: u64) -> TitleRef {
-    TitleRef { id: id.to_string(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None }
+    TitleRef { id: id.to_string(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None }
 }
 
 impl Model {

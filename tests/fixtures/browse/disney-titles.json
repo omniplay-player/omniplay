@@ -8,6 +8,7 @@
    "year": 2001,
    "maturity": "普遍級",
    "poster": "posters/p05.png",
+   "title_logo": "logos/l0.png",
    "backdrop": "backdrops/b0.png",
    "runtime_s": 5400
   },
@@ -19,6 +20,8 @@
    "year": 2002,
    "maturity": "普遍級",
    "poster": "posters/p06.png",
+   "title_logo": "logos/l1.png",
+   "title_logo_badged": "logos/l2.png",
    "backdrop": "backdrops/b1.png",
    "runtime_s": 5460
   },
@@ -30,6 +33,7 @@
    "year": 2003,
    "maturity": "普遍級",
    "poster": "posters/p07.png",
+   "title_logo_badged": "logos/l2.png",
    "backdrop": "backdrops/b2.png",
    "seasons": [
     {

@@ -1082,6 +1082,7 @@ pub(crate) fn title_ref(v: &Value) -> Option<TitleRef> {
         runtime_s,
         // REQ-DSN-041 (3): the item's own progress ("continue watching"), no other request.
         bookmark_s: bookmark(v.pointer("/personalization/userState/progress"), runtime_s),
+        logo: None,
     })
 }
 

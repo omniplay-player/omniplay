@@ -146,7 +146,7 @@ omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。�
 usage: omniplay [command]
   (no command) [--fake <dir>]  browse window, same as browse
   browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
-  login <service> [--from-browser]  log in (services: netflix, disney; disney --from-browser: paste the web refresh token)
+  login <service> [--cdp <host:port> | --from-browser]  log in (services: netflix, disney; disney opens a browser window, --cdp: a running Chrome; --from-browser: paste the web refresh token)
   play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)
 
 開發用 (development):
@@ -243,45 +243,56 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 ### 2.1 Disney+
 
-`omniplay login disney` 不開瀏覽器。它在終端機問 email，再依服務的回應問密碼或 6 位數驗證碼。程式不從命令列參數或環境變數讀密碼。
+`omniplay login disney` 用瀏覽器輔助登入（第 1 種方法）。你在瀏覽器視窗登入，程式自己取得結果。程式不問密碼，也不問 email 驗證碼。網頁版的登入要通過 reCAPTCHA，由瀏覽器處理。
 
-密碼登入修好前，建議先用 `omniplay login disney --from-browser`。步驟見本節的「從瀏覽器帶入登入」。
+步驟：
 
-1. 在終端機執行 `omniplay login disney`。
-2. 在 `Email:` 提示後輸入帳號的 email，按 Enter。
-3. 出現 `輸入密碼前，請先關閉輸入法（切到英文）。` 與 `Password:` 時，先關閉輸入法，再用打字輸入密碼，按 Enter。畫面不顯示輸入的內容。
-4. 出現 `Disney+ sent a 6-digit code to your email.` 時，到信箱找服務寄來的 6 位數驗證碼。在 `Code:` 提示後輸入驗證碼，按 Enter。畫面不顯示輸入的內容。
-5. 確認最後一行以 `OK: logged in.` 開頭。
+1. 在終端機執行 `omniplay login disney`。程式啟動系統的 Chrome 或 Chromium（依序找 `google-chrome-stable`、`chromium`、`chromium-browser`），開出登入視窗。這個視窗用 omniplay 自己的設定檔目錄，在 `$XDG_CACHE_HOME/omniplay/login-chrome`。
+2. 在這個視窗登入 Disney+。
+3. 登入完成後，程式取得結果，關閉視窗，終端機最後一行以 `OK: logged in.` 開頭。
+
+用已經開著的 Chrome：先用 `--remote-debugging-port=9336` 啟動 Chrome，再執行 `omniplay login disney --cdp 127.0.0.1:9336`。程式只在這個 Chrome 開 1 個新分頁，登入完成後只關這個分頁，不結束 Chrome。
+
+程式怎麼讀結果：
+
+- 程式只監看自己開的分頁的網址。網址變成 `https://www.disneyplus.com/identity/login/passkey`，而且有 `code`，就取出 `code`。其他網址和其他分頁都不處理。
+- 程式不讀 cookie、storage、頁面內容。
+- 程式不印出 `code`、token 與轉址後的網址。
+- 程式不從命令列參數或環境變數接受網址或 token。
+
+貼網址的備援：
+
+- 找不到瀏覽器、連不上 `--cdp` 的位址，或 5 分鐘內沒有取得結果時，程式印出授權網址，stderr 有 1 行 `[disney] login browser fallback=<no-browser、cdp 或 timeout>`。
+- 在自己的瀏覽器開這個網址並登入。登入後，把網址列的網址貼回終端機，按 Enter。輸入時不顯示字元。
+- 網址的主機要是 `www.disneyplus.com`，要有 `code`，`state` 要和這次登入相同。否則程式不送請求，印出原因，結束碼不是 0。
+- Windows 版先不支援自己啟動瀏覽器，直接用貼網址。
+
+stderr 的紀錄：`[disney] login browser step=<open、code 或 token> ok=<0 或 1>`。
 
 結果：
 
 - 程式把登入資料存到 `~/.config/omniplay/disney/login.json`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/disney/login.json`。
 - 目錄權限是 700，檔案權限是 600。
-- 程式不印出 token、密碼與驗證碼。
 - 播放器在 token 到期前 60 秒自動換新 token，並覆寫登入資料檔。
 
-失敗時，程式在 stderr 印 1 行，結束碼是 1：
+失敗時，程式在 stderr 印原因，結束碼是 1：
 
 | 訊息 | 處理 |
 |---|---|
-| `需要在網頁版登入` | 服務要求人機驗證（例如 CAPTCHA）。程式不處理這個步驟，也不重試。用瀏覽器在網頁版登入。 |
-| `Disney+: wrong email or password` | 確認 email 與密碼，再執行 1 次。 |
-| `Disney+: wrong or expired code` | 再執行 1 次，輸入新的驗證碼。 |
-| `Disney+: no account for this email` | 確認 email。 |
+| `Disney+ token: HTTP <狀態>` | 登入資料沒有改變。再執行 `omniplay login disney` 1 次。 |
+| `Disney+: 登入結果不是帳號的 token，登入資料沒有改變。` | 確認在視窗登入的是帳號，再執行 1 次。 |
+| `Disney+: 網址的 state 和這次登入不同，沒有送出。` | 重新執行 `omniplay login disney`，用這次印出的網址。 |
 | `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
-| `輸入中有特殊按鍵或非英數字元（可能是輸入法），已停止，沒有送出。關閉輸入法後，用打字重新輸入。` | 關閉輸入法（例如執行 `fcitx5-remote -c`），再執行 1 次。 |
 
-- 密碼與驗證碼的輸入只接受英文字母、數字、空白與鍵盤上的符號（可列印的 ASCII）。可以用的按鍵：Enter 結束輸入，Backspace 刪掉最後 1 個字元，Ctrl-U 清除整行。
-- 輸入中有 Esc、Tab、方向鍵、其他控制字元或中文字時，程式停止登入，不送出密碼。程式讀到 Enter 才停止，所以後面的字元不會進入 shell。訊息不印輸入的字元、字元數或位置。
-- 按 Ctrl-C 取消登入。程式不送出密碼，印 `已取消，沒有送出。`，結束碼是 130。
-- 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
-- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。`check` 那 1 行另外有 `operations=`，值是服務定義的操作名稱，例如 `operations=Login,OTP`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
+按 Ctrl-C 取消登入，結束碼是 130。
+
+登入有問題時，第 2 種方法是 `--from-browser`（下一小節）。
 
 #### 從瀏覽器帶入登入（`--from-browser`）
 
 `omniplay login disney --from-browser` 用網頁版的登入狀態登入。使用者先在 Chrome 登入網頁版，再把網頁版的 MyDisney refresh token 貼到終端機。程式只接受 refresh token，不接受 cookie。程式不從命令列參數或環境變數讀 token。
 
-密碼登入修好前，建議先用 `--from-browser`。
+`--from-browser` 是第 2 種方法。第 1 種方法是 `omniplay login disney`（瀏覽器輔助登入，REQ-DSN-030）。終端機的密碼登入已經拿掉（lead 決定 182）。
 
 token 的位置：
 
@@ -327,7 +338,7 @@ token 的位置：
 - 程式去掉前後的空白與成對的引號（`"`）。從 Application 分頁複製的值可能有引號。
 - 輸入是空的時，程式不送請求，印 `Disney+: 沒有輸入 refresh token，沒有送出。`。
 - 輸入以 `{` 開頭時，程式不送請求，印 `Disney+: 只貼 refresh_token 的值，不要貼整個 JSON。沒有送出。`。
-- 程式用 refresh token 向 `https://login.disney.com/token` 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和密碼登入相同。
+- 程式用 refresh token 向 `https://login.disney.com/token` 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和瀏覽器輔助登入相同。
 - 換新失敗時，登入資料檔不變。程式印 `Disney+: 換新 token 失敗，登入資料沒有改變`，後面接服務回應的 HTTP 狀態碼。結束碼是 1。
 - 狀態碼是 400 或 401 時，通常是貼上的 refresh token 已經失效，例如複製後網頁版又換新了 1 次 token。回到網頁版，重新整理 1 次，再從第 5 步複製 1 次，馬上貼上。
 - 新的 token 不是帳號的 token 時，表示瀏覽器還沒有登入。程式不存檔，印 `瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refresh_token。登入資料沒有改變。`。結束碼是 1。
@@ -839,10 +850,10 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 點選登入失效服務的片子、按「重新登入」或按 `L` 時，畫面顯示重新登入畫面。畫面上有：
 
 - 登入提示，例如 `請重新登入 Disney+`。
-- 要在終端機執行的指令：Netflix 是 `omniplay login netflix`，Disney+ 是 `omniplay login disney`。
+- 要在終端機執行的指令：Netflix 是 `omniplay login netflix`。Disney+ 有 2 種方法：第 1 種是 `omniplay login disney`（瀏覽器輔助登入：在開出的瀏覽器視窗登入，登入完成後程式自己取得結果。開不了瀏覽器或逾時時，改成把登入後的網址貼回終端機），第 2 種是 `omniplay login disney --from-browser`（貼上網頁版的 refresh token，步驟見 2.1 節）。
 - 「重新檢查（Enter）」與「取消（Esc）」按鈕。
 
-畫面沒有文字輸入欄位。帳號與密碼只在終端機輸入。
+畫面沒有文字輸入欄位。登入資料只在終端機或瀏覽器視窗輸入。
 
 重新登入的步驟：
 

@@ -66,17 +66,20 @@ pub struct Method {
     pub note: Option<&'static str>,
 }
 
+/// The steps of the browser-assisted login `omniplay login disney` (REQ-DSN-030).
+const BROWSER_LOGIN_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，程式自己取得結果。", "3. 開不了瀏覽器或逾時時，把登入後的網址貼回終端機。"];
+
 /// The steps of `omniplay login disney --from-browser` (`docs/usage.md`, 從瀏覽器帶入登入).
 const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁版。", "2. 在終端機執行上面的指令。", "3. 貼上網頁版的 refresh token。步驟見 docs/usage.md。"];
 
-/// The login methods of `service`, the one to use first at the top. Disney+: the password login
-/// does not work now (known issue, lead decision 182), so `--from-browser` is the first method.
+/// The login methods of `service`, the one to use first at the top. Disney+: the browser-assisted
+/// login first, then `--from-browser` (REQ-MSV-041, lead decision 182). No password login.
 pub fn methods(service: ServiceId) -> Vec<Method> {
     let command = catalog_command(service);
     match service {
         ServiceId::Disney => vec![
-            Method { intro: "方法 1（建議）：用網頁版的登入狀態", command: format!("{command} --from-browser"), steps: FROM_BROWSER_STEPS, note: None },
-            Method { intro: "方法 2：用密碼登入", command, steps: &[], note: Some("目前可能失敗，是已知問題。") },
+            Method { intro: "方法 1（建議）：用瀏覽器視窗登入", command: command.clone(), steps: BROWSER_LOGIN_STEPS, note: None },
+            Method { intro: "方法 2：用網頁版的登入狀態", command: format!("{command} --from-browser"), steps: FROM_BROWSER_STEPS, note: None },
         ],
         _ => vec![Method { intro: "在終端機執行下面的指令，照提示登入：", command, steps: &[], note: None }],
     }
@@ -206,18 +209,19 @@ mod tests {
     #[test]
     fn login_commands() {
         assert_eq!(login_command(ServiceId::Netflix), "omniplay login netflix");
-        // Disney+: the browser method first (the password login does not work now).
-        assert_eq!(login_command(ServiceId::Disney), "omniplay login disney --from-browser");
+        // Disney+: the browser-assisted login first.
+        assert_eq!(login_command(ServiceId::Disney), "omniplay login disney");
     }
 
-    /// REQ-MSV-041: Disney+ lists `--from-browser` with 3 steps, then the password login with a
-    /// note that it may fail; Netflix has its one command, no steps, no note.
+    /// REQ-MSV-041: Disney+ lists `omniplay login disney` (3 steps, with the paste fallback), then
+    /// `--from-browser` (3 steps); no password text; Netflix has its one command.
     #[test]
     fn login_methods() {
         let d = methods(ServiceId::Disney);
-        assert_eq!(d.iter().map(|m| m.command.as_str()).collect::<Vec<_>>(), ["omniplay login disney --from-browser", "omniplay login disney"]);
-        assert_eq!((d[0].steps.len(), d[0].note), (3, None));
-        assert!(d[1].steps.is_empty() && d[1].note.is_some_and(|n| n.contains("失敗")));
+        assert_eq!(d.iter().map(|m| m.command.as_str()).collect::<Vec<_>>(), ["omniplay login disney", "omniplay login disney --from-browser"]);
+        assert_eq!((d[0].steps.len(), d[0].note, d[1].steps.len(), d[1].note), (3, None, 3, None));
+        assert!(d[0].steps.iter().any(|s| s.contains("貼")));
+        assert!(d.iter().all(|m| !m.intro.contains("密碼") && m.steps.iter().all(|s| !s.contains("密碼"))));
         let n = methods(ServiceId::Netflix);
         assert_eq!(n.len(), 1);
         assert_eq!((n[0].command.as_str(), n[0].steps.len(), n[0].note), ("omniplay login netflix", 0, None));

@@ -27,7 +27,7 @@
 
 - 規則見 `docs/process/autoflow.md` 第 4.4 節與 `handoff/KICKOFF-lead.md` 的決定 191。
 - qa 的實測不變。帳號、租約、license 的實測與看畫面的檢查留在本機。
-- 單元測試的結果看 PR 的 CI 與 platform 的測試報告。qa 不在本機重跑 `cargo test --release`。報告裡寫 CI 的 run 與 job 結果。
+- 單元測試結果看 PR 的 CI 與 platform 測試報告。qa 不在本機重跑 `cargo test --release`。報告裡寫 CI 的 run 與 job 結果。
 - 本機 build 只在要實際執行時做：帳號實測、假資料的畫面檢查、需要 CDM 的播放。
 - rc 執行檔的來源：
   - TD-CI-RELEASE-LINUX 完成前：照現在的做法，`omniplay-rc` 是本機 build。

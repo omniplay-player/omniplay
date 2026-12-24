@@ -603,6 +603,7 @@ mod tests {
         let (mut m, t) = ready(&srcs);
         let home_rows = row_names(&m);
         m.open_page(NavPage::Shows, t);
+        m.switch_to(ServiceId::Disney, t);
         let (job, pgen) = m.out.iter().find(|(j, _)| j.service() == ServiceId::Disney).cloned().unwrap();
         m.out.clear();
         let nli = || crate::browse::Reply::Page(Err(PageError::Failed(CatalogError::NotLoggedIn("disney"))));

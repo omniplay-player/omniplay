@@ -468,6 +468,7 @@ mod tests {
         }
         settle(&mut m, &srcs, t);
         m.open_page(NavPage::Movies, t);
+        m.switch_to(ServiceId::Disney, t);
         let nli = || crate::browse::Reply::GridSet(Err(PageError::Failed(crate::catalog::CatalogError::NotLoggedIn("disney"))));
         let mut grid_sets = Vec::new();
         while !m.out.is_empty() {

@@ -66,7 +66,8 @@ ICON_SIZES = (16, 32, 48, 64, 128, 256)
 EXEC_LINE = "Exec=omniplay\n"                         # placeholder in the repo file
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
+# 2 subjects: a local merge, and the merge queue's (decision 193). The quote and end cover `Revert "..."`.
+TASK = re.compile(r"""Merge (?:branch '|pull request #\d+ from omniplay-player/)([A-Za-z0-9][A-Za-z0-9_.-]*)(?=['"]|$)""")
 # UTF-8 for files and child processes on every system: reports and the plan are Chinese.
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 

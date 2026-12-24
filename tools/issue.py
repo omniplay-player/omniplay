@@ -8,7 +8,9 @@
   issue.py find <TaskID>
   issue.py pr <N> --role swe --body-file F|- [--notify platform|lead]  (default platform; run inside the task worktree)
   issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
-  issue.py merge <PR> [--force]                                    (platform only; needs the linux CI check)
+  issue.py merge <PR> [--force]                                    (platform-merge only; adds to the merge queue)
+  issue.py merge <PR> --local --reason T [--force]                 (only when the GitHub queue is broken)
+  issue.py merged <PR>                                             (after the queue merged it)
 """
 import argparse
 import json
@@ -278,8 +280,72 @@ def linux_ci(pr, reviewed):
     return None
 
 
+# Autoflow 4.4 point 4: a PR that touches play, decode or CDM code gets tools/regress.sh on this machine.
+REGRESS_PATHS = ("src/engine", "src/cdm", "src/decode", "src/audio", "src/video", "src/testcontent.rs")
+
+
+def git_try(*args):
+    """git in the main tree; (passed, its message)."""
+    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, **UTF8)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()[:300]
+
+
+def sync_main():
+    """Bring the main tree's main level with origin/main (decision 193). Local commits that are not pushed yet
+    are pushed (admin bypass). No --force and no reset: only those local commits are ever rebased."""
+    if git_try("rev-parse", "-q", "--verify", "MERGE_HEAD")[0]:
+        die("the main tree has MERGE_HEAD (a merge is not finished); not synced")
+    branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    if branch != "main":
+        die(f"the main tree is on {branch!r}, not main; not synced")
+    run(["git", "fetch", "-q", "origin", "main"])
+    if run(["git", "rev-list", "--count", "origin/main..HEAD"]) == "0":
+        run(["git", "merge", "-q", "--ff-only", "--no-autostash", "origin/main"])
+        return
+    if git_try("push", "-q", "origin", "main")[0]:
+        return
+    # =merges keeps a local merge commit; --no-autostash because the stash is shared with every worktree.
+    ok, msg = git_try("pull", "-q", "--rebase=merges", "--no-autostash", "origin", "main")
+    if not ok:
+        git_try("rebase", "--abort")  # fails harmlessly when the rebase never started
+        die(f"pull --rebase of the main tree failed: {msg}")
+    run(["git", "push", "-q", "origin", "main"])
+
+
+def close_issues(refs):
+    """role:qa, status:merged and close. GitHub may already have closed them (`Closes #N`), so the labels
+    are checked apart from the state. An issue that qa or pm has moved on (done, redo) is left alone."""
+    for ref in refs or []:
+        i = json.loads(gh("issue", "view", str(ref["number"]), "--json", "state,labels"))
+        names = {l["name"] for l in i["labels"]}
+        if names & {"status:done", "status:redo"}:
+            continue
+        if "status:merged" not in names:
+            set_labels(ref["number"], role="qa", status="merged")
+        if i["state"] != "CLOSED":
+            gh("issue", "close", str(ref["number"]), "--reason", "completed")
+
+
+def c_merged(a):
+    info = json.loads(gh("pr", "view", str(a.pr), "--json", "state,mergeCommit,closingIssuesReferences,comments"))
+    if info["state"] != "MERGED":
+        die(f"PR #{a.pr} is {info['state']}, not merged; nothing done. If the merge queue removed it, "
+            "comment on the issue and return it to the author")
+    sha = info["mergeCommit"]["oid"][:9]
+    if not any("merged into main as " in c["body"] for c in info["comments"]):
+        gh("pr", "comment", str(a.pr), "--body", f"【platform-merge】\n\nmerged into main as {sha}")
+    close_issues(info["closingIssuesReferences"])
+    sync_main()
+    print(f"MERGED PR #{a.pr} as {sha}; main tree synced")
+
+
 def c_merge(a):
-    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences"))
+    if a.local and not (a.reason or "").strip():
+        die("--local needs --reason (why the merge queue is not used)")
+    if a.reason:
+        check_local_paths(a.reason, "reason")  # goes into a public commit message and comment
+    info = json.loads(gh("pr", "view", str(a.pr), "--json",
+                         "headRefName,state,closingIssuesReferences,mergeable,url"))
     if info["state"] != "OPEN":
         die(f"PR #{a.pr} is {info['state']}")
     branch = info["headRefName"]
@@ -300,6 +366,26 @@ def c_merge(a):
         cut = ver and run(["git", "rev-parse", "--verify", "-q", f"refs/heads/release/v{ver.group(1)}"], check=False)
         if ver and not cut and not any(branch.startswith(t) for t in targets):
             die(f"{branch} is not a target of v{ver.group(1)} and the line is not cut yet; wait for the cut or --force (lead decides)")
+    if not a.local:
+        return enqueue(a.pr, head, info)
+    merge_local(a, branch, info)
+
+
+def enqueue(pr, head, info):
+    """Decision 193: GitHub's merge queue tests the merge result and merges. Does not wait."""
+    if info.get("mergeable") == "CONFLICTING":
+        die(f"{info['headRefName']} conflicts with main; swe must merge main into the branch")
+    if any(f.startswith(REGRESS_PATHS) for f in gh("pr", "diff", str(pr), "--name-only").splitlines()):
+        print("  NOTE: the diff touches play, decode or CDM code; tools/regress.sh must pass before the merge")
+    gh("pr", "merge", str(pr), "--merge", "--auto", "--match-head-commit", head)
+    print(f"已送進 merge queue: PR #{pr} ({info['headRefName']}) @ {head[:9]}")
+    print(f"  next: gh event listen --resource {info.get('url')} --event com.github.pull_request.state.changed.v1 "
+          f"--timeout 30m ; then issue.py merged {pr}")
+
+
+def merge_local(a, branch, info):
+    """merge --local: test merge, build, test, clippy, then merge and push from this machine."""
+    sync_main()  # the queue merges on GitHub, so the main tree is often behind
     wt = ROOT.parent / "wt/platform-merge/netflix-linux-poc"
     run(["git", "fetch", "-q", "origin", "main", branch])
     if not wt.exists():
@@ -321,17 +407,17 @@ def c_merge(a):
                 die(f"{' '.join(cmd)} failed on main+{branch}; log {log}")
     # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
     # GitHub marks the PR merged once its head is in main; linked issues are closed explicitly.
-    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}",
+    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}\nlocal merge: {a.reason}",
                         f"origin/{branch}"], cwd=ROOT, capture_output=True, **UTF8)
     if r.returncode != 0:
         run(["git", "merge", "--abort"], check=False)
         die(f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
     sha = run(["git", "rev-parse", "--short", "HEAD"])
     run(["git", "push", "-q", "origin", "main"])
-    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（build／test／clippy PASS）。")
-    for ref in info.get("closingIssuesReferences") or []:
-        set_labels(ref["number"], role="qa", status="merged")
-        gh("issue", "close", str(ref["number"]), "--reason", "completed")
+    gh("pr", "comment", str(a.pr), "--body",
+       f"【platform-merge】\n\nmerged into main as {sha}（build／test／clippy PASS）。\n\n"
+       f"本機合併（未經 merge queue）：{a.reason}")
+    close_issues(info.get("closingIssuesReferences"))
     print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test/clippy log {log}")
 
 
@@ -350,6 +436,8 @@ def build_parser():
     r.add_argument("--body-file", required=True); r.add_argument("--notify", default="platform")
     rv = s.add_parser("review"); rv.add_argument("pr", type=int); rv.add_argument("verdict"); rv.add_argument("--body-file", required=True)
     m = s.add_parser("merge"); m.add_argument("pr", type=int); m.add_argument("--force", action="store_true")
+    m.add_argument("--local", action="store_true"); m.add_argument("--reason")
+    md = s.add_parser("merged"); md.add_argument("pr", type=int)
     return p
 
 
@@ -358,7 +446,8 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
     a = build_parser().parse_args()
-    {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge}[a.cmd](a)
+    {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge,
+     "merged": c_merged}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -356,15 +356,13 @@ class Guard(unittest.TestCase):
 
 
 class MergeCi(unittest.TestCase):
-    """Decision 153: merge reads the linux check of the PR's current head before the test merge.
-    A fake run stands in for gh and git; it stops at the first git fetch, so nothing is merged or pushed."""
+    """Decision 153 and 193: merge reads the linux check of the PR's current head, then adds the PR to the
+    merge queue. A fake run stands in for gh and git, so nothing is merged or pushed."""
     HEAD = "b" * 40
-
-    class Fetched(Exception):
-        pass
 
     def setUp(self):
         self.calls = []
+        self.mergeable, self.files = "MERGEABLE", "docs/usage.md"
         self.old = issue.run
         issue.run = self.fake
 
@@ -375,12 +373,15 @@ class MergeCi(unittest.TestCase):
         self.calls.append(cmd)
         s = " ".join(cmd)
         if cmd[0] == "git":
-            if "fetch" in cmd:
-                raise self.Fetched()
             return "c" * 40   # rev-parse: the release line is cut, so the target check lets any branch pass
         self.assertEqual(cmd[0], "gh")
         if "headRefName,state,closingIssuesReferences" in s:
-            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": []})
+            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": [],
+                               "mergeable": self.mergeable, "url": "https://github.com/o/r/pull/8"})
+        if "pr diff" in s:
+            return self.files
+        if "pr merge" in s:
+            return ""
         if "comments,headRefOid" in s:
             body = f"**Review：** PASS\n**Head：** {self.HEAD}\n"
             return json.dumps({"headRefOid": self.HEAD, "comments": [{"body": body}]})
@@ -397,10 +398,8 @@ class MergeCi(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
-                issue.c_merge(SimpleNamespace(pr=8, force=force))
-                return "returned", out.getvalue()
-            except self.Fetched:
-                return "fetched", out.getvalue()
+                issue.c_merge(SimpleNamespace(pr=8, force=force, local=False, reason=None))
+                return "queued", out.getvalue()
             except SystemExit as e:
                 self.assertNotEqual(e.code, 0)
                 return "refused", out.getvalue()
@@ -409,12 +408,39 @@ class MergeCi(unittest.TestCase):
         self.assertEqual(result[0], "refused", result[1])
         for w in words:
             self.assertIn(w, result[1])
-        self.assertFalse(any(c[0] == "git" and "fetch" in c for c in self.calls), "no test merge after a refusal")
+        self.assertEqual(self.queued(), [], "nothing queued after a refusal")
 
-    def test_pass_goes_on_to_test_merge(self):
+    def queued(self):
+        return [c for c in self.calls if c[:3] == ["gh", "pr", "merge"]]
+
+    PASSED = [{"__typename": "CheckRun", "name": "linux", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+
+    def test_pass_is_added_to_the_queue(self):
         # A failing windows check does not count.
-        self.assertEqual(self.merge([self.check("windows", "COMPLETED", "FAILURE"),
-                                     self.check("linux", "COMPLETED", "SUCCESS")])[0], "fetched")
+        result, out = self.merge([self.check("windows", "COMPLETED", "FAILURE"), *self.PASSED])
+        self.assertEqual(result, "queued", out)
+        self.assertEqual(self.queued(), [["gh", "pr", "merge", "8", "--merge", "--auto", "--match-head-commit",
+                                          self.HEAD, "-R", issue.REPO]])
+        self.assertIn("已送進 merge queue", out)
+        self.assertNotIn("regress", out)
+        self.assertFalse(any(c[0] == "cargo" or "push" in c for c in self.calls))
+
+    def test_play_code_prints_regress_note(self):
+        self.files = "docs/usage.md\nsrc/engine.rs"
+        self.assertIn("tools/regress.sh", self.merge(self.PASSED)[1])
+
+    def test_conflicting_is_refused(self):
+        self.mergeable = "CONFLICTING"
+        self.assert_refused(self.merge(self.PASSED), "conflicts with main", "swe must merge main")
+
+    def test_local_needs_a_reason(self):
+        for reason in (None, " "):
+            with self.subTest(reason=reason):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                    issue.c_merge(SimpleNamespace(pr=8, force=False, local=True, reason=reason))
+                self.assertIn("--reason", out.getvalue())
+                self.assertEqual(self.calls, [])
 
     def test_failure_is_refused(self):
         self.assert_refused(self.merge([self.check("linux", "COMPLETED", "FAILURE"),
@@ -437,6 +463,157 @@ class MergeCi(unittest.TestCase):
     def test_checks_of_a_newer_head_are_not_used(self):
         self.assert_refused(self.merge([self.check("linux", "COMPLETED", "SUCCESS")], ci_head="d" * 40),
                             "changed after review")
+
+
+class Merged(unittest.TestCase):
+    """TD-MERGE-QUEUE: `merged` after the queue. gh is faked; git is real, in a temporary repo whose origin
+    is a local bare repo."""
+    OID = "abcdef0123456789" + "0" * 24
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        config = self.dir / "gitconfig"
+        config.write_text("", encoding="utf-8")
+        env = {"GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        old_env = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old_env.items()])
+        self.main, self.other = self.dir / "main", self.dir / "other"
+        self.git(self.dir, "init", "-q", "--bare", "-b", "main", "origin.git")
+        self.git(self.dir, "clone", "-q", "origin.git", "main")
+        self.git(self.main, "switch", "-q", "-C", "main")
+        self.commit(self.main, "start")
+        self.git(self.main, "push", "-q", "origin", "main")
+        self.git(self.dir, "clone", "-q", "origin.git", "other")
+        self.commit(self.other, "queue merge")          # what the merge queue added on GitHub
+        self.git(self.other, "push", "-q", "origin", "main")
+
+        self.state, self.comments, self.writes = "MERGED", [], []
+        self.issue_state, self.labels = "CLOSED", ["role:review", "status:review"]   # closed by `Closes #N`
+        self.old = issue.gh, issue.ensure_label, issue.ROOT
+        issue.gh, issue.ensure_label, issue.ROOT = self.gh, lambda name: None, self.main
+        self.addCleanup(lambda: (setattr(issue, "gh", self.old[0]), setattr(issue, "ensure_label", self.old[1]),
+                                 setattr(issue, "ROOT", self.old[2])))
+
+    def git(self, cwd, *a):
+        return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+    def commit(self, repo, name):
+        (repo / name).write_text(name, encoding="utf-8")
+        self.git(repo, "add", name)
+        self.git(repo, "commit", "-q", "-m", name)
+
+    def gh(self, *a, **kw):
+        if a[:2] == ("pr", "view"):
+            return json.dumps({"state": self.state, "mergeCommit": {"oid": self.OID},
+                               "closingIssuesReferences": [{"number": 7}],
+                               "comments": [{"body": b} for b in self.comments]})
+        if a[:2] == ("issue", "view"):
+            return json.dumps({"state": self.issue_state, "labels": [{"name": n} for n in self.labels]})
+        self.writes.append(a)
+        if a[:2] == ("pr", "comment"):
+            self.comments.append(a[a.index("--body") + 1])
+        if a[:2] == ("issue", "edit"):
+            add = [a[i + 1] for i, x in enumerate(a) if x == "--add-label"]
+            rm = [a[i + 1] for i, x in enumerate(a) if x == "--remove-label"]
+            self.labels = [n for n in self.labels if n not in rm] + add
+        if a[:2] == ("issue", "close"):
+            self.issue_state = "CLOSED"
+        return ""
+
+    def merged(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                issue.c_merged(SimpleNamespace(pr=8))
+                return 0, out.getvalue()
+            except SystemExit as e:
+                return e.code, out.getvalue()
+
+    def subjects(self, rev):
+        return self.git(self.main, "log", "--format=%s", rev).splitlines()
+
+    def assert_level(self):
+        self.git(self.main, "fetch", "-q", "origin")
+        self.assertEqual(self.git(self.main, "rev-parse", "HEAD"), self.git(self.main, "rev-parse", "origin/main"))
+
+    def test_open_does_nothing(self):
+        self.state = "OPEN"
+        before = self.git(self.main, "rev-parse", "HEAD")
+        code, out = self.merged()
+        self.assertNotEqual(code, 0)
+        self.assertIn("OPEN", out)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.git(self.main, "rev-parse", "HEAD"), before)
+
+    def test_comment_labels_and_fast_forward(self):
+        code, out = self.merged()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.comments, ["【platform-merge】\n\nmerged into main as abcdef012"])
+        self.assertEqual(sorted(self.labels), ["role:qa", "status:merged"])
+        self.assertNotIn("close", [a[1] for a in self.writes], "already closed by GitHub")
+        self.assertEqual(self.subjects("HEAD"), ["queue merge", "start"])
+        self.assert_level()
+
+    def test_open_issue_is_closed_and_second_run_writes_nothing(self):
+        self.issue_state = "OPEN"
+        self.assertEqual(self.merged()[0], 0)
+        self.assertIn(("issue", "close", "7", "--reason", "completed"), self.writes)
+        self.writes.clear()
+        self.assertEqual(self.merged()[0], 0)
+        self.assertEqual(self.writes, [])
+
+    def test_done_or_redo_issue_is_left_alone(self):
+        for status in ("status:done", "status:redo"):
+            with self.subTest(status=status):
+                self.writes.clear()
+                self.issue_state, self.labels = "OPEN", [status]
+                self.assertEqual(self.merged()[0], 0)
+                self.assertEqual([a for a in self.writes if a[0] == "issue"], [])
+
+    def test_local_commits_are_pushed(self):
+        self.git(self.main, "pull", "-q", "--ff-only", "origin", "main")
+        self.commit(self.main, "pm notes")
+        code, out = self.merged()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.subjects("HEAD"), ["pm notes", "queue merge", "start"])
+        self.assert_level()
+
+    def test_rejected_push_rebases_local_commits(self):
+        self.commit(self.main, "pm notes")              # main lacks "queue merge": the push is rejected
+        code, out = self.merged()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.subjects("HEAD"), ["pm notes", "queue merge", "start"])
+        self.assert_level()
+
+    def test_rebase_conflict_is_aborted(self):
+        (self.main / "queue merge").write_text("local", encoding="utf-8")   # also added on origin
+        self.git(self.main, "add", "queue merge")
+        self.git(self.main, "commit", "-q", "-m", "local edit")
+        before = self.git(self.main, "rev-parse", "HEAD")
+        code, out = self.merged()
+        self.assertNotEqual(code, 0)
+        self.assertIn("pull --rebase", out)
+        self.assertEqual(self.git(self.main, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(self.git(self.main, "rev-parse", "HEAD"), before)
+
+    def test_merge_head_stops_the_sync(self):
+        before = self.git(self.main, "rev-parse", "HEAD")
+        (self.main / ".git/MERGE_HEAD").write_text(before + "\n", encoding="utf-8")
+        code, out = self.merged()
+        self.assertNotEqual(code, 0)
+        self.assertIn("MERGE_HEAD", out)
+        self.assertEqual(self.git(self.main, "rev-parse", "HEAD"), before)
+
+    def test_other_branch_stops_the_sync(self):
+        self.git(self.main, "switch", "-q", "-c", "side")
+        code, out = self.merged()
+        self.assertNotEqual(code, 0)
+        self.assertIn("not main", out)
 
 
 if __name__ == "__main__":

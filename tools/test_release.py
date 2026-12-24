@@ -457,6 +457,17 @@ class Range(unittest.TestCase):
         self.assertIn("RELEASE FAIL build/test failed", r.stdout)
         self.assertTrue((self.repo / "handoff/RELEASE-fail-v0.5.0-rc.1-triage.md").is_file())
 
+    def test_both_merge_subjects(self):
+        """TD-MERGE-QUEUE: the merge queue's subject names the task as a local merge does."""
+        r = load(self.t / "root")
+        queue = "Merge pull request #12 from omniplay-player/"
+        log = "\n".join(["Merge branch 'OLD-A'", queue + "NEW-B", queue + "NEW-C.2", f'Revert "{queue}NEW-C.2"',
+                         "Merge pull request #13 from someone-else/NEW-D", queue + "NEW-E/x"])
+        with mock.patch.object(r, "git", return_value=log):
+            self.assertEqual(r.tasks_in("main"), ["OLD-A", "NEW-B"])
+        with mock.patch.object(r, "git", return_value=f"aaa {queue}NEW-B\nbbb {queue}NEW-B-redo"):
+            self.assertEqual(r.task_merges("main", "NEW-B"), ["aaa"])
+
     def test_task_report_without_base(self):
         r = load(self.t / "root")
         r.PLAN = self.t / "missing.md"

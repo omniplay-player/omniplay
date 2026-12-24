@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 13:05（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 13:15（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -11,6 +11,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-272 | TD-NF-MANIFEST-LOG | #586 | #593 | FAIL 後已修（12:30），待 platform 重審 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
 | 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已開 PR，待 platform 審查 | a905c01d-2161-4385-b1a1-48ede6696e3c |
 | 本機 | w1A:pTS | swe-274 | TD-DEV-PROFILE-SIZE | #596 | — | 開發中 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
+| 本機 | w1A:pTV | swe-275（`py`） | TD-AGENTCLOSE-FAILHEAD | #598 | — | 開發中 | 2a0f067e-693f-4626-9bf7-2ca36315890a |
 | 本機 | w1A:pTF | design-267 | UX-NAV-LANG | #574 | #578 | 開回，合併 UX-NAV-NEW 與 main | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |
 | 本機 | — | platform | 合併佇列 | — | #577、#579（0.19.0 pick）、#563、#554、#580 | 已交 platform | — |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |

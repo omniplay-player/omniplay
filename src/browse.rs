@@ -4618,6 +4618,9 @@ pub struct Opened {
     pub source: nfsource::Source,
     pub cfg: ui::Config,
     pub link: playreport::Link,
+    /// Disney+: where the default audio language came from (`disney_play::default_audio`), for
+    /// the `[disney] audio default` line. None: no such line (Netflix, trailers, test content).
+    pub audio_source: Option<&'static str>,
 }
 
 /// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
@@ -4767,6 +4770,9 @@ fn start_work(
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
         let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
+        if let Some(line) = opened.audio_source.map(|s| audio_default_line(s, tracks.as_ref(), &content.audio)) {
+            eprintln!("{line}");
+        }
         let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
         let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
@@ -4782,6 +4788,14 @@ fn start_work(
         report.clamp_start(view.duration());
         Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
     }
+}
+
+/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
+/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
+/// `audio`: the tracks after the carry, the first one is what the engine starts with.
+fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[nfsource::AudioSource]) -> String {
+    let lang = audio.first().map_or("-", |a| a.lang.as_str());
+    crate::disney_play::audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -8837,6 +8851,24 @@ mod tests {
         r = Reopened { used: true, starting: true };
         assert_eq!(r.player_round(), Some(true), "the reopen start logs its result");
         assert_eq!(r.player_round(), Some(false), "a retry after the reopen: no second reopen");
+    }
+
+    /// DSN-AUDIO-PREF (e): the episode before played `ko`, the profile says `cmn-TW`: `source=next`.
+    /// Without a carry (or no match) the source of `default_audio` stays.
+    #[test]
+    fn disney_audio_next_line() {
+        use crate::player_next::{AudioKind, AudioPick, Carry, SubPick};
+        let mut a: Vec<nfsource::AudioSource> = ["cmn-TW", "ko", "en"]
+            .iter()
+            .map(|l| nfsource::AudioSource { lang: l.to_string(), name: l.to_string(), track: nfsource::Track { url: format!("https://example.invalid/{l}"), sidx: None } })
+            .collect();
+        let carry = Carry { audio: Some(AudioPick { lang: "ko".into(), kind: AudioKind::Regular }), subs: SubPick::Off };
+        let t = carry_audio(&mut a, carry);
+        assert_eq!(audio_default_line("profile", Some(&t), &a), "[disney] audio default lang=ko source=next");
+        let mut a2 = a.clone();
+        let t = carry_audio(&mut a2, Carry { audio: Some(AudioPick { lang: "fr".into(), kind: AudioKind::Regular }), subs: SubPick::Off });
+        assert_eq!(audio_default_line("profile", Some(&t), &a2), "[disney] audio default lang=ko source=profile");
+        assert_eq!(audio_default_line("en", None, &a), "[disney] audio default lang=ko source=en");
     }
 
     /// REQ-PLAY-063: the carried audio language goes first (the engine starts with `audio[0]`);

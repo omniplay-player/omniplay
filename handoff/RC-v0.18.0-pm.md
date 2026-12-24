@@ -32,3 +32,4 @@
 - 2026-12-24 DEF-GENRE-CATEGORYID（#546，PR #548）review PASS。pm 把它加進已切線表 0.18.0 列。rc.2 驗收：UX-DETAIL-LINKS 重驗 (9) 類型頁與節目性質頁（Netflix，不播放）；DEF-GENRE-CATEGORYID 驗類型頁開得起來、右欄節目性質只顯示 `isDisplayable` 的項目。2 份報告都要有 `**版本：** v0.18.0-rc.2`。
 - 2026-12-24 v0.18.0-rc.2 出版（b87c9daa，報告 c78f0186），pick DEF-GENRE-CATEGORYID。qa 用 omniplay-rc 驗收 2 個任務（項目見上一行），2 份報告都要有 `**版本：** v0.18.0-rc.2`。Netflix 只開詳細頁與類型頁，不播放。
 - 2026-12-24 qa v0.18.0-rc.2（b903d2fb，`wt/lead-build/qa-rc0180-rc2.md`）：UX-DETAIL-LINKS、DEF-GENRE-CATEGORYID 都 FAIL。節目性質篩選與 `categoryId` 取得 PASS；類型頁的 `GetBrowsePage` 回 `BAD_REQUEST`。pm 判定 2 個都 Redo，等 lead 的修正，合併到 main 後 pick，出 rc.3。0.19.0 切線也等 v0.18.0 promote。
+- 2026-12-24 lead：rc.3 的 Netflix 類型頁重測，同一次租約也做 UX-NAV-GENRE 的 (8)（節目頁、電影頁）。UX-NAV-GENRE 不在 `release/v0.18.0`，(8) 用 main 的執行檔（含 #558），寫在 `docs/qa/UX-NAV-GENRE.md`，不影響 v0.18.0 的判定。

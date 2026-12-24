@@ -1,5 +1,5 @@
 **版本：** 0.20.0
-**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW
+**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK
 **排除：** —
 
 ## v0.20.0 範圍
@@ -8,11 +8,12 @@
 - UX-NAV-DSN-GRID（design-262，#561，PR #564，REQ-UX-090，決定 179）：Disney+ 電影、影集格狀頁。2026-12-24 review PASS，0.19.0 切線後列入目標任務。改執行檔。
 - UX-NAV-NEW（design-263，#562，PR #563，REQ-UX-060 (2)，決定 176）：Netflix「最新熱門」頁。2026-12-24 review PASS，CI 通過，列入目標任務。改執行檔。
 - UX-NAV-GENRE（修正，2026-12-24）：0.19.0 的任務，Redo（子類型請求少 `options`）。只為了讓 `tools/issue.py merge` 放行修正分支（分支名稱以 `UX-NAV-GENRE` 開頭），列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.19.0`，出 v0.19.0-rc.2，不算 0.20.0 的內容。0.20.0 切線時不列入已切線表。
+- DEF-DSN-NOPLAYBACK（swe-266，#567，0.19.0 的修正，2026-12-24）：browse 執行中重新登入後，Disney+ 播放回 `NoPlayback`。使用者碰到的缺陷，pm 判定 pick 到 `release/v0.19.0`。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
 - 候補（0.19.0 切線前沒有 review PASS，改 0.20.0 候補）：
   - Netflix：UX-NAV-LANG（REQ-UX-060 (3)，本機順序第 5）。
-  - 播放（決定 181，使用者回報，最優先）：DEF-DSN-NOPLAYBACK（swe，等 triage 的根因）。
   - 登入（決定 181）：UX-RELOGIN-VISIBLE（design-N，等 sa 改 REQ-MSV-040～043 與 triage）、DEF-DSN-PASSWORD-LOGIN（swe，等 triage 的根因）。使用者回報，排在其他候補之前。
   - 播放：TD-NF-MANIFEST-LOG（swe，等名額）：UX-SKIP-NF 的前提。
+  - Disney+ 登入：TD-DSN-REFRESH-LOG（home，#568）。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532）、TD-HOOK-RM-VAR-FIX（條件式，低優先）。
   - Windows app（決定 160，home）：X1-windows-ui → X1-WIN-PKG。
   - 條件式：UX-REMIND-BILLBOARD（低優先）、UX-SKIP-NF（等 TD-NF-MANIFEST-LOG）、UX-RATING-NF（等 lead 定做法）。
@@ -250,7 +251,7 @@ Disney+ 集名列看完後換成下一集，使用說明的 Disney+ 進度，Win
 | 0.16.0 | `release/v0.16.0` @ main `055ec553` | DEF-EP-UNRELEASED | 正式版 `v0.16.0`（`055ec553`，同 v0.16.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.16.0。rc.1 報告 919d3873（1158+31 passed）。promote 檢查 1 個任務，已判定 Done。驗收計畫 `handoff/RC-v0.16.0-pm.md` |
 | 0.17.0 | `release/v0.17.0` @ main `381227e2` | X1-WIN-UI-FAKE X1-WIN-PLAY-TEST TD-ROLES-FILE-HARDEN UX-HOME-REFRESH | 正式版 `v0.17.0`（`381227e2`，同 v0.17.0-rc.1，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.17.0。rc.1 報告 79171f66（1182+31 passed）。promote 檢查 4 個任務，都已判定 Done。TD-PLAYER-LEASE 只有設計文件，不列入。驗收計畫 `handoff/RC-v0.17.0-pm.md` |
 | 0.18.0 | `release/v0.18.0` @ main `d69d90fb` | UX-DETAIL-LINKS DEF-GENRE-CATEGORYID | 正式版 `v0.18.0`（`b5411412`，同 v0.18.0-rc.3，2026-12-24），https://github.com/wusung/omniplay/releases/tag/v0.18.0。rc.1 `d69d90fb`：UX-DETAIL-LINKS 類型頁 FAIL（categoryId）；rc.2 b87c9daa pick DEF-GENRE-CATEGORYID：FAIL（BAD_REQUEST）；rc.3 pick DEF-GENRE-CATEGORYID-R2：PASS。promote 檢查 2 個任務，都已判定 Done。驗收計畫 `handoff/RC-v0.18.0-pm.md` |
-| 0.19.0 | `release/v0.19.0` @ main `11e2cae1` | UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE UX-NAV-GENRE TD-HOOK-RM-VAR X1-windows-play TD-VTT-TSMAP-LOG UX-NOTIFY DSN-AUDIO-PREF | rc.1 出版中（2026-12-24），等 platform 回報。UX-NAV-GENRE 的修正之後 pick，出 rc.2。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不列入。promote 檢查本列 8 個任務。驗收計畫 `handoff/RC-v0.19.0-pm.md` |
+| 0.19.0 | `release/v0.19.0` @ main `11e2cae1` | UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE UX-NAV-GENRE TD-HOOK-RM-VAR X1-windows-play TD-VTT-TSMAP-LOG UX-NOTIFY DSN-AUDIO-PREF DEF-DSN-NOPLAYBACK | rc.1 出版中（2026-12-24），等 platform 回報。UX-NAV-GENRE 的修正之後 pick，出 rc.2。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不列入。DEF-DSN-NOPLAYBACK 是 2026-12-24 加的修正，合併後 pick。promote 檢查本列 9 個任務。驗收計畫 `handoff/RC-v0.19.0-pm.md` |
 
 - promote 條件：rc 的每個任務都有寫明 `**版本：** <rc>` 的 qa 報告，backlog 狀態是 Done 或 Redo，changelog 有該版段落。main 上的 qa 報告不算。
 - promote 順序：`release.py` 要求舊版號線先出正式版。

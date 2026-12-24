@@ -4,8 +4,9 @@
   agent_close.py <name>... [--force]
   agent_close.py --candidates          list tabs that can be closed (read-only)
 
-A tab can be closed when it is not working, it is a review tab, or it is a swe tab whose PR
-is merged or has a PASS review on its current head. --force skips the PR check (not the
+A tab can be closed when it is not working, it is a review tab, or it is a swe/design tab
+whose branch has a PR (open or merged; lead decision 184, docs/process/autoflow.md section 5:
+close after the PR is opened, reopen with --resume on FAIL). --force skips the PR check (not the
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
@@ -60,7 +61,7 @@ def pr_done(a):
             if v.group(1) == "PASS" and v.group(2) == p["headRefOid"]:
                 return True, f"PR #{p['number']} PASS"
             return False, f"PR #{p['number']} latest review {v.group(1)}"
-    return False, f"PR #{p['number']} not reviewed"
+    return True, f"PR #{p['number']} open"  # decision 184: close once the PR exists
 
 
 def closeable(a):

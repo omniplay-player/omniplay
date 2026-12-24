@@ -490,6 +490,9 @@ impl Source for AuthExpired {
     fn page_events(&self) -> omniplay::service::PageEvents {
         self.inner.page_events()
     }
+    fn notifications(&self) -> Option<Vec<omniplay::catalog_pinot::Notification>> {
+        self.inner.notifications()
+    }
     fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {
         self.gate()?;
         self.inner.update_page(event, rows, per_row)
@@ -677,6 +680,13 @@ impl Source for NetflixLogin {
         match &*self.live.lock().unwrap_or_else(|e| e.into_inner()) {
             Some(Ok(l)) => Source::page_events(l.catalog.as_ref()),
             _ => omniplay::service::PageEvents::default(),
+        }
+    }
+    fn notifications(&self) -> Option<Vec<omniplay::catalog_pinot::Notification>> {
+        // No connect: a login that is not started or expired has no notifications.
+        match &*self.live.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok(l)) => Source::notifications(l.catalog.as_ref()),
+            _ => None,
         }
     }
     fn update_page(&self, event: omniplay::service::PageEvent, rows: usize, per_row: usize) -> Res<omniplay::service::PageUpdate> {

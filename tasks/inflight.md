@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 17:20（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 17:25（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -18,7 +18,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
 | 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |
 | 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | 已開 PR，待 platform 審查 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |
-| 本機 | w1A:pVM | swe-286 | UX-SKIP-NF | #619 | — | 開發中（基底 origin/main） | d0434727-243e-4182-add7-44292353bf04 |
+| 本機 | （已關） | swe-286 | UX-SKIP-NF | #619 | #622 | 已開 PR，待 platform 審查 | d0434727-243e-4182-add7-44292353bf04 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |
 | 本機 | （已關） | design-256 | UX-REMIND | #549 | #554 | 已合併 main（43869c42），待 platform 合併 | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |

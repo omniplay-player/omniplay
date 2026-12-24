@@ -2335,6 +2335,9 @@ pub enum ReloginFrom {
     /// A search reply said "not logged in". Cancel leaves the group failed; a good check
     /// searches that service again.
     Search,
+    /// The details read of an open card said "not logged in" (DEF-CARD-RELOGIN). Cancel closes
+    /// the card; a good check closes it too and it expands again (the failed read is cleared).
+    Card,
 }
 
 /// The re-login screen (M5, REQ-MSV-041～043).
@@ -2618,6 +2621,8 @@ pub struct Model {
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
     /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
     reprofile: Vec<ServiceId>,
+    /// The open card closes (DEF-CARD-RELOGIN: its re-login screen ended). Taken by the app.
+    card_close: bool,
     /// Services whose profile flow runs again (the app set it): the title picked at the re-login
     /// screen waits for the flow (`play_if_waiting`, `profile_settled`).
     profile_wait: Vec<ServiceId>,
@@ -2760,6 +2765,7 @@ impl Model {
             relogin: None,
             play_when_ready: None,
             reprofile: Vec::new(),
+            card_close: false,
             profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
@@ -2785,6 +2791,10 @@ impl Model {
     }
 
     /// The services whose profile flow must run again (after a re-login).
+    pub fn take_card_close(&mut self) -> bool {
+        std::mem::take(&mut self.card_close)
+    }
+
     pub fn take_reprofile(&mut self) -> Vec<ServiceId> {
         std::mem::take(&mut self.reprofile)
     }
@@ -3501,6 +3511,7 @@ impl Model {
                         self.back(now);
                     }
                 }
+                ReloginFrom::Card => self.card_close = true,
                 ReloginFrom::Search => {
                     if let Some(g) = self.search.groups.iter_mut().find(|g| g.service == r.service && g.load == Load::Loading) {
                         g.load = Load::Failed(CatalogError::NotLoggedIn(r.service.name()).to_string());
@@ -3530,6 +3541,12 @@ impl Model {
                 match closed.as_ref().map(|x| x.from) {
                     Some(ReloginFrom::Details) => return self.reload_details(service, now),
                     Some(ReloginFrom::Search) => return self.resend_search(service, now),
+                    // The card closes; the pointer is still on its tile, so it expands again and
+                    // asks for its details.
+                    Some(ReloginFrom::Card) => {
+                        self.card_close = true;
+                        return;
+                    }
                     _ => {}
                 }
                 let picked = closed.and_then(|x| x.title);
@@ -3698,11 +3715,15 @@ impl Model {
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
-                // No screen from a background read: it opens when the user opens the details
-                // page of the card (DEF-RELOGIN-DETAIL).
-                self.log(now, format!("card details login expired service={service} id={} (no screen)", k.id));
+                // The user opened the card: the re-login screen, as on the home (DEF-CARD-RELOGIN).
+                self.log(now, format!("card details login expired service={service} id={}", k.id));
                 self.mark_expired(k.service, "card", now);
+                let title = self.home.rows[self.rows_of(k.service)].iter().flat_map(|r| r.row.items.iter()).find(|t| t.id == k.id).cloned();
+                let service = k.service;
                 self.card_meta.insert(k, Meta::Failed);
+                if self.page() == PageKind::Home {
+                    self.open_relogin_from(service, title, ReloginFrom::Card, now);
+                }
             }
             Err(e) => {
                 self.log(now, format!("card details failed service={service} id={} ({e})", k.id));
@@ -7198,6 +7219,9 @@ impl App {
         }
         // The login was replaced (re-login done, or another program wrote the file): list the
         // profiles again and switch back to the remembered one before the home loads again.
+        if self.model.take_card_close() {
+            self.close_card("relogin", now);
+        }
         let mut again = self.model.take_reprofile();
         for s in self.login_watch.poll() {
             // The re-login screen has its own check (`relogin_screen`).
@@ -14753,26 +14777,62 @@ mod tests {
         let _ = (row, col);
     }
 
-    /// AC 2: the card's background details read says "not logged in": no screen, the card has
-    /// no meta. The screen opens when the details page opens.
+    /// DEF-CARD-RELOGIN AC 1: the details read of an open card says "not logged in": the screen
+    /// opens at once, from the card, and the log says so. The card has no meta.
     #[test]
-    fn card_details_not_logged_in_no_screen() {
+    fn card_details_not_logged_in_opens_screen() {
         let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
         let (mut m, now) = ready_both(&srcs, &auth);
-        let (row, col, t) = show_of(&m, ServiceId::Netflix);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
         let k = key(ServiceId::Netflix, &t.id);
         m.want_card_details(ServiceId::Netflix, &t.id, now);
         settle_auth(&mut m, &srcs, &auth, now);
-        assert_eq!(m.relogin, None);
+        let r = m.relogin.as_ref().expect("the screen");
+        assert_eq!((r.service, r.from), (ServiceId::Netflix, ReloginFrom::Card));
         assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
         assert!(m.logs.iter().any(|l| l.contains("card details login expired")));
-        // The section is expired now (UX-RELOGIN-VISIBLE): a click on its title opens the
-        // screen at once, with the title to play after the login.
+        assert!(m.logs.iter().any(|l| l.contains(&format!("relogin open service=netflix id={} from=Card", t.id))));
         assert!(m.expired(ServiceId::Netflix).is_some());
-        m.click_home(row, col, now);
+        assert!(!m.take_card_close());
+    }
+
+    /// DEF-CARD-RELOGIN AC 2: a good check closes the screen and the card (it expands again and
+    /// reads its details); no play starts and the page stays the home.
+    #[test]
+    fn card_relogin_ok_reexpands() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 1)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
+        let k = key(ServiceId::Netflix, &t.id);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
         settle_auth(&mut m, &srcs, &auth, now);
-        let r = m.relogin.as_ref().unwrap();
-        assert_eq!((r.from, r.title.as_ref().map(|t| t.id.clone())), (ReloginFrom::Home, Some(t.id.clone())));
+        assert!(m.relogin.is_some());
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert!(m.take_card_close(), "the card closes and opens again");
+        assert!(!m.card_meta.contains_key(&k), "the failed read is cleared");
+        assert!(m.play.is_none() && m.page() == PageKind::Home);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Ready(_))));
+    }
+
+    /// DEF-CARD-RELOGIN AC 2: cancel closes the screen and the card, on the home, with no raw
+    /// error text in the state.
+    #[test]
+    fn card_relogin_cancel_closes_card() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.relogin.is_some());
+        m.relogin_cancel(now);
+        assert_eq!(m.relogin, None);
+        assert!(m.take_card_close());
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.logs.iter().any(|l| l.contains("relogin cancel service=netflix")));
     }
 
     /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is
@@ -15797,10 +15857,11 @@ mod tests {
             let before = svc_ids(&m, ds);
             let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
             m.logs.clear();
-            let ok = |m: &mut Model, tag: &str| {
+            let ok = |m: &mut Model, tag: &str, screen: bool| {
                 assert_eq!(m.expired(ds), Some(Expired { fetched: None }), "{tag}");
                 assert_eq!(m.expired(ServiceId::Netflix), None, "{tag}");
-                assert!(m.relogin.is_none() && m.out.is_empty(), "{tag}: no screen, no request: {:?}", m.out);
+                // Only the details read of an open card opens the screen (DEF-CARD-RELOGIN).
+                assert!(m.relogin.is_some() == screen && m.out.is_empty(), "{tag}: screen only for the card, no request: {:?}", m.out);
                 assert_eq!(svc_ids(m, ds), before, "{tag}: the titles stay");
                 assert_eq!(expired_lines(m, ds), 1, "{tag}: {:?}", m.logs);
             };
@@ -15814,10 +15875,10 @@ mod tests {
                 }
                 _ => deliver(&mut m, Job::List { service: ds, item: item.clone(), add: true }, Reply::List(Err(nli())), now),
             }
-            ok(&mut m, part);
+            ok(&mut m, part, part == "card");
             // A later request that says it again: no new line (REQ-MSV-040 (6)).
             deliver(&mut m, Job::CardDetails(key(ds, "other")), Reply::Card(Err(nli())), now);
-            ok(&mut m, part);
+            ok(&mut m, part, true);
         }
     }
 
@@ -15878,6 +15939,7 @@ mod tests {
         m.home.focus = first;
         let item = m.home.rows[first].row.items[0].clone();
         deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        m.relogin_cancel(now);
         assert!(m.head_key(Dir::Up, now));
         assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), first));
         // Down: back on the row.

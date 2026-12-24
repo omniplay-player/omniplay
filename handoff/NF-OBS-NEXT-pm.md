@@ -123,9 +123,9 @@ Disney+ 網頁版（9336 測試瀏覽器，使用者已登入）。不播放。�
 
 | # | 項目 | 來源 | 結果給誰 |
 |---|---|---|---|
-| 78 | 電影與影集各 1 部的詳細頁 `getPage` 回應：`releaseYearRange.startYear` 的型別、`metastringParts.audioVisual` 的結構與值、`ratingInfo.advisories[]` 的項目結構、`details` 容器 `credits[]` 的 `heading` 與順序、上映日期的欄位名稱。只記鍵名、型別與標記類的值（畫質標記、`heading`），不記片名以外的帳號資料 | ux-flow 第 3.1 節觀察項目 (1)，REQ-UX-092、093 | sa |
-| 79 | 同 1 部電影：`getPage` 回應中 `style.name` 是 `standard_art` 的容器，`items[]` 是否已有卡片（記數量）。沒有卡片時，網頁版捲到這一區送的請求：路徑、方法、`operationName` 或路徑中的種類名稱，只記鍵名。不點卡片的海報 | ux-flow 第 3.1 節觀察項目 (2)，REQ-UX-094 | sa，lead（要用新的請求種類時） |
-| 80 | 加入片單的請求：找 1 部 `personalization.userState.inWatchlist` 是 false 的片，按 `add-to-watchlist-button` 加入，再按 1 次移除。記錄 2 次請求的路徑、方法、本文的鍵名與型別，回應的狀態碼。不記值、id 與 header。結束時確認 `inWatchlist` 回到 false，片單和觀察前相同 | ux-flow 第 3.1 節觀察項目 (3)，REQ-UX-095 | lead（決定 74 判斷），sa |
+| 78 | 電影與影集各 1 部的詳細頁 `getPage` 回應：`releaseYearRange.startYear` 的型別、`metastringParts.audioVisual` 的結構與值、`ratingInfo.advisories[]` 的項目結構、`details` 容器 `credits[]` 的 `heading` 與順序、上映日期的欄位名稱。只記鍵名、型別與標記類的值（畫質標記、`heading`），不記片名以外的帳號資料 | ux-flow 第 3.1 節觀察項目 (1)，REQ-UX-092、093 | sa 2026-12-24 做完（`docs/qa/NF-OBS-DSN-DETAIL.md`，321e590c）：電影完成；影集 3 部被設定檔限制（`restriction`，沒有容器），`credits[]` 與 `standard_art` 沒有觀察到，補觀察要 lead 決定（換設定檔）。 |
+| 79 | 同 1 部電影：`getPage` 回應中 `style.name` 是 `standard_art` 的容器，`items[]` 是否已有卡片（記數量）。沒有卡片時，網頁版捲到這一區送的請求：路徑、方法、`operationName` 或路徑中的種類名稱，只記鍵名。不點卡片的海報 | ux-flow 第 3.1 節觀察項目 (2)，REQ-UX-094 | sa，lead（要用新的請求種類時） 2026-12-24 做完（電影）：`standard_art` 在 `getPage` 已有 8 張，捲動不送請求。影集未觀察。 |
+| 80 | 加入片單的請求：找 1 部 `personalization.userState.inWatchlist` 是 false 的片，按 `add-to-watchlist-button` 加入，再按 1 次移除。記錄 2 次請求的路徑、方法、本文的鍵名與型別，回應的狀態碼。不記值、id 與 header。結束時確認 `inWatchlist` 回到 false，片單和觀察前相同 | ux-flow 第 3.1 節觀察項目 (3)，REQ-UX-095 | lead（決定 74 判斷），sa 2026-12-24 做完：網頁版送 `POST /envelope`（事件，本文帶 `action_info_block`），不是 GraphQL。片單已還原。`event_type` 的值沒有記。交 lead（決定 74）。 |
 
 ### 每次 Netflix 播放都看的項目
 

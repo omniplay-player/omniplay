@@ -7,15 +7,15 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 1 | UX-NAV-GENRE-R3 | swe | PR #585 已開（swe-269 已關 tab），交 platform。0.19.0 修正，合併後 pick | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | PR #583 已開（design-268 已關 tab），交 platform | #581 | — |
 | 3 | TD-AUTOFLOW-TOOLS | py | PR #590 已開（swe-270 已關 tab），交 platform | #582 | — |
-| 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |
-| 5 | TD-NF-MANIFEST-LOG | swe | 進行中（swe-272） | #586 | — |
-| 6 | UX-NAV-LANG | design | 進行中（design-267 開回，合併 origin/UX-NAV-NEW 與 main） | #574 | — |
-| 7 | TD-DEV-PROFILE-SIZE | swe | 進行中（swe-274） | #596 | — |
-| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | 進行中（swe-273） | #591 | — |
-| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | blocked: 和 #591 改同檔，DEF-DSN-EXTXMAP-LIMIT 合併後派 | #592 | #591 |
+| 4 | TD-HOOK-RM-VAR-FIX | py | PR #587 已開，交 platform | #584 | — |
+| 5 | TD-NF-MANIFEST-LOG | swe | PR #593 已開，交 platform | #586 | — |
+| 6 | UX-NAV-LANG | design | PR #578 已更新（design-267 已關 tab），交 platform | #574 | — |
+| 7 | TD-DEV-PROFILE-SIZE | swe | PR #601 已開，交 platform | #596 | — |
+| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
+| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | blocked: 和 DEF-DSN-EXTXMAP-LIMIT 改同檔，PR #597 合併後派 | #592 | #597 |
 | 10 | UX-RATING-NF | swe | 進行中（swe-276） | #589 | — |
 | 11 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
-| 12 | TD-AGENTCLOSE-FAILHEAD | py | 進行中（swe-275） | #598 | — |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | blocked: PR #587（TD-HOOK-RM-VAR-FIX）合併後，改同一個 `rm_guard.py` | #599 | #587 |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
@@ -26,3 +26,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 lead 決定 185：TD-DEV-PROFILE-SIZE #596（`Cargo.toml` 縮小 dev profile 的 debug info），排在 ready 的最前面。
 2026-12-24 lead：新 py 任務 TD-AGENTCLOSE-FAILHEAD #598（`tools/agent_close.py` 的缺口），內文已齊，ready。
 2026-12-24 lead：新 py 任務 TD-HOOK-RMDIR #599（rm_guard 涵蓋 rmdir），等 PR #587 合併。
+2026-12-24 pm：本機沒有 ready。3 項等 PR（#597、#554、#587），platform 合併佇列有 16 個 PR。已請 lead 判斷能否像 UX-NAV-LANG 一樣，以前提分支為基底先開工（#592 基於 DEF-DSN-EXTXMAP-LIMIT、#588 基於 UX-REMIND、#599 基於 TD-HOOK-RM-VAR-FIX）。

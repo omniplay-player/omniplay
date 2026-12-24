@@ -49,7 +49,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | `src/catalog_pinot.rs` | 進行中（swe-309，cargo，基底 origin/main，0.20.0） | #676 | — |
-| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | blocked：home 線 UX-MERGED-LIST（#615）review PASS 後從 `origin/UX-MERGED-LIST` 開工（同改 `src/browse.rs`，決定 195 第 6 點）。跨平台，0.21.0 | #677 | #615 PASS |
+| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | blocked：UX-MERGED-LIST（第 19 列，本機線）review PASS 後從 `origin/UX-MERGED-LIST` 開工（同改 `src/browse.rs`）。跨平台，0.21.0 | #677 | #615 PASS |
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
@@ -66,7 +66,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
 | 18 | UX-MERGED-HOME | design | `src/browse*.rs`、`gen-disney.py`、`docs/usage.md` | PR #665 review FAIL，design-304 開回修改。0.21.0，合併等 0.20.0 切線 | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | — | 移到 `tasks/queue-home.md` 第 19 列（autoflow 第 9 節第 4 點，跨平台） | #615 | #613、#614 |
+| 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | ready（cargo，#665 review PASS，head ee145206；從 `origin/UX-MERGED-HOME` 開工，決定 186）。`src/browse.rs` 只給本機線：本任務 → 第 47 列 → 第 48 列依序。0.21.0，合併等 0.20.0 切線 | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；#665 先合併，之後再合併 main（`docs/usage.md`、`browse.rs`） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |
@@ -104,3 +104,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm（autoflow 第 9 節第 4 點）：本機佇列沒有 ready 的跨平台任務可以移。UX-MERGED-LIST（blocked）移到 home。UX-MERGED-HOME 由 design-304 在本機修改中，不移。
 2026-12-24 pm（決定 195）：加「主要檔案」欄。本機線 ready 0 項（名額 cargo 2、py 2），需要 Linux 的候補都要 lead 的技術段落；已請 lead 補。
 2026-12-24 pm（lead `local-fill-195.md`）：本機線 ready 1 項（46 DEF-HOME-UPDATEPAGE-2，cargo）。47、48 是跨平台，同改 `src/browse.rs`，排在 home 線的 UX-MERGED-LIST 之後。DOC-0200-USAGE 留在 home 線（ready）；本機 py 名額空時可以依第 9 節第 6 點拿。
+2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 改回本機線。cargo 2 個：DEF-HOME-UPDATEPAGE-2（進行中）與 UX-MERGED-LIST（ready）。`src/browse.rs` 只給本機線，依序 19 → 47 → 48。本機 py 名額沒有本機專屬任務，空著（lead：不為填名額開任務）。

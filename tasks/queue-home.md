@@ -23,10 +23,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | ready：基底 origin/TD-LINUX-PKG（決定 186）。#666、TD-CI-WIN-CLIPPY 等本任務 PASS 後從它的分支開工 | #655 | #648 PASS |
 | 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | blocked（決定 195 第 6 點，同改 `release.py`）：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（#664 已合併、#648 review PASS） | #666 | #664 合併、#648 PASS |
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
-| 19 | UX-MERGED-LIST | design | `src/browse*.rs`、`gen-disney.py` | ready（#665 review PASS，head ee145206）：從 `origin/UX-MERGED-HOME` 開工（決定 186）。home 線一次只給 1 個 design。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
+| 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | ready（0.20.0；只有文件） | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
-| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | ready（REQ-UX-030 定案；本機線沒有任務在改 `player_skip.rs`；0.21.0） | #680 | — |
+| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | ready（REQ-UX-030 定案；主要檔案 `src/player_skip.rs`，不改 `src/browse.rs`；要改 `src/browse.rs` 時排到本機線第 48 列之後；0.21.0） | #680 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
@@ -36,3 +36,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-24 pm（autoflow 第 9 節第 4 點，home 1 名額用滿）：ready 的 swe 項目 2 個（第 16、17 列，`release.py` 同檔，後合併的一方解衝突）；win-lead 自己做的 ready 2 個（第 10、18 列，要使用者的時段）。本機沒有可以移的 ready 跨平台任務，UX-MERGED-LIST 移來但仍 blocked。已請 lead 補跨平台任務。
 2026-12-24 pm（lead `home-fill-195.md`）：ready 3 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 TD-CI-WIN-CLIPPY ready。
 2026-12-24 pm：UX-SKIP-WEB-RULES #680 ready。home 線 ready 4 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項。19 與 22 都是 design，主要檔案不重疊。
+2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 移回本機線。home 線 ready 3 項（16 #655、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 #673 ready。

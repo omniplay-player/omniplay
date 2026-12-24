@@ -24,10 +24,10 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。要看畫面時才 debug build（`tools/headless.sh`） | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼、本機不跑完整 `cargo test --release` 與 release build |
 | review | 臨時 tab `review` | `nf-review` | 由 platform 開。只讀審查一個 PR 的 diff，用 `tools/issue.py review` 寫判定 | 不改程式碼、不合併 |
 
-- swe 同時最多 4 個：本機 2 個、home 2 個。home 用自己的 token（使用者決定，lead 決定 168，90ec0aec，取代決定 85）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
+- swe 與 design 分 2 條線並行（決定 195，`docs/process/autoflow.md` 第 9 節第 6 點）：本機線做 Linux 專屬的任務（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測），cargo 2 個加 py 2 個，coordinator 派；home 線做 Windows 與跨平台的任務，4 個，win-lead 派。home 用自己的 token（使用者決定，lead 決定 168，90ec0aec，取代決定 85）。N 全域遞增，不重用。一個 swe 同一時間只做一個 Task ID。
 - design-N 和 swe 共用同一組名額（本機 2 個、home 2 個，合計 4 個）。UI/UX 任務（UX-*、TD-UI-*）一律派給 design-N，不派給 swe。worktree 是 `../wt/<TaskID>-design-<N>/`，流程和 swe 相同：PR、review、platform 合併、qa。designer 依 qa 的網頁版觀察紀錄設計。需求分工：sa 寫行為與驗收條件，designer 寫版面與樣式。硬界線不變。不用服務的品牌配色、標誌、專用字型。測試視窗一律用 `tools/headless.sh`（coordinator 決定，2026-12-17，使用者要求「UI/UX 由獨立的 designer 規畫實作」）。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
-- 名額保持用滿：本機由 coordinator、home 由 win-lead，依 `tasks/queue-local.md`、`tasks/queue-home.md` 的順序派 `ready` 的項目。pm 讓每個佇列保持 2 個以上 `ready`。`py` 任務（只改 Python 或文件）不佔 cargo 名額，本機最多同時 2 個。
+- 名額保持用滿：本機由 coordinator、home 由 win-lead，依 `tasks/queue-local.md`、`tasks/queue-home.md` 的順序派 `ready` 的項目。pm 依需不需要 Linux 分流新任務，每條線的 `ready` 不少於名額數（本機 4、home 4）。同一個檔案不給 2 條線同時改：佇列的「主要檔案」欄寫出主要檔案，有線在改時另一條線排在後面或依決定 186 從前一個的分支開工。一條線卡住時另一條線照常跑，不互等。`py` 任務（只改 Python 或文件）不佔 cargo 名額，本機最多同時 2 個。
 - 多台機器（決定 194，`docs/process/autoflow.md` 第 9 節）：目前 mxl、x1 暫停不用（補充 2），遠端工作只用 home 的 4 個名額。恢復時：mxl 跑不需要 CDM、帳號、畫面的 swe 與 py（coordinator 派，2 個名額，nice 加 cgroup 上限，獨立 clone，回報經 issue）。x1 與 winni 歸 win-lead（x1 開發 Windows target，winni 只驗收）。
 - 派工避開同檔（決定 192，autoflow 第 4.5 節第 4 點）：2 個 ready 項目改同一個主要檔案時不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。

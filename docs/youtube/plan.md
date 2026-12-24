@@ -10,13 +10,14 @@
 |---|---|---|---|---|
 | Y-LOGIN | 貼上 cookie 登入與登出 | 無 | 本機 cargo | `src/youtube_login.rs`、`commands/login.rs` |
 | Y-PLAY | 命令列播放沒有廣告的一般影片 | Y-LOGIN | 本機 cargo | `src/youtube_play.rs`、`commands/yt_play.rs`、`src/youtube_bg.rs` |
+| Y-PLAY-SABR | SABR 連線把分段交給 engine（`wt/lead-build/y-play-tech.md` 第 2 節） | 無（接上命令時要 Y-PLAY） | 本機 cargo | `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` |
 | Y-CATALOG | 首頁推薦、搜尋、訂閱、播放清單的資料層 | Y-LOGIN | home 或本機 cargo | `src/youtube_catalog.rs`、`src/service.rs` |
 | UX-MOCKUP-YT | 5 個版本的版面示意稿 | 無 | design | `docs/design/UX-MOCKUP-YT*.html` |
 | Y-ADS-PLAY | 廣告照原樣播放、回報、略過按鈕 | Y-PLAY、T2、T4、T6 | 本機 cargo | `src/youtube_ads.rs` |
 | Y-SUBS | 字幕 | Y-PLAY | 本機 cargo | `src/youtube_play.rs` 以外的新檔 |
 | Y-UI | YouTube 的畫面 | UX-MOCKUP-YT 確認、Y-CATALOG | design | 依示意稿 |
 
-順序：Y-LOGIN → Y-PLAY → Y-ADS-PLAY。Y-CATALOG、UX-MOCKUP-YT 和它們並行。
+順序：Y-LOGIN → Y-PLAY → Y-ADS-PLAY。Y-PLAY-SABR 和 Y-PLAY 同時做，主要檔案不重疊。Y-CATALOG、UX-MOCKUP-YT 和它們並行。
 
 ## 2. Y-LOGIN
 

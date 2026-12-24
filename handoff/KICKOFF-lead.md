@@ -3277,7 +3277,7 @@ qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在
    - UX-RELOGIN-VISIBLE 的重新登入畫面，Disney+ 的第 1 個方法改成這個指令。這一項放在本任務。
 3. 和 DEF-DSN-IDENTITY-REFRESH（#569）改同一段程式碼。#569 合併後才派，派給 home。
 
-**決定 182 補充 2：瀏覽器輔助登入改由 omniplay 經 CDP 開瀏覽器、自己讀結果（2026-12-24，使用者要求「用現有的 cdp 開給我，你可以自己讀內容」）**
+**決定 182 補充 2：瀏覽器輔助登入改由 omniplay 經 CDP 開瀏覽器、自己讀結果（2026-12-24，lead 的技術決定。起因是 lead 誤讀使用者的一句話，使用者已說明不是這個意思；做法本身保留）**
 
 取代補充第 2 點「使用者貼回網址」的主流程：
 1. `omniplay login disney` 經 CDP 在瀏覽器開授權網址，使用者只在這個視窗登入。
@@ -3289,3 +3289,4 @@ qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在
 3. 「讀內容」由 omniplay 程式做，agent 不讀、不印 `code` 或 token（硬界線不變）。log 只印 `[disney] login browser step=<open|code|token> ok=<0|1>`。
 4. 沒有瀏覽器、CDP 連不上或逾時（5 分鐘）時，改成補充第 2 點的貼網址方式。
 5. 這是登入視窗，依 `handoff/CREDENTIALS.md` 的例外開在使用者桌面，不用 `tools/headless.sh`。開發測試只用假的 CDP 端點，不連 Disney+。
+6. （sa 預設，lead 確認）omniplay 自己啟動的瀏覽器，取得 `code` 後連同它的 profile 程序一起結束。用 `--cdp` 連到現有的 Chrome 時，只關自己開的分頁，不結束瀏覽器。

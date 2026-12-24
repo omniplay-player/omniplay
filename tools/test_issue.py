@@ -377,6 +377,7 @@ class MergeCi(unittest.TestCase):
         self.main_head = self.git(self.main, "rev-parse", "HEAD")
         self.rollup = [self.check("linux", "COMPLETED", "SUCCESS")]
         self.review_head = None
+        self.on_ci_read = None
         self.calls, self.checks_run, self.check_ok = [], 0, True
         self.old = issue.ROOT, issue.run, issue.cargo_check
         issue.ROOT, issue.run, issue.cargo_check = self.main, self.fake_run, self.cargo_check
@@ -435,6 +436,8 @@ class MergeCi(unittest.TestCase):
             body = f"**Review：** PASS\n**Head：** {self.review_head}\n"
             return json.dumps({"headRefOid": head, "comments": [{"body": body}]})
         if "headRefOid,statusCheckRollup" in s:
+            if self.on_ci_read:
+                self.on_ci_read()
             return json.dumps({"headRefOid": head, "statusCheckRollup": self.rollup})
         if "pr comment" in s:
             return ""
@@ -516,6 +519,7 @@ class MergeCi(unittest.TestCase):
         self.feature()
         self.advance_main()
         self.assertEqual(self.merge(update=True)[0], "ok")
+        self.git(self.main, "pull", "-q", "--ff-only", "origin", "main")   # platform keeps the main tree current
         r = self.merge()
         self.assertEqual(r[0], "ok", r[1])
         self.assertEqual(self.checks_run, 1)   # only the --update one
@@ -561,6 +565,54 @@ class MergeCi(unittest.TestCase):
                 self.rollup = [self.check("linux", "COMPLETED", "SUCCESS")]
                 self.git(self.main, "reset", "-q", "--hard", "HEAD~1")   # test setup: undo the merge in the temp repo
                 self.git(self.main, "push", "-q", "-f", "origin", "HEAD:main")
+
+    def test_skipped_job_is_not_a_pass(self):
+        self.feature(".github/workflows/ci.yml")
+        self.rollup = [self.check("linux", "COMPLETED", "SUCCESS"), self.check("windows", "COMPLETED", "SKIPPED")]
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("SKIPPED", r[1])
+        self.rollup = [self.check("linux", "COMPLETED", "SKIPPED")]
+        self.feature("docs/z.md")
+        self.assertEqual(self.merge()[0], "refused")
+        self.assert_main_untouched()
+
+    def test_main_moving_after_the_checks_stops_the_merge(self):
+        self.feature()
+        self.on_ci_read = lambda: (setattr(self, "on_ci_read", None), self.advance_main())
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("Nothing was merged", r[1])
+        self.assert_main_untouched()
+        self.assertEqual(self.origin_ref("main"), self.git(self.dev, "rev-parse", "main"))
+
+    def test_local_main_behind_origin_stops_the_merge(self):
+        self.advance_main()
+        self.feature()
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("local main is not origin/main", r[1])
+        self.assert_main_untouched()
+
+    def test_tree_mismatch_after_merge_is_not_pushed(self):
+        self.feature()
+        notified = []
+        old_notify, old_git_ok = issue.notify, issue.git_ok
+        issue.notify = lambda role, text: notified.append(role)
+        orig_run = self.fake_run
+
+        def run(cmd, cwd=None, check=True, inp=None):   # make the tree check see a different head tree
+            if cmd[0] == "git" and cmd[-1].endswith("^{tree}") and cmd[-1] != "HEAD^{tree}":
+                return "0" * 40
+            return orig_run(cmd, cwd=cwd, check=check, inp=inp)
+        issue.run = run
+        self.addCleanup(lambda: setattr(issue, "notify", old_notify))
+        before = self.origin_ref("main")
+        r = self.merge()
+        self.assertEqual(r[0], "refused", r[1])
+        self.assertIn("NOT pushed", r[1])
+        self.assertEqual(notified, ["lead"])
+        self.assertEqual(self.origin_ref("main"), before)
 
     def test_windows_check_not_needed_otherwise(self):
         self.feature("docs/x.md")

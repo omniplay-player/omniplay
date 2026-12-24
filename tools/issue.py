@@ -360,6 +360,13 @@ def c_merge(a):
         die(ci)
     if any(f.startswith(REGRESS_PATHS) for f in files):
         print(f"NOTE PR #{a.pr} touches play, decode or CDM code: platform, run tools/regress.sh on this machine before the merge")
+    # Re-check right before the merge (main may have moved since the checks above). With local main equal to
+    # origin/main and origin/main an ancestor of head, the --no-ff merge has exactly head's tree.
+    run(["git", "fetch", "-q", "origin", "main"])
+    if run(["git", "rev-parse", "refs/heads/main"]) != run(["git", "rev-parse", "origin/main"]):
+        die("local main is not origin/main; update the main tree, then run merge again. Nothing was merged")
+    if not git_ok("merge-base", "--is-ancestor", "origin/main", head):
+        die(f"origin/main moved after the checks; PR #{a.pr} head {head[:9]} lacks it. Run merge again. Nothing was merged")
     # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
     # GitHub marks the PR merged once its head is in main; linked issues are closed explicitly.
     r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}",
@@ -368,6 +375,10 @@ def c_merge(a):
         run(["git", "merge", "--abort"], check=False)
         die(f"{branch} conflicts with main; swe must merge main into the branch" if "onflict" in (r.stdout + r.stderr)
             else f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
+    if run(["git", "rev-parse", "HEAD^{tree}"]) != run(["git", "rev-parse", f"{head}^{{tree}}"]):
+        # No automatic undo: lead handles it by hand.
+        notify("lead", f"PR #{a.pr}（{branch}）合併後的 tree 和 head 不同，未 push。主 tree 的 main 要人工處理")
+        die(f"merged tree of PR #{a.pr} differs from head {head[:9]}; NOT pushed, nothing reverted. Lead was notified")
     sha = run(["git", "rev-parse", "--short", "HEAD"])
     run(["git", "push", "-q", "origin", "main"])
     gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（head {head[:9]} 含最新 main，CI 通過；本機未 build）。")

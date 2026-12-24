@@ -14,13 +14,14 @@ use super::mfplay::{Media, Player};
 use super::nfprobe::{self, safe_error};
 use super::nfsession::{Held, WAKE_PAUSE, WAKE_RELEASE_TRIES};
 use crate::msl::{self, Msl};
+use crate::nfsource::{NfStream, NfTitle};
 use crate::playreport::{self, PlayReport, Snapshot};
 use crate::seek_index;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The segments of 1 track.
@@ -29,15 +30,26 @@ pub(super) trait Segments: Send + Sync {
     /// The segment that holds `t` seconds.
     fn at(&self, t: f64) -> usize;
     fn fetch(&self, n: usize) -> Result<Vec<u8>>;
+    /// The init segment. An audio track that was not loaded yet loads its segment index here,
+    /// with requests, so this runs on the download thread; `count` and `at` answer after it.
+    fn init(&self) -> Result<Vec<u8>>;
+}
+
+/// 1 entry of the audio menu.
+pub(super) struct AudioChoice {
+    pub name: String,
+    pub track: Arc<dyn Segments>,
 }
 
 /// What a key session starts with.
 pub(super) struct Opened {
     pub media: Media,
     pub pssh: Vec<u8>,
-    /// Video, audio.
+    /// Video, the first audio track.
     pub inits: [Vec<u8>; 2],
-    pub tracks: [Arc<dyn Segments>; 2],
+    pub video: Arc<dyn Segments>,
+    /// The audio tracks, the default first. Never empty.
+    pub audio: Vec<AudioChoice>,
     pub level: Level,
 }
 
@@ -60,7 +72,8 @@ pub(super) trait Content {
 
 // ---------------------------------------------------------------- the test content
 
-struct DashTrack(Track, ureq::Agent);
+/// The track, its agent and its init segment.
+struct DashTrack(Track, ureq::Agent, Vec<u8>);
 
 impl Segments for DashTrack {
     fn count(&self) -> usize {
@@ -74,6 +87,10 @@ impl Segments for DashTrack {
     fn fetch(&self, n: usize) -> Result<Vec<u8>> {
         let s = &self.0.segments[n];
         mfdash::fetch(&self.1, &s.url).with_context(|| format!("segment {:.0} s", s.start))
+    }
+
+    fn init(&self) -> Result<Vec<u8>> {
+        Ok(self.2.clone())
     }
 }
 
@@ -105,6 +122,10 @@ impl Segments for Failing {
         injected("segment")?;
         self.0.fetch(n)
     }
+
+    fn init(&self) -> Result<Vec<u8>> {
+        self.0.init()
+    }
 }
 
 impl Content for Test {
@@ -129,8 +150,12 @@ impl Content for Test {
             None => bail!("no PlayReady pssh in the init segment or the MPD"),
         };
         let media = Media { video: m.video.mime.clone(), audio: Some(audio.mime.clone()), width: m.video.width, height: m.video.height, duration: m.duration };
-        let track = |t: Track| -> Arc<dyn Segments> { Arc::new(Failing(DashTrack(t, agent.clone()))) };
-        Ok(Some(Opened { media, pssh, inits: [vinit, ainit], tracks: [track(m.video.clone()), track(audio)], level: Level::Sl2000 }))
+        let track = |t: Track, init: &[u8]| -> Arc<dyn Segments> { Arc::new(Failing(DashTrack(t, agent.clone(), init.to_vec()))) };
+        let video = track(m.video.clone(), &vinit);
+        // Every fake entry is the 1 audio stream of the film.
+        let sound = track(audio, &ainit);
+        let audio = TEST_FAKES.audio.iter().map(|n| AudioChoice { name: n.to_string(), track: sound.clone() }).collect();
+        Ok(Some(Opened { media, pssh, inits: [vinit, ainit], video, audio, level: Level::Sl2000 }))
     }
 
     fn key_message(&mut self, player: &mut Player, msg: &[u8], _kind: Option<i32>, level: Level, _stopped: &dyn Fn() -> bool) -> Result<bool> {
@@ -149,26 +174,65 @@ pub type Login = Arc<dyn Fn() -> Result<(Arc<Msl>, String)> + Send + Sync>;
 const OPEN_TRIES: u32 = 6;
 
 struct NfTrack {
-    stream: Stream,
+    url: String,
+    sidx: Option<(u64, u32)>,
     agent: ureq::Agent,
+    /// Set by the first use: an audio track nobody chooses sends no request.
+    stream: OnceLock<Stream>,
+}
+
+impl NfTrack {
+    fn new(s: &NfStream, agent: ureq::Agent) -> NfTrack {
+        NfTrack { url: s.url.clone(), sidx: s.sidx, agent, stream: OnceLock::new() }
+    }
+
+    fn stream(&self) -> Result<&Stream> {
+        if let Some(s) = self.stream.get() {
+            return Ok(s);
+        }
+        let s = Stream::load(&self.agent, &self.url, self.sidx).context("track index")?;
+        Ok(self.stream.get_or_init(|| s))
+    }
 }
 
 impl Segments for NfTrack {
     fn count(&self) -> usize {
-        self.stream.index.fragments.len()
+        self.stream.get().map_or(0, |s| s.index.fragments.len())
     }
 
     fn at(&self, t: f64) -> usize {
-        self.stream.index.locate(t)
+        self.stream.get().map_or(0, |s| s.index.locate(t))
     }
 
     fn fetch(&self, n: usize) -> Result<Vec<u8>> {
+        let s = self.stream()?;
         let mut b = Vec::new();
-        seek_index::open_fragment(&self.agent, &self.stream.url, &self.stream.index, n, 0)
+        seek_index::open_fragment(&self.agent, &s.url, &s.index, n, 0)
             .and_then(|mut r| r.read_to_end(&mut b).map_err(|e| anyhow!("{}", seek_index::read_error(&e))))
             .with_context(|| format!("fragment {n}"))?;
         Ok(b)
     }
+
+    fn init(&self) -> Result<Vec<u8>> {
+        Ok(self.stream()?.init.clone())
+    }
+}
+
+/// Indexes of `t.audio` in the order of `Source::from_title` (the default first), which is the
+/// order of `netflix::event_streams`.
+fn audio_order(t: &NfTitle) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..t.audio.len()).collect();
+    if t.default_audio < order.len() {
+        order.remove(t.default_audio);
+        order.insert(0, t.default_audio);
+    }
+    order
+}
+
+/// Parsed and listed tracks, numbers only: tells "not sent" from "not taken".
+fn count_line(m: &Value, t: &NfTitle) -> String {
+    let listed = |k: &str| m[k].as_array().map_or(0, Vec::len);
+    format!("[mfplay] audio_tracks={}/{} texts={}/{}", t.audio.len(), listed("audio_tracks"), t.texts.len(), listed("timedtexttracks"))
 }
 
 /// What the license step and the reports need of the manifest.
@@ -204,6 +268,7 @@ impl Netflix {
         eprintln!("[mfplay] manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
         let license_href = m["links"]["license"]["href"].as_str().context("manifest has no license link")?.to_string();
         let t = crate::nfsource::from_manifest(&m, Some(mfdash::MAX_HEIGHT))?;
+        eprintln!("{}", count_line(&m, &t));
         let audio = &t.audio[t.default_audio];
         eprintln!("[mfplay] video {} {}x{} | audio {} {}", t.video.stream.profile, t.video.width, t.video.height, audio.lang, audio.stream.profile);
         let agent = ureq::AgentBuilder::new()
@@ -212,7 +277,8 @@ impl Netflix {
             .user_agent(msl::UA)
             .build();
         let video = Stream::load(&agent, &t.video.stream.url, t.video.stream.sidx).context("video index")?;
-        let audio = Stream::load(&agent, &audio.stream.url, audio.stream.sidx).context("audio index")?;
+        let sound = NfTrack::new(&audio.stream, agent.clone());
+        let ainit = sound.init().context("audio index")?;
         // A title without a PlayReady pssh fails here: there is no other path.
         let pssh = init_data(&video.init, &crate::netflix::title_pssh(&m))?;
         let duration = t.duration_ms as f64 / 1000.0;
@@ -232,10 +298,20 @@ impl Netflix {
             streams: crate::netflix::event_streams(&m, &t),
             duration,
         };
-        let inits = [video.init.clone(), audio.init.clone()];
-        let track = |stream: Stream| -> Arc<dyn Segments> { Arc::new(NfTrack { stream, agent: agent.clone() }) };
+        let inits = [video.init.clone(), ainit];
+        let picture = NfTrack::new(&t.video.stream, agent.clone());
+        let video: Arc<dyn Segments> = Arc::new(NfTrack { stream: OnceLock::from(video), ..picture });
+        // The default is loaded; the others load when they are chosen.
+        let mut sound = Some(sound);
+        let audio = audio_order(&t)
+            .into_iter()
+            .map(|i| {
+                let track = sound.take().unwrap_or_else(|| NfTrack::new(&t.audio[i].stream, agent.clone()));
+                AudioChoice { name: t.audio[i].name.clone(), track: Arc::new(track) }
+            })
+            .collect();
         self.manifest = Some(manifest);
-        Ok(Opened { media, pssh, inits, tracks: [track(video), track(audio)], level: Level::Sl2000 })
+        Ok(Opened { media, pssh, inits, video, audio, level: Level::Sl2000 })
     }
 }
 
@@ -336,5 +412,33 @@ mod tests {
         assert_eq!(nf.fakes(), Fakes::default());
         assert!(nf.fakes().audio.is_empty() && nf.fakes().subs.is_empty());
         assert_eq!(Test.fakes(), TEST_FAKES);
+    }
+
+    /// REQ-XPL-035: the menu has the manifest's tracks, the default first, and the counts line
+    /// has numbers only.
+    #[test]
+    fn audio_order_and_counts() {
+        let m = crate::nfsource::fake::manifest();
+        let mut t = crate::nfsource::from_manifest(&m, Some(mfdash::MAX_HEIGHT)).unwrap();
+        let n = t.audio.len();
+        assert!(n >= 2);
+        assert_eq!(audio_order(&t), (0..n).collect::<Vec<_>>());
+        t.default_audio = 1;
+        let order = audio_order(&t);
+        assert_eq!((order.len(), order[0], order[1]), (n, 1, 0));
+        let listed = |k: &str| m[k].as_array().map_or(0, Vec::len);
+        assert_eq!(
+            count_line(&m, &t),
+            format!("[mfplay] audio_tracks={n}/{} texts={}/{}", listed("audio_tracks"), t.texts.len(), listed("timedtexttracks"))
+        );
+    }
+
+    /// A track nobody chose has sent no request and has no index yet.
+    #[test]
+    fn audio_track_loads_on_first_use() {
+        let s = NfStream { url: "https://example.invalid/a".into(), profile: "heaac-2-dash".into(), bitrate_kbps: 96, sidx: None };
+        let t = NfTrack::new(&s, ureq::agent());
+        assert_eq!((t.count(), t.at(100.0)), (0, 0));
+        assert!(t.stream.get().is_none());
     }
 }

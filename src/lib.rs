@@ -44,6 +44,7 @@ pub mod msl;
 pub mod netdelay;
 pub mod netflix;
 pub mod netinject;
+pub mod nf_manifest_shape;
 pub mod nfsource;
 pub mod platform;
 pub mod player_bar;

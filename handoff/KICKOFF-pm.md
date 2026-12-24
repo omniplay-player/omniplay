@@ -28,6 +28,7 @@ pm 的工作：
 6. 不變的工作：backlog 唯一登錄者、`docs/releases/next.md` 與 `docs/changelog.md`、依 qa 結果判定 Done／Redo／判定保留、rc 驗收計畫 `handoff/RC-vX.Y.Z-pm.md`、NF-OBS-NEXT 觀察批次。
 7. 派工改由 coordinator（本機）與 win-lead（home）做；審查與合併由 platform 處理。pm 收到派工通知時，在 backlog 記錄負責人與 issue。
 8. 新任務要合併前，記得加進 `next.md` 的目標任務行（`issue.py merge` 的放行條件）。
+9. CI 優先（lead 決定 191，`docs/process/autoflow.md` 第 4.4 節）：測試結果看 PR 的 CI。issue 內文要求 PR 內文貼 CI 的 run 連結與各 job 結果，不要求本機的完整 `cargo test --release` 輸出。本機只留帳號、租約、license、CDM 播放、看畫面聽聲音的實測。只改 Python 或 workflow 的 CI 任務排 py 名額。
 
 ## Reply
 backlog 已建立：~/Projects/netflix-linux-poc/netflix-linux-poc/tasks/backlog.md

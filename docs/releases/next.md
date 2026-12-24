@@ -1,5 +1,5 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND X1-windows-play TD-VTT-TSMAP-LOG
 **排除：** —
 
 ## v0.19.0 範圍
@@ -9,12 +9,13 @@
 - UX-NAV-GENRE（design-254，#545，PR #547，REQ-UX-060）：頂端列的「節目」「電影」用類型頁。2026-12-24 review PASS，列入目標任務。改執行檔。DEF-GENRE-CATEGORYID 合併後，PR 合併 main 再 review，之後才交 platform。
 - TD-HOOK-RM-VAR（swe-257，#551，PR #553，決定 177）：`rm` 變數路徑的 PreToolUse hook。2026-12-24 review PASS，列入目標任務。只有工具。
 - UX-REMIND（design-256，#549，PR #554，REQ-UX-082，決定 175）：還沒上線的片的鈴鐺（提醒我）。2026-12-24 review PASS，列入目標任務。改執行檔。後續 UX-REMIND-BILLBOARD（主打區鈴鐺的初始狀態）另登錄，不擋本任務。
+- X1-windows-play（home，#534，PR #539，決定 160、171）：Windows 版的 Netflix 播放（PlayReady）。2026-12-24 home review PASS，列入目標任務。改執行檔。
+- TD-VTT-TSMAP-LOG（home，#540，PR #541，REQ-PLAY-053）：字幕表頭與前 3 句時間的 log，不改字幕時間。2026-12-24 home review PASS，列入目標任務。改執行檔。合併後 qa 用 main 的 omniplay 量 Q-VTT-TSMAP（NF-OBS-NEXT 第 69 項）。
 - DEF-GENRE-CATEGORYID（UX-DETAIL-LINKS 的修正，2026-12-24）：v0.18.0-rc.1 類型頁 FAIL（`categoryId` 欄位推測錯），pm 判定 UX-DETAIL-LINKS Redo。前提：qa 的 NF-OBS-GENREID。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.18.0`，出 v0.18.0-rc.2，不算 0.19.0 的內容。0.19.0 切線時不列入已切線表的任務欄。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
-  - 字幕：TD-VTT-TSMAP-LOG（home，#540，REQ-PLAY-053）。合併後 qa 量 Q-VTT-TSMAP。改執行檔。
   - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
-  - Windows app（決定 160，home）：X1-windows-play（In Progress）、X1-windows-ui（前提滿足）→ X1-WIN-PKG。
+  - Windows app（決定 160，home）：X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - Netflix 頂端列與卡片（決定 176，派 design-N，sa 改完 REQ 後派）：順序 UX-CARD-ART → UX-NOTIFY → UX-NAV-NEW → UX-NAV-LANG。後 2 個依賴 UX-NAV-GENRE 合併。UX-NAV-LANG 選項的位置等 NF-OBS-NEXT 第 76 項，先用假資料開發。
   - Disney+：DSN-AUDIO-PREF（決定 178，等 sa 補 REQ-DSN-017，派本機）。UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
   - review PASS 時列入目標任務。不擋切線。

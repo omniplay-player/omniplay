@@ -1495,7 +1495,8 @@ pub struct Opened {
     pub subs: Vec<(String, bool, String)>,
     pub progress: Arc<Progress>,
     /// Where the default audio language came from (`default_audio`, `profile`, `en` or
-    /// `fallback`); None for a trailer. `browse::start_work` logs it (`audio_line`).
+    /// `fallback`); None for a trailer. `browse::start_work` and the play command
+    /// log it (`audio_default_line`).
     pub audio_source: Option<&'static str>,
 }
 
@@ -1599,6 +1600,14 @@ pub fn default_audio(audio: &mut Vec<crate::nfsource::AudioSource>, profile: Opt
 /// The log line of the default audio (no title, no profile name).
 pub fn audio_line(lang: &str, source: &str) -> String {
     format!("[disney] audio default lang={lang} source={source}")
+}
+
+/// The `[disney] audio default` line (DSN-AUDIO-PREF): the carried language of the episode before
+/// when it matched (`source=next`, REQ-PLAY-063), else the default of `default_audio` (`source`).
+/// `audio`: the tracks after the carry, the first one is what the engine starts with.
+pub fn audio_default_line(source: &str, tracks: Option<&crate::player_next::NextTracks>, audio: &[crate::nfsource::AudioSource]) -> String {
+    let lang = audio.first().map_or("-", |a| a.lang.as_str());
+    audio_line(lang, if tracks.is_some_and(|t| t.audio_match) { "next" } else { source })
 }
 
 #[cfg(test)]

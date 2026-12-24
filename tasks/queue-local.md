@@ -49,7 +49,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
 | 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
-| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | ready（cargo，基底 `origin/UX-MERGED-LIST`，#684 review PASS）。跨平台，0.21.0。之後第 48、50 列依序 | #677 | — |
+| 47 | DEF-CARD-RELOGIN | swe | `src/browse.rs`（卡片展開、relogin） | 進行中（swe-313，cargo，基底 origin/UX-MERGED-LIST）。0.21.0。之後第 48、50 列依序 | #677 | — |
 | 48 | DEF-SEARCH-RELOGIN-MSG | swe | `src/browse.rs`（`relogin_cancel`） | blocked：DEF-CARD-RELOGIN review PASS 後從 `origin/DEF-CARD-RELOGIN` 開工（同處，決定 192 第 4 點）。跨平台，0.21.0 | #678 | #677 PASS |
 | 51 | DEF-VERSION-SOURCE | swe | `tools/release.py`、`Cargo.toml`、`Cargo.lock`、`src/update.rs`（只加測試） | 進行中（swe-311，cargo，基底 origin/main，擋 0.20.0 切線） | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | `.github/workflows/build.yml`（Windows 打包步驟） | 進行中（swe-312，py，基底 origin/main，擋 0.20.0 切線） | #687 | — |

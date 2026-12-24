@@ -63,7 +63,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
 | 18 | UX-MERGED-HOME | design | 本機 | PR #665 review FAIL，design-304 開回修改。0.21.0，合併等 0.20.0 切線 | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | 本機 | blocked：UX-MERGED-HOME review PASS 後從它的分支開工（2 個都改 `gen-disney.py`，決定 192 第 4 點） | #615 | #613、#614 |
+| 19 | UX-MERGED-LIST | design | — | 移到 `tasks/queue-home.md` 第 19 列（autoflow 第 9 節第 4 點，跨平台） | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | 本機 | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；#665 先合併，之後再合併 main（`docs/usage.md`、`browse.rs`） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |
@@ -98,3 +98,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 #620 重審 PASS：cargo ready 2 個，HOME（18）→ PAGES（20）；LIST（19）等 HOME PASS。3 項都是 0.21.0，合併等 0.20.0 切線。`src/browse.rs` 的接線和 UX-SKIP-RECAP-NF（design-297）不同區。
 2026-12-24 pm：UX-MERGED-MODE 移進 0.20.0（#651 X1-WIN-AUTOUPDATE 的開關在它的設定畫面）。HOME、LIST、PAGES 仍是 0.21.0，合併等 0.20.0 切線；從 `origin/UX-MERGED-MODE` 開工不變。
 2026-12-24 pm：cargo 1/2 空出。照 lead（`wt/lead-build/slot-fill-2.md`）不為填名額開新任務。下一個是 UX-MERGED-LIST（#615），等 #665 review PASS 後從 UX-MERGED-HOME 分支開工；X1-WIN-NF-SUBS 等 #643（還沒有審查判定）；DEF-WIN-APPEND-QUOTA 等 #575。
+2026-12-24 pm（autoflow 第 9 節第 4 點）：本機佇列沒有 ready 的跨平台任務可以移。UX-MERGED-LIST（blocked）移到 home。UX-MERGED-HOME 由 design-304 在本機修改中，不移。

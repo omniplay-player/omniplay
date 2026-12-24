@@ -1,5 +1,5 @@
 **版本：** 0.19.0
-**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND X1-windows-play TD-VTT-TSMAP-LOG UX-CARD-ART
+**目標任務：** UX-DETAIL-ANIM DEF-HOME-UPDATEPAGE DEF-GENRE-CATEGORYID UX-NAV-GENRE TD-HOOK-RM-VAR UX-REMIND X1-windows-play TD-VTT-TSMAP-LOG UX-CARD-ART UX-NOTIFY DSN-AUDIO-PREF
 **排除：** —
 
 ## v0.19.0 範圍
@@ -12,13 +12,15 @@
 - X1-windows-play（home，#534，PR #539，決定 160、171）：Windows 版的 Netflix 播放（PlayReady）。2026-12-24 home review PASS，列入目標任務。改執行檔。
 - TD-VTT-TSMAP-LOG（home，#540，PR #541，REQ-PLAY-053）：字幕表頭與前 3 句時間的 log，不改字幕時間。2026-12-24 home review PASS，列入目標任務。改執行檔。合併後 qa 用 main 的 omniplay 量 Q-VTT-TSMAP（NF-OBS-NEXT 第 69 項）。
 - UX-CARD-ART（design-258，#552，PR #556，REQ-UX-063、064，決定 176）：Netflix 卡片圖，取消版本選擇，不另疊片名圖。2026-12-24 review PASS，列入目標任務。改執行檔。
+- UX-NOTIFY（design-259，#555，PR #557，REQ-UX-061，決定 176）：Netflix 通知鈴。2026-12-24 review PASS，列入目標任務。改執行檔。
+- DSN-AUDIO-PREF（swe-261，#559，PR #560，REQ-DSN-017，決定 178）：Disney+ 預設音軌照設定檔的 `playbackLanguage`，沒有時選 `en`；播放中換音軌不改設定檔。2026-12-24 review PASS，列入目標任務。改執行檔。
 - DEF-GENRE-CATEGORYID（UX-DETAIL-LINKS 的修正，2026-12-24）：v0.18.0-rc.1 類型頁 FAIL（`categoryId` 欄位推測錯），pm 判定 UX-DETAIL-LINKS Redo。前提：qa 的 NF-OBS-GENREID。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.18.0`，出 v0.18.0-rc.2，不算 0.19.0 的內容。0.19.0 切線時不列入已切線表的任務欄。
 - 候補（0.18.0 切線前沒有 review PASS，改 0.19.0 候補）：
   - 播放：TD-NF-MANIFEST-LOG（swe，lead 派工）：manifest log 印片頭欄位與 `audioTrackId` 的鍵名和型別。UX-SKIP-NF 的前提。改執行檔。
   - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532，含決定 165）。
   - Windows app（決定 160，home）：X1-windows-ui（前提滿足）→ X1-WIN-PKG。
   - Netflix 頂端列與卡片（決定 176，派 design-N，sa 改完 REQ 後派）：順序 UX-CARD-ART（已列入目標任務）→ UX-NOTIFY → UX-NAV-NEW → UX-NAV-LANG。後 2 個依賴 UX-NAV-GENRE 合併。UX-NAV-LANG 選項的位置等 NF-OBS-NEXT 第 76 項，先用假資料開發。
-  - Disney+：DSN-AUDIO-PREF（決定 178，等 sa 補 REQ-DSN-017，派本機）。UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
+  - Disney+：UX-NAV-DSN-GRID（第 70 項已觀察，等 sa 改 REQ、lead 定做法）。
   - review PASS 時列入目標任務。不擋切線。
 - 本機名額的派工順序（pm，2026-12-24）：(1) DEF-GENRE-CATEGORYID 的 Redo（v0.18.0 修正，等 qa 觀察）→ (2) DSN-AUDIO-PREF → (3) UX-NAV-NEW（類型頁修好後）→ (4) UX-NAV-DSN-GRID（決定 179）→ (5) UX-NAV-LANG（等第 76 項）。DSN-AUDIO-PREF 排在 UX-NAV-NEW 前面：它是使用者回報的缺陷，而且 UX-NAV-NEW 用類型頁的路徑，類型頁修好前不派。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.18.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。 2026-12-24 UX-DETAIL-ANIM（50537a3d）、DEF-HOME-UPDATEPAGE（5ffbeac2）都已合併。DEF-GENRE-CATEGORYID 是 0.18.0 的修正，不擋 0.19.0 切線。等 v0.18.0 promote 後切線。 2026-12-24 UX-NAV-GENRE 列入目標任務，切線也等它合併。

@@ -100,6 +100,9 @@ impl Source for Delayed {
     fn page_events(&self) -> crate::service::PageEvents {
         self.inner.page_events()
     }
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        self.inner.notifications()
+    }
     fn update_page(&self, event: crate::service::PageEvent, rows: usize, per_row: usize) -> Res<crate::service::PageUpdate> {
         self.gate("update");
         self.inner.update_page(event, rows, per_row)

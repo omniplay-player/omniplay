@@ -3263,3 +3263,16 @@ qa 實測：「電影」頁上方是 Netflix 的區段，Disney+ 的格狀頁在
 4. **任務：** 新任務 UX-NAV-SVC-SWITCH，派 design-N。sa 寫 REQ（含適用哪些頁面），pm 排序，建議 0.20.0。
 5. **UX-NAV-DSN-GRID：** 格狀頁本身的假資料 (1)～(8) 與 Disney+ 的分頁數、第 1 個分頁都 PASS。(10) 剩下的「第 2 個分頁捲到底」與 `after` 的核對，改在 UX-NAV-SVC-SWITCH 合併後由 qa 補測。判定由 pm 決定。
 6. **REQ-UX-090 的游標位置：** 網頁版的游標在回應的 `data.set.cursorPagination.next`，不在 `pagination` 下。網頁版 3 次 `after` 都等於它。sa 拿掉 [不確定]，寫明這個位置。
+
+**決定 182 補充：瀏覽器輔助登入的實測結果（2026-12-24，使用者手動 1 次）**
+
+腳本（`wt/lead-build/dsn-relay-test/`）的結果：主機 `www.disneyplus.com`，路徑 `/identity/login/passkey`，有 `code`（在 query），`state` 相同，參數名稱 `code`、`flow_data`、`state`。
+
+1. 中繼頁轉址後保留 `code` 與 `state`。瀏覽器輔助登入可行（triage 文件 7.2）。
+2. DEF-DSN-PASSWORD-LOGIN 改做瀏覽器輔助登入：
+   - `omniplay login disney` 印出授權網址（自己的 PKCE 與 `state`），使用者在自己的瀏覽器登入，把登入後的網址貼回終端機，輸入不顯示。
+   - 比對 `state`，用 `code` 與 `code_verifier` 向 `login.disney.com/token` 換 token（`grant_type=authorization_code`），之後照 DEF-DSN-IDENTITY-REFRESH 的方式存檔與換新。
+   - 終端機輸入密碼的流程拿掉。`--from-browser` 保留，當作第 2 種方法。
+   - 不印 `code`、token。網址只在記憶體中解析。
+   - UX-RELOGIN-VISIBLE 的重新登入畫面，Disney+ 的第 1 個方法改成這個指令。這一項放在本任務。
+3. 和 DEF-DSN-IDENTITY-REFRESH（#569）改同一段程式碼。#569 合併後才派，派給 home。

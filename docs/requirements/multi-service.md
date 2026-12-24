@@ -194,22 +194,24 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-CLR-001 | 播放器用 1 個函式判斷串流有沒有加密。判斷只看串流本身，不看服務名稱或設定。任何 1 個加密訊號出現，結果就是「加密」。 | `cargo test` 為每種加密訊號各有 1 個案例，結果都是「加密」。`METHOD=NONE` 與完全沒有加密訊號的案例，結果是「不加密」。案例至少 10 個，全部通過。 | YouTube 一般影片（暫定） |
-| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | YouTube 一般影片（暫定） |
+| REQ-CLR-002 | 不加密串流用 libav 在本程序內解碼播放。log 的 `[video]` 行印出 `path=clear`。加密串流的 `[video]` 行印出 `path=cdm`。 | 用 `tools/headless.sh` 播放 lead 指定的公開不加密測試串流。10 秒內出現畫面與聲音，log 有 `path=clear`。執行 `tools/headless.sh ./target/release/nfview test-play`，log 有 `path=cdm`。 | Y-PLAY |
 | REQ-CLR-003 | 只要 manifest 或任何 1 個分段有加密訊號，整部片走 CDM。開頭不加密的分段（clear lead）也走 CDM。播放中不切換路徑。 | 用測試檔：前 3 個分段沒有加密訊號，之後的分段有。播放 60 秒，log 只有 `path=cdm`，沒有 `path=clear`。 | YouTube 一般影片（暫定） |
 | REQ-CLR-004 | 金鑰要由播放器自己取得的加密內容判定「不支援」：HLS `AES-128`、沒有 DRM `KEYFORMAT` 的 `SAMPLE-AES`、ClearKey。播放器顯示錯誤訊息，不取得金鑰，不解密，不解碼。金鑰由平台 DRM 處理的 `SAMPLE-AES` 不在本條目內，走 CDM 或平台的受保護播放管線（lead 決定 62，REQ-DSN-022）。 | 用 3 種測試 manifest 各執行 1 次。畫面顯示「不支援」的訊息，程序正常結束。`cargo test` 用假的 HTTP 回應檢查：播放器沒有送出金鑰網址的請求。 | YouTube 一般影片（暫定） |
 | REQ-CLR-005 | CDM 路徑失敗時，播放器顯示錯誤，不改用 libav。播放器不另外尋找不加密或保護較低的串流。 | `cargo test` 注入 CDM 失敗：結果是錯誤，沒有建立 libav 解碼器，沒有多送 manifest 請求。review 檢查程式碼：加密判斷之後沒有回到 libav 的路徑。 | YouTube 一般影片（暫定） |
-| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | YouTube 一般影片（暫定） |
+| REQ-CLR-006 | libav 解碼後的畫面與音訊只留在本程序記憶體中。播放器不寫檔，不經管線送到其他程序，不把分段存到磁碟。 | 播放不加密串流 60 秒時，照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，結果相同。照 REQ-PLAY-113 檢查新檔案，沒有分段檔。 | Y-PLAY |
 | REQ-CLR-007 | 服務在串流中插入的廣告（SSAI）照原樣播放。播放器不移除、不跳過、不改寫廣告片段。 | 用測試檔：HLS 播放清單有 `#EXT-X-DISCONTINUITY` 隔開的廣告分段。播放完，log 的已播分段數和播放清單的分段數相同。review 檢查程式碼：沒有辨識或跳過廣告的邏輯。 | YouTube 一般影片（暫定） |
 
 ## 12. YouTube
 
-來源是 R-youtube 的研究文件（PR #121，`docs/youtube/research.md`）與 lead 決定 68、71。Y-SABR、Y-JSC 已登錄 backlog（pm，96eba50）。Y-PLAY、Y-CATALOG、Y-LOGIN 由 lead 之後拆分，本節暫用 Y-PLAY。使用者接受使用條款的風險（2026-12-15）。使用者沒有 Premium 帳號，所以改研究免費帳號（R-youtube-free）。R-youtube-free 判定可行或有條件可行之前，不派 Y-SABR、Y-JSC。
+來源是 R-youtube 的研究文件（PR #121，`docs/youtube/research.md`）與 lead 決定 68、71、72、84、197。規格與計畫見 `docs/youtube/spec.md`、`docs/youtube/plan.md`。使用者接受使用條款的風險（2026-12-15）。帳號是免費帳號，沒有 Premium（決定 71）。任務照決定 197 拆成 Y-LOGIN、Y-PLAY、Y-CATALOG、Y-ADS-PLAY、Y-SUBS、Y-UI。Y-JSC、Y-SABR、Y-BGPROTO 已完成。
 
 第 1 版的範圍：
 
 - 支援免費帳號。廣告照原樣播放，見 REQ-YT-022。Premium 帳號沒有廣告。
 - 只播一般影片。一般影片沒有加密，走第 11 節的 libav 路徑。租借影片不在第 1 版。
 - BotGuard 只在實際的瀏覽器引擎內執行，見 REQ-YT-021。引擎是 WebKitGTK（lead 決定 72）。有 PO token 時顯示字幕，見 REQ-YT-023。
+- 可以送的請求只有 `docs/youtube/spec.md` 第 3 節的表。不送 `log_event` 等遙測請求（決定 197）。
+- YouTube 的畫面要等 UX-MOCKUP-YT 經使用者確認才實作（決定 197）。
 - 服務 id 是 `youtube`（`docs/multiservice/plan.md` 第 9 節，lead 9fd1669）。
 
 ### 12.1 base.js 函式
@@ -233,19 +235,35 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-YT-020 | 播放器宣告網頁用戶端與 Linux 上的 WebKitGTK（lead 決定 72）。User-Agent 是 WebKitGTK 實際的值，也就是 Linux 上的 Safari 字串。`INNERTUBE_CONTEXT` 用輔助程序從網頁取得的值（REQ-YT-027）。執行 BotGuard 時，宣告的身分是這個引擎的身分，見 REQ-YT-021。播放器不用其他用戶端身分，例如 Android、iOS、TV 的用戶端。 | `cargo test` 檢查 YouTube 請求的 User-Agent 含 `Linux` 與 `Safari`，不含 `Chrome`，和引擎回報的 User-Agent 相同。review 檢查程式碼：沒有其他用戶端名稱，沒有違反 REQ-XPL-025 的身分宣告。 | Y-PLAY |
-| REQ-YT-021 | BotGuard 只在實際的瀏覽器引擎內不修改地執行。innertube 與串流的所有請求都用這個引擎實際的 User-Agent，不混用其他身分。播放器不回報不實的環境資料，例如 JSDOM、空的 canvas 函式。引擎只把 PO token、有效期與 `INNERTUBE_CONTEXT` 傳回播放器（REQ-YT-027），不傳任何影音內容，也不接觸影音內容。 | `cargo test` 檢查：所有 YouTube 請求的 User-Agent 和引擎回報的 User-Agent 相同。review 檢查程式碼與相依套件：沒有 JSDOM 這類模擬瀏覽器環境的套件。引擎和播放器之間只傳 REQ-YT-027 的資料。照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，影音資料沒有送到引擎的程序。R-youtube-free 完成後細修驗收。 | Y-BGPROTO、Y-PLAY |
-| REQ-YT-022 | 免費帳號的廣告照原樣播放，包含用戶端插入與伺服器插入的廣告。播放器不自己跳過、不封鎖、不縮短任何廣告。播放器照服務的要求回報廣告的播放事件。略過按鈕照服務的規則顯示（lead 決定 84 第 1 點）：服務的回應有 `skipAdRenderer`，而且廣告的播放時間到達 `skipOffsetMilliseconds` 時，才顯示略過按鈕。使用者按下按鈕時，播放器才略過這則廣告，並送服務的 `skip` 回報。播放器不自動略過，不提前顯示按鈕。這是照服務的規則讓使用者選擇，不違反決定 71 的「不跳過」。 | `cargo test` 用含片頭與片中廣告的假回應檢查：每則廣告都排進播放順序，播放時間和假回應相同，回報事件和假回應要求的相同。略過按鈕另檢查 3 種情況：(1) 有 `skipAdRenderer` 的廣告，按鈕在 `skipOffsetMilliseconds` 之前不出現，之後 500 ms 內出現。(2) 按下按鈕：這則廣告結束，送出 1 次 `skip` 回報，接著播下一則廣告或正片。不按時，廣告播完，沒有 `skip` 回報。(3) 沒有 `skipAdRenderer` 的廣告，整則播放期間都沒有按鈕。review 檢查程式碼：除了使用者按下略過按鈕，沒有跳過、封鎖或縮短廣告的程式。選做：qa 用使用者的免費帳號播放 1 部有廣告的影片，廣告完整播放。R-youtube-free 完成後細修驗收。 | Y-PLAY |
-| REQ-YT-023 | 取得 PO token 後，播放器顯示 YouTube 的字幕（lead 決定 72）。字幕選單列出影片的字幕軌，字幕請求帶 PO token。沒有 PO token 時，字幕選單只有「關閉」，播放器不送字幕請求，影片照常播放。 | `cargo test` 用假的 HTTP 回應各播放 1 次。有 PO token：字幕選單的軌和假回應相同，字幕請求帶 PO token。沒有 PO token：字幕選單只有「關閉」，沒有字幕請求。選做：qa 用使用者的帳號播放 1 部有字幕的一般影片，開啟 1 條字幕，30 秒內畫面出現字幕。 | Y-PLAY |
-| REQ-YT-025 | 使用者把瀏覽器的 cookie 貼給播放器登入（lead 決定 72）。cookie 的正本存在播放器的設定目錄，權限 0600。log 只寫 cookie 的名稱與數量，不寫值。 | `cargo test` 用假的 cookie 檢查：存檔後權限 0600，內容和假 cookie 相同。用假 cookie 的值搜尋 stdout、stderr 與 log，0 筆結果，log 有名稱與數量。review 檢查程式碼：cookie 不從命令列參數或環境變數讀取。 | Y-PLAY |
-| REQ-YT-026 | 每次播放啟動 1 次 WebKitGTK 輔助程序，取得 PO token 後結束。輔助程序和解碼不同時執行。引擎的 `enable-media` 是 false。影音資料一律不經過引擎。播放器程序的 PSS 上限維持 300 MiB（REQ-PLAY-101）。 | 播放 1 部影片 60 秒。log 有輔助程序的啟動與結束，結束時間早於第 1 個畫面。開始播放後，`pgrep` 找不到輔助程序。review 檢查程式碼：`enable-media` 是 false，引擎沒有收到分段資料。照 REQ-PLAY-101 量播放器程序的 PSS，結果不超過 300 MiB。輔助程序的上限等 T4 量測後再定。 | Y-BGPROTO |
-| REQ-YT-027 | 輔助程序用 WebKitGTK 載入實際的 YouTube 網頁，用網頁自己的 `WebPoClient` 取得 PO token（lead 決定 72 L2）。輔助程序交回播放器 3 項：PO token、token 的有效期（秒）、網頁的 `INNERTUBE_CONTEXT`（研究 2.2 節）。交回的資料不含影音資料。播放器經 stdin 把 cookie 交給引擎，引擎用不保存資料的 session。`WebPoClient` 不能用時，輔助程序回傳錯誤，由 lead 決定是否改用選項 B。 | 選做（T1 通過後）：qa 用使用者的 cookie 執行輔助程序 1 次，log 有取得 token 的紀錄與有效期，沒有 token 的值。`cargo test` 用假的輔助程序輸出檢查：播放器讀到 3 項，請求的 `INNERTUBE_CONTEXT` 和交回的值相同。review 檢查程式碼：播放器只把 cookie 交給輔助程序，輔助程序只交回上述 3 項，雙方都不傳影音資料。cookie 不放在命令列參數或環境變數。輔助程序結束後，用假 cookie 的值搜尋引擎的資料目錄與暫存目錄，0 筆結果。 | Y-BGPROTO |
-| REQ-YT-024 | 一般影片經 libav 播放。log 有 `service=youtube` 與 `path=clear`。 | 選做：qa 用使用者的帳號播放 1 部一般影片 60 秒。10 秒內出現畫面與聲音，log 有 `service=youtube` 與 `path=clear`，沒有解碼錯誤。 | Y-PLAY |
+| REQ-YT-021 | BotGuard 只在實際的瀏覽器引擎內不修改地執行。innertube 與串流的所有請求都用這個引擎實際的 User-Agent，不混用其他身分。播放器不回報不實的環境資料，例如 JSDOM、空的 canvas 函式。引擎只把 PO token、有效期與 `INNERTUBE_CONTEXT` 傳回播放器（REQ-YT-027），不傳任何影音內容，也不接觸影音內容。 | `cargo test` 檢查：所有 YouTube 請求的 User-Agent 和引擎回報的 User-Agent 相同。review 檢查程式碼與相依套件：沒有 JSDOM 這類模擬瀏覽器環境的套件。引擎和播放器之間只傳 REQ-YT-027 的資料。照 REQ-PLAY-112 檢查 `/proc/<pid>/fd`，影音資料沒有送到引擎的程序。 | Y-PLAY |
+| REQ-YT-022 | 免費帳號的廣告照原樣播放，包含用戶端插入與伺服器插入的廣告。播放器不自己跳過、不封鎖、不縮短任何廣告。播放器照服務的要求回報廣告的播放事件。略過按鈕照服務的規則顯示（lead 決定 84 第 1 點）：服務的回應有 `skipAdRenderer`，而且廣告的播放時間到達 `skipOffsetMilliseconds` 時，才顯示略過按鈕。使用者按下按鈕時，播放器才略過這則廣告，並送服務的 `skip` 回報。播放器不自動略過，不提前顯示按鈕。這是照服務的規則讓使用者選擇，不違反決定 71 的「不跳過」。 | `cargo test` 用含片頭與片中廣告的假回應檢查：每則廣告都排進播放順序，播放時間和假回應相同，回報事件和假回應要求的相同。略過按鈕另檢查 3 種情況：(1) 有 `skipAdRenderer` 的廣告，按鈕在 `skipOffsetMilliseconds` 之前不出現，之後 500 ms 內出現。(2) 按下按鈕：這則廣告結束，送出 1 次 `skip` 回報，接著播下一則廣告或正片。不按時，廣告播完，沒有 `skip` 回報。(3) 沒有 `skipAdRenderer` 的廣告，整則播放期間都沒有按鈕。review 檢查程式碼：除了使用者按下略過按鈕，沒有跳過、封鎖或縮短廣告的程式。qa 用使用者的免費帳號播放 1 部有廣告的影片，廣告完整播放（本機實測，決定 191）。伺服器插入的廣告（SSAP）等 T1 證實出現再驗收（`docs/youtube/plan.md` 第 6 節）。 | Y-ADS-PLAY |
+| REQ-YT-023 | 取得 PO token 後，播放器顯示 YouTube 的字幕（lead 決定 72）。字幕選單列出影片的字幕軌，字幕請求帶 PO token。沒有 PO token 時，字幕選單只有「關閉」，播放器不送字幕請求，影片照常播放。 | `cargo test` 用假的 HTTP 回應各播放 1 次。有 PO token：字幕選單的軌和假回應相同，字幕請求帶 PO token。沒有 PO token：字幕選單只有「關閉」，沒有字幕請求。選做：qa 用使用者的帳號播放 1 部有字幕的一般影片，開啟 1 條字幕，30 秒內畫面出現字幕。 | Y-SUBS |
+| REQ-YT-025 | 使用者把瀏覽器的 cookie 貼給播放器登入（lead 決定 72）。cookie 的正本存在播放器的設定目錄，權限 0600。log 只寫 cookie 的名稱與數量，不寫值。指令是 `omniplay login youtube`，從 stdin 讀 1 行瀏覽器的 `Cookie` request header，終端機輸入時不回顯。存檔路徑是 `~/.config/omniplay/youtube/cookies`，先寫暫存檔再 `rename`。內容沒有 `SAPISID` 也沒有 `__Secure-3PAPISID` 時，拒絕存檔，提示「這不是登入後的 cookie」。`omniplay logout youtube` 刪除這個檔案（`docs/youtube/plan.md` 第 2 節）。 | `cargo test` 用假的 cookie 檢查：存檔後權限 0600，內容和假 cookie 相同。用假 cookie 的值搜尋 stdout、stderr 與 log，0 筆結果，log 有名稱與數量。沒有 `SAPISID` 與 `__Secure-3PAPISID` 的假 cookie：回傳錯誤，提示「這不是登入後的 cookie」，沒有產生檔案。登出後檔案不存在。review 檢查程式碼：cookie 不從命令列參數或環境變數讀取，寫入用暫存檔加 `rename`。 | Y-LOGIN |
+| REQ-YT-026 | 每次播放啟動 1 次 WebKitGTK 輔助程序，取得 PO token 後結束。例外：片中廣告的 id 要等 `player/ad_break` 才知道時，每個廣告時段最多再啟動 1 次（決定 197 的 L4 暫定值，Y-ADS-PLAY）。輔助程序和解碼不同時執行。引擎的 `enable-media` 是 false。影音資料一律不經過引擎。播放器程序的 PSS 上限維持 300 MiB（REQ-PLAY-101）。 | 播放 1 部影片 60 秒。log 有輔助程序的啟動與結束，結束時間早於第 1 個畫面。開始播放後，`pgrep` 找不到輔助程序。review 檢查程式碼：`enable-media` 是 false，引擎沒有收到分段資料。照 REQ-PLAY-101 量播放器程序的 PSS，結果不超過 300 MiB。輔助程序的上限等 T4 量測後再定 [待觀察]。 | Y-PLAY |
+| REQ-YT-027 | 輔助程序用 WebKitGTK 載入實際的 YouTube 網頁，用網頁自己的 `WebPoClient` 取得 PO token（lead 決定 72 L2）。輔助程序的 stdin 接受影片 id 清單（決定 197 的 L4 暫定值）。Y-PLAY 只傳正片 1 個 id。輔助程序交回播放器 3 項：PO token、token 的有效期（秒）、網頁的 `INNERTUBE_CONTEXT`（研究 2.2 節）。另附引擎的 User-Agent，給 REQ-YT-020 使用（`docs/youtube/plan.md` 第 3 節）。交回的資料不含影音資料。播放器經 stdin 把 cookie 交給引擎，引擎用不保存資料的 session。`WebPoClient` 不能用時，輔助程序回傳錯誤，由 lead 決定是否改用選項 B。 | 選做（T1 通過後）：qa 用使用者的 cookie 執行輔助程序 1 次，log 有取得 token 的紀錄與有效期，沒有 token 的值。`cargo test` 用假的輔助程序輸出檢查：播放器讀到 3 項，請求的 `INNERTUBE_CONTEXT` 和 User-Agent 和交回的值相同。review 檢查程式碼：播放器只把 cookie 交給輔助程序，輔助程序只交回上述 3 項與 User-Agent，雙方都不傳影音資料。cookie 不放在命令列參數或環境變數。輔助程序結束後，用假 cookie 的值搜尋引擎的資料目錄與暫存目錄，0 筆結果。 | Y-PLAY |
+| REQ-YT-024 | 一般影片經 libav 播放。log 有 `service=youtube` 與 `path=clear`。 | 本機 qa 用使用者的帳號播放 1 部沒有廣告的一般影片 60 秒，用 `tools/headless.sh`（決定 191 的本機實測）。10 秒內出現畫面與聲音，log 有 `service=youtube` 與 `path=clear`，沒有解碼錯誤。 | Y-PLAY |
+| REQ-YT-028 | Y-ADS-PLAY 合併前的過渡規則（決定 197）：Y-PLAY 只播沒有排定廣告的影片。`player` 回應的 `adPlacements` 不是空的時候，播放器停止，不播正片。SABR 出現 SSAP 的 cue point 時，也停止。2 種情況都提示「這部影片有廣告，播放器還不支援廣告」。Y-ADS-PLAY 合併時拿掉這條規則。 | `cargo test` 用假的 `player` 回應與假的 UMP 資料各播放 1 次：(1) `adPlacements` 有 1 個項目：回傳上述提示，沒有送 SABR 請求，沒有建立解碼器。(2) UMP 有 SSAP 的 cue point：回傳上述提示，停止送 SABR 請求，沒有再交分段給 libav。(3) `adPlacements` 是空的，也沒有 cue point：照常播放到假資料結束。 | Y-PLAY |
 
 ### 12.4 免費帳號研究
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-YT-030 | 研究文件回答 lead 決定 71 的 6 項：(1) 引擎與身分：比較內嵌 WebKitGTK 與 CEF，寫出實際的 User-Agent 與拿到的串流格式；(2) BotGuard 在引擎內不修改地執行是否通過，PO token 怎麼傳回播放器；(3) 引擎的程序與記憶體，PSS 上限 300 MiB（REQ-PLAY-101）；(4) 廣告的取得、播放與回報；(5) 有 PO token 後顯示字幕要做的事；(6) 要使用者用免費帳號實測的項目。 | 檢查研究文件。6 項各有結論（可行、不可行、要實測）與來源。研究照 `docs/multiservice/research-template.md`。研究期間不送請求到 YouTube，不登入，不播放，不安裝引擎。`sttc_lint` 0 finding。 | R-youtube-free |
+
+### 12.5 選片資料（Y-CATALOG）
+
+來源是 `docs/youtube/plan.md` 第 4 節與 `docs/youtube/research.md` 第 7 節。只做資料層與單元測試，不接畫面（spec 第 7 節）。畫面由 Y-UI 照 UX-MOCKUP-YT 做。驗收都用 PR 的 CI 與假的回應，不連 YouTube（決定 191）。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-040 | `ServiceId` 加 `YouTube`，名稱是 `youtube`。現有的 `match` 只加分支。YouTube 沒有的功能回 `Unsupported`。YouTube 沒有設定檔：設定檔的函式回 `Unsupported`，設定檔畫面不顯示 YouTube。 | `cargo test`：`ServiceId::YouTube` 的名稱是 `youtube`。YouTube 的設定檔函式回 `Unsupported`。設定檔畫面的服務清單沒有 YouTube。CI 中 Netflix 與 Disney+ 的現有測試全部通過。review 檢查 diff：Netflix 與 Disney+ 的分支沒有改動。 | Y-CATALOG |
+| REQ-YT-041 | 每張影片卡片有 5 個欄位：影片 id、標題、頻道名稱、長度（秒）、縮圖網址。縮圖取回應中寬度最大的 1 個 [sa 預設，待 lead 確認]。直播、Shorts、會員專屬影片不在第 1 版（spec 第 1 節），資料層丟掉這些卡片，log 寫各種的數量 [sa 預設，待 lead 確認]。 | `cargo test` 用假的回應讀出卡片，5 個欄位都和假回應相同。假回應有 1 個直播、1 個 Shorts、1 個會員專屬影片時，結果沒有這 3 張卡片，log 有 `[youtube] catalog skipped live=1 shorts=1 members=1`。 | Y-CATALOG |
+| REQ-YT-042 | 首頁推薦：送 `POST /youtubei/v1/browse`，`browseId` 是 `FEwhat_to_watch`（研究第 7.2 節）。卡片照服務給的順序。 | `cargo test` 用假的 HTTP 回應：送出 1 個 `browse` 請求，`browseId` 是 `FEwhat_to_watch`。卡片的數量與順序和假回應相同。 | Y-CATALOG |
+| REQ-YT-043 | 搜尋：送 `POST /youtubei/v1/search`，只帶使用者輸入的字串，不加排序或篩選參數 [sa 預設，待 lead 確認]。結果只取影片卡片，頻道與播放清單的結果不列出 [sa 預設，待 lead 確認]。卡片照服務給的順序。 | `cargo test` 用假的 HTTP 回應：送出 1 個 `search` 請求，帶輸入的字串。假回應有 3 部影片、1 個頻道、1 個播放清單時，結果是 3 張影片卡片，順序和假回應相同。 | Y-CATALOG |
+| REQ-YT-044 | 訂閱：送 `POST /youtubei/v1/browse`，`browseId` 是 `FEsubscriptions`（研究第 7.2 節）。結果是已訂閱頻道的影片卡片，不是頻道清單 [sa 預設，待 lead 確認]。 | `cargo test` 用假的 HTTP 回應：送出 1 個 `browse` 請求，`browseId` 是 `FEsubscriptions`。卡片的數量與順序和假回應相同。 | Y-CATALOG |
+| REQ-YT-045 | 播放清單：資料層列出使用者的播放清單（id、標題、影片數），再依 id 讀出 1 個播放清單的影片卡片。2 種都用 `POST /youtubei/v1/browse`。`browseId` 的值研究沒有查到 [不確定]，由 lead 或 qa 的網頁版觀察確認 [待觀察]。 | `cargo test` 用假的 HTTP 回應：播放清單的 id、標題、影片數和假回應相同。讀 1 個播放清單時，送出 1 個 `browse` 請求，卡片的順序和假回應相同。 | Y-CATALOG |
+| REQ-YT-046 | 推薦的其他影片：送 `POST /youtubei/v1/next`，帶影片 id，讀出推薦影片的卡片。下一頁：回應有 continuation token 時，資料層交回這個 token。要下一頁時，用同一種請求帶這個 token。沒有 token 時，不送下一頁的請求。 | `cargo test` 用假的 HTTP 回應：`next` 請求帶影片 id，推薦卡片和假回應相同。有 token 的假回應：下一頁請求帶同一個 token，請求的路徑和第 1 頁相同。沒有 token 的假回應：沒有送下一頁的請求。 | Y-CATALOG |
+| REQ-YT-047 | 選片資料只送 `browse`、`search`、`next` 這 3 種請求（spec 第 3 節）。不送 `log_event` 等遙測請求（決定 197），不送訂閱、按讚、留言等寫入請求（spec 第 1 節）。請求的 User-Agent 照 REQ-YT-021。在還沒有執行過輔助程序時，User-Agent 從哪裡來由 lead 決定 [待 lead 確認]。cookie 的值不進 log（REQ-YT-025）。回應解析失敗時，回傳 `ProtocolChanged`，錯誤寫出失敗的欄位，不改用其他用戶端身分（決定 68 L5）。 | `cargo test` 用假的 HTTP 伺服器記錄 REQ-YT-042～046 的所有請求：路徑只有 `/youtubei/v1/browse`、`/youtubei/v1/search`、`/youtubei/v1/next`。用假 cookie 的值搜尋 log，0 筆結果。3 種損壞的假回應（缺少影片 id、欄位種類錯誤、JSON 被截斷）各回傳 `ProtocolChanged`，錯誤有欄位名稱。review 檢查程式碼：沒有其他請求路徑，沒有其他用戶端名稱。 | Y-CATALOG |
 
 ## 13. 整合介面（合併／拆開模式）
 
@@ -329,3 +347,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | 登入失效的標示與重新登入 | 分區進入登入失效的狀態時，最上方有「登入已失效」列與「重新登入」按鈕，有沒有快取都一樣。啟動後任何請求收到「沒有登入」也進入這個狀態，不定時送請求偵測。重新登入畫面列出現在能用的方法，Disney+ 的第 1 個方法是瀏覽器輔助登入，第 2 個是 `--from-browser`。畫面沒有輸入欄位（REQ-MSV-040～043） | lead 決定 181 與補充（使用者回報，`docs/triage/RELOGIN-181.md`） |
 | Disney+ 的登入方法 | 終端機輸入密碼與 email 驗證碼都不做（reCAPTCHA Enterprise）。`omniplay login disney` 改成瀏覽器輔助登入：經 CDP 開瀏覽器，使用者在這個視窗登入，omniplay 監看這個分頁的導覽取得 `code`，再換 token。開不了瀏覽器、CDP 連不上或逾時 5 分鐘時，改成貼網址。不送 `device/authorize`（REQ-DSN-030、REQ-MSV-041） | lead 決定 182、補充、補充 2（`docs/triage/DEF-DSN-PASSWORD-LOGIN.md` 7.2 節，使用者手動實測 1 次） |
 | 整合介面（合併／拆開模式） | 設定畫面切換合併或拆開，預設合併，存在 `settings.json`。合併只改畫面，不加請求，各服務保留服務的順序再 1:1 交錯。繼續觀看另用本機播放紀錄排前面（TD-PLAY-HISTORY，欄位照 issue #612）。首頁同類排照第 13.1 節的對照表合併。我的清單與搜尋加「全部｜Netflix｜Disney+」篩選。節目、電影頁在拆開模式用服務切換，合併模式混合（REQ-MSV-070～076） | lead 決定 188（使用者勾選 UX-MOCKUP-MERGED） |
+| YouTube 開工 | 拆成 Y-LOGIN、Y-PLAY、Y-CATALOG、Y-ADS-PLAY、Y-SUBS、Y-UI。L5 維持 A。L4 暫定：輔助程序每次播放 1 次，片中廣告時段最多再 1 次。Y-ADS-PLAY 合併前，有廣告就停止，不播正片（REQ-YT-028）。請求限 spec 第 3 節，不送遙測。畫面等 UX-MOCKUP-YT 確認。REQ-YT 的里程碑照新的任務改寫（REQ-YT-040～047 是 Y-CATALOG） | lead 決定 197 |

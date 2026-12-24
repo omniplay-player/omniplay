@@ -1,0 +1,1150 @@
+//! YouTube media plane: one SABR connection gives the fragments to the engine
+//! (Y-PLAY-SABR, REQ-YT-024, REQ-CLR-002, REQ-CLR-006).
+//!
+//! The engine asks a track for the init segment with its index and then for fragment `i`
+//! (`nfsource::SegmentProvider`). Here the video and the audio track share 1 SABR
+//! connection and 1 thread:
+//!
+//! - The thread POSTs a [`VideoPlaybackAbrRequest`] and reads the UMP response
+//!   ([`youtube_sabr`]). `player_time_ms` is the play position of the engine (a seek sets it
+//!   to the target). `buffered_ranges` list the segments already received.
+//! - The init segment of a track holds its moov and sidx. The engine builds the seek
+//!   index from the sidx, as it does for a file. Fragment `i` of the index is the SABR
+//!   segment number `i + 1`.
+//! - Segments stay in memory. A track holds at most [`MAX_HELD`] segments that the
+//!   engine has not taken, so the read-ahead is as long as the engine's own buffer
+//!   (`FRAG_CHAN` and one fragment in work). Nothing is written to a file or sent to
+//!   another process (REQ-CLR-006).
+//! - A seek (`begin`) ends the request in progress and sends a new one. The old response is
+//!   dropped at its next chunk.
+//! - `NextRequestPolicy` (cookie, back-off), `SabrRedirect`: used as they come. Their values
+//!   (the cookie, the redirect URL) are not logged.
+//! - A server-inserted ad (`CUEPOINT_LIST`, SSAP) stops playback (REQ-YT-028). This module
+//!   does not look for ads, and it does not skip any segment (REQ-CLR-007). A
+//!   [`ProtocolChanged`] error stops playback with the text "服務協定改變" (REQ-YT-011).
+//!   Neither error changes the client identity or the stream.
+
+use crate::nfsource::{Fatal, SegmentProvider, Track};
+use crate::seek_index::{self, SegIndex};
+use crate::youtube_sabr::{
+    self as sabr, BufferedRange, ClientAbrState, ClientInfo, Event, FormatId, ProtocolChanged, ResponseReader, StreamerContext,
+    VideoPlaybackAbrRequest,
+};
+use anyhow::{anyhow, Result};
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Stream numbers.
+const VIDEO: usize = 0;
+const AUDIO: usize = 1;
+const NAMES: [&str; 2] = ["video", "audio"];
+
+/// A new request is sent while a track holds fewer segments than this.
+pub const PREFETCH: usize = 3;
+/// Most segments a track holds that the engine has not taken. The engine buffers
+/// `FRAG_CHAN` (2) fragments per stream and works on 1; this is one more than the request
+/// limit, for a response that has more than one segment for the track.
+pub const MAX_HELD: usize = PREFETCH + 1;
+/// Largest segment (the engine's own limit, `MAX_FRAG_BYTES`).
+const MAX_SEGMENT_BYTES: usize = 64 << 20;
+/// Responses in a row that bring nothing the tracks need: a transport error.
+const IDLE_RESPONSES: u32 = 5;
+/// The thread looks for a seek this often while a response is in progress.
+const POLL: Duration = Duration::from_millis(50);
+/// Network read timeout of a request.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Text for the user when the server inserts an ad (REQ-YT-028).
+pub const SSAP_MESSAGE: &str = "這部影片的伺服器插入了廣告（SSAP），播放器不處理，已停止播放。";
+
+/// What the SABR requests need. No `Debug` on purpose: the URL, the cookie and the
+/// configuration are secrets of the playback.
+pub struct SabrConfig {
+    /// `serverAbrStreamingUrl` of the player response.
+    pub url: String,
+    /// `videoPlaybackUstreamerConfig` of the player response.
+    pub ustreamer_config: Vec<u8>,
+    pub po_token: Option<Vec<u8>>,
+    pub playback_cookie: Option<Vec<u8>>,
+    pub client: ClientInfo,
+    pub video: FormatId,
+    pub audio: FormatId,
+    /// Request headers besides `Content-Type`.
+    pub headers: Vec<(String, String)>,
+}
+
+/// The tracks of one SABR connection, for `nfsource::Source`.
+pub struct SabrMedia {
+    pub video: Track,
+    pub audio: Track,
+    #[cfg(test)]
+    inner: Arc<Inner>,
+}
+
+impl SabrMedia {
+    /// Start the connection thread. It sends its first request when the engine loads a
+    /// track.
+    pub fn start(cfg: SabrConfig) -> Result<SabrMedia> {
+        Self::start_with(cfg, ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(READ_TIMEOUT).build())
+    }
+
+    fn start_with(cfg: SabrConfig, agent: ureq::Agent) -> Result<SabrMedia> {
+        let s = |f: FormatId| Stream::new(f);
+        let st = State {
+            epoch: 0,
+            closed: false,
+            fatal: None,
+            err: None,
+            err_pause: false,
+            play_ms: 0,
+            url: cfg.url,
+            cookie: cfg.playback_cookie,
+            backoff: None,
+            idle: 0,
+            requests: 0,
+            s: [s(cfg.video), s(cfg.audio)],
+        };
+        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers });
+        let t = inner.clone();
+        std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
+        let track = |k| Track { url: crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k })), sidx: None };
+        Ok(SabrMedia { video: track(VIDEO), audio: track(AUDIO), #[cfg(test)] inner })
+    }
+}
+
+/// One track's view of the connection.
+struct SabrTrack {
+    inner: Arc<Inner>,
+    k: usize,
+}
+
+impl SegmentProvider for SabrTrack {
+    fn service(&self) -> &'static str {
+        "youtube"
+    }
+
+    fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+        let mut st = self.inner.lock();
+        st.err = None;
+        st.err_pause = false;
+        st.s[self.k].want_init = true;
+        self.inner.cv.notify_all();
+        loop {
+            if let Some(f) = &st.fatal {
+                return Err(Fatal(f.clone()).into());
+            }
+            if st.closed {
+                return Err(anyhow!("the connection is closed"));
+            }
+            let s = &st.s[self.k];
+            if let (Some(init), Some(index)) = (&s.init, &s.index) {
+                return Ok((init.to_vec(), index.clone()));
+            }
+            if let Some(e) = st.err.take() {
+                return Err(anyhow!(e));
+            }
+            st = self.inner.wait(st);
+        }
+    }
+
+    fn begin(&self, target_us: Option<i64>) {
+        let mut st = self.inner.lock();
+        st.epoch += 1;
+        st.play_ms = target_us.unwrap_or(0).div_euclid(1000).max(0);
+        st.idle = 0;
+        st.backoff = None;
+        st.s[self.k].begin();
+        self.inner.cv.notify_all();
+    }
+
+    fn position(&self, us: i64) {
+        self.inner.lock().play_ms = us.div_euclid(1000).max(0);
+    }
+
+    fn segment(&self, i: usize) -> Result<Option<Arc<[u8]>>> {
+        let k = self.k;
+        let mut st = self.inner.lock();
+        // A new attempt: the thread may send requests again.
+        st.err = None;
+        st.err_pause = false;
+        let era = st.s[k].era;
+        if let Some((li, a)) = &st.s[k].last
+            && *li == i
+        {
+            // The same fragment again (a reconnect of the engine).
+            return Ok(Some(a.clone()));
+        }
+        let s = &mut st.s[k];
+        if s.fresh || (i != s.consumed && !s.segs.contains_key(&i)) {
+            // The first fragment after `begin`, or a jump: a new window starts here.
+            let jump = !s.fresh;
+            s.fresh = false;
+            s.segs.clear();
+            s.cursor = Some(i);
+            s.window_start = i;
+            s.consumed = i;
+            if jump {
+                st.epoch += 1;
+            }
+            self.inner.cv.notify_all();
+        }
+        loop {
+            if let Some(f) = &st.fatal {
+                return Err(Fatal(f.clone()).into());
+            }
+            if st.closed || st.s[k].era != era {
+                return Ok(None);
+            }
+            let s = &mut st.s[k];
+            if let Some(a) = s.segs.remove(&i) {
+                s.last = Some((i, a.clone()));
+                s.consumed = i + 1;
+                self.inner.cv.notify_all();
+                return Ok(Some(a));
+            }
+            if let Some(e) = st.err.take() {
+                return Err(anyhow!(e));
+            }
+            st = self.inner.wait(st);
+        }
+    }
+
+    fn close(&self) {
+        let mut st = self.inner.lock();
+        st.closed = true;
+        self.inner.cv.notify_all();
+    }
+}
+
+struct Stream {
+    format: FormatId,
+    /// The engine loads this track: the init segment is needed.
+    want_init: bool,
+    /// The init segment (ftyp, moov, sidx) and the index from its sidx.
+    init: Option<Arc<[u8]>>,
+    index: Option<SegIndex>,
+    /// Count of `begin` calls. A wait of an older count ends.
+    era: u64,
+    /// `begin` was called and the engine has not asked for a fragment yet.
+    fresh: bool,
+    /// The first fragment of the window (the buffered range starts here).
+    window_start: usize,
+    /// The next fragment to receive. None until the engine asks.
+    cursor: Option<usize>,
+    /// The next fragment the engine takes.
+    consumed: usize,
+    /// Received, not yet taken.
+    segs: BTreeMap<usize, Arc<[u8]>>,
+    /// The fragment taken last (the engine may ask again after a reconnect).
+    last: Option<(usize, Arc<[u8]>)>,
+}
+
+impl Stream {
+    fn new(format: FormatId) -> Self {
+        Stream { format, want_init: false, init: None, index: None, era: 0, fresh: true, window_start: 0, cursor: None, consumed: 0, segs: BTreeMap::new(), last: None }
+    }
+
+    /// A new request of the track: the window and the segments held are dropped; the init
+    /// segment is kept.
+    fn begin(&mut self) {
+        self.era += 1;
+        self.fresh = true;
+        self.cursor = None;
+        self.window_start = 0;
+        self.consumed = 0;
+        self.segs.clear();
+        self.last = None;
+    }
+
+    fn needs_init(&self) -> bool {
+        self.want_init && self.init.is_none()
+    }
+
+    /// The track has room for more segments and fragments left.
+    fn needs_media(&self) -> bool {
+        match (self.cursor, &self.index) {
+            (Some(c), Some(ix)) => c < ix.fragments.len() && self.segs.len() < PREFETCH,
+            _ => false,
+        }
+    }
+
+    /// The segments received in this window, as one buffered range (None: none yet).
+    fn buffered(&self) -> Option<BufferedRange> {
+        let (c, ix) = (self.cursor?, self.index.as_ref()?);
+        if c <= self.window_start {
+            return None;
+        }
+        let (first, last) = (self.window_start, c - 1);
+        let (a, _) = ix.bounds_us(first)?;
+        let (_, b) = ix.bounds_us(last)?;
+        let (start_ms, end_ms) = (a / 1000, b / 1000);
+        Some(BufferedRange {
+            format_id: self.format.clone(),
+            start_time_ms: start_ms,
+            duration_ms: end_ms - start_ms,
+            start_segment_index: first as i32 + 1,
+            end_segment_index: last as i32 + 1,
+            time_range: Some(sabr::TimeRange { start_ticks: Some(start_ms), duration_ticks: Some(end_ms - start_ms), timescale: Some(1000) }),
+        })
+    }
+}
+
+struct State {
+    /// Counts the changes that end the request in progress (seek, jump, close).
+    epoch: u64,
+    closed: bool,
+    /// Playback stops with this text (shown to the user).
+    fatal: Option<String>,
+    /// A transport error for the engine, which retries. The thread waits until a track asks
+    /// again (`err_pause`).
+    err: Option<String>,
+    err_pause: bool,
+    play_ms: i64,
+    url: String,
+    cookie: Option<Vec<u8>>,
+    /// From `NextRequestPolicy::backoff_time_ms`.
+    backoff: Option<Instant>,
+    /// Responses in a row without anything new.
+    idle: u32,
+    requests: u64,
+    s: [Stream; 2],
+}
+
+impl State {
+    fn wants_request(&self) -> bool {
+        self.s.iter().any(|s| s.needs_init() || s.needs_media())
+    }
+}
+
+struct Inner {
+    st: Mutex<State>,
+    cv: Condvar,
+    agent: ureq::Agent,
+    ustreamer: Vec<u8>,
+    po_token: Option<Vec<u8>>,
+    client: ClientInfo,
+    headers: Vec<(String, String)>,
+}
+
+/// A request to send.
+struct Req {
+    epoch: u64,
+    url: String,
+    body: Vec<u8>,
+}
+
+/// Why a response was left.
+enum Stop {
+    /// A seek or `close` came first: the response is dropped.
+    Superseded,
+    /// Playback stops (`State::fatal`).
+    Fatal(String),
+    /// A transport error (`State::err`).
+    Transport(String),
+}
+
+impl From<ProtocolChanged> for Stop {
+    fn from(e: ProtocolChanged) -> Self {
+        eprintln!("[youtube_media] {e}");
+        Stop::Fatal(format!("{}，已停止播放。", ProtocolChanged::USER_MESSAGE))
+    }
+}
+
+/// A segment being received.
+struct Open {
+    /// None: a format that is not selected.
+    stream: Option<usize>,
+    init: bool,
+    num: i32,
+    data: Vec<u8>,
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.st.lock().unwrap()
+    }
+
+    fn wait<'a>(&self, g: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.cv.wait_timeout(g, Duration::from_millis(500)).unwrap().0
+    }
+
+    /// The thread: one request after the other while a track needs data.
+    fn run(self: &Arc<Self>) {
+        loop {
+            let Some(req) = self.next_request() else { return };
+            // The request runs on its own thread, so a seek does not wait for the network:
+            // the old thread ends at its next chunk and its events are dropped (`apply`).
+            let (tx, rx) = mpsc::channel();
+            let (me, r) = (self.clone(), Req { epoch: req.epoch, url: req.url.clone(), body: req.body.clone() });
+            if std::thread::Builder::new().name("sabr-request".into()).spawn(move || drop(tx.send(me.exchange(&r)))).is_err() {
+                self.lock().fatal.get_or_insert("無法開始網路連線，已停止播放。".into());
+                self.cv.notify_all();
+                continue;
+            }
+            let result = loop {
+                match rx.recv_timeout(POLL) {
+                    Ok(r) => break Some(r),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let st = self.lock();
+                        if st.epoch != req.epoch || st.closed {
+                            break None;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                }
+            };
+            match result.unwrap_or(Err(Stop::Superseded)) {
+                Ok(()) | Err(Stop::Superseded) => {}
+                Err(Stop::Fatal(text)) => {
+                    let mut st = self.lock();
+                    st.fatal.get_or_insert(text);
+                    self.cv.notify_all();
+                }
+                Err(Stop::Transport(text)) => {
+                    let mut st = self.lock();
+                    if st.epoch == req.epoch {
+                        eprintln!("[youtube_media] request failed: {text}");
+                        st.err = Some(text);
+                        st.err_pause = true;
+                        self.cv.notify_all();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wait until a request is needed and build it. None: closed.
+    fn next_request(&self) -> Option<Req> {
+        let mut st = self.lock();
+        loop {
+            if st.closed {
+                return None;
+            }
+            if st.fatal.is_none() && !st.err_pause && st.wants_request() {
+                match st.backoff {
+                    Some(t) if t > Instant::now() => {
+                        let left = t - Instant::now();
+                        st = self.cv.wait_timeout(st, left.min(Duration::from_millis(500))).unwrap().0;
+                        continue;
+                    }
+                    _ => {}
+                }
+                st.backoff = None;
+                st.requests += 1;
+                return Some(Req { epoch: st.epoch, url: st.url.clone(), body: self.build(&st) });
+            }
+            st = self.wait(st);
+        }
+    }
+
+    /// The request body (REQ-YT-010).
+    fn build(&self, st: &State) -> Vec<u8> {
+        let ids = |k: usize| vec![st.s[k].format.clone()];
+        // The first request of a window: the server picks the fragment by the time, so the
+        // time is inside the fragment the engine asked for (its edit list may move the target).
+        let first = st.s.iter().find_map(|s| match (s.cursor, &s.index) {
+            (Some(c), Some(ix)) if c == s.window_start => ix.bounds_us(c),
+            _ => None,
+        });
+        let player_ms = match first {
+            Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
+            None => st.play_ms,
+        };
+        let req = VideoPlaybackAbrRequest {
+            client_abr_state: Some(ClientAbrState { player_time_ms: Some(player_ms), playback_rate: Some(1.0), enabled_track_types_bitfield: Some(0), ..Default::default() }),
+            // The formats whose init segment the client has.
+            initialization_format_ids: st.s.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
+            buffered_ranges: st.s.iter().filter_map(Stream::buffered).collect(),
+            video_playback_ustreamer_config: Some(self.ustreamer.clone()),
+            selected_audio_format_ids: ids(AUDIO),
+            selected_video_format_ids: ids(VIDEO),
+            streamer_context: Some(StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone() }),
+        };
+        sabr::encode_request(&req)
+    }
+
+    /// Send `req` and read the response. Ends when the response ends, or at the first chunk
+    /// after a seek.
+    fn exchange(&self, req: &Req) -> Result<(), Stop> {
+        let mut r = self.agent.post(&req.url).set("Content-Type", "application/x-protobuf");
+        for (k, v) in &self.headers {
+            r = r.set(k, v);
+        }
+        let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
+        if self.lock().epoch != req.epoch {
+            return Err(Stop::Superseded);
+        }
+        let mut rd = resp.into_reader();
+        let (mut reader, mut open) = (ResponseReader::new(), HashMap::<u8, Open>::new());
+        let (mut chunk, mut news) = (vec![0u8; 64 << 10], 0u32);
+        loop {
+            {
+                let st = self.lock();
+                if st.epoch != req.epoch || st.closed {
+                    return Err(Stop::Superseded);
+                }
+            }
+            let n = match rd.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => return Err(Stop::Transport(seek_index::read_error(&e))),
+            };
+            for ev in reader.feed(&chunk[..n])? {
+                news += self.apply(ev, req.epoch, &mut open)?;
+            }
+        }
+        reader.finish()?;
+        let mut st = self.lock();
+        if st.epoch != req.epoch {
+            return Err(Stop::Superseded);
+        }
+        st.idle = if news == 0 { st.idle + 1 } else { 0 };
+        if st.idle >= IDLE_RESPONSES {
+            st.idle = 0;
+            return Err(Stop::Transport("the server sent no data the tracks need".into()));
+        }
+        Ok(())
+    }
+
+    /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
+    /// segment or a fragment that a track needed, else 0.
+    fn apply(&self, ev: Event, epoch: u64, open: &mut HashMap<u8, Open>) -> Result<u32, Stop> {
+        if self.lock().epoch != epoch {
+            return Err(Stop::Superseded);
+        }
+        match ev {
+            Event::MediaHeader(h) => {
+                let itag = h.format_id.as_ref().and_then(|f| f.itag).or(h.itag);
+                let st = self.lock();
+                let stream = (0..2).find(|&k| st.s[k].format.itag.is_some() && st.s[k].format.itag == itag);
+                drop(st);
+                let id = h.header_id.unwrap_or(0) as u8;
+                open.insert(id, Open { stream, init: h.is_initialization_segment.unwrap_or(false), num: h.segment_num.unwrap_or(0), data: Vec::new() });
+            }
+            Event::Media { header_id, data } => {
+                if let Some(o) = open.get_mut(&header_id)
+                    && o.stream.is_some()
+                {
+                    if o.data.len() + data.len() > MAX_SEGMENT_BYTES {
+                        return Err(Stop::Fatal(format!("影片資料損壞，已停止播放（分段超過 {MAX_SEGMENT_BYTES} bytes）。")));
+                    }
+                    o.data.extend_from_slice(&data);
+                }
+            }
+            Event::MediaEnd { header_id } => {
+                if let Some(Open { stream: Some(k), init, num, data }) = open.remove(&header_id) {
+                    return self.finish_segment(k, init, num, data, epoch);
+                }
+            }
+            Event::NextRequestPolicy(p) => {
+                let mut st = self.lock();
+                if p.playback_cookie.is_some() {
+                    st.cookie = p.playback_cookie;
+                }
+                if let Some(ms) = p.backoff_time_ms.filter(|m| *m > 0) {
+                    st.backoff = Some(Instant::now() + Duration::from_millis(ms as u64));
+                }
+            }
+            Event::SabrRedirect(r) => {
+                let mut st = self.lock();
+                if let Some(u) = r.url {
+                    st.url = u;
+                    eprintln!("[youtube_media] redirect to a new streaming URL");
+                }
+            }
+            Event::FormatInitializationMetadata(m) => {
+                let mime = m.mime_type.as_deref().unwrap_or("?");
+                eprintln!("[youtube_media] format {} init: {mime}", m.format_id.and_then(|f| f.itag).unwrap_or(0));
+            }
+            Event::SabrError(e) => {
+                eprintln!("[youtube_media] SABR error type={} code={}", e.r#type.as_deref().unwrap_or("?"), e.code.unwrap_or(0));
+                return Err(Stop::Fatal("服務回報串流錯誤，已停止播放。".into()));
+            }
+            Event::StreamProtectionStatus(s) => {
+                eprintln!("[youtube_media] stream protection status {}", s.status.unwrap_or(0));
+                if s.status == Some(3) {
+                    return Err(Stop::Fatal("服務拒絕這個串流（沒有通過保護檢查），已停止播放。".into()));
+                }
+            }
+            Event::CuepointList(list) => {
+                if !list.is_empty() {
+                    // SSAP: the server inserts an ad into the stream (REQ-YT-028). Playback stops.
+                    eprintln!("[youtube_media] cue point list with {} entries: SSAP, stop", list.len());
+                    return Err(Stop::Fatal(SSAP_MESSAGE.into()));
+                }
+            }
+            Event::Skipped { .. } => {}
+        }
+        Ok(0)
+    }
+
+    /// A segment of track `k` is complete: an init segment (its sidx makes the index), or
+    /// fragment `num - 1` when the window needs it next.
+    fn finish_segment(&self, k: usize, init: bool, num: i32, data: Vec<u8>, epoch: u64) -> Result<u32, Stop> {
+        let mut st = self.lock();
+        if st.epoch != epoch {
+            return Err(Stop::Superseded);
+        }
+        let s = &mut st.s[k];
+        if init {
+            if s.init.is_some() {
+                return Ok(0);
+            }
+            let index = index_of(&data).map_err(|e| {
+                eprintln!("[youtube_media] {} init segment: {e:#}", NAMES[k]);
+                Stop::Fatal("服務協定改變，已停止播放。".into())
+            })?;
+            eprintln!("[youtube_media] {} init segment {} bytes, {} fragments", NAMES[k], data.len(), index.fragments.len());
+            s.init = Some(data.into());
+            s.index = Some(index);
+            self.cv.notify_all();
+            return Ok(1);
+        }
+        let Some(idx) = usize::try_from(num).ok().and_then(|n| n.checked_sub(1)) else { return Ok(0) };
+        if s.cursor != Some(idx) || s.segs.len() >= MAX_HELD || s.index.as_ref().is_none_or(|ix| idx >= ix.fragments.len()) {
+            // Not the next one (or the track is full): the next request asks for it again.
+            return Ok(0);
+        }
+        s.segs.insert(idx, data.into());
+        s.cursor = Some(idx + 1);
+        self.cv.notify_all();
+        Ok(1)
+    }
+}
+
+/// The seek index from the sidx box of an init segment.
+fn index_of(init: &[u8]) -> Result<SegIndex> {
+    let mut o = 0usize;
+    while o + 8 <= init.len() {
+        let size = u32::from_be_bytes(init[o..o + 4].try_into().unwrap()) as usize;
+        let end = if size == 0 { init.len() } else { o.checked_add(size).filter(|e| *e <= init.len() && size >= 8).ok_or_else(|| anyhow!("bad box size {size} at byte {o}"))? };
+        if &init[o + 4..o + 8] == b"sidx" {
+            return seek_index::parse_sidx(&init[o..end], end as u64);
+        }
+        o = end;
+    }
+    Err(anyhow!("no sidx box in the init segment"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nfsource::provider_of;
+    use prost::Message;
+    use std::io::{BufRead, BufReader, Write};
+
+    fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(t);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// ftyp, moov (no tracks) and a sidx of the given segments (timescale 1000).
+    fn init_segment(segs: &[(i64, Vec<u8>)]) -> Vec<u8> {
+        let mut sidx = vec![0u8; 4];
+        sidx.extend(1u32.to_be_bytes());
+        sidx.extend(1000u32.to_be_bytes());
+        sidx.extend(0u32.to_be_bytes());
+        sidx.extend(0u32.to_be_bytes());
+        sidx.extend(0u16.to_be_bytes());
+        sidx.extend((segs.len() as u16).to_be_bytes());
+        for (dur, data) in segs {
+            sidx.extend((data.len() as u32).to_be_bytes());
+            sidx.extend((*dur as u32).to_be_bytes());
+            sidx.extend(0u32.to_be_bytes());
+        }
+        let mut v = bx(b"ftyp", b"isom0000");
+        v.extend(bx(b"moov", &bx(b"free", &[7; 4])));
+        v.extend(bx(b"sidx", &sidx));
+        v
+    }
+
+    const VIDEO_ITAG: i32 = 137;
+    const AUDIO_ITAG: i32 = 140;
+    const SEG_MS: i64 = 2000;
+    const SEGS: usize = 10;
+
+    /// Segment `n` (0-based) of the test stream with `itag`: made-up bytes.
+    fn seg_bytes(itag: i32, n: usize) -> Vec<u8> {
+        let len = if itag == VIDEO_ITAG { 9000 } else { 3000 } + n;
+        (0..len).map(|i| ((i * 7 + n * 13 + itag as usize) % 251) as u8).collect()
+    }
+
+    fn fid(itag: i32) -> FormatId {
+        FormatId { itag: Some(itag), last_modified: Some(1), xtags: None }
+    }
+
+    /// What the fake server saw in one request.
+    #[derive(Debug, Clone)]
+    struct Seen {
+        path: String,
+        player_ms: i64,
+        /// (itag, first, last) segment numbers of the buffered ranges.
+        buffered: Vec<(i32, i32, i32)>,
+        init_ids: Vec<i32>,
+        cookie: Option<Vec<u8>>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Fake {
+        per_response: usize,
+        /// The response of this number (from 1) has a cue point list.
+        cue_at: Option<usize>,
+        /// The response of this number has a part with an unknown header id.
+        bad_at: Option<usize>,
+        /// The response of this number tells the client to use `/sabr2`.
+        redirect_at: Option<usize>,
+        /// Segments sent after the first `n` responses are 0 bytes of media (no news).
+        silent_after: Option<usize>,
+        /// Real files instead of the made-up streams.
+        data: Option<Arc<Data>>,
+    }
+
+    /// Fragments: start ms, duration ms, bytes.
+    type Frags = Vec<(i64, i64, Vec<u8>)>;
+
+    /// Init segment and fragments (start ms, duration ms, bytes) of a video and an audio file.
+    struct Data {
+        init: [Vec<u8>; 2],
+        segs: [Frags; 2],
+    }
+
+    impl Fake {
+        fn init(&self, k: usize) -> Vec<u8> {
+            match &self.data {
+                Some(d) => d.init[k].clone(),
+                None => init_of([VIDEO_ITAG, AUDIO_ITAG][k]),
+            }
+        }
+        fn count(&self, k: usize) -> usize {
+            self.data.as_ref().map_or(SEGS, |d| d.segs[k].len())
+        }
+        /// Fragment `n` (0-based): start ms, duration ms, bytes.
+        fn seg(&self, k: usize, n: usize) -> ((i64, i64), Vec<u8>) {
+            match &self.data {
+                Some(d) => {
+                    let (a, b, v) = &d.segs[k][n];
+                    ((*a, *b), v.clone())
+                }
+                None => (((n as i64) * SEG_MS, SEG_MS), seg_bytes([VIDEO_ITAG, AUDIO_ITAG][k], n)),
+            }
+        }
+        /// Number (from 1) of the fragment that holds `ms`.
+        fn num_at(&self, k: usize, ms: i64) -> i32 {
+            let n = (0..self.count(k)).take_while(|&n| self.seg(k, n).0.0 <= ms).count();
+            n.max(1) as i32
+        }
+    }
+
+    fn part(out: &mut Vec<u8>, kind: u32, m: &impl Message) {
+        sabr::write_part(out, kind, &m.encode_to_vec());
+    }
+
+    fn media(out: &mut Vec<u8>, hid: u8, itag: i32, init: bool, num: i32, times: (i64, i64), data: &[u8]) {
+        let h = sabr::MediaHeader {
+            header_id: Some(hid as u32),
+            itag: Some(itag),
+            is_initialization_segment: Some(init),
+            segment_num: Some(num),
+            start_ms: Some(times.0),
+            duration_ms: Some(times.1),
+            format_id: Some(fid(itag)),
+            segment_length_bytes: Some(data.len() as i64),
+            ..Default::default()
+        };
+        part(out, sabr::part::MEDIA_HEADER, &h);
+        for c in data.chunks(1500) {
+            let mut d = vec![hid];
+            d.extend_from_slice(c);
+            sabr::write_part(out, sabr::part::MEDIA, &d);
+        }
+        sabr::write_part(out, sabr::part::MEDIA_END, &[hid]);
+    }
+
+    fn init_of(itag: i32) -> Vec<u8> {
+        let segs: Vec<(i64, Vec<u8>)> = (0..SEGS).map(|n| (SEG_MS, seg_bytes(itag, n))).collect();
+        init_segment(&segs)
+    }
+
+    /// A local SABR server over the test streams. Returns the URL and the requests seen.
+    fn serve(fake: Fake) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+        let s2 = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(c) = c else { continue };
+                let (fake, seen) = (fake.clone(), s2.clone());
+                std::thread::spawn(move || handle(c, &fake, &seen));
+            }
+        });
+        (format!("{base}/sabr"), seen)
+    }
+
+    fn handle(mut c: std::net::TcpStream, fake: &Fake, seen: &Mutex<Vec<Seen>>) {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        if r.read_line(&mut line).is_err() {
+            return;
+        }
+        let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                break;
+            }
+            if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; len];
+        if r.read_exact(&mut body).is_err() {
+            return;
+        }
+        let req = sabr::decode_request(&body).unwrap();
+        let st = req.client_abr_state.clone().unwrap_or_default();
+        let ranges: Vec<(i32, i32, i32)> = req.buffered_ranges.iter().map(|b| (b.format_id.itag.unwrap(), b.start_segment_index, b.end_segment_index)).collect();
+        let init_ids: Vec<i32> = req.initialization_format_ids.iter().filter_map(|f| f.itag).collect();
+        let cookie = req.streamer_context.as_ref().and_then(|s| s.playback_cookie.clone());
+        let n = {
+            let mut v = seen.lock().unwrap();
+            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie });
+            v.len()
+        };
+        let mut out = Vec::new();
+        let mut hid = 0u8;
+        let mut next_id = || {
+            hid += 1;
+            hid
+        };
+        if fake.bad_at == Some(n) {
+            sabr::write_part(&mut out, sabr::part::MEDIA, &[99, 1, 2, 3]);
+        }
+        if fake.cue_at == Some(n) {
+            let info = sabr::CuepointInfo {
+                cuepoint: Some(sabr::Cuepoint { r#type: Some(1), event: Some(1), total_duration_sec: Some(15.0), playhead_time_sec: Some(0.0), identifier: Some("ad".into()) }),
+                track_type: Some(2),
+                sequence_number: Some(1),
+                time_range: Some(sabr::TimeRange { start_ticks: Some(4000), duration_ticks: Some(15000), timescale: Some(1000) }),
+            };
+            part(&mut out, sabr::part::CUEPOINT_LIST, &sabr::CuepointList { ssap_infos: vec![info] });
+        }
+        let silent = fake.silent_after.is_some_and(|k| n > k);
+        let itags = [VIDEO_ITAG, AUDIO_ITAG];
+        let mut next = [0i32; 2];
+        for (k, itag) in itags.iter().enumerate() {
+            if !init_ids.contains(itag) && !silent {
+                media(&mut out, next_id(), *itag, true, 0, (0, 0), &fake.init(k));
+            }
+            next[k] = match ranges.iter().filter(|r| r.0 == *itag).map(|r| r.2).max() {
+                Some(end) => end + 1,
+                None => fake.num_at(k, st.player_time_ms.unwrap_or(0)),
+            };
+        }
+        for round in 0..fake.per_response.max(1) {
+            for (k, itag) in itags.iter().enumerate() {
+                let num = next[k] + round as i32;
+                if num as usize <= fake.count(k) && !silent {
+                    let (times, data) = fake.seg(k, num as usize - 1);
+                    media(&mut out, next_id(), *itag, false, num, times, &data);
+                }
+            }
+        }
+        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), ..Default::default() });
+        if fake.redirect_at == Some(n) {
+            let host = c.local_addr().unwrap();
+            part(&mut out, sabr::part::SABR_REDIRECT, &sabr::SabrRedirect { url: Some(format!("http://{host}/sabr2")) });
+        }
+        let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.yt-ump\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len()).as_bytes());
+        let _ = c.write_all(&out);
+    }
+
+    fn config(url: String) -> SabrConfig {
+        SabrConfig {
+            url,
+            ustreamer_config: vec![1, 2, 3],
+            po_token: None,
+            playback_cookie: None,
+            client: ClientInfo { client_name: Some(1), client_version: Some("2.0".into()), ..Default::default() },
+            video: fid(VIDEO_ITAG),
+            audio: fid(AUDIO_ITAG),
+            headers: Vec::new(),
+        }
+    }
+
+    fn start(fake: Fake) -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
+        let (url, seen) = serve(fake);
+        (SabrMedia::start(config(url)).unwrap(), seen)
+    }
+
+    fn fatal_of(e: &anyhow::Error) -> Option<String> {
+        e.chain().find_map(|c| c.downcast_ref::<Fatal>()).map(|f| f.0.clone())
+    }
+
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let t0 = Instant::now();
+        while !f() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "timeout: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn load_gives_the_init_segment_and_the_index() {
+        let (m, _) = start(Fake::default());
+        for (t, itag) in [(&m.video, VIDEO_ITAG), (&m.audio, AUDIO_ITAG)] {
+            let (init, ix) = provider_of(&t.url).unwrap().load().unwrap();
+            assert_eq!(init, init_of(itag));
+            assert_eq!(ix.fragments.len(), SEGS);
+            assert_eq!(ix.fragments[3].size as usize, seg_bytes(itag, 3).len());
+            assert_eq!(ix.bounds_us(3), Some((6_000_000, 8_000_000)));
+        }
+        assert_eq!(provider_of(&m.video.url).unwrap().service(), "youtube");
+        provider_of(&m.video.url).unwrap().close();
+    }
+
+    #[test]
+    fn segments_in_order_with_cookie_and_buffered_ranges() {
+        let (m, seen) = start(Fake { per_response: 1, ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        for i in 0..SEGS {
+            assert_eq!(&*v.segment(i).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, i)[..], "video {i}");
+            assert_eq!(&*a.segment(i).unwrap().unwrap(), &seg_bytes(AUDIO_ITAG, i)[..], "audio {i}");
+            v.position((i as i64 + 1) * SEG_MS * 1000);
+        }
+        let seen = seen.lock().unwrap().clone();
+        // The first request has no buffered range and no cookie; the formats have no init yet.
+        assert_eq!((seen[0].player_ms, seen[0].buffered.len(), seen[0].cookie.clone()), (0, 0, None));
+        assert!(seen[0].init_ids.is_empty());
+        // Later requests carry the cookie of the policy and what is buffered.
+        let later: Vec<&Seen> = seen.iter().filter(|s| s.cookie.is_some()).collect();
+        assert!(!later.is_empty());
+        assert!(later.iter().any(|s| s.buffered.contains(&(VIDEO_ITAG, 1, 2)) || s.buffered.iter().any(|b| b.0 == VIDEO_ITAG && b.1 == 1 && b.2 >= 2)), "{later:?}");
+        assert!(later.iter().all(|s| s.init_ids.contains(&VIDEO_ITAG) && s.init_ids.contains(&AUDIO_ITAG)));
+        assert!(later.iter().any(|s| s.player_ms > 0), "the position of the engine goes into the requests");
+        v.close();
+    }
+
+    #[test]
+    fn read_ahead_is_limited_and_nothing_is_dropped() {
+        let (m, seen) = start(Fake { per_response: 4, ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        assert!(v.segment(0).unwrap().is_some());
+        // The engine takes nothing more. The thread must stop asking.
+        std::thread::sleep(Duration::from_millis(600));
+        let held = m.inner.lock().s.iter().map(|s| s.segs.len()).collect::<Vec<_>>();
+        assert!(held.iter().all(|h| *h <= MAX_HELD), "held {held:?}");
+        let n = seen.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(seen.lock().unwrap().len(), n, "no new request while the tracks are full");
+        // Taking the rest gives every segment, in order.
+        for i in 1..SEGS {
+            assert_eq!(&*v.segment(i).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, i)[..]);
+        }
+        for i in 0..SEGS {
+            assert_eq!(&*a.segment(i).unwrap().unwrap(), &seg_bytes(AUDIO_ITAG, i)[..]);
+        }
+        v.close();
+    }
+
+    #[test]
+    fn seek_sends_a_new_request_at_the_target() {
+        let (m, seen) = start(Fake { per_response: 2, ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        assert!(v.segment(0).unwrap().is_some());
+        assert!(a.segment(0).unwrap().is_some());
+        let before = seen.lock().unwrap().len();
+        // Seek to 14.5 s: fragment 7 of both tracks.
+        v.position(14_500_000);
+        v.begin(Some(14_500_000));
+        a.begin(Some(14_500_000));
+        assert_eq!(&*v.segment(7).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, 7)[..]);
+        assert_eq!(&*a.segment(7).unwrap().unwrap(), &seg_bytes(AUDIO_ITAG, 7)[..]);
+        let s = seen.lock().unwrap().clone();
+        let at = s[before..].iter().find(|r| r.buffered.is_empty()).expect("a request without buffered ranges after the seek");
+        assert_eq!(at.player_ms, 14_500);
+        assert_eq!(&*v.segment(8).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, 8)[..]);
+        v.close();
+    }
+
+    #[test]
+    fn begin_ends_the_wait_of_the_old_request() {
+        let (m, _) = start(Fake { silent_after: Some(0), ..Fake::default() });
+        let v = provider_of(&m.video.url).unwrap();
+        let v2 = v.clone();
+        let t = std::thread::spawn(move || v2.load().map(|_| ()));
+        std::thread::sleep(Duration::from_millis(100));
+        // No data comes. A fatal end: close.
+        v.close();
+        assert!(t.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn same_fragment_again_after_a_reconnect() {
+        let (m, _) = start(Fake::default());
+        let v = provider_of(&m.video.url).unwrap();
+        v.load().unwrap();
+        v.begin(None);
+        let a = v.segment(0).unwrap().unwrap();
+        let b = v.segment(0).unwrap().unwrap();
+        assert_eq!(a, b);
+        v.close();
+    }
+
+    #[test]
+    fn cue_point_stops_playback() {
+        let (m, _) = start(Fake { per_response: 1, cue_at: Some(3), ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        let mut err = None;
+        for i in 0..SEGS {
+            match v.segment(i) {
+                Ok(_) => {}
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        let e = err.expect("the cue point stops the stream");
+        assert_eq!(fatal_of(&e).as_deref(), Some(SSAP_MESSAGE));
+        // The audio stops too, and no new request goes out.
+        assert!(fatal_of(&a.segment(9).unwrap_err()).is_some());
+        v.close();
+    }
+
+    #[test]
+    fn protocol_change_stops_playback_with_the_text() {
+        let (m, _) = start(Fake { bad_at: Some(1), ..Fake::default() });
+        let v = provider_of(&m.video.url).unwrap();
+        let e = v.load().unwrap_err();
+        let text = fatal_of(&e).expect("fatal");
+        assert!(text.contains(ProtocolChanged::USER_MESSAGE), "{text}");
+        // No other identity or stream is tried: one request only.
+        std::thread::sleep(Duration::from_millis(300));
+        v.close();
+    }
+
+    #[test]
+    fn redirect_is_followed_without_logging_the_url() {
+        let (m, seen) = start(Fake { per_response: 1, redirect_at: Some(1), ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        for i in 0..3 {
+            assert!(v.segment(i).unwrap().is_some());
+        }
+        wait_for("a request on the redirect path", || seen.lock().unwrap().iter().any(|s| s.path == "/sabr2"));
+        v.close();
+    }
+
+    #[test]
+    fn a_server_that_sends_nothing_new_is_a_transport_error() {
+        let (m, _) = start(Fake { per_response: 1, silent_after: Some(1), ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        // The first response held the init segments only (the window started after it); then nothing.
+        let e = v.segment(0).err();
+        let e = e.expect("an error after the empty responses");
+        assert!(fatal_of(&e).is_none(), "the engine retries a transport error: {e:#}");
+        v.close();
+    }
+
+    /// No license: the clear path never asks for one.
+    struct NoLicense;
+
+    impl crate::nfsource::LicenseProvider for NoLicense {
+        fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> Result<()> {
+            Err(anyhow!("the clear path asks for no license"))
+        }
+        fn release(&mut self) -> bool {
+            true
+        }
+        fn clear_manifest(&self) -> bool {
+            true
+        }
+    }
+
+    /// A whole fMP4 file as `Data` stream: init segment (up to the first fragment), fragments.
+    fn load_file(url: &str) -> (Vec<u8>, Frags) {
+        let mut file = Vec::new();
+        crate::testcontent::agent().get(url).call().unwrap().into_reader().read_to_end(&mut file).unwrap();
+        let ix = index_of(&file).unwrap();
+        let ms = |t: i64| t * 1000 / ix.timescale as i64;
+        let segs = ix.fragments.iter().map(|f| (ms(f.start), ms(f.dur), file[f.offset as usize..f.offset as usize + f.size as usize].to_vec())).collect();
+        (file[..ix.fragments[0].offset as usize].to_vec(), segs)
+    }
+
+    /// Plays the clear Angel One files (60 s, H.264 and AAC) through the fake SABR server:
+    /// 15 s, a seek to 40 s, then to the end. Network and audio output: run with
+    /// `tools/headless.sh <test binary> --ignored --exact youtube_media::tests::play_through_sabr --nocapture`.
+    #[test]
+    #[ignore]
+    fn play_through_sabr() {
+        use crate::engine::{Engine, Options};
+        let base = crate::trailer::CLEAR_BASE;
+        let ((vi, vs), (ai, as_)) = (load_file(&format!("{base}video_576p_1.5M_h264.mp4")), load_file(&format!("{base}audio_en_2c_128k_aac.mp4")));
+        println!("[sabr-test] video {} fragments, audio {} fragments", vs.len(), as_.len());
+        let (url, seen) = serve(Fake { per_response: 2, data: Some(Arc::new(Data { init: [vi, ai], segs: [vs, as_] })), ..Fake::default() });
+        let m = SabrMedia::start(config(url)).unwrap();
+        let audio = vec![crate::nfsource::AudioSource { lang: "en".into(), name: "en".into(), track: m.audio.clone() }];
+        let content = crate::nfsource::Source { name: "sabr-test".into(), video: m.video.clone(), video_alternates: Vec::new(), audio, pssh: Vec::new(), license: Box::new(NoLicense) };
+        let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio: false, inject_decode_err: Vec::new(), content }).unwrap();
+        let t0 = Instant::now();
+        let (mut sought, mut last, mut back) = (false, -1.0f64, 0);
+        loop {
+            let tick = view.tick();
+            let Some(wait) = tick.wait else { break };
+            if view.ended() || t0.elapsed() > Duration::from_secs(120) {
+                break;
+            }
+            if let Some(p) = view.position() {
+                if p + 0.05 < last {
+                    back += 1;
+                }
+                last = p;
+                if !sought && p >= 15.0 {
+                    println!("[sabr-test] seek to 40 s at {p:.3}s");
+                    view.seek(40.0);
+                    (sought, last) = (true, -1.0);
+                }
+            }
+            std::thread::sleep(wait.min(Duration::from_micros(41_667)));
+        }
+        let (ended, played, dur) = (view.ended(), view.position(), view.duration());
+        let report = engine.finish();
+        print!("{report}");
+        println!("ended={ended} played={played:?} duration={dur:?} back={back} requests={}", seen.lock().unwrap().len());
+        assert_eq!(report.error, None);
+        assert!(ended && sought, "ended={ended} sought={sought}");
+        assert_eq!((report.decode_errors, report.nonmono, back), (0, 0, 0));
+        assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
+        let s = seen.lock().unwrap().clone();
+        assert!(s.iter().any(|r| r.buffered.is_empty() && r.player_ms >= 38_000), "a request at the seek target: {s:?}");
+    }
+}

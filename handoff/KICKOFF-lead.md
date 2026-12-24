@@ -3180,3 +3180,19 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
 1. 新增 PreToolUse(Bash) hook `tools/hooks/rm_guard.py`。`rm` 的參數有沒有加 `:?` 的 `$VAR` 或 `${VAR}` 時，擋下並回覆改寫方式，例如 `"${VAR:?}"/<檔名>`。agent 照回覆改寫，不停在使用者確認。
 2. 另開新檔，不改 `display_guard.py`，避免和 home 的 TD-HOOK-GUARD-FOLLOWUP（#532）衝突。
 3. 本機的開發名額已滿。這個任務只有 Python，不執行 cargo，屬於決定 170 的「非 CPU」工作，可以在本機另開 1 個 swe 並行。
+
+**決定 178：Disney+ 的預設音軌（2026-12-24，NF-OBS-BATCH2 第 30 項）**
+
+來源：`docs/qa/NF-OBS-BATCH2.md` 第 30 項（9df48511）。
+
+1. 開始播放時選音軌的順序：
+   - 先選設定檔 `languagePreferences.playbackLanguage` 的語言。讀取來源是 GraphQL `me` 的 `account.activeProfile.attributes`。
+   - 片子沒有這個語言時，選 `en`。
+   - 也沒有 `en` 時，照現在的規則。
+   - 換集時沿用目前音軌的規則（PLAY-NEXT-AUDIO）優先。
+2. 播放中換音軌時，網頁版會送 `updateProfileLanguagePreferences` 改設定檔。omniplay 不送這個請求。
+   - 理由 1：這會改帳號資料，播放本身不需要它。
+   - 理由 2：換集沿用音軌已經在本機做到。
+   - 使用者要求和網頁版相同時，再另開任務。
+3. 讀設定檔語言的請求：用 omniplay 已經送的 `me` 查詢時，不另外加請求的種類。現有查詢沒有這個欄位時，照網頁版的欄位補上。
+4. DSN-AUDIO-PREF 的前提已滿足：觀察已做。sa 補 REQ-DSN-017 後，pm 排序，lead 派 swe。

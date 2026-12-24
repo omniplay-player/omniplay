@@ -3367,3 +3367,16 @@ lead 重啟後的步驟（取代對話記憶）：
 6. 驗收時段：home 與 winni 的使用者 17:00～22:00 用電腦。需要開視窗的驗收排在這段時間以外。這段時間內只做不開視窗的工作（build、單元測試、log 分析）。
 7. Windows 缺口由 pm 補進 queue-home：自動更新、Disney+ 在 Windows 播放（先做可行性：路徑 B 與 REQ-XPL-025，需 lead）、安裝說明。
 8. PlayReady 公開測試片（Microsoft 公開測試 license 伺服器）屬於公開測試內容，走受保護管線（路徑 2），不碰服務帳號，在硬界線內，不需要租約。#575 要不要用它重現，由 win-lead 依決定 150 決定。
+
+**決定 190：Windows 版 Netflix 的音軌與字幕（2026-12-24，X1-WIN-NF-TRACKS 調查，PR #595）**
+
+1. 分 2 個修正任務，由 win-lead 寫 issue 內文、pm 登錄。
+   - X1-WIN-NF-AUDIO：調查文件的修法 A（接上音軌清單）加診斷 log（只印數量）。不改任何請求內容，先做。
+   - X1-WIN-NF-SUBS：修法 B1。前提是 X1-WIN-NF-AUDIO 合併，並且實機測過 4 項 profiles 的清單數量。2 個任務改同一段程式，依序做。
+2. 核准 B1：`WINDOWS_PROFILES` 加 `webvtt-lssdh-ios8`，變成 5 項。理由：
+   - 這是字幕格式的宣告，不是身分資訊。UA、ESN 字首、`browserName`、`drmType`、`drmVersion`、安全等級都不變。
+   - 本程式實際能解析、能畫 WebVTT。Linux 版的網頁用戶端已經宣告同一項。在 REQ-XPL-025 的範圍內。
+   - 這是決定 171 第 2 點說的「另外決定」。sa 改 REQ-XPL-034 的 profiles 清單與驗收 (6)、(7)。
+3. B1 的實機驗證（Netflix 租約，win-lead）：只送 1 次 license 請求。manifest 或 license 被拒時，不重試、不改其他項目，退回 4 項 profiles，Windows 版字幕判定「目前不支援」，回報 lead。B2（`imsc1.1` 加 TTML 解析）要 lead 另外決定。
+4. 不改 `showAllSubDubTracks`。
+5. PR #595 只有文件，照一般流程審查與合併，不等這 2 個任務。

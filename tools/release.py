@@ -8,7 +8,11 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py hotfix X.Y.Z                open hotfix/vX.Y.(Z+1) from final tag vX.Y.Z
   release.py pick X.Y.Z <sha>...         cherry-pick -x -m 1 main merges onto the line
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
-  release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
+  release.py rc X.Y.Z [--local-build]    does not wait: pushes the line head and stops while CI runs on it (exit 2);
+                                         CI jobs linux, arch, windows all success -> download omniplay-arch, check
+                                         its --version, install, tag vX.Y.Z-rc.N, report. Run again after CI.
+                                         --local-build: build and test here, only when the CI binary does not run
+                                         here (or build.yml of the commit has no omniplay-arch)
   release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged and CI built the
                                          Windows exe and zip and the Linux tar.gz for that commit (attached with SHA256SUMS; rc has none);
                                          links ~/.local/bin/omniplay to it.
@@ -18,11 +22,11 @@ Usage (run from anywhere; operates on the main tree that contains this file):
 
 Releases are made on Linux only: on Windows every command is RELEASE FAIL before anything is done.
 
-Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
+Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone; gh still reads CI).
      OMNIPLAY_RELEASE_ROOT (old name NFPLAY_RELEASE_ROOT) overrides the install root
      (default ~/.local/opt/omniplay) and puts the links in <root>/bin instead of ~/.local/bin.
 
-Install (REQ-CLI-013, 056): target/release/omniplay goes to ~/.local/opt/omniplay/<tag>/omniplay;
+Install (REQ-CLI-013, 056): omniplay of the CI artifact (--local-build: target/release/omniplay) goes to ~/.local/opt/omniplay/<tag>/omniplay;
 rc links ~/.local/bin/omniplay-rc, promote ~/.local/bin/omniplay. nfpoc is not installed.
 A build without omniplay (v0.3.x) is refused. Old installs in ~/.local/opt/nfplay/ are not moved or deleted.
 The 0.4.0 compatibility shells (nfview, nfview-rc, nfplay, nfplay-rc in ~/.local/bin; TD-ONEBIN-RMSHELL)
@@ -64,6 +68,8 @@ SHELL_MARK = b"\n# Compatibility shell for omniplay"   # 2nd line of the 0.4.0 s
 DESKTOP = "assets/omniplay.desktop"
 ICON_SIZES = (16, 32, 48, 64, 128, 256)
 EXEC_LINE = "Exec=omniplay\n"                         # placeholder in the repo file
+CI_JOBS = ("linux", "arch", "windows")                # build.yml jobs an rc needs (decision 191)
+CI_ARTIFACT = "omniplay-arch"
 PUBLISH = os.environ.get("RELEASE_PUBLISH", "1") != "0"
 VER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
@@ -334,8 +340,147 @@ def cmd_revert(a):
         print(f"  reverted {sha[:9]}")
 
 
+def gh_json(*a):
+    r = subprocess.run(["gh", *a], cwd=ROOT, capture_output=True, **UTF8)
+    try:
+        if r.returncode == 0:
+            return json.loads(r.stdout)
+    except ValueError:
+        pass
+    die(f"gh {' '.join(a[:2])} failed (exit {r.returncode}): {tilde_text(r.stderr.strip())}")
+
+
+def ci_state(commit):
+    """("pass" | "wait" | "fail" | "none", run, jobs that are not success) of build.yml on `commit`.
+    pull_request runs are left out: they build a merge commit, not `commit`."""
+    runs = gh_json("run", "list", "--commit", commit, "--workflow", "build.yml",
+                   "--json", "databaseId,headSha,event,status,url", "--limit", "20")
+    found = {}
+    for x in runs:
+        if x["headSha"] != commit or x["event"] == "pull_request":
+            continue
+        jobs = {j["name"]: j for j in gh_json("run", "view", str(x["databaseId"]), "--json", "jobs")["jobs"]}
+        bad, pending = [], False
+        for name in CI_JOBS:
+            j = jobs.get(name)
+            if j and j["status"] == "completed":
+                if j["conclusion"] != "success":
+                    bad.append(f"{name}={j['conclusion']}")
+            elif x["status"] == "completed":
+                bad.append(f"{name}=missing")
+            else:
+                pending = True
+        found.setdefault("fail" if bad else "wait" if pending else "pass", (x, bad))
+    for state in ("pass", "wait", "fail"):
+        if state in found:
+            return (state, *found[state])
+    return "none", None, []
+
+
+def rc_wait(commit, hint):
+    print(f"CI 在 {commit[:9]} 上執行，通過後再執行 rc")
+    print(f"  {hint}")
+    sys.exit(2)
+
+
+def ci_gate(b, tag, head):
+    """The CI run of `head` with every job of CI_JOBS success. Else: push `b` or wait (exit 2),
+    or write the triage file (failed CI). Never waits for CI itself."""
+    # only release/v* (and main) pushes start build.yml; a hotfix line needs a dispatch
+    start = f"gh workflow run build.yml --ref {b}"
+    watch = f"gh run list --commit {head}; gh run watch <run id>" if b.startswith("release/") else start
+    remote = git("ls-remote", "origin", f"refs/heads/{b}").split()
+    if remote[:1] != [head]:
+        publish(b)
+        rc_wait(head, watch)
+    state, ci, bad = ci_state(head)
+    if state == "none":
+        rc_wait(head, f"no run yet; if `gh run list --commit {head}` stays empty: {start}")
+    if state == "wait":
+        rc_wait(head, f"gh run watch {ci['databaseId']}")
+    if state == "fail":
+        triage(tag, b, head, f"**CI：** {ci['url']}（{' '.join(bad)}）", "CI 失敗")
+        die(f"CI failed on {b} @ {head[:9]} ({' '.join(bad)}): {ci['url']}; triage {tilde(triage_path(tag))}")
+    return ci
+
+
+def triage_path(tag):
+    return ROOT / f"handoff/RELEASE-fail-{tag}-triage.md"
+
+
+def triage(tag, b, head, evidence, what):
+    fail = triage_path(tag)
+    fail.parent.mkdir(parents=True, exist_ok=True)
+    fail.write_text(
+        f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
+        f"{evidence}\n**Background:** release.py rc 的 {what}。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n", encoding="utf-8")
+
+
+def ci_binary(ci, out):
+    """omniplay of the CI artifact of run `ci`, downloaded into `out` and made executable."""
+    run_id = str(ci["databaseId"])
+    r = subprocess.run(["gh", "run", "download", run_id, "-n", CI_ARTIFACT, "-D", str(out)],
+                       cwd=ROOT, capture_output=True, **UTF8)
+    found = [f for f in out.rglob(BIN) if f.is_file()]
+    if r.returncode != 0 or len(found) != 1:
+        die(f"no {CI_ARTIFACT} from run {run_id} (expired after 7 days?): {tilde_text(r.stderr.strip())}; "
+            f"fix: gh run rerun {run_id}, wait for success, run rc again")
+    found[0].chmod(0o755)   # artifacts do not keep the mode
+    return found[0]
+
+
+def version_error(binary, head):
+    """None when `binary --version` runs here and names `head`; the error text when it does not run.
+    Another commit stops the release."""
+    try:
+        r = subprocess.run([str(binary), "--version"], capture_output=True, timeout=60, **UTF8)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return " ".join(str(e).split())
+    if r.returncode != 0:
+        return f"exit {r.returncode}: {' '.join(r.stderr.split())}"
+    m = re.search(r"\(([0-9a-f]{8,})\)", r.stdout)
+    if not m or not head.startswith(m.group(1)):
+        die(f"CI binary is not commit {head[:9]}: --version printed {r.stdout.strip()!r}")
+    return None
+
+
+def local_build(p, b, head, tag, reason):
+    """Build and test on the line here; return (build dir, the build／test text of the report)."""
+    reason = tilde_text(reason)
+    log = ROOT / f"docs/releases/{tag}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"# {tag} build log, {b} @ {head}\n# 本機建置：{reason}\n", encoding="utf-8")
+    ok = run(["cargo", "build", "--release", "--locked", "--bins"], p, log) and run(["cargo", "test", "--release", "--locked", "--no-fail-fast"], p, log)
+    if not ok:
+        triage(tag, b, head, f"**Log:** {tilde(log)}", "build 或 test 失敗")
+        die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(triage_path(tag))}")
+    return p / "target/release", f"本機建置（{reason}），log `docs/releases/{tag}.log`"
+
+
+def rc_build(p, b, head, tag, local, out):
+    """(dir with omniplay, build／test text): the CI artifact, or a local build with --local-build."""
+    v = tag[1:].split("-")[0]
+    if CI_ARTIFACT not in git("show", f"{head}:.github/workflows/build.yml", check=False):
+        reason = f"commit {head[:9]} 的 build.yml 沒有 {CI_ARTIFACT}"
+        if not local:
+            die(f"build.yml at {head[:9]} has no {CI_ARTIFACT}; use: rc {v} --local-build")
+        return local_build(p, b, head, tag, reason)
+    ci = ci_gate(b, tag, head)
+    binary = ci_binary(ci, out)
+    error = version_error(binary, head)
+    if local:
+        if not error:
+            die("--local-build refused: the CI binary runs here; run rc without it")
+        return local_build(p, b, head, tag, f"CI 執行檔在本機不能執行：{error}")
+    if error:
+        die(f"CI binary does not run here: {tilde_text(error)}; only in this case: rc {v} --local-build")
+    return binary.parent, f"CI（{ci['url']}）"
+
+
 def cmd_rc(a):
     v = ver(a[0])
+    if a[1:] not in ([], ["--local-build"]):
+        die(f"unknown rc argument: {' '.join(a[1:])}")
     b = branch(v) or die(f"no line v{v}; cut it first")
     if f"v{v}" in tags():
         die(f"v{v} is already final")
@@ -347,26 +492,18 @@ def cmd_rc(a):
     n = int(prev[-1].rsplit(".", 1)[1]) + 1 if prev else 1
     tag = f"v{v}-rc.{n}"
     base = finals()[-1] if finals() else None
-    check_base(head, base)   # before build, install and tag: a failed check leaves no half rc
+    check_base(head, base)   # before push, install and tag: a failed check leaves no half rc
     tasks, task_lines = task_report(v, head, base)
-    log = ROOT / f"docs/releases/{tag}.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(f"# {tag} build log, {b} @ {head}\n", encoding="utf-8")
-    env_ok = run(["cargo", "build", "--release", "--locked", "--bins"], p, log) and run(["cargo", "test", "--release", "--locked", "--no-fail-fast"], p, log)
-    if not env_ok:
-        fail = ROOT / f"handoff/RELEASE-fail-{tag}-triage.md"
-        fail.parent.mkdir(parents=True, exist_ok=True)
-        fail.write_text(
-            f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
-            f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n", encoding="utf-8")
-        die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(fail)}")
-    dest = install(tag, p / "target/release")
+    with tempfile.TemporaryDirectory(prefix="omniplay-rc-") as tmp:
+        build_dir, built = rc_build(p, b, head, tag, "--local-build" in a, Path(tmp))
+        dest = install(tag, build_dir)
     links = link(dest, "-rc")
     install_desktop(lambda rel: (p / rel).read_bytes())
     git("tag", "-a", tag, "-m", f"{tag}", head)
     report = ROOT / f"docs/releases/{tag}.md"
+    report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(
-        f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS（本機，log `docs/releases/{tag}.log`）\n"
+        f"# {tag}\n\n- 線：{b}\n- commit：{head}\n- build／test：PASS，{built}\n"
         f"- 安裝：`{tilde(dest)}`，{'、'.join(f'`{tilde(LINKS / n)}`' for n in links)} 指向這版\n"
         + "".join(f"- {line}\n" for line in task_lines) + f"- 時間：{time.strftime('%Y-%m-%d %H:%M:%S %z')}\n", encoding="utf-8")
     asset = tarball(tag, dest)

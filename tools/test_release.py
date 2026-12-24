@@ -328,9 +328,10 @@ CARGO = ('#!/bin/sh\necho "cargo $*" >> "$CARGO_LOG"\n'
          '&& chmod 755 target/release/omniplay; fi\n')
 
 
-class Range(unittest.TestCase):
-    """DEF-RELEASE-RANGE: rc in a temporary repo (copy of release.py, fake cargo, temporary HOME).
-    No push, no GitHub Release, nothing outside the temporary directory."""
+class Repo(unittest.TestCase):
+    """A temporary repo with a copy of release.py, a local bare origin, fake cargo and gh and a
+    temporary HOME. No network, nothing outside the temporary directory."""
+    WORKFLOW = "# uploads omniplay-arch\n"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -343,13 +344,22 @@ class Range(unittest.TestCase):
         fakebin.mkdir()
         (fakebin / "cargo").write_text(CARGO)
         (fakebin / "cargo").chmod(0o755)
+        (fakebin / "gh").write_text(FAKE_RC_GH)
+        (fakebin / "gh").chmod(0o755)
         self.cargo_log = self.t / "cargo.log"
+        self.gh_log = self.t / "gh.log"
         self.root = self.home / "opt"
         self.env = {**os.environ, **GIT_ENV, "HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "share"),
                     "OMNIPLAY_RELEASE_ROOT": str(self.root), "RELEASE_PUBLISH": "0",
-                    "CARGO_LOG": str(self.cargo_log), "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}"}
+                    "CARGO_LOG": str(self.cargo_log), "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}",
+                    "GH_LOG": str(self.gh_log), "GH_CI": "pass", "GH_BIN": "ok", "GH_SHA": ""}
         self.env.pop("NFPLAY_RELEASE_ROOT", None)
         self.git("init", "-q", "-b", "main")
+        self.git("init", "-q", "--bare", str(self.t / "origin.git"))
+        self.git("remote", "add", "origin", str(self.t / "origin.git"))
+        (self.repo / ".github/workflows").mkdir(parents=True)
+        (self.repo / ".github/workflows/build.yml").write_text(self.WORKFLOW)
+        self.git("add", ".github")
         self.commit("start")
         self.merge("OLD-A")
         self.git("tag", "-a", "v0.4.0", "-m", "v0.4.0")
@@ -372,9 +382,15 @@ class Range(unittest.TestCase):
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", f"Merge branch '{task}'", task)
 
+    def push_line(self):
+        """Cut release/v0.5.0 at main and put it on origin, as after the first rc run."""
+        self.git("branch", "release/v0.5.0", "main")
+        self.git("push", "-q", "origin", "release/v0.5.0")
+
     def release(self, *a):
-        if sys.platform != "win32":  # never the real cargo
-            self.assertEqual(Path(shutil.which("cargo", path=self.env["PATH"])), self.t / "fakebin/cargo")
+        if sys.platform != "win32":  # never the real cargo or gh
+            for tool in ("cargo", "gh"):
+                self.assertEqual(Path(shutil.which(tool, path=self.env["PATH"])), self.t / "fakebin" / tool)
         return subprocess.run([sys.executable, "-I", "tools/release.py", *a], cwd=self.repo, env=self.env,
                               capture_output=True, text=True)
 
@@ -383,6 +399,10 @@ class Range(unittest.TestCase):
                 "report": (self.repo / "docs/releases/v0.5.0-rc.1.md").exists(),
                 "log": (self.repo / "docs/releases/v0.5.0-rc.1.log").exists(),
                 "cargo": self.cargo_log.exists()}
+
+
+class Range(Repo):
+    """DEF-RELEASE-RANGE: rc with the CI artifact of the fake gh. No push, no GitHub Release."""
 
     @LINUX_ONLY
     def test_stale_base_stops_before_build(self):
@@ -408,7 +428,7 @@ class Range(unittest.TestCase):
     @LINUX_ONLY
     def test_tasks_only_in_range_and_tilde_paths(self):
         """AC 1: base is an ancestor -> only the tasks after it; paths under HOME are written as ~/."""
-        self.git("branch", "release/v0.5.0", "main")
+        self.push_line()
         self.merge("NEXT-D")                                     # main after the cut: not in 0.5.0
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -436,7 +456,7 @@ class Range(unittest.TestCase):
     def test_tasks_from_next_md_row(self):
         """DEF-RELEASE-TASKMAP: a next.md row is the task line; merge log and differences for reference."""
         self.merge("NEW-B-redo")
-        self.git("branch", "release/v0.5.0", "main")
+        self.push_line()
         self.plan_row("NEW-B NEW-C PLAN-ONLY")
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -451,8 +471,9 @@ class Range(unittest.TestCase):
     def test_build_failure_without_handoff_dir(self):
         """The triage file is written also when the tree has no handoff/ yet."""
         (self.t / "fakebin/cargo").write_text("#!/bin/sh\nexit 1\n")
-        self.git("branch", "release/v0.5.0", "main")
-        r = self.release("rc", "0.5.0")
+        self.env["GH_BIN"] = "broken"
+        self.push_line()
+        r = self.release("rc", "0.5.0", "--local-build")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("RELEASE FAIL build/test failed", r.stdout)
         self.assertTrue((self.repo / "handoff/RELEASE-fail-v0.5.0-rc.1-triage.md").is_file())
@@ -467,8 +488,9 @@ class Range(unittest.TestCase):
     @LINUX_ONLY
     def test_log_paths_written_as_tilde(self):
         """DEF-RELEASE-TASKMAP (B): build output with HOME paths (line start and mid-line) -> ~/ in the log."""
-        self.git("branch", "release/v0.5.0", "main")
-        r = self.release("rc", "0.5.0")
+        self.env["GH_BIN"] = "broken"
+        self.push_line()
+        r = self.release("rc", "0.5.0", "--local-build")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         log = (self.repo / "docs/releases/v0.5.0-rc.1.log").read_text(encoding="utf-8")
         wt = "~/src/wt/release-v0.5.0/netflix-linux-poc"
@@ -484,10 +506,165 @@ class Range(unittest.TestCase):
         self.commit("pick of a fix")
         self.git("tag", "-f", "-a", "v0.4.0", "-m", "v0.4.0")
         self.git("switch", "-q", "main")
-        self.git("branch", "release/v0.5.0", "main")
+        self.push_line()
         r = self.release("rc", "0.5.0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("  tasks: NEW-B NEW-C  (qa:", r.stdout)
+
+
+class RcCi(Repo):
+    """TD-CI-RELEASE-LINUX: rc tags only a commit that passed CI and does not wait for CI."""
+    TRIAGE = "handoff/RELEASE-fail-v0.5.0-rc.1-triage.md"
+
+    def setUp(self):
+        super().setUp()
+        self.env["RELEASE_PUBLISH"] = "1"   # origin is the local bare repo, gh is fake
+
+    def head(self):
+        return self.git("rev-parse", "release/v0.5.0")
+
+    def remote(self):
+        return self.git("ls-remote", "origin", "refs/heads/release/v0.5.0").split()[:1]
+
+    def gh_calls(self):
+        return self.gh_log.read_text() if self.gh_log.exists() else ""
+
+    def report(self):
+        return (self.repo / "docs/releases/v0.5.0-rc.1.md").read_text(encoding="utf-8")
+
+    def assert_no_rc(self, triage=False):
+        self.assertEqual(self.rc_leftovers(), {"tag": "", "install": False, "report": False, "log": False, "cargo": False})
+        self.assertEqual((self.repo / self.TRIAGE).exists(), triage)
+        self.assertNotIn("release create", self.gh_calls())
+
+    def assert_wait(self, r):
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(f"CI 在 {self.head()[:9]} 上執行，通過後再執行 rc\n", r.stdout)
+        self.assert_no_rc()
+
+    @LINUX_ONLY
+    def test_not_pushed(self):
+        self.git("branch", "release/v0.5.0", "main")
+        self.assert_wait(self.release("rc", "0.5.0"))
+        self.assertEqual(self.remote(), [self.head()])
+        self.assertEqual(self.gh_calls(), "")
+
+    @LINUX_ONLY
+    def test_not_pushed_publish_off(self):
+        self.env["RELEASE_PUBLISH"] = "0"
+        self.git("branch", "release/v0.5.0", "main")
+        self.assert_wait(self.release("rc", "0.5.0"))
+        self.assertEqual(self.remote(), [])
+
+    @LINUX_ONLY
+    def test_ci_running_or_not_started(self):
+        self.push_line()
+        for ci, hint in (("running", "gh run watch 7"), ("none", "gh workflow run build.yml --ref release/v0.5.0")):
+            with self.subTest(ci=ci):
+                self.env["GH_CI"] = ci
+                r = self.release("rc", "0.5.0")
+                self.assert_wait(r)
+                self.assertIn(hint, r.stdout)
+
+    @LINUX_ONLY
+    def test_ci_failed(self):
+        self.push_line()
+        self.env["GH_CI"] = "fail"
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RELEASE FAIL CI failed", r.stdout)
+        self.assertIn("(windows=failure)", r.stdout)
+        self.assert_no_rc(triage=True)
+        self.assertIn("**CI：** https://ci.example.invalid/runs/7（windows=failure）",
+                      (self.repo / self.TRIAGE).read_text(encoding="utf-8"))
+
+    @LINUX_ONLY
+    def test_ci_passed(self):
+        self.push_line()
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RELEASE RC v0.5.0-rc.1", r.stdout)
+        self.assertEqual(self.git("rev-parse", "v0.5.0-rc.1^{commit}"), self.head())
+        self.assertIn("v0.5.0-rc.1", self.git("ls-remote", "--tags", "origin"))
+        self.assertIn("\n- build／test：PASS，CI（https://ci.example.invalid/runs/7）\n", self.report())
+        self.assertIn(self.head()[:8], (self.root / "v0.5.0-rc.1/omniplay").read_text())
+        self.assertFalse(self.cargo_log.exists(), "no local build or test")
+        self.assertFalse((self.repo / self.TRIAGE).exists())
+        self.assertIn("run download 7 -n omniplay-arch", self.gh_calls())
+        self.assertIn("release create v0.5.0-rc.1", self.gh_calls())
+
+    @LINUX_ONLY
+    def test_other_commit_stops(self):
+        self.push_line()
+        self.env["GH_SHA"] = "f" * 8
+        for args in (["rc", "0.5.0"], ["rc", "0.5.0", "--local-build"]):
+            with self.subTest(args=args):
+                r = self.release(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("RELEASE FAIL CI binary is not commit", r.stdout)
+                self.assert_no_rc()
+
+    @LINUX_ONLY
+    def test_binary_does_not_run_then_local_build(self):
+        self.push_line()
+        self.env["GH_BIN"] = "broken"
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("libfake.so: cannot open", r.stdout)
+        self.assertIn("rc 0.5.0 --local-build", r.stdout)
+        self.assert_no_rc()
+        r = self.release("rc", "0.5.0", "--local-build")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cargo build --release", self.cargo_log.read_text())
+        self.assertIn("cargo test --release", self.cargo_log.read_text())
+        self.assertIn("本機建置（CI 執行檔在本機不能執行：exit 127: libfake.so: cannot open）", self.report())
+
+    @LINUX_ONLY
+    def test_local_build_refused_when_binary_runs(self):
+        self.push_line()
+        r = self.release("rc", "0.5.0", "--local-build")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("--local-build refused", r.stdout)
+        self.assert_no_rc()
+
+    @LINUX_ONLY
+    def test_commit_without_artifact_job(self):
+        """A line cut before the arch job: only --local-build can release it."""
+        (self.repo / ".github/workflows/build.yml").write_text("name: build\n")
+        self.git("commit", "-q", "-am", "old workflow")
+        self.git("branch", "release/v0.5.0", "main")
+        r = self.release("rc", "0.5.0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assert_no_rc()
+        r = self.release("rc", "0.5.0", "--local-build")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("的 build.yml 沒有 omniplay-arch）", self.report())
+
+
+# Fake gh for rc. GH_CI: pass | running | fail | none; GH_BIN: ok | broken; GH_SHA: commit that
+# --version names (empty: the commit of the last `run list`).
+FAKE_RC_GH = r"""#!/bin/sh
+echo "$*" >> "$GH_LOG"
+job() { printf '{"name":"%s","status":"%s","conclusion":"%s"}' "$1" "$2" "$3"; }
+case "$1 $2" in
+"run list")
+  while [ $# -gt 0 ]; do [ "$1" = --commit ] && c="$2"; shift; done
+  echo "$c" > "$GH_LOG.sha"
+  [ "$GH_CI" = none ] && { echo '[]'; exit 0; }
+  s=completed; [ "$GH_CI" = running ] && s=in_progress
+  printf '[{"databaseId":7,"headSha":"%s","event":"push","status":"%s","url":"https://ci.example.invalid/runs/7"}]' "$c" "$s";;
+"run view")
+  w=$(job windows completed success)
+  [ "$GH_CI" = running ] && w=$(job windows in_progress "")
+  [ "$GH_CI" = fail ] && w=$(job windows completed failure)
+  printf '{"jobs":[%s,%s,%s]}' "$(job linux completed success)" "$(job arch completed success)" "$w";;
+"run download")
+  while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; shift; done
+  s=${GH_SHA:-$(cut -c1-8 "$GH_LOG.sha")}
+  if [ "$GH_BIN" = broken ]; then printf '#!/bin/sh\necho "libfake.so: cannot open" >&2\nexit 127\n' > "$d/omniplay"
+  else printf '#!/bin/sh\necho "omniplay 0.5.0 (%s)"\n' "$s" > "$d/omniplay"; fi;;
+esac
+"""
 
 
 # Runs a copy of release.py as if on Windows. Any child process is an error, so nothing is published.

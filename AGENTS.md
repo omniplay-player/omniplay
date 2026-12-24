@@ -28,6 +28,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 - design-N 和 swe 共用同一組名額（本機 2 個、home 2 個，合計 4 個）。UI/UX 任務（UX-*、TD-UI-*）一律派給 design-N，不派給 swe。worktree 是 `../wt/<TaskID>-design-<N>/`，流程和 swe 相同：PR、review、platform 合併、qa。designer 依 qa 的網頁版觀察紀錄設計。需求分工：sa 寫行為與驗收條件，designer 寫版面與樣式。硬界線不變。不用服務的品牌配色、標誌、專用字型。測試視窗一律用 `tools/headless.sh`（coordinator 決定，2026-12-17，使用者要求「UI/UX 由獨立的 designer 規畫實作」）。
 - 常駐角色收到交接單才動作。沒有工作時保持閒置，不要輪詢。
 - 名額保持用滿：本機由 coordinator、home 由 win-lead，依 `tasks/queue-local.md`、`tasks/queue-home.md` 的順序派 `ready` 的項目。pm 讓每個佇列保持 2 個以上 `ready`。`py` 任務（只改 Python 或文件）不佔 cargo 名額，本機最多同時 2 個。
+- 多台機器（決定 194，`docs/process/autoflow.md` 第 9 節）：mxl 跑不需要 CDM、帳號、畫面的 swe 與 py（coordinator 派，2 個名額，nice 加 cgroup 上限，獨立 clone，回報經 issue）。x1 與 winni 歸 win-lead（x1 開發 Windows target，winni 只驗收）。
 - 派工避開同檔（決定 192，autoflow 第 4.5 節第 4 點）：2 個 ready 項目改同一個主要檔案時不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
 - 下一版的任務可以先開發、審查。切線前，platform 只合併本版的目標任務。其他任務 review PASS 後，等本版切線再合併，以免混進本版。
 - 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。

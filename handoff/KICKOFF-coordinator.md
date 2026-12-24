@@ -64,6 +64,15 @@
 
 - 本機名額有空時，可以派 pm 標示「不需要 Windows 實機」的 Windows 項目，排在 UX-MERGED-* 前面。
 
+### mxl（決定 194，autoflow 第 9 節）
+
+- 名額 2（swe、py，不需要 CDM、帳號、畫面）。mxl load 超過 48 不開新的。
+- clone：mxl 的 `~/Projects/omniplay/omniplay`。worktree 放 `~/Projects/omniplay/wt/<TaskID>-swe-N/`。
+- cargo 一律 `systemd-run --user --scope -p CPUQuota=800% -p MemoryMax=32G nice -n 19`，`CARGO_BUILD_JOBS=8`。做完清 target。
+- 開 tab：`herdr --machine mxl ...`（`agent_tab.py` 還不支援 mxl）。開好後背景等 tab 閒置，看 PR 開了就通知 platform、關 tab。
+- swe 開 PR 用 `issue.py pr --notify none`（工具支援前先不加 `--notify`），進度寫在 issue。
+- 前提（2026-12-24 未完成）：使用者在 mxl 裝 libav 等套件、`gh auth login`。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

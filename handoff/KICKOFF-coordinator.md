@@ -84,6 +84,10 @@
 
 - Y-PLAY-WIRE（lead，`wt/lead-build/yt-next-steps.md` 第 1 節）：pm 登錄後派。基底 `origin/Y-PLAY`，建 worktree 後在 worktree 內 `git merge origin/Y-PLAY-SABR`（衝突只會在 `src/lib.rs` 的清單行），再開 tab。
 
+- Y-UI-WATCH（lead，`wt/lead-build/y-catalog-next-tech.md` 第 2 節，派前不用問 lead）：前提 Y-UI、Y-CATALOG-NEXT、Y-PLAY-WIRE 都 PASS。
+  - 3 個都已合併進 main：基底 `origin/main`。
+  - 有沒合併的：基底 `origin/Y-UI`，worktree 內依序 `git merge origin/Y-CATALOG-NEXT`、`git merge origin/Y-PLAY-WIRE`。衝突只在清單行：交 swe 照機械式處理（2 邊都保留）。有其他衝突：先問 lead，不要讓 swe 自己解。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

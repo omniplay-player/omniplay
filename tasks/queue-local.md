@@ -57,7 +57,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 40 | TD-ORG-PATHS | py | 進行中（swe-303，py，基底 origin/main；改排 home 前已派） | #659 | — |
 | 41 | TD-MERGE-QUEUE | py | 移到 `tasks/queue-home.md`（lead：本機負載高，py、CI 任務排 home） | 待開 | 移轉、ruleset |
 | 17 | UX-MERGED-MODE | design | PR #620 review PASS（head 69f16017）。pm 決定移進 0.20.0（#651 的開關依賴它），交 platform-merge | #613 | — |
-| 18 | UX-MERGED-HOME | design | ready（cargo 第 1 個）：基底 `origin/UX-MERGED-MODE`，再合併 `origin/TD-PLAY-HISTORY`（決定 186；建 worktree 時或作者第 1 步做）。合併等 0.20.0 切線 | #614 | #613、#612 |
+| 18 | UX-MERGED-HOME | design | 進行中（design-304，cargo，基底 origin/UX-MERGED-MODE） | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | blocked：UX-MERGED-HOME review PASS 後從它的分支開工（2 個都改 `gen-disney.py`，決定 192 第 4 點） | #615 | #613、#614 |
 | 20 | UX-MERGED-PAGES | design | ready（cargo 第 2 個）：基底 `origin/UX-MERGED-MODE`。主要檔案 `browse_grid.rs`、`browse_feed.rs`，和 HOME 不同檔，可以同時派。合併等 0.20.0 切線 | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |

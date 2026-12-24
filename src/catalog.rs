@@ -116,6 +116,18 @@ pub struct TitleRef {
     pub runtime_s: Option<u32>,
     /// None: no bookmark (-1).
     pub bookmark_s: Option<u32>,
+    /// The title's own title logo for its card (UX-CARD-ART, REQ-UX-063). The version without a
+    /// service badge when the service gives both (`pick_unbadged`, REQ-UX-064). None: the card
+    /// shows the title as text. Netflix never fills it: its card picture has the title on it.
+    pub logo: Option<Image>,
+}
+
+/// Picks the version of a picture without a service badge, else the first one as it is
+/// (UX-CARD-ART, REQ-UX-064, lead decision 94): `versions` are `(picture, has_badge)`. The
+/// picture is never cropped, covered or changed. Netflix has no such program: its badge is in
+/// the picture itself (lead decision 176 point 4).
+pub fn pick_unbadged(versions: &[(Image, bool)]) -> Option<&Image> {
+    versions.iter().find(|(_, badged)| !badged).or_else(|| versions.first()).map(|(i, _)| i)
 }
 
 /// Names one row of one home: the list id is valid only with the home `generation` it came from.
@@ -1718,6 +1730,7 @@ impl Catalog {
                 poster: Some(Image { url: c.poster.0.clone(), width: c.poster.1, height: c.poster.2 }),
                 runtime_s: None,
                 bookmark_s: None,
+                logo: None,
             })
         };
         let mut missing: Vec<u64> = Vec::new();
@@ -2278,6 +2291,7 @@ fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
         poster: Some(Image { url: url.to_string(), width: dim("width", POSTER.1), height: dim("height", POSTER.2) }),
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: None,
+        logo: None,
     })
 }
 
@@ -2292,6 +2306,7 @@ fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
         poster: image(g, v, "boxarts", POSTER),
         runtime_s: secs(field(g, v, "runtime")),
         bookmark_s: secs(field(g, v, "bookmarkPosition")),
+        logo: None,
     })
 }
 
@@ -2875,6 +2890,7 @@ fn similar_entity(e: &Value) -> Option<Similar> {
             poster: entity_image(e),
             runtime_s: facts.runtime_s,
             bookmark_s: None,
+            logo: None,
         },
         facts,
         synopsis,
@@ -3722,6 +3738,7 @@ mod tests {
                 poster: Some(Image { url: "https://example.invalid/b/2000.jpg?sig=QSECRET".into(), width: 665, height: 375 }),
                 runtime_s: Some(6000),
                 bookmark_s: Some(1200),
+                logo: None,
             }
         );
         assert_eq!(cw.items[1].bookmark_s, None, "bookmark -1");
@@ -7798,5 +7815,18 @@ mod tests {
         for s in PRF.iter().chain(&["FAKEPRF", PIN, BAD_PIN, "Fake &", "Fake Kids", "Locked"]) {
             assert!(!all.contains(s), "{s} in {all}");
         }
+    }
+
+    /// UX-CARD-ART (REQ-UX-064): the version without a service badge; only a badged one as it is.
+    #[test]
+    fn pick_unbadged_versions() {
+        let img = |u: &str| Image { url: u.into(), width: 600, height: 160 };
+        let both = [(img("badged"), true), (img("plain"), false)];
+        assert_eq!(pick_unbadged(&both), Some(&img("plain")));
+        let both = [(img("plain"), false), (img("badged"), true)];
+        assert_eq!(pick_unbadged(&both), Some(&img("plain")));
+        let only = [(img("badged"), true)];
+        assert_eq!(pick_unbadged(&only), Some(&img("badged")));
+        assert_eq!(pick_unbadged(&[]), None);
     }
 }

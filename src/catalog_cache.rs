@@ -121,7 +121,7 @@ pub fn read(file: &Path) -> Option<Cached> {
         let rank = usize::try_from(e.get("rank")?.as_u64()?).ok()?;
         fetched = fetched.max(e.get("fetched")?.as_u64()?);
         let poster = e.get("poster").and_then(Value::as_str).map(|u| Image { url: u.to_string(), width: POSTER.0, height: POSTER.1 });
-        let t = TitleRef { id, kind: Kind::Unknown, title: e.get("title")?.as_str()?.to_string(), poster, runtime_s: None, bookmark_s: None };
+        let t = TitleRef { id, kind: Kind::Unknown, title: e.get("title")?.as_str()?.to_string(), poster, runtime_s: None, bookmark_s: None, logo: None };
         match rows.iter_mut().find(|r| r.rank == rank) {
             Some(r) => r.items.push(t),
             None => rows.push(Row { rank, id: RowId { generation: 0, list_id: format!("cache-{rank}") }, context: CONTEXT.into(), name: String::new(), length: 0, items: vec![t] }),
@@ -203,6 +203,7 @@ mod tests {
             poster: poster.map(|u| Image { url: u.into(), width: 665, height: 375 }),
             runtime_s: Some(100),
             bookmark_s: Some(10),
+            logo: None,
         }
     }
 

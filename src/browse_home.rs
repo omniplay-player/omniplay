@@ -1075,6 +1075,53 @@ pub fn progress_rect(tile: Rect) -> Rect {
     Rect::from_min_size(Pos2::new(tile.center().x - w / 2.0, tile.bottom() - PROGRESS_BOTTOM - PROGRESS_H), Vec2::new(w, PROGRESS_H))
 }
 
+/// What a home card shows for its title (UX-CARD-ART, REQ-UX-063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardTitle {
+    /// Nothing: the picture has the title on it (Netflix, lead decision 176 point 4).
+    None,
+    /// The title's own logo over the bottom of the picture.
+    Logo,
+    /// The title as text in the interface font: no logo (or no picture at all).
+    Text,
+}
+
+impl CardTitle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CardTitle::None => "none",
+            CardTitle::Logo => "logo",
+            CardTitle::Text => "text",
+        }
+    }
+}
+
+/// The title of a card (REQ-UX-063): Netflix with a picture shows none, any other service shows
+/// the logo over the picture, and the text where there is no logo. A card without a picture
+/// shows its logo or its text on the grey box. Never both a logo and text.
+pub fn card_title(service: ServiceId, has_picture: bool, has_logo: bool) -> CardTitle {
+    match (service == ServiceId::Netflix && has_picture, has_logo) {
+        (true, _) => CardTitle::None,
+        (false, true) => CardTitle::Logo,
+        (false, false) => CardTitle::Text,
+    }
+}
+
+/// Where the title logo of a card goes: over the bottom of picture `card`, left aligned, at most
+/// `LOGO_W` of the card wide and `LOGO_H` of it high, the aspect ratio `w:h` of the picture
+/// kept (nothing cropped). `above`: the bottom of the space is this y (the top of the progress
+/// bar); None: `LOGO_PAD` of the card height from the bottom.
+pub const LOGO_W: f32 = 0.6;
+pub const LOGO_H: f32 = 0.3;
+pub const LOGO_PAD: f32 = 0.06;
+pub fn logo_rect(card: Rect, w: f32, h: f32, above: Option<f32>) -> Rect {
+    let pad = card.height() * LOGO_PAD;
+    let bottom = above.map_or(card.bottom() - pad, |y| y - pad / 2.0);
+    let k = (card.width() * LOGO_W / w.max(1.0)).min(card.height() * LOGO_H / h.max(1.0));
+    let size = Vec2::new(w * k, h * k);
+    Rect::from_min_size(Pos2::new(card.left() + pad, bottom - size.y), size)
+}
+
 /// The progress bar `r` with `f` (0 to 1) watched: grey track, white watched part, square ends.
 pub fn draw_progress(p: &egui::Painter, r: Rect, f: f32) {
     p.rect_filled(r, 0.0, TRACK);
@@ -1719,7 +1766,7 @@ mod tests {
 
     /// A hover on a tile at `tile`, the card opened at `open` (DEF-DIALOG-SPEED tests).
     fn hover_at(tile: Rect, open: Option<Instant>) -> Hover {
-        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         Hover { row: 0, col: 1, service: ServiceId::Netflix, item, cw: false, tile, since: Instant::now(), open, full: false }
     }
 
@@ -2924,4 +2971,35 @@ mod tests {
         assert_eq!(card_tab(&[], None, false), None);
     }
 
+    /// UX-CARD-ART (REQ-UX-063): Netflix with a picture shows no title on the card; the other
+    /// services show the logo, else the text; no picture: logo or text. Never a logo and text.
+    #[test]
+    fn card_title_rules() {
+        use CardTitle::{Logo, None as No, Text};
+        assert_eq!(card_title(ServiceId::Netflix, true, false), No);
+        assert_eq!(card_title(ServiceId::Netflix, true, true), No, "Netflix ignores a logo");
+        assert_eq!(card_title(ServiceId::Netflix, false, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, true, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, true, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, false, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, false, false), Text);
+    }
+
+    /// The logo keeps its aspect ratio, stays in the card, is left aligned in the lower part and
+    /// sits above the progress bar when there is one.
+    #[test]
+    fn logo_rect_in_card() {
+        let card = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(320.0, 180.0));
+        for (w, h) in [(600.0, 160.0), (200.0, 200.0), (100.0, 400.0)] {
+            let r = logo_rect(card, w, h, None);
+            assert!(card.contains_rect(r), "{r:?}");
+            assert!(((r.width() / r.height()) / (w / h) - 1.0).abs() < 1e-4, "{r:?}");
+            assert!(r.width() <= card.width() * LOGO_W + 0.01 && r.height() <= card.height() * LOGO_H + 0.01);
+            assert!((card.bottom() - r.bottom() - card.height() * LOGO_PAD).abs() < 0.01);
+            assert!(r.left() < card.center().x);
+        }
+        let bar = progress_rect(card);
+        let r = logo_rect(card, 600.0, 160.0, Some(bar.top()));
+        assert!(r.bottom() < bar.top() && card.contains_rect(r), "{r:?} {bar:?}");
+    }
 }

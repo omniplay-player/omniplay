@@ -1398,4 +1398,18 @@ pub(crate) mod tests {
             assert_eq!(get(n), None, "{n}");
         }
     }
+
+    /// UX-CARD-ART (REQ-UX-063, lead decision 176 point 4): the card picture request of the home
+    /// is the web UI's: `SDP`, 342x192 and 665x375, `enableLockBadgeChecks` and
+    /// `fallbackStrategy` `STILL` (docs/qa/NF-OBS-BATCH1.md item 73). There is no version choice.
+    #[test]
+    fn card_picture_params_are_the_web_ui() {
+        let body: Value = serde_json::from_str(&fetch_more_body("page", "cursor", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let vars = &body["variables"];
+        let features = json!({"enableLockBadgeChecks": true, "fallbackStrategy": "STILL"});
+        assert_eq!(vars["imageParamsForStandardBoxart"], json!({"artworkType": "SDP", "dimension": {"height": 192, "width": 342}, "features": features}));
+        assert_eq!(vars["imageParamsForStandardBoxartHighRes"], json!({"artworkType": "SDP", "dimension": {"height": 375, "width": 665}, "features": features}));
+        // The title logo of the billboard stays LOGO_UNBRANDED_STACKED (the billboard is not changed).
+        assert_eq!(vars["imageParamsForBillboardLogo"]["artworkType"], "LOGO_UNBRANDED_STACKED");
+    }
 }

@@ -286,7 +286,7 @@ mod tests {
     }
 
     fn similar() -> crate::catalog::Similar {
-        let item = TitleRef { id: "8".into(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: Some(7620), bookmark_s: None };
+        let item = TitleRef { id: "8".into(), kind: crate::catalog::Kind::Movie, title: String::new(), poster: None, runtime_s: Some(7620), bookmark_s: None, logo: None };
         crate::catalog::Similar { item, facts: Default::default(), synopsis: None }
     }
 

@@ -526,7 +526,19 @@ impl FakeSource {
                     })
                 },
             };
-            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            // UX-CARD-ART (REQ-UX-063, 064): the card's title logo, `title_logo` (no badge) and
+            // `title_logo_badged` (with the service badge). Netflix has none: its card picture
+            // has the title on it (lead decision 176 point 4), so it has no version choice.
+            let logo = (service != ServiceId::Netflix)
+                .then(|| {
+                    let versions: Vec<(Image, bool)> = [("title_logo_badged", true), ("title_logo", false)]
+                        .into_iter()
+                        .filter_map(|(k, badged)| img(t, k, FAKE_LOGO_W, FAKE_LOGO_H).map(|i| (i, badged)))
+                        .collect();
+                    crate::catalog::pick_unbadged(&versions).cloned()
+                })
+                .flatten();
+            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None, logo };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
             // `trailer` (one item, id only) or `trailers` (UX-TRAILER-LIST: a list with titles).
@@ -7213,20 +7225,36 @@ impl App {
         }
     }
 
-    /// A tile: its picture, or without one the title on a grey box (REQ-UX-063: the picture has
-    /// the title on it, so no title text under it). `bar`: the progress bar. `home`: the corner
-    /// radius of a home card (REQ-STY-003), whose progress bar is inside the picture
-    /// (REQ-STY-004); None: a search tile, the bar under the picture. `focused`: the keyboard
-    /// focus ring (REQ-STY-010).
+    /// A tile: its picture, and its title by `home::card_title` (UX-CARD-ART, REQ-UX-063): none
+    /// on a Netflix picture (the picture has the title on it), the title's logo over the bottom
+    /// of the picture of another service, else the title as text on a band (on a grey box when
+    /// there is no picture). `bar`: the progress bar. `home`: the corner radius of a home card
+    /// (REQ-STY-003), whose progress bar is inside the picture (REQ-STY-004); None: a search tile,
+    /// the bar under the picture. `focused`: the keyboard focus ring (REQ-STY-010).
     #[allow(clippy::too_many_arguments)]
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> egui::Response {
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> (egui::Response, home::CardTitle) {
         let p = ui.painter_at(clip);
         let radius = home.unwrap_or(RADIUS_TILE);
         let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
+        let kind = home::card_title(service, t.poster.is_some(), t.logo.is_some());
         match tex {
             Some(tex) => home::rounded_image(&p, tex, r, radius),
             None => {
                 p.rect_filled(r, radius, TILE_BG);
+            }
+        }
+        match kind {
+            home::CardTitle::None => {}
+            home::CardTitle::Logo => {
+                // Over the bottom of the picture, above the progress bar; the picture as it is.
+                if let Some(img) = t.logo.as_ref()
+                    && let Some(lt) = art.texture(ui.ctx(), &key(service, &t.id), img)
+                {
+                    let above = bar.map(|_| home::progress_rect(r).top()).filter(|_| home.is_some());
+                    p.with_clip_rect(r.intersect(clip)).image(lt, home::logo_rect(r, img.width as f32, img.height as f32, above), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            home::CardTitle::Text => {
                 let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
                 let r8 = radius.round() as u8;
                 p.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: r8, se: r8 }, TILE_BAND);
@@ -7246,7 +7274,7 @@ impl App {
         if focused {
             home::focus_ring(&p, r, radius);
         }
-        ui.interact(r.intersect(clip), id, Sense::click())
+        (ui.interact(r.intersect(clip), id, Sense::click()), kind)
     }
 
     /// `NFVIEW_UI_LAYOUT=1`: print `line` when it differs from the last line of its `kind`.
@@ -7521,6 +7549,8 @@ impl App {
         let row_h = h.row_h;
         let mut titles = Vec::new();
         let mut bars = Vec::new();
+        // Home cards in view by title kind (none, logo, text; UX-CARD-ART), for the layout log.
+        let mut card_titles = [0usize; 3];
         let mut focus_ring = None;
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
@@ -7677,7 +7707,10 @@ impl App {
                         if focused {
                             focus_ring = Some(r);
                         }
-                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        let (resp, title_kind) = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        if r.right() <= area.right() && r.left() >= area.left() {
+                            card_titles[title_kind as usize] += 1;
+                        }
                         if resp.clicked() {
                             clicked = Some((ri, ci));
                         }
@@ -7742,6 +7775,7 @@ impl App {
                 titles.join(",")
             );
             self.layout("home", line);
+            self.layout("card-title", format!("[ui] layout card-title none={} logo={} text={}", card_titles[0], card_titles[1], card_titles[2]));
             let c = |c: Color32| rgba(c);
             self.layout("progress", format!("[ui] layout progress track={} watched={} bars={}", c(crate::theme::home::TRACK), c(crate::theme::home::WATCHED), if bars.is_empty() { "-".to_string() } else { bars.join(",") }));
             let f = focus_ring.map_or("-".to_string(), |r| format!("{:.0},{:.0},{:.0},{:.0} ring={:.0}:{} radius={:.0}", r.left(), r.top(), r.width(), r.height(), crate::theme::home::FOCUS_W, c(crate::theme::home::FOCUS), band.radius_card));
@@ -7871,7 +7905,7 @@ impl App {
                     for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                         let focused = s.focus == Some((g, i));
-                        let resp = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
+                        let (resp, _) = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
                         if resp.clicked() {
                             open = Some((g, i));
                         }
@@ -7929,7 +7963,7 @@ impl App {
             for i in line * p.cols..((line + 1) * p.cols).min(p.items.len()) {
                 let t = Rect::from_min_size(Pos2::new(left + (i % p.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                 let focused = p.focus == i;
-                let resp = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
+                let (resp, _) = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
                 if resp.clicked() {
                     open = Some(i);
                 }
@@ -13644,7 +13678,7 @@ mod tests {
         let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card current failed")).collect();
         assert_eq!(fail.len(), 1);
         assert!(!fail[0].contains("卡片測試"), "{}", fail[0]);
-        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         assert_eq!(m.card_progress(ServiceId::Netflix, &show, false, true), (None, None));
         m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
         assert!(m.out.is_empty());
@@ -13958,5 +13992,28 @@ mod tests {
         scroll_pass(&mut app, vec![esc], Instant::now());
         assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
         assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
+    }
+
+
+    /// UX-CARD-ART (REQ-UX-063, 064): the card title logo of the fake. Disney+: the version
+    /// without a badge when there are 2, the badged one as it is when it is the only one, none
+    /// when there is no file (text). Netflix: none, whatever the file has.
+    #[test]
+    fn card_logo_versions() {
+        let d = disney_fake();
+        let logo = |id: &str| d.titles.get(id).and_then(|t| t.item.logo.clone());
+        let base = fixtures();
+        let id = |n: u32| format!("entity-00000000-0000-4000-8000-{n:012}");
+        assert_eq!(logo(&id(1)).unwrap().url, base.join("logos/l0.png").to_string_lossy());
+        assert_eq!(logo(&id(2)).unwrap().url, base.join("logos/l1.png").to_string_lossy(), "no badge wins");
+        let only = logo(&id(3)).unwrap();
+        assert_eq!(only.url, base.join("logos/l2.png").to_string_lossy());
+        // As downloaded: the picture file is used as it is; the drawing keeps its ratio (home tests).
+        assert!(std::fs::metadata(&only.url).unwrap().len() > 0);
+        assert_ne!(std::fs::read(base.join("logos/l2.png")).unwrap(), std::fs::read(base.join("logos/l0.png")).unwrap());
+        assert!(logo(&id(4)).is_none());
+        // Netflix: 81000 has a `title_logo` in its file; the card has none (no version program).
+        let n = fake();
+        assert!(n.titles.get("81000").is_some_and(|t| t.item.logo.is_none()));
     }
 }

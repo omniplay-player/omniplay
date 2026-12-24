@@ -5966,6 +5966,8 @@ pub struct Options {
     /// Play in a window of the platform instead of this window (`browse --fake` on Windows,
     /// X1-WIN-PLAY-TEST). None: the engine plays in this window.
     pub external: Option<external::Player>,
+    /// The catalog of the YouTube pages (Y-UI). None: no YouTube item in the top bar.
+    pub youtube: Option<Arc<dyn crate::browse_youtube::YtSource>>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -5995,13 +5997,14 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
         Box::new(move |cc| {
             subs_render::install_fonts(&cc.egui_ctx);
             set_style(&cc.egui_ctx);
-            let opts = opts.take().expect("app created once");
+            let mut opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
             let mut loader = Loader::new(sources(&services), wake.clone());
             loader.set_auth(opts.auth.clone());
             let wake_for_update = wake.clone();
+            let wake_for_yt = wake.clone();
             let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
@@ -6019,6 +6022,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             }
             eprintln!("{}", bset::log_line(mode, source));
             model.view_mode = mode;
+            // The YouTube pages (Y-UI): a page of the top bar, not a service of the home.
+            model.nav.yt = opts.youtube.take().map(|s| crate::browse_youtube::Yt::new(s, wake_for_yt));
             model.anim.enable(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"));
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
@@ -7351,6 +7356,11 @@ impl App {
     /// The input of this frame. Smooth scrolling (UX-SMOOTH-SCROLL): targets changed before
     /// (data, script clicks) jump; the ones the input changes move in `STEP`.
     fn scrolled_input(&mut self, now: Instant) {
+        // The YouTube pages take the keys and the wheel (they have no rows, no details page).
+        if self.yt_front() {
+            self.yt_input(now);
+            return;
+        }
         self.scroll.sync(&self.model.scroll_targets(), None, now);
         // The loading screen takes no drag (REQ-UX-070).
         if !self.starting_screen() {
@@ -7961,6 +7971,147 @@ impl App {
         }
     }
 
+    // ---- the YouTube pages (Y-UI, `browse_youtube`) ----
+
+    /// The YouTube item of the top bar (click or `Enter`): the pages replace the home view; the
+    /// pages above the home view close. The home view keeps its state.
+    fn yt_enter(&mut self, now: Instant) {
+        if self.model.nav.yt.is_none() {
+            return;
+        }
+        self.model.go_home(now);
+        self.model.home.head.focus = None;
+        self.model.nav.youtube_on = true;
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.bar_focus = false;
+            y.enter();
+        }
+        self.yt_logs(now);
+    }
+
+    /// Another top bar item: the home view is shown again.
+    fn yt_leave(&mut self, now: Instant) {
+        if self.model.nav.youtube_on {
+            self.model.nav.youtube_on = false;
+            self.say(now, "youtube leave");
+        }
+    }
+
+    /// The log lines of the YouTube pages.
+    fn yt_logs(&mut self, now: Instant) {
+        let lines: Vec<String> = self.model.nav.yt.as_mut().map(|y| std::mem::take(&mut y.logs)).unwrap_or_default();
+        for l in lines {
+            self.say(now, l);
+        }
+    }
+
+    /// The replies of the YouTube requests, each frame.
+    fn yt_poll(&mut self, now: Instant) {
+        if let Some(y) = self.model.nav.yt.as_mut()
+            && y.poll()
+        {
+            self.ctx.request_repaint();
+        }
+        self.yt_logs(now);
+    }
+
+    /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
+    fn yt_front(&self) -> bool {
+        self.model.nav.youtube_on
+            && matches!(self.mode, Mode::Browse)
+            && self.flow.transit.is_none()
+            && self.profiles.menu.is_none()
+            && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
+            && self.model.relogin.is_none()
+            && !self.ctxmenu.is_open()
+            && self.model.page() == PageKind::Home
+    }
+
+    /// The keys and the wheel of the YouTube pages. The top bar has the focus when
+    /// `Focus::Nav` is set: `←` `→` move in the bar, `↓` goes back to the pages.
+    fn yt_input(&mut self, now: Instant) {
+        let editing = self.model.nav.yt.as_ref().is_some_and(|y| y.editing);
+        let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        use crate::browse_youtube::Key as Yk;
+        let mut want = vec![(Key::ArrowUp, Yk::Up), (Key::ArrowDown, Yk::Down), (Key::Enter, Yk::Enter), (Key::Escape, Yk::Esc), (Key::F5, Yk::Retry)];
+        if !editing {
+            want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
+        }
+        let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
+        if !editing && take(Key::Q) {
+            eprintln!("[browse] t={:.3} quit via=Q youtube", self.secs(now));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let dy = self.ctx.input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0
+            && self.model.nav.menu.is_none()
+            && let Some(y) = self.model.nav.yt.as_mut()
+        {
+            y.wheel(dy);
+        }
+        for k in keys {
+            // The 瀏覽 menu of the bar takes the arrows, `Enter` and `Esc`.
+            if self.model.nav.menu.is_some() {
+                match k {
+                    Yk::Up => drop(self.model.head_key(Dir::Up, now)),
+                    Yk::Down => drop(self.model.head_key(Dir::Down, now)),
+                    Yk::Enter => {
+                        if let Some(n) = self.model.menu_pick(now) {
+                            self.nav(n, "menu-enter", now);
+                        }
+                    }
+                    _ => self.model.menu_close("key", now),
+                }
+                continue;
+            }
+            if let Some(Focus::Nav(n)) = self.model.home.head.focus {
+                match k {
+                    Yk::Left => drop(self.model.head_key(Dir::Left, now)),
+                    Yk::Right => drop(self.model.head_key(Dir::Right, now)),
+                    Yk::Enter => self.nav(n, "enter", now),
+                    Yk::Down | Yk::Esc => self.model.home.head.focus = None,
+                    Yk::Retry => {
+                        if let Some(y) = self.model.nav.yt.as_mut() {
+                            y.retry();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let out = self.model.nav.yt.as_mut().map(|y| y.key(k));
+            if out == Some(crate::browse_youtube::KeyOut::Bar) {
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.editing = false;
+                }
+                self.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+                self.say(now, "focus bar=youtube");
+            }
+        }
+        let bar = self.model.home.head.focus.is_some();
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.bar_focus = bar;
+        }
+        self.yt_logs(now);
+    }
+
+    /// Draw the YouTube pages in `area`.
+    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let bar = self.model.home.head.focus.is_some();
+        let Some(y) = self.model.nav.yt.as_mut() else { return };
+        y.bar_focus = bar;
+        let art = &mut self.art;
+        let mut tex = |ctx: &egui::Context, id: &str, url: &str| art.texture(ctx, &TitleKey::new(ServiceId::YouTube, id), &Image { url: url.to_string(), width: 320, height: 180 });
+        y.draw(ui, area, &mut tex);
+        if self.layout_log
+            && let Some(line) = y.layout_line.take()
+        {
+            self.layout("youtube", line);
+        }
+    }
+
     // ---- drawing ----
 
     /// The top bar (UX-HOME, REQ-UX-002, `browse_home::draw_bar`).
@@ -7982,12 +8133,13 @@ impl App {
             p => p,
         };
         let scrolled = match under {
+            PageKind::Home if self.model.nav.youtube_on => self.model.nav.yt.as_ref().is_some_and(|y| y.scrolled()),
             PageKind::Home => self.model.home.scroll > 0.0,
             PageKind::Search => self.model.search.top > 0,
             PageKind::Person => self.model.links.person().is_some_and(|p| p.top > 0),
             PageKind::Details => false,
         };
-        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open() };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open(), youtube: self.model.nav.youtube_on };
         let (hit, items) = home::draw_bar(ui, r, &v);
         if self.layout_log {
             let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -8097,11 +8249,24 @@ impl App {
         match n {
             Nav::Browse => self.model.menu_toggle(now),
             Nav::Home => {
+                self.yt_leave(now);
                 self.model.show_home_tab(now);
                 self.model.go_home(now);
                 self.say(now, "page=home top");
             }
-            Nav::Page(kind) => self.model.open_page(kind, now),
+            Nav::Page(kind) => {
+                self.yt_leave(now);
+                self.model.open_page(kind, now)
+            }
+            Nav::YouTube => self.yt_enter(now),
+            // The search of the YouTube pages asks YouTube only (REQ-YT-063).
+            Nav::Search if self.model.nav.youtube_on => {
+                self.model.home.head.focus = None;
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.open_search();
+                }
+                self.yt_logs(now);
+            }
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
             Nav::Notify => self.model.notify_press(via, now),
             Nav::Search => self.model.nav_search(now),
@@ -9245,6 +9410,7 @@ impl eframe::App for App {
             }
         }
         self.page_timers(now);
+        self.yt_poll(now);
         // The details of a direct play failed: their page shows the error (`billboard_play_check`).
         if waited && !self.direct_wait() {
             self.loading_hide("error", now);
@@ -9367,6 +9533,7 @@ impl eframe::App for App {
                             self.draw_search(ui, area, now);
                         }
                         PageKind::Person => self.draw_person(ui, area, now),
+                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area),
                         _ => self.draw_home(ui, area, now),
                     }
                 });

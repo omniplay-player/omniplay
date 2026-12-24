@@ -52,6 +52,11 @@ pub struct NavState {
     /// The service each page with a service switch showed last (UX-NAV-SVC-SWITCH, REQ-UX-091
     /// (3)). Kept for the run.
     pub(crate) chosen: HashMap<NavPage, ServiceId>,
+    /// The YouTube pages (`browse_youtube`, REQ-YT-060): the bar has the YouTube item while
+    /// this is there. None on Windows and in a `--fake` directory without `youtube-home.json`.
+    pub yt: Option<crate::browse_youtube::Yt>,
+    /// The YouTube pages are shown instead of the home view.
+    pub youtube_on: bool,
 }
 
 impl NavState {

@@ -1,0 +1,27 @@
+{
+ "playlists": [
+  {
+   "id": "PLfake1",
+   "title": "週末單車路線",
+   "count": 8,
+   "thumbnail": "backdrops/b0.png"
+  },
+  {
+   "id": "PLfake2",
+   "title": "夜市料理",
+   "count": 5,
+   "thumbnail": "backdrops/b1.png"
+  },
+  {
+   "id": "PLfake3",
+   "title": "稍後再看的長片單：從山城到海邊的所有記錄",
+   "count": 12
+  },
+  {
+   "id": "PLfake4",
+   "title": "Quiet Lab",
+   "count": 3,
+   "thumbnail": "backdrops/b2.png"
+  }
+ ]
+}

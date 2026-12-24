@@ -1,0 +1,1512 @@
+//! The YouTube pages of the browse window (Y-UI, REQ-YT-060 to 065, lead decision 199,
+//! `docs/design/Y-UI.md`).
+//!
+//! - YouTube is a tab of the top bar of its own (`browse_home::Nav::YouTube`). It is not one of
+//!   the services of the home page: the home sections, the pages 節目 / 電影 / 我的清單 and the
+//!   search of the top bar never ask it (REQ-YT-060). The tab is in the bar only when the window
+//!   has a `YtSource` (`browse::Options::youtube`): not on Windows.
+//! - The page: a left list of 3 items (首頁, 訂閱, 播放清單) and the main area. 首頁 and 訂閱 are
+//!   grids of video cards, 播放清單 is a grid of playlists, a playlist is a grid of its videos,
+//!   the search is a list of rows. Read only: no 訂閱 or 加入清單 button.
+//! - Data: `YtSource`. The real one is `RealYt` (`youtube_catalog::Catalog`), the fake one is
+//!   `FakeYt` (`browse --fake`, the `youtube-*.json` files). A request runs on a thread of its
+//!   own; the reply comes back on a channel and wakes the UI. A reply for a page that was asked
+//!   again is dropped (one generation per page).
+//! - Thumbnails come from the poster cache of the window (`Art::texture`): a plain `GET` of the
+//!   address in the answer, no cookie, no token.
+//! - The state of a page is a text in the main area (REQ-YT-065): not logged in, no component,
+//!   the protocol changed, no result, a network error.
+//! - A click on a card only asks for the watch page (`Yt::opened`); the watch page is
+//!   Y-UI-WATCH. Nothing is written to the play history here.
+//! - Logs: `youtube ...` lines; never a search term, a cookie or an address.
+
+use crate::browse_home;
+use crate::theme::youtube as st;
+use crate::youtube_catalog::{self as yc, Continuation, Error, Kind as YcKind};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Vec2};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+pub type Res<T> = Result<T, Error>;
+
+/// The text of a page that has no login (REQ-YT-065 (1)).
+pub const NOT_LOGGED_IN: &str = "尚未登入 YouTube";
+/// The command that logs in, under the text above.
+pub const LOGIN_HINT: &str = "請執行：omniplay login youtube";
+/// The protocol changed (REQ-YT-065 (3)).
+pub const PROTOCOL_CHANGED: &str = "服務協定改變";
+/// A page with no card (REQ-YT-065 (4)).
+pub const NO_RESULT: &str = "沒有結果";
+/// A network or HTTP error.
+pub const NETWORK_ERROR: &str = "無法連線 YouTube";
+/// The key hint under a failed page.
+pub const RETRY_HINT: &str = "按 F5 重試";
+/// The loading text.
+pub const LOADING: &str = "載入中…";
+/// The hint of the search page before a term is sent.
+pub const SEARCH_HINT: &str = "輸入關鍵字，按 Enter 搜尋 YouTube";
+
+/// One video of a card or a search row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YtCard {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    /// 0: no length (a live video): no badge.
+    pub length_secs: u64,
+    pub thumbnail: String,
+    /// The text of the answer, as it is (`12 萬次觀看`). None: the answer has none.
+    pub views: Option<String>,
+    /// The text of the answer (`3 天前`).
+    pub published: Option<String>,
+    /// The description summary of a search row.
+    pub summary: Option<String>,
+}
+
+impl From<yc::Card> for YtCard {
+    fn from(c: yc::Card) -> YtCard {
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: None, published: None, summary: None }
+    }
+}
+
+/// One playlist of the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YtPlaylist {
+    pub id: String,
+    pub title: String,
+    pub count: u64,
+    /// None: the answer has no picture; the box stays grey.
+    pub thumbnail: Option<String>,
+}
+
+/// The cards of a page and the token of the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub cards: Vec<YtCard>,
+    pub next: Option<Continuation>,
+}
+
+impl From<yc::CardPage> for Page {
+    fn from(p: yc::CardPage) -> Page {
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next }
+    }
+}
+
+/// What the pages ask for. The calls block: they run on a worker thread.
+pub trait YtSource: Send + Sync {
+    fn home(&self) -> Res<Page>;
+    fn subscriptions(&self) -> Res<Page>;
+    fn playlists(&self) -> Res<Vec<YtPlaylist>>;
+    fn playlist(&self, id: &str) -> Res<Page>;
+    fn search(&self, term: &str) -> Res<Page>;
+    /// The next page of a page that gave `next`.
+    fn more(&self, next: &Continuation) -> Res<Page>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The real source
+
+/// `youtube_catalog::Catalog` with the login cookie of `omniplay login youtube`.
+///
+/// No cookie file: `Error::NotLoggedIn` at once, no helper run and no request (REQ-YT-065 (1)).
+/// The catalog is made again when the cookie text changed (a login while the window runs).
+pub struct RealYt {
+    cookie_file: PathBuf,
+    helper: PathBuf,
+    client_version: Option<String>,
+    cur: Mutex<Option<(String, Arc<yc::Catalog>)>>,
+}
+
+/// The variable that gives `clientVersion` until the page engine reads it from `ytcfg`
+/// (research 2.4; `youtube_catalog::Config::client_version`).
+pub const CLIENT_VERSION_ENV: &str = "OMNIPLAY_YT_CLIENT_VERSION";
+
+impl RealYt {
+    pub fn production() -> RealYt {
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), client_version: std::env::var(CLIENT_VERSION_ENV).ok().filter(|v| !v.trim().is_empty()), cur: Mutex::new(None) }
+    }
+
+    /// For tests: the files and the version are given.
+    pub fn with(cookie_file: PathBuf, helper: PathBuf, client_version: Option<String>) -> RealYt {
+        RealYt { cookie_file, helper, client_version, cur: Mutex::new(None) }
+    }
+
+    fn catalog(&self) -> Res<Arc<yc::Catalog>> {
+        let cookie = std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or(Error::NotLoggedIn)?;
+        let version = self.client_version.clone().ok_or_else(|| Error::ProtocolChanged("clientVersion".into()))?;
+        let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((c, cat)) = cur.as_ref()
+            && *c == cookie
+        {
+            return Ok(cat.clone());
+        }
+        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), client_version: version, helper: self.helper.clone(), cookie: Some(cookie.clone()) };
+        let cat = Arc::new(yc::Catalog::new(cfg));
+        *cur = Some((cookie, cat.clone()));
+        Ok(cat)
+    }
+}
+
+impl YtSource for RealYt {
+    fn home(&self) -> Res<Page> {
+        self.catalog()?.home().map(Page::from)
+    }
+    fn subscriptions(&self) -> Res<Page> {
+        self.catalog()?.subscriptions().map(Page::from)
+    }
+    fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+        let l = self.catalog()?.playlists()?;
+        Ok(l.into_iter().map(|p| YtPlaylist { id: p.id, title: p.title, count: p.count, thumbnail: None }).collect())
+    }
+    fn playlist(&self, id: &str) -> Res<Page> {
+        self.catalog()?.playlist(id).map(Page::from)
+    }
+    fn search(&self, term: &str) -> Res<Page> {
+        self.catalog()?.search(term).map(Page::from)
+    }
+    fn more(&self, next: &Continuation) -> Res<Page> {
+        let cat = self.catalog()?;
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()) };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fake source
+
+/// The variable that makes every call of the fake fail: `notlogged`, `notinstalled`, `protocol`,
+/// `network`, or `empty` (every page has no card).
+pub const FAKE_STATE_ENV: &str = "NFVIEW_FAKE_YT_STATE";
+/// The home file of the fake (`FakeYt::load` needs it).
+pub const FAKE_HOME: &str = "youtube-home.json";
+
+/// The files `youtube-*.json` of a `--fake` directory:
+/// - `youtube-home.json`, `youtube-subscriptions.json`, `youtube-search.json`,
+///   `youtube-playlist-<id>.json`: `{"cards": [card, ...], "next": "<token>"}`.
+/// - `youtube-more-<token>.json`: the same, the page that `next` asks for.
+/// - `youtube-playlists.json`: `{"playlists": [{"id", "title", "count", "thumbnail"}, ...]}`.
+///
+/// A card: `id`, `title`, `channel`, `length` (seconds), `thumbnail` (a file of the directory),
+/// and `views`, `published`, `summary` when the answer has them. A card without `id`, `title` or
+/// `thumbnail` is dropped; a file whose cards are all dropped is a changed protocol.
+pub struct FakeYt {
+    dir: PathBuf,
+    state: Option<String>,
+}
+
+impl FakeYt {
+    /// None: the directory has no `youtube-home.json` (the window has no YouTube tab).
+    pub fn load(dir: &Path) -> Option<FakeYt> {
+        dir.join(FAKE_HOME).is_file().then(|| FakeYt { dir: dir.to_path_buf(), state: std::env::var(FAKE_STATE_ENV).ok().filter(|s| !s.is_empty()) })
+    }
+
+    pub fn with_state(mut self, state: Option<&str>) -> FakeYt {
+        self.state = state.map(str::to_string);
+        self
+    }
+
+    fn gate(&self) -> Res<bool> {
+        match self.state.as_deref() {
+            Some("notlogged") => Err(Error::NotLoggedIn),
+            Some("notinstalled") => Err(Error::NotInstalled),
+            Some("protocol") => Err(Error::ProtocolChanged("fake".into())),
+            Some("network") => Err(Error::Network),
+            Some("empty") => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    fn read(&self, name: &str) -> Res<serde_json::Value> {
+        let text = std::fs::read_to_string(self.dir.join(name)).map_err(|_| Error::ProtocolChanged(name.to_string()))?;
+        serde_json::from_str(&text).map_err(|_| Error::ProtocolChanged(name.to_string()))
+    }
+
+    fn image(&self, path: &str) -> String {
+        if path.contains("://") { path.to_string() } else { self.dir.join(path).to_string_lossy().into_owned() }
+    }
+
+    fn page(&self, name: &str) -> Res<Page> {
+        if self.gate()? {
+            return Ok(Page { cards: Vec::new(), next: None });
+        }
+        let v = self.read(name)?;
+        let list = v.get("cards").and_then(|c| c.as_array()).ok_or_else(|| Error::ProtocolChanged("cards".into()))?;
+        let text = |c: &serde_json::Value, k: &str| c.get(k).and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
+        let cards: Vec<YtCard> = list
+            .iter()
+            .filter_map(|c| {
+                Some(YtCard {
+                    video_id: text(c, "id")?,
+                    title: text(c, "title")?,
+                    channel: text(c, "channel").unwrap_or_default(),
+                    length_secs: c.get("length").and_then(|n| n.as_u64()).unwrap_or(0),
+                    thumbnail: self.image(&text(c, "thumbnail")?),
+                    views: text(c, "views"),
+                    published: text(c, "published"),
+                    summary: text(c, "summary"),
+                })
+            })
+            .collect();
+        if !list.is_empty() && cards.is_empty() {
+            return Err(Error::ProtocolChanged("videoId".into()));
+        }
+        let dropped = list.len() - cards.len();
+        if dropped > 0 {
+            eprintln!("[browse] youtube fake dropped={dropped}");
+        }
+        let next = text(&v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
+        Ok(Page { cards, next })
+    }
+}
+
+impl YtSource for FakeYt {
+    fn home(&self) -> Res<Page> {
+        self.page(FAKE_HOME)
+    }
+    fn subscriptions(&self) -> Res<Page> {
+        self.page("youtube-subscriptions.json")
+    }
+    fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+        if self.gate()? {
+            return Ok(Vec::new());
+        }
+        let v = self.read("youtube-playlists.json")?;
+        let list = v.get("playlists").and_then(|c| c.as_array()).ok_or_else(|| Error::ProtocolChanged("playlists".into()))?;
+        Ok(list
+            .iter()
+            .filter_map(|p| {
+                let text = |k: &str| p.get(k).and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
+                Some(YtPlaylist { id: text("id")?, title: text("title")?, count: p.get("count").and_then(|n| n.as_u64()).unwrap_or(0), thumbnail: text("thumbnail").map(|t| self.image(&t)) })
+            })
+            .collect())
+    }
+    fn playlist(&self, id: &str) -> Res<Page> {
+        let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !safe {
+            return Err(Error::ProtocolChanged("playlist id".into()));
+        }
+        self.page(&format!("youtube-playlist-{id}.json"))
+    }
+    fn search(&self, _term: &str) -> Res<Page> {
+        self.page("youtube-search.json")
+    }
+    fn more(&self, next: &Continuation) -> Res<Page> {
+        let safe = next.token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !safe {
+            return Err(Error::ProtocolChanged("continuation".into()));
+        }
+        self.page(&format!("youtube-more-{}.json", next.token))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// State
+
+/// A page of the window.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Sec {
+    Home,
+    Subs,
+    Playlists,
+    /// One playlist (its id).
+    Playlist(String),
+    Search,
+}
+
+impl Sec {
+    fn name(&self) -> &'static str {
+        match self {
+            Sec::Home => "home",
+            Sec::Subs => "subscriptions",
+            Sec::Playlists => "playlists",
+            Sec::Playlist(_) => "playlist",
+            Sec::Search => "search",
+        }
+    }
+}
+
+/// The items of the left list, in order (REQ-YT-061).
+pub const NAV: [(Sec, &str); 3] = [(Sec::Home, "首頁"), (Sec::Subs, "訂閱"), (Sec::Playlists, "播放清單")];
+
+/// Why a page shows a text instead of cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fail {
+    NotLoggedIn,
+    NotInstalled,
+    Protocol,
+    Network,
+}
+
+impl Fail {
+    pub fn of(e: &Error) -> Fail {
+        match e {
+            Error::NotLoggedIn => Fail::NotLoggedIn,
+            Error::NotInstalled => Fail::NotInstalled,
+            Error::ProtocolChanged(_) => Fail::Protocol,
+            Error::Network | Error::Http(_) => Fail::Network,
+        }
+    }
+
+    /// The text and the line under it.
+    pub fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Fail::NotLoggedIn => (NOT_LOGGED_IN, LOGIN_HINT),
+            Fail::NotInstalled => (yc::NOT_INSTALLED_MSG, ""),
+            Fail::Protocol => (PROTOCOL_CHANGED, RETRY_HINT),
+            Fail::Network => (NETWORK_ERROR, RETRY_HINT),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fail::NotLoggedIn => "not-logged-in",
+            Fail::NotInstalled => "not-installed",
+            Fail::Protocol => "protocol-changed",
+            Fail::Network => "network",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    Loading,
+    Ready,
+    Failed(Fail),
+}
+
+#[derive(Debug)]
+struct SecState {
+    load: Load,
+    rev: u64,
+    cards: Vec<YtCard>,
+    lists: Vec<YtPlaylist>,
+    next: Option<Continuation>,
+    /// The next page is on its way.
+    more: bool,
+    /// The next page failed: it is asked for again with F5 only.
+    more_failed: bool,
+    focus: usize,
+    scroll: f32,
+    /// The focused item comes into view at the next draw.
+    reveal: bool,
+}
+
+impl SecState {
+    fn new(rev: u64) -> SecState {
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
+    }
+
+    fn len(&self, sec: &Sec) -> usize {
+        if *sec == Sec::Playlists { self.lists.len() } else { self.cards.len() }
+    }
+}
+
+/// Where the keyboard focus is (the top bar is the model's: `Focus::Nav`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// An item of the left list.
+    Nav(usize),
+    /// An item of the main area (`SecState::focus`).
+    Grid,
+}
+
+/// The keys of the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Esc,
+    Retry,
+    Search,
+}
+
+/// What a key did that the window has to act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOut {
+    None,
+    /// `↑` from the first line: the focus goes to the top bar.
+    Bar,
+}
+
+enum Data {
+    Page(Page),
+    Lists(Vec<YtPlaylist>),
+}
+
+struct Reply {
+    sec: Sec,
+    rev: u64,
+    more: bool,
+    res: Res<Data>,
+}
+
+/// The geometry of a card grid in a main area `main_w` wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub cols: usize,
+    pub card_w: f32,
+    pub thumb_h: f32,
+    pub row_h: f32,
+}
+
+pub fn metrics(main_w: f32) -> Metrics {
+    let room = (main_w - 2.0 * st::PAD).max(st::CARD_MIN_W);
+    let cols = (((room + st::GAP) / (st::CARD_MIN_W + st::GAP)).floor() as usize).max(1);
+    let card_w = ((room - st::GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+    let thumb_h = (card_w * 9.0 / 16.0).round();
+    Metrics { cols, card_w, thumb_h, row_h: thumb_h + st::TEXT_H + st::ROW_GAP }
+}
+
+/// The height of a search row (the picture is 16:9).
+pub fn search_row_h() -> f32 {
+    (st::SEARCH_THUMB_W * 9.0 / 16.0).round() + st::SEARCH_ROW_GAP
+}
+
+/// `3:07`, `1:02:03`.
+pub fn length_text(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// The views and the age of a card, as the answer wrote them, joined by ` · `. None: the answer
+/// has neither (REQ-YT-062).
+pub fn stats_text(c: &YtCard) -> Option<String> {
+    let parts: Vec<&str> = [c.views.as_deref(), c.published.as_deref()].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The window state of the YouTube pages.
+pub struct Yt {
+    source: Arc<dyn YtSource>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
+    pub cur: Sec,
+    secs: HashMap<Sec, SecState>,
+    /// The pages that `Esc` goes back to (a playlist: its list; the search: where it came from).
+    back: Vec<Sec>,
+    pub zone: Zone,
+    rev: u64,
+    /// The search field has the keyboard.
+    pub editing: bool,
+    pub query: String,
+    /// The size of the area of the last draw.
+    view: Vec2,
+    pub logs: Vec<String>,
+    /// The video of a card that was opened: the window asks for the watch page (Y-UI-WATCH).
+    pub opened: Option<String>,
+    /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
+    pub layout_line: Option<String>,
+    /// The top bar has the keyboard focus (the model's `Focus::Nav`): no ring in the pages.
+    pub bar_focus: bool,
+    /// A key moved the focus (no ring before it, as the home page, REQ-STY-010); a click clears it.
+    pub keyed: bool,
+    threads: bool,
+}
+
+impl Yt {
+    pub fn new(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>) -> Yt {
+        let (tx, rx) = channel();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, layout_line: None, bar_focus: false, keyed: false, threads: true }
+    }
+
+    /// Tests: requests run on the calling thread (`poll` then has the reply at once).
+    #[cfg(test)]
+    pub fn sync(mut self) -> Yt {
+        self.threads = false;
+        self
+    }
+
+    fn log(&mut self, msg: String) {
+        self.logs.push(msg);
+    }
+
+    /// The tab was opened: the page shown last stays; the first time it is 首頁.
+    pub fn enter(&mut self) {
+        self.log("youtube open".into());
+        self.show(self.cur.clone());
+    }
+
+    /// The nav index of the page shown (the playlist and its list share 播放清單).
+    pub fn nav_index(&self) -> Option<usize> {
+        match self.cur {
+            Sec::Home => Some(0),
+            Sec::Subs => Some(1),
+            Sec::Playlists | Sec::Playlist(_) => Some(2),
+            Sec::Search => None,
+        }
+    }
+
+    pub fn load_of(&self, sec: &Sec) -> Option<Load> {
+        self.secs.get(sec).map(|s| s.load)
+    }
+
+    pub fn cards_of(&self, sec: &Sec) -> &[YtCard] {
+        self.secs.get(sec).map_or(&[], |s| &s.cards)
+    }
+
+    pub fn lists_of(&self, sec: &Sec) -> &[YtPlaylist] {
+        self.secs.get(sec).map_or(&[], |s| &s.lists)
+    }
+
+    pub fn focus_of(&self, sec: &Sec) -> usize {
+        self.secs.get(sec).map_or(0, |s| s.focus)
+    }
+
+    /// The page shown. A page not asked for yet, or one that failed, is asked for.
+    pub fn show(&mut self, sec: Sec) {
+        let ask = self.secs.get(&sec).is_none_or(|s| matches!(s.load, Load::Failed(_)));
+        self.cur = sec.clone();
+        self.log(format!("youtube page={}", sec.name()));
+        if ask {
+            self.request(sec, false);
+        }
+        self.zone = match self.nav_index() {
+            Some(i) if matches!(self.zone, Zone::Nav(_)) => Zone::Nav(i),
+            _ => self.zone,
+        };
+    }
+
+    /// A pick in the left list: the page, and the way back is the list itself.
+    pub fn pick_nav(&mut self, i: usize) {
+        let Some((sec, _)) = NAV.get(i) else { return };
+        self.back.clear();
+        self.editing = false;
+        self.zone = Zone::Nav(i);
+        self.show(sec.clone());
+    }
+
+    fn next_rev(&mut self) -> u64 {
+        self.rev += 1;
+        self.rev
+    }
+
+    /// Ask for a page, or for its next page (only when the page has the token). The reply is
+    /// `poll`ed.
+    fn request(&mut self, sec: Sec, more: bool) {
+        let rev = self.next_rev();
+        let (rev, next) = if more {
+            let Some(s) = self.secs.get_mut(&sec) else { return };
+            let Some(token) = s.next.clone() else { return };
+            s.more = true;
+            s.more_failed = false;
+            (s.rev, Some(token))
+        } else {
+            self.secs.insert(sec.clone(), SecState::new(rev));
+            (rev, None)
+        };
+        self.log(format!("youtube request page={} more={more}", sec.name()));
+        let (source, tx, wake) = (self.source.clone(), self.tx.clone(), self.wake.clone());
+        let term = self.query.trim().to_string();
+        let sec2 = sec.clone();
+        let work = move || {
+            let res = match (&sec2, &next) {
+                (_, Some(n)) => source.more(n).map(Data::Page),
+                (Sec::Home, _) => source.home().map(Data::Page),
+                (Sec::Subs, _) => source.subscriptions().map(Data::Page),
+                (Sec::Playlists, _) => source.playlists().map(Data::Lists),
+                (Sec::Playlist(id), _) => source.playlist(id).map(Data::Page),
+                (Sec::Search, _) => source.search(&term).map(Data::Page),
+            };
+            let _ = tx.send(Reply { sec: sec2, rev, more, res });
+            wake();
+        };
+        if self.threads {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+    }
+
+    /// Take the replies that came. True: something changed.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(r) = self.rx.try_recv() {
+            let Some(s) = self.secs.get_mut(&r.sec).filter(|s| s.rev == r.rev) else {
+                self.log(format!("youtube reply dropped page={}", r.sec.name()));
+                continue;
+            };
+            changed = true;
+            let line: String;
+            match r.res {
+                Ok(Data::Page(p)) if r.more => {
+                    s.more = false;
+                    // A page with no card ends the list, so a token that gives nothing is not asked again.
+                    s.next = if p.cards.is_empty() { None } else { p.next };
+                    line = format!("youtube reply page={} more=true cards={}", r.sec.name(), p.cards.len());
+                    s.cards.extend(p.cards);
+                }
+                Ok(Data::Page(p)) => {
+                    s.load = Load::Ready;
+                    s.next = p.next;
+                    line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
+                    s.cards = p.cards;
+                }
+                Ok(Data::Lists(l)) => {
+                    s.load = Load::Ready;
+                    line = format!("youtube reply page={} playlists={}", r.sec.name(), l.len());
+                    s.lists = l;
+                }
+                Err(e) if r.more => {
+                    s.more = false;
+                    s.more_failed = true;
+                    line = format!("youtube reply page={} more=true failed={}", r.sec.name(), Fail::of(&e).name());
+                }
+                Err(e) => {
+                    let f = Fail::of(&e);
+                    s.load = Load::Failed(f);
+                    line = format!("youtube reply page={} failed={}", r.sec.name(), f.name());
+                }
+            }
+            self.log(line);
+        }
+        changed
+    }
+
+    /// F5: ask the shown page again, or its next page when only that failed.
+    pub fn retry(&mut self) {
+        let sec = self.cur.clone();
+        if sec == Sec::Search && !self.secs.contains_key(&sec) {
+            return;
+        }
+        match self.secs.get(&sec) {
+            Some(s) if s.more_failed => self.request(sec, true),
+            _ => self.request(sec, false),
+        }
+    }
+
+    // ---- the search ----
+
+    /// `/` or 搜尋 of the top bar: the search page with the field in use. The page before it
+    /// is where `Esc` goes back.
+    pub fn open_search(&mut self) {
+        if self.cur != Sec::Search {
+            self.back.push(self.cur.clone());
+            self.cur = Sec::Search;
+        }
+        self.editing = true;
+        self.zone = Zone::Grid;
+        self.log("youtube page=search field".into());
+    }
+
+    /// `Enter` in the field: search YouTube only (REQ-YT-063). An empty term sends nothing.
+    pub fn submit(&mut self) {
+        let term = self.query.trim().to_string();
+        if term.is_empty() {
+            return;
+        }
+        self.log(format!("youtube search len={}", term.chars().count()));
+        self.editing = false;
+        self.zone = Zone::Grid;
+        self.cur = Sec::Search;
+        self.request(Sec::Search, false);
+    }
+
+    /// Leave the search page (`Esc`): the page it came from.
+    fn close_search(&mut self) {
+        self.editing = false;
+        let to = self.back.pop().unwrap_or(Sec::Home);
+        self.zone = match NAV.iter().position(|(s, _)| *s == to) {
+            Some(i) => Zone::Nav(i),
+            None => Zone::Grid,
+        };
+        self.cur = to;
+        self.log(format!("youtube page={}", self.cur.name()));
+    }
+
+    // ---- keys ----
+
+    fn cols(&self) -> usize {
+        match self.cur {
+            Sec::Search => 1,
+            _ => metrics(self.view.x - st::NAV_W).cols,
+        }
+    }
+
+    /// One key of the pages (not the keys of the top bar, which the window handles).
+    pub fn key(&mut self, k: Key) -> KeyOut {
+        self.keyed = true;
+        if k == Key::Retry {
+            self.retry();
+            return KeyOut::None;
+        }
+        if k == Key::Search {
+            self.open_search();
+            return KeyOut::None;
+        }
+        if self.editing {
+            match k {
+                Key::Enter => self.submit(),
+                Key::Esc => self.close_search(),
+                Key::Down => {
+                    self.editing = false;
+                    self.zone = Zone::Grid;
+                }
+                Key::Up => return KeyOut::Bar,
+                _ => {}
+            }
+            return KeyOut::None;
+        }
+        if k == Key::Esc {
+            match &self.cur {
+                Sec::Search => self.close_search(),
+                Sec::Playlist(_) => {
+                    let to = self.back.pop().unwrap_or(Sec::Playlists);
+                    self.show(to);
+                    self.zone = Zone::Grid;
+                }
+                _ => {}
+            }
+            return KeyOut::None;
+        }
+        match self.zone {
+            Zone::Nav(i) => match k {
+                Key::Up if i == 0 => return KeyOut::Bar,
+                Key::Up => self.zone = Zone::Nav(i - 1),
+                Key::Down => self.zone = Zone::Nav((i + 1).min(NAV.len() - 1)),
+                Key::Enter => self.pick_nav(i),
+                Key::Right => {
+                    // Only onto a page that has an item to stand on.
+                    if self.secs.get(&self.cur).is_some_and(|s| s.load == Load::Ready && s.len(&self.cur) > 0) {
+                        self.zone = Zone::Grid;
+                    }
+                }
+                _ => {}
+            },
+            Zone::Grid => return self.grid_key(k),
+        }
+        KeyOut::None
+    }
+
+    fn grid_key(&mut self, k: Key) -> KeyOut {
+        let cols = self.cols();
+        let cur = self.cur.clone();
+        let nav_i = self.nav_index().unwrap_or(0);
+        let Some(s) = self.secs.get_mut(&cur) else {
+            // No page to stand on: back to the list (or the bar from the search).
+            match k {
+                Key::Up => return KeyOut::Bar,
+                Key::Left if cur != Sec::Search => self.zone = Zone::Nav(nav_i),
+                _ => {}
+            }
+            return KeyOut::None;
+        };
+        let n = s.len(&cur);
+        let at = s.focus.min(n.saturating_sub(1));
+        match k {
+            Key::Left if at % cols == 0 => {
+                if cur != Sec::Search {
+                    self.zone = Zone::Nav(nav_i);
+                }
+            }
+            Key::Left => s.focus = at - 1,
+            Key::Right if at + 1 < n && (at + 1) % cols != 0 => s.focus = at + 1,
+            Key::Right => {}
+            Key::Up if at >= cols => s.focus = at - cols,
+            Key::Up => return KeyOut::Bar,
+            Key::Down if at + cols < n => s.focus = at + cols,
+            Key::Down => {
+                // A short last line: the last item.
+                if at / cols < (n.saturating_sub(1)) / cols {
+                    s.focus = n - 1;
+                }
+            }
+            Key::Enter => {
+                self.activate(at);
+                return KeyOut::None;
+            }
+            _ => {}
+        }
+        s.reveal = true;
+        KeyOut::None
+    }
+
+    /// `Enter` or a click on item `i` of the main area.
+    pub fn activate(&mut self, i: usize) {
+        match self.cur.clone() {
+            Sec::Playlists => {
+                let Some(p) = self.secs.get(&Sec::Playlists).and_then(|s| s.lists.get(i)).cloned() else { return };
+                self.back.push(Sec::Playlists);
+                self.log("youtube playlist open".into());
+                self.show(Sec::Playlist(p.id));
+                self.zone = Zone::Grid;
+            }
+            cur => {
+                let Some(c) = self.secs.get(&cur).and_then(|s| s.cards.get(i)) else { return };
+                let id = c.video_id.clone();
+                self.log(format!("youtube open video={id}"));
+                self.opened = Some(id);
+            }
+        }
+    }
+
+    /// The shown page is scrolled down: the top bar is black, not shaded (REQ-STY-002).
+    pub fn scrolled(&self) -> bool {
+        self.secs.get(&self.cur).is_some_and(|s| s.scroll > 0.0)
+    }
+
+    /// The wheel: `dy` points (positive: the page moves up, as the finger).
+    pub fn wheel(&mut self, dy: f32) {
+        if let Some(s) = self.secs.get_mut(&self.cur) {
+            s.scroll -= dy;
+        }
+    }
+
+    // ---- the text of a page ----
+
+    /// The heading of the shown page.
+    pub fn heading(&self) -> String {
+        match &self.cur {
+            Sec::Home => "推薦影片".into(),
+            Sec::Subs => "訂閱的最新影片".into(),
+            Sec::Playlists => "播放清單".into(),
+            Sec::Playlist(id) => self.secs.get(&Sec::Playlists).and_then(|s| s.lists.iter().find(|p| p.id == *id)).map_or_else(|| "播放清單".into(), |p| p.title.clone()),
+            Sec::Search => "搜尋結果".into(),
+        }
+    }
+
+    /// The status of the shown page: Some(text, hint) when no card is shown.
+    pub fn status(&self) -> Option<(&'static str, &'static str)> {
+        let Some(s) = self.secs.get(&self.cur) else {
+            return (self.cur == Sec::Search).then_some((SEARCH_HINT, ""));
+        };
+        match s.load {
+            Load::Loading => Some((LOADING, "")),
+            Load::Failed(f) => Some(f.text()),
+            Load::Ready if s.len(&self.cur) == 0 => Some((NO_RESULT, "")),
+            Load::Ready => None,
+        }
+    }
+
+    // ---- drawing ----
+
+    /// Draw the pages in `area` (under the top bar) and apply the clicks. `tex` gives the texture
+    /// of a picture (`id` is a stable key of it, then its address), or None while it loads.
+    pub fn draw(&mut self, ui: &mut egui::Ui, area: Rect, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
+        self.view = area.size();
+        let ctx = ui.ctx().clone();
+        let p = ui.painter_at(area);
+        // The left list.
+        let nav = Rect::from_min_size(area.min, Vec2::new(st::NAV_W, area.height()));
+        p.rect_filled(nav, 0.0, st::NAV_BG);
+        let shown = self.nav_index();
+        let mut pick = None;
+        for (i, (_, label)) in NAV.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(nav.left() + st::NAV_PAD, nav.top() + st::NAV_PAD + i as f32 * (st::NAV_ITEM_H + 4.0)), Vec2::new(nav.width() - 2.0 * st::NAV_PAD, st::NAV_ITEM_H));
+            let resp = ui.interact(r, egui::Id::unique(("yt-nav", i)), Sense::click());
+            let on = shown == Some(i);
+            if on {
+                p.rect_filled(r, st::NAV_RADIUS, st::NAV_SELECTED);
+            } else if resp.hovered() {
+                p.rect_filled(r, st::NAV_RADIUS, st::NAV_HOVER);
+            }
+            p.text(Pos2::new(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, *label, FontId::proportional(st::FONT_NAV), if on || resp.hovered() { Color32::WHITE } else { st::NAV_TEXT });
+            if self.zone == Zone::Nav(i) && self.cur_focus_visible() {
+                browse_home::focus_ring(&p, r, st::NAV_RADIUS);
+            }
+            if resp.clicked() {
+                pick = Some(i);
+            }
+        }
+        if let Some(i) = pick {
+            self.keyed = false;
+            self.pick_nav(i);
+        }
+        // The main area.
+        let main = Rect::from_min_max(Pos2::new(nav.right(), area.top()), area.max);
+        let mp = ui.painter_at(main);
+        self.draw_main(ui, &ctx, main, &mp, tex);
+    }
+
+    /// The list has the keyboard focus ring (no ring while the bar has the focus).
+    fn cur_focus_visible(&self) -> bool {
+        self.keyed && !self.bar_focus && !self.editing
+    }
+}
+
+/// Paint `text` at `pos`, wrapped at `width`, at most `rows` rows with an ellipsis. Returns the
+/// height used.
+#[allow(clippy::too_many_arguments)]
+fn paint_text(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, size: f32, color: Color32, width: f32, rows: usize) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), color, width);
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let h = g.size().y;
+    p.galley(pos, g, color);
+    h
+}
+
+/// A badge (length or count) at the bottom right of picture `thumb`.
+fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
+    let g = p.layout_no_wrap(text.to_string(), FontId::proportional(st::FONT_BADGE), Color32::WHITE);
+    let size = g.size() + Vec2::new(2.0 * st::BADGE_PAD_X, 2.0 * st::BADGE_PAD_Y);
+    let r = Rect::from_min_size(Pos2::new(thumb.right() - st::BADGE_EDGE - size.x, thumb.bottom() - st::BADGE_EDGE - size.y), size);
+    p.rect_filled(r, st::BADGE_RADIUS, st::BADGE_BG);
+    p.galley(r.min + Vec2::new(st::BADGE_PAD_X, st::BADGE_PAD_Y), g, Color32::WHITE);
+}
+
+/// The picture box: the texture, or a grey box while it loads.
+fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
+    match tex {
+        Some(t) => browse_home::rounded_image(p, t, r, st::RADIUS),
+        None => {
+            p.rect_filled(r, st::RADIUS, st::THUMB_BG);
+        }
+    }
+}
+
+impl Yt {
+    fn draw_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, main: Rect, p: &egui::Painter, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
+        let cur = self.cur.clone();
+        if cur == Sec::Search {
+            self.draw_field(ui, main);
+        } else {
+            p.text(Pos2::new(main.left() + st::PAD, main.top() + st::HEAD_H / 2.0), Align2::LEFT_CENTER, self.heading(), FontId::proportional(st::FONT_HEAD), Color32::WHITE);
+        }
+        let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
+        if let Some((text, hint)) = self.status() {
+            let c = body.center();
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT { st::TEXT_DIM } else { Color32::WHITE };
+            p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
+            if !hint.is_empty() {
+                p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+            }
+            self.layout_line = Some(format!("[ui] layout youtube page={} status={}", cur.name(), text));
+            return;
+        }
+        let bp = ui.painter_at(body);
+        let search = cur == Sec::Search;
+        let lists = cur == Sec::Playlists;
+        let mt = metrics(main.width());
+        let (cols, row_h) = if search { (1, search_row_h()) } else { (mt.cols, mt.row_h) };
+        let bar = self.bar_focus;
+        let editing = self.editing;
+        let ring = self.zone == Zone::Grid && self.keyed && !editing && !bar;
+        let view_h = body.height();
+        let Some(s) = self.secs.get_mut(&cur) else { return };
+        let n = s.len(&cur);
+        s.focus = s.focus.min(n.saturating_sub(1));
+        let rows = n.div_ceil(cols);
+        let content_h = rows as f32 * row_h + st::BOTTOM_PAD;
+        let max = (content_h - view_h).max(0.0);
+        if s.reveal {
+            s.reveal = false;
+            let top = (s.focus / cols) as f32 * row_h;
+            let bottom = top + row_h - st::ROW_GAP;
+            if top < s.scroll {
+                s.scroll = top;
+            } else if bottom > s.scroll + view_h {
+                s.scroll = bottom - view_h + st::BOTTOM_PAD / 2.0;
+            }
+        }
+        s.scroll = s.scroll.clamp(0.0, max);
+        let (scroll, focus) = (s.scroll, s.focus);
+        let first = (scroll / row_h).floor() as usize;
+        let last = (((scroll + view_h) / row_h).ceil() as usize).min(rows);
+        let mut clicked = None;
+        for row in first..last {
+            for col in 0..cols {
+                let i = row * cols + col;
+                if i >= n {
+                    break;
+                }
+                let (x, y) = if search { (main.left() + st::PAD, body.top() - scroll + row as f32 * row_h) } else { (main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), body.top() - scroll + row as f32 * row_h) };
+                let hit;
+                let thumb;
+                if search {
+                    let c = &s.cards[i];
+                    thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(st::SEARCH_THUMB_W, (st::SEARCH_THUMB_W * 9.0 / 16.0).round()));
+                    hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new((main.width() - 2.0 * st::PAD).max(0.0), thumb.height()));
+                    picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
+                    if c.length_secs > 0 {
+                        badge(&bp, thumb, &length_text(c.length_secs));
+                    }
+                    let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
+                    let mut ty = y + 2.0;
+                    ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
+                    let meta = [Some(c.channel.clone()).filter(|c| !c.is_empty()), stats_text(c)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                    if !meta.is_empty() {
+                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), &meta, st::FONT_META, st::TEXT_DIM, tw, 1) + 6.0;
+                    }
+                    if let Some(sum) = &c.summary {
+                        paint_text(ui, &bp, Pos2::new(tx, ty), sum, st::FONT_META, st::TEXT_DIM, tw, 2);
+                    }
+                } else if lists {
+                    let l = &s.lists[i];
+                    thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
+                    hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h + st::TEXT_H - 40.0));
+                    picture(&bp, thumb, l.thumbnail.as_ref().and_then(|u| tex(ctx, &format!("pl:{}", l.id), u)));
+                    badge(&bp, thumb, &format!("{} 部影片", l.count));
+                    paint_text(ui, &bp, Pos2::new(x, y + mt.thumb_h + st::TEXT_TOP), &l.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
+                } else {
+                    let c = &s.cards[i];
+                    thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
+                    hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h + st::TEXT_H - 8.0));
+                    picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
+                    if c.length_secs > 0 {
+                        badge(&bp, thumb, &length_text(c.length_secs));
+                    }
+                    let mut ty = y + mt.thumb_h + st::TEXT_TOP;
+                    let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
+                    ty += h.max(st::TITLE_LINE_H) + 3.0;
+                    if !c.channel.is_empty() {
+                        paint_text(ui, &bp, Pos2::new(x, ty), &c.channel, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
+                    }
+                    ty += st::META_LINE_H;
+                    if let Some(t) = stats_text(c) {
+                        paint_text(ui, &bp, Pos2::new(x, ty), &t, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
+                    }
+                }
+                let vis = hit.intersect(body);
+                if vis.is_positive() {
+                    let resp = ui.interact(vis, egui::Id::unique(("yt-item", cur.name(), i)), Sense::click());
+                    if resp.hovered() {
+                        bp.rect_stroke(thumb, st::RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
+                    }
+                    if resp.clicked() {
+                        clicked = Some(i);
+                    }
+                }
+                if ring && i == focus {
+                    browse_home::focus_ring(&bp, thumb, st::RADIUS);
+                }
+            }
+        }
+        // The end of the page is near: the next page (REQ-YT-062).
+        let more = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && scroll + view_h + st::MORE_ROWS * row_h >= content_h;
+        if s.more {
+            bp.text(Pos2::new(body.center().x, body.bottom() - 18.0), Align2::CENTER_CENTER, LOADING, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+        }
+        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, scroll));
+        if more {
+            self.request(cur.clone(), true);
+        }
+        if let Some(i) = clicked {
+            self.keyed = false;
+            self.editing = false;
+            self.zone = Zone::Grid;
+            if let Some(s) = self.secs.get_mut(&cur) {
+                s.focus = i;
+            }
+            self.activate(i);
+        }
+    }
+
+    /// The search field in the heading line of the search page.
+    fn draw_field(&mut self, ui: &mut egui::Ui, main: Rect) {
+        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
+        let r = Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H));
+        ui.painter().rect_filled(r, st::NAV_RADIUS, st::SEARCH_BG);
+        if self.editing {
+            ui.painter().rect_stroke(r, st::NAV_RADIUS, Stroke::new(1.0, st::NAV_TEXT), StrokeKind::Inside);
+        }
+        let edit = egui::TextEdit::singleline(&mut self.query)
+            .hint_text("搜尋 YouTube")
+            .font(FontId::proportional(st::FONT_SEARCH))
+            .char_limit(200)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::symmetric(14, 9))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(w);
+        let resp = ui.put(r, edit);
+        if resp.clicked() {
+            self.editing = true;
+        }
+        if self.editing && !resp.has_focus() {
+            resp.request_focus();
+        } else if !self.editing && resp.has_focus() {
+            resp.surrender_focus();
+        }
+        // A press outside the field ends the typing.
+        let outside = ui.ctx().input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p)));
+        if outside {
+            self.editing = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn fixtures() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")
+    }
+
+    /// The fake with a list of the calls it got.
+    struct Spy {
+        inner: FakeYt,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Spy {
+        fn new(state: Option<&str>) -> Arc<Spy> {
+            Arc::new(Spy { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake").with_state(state), calls: Mutex::new(Vec::new()) })
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn note(&self, s: impl Into<String>) {
+            self.calls.lock().unwrap().push(s.into());
+        }
+    }
+
+    impl YtSource for Spy {
+        fn home(&self) -> Res<Page> {
+            self.note("home");
+            self.inner.home()
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.note("subscriptions");
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.note("playlists");
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.note(format!("playlist:{id}"));
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.note("search");
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.note(format!("more:{}", next.token));
+            self.inner.more(next)
+        }
+    }
+
+    fn yt(state: Option<&str>) -> (Yt, Arc<Spy>) {
+        let spy = Spy::new(state);
+        let mut y = Yt::new(spy.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        (y, spy)
+    }
+
+    fn ids(y: &Yt, sec: &Sec) -> Vec<String> {
+        y.cards_of(sec).iter().map(|c| c.video_id.clone()).collect()
+    }
+
+    #[test]
+    fn home_cards_keep_the_order_and_the_fields() {
+        let (y, spy) = yt(None);
+        assert_eq!(spy.calls(), ["home"]);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        // 12 cards; the one without a thumbnail is dropped, the order is the file's.
+        let want: Vec<String> = (1..=12).map(|n| format!("vid-{n:03}")).collect();
+        assert_eq!(ids(&y, &Sec::Home), want);
+        let c = &y.cards_of(&Sec::Home)[0];
+        assert_eq!((c.title.as_str(), c.channel.as_str(), c.length_secs > 0), ("三十分鐘做完的夜市小吃", "夜市料理研究室", true));
+        assert!(c.thumbnail.ends_with("backdrops/b1.png") && c.thumbnail.starts_with('/'), "a file of the directory");
+    }
+
+    /// REQ-YT-062: views and age follow the answer; a card without them shows neither.
+    #[test]
+    fn views_and_age_only_when_the_answer_has_them() {
+        let (y, _) = yt(None);
+        let cards = y.cards_of(&Sec::Home);
+        assert_eq!(stats_text(&cards[0]).as_deref(), Some("90 萬次觀看 · 2 天前"));
+        // Every 4th card has none (`n % 4 == 3`).
+        let bare = cards.iter().find(|c| c.video_id == "vid-003").unwrap();
+        assert_eq!((bare.views.clone(), bare.published.clone(), stats_text(bare)), (None, None, None));
+        let only_age = YtCard { published: Some("昨天".into()), ..bare.clone() };
+        assert_eq!(stats_text(&only_age).as_deref(), Some("昨天"));
+        assert_eq!(stats_text(&YtCard { views: Some("1 次觀看".into()), ..bare.clone() }).as_deref(), Some("1 次觀看"));
+    }
+
+    #[test]
+    fn length_text_forms() {
+        assert_eq!([length_text(7), length_text(187), length_text(3723), length_text(36000)], ["0:07", "3:07", "1:02:03", "10:00:00"]);
+    }
+
+    /// REQ-YT-062: the next page is asked for with the token, and only when there is one.
+    #[test]
+    fn next_page_needs_a_token() {
+        let (mut y, spy) = yt(None);
+        y.request(Sec::Home, true);
+        y.poll();
+        assert_eq!(spy.calls(), ["home", "more:home2"]);
+        assert_eq!(ids(&y, &Sec::Home).len(), 20);
+        assert_eq!(ids(&y, &Sec::Home)[12], "vid-013", "the new cards come after the first page");
+        // The last page has no token: no request.
+        y.request(Sec::Home, true);
+        y.poll();
+        assert_eq!(spy.calls(), ["home", "more:home2"]);
+        // Same for a page that was never loaded.
+        y.request(Sec::Subs, true);
+        assert_eq!(spy.calls().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_next_page_keeps_the_cards_and_waits_for_f5() {
+        struct Flaky(FakeYt);
+        impl YtSource for Flaky {
+            fn home(&self) -> Res<Page> {
+                self.0.home()
+            }
+            fn subscriptions(&self) -> Res<Page> {
+                self.0.subscriptions()
+            }
+            fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+                self.0.playlists()
+            }
+            fn playlist(&self, id: &str) -> Res<Page> {
+                self.0.playlist(id)
+            }
+            fn search(&self, t: &str) -> Res<Page> {
+                self.0.search(t)
+            }
+            fn more(&self, _: &Continuation) -> Res<Page> {
+                Err(Error::Network)
+            }
+        }
+        let mut y = Yt::new(Arc::new(Flaky(FakeYt::load(&fixtures()).unwrap())), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        y.request(Sec::Home, true);
+        y.poll();
+        assert_eq!((y.load_of(&Sec::Home), y.cards_of(&Sec::Home).len()), (Some(Load::Ready), 12));
+        assert!(y.secs[&Sec::Home].more_failed && !y.secs[&Sec::Home].more);
+    }
+
+    /// REQ-YT-061 and 064: the three items, each with its own request.
+    #[test]
+    fn the_three_pages_and_a_playlist() {
+        let (mut y, spy) = yt(None);
+        y.pick_nav(1);
+        y.poll();
+        assert_eq!((y.cur.clone(), y.heading()), (Sec::Subs, "訂閱的最新影片".to_string()));
+        assert_eq!(y.cards_of(&Sec::Subs).len(), 10);
+        y.pick_nav(2);
+        y.poll();
+        let lists = y.lists_of(&Sec::Playlists);
+        assert_eq!(lists.iter().map(|l| (l.title.as_str(), l.count)).collect::<Vec<_>>(), [("週末單車路線", 8), ("夜市料理", 5), ("稍後再看的長片單：從山城到海邊的所有記錄", 12), ("Quiet Lab", 3)]);
+        assert!(lists[2].thumbnail.is_none() && lists[0].thumbnail.is_some());
+        // A pick opens the playlist: one `browse` request, the cards of the file.
+        y.activate(0);
+        y.poll();
+        assert_eq!(y.cur, Sec::Playlist("PLfake1".into()));
+        assert_eq!((y.heading(), y.cards_of(&y.cur.clone()).len(), y.nav_index()), ("週末單車路線".to_string(), 8, Some(2)));
+        assert_eq!(spy.calls(), ["home", "subscriptions", "playlists", "playlist:PLfake1"]);
+        // Esc goes back to the list; it is not asked for again.
+        y.key(Key::Esc);
+        assert_eq!(y.cur, Sec::Playlists);
+        assert_eq!(spy.calls().len(), 4);
+        // A page seen before is shown again without a request.
+        y.pick_nav(0);
+        assert_eq!(spy.calls().len(), 4);
+    }
+
+    /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.
+    #[test]
+    fn search_asks_youtube_only() {
+        let (mut y, spy) = yt(None);
+        let before = spy.calls();
+        y.open_search();
+        assert!(y.editing);
+        // An empty term sends nothing.
+        y.key(Key::Enter);
+        assert_eq!(spy.calls(), before);
+        y.query = "單車".into();
+        y.key(Key::Enter);
+        y.poll();
+        assert_eq!(spy.calls()[before.len()..], ["search"]);
+        assert!(!y.logs.iter().any(|l| l.contains("單車")), "the term is not logged");
+        assert!(y.logs.iter().any(|l| l == "youtube search len=2"));
+        let list = ids(&y, &Sec::Search);
+        assert_eq!(list.len(), 10);
+        assert_eq!((list[0].as_str(), y.cards_of(&Sec::Search)[0].summary.is_some(), y.cards_of(&Sec::Search)[4].summary.is_some()), ("vid-100", true, false));
+        // Esc: back to the page before the search.
+        y.key(Key::Esc);
+        assert_eq!(y.cur, Sec::Home);
+    }
+
+    /// REQ-YT-065 (1) to (4) at the page.
+    #[test]
+    fn states_of_a_page() {
+        for (state, want) in [
+            ("notlogged", (NOT_LOGGED_IN, LOGIN_HINT)),
+            ("notinstalled", ("YouTube 元件沒有安裝", "")),
+            ("protocol", (PROTOCOL_CHANGED, RETRY_HINT)),
+            ("network", (NETWORK_ERROR, RETRY_HINT)),
+            ("empty", (NO_RESULT, "")),
+        ] {
+            let (y, _) = yt(Some(state));
+            assert_eq!(y.status(), Some(want), "{state}");
+        }
+        let (y, _) = yt(None);
+        assert_eq!(y.status(), None);
+        // A page that waits for its reply.
+        let spy = Spy::new(None);
+        let mut y = Yt::new(spy, Arc::new(|| {})).sync();
+        y.enter();
+        assert_eq!(y.status(), Some((LOADING, "")));
+    }
+
+    /// F5 asks a failed page again; the reply of an older request is dropped.
+    #[test]
+    fn retry_and_stale_replies() {
+        let (mut y, spy) = yt(Some("network"));
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Failed(Fail::Network)));
+        y.key(Key::Retry);
+        y.poll();
+        assert_eq!(spy.calls(), ["home", "home"]);
+        // Two requests of one page: the first reply is stale.
+        let (mut y, _) = yt(None);
+        y.request(Sec::Home, false);
+        y.request(Sec::Home, false);
+        y.poll();
+        assert_eq!(y.logs.iter().filter(|l| l.starts_with("youtube reply dropped")).count(), 1);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-ytui-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// REQ-YT-065 (1) and (2) at the source: no cookie file is `NotLoggedIn` before any helper or
+    /// request; a cookie and no helper is `NotInstalled`.
+    #[test]
+    fn real_source_states() {
+        let dir = tmp("real");
+        let missing_helper = dir.join("no-such-helper");
+        let none = RealYt::with(dir.join("no-cookie"), missing_helper.clone(), Some("1".into()));
+        assert_eq!(none.home().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.playlists().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.search("x").unwrap_err(), Error::NotLoggedIn);
+        let cookie = dir.join("cookies.txt");
+        std::fs::write(&cookie, "SID=x\n").unwrap();
+        let no_helper = RealYt::with(cookie.clone(), missing_helper, Some("1".into()));
+        assert_eq!(no_helper.home().unwrap_err(), Error::NotInstalled);
+        // No `clientVersion` yet: the protocol is not known.
+        let no_version = RealYt::with(cookie, dir.join("h"), None);
+        assert_eq!(no_version.home().unwrap_err(), Error::ProtocolChanged("clientVersion".into()));
+        assert_eq!(Fail::of(&Error::Http(500)), Fail::Network);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn card_without_a_thumbnail_is_dropped_and_all_dropped_is_a_changed_protocol() {
+        let dir = tmp("drop");
+        std::fs::write(dir.join(FAKE_HOME), r#"{"cards":[{"id":"a","title":"t","thumbnail":"x.png"},{"id":"b","title":"t"}]}"#).unwrap();
+        std::fs::write(dir.join("youtube-subscriptions.json"), r#"{"cards":[{"id":"a"},{"title":"t"}]}"#).unwrap();
+        let f = FakeYt::load(&dir).unwrap();
+        assert_eq!(f.home().unwrap().cards.len(), 1);
+        assert_eq!(f.subscriptions().unwrap_err(), Error::ProtocolChanged("videoId".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_without_the_home_file_has_no_youtube() {
+        let dir = tmp("none");
+        assert!(FakeYt::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grid_metrics() {
+        // 1280 wide window: the main area is 1060.
+        let m = metrics(1060.0);
+        assert_eq!((m.cols, m.card_w, m.thumb_h), (3, 318.0, 179.0));
+        assert_eq!(m.row_h, 179.0 + st::TEXT_H + st::ROW_GAP);
+        // Narrow: one column at least; wide: more columns, cards never narrower than the least.
+        assert_eq!(metrics(200.0).cols, 1);
+        for w in [700.0, 900.0, 1400.0, 1700.0] {
+            let m = metrics(w);
+            assert!(m.card_w >= st::CARD_MIN_W, "{w}");
+            assert!(m.cols as f32 * m.card_w + (m.cols as f32 - 1.0) * st::GAP + 2.0 * st::PAD <= w + 0.5, "{w}");
+        }
+    }
+
+    /// REQ-YT-061: the keys move in the list, `Enter` opens, and the pages follow.
+    #[test]
+    fn keyboard_in_the_list_and_the_grid() {
+        let (mut y, spy) = yt(None);
+        y.zone = Zone::Nav(0);
+        assert_eq!(y.key(Key::Down), KeyOut::None);
+        assert_eq!(y.zone, Zone::Nav(1));
+        y.key(Key::Enter);
+        y.poll();
+        assert_eq!(y.cur, Sec::Subs);
+        y.key(Key::Down);
+        y.key(Key::Down);
+        assert_eq!(y.zone, Zone::Nav(2), "the list stops at its end");
+        y.key(Key::Enter);
+        y.poll();
+        assert_eq!(y.cur, Sec::Playlists);
+        assert_eq!(spy.calls(), ["home", "subscriptions", "playlists"]);
+        // Up from the first item goes to the top bar.
+        y.key(Key::Up);
+        y.key(Key::Up);
+        assert_eq!(y.key(Key::Up), KeyOut::Bar);
+        // The grid of the home page: 2 columns at the default size (780 wide main area).
+        y.pick_nav(0);
+        let cols = y.cols();
+        assert_eq!(cols, 2);
+        y.key(Key::Right);
+        assert_eq!(y.zone, Zone::Grid);
+        y.key(Key::Right);
+        assert_eq!(y.focus_of(&Sec::Home), 1);
+        y.key(Key::Right);
+        assert_eq!(y.focus_of(&Sec::Home), 1, "the right end of a line");
+        y.key(Key::Down);
+        assert_eq!(y.focus_of(&Sec::Home), 3);
+        y.key(Key::Left);
+        y.key(Key::Left);
+        y.key(Key::Left);
+        assert_eq!((y.zone, y.focus_of(&Sec::Home)), (Zone::Nav(0), 2), "the left end goes back to the list");
+        y.zone = Zone::Grid;
+        y.secs.get_mut(&Sec::Home).unwrap().focus = 0;
+        assert_eq!(y.key(Key::Up), KeyOut::Bar);
+        // Enter on a card asks for the watch page, nothing else.
+        y.key(Key::Down);
+        y.key(Key::Enter);
+        assert_eq!(y.opened.as_deref(), Some("vid-003"));
+        assert!(y.logs.iter().any(|l| l == "youtube open video=vid-003"));
+    }
+
+    /// A short last line: `↓` goes to the last item.
+    #[test]
+    fn down_into_a_short_last_line() {
+        let (mut y, _) = yt(None);
+        y.zone = Zone::Grid;
+        y.view = Vec2::new(220.0 + 1060.0, 600.0);
+        assert_eq!(y.cols(), 3);
+        // 12 cards, 3 per line: the last line is full. Remove 1: a line of 2.
+        y.secs.get_mut(&Sec::Home).unwrap().cards.pop();
+        y.secs.get_mut(&Sec::Home).unwrap().focus = 7;
+        y.key(Key::Down);
+        assert_eq!(y.focus_of(&Sec::Home), 10);
+        y.key(Key::Down);
+        assert_eq!(y.focus_of(&Sec::Home), 10, "the last line stays");
+    }
+
+    /// REQ-YT-060: YouTube is not a service of the home; its item is in the bar only while the
+    /// window has the pages.
+    #[test]
+    fn youtube_is_not_a_home_service_and_the_bar_item_needs_the_pages() {
+        use crate::browse_home::Nav;
+        use crate::service::ServiceId;
+        let mut m = crate::browse::Model::new(&[ServiceId::Netflix, ServiceId::Disney], Instant::now());
+        assert!(!m.bar_items().contains(&Nav::YouTube));
+        m.nav.yt = Some(Yt::new(Spy::new(None), Arc::new(|| {})));
+        let items = m.bar_items();
+        let at = items.iter().position(|n| *n == Nav::YouTube).expect("the item");
+        assert_eq!(items[at + 1], Nav::Search, "after the pages, before 搜尋");
+        assert_eq!(Nav::YouTube.label(), "YouTube");
+        assert!(!m.home_services().contains(&ServiceId::YouTube));
+    }
+}

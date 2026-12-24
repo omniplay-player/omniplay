@@ -4,7 +4,7 @@
 - **合併 commit：** `0acdaed4`（0.19.0）。測試報告 `docs/test-reports/UX-NOTIFY.md`。
 - **執行檔：** main `2ba5b655`（包含 `0acdaed4`），用 `git archive` 取出後 build（33064616 bytes）。
 - **日期：** 2026-12-24
-- **判定：** 假資料 PASS。Netflix 實測還沒做，要 Netflix 租約。
+- **判定：** PASS。假資料 PASS。Netflix 實測 PASS（滑鼠操作）。按鍵操作只用假資料驗過，見「Netflix 實測」。
 
 ## 方式
 
@@ -39,4 +39,21 @@
 ## 其他
 
 - 滑鼠開啟的清單關閉後，滑鼠停在卡片上，卡片照常展開（`card details request id=81016`）。這是卡片自己的請求，不是通知的請求。
-- Netflix 實測：用 main 的執行檔開首頁，確認帳號的通知數量、點與清單，點 1 則有片子 id 的通知。不播放。要 Netflix 租約。
+
+## Netflix 實測
+
+- **執行檔：** main `2ba5b655`。
+- **租約：** UX-NOTIFY（Netflix），2026-12-24。執行 2 次 `tools/nflease.py run`，09:35 歸還。不播放。log 寫檔前過濾，沒有截圖。
+
+| 項目 | 結果 | 判定 |
+|---|---|---|
+| 通知資料 | `notify count=8 unread=0`。頂端列有鈴（`shown=…,notify,…`） | PASS |
+| 點 | 8 則都已讀：`dot=false` | PASS |
+| 滑鼠停在鈴上 | 6.000 秒移到鈴上，6.154 秒 `notify open via=hover count=8`。`panel=654,68,400,528 rows=8` | PASS |
+| 點鈴 | `notify open via=click count=8 stay` | PASS |
+| 開清單不送請求 | 開啟到點選之間，log 沒有 `request` 的行 | PASS |
+| 點第 1 則 | `notify click index=0 via=click open=details`，同一刻 `page=details open id=83138194`。詳細頁讀回後 `kind=show`，0.216 秒 `ready` | PASS |
+
+- 第 1 則的 `titleId` 不在 log 裡（log 只印數量），所以不能直接比對 id。詳細頁正常開啟，有 12 集。
+- 第 2 次執行要用按鍵開清單，沒有做成：Disney+ 剛重新登入，記住的設定檔要 PIN，開頭出現 Disney+ 的設定檔選單，按鍵落在選單上。這次執行把 omniplay 記住的 Disney+ 設定檔切到 #3，已回報 lead。按鍵操作只有假資料的結果（上面的 (5)）。
+- 2 次執行都沒有 manifest、license、`E123` 的行。

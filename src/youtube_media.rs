@@ -104,6 +104,7 @@ impl SabrMedia {
             backoff: None,
             idle: 0,
             requests: 0,
+            policy_serial: 0,
             s: [s(cfg.video), s(cfg.audio)],
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers });
@@ -309,6 +310,8 @@ struct State {
     /// Responses in a row without anything new.
     idle: u32,
     requests: u64,
+    /// Serial of the request whose `NextRequestPolicy` or `SabrRedirect` was applied last.
+    policy_serial: u64,
     s: [Stream; 2],
 }
 
@@ -331,6 +334,8 @@ struct Inner {
 /// A request to send.
 struct Req {
     epoch: u64,
+    /// Number of the request (`State::requests`): a newer response's policy wins.
+    serial: u64,
     url: String,
     body: Vec<u8>,
 }
@@ -377,7 +382,7 @@ impl Inner {
             // The request runs on its own thread, so a seek does not wait for the network:
             // the old thread ends at its next chunk and its events are dropped (`apply`).
             let (tx, rx) = mpsc::channel();
-            let (me, r) = (self.clone(), Req { epoch: req.epoch, url: req.url.clone(), body: req.body.clone() });
+            let (me, r) = (self.clone(), Req { epoch: req.epoch, serial: req.serial, url: req.url.clone(), body: req.body.clone() });
             if std::thread::Builder::new().name("sabr-request".into()).spawn(move || drop(tx.send(me.exchange(&r)))).is_err() {
                 self.lock().fatal.get_or_insert("無法開始網路連線，已停止播放。".into());
                 self.cv.notify_all();
@@ -433,7 +438,7 @@ impl Inner {
                 }
                 st.backoff = None;
                 st.requests += 1;
-                return Some(Req { epoch: st.epoch, url: st.url.clone(), body: self.build(&st) });
+                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), body: self.build(&st) });
             }
             st = self.wait(st);
         }
@@ -473,18 +478,19 @@ impl Inner {
             r = r.set(k, v);
         }
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
-        if self.lock().epoch != req.epoch {
-            return Err(Stop::Superseded);
-        }
         let mut rd = resp.into_reader();
         let (mut reader, mut open) = (ResponseReader::new(), HashMap::<u8, Open>::new());
         let (mut chunk, mut news) = (vec![0u8; 64 << 10], 0u32);
+        // After a seek the response is still read to its end: its media is dropped, but its
+        // cookie and redirect belong to the connection, not to the old window.
+        let mut live = true;
         loop {
             {
                 let st = self.lock();
-                if st.epoch != req.epoch || st.closed {
+                if st.closed {
                     return Err(Stop::Superseded);
                 }
+                live = live && st.epoch == req.epoch;
             }
             let n = match rd.read(&mut chunk) {
                 Ok(0) => break,
@@ -492,7 +498,11 @@ impl Inner {
                 Err(e) => return Err(Stop::Transport(seek_index::read_error(&e))),
             };
             for ev in reader.feed(&chunk[..n])? {
-                news += self.apply(ev, req.epoch, &mut open)?;
+                if live {
+                    news += self.apply(ev, req, &mut open)?;
+                } else {
+                    self.apply_policy(ev, req.serial);
+                }
             }
         }
         reader.finish()?;
@@ -510,8 +520,10 @@ impl Inner {
 
     /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
     /// segment or a fragment that a track needed, else 0.
-    fn apply(&self, ev: Event, epoch: u64, open: &mut HashMap<u8, Open>) -> Result<u32, Stop> {
+    fn apply(&self, ev: Event, req: &Req, open: &mut HashMap<u8, Open>) -> Result<u32, Stop> {
+        let epoch = req.epoch;
         if self.lock().epoch != epoch {
+            self.apply_policy(ev, req.serial);
             return Err(Stop::Superseded);
         }
         match ev {
@@ -538,22 +550,7 @@ impl Inner {
                     return self.finish_segment(k, init, num, data, epoch);
                 }
             }
-            Event::NextRequestPolicy(p) => {
-                let mut st = self.lock();
-                if p.playback_cookie.is_some() {
-                    st.cookie = p.playback_cookie;
-                }
-                if let Some(ms) = p.backoff_time_ms.filter(|m| *m > 0) {
-                    st.backoff = Some(Instant::now() + Duration::from_millis(ms as u64));
-                }
-            }
-            Event::SabrRedirect(r) => {
-                let mut st = self.lock();
-                if let Some(u) = r.url {
-                    st.url = u;
-                    eprintln!("[youtube_media] redirect to a new streaming URL");
-                }
-            }
+            ev @ (Event::NextRequestPolicy(_) | Event::SabrRedirect(_)) => self.apply_policy(ev, req.serial),
             Event::FormatInitializationMetadata(m) => {
                 let mime = m.mime_type.as_deref().unwrap_or("?");
                 eprintln!("[youtube_media] format {} init: {mime}", m.format_id.and_then(|f| f.itag).unwrap_or(0));
@@ -578,6 +575,32 @@ impl Inner {
             Event::Skipped { .. } => {}
         }
         Ok(0)
+    }
+
+    /// `NextRequestPolicy` (cookie, back-off) and `SabrRedirect`: used also from a response
+    /// that a seek has ended. An older response does not replace the values of a newer one.
+    fn apply_policy(&self, ev: Event, serial: u64) {
+        let mut st = self.lock();
+        match ev {
+            Event::NextRequestPolicy(p) if serial >= st.policy_serial => {
+                st.policy_serial = serial;
+                if p.playback_cookie.is_some() {
+                    st.cookie = p.playback_cookie;
+                }
+                if let Some(ms) = p.backoff_time_ms.filter(|m| *m > 0) {
+                    st.backoff = Some(Instant::now() + Duration::from_millis(ms as u64));
+                }
+            }
+            Event::SabrRedirect(r) if serial >= st.policy_serial => {
+                st.policy_serial = serial;
+                if let Some(u) = r.url {
+                    st.url = u;
+                    eprintln!("[youtube_media] redirect to a new streaming URL");
+                }
+            }
+            _ => {}
+        }
+        self.cv.notify_all();
     }
 
     /// A segment of track `k` is complete: an init segment (its sidx makes the index), or
@@ -1051,6 +1074,10 @@ mod tests {
         let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
         v.load().unwrap();
         a.load().unwrap();
+        // The redirect is the last part of the first response. `begin` ends that response
+        // for the media, but its redirect still counts; wait for it, so the request after it
+        // is the first one that must use the new URL.
+        wait_for("the redirect of the first response", || m.inner.lock().url.ends_with("/sabr2"));
         v.begin(None);
         a.begin(None);
         for i in 0..3 {

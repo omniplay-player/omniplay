@@ -3460,3 +3460,12 @@ mxl、x1 不裝 GitHub token，不執行 gh 與 `tools/issue.py`，不 push、�
 **決定 198：UI 示意稿用專用的 designer tab（2026-12-25，使用者要求）**
 
 UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designer tab，tab 內用 `/frontend-design:frontend-design` skill 做。版本之間要有實質差異，有 mockup-confirm 表單，做完由 designer 直接 `xdg-open`。寫在 autoflow 第 3.3 節。第 1 個適用的是 UX-MOCKUP-YT。AGENTS.md 的角色表由 coordinator 同步。
+
+**決定 199：YouTube 畫面照 UX-MOCKUP-YT 的確認結果（2026-12-25，使用者送出表單）**
+
+結果檔：`docs/design/confirmations/UX-MOCKUP-YT-20261225-062025.json`（design-314 的 worktree，隨 PR #701 進 main）。
+1. 整體版本：V2 網頁式格狀，各區不混用。
+2. 和合併模式（決定 188）的關係：M2，YouTube 是獨立分頁，不進 Netflix 與 Disney+ 的合併清單。
+3. 播放頁顯示：章節（影片有章節時）、留言（預設收合，使用者點開才載入）、推薦的其他影片、影片說明文字。
+4. 資料來源的界線：章節、說明、推薦用 `next` 的回應（spec 第 3 節已列）。留言是 `next` 的接續請求，只在使用者點開時送 1 次，往下捲才送下一頁。只讀，不送留言、按讚等寫入。
+5. Y-UI 由 sa 依本決定與示意稿寫 REQ，pm 拆任務，派 design。

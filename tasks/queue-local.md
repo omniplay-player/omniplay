@@ -15,7 +15,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 已開，交 platform | #591 | — |
 | 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
 | 10 | UX-RATING-NF | swe | PR #605 已更新（swe-276 已關 tab），交 platform | #589 | — |
-| 11 | UX-REMIND-BILLBOARD | design | PR #611 已開（design-280 已關 tab），交 platform。合併順序：#554 先 | #588 | #554 |
+| 11 | UX-REMIND-BILLBOARD | design | PR #611，交 platform。前提 #554 已合併（6393f8d6） | #588 | #554 |
 | 12 | TD-AGENTCLOSE-FAILHEAD | py | PR #600 已開，交 platform | #598 | — |
 | 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |

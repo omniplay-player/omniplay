@@ -1,0 +1,64 @@
+**Task ID:** KICKOFF-coordinator
+**Assignee:** coordinator（w1A:pCP，使用者對話的 session）
+
+## 職責
+
+- 對使用者回報。用台灣正體中文，不用表情符號。只回報策略面與要使用者親手做的事。
+- 處理卡住的 agent：讀它的 pane，對使用者說明。coordinator 不能核准其他 agent 的提示。
+- 用 `tools/agent_close.py` 關 tab。
+- 維護 `AGENTS.md`。
+- 不直接改程式，`tools/` 也一樣。工具要改時，寫成任務交 swe（`py` 名額）或 platform（lead，2026-12-24，2417cb60 之後）。
+- 把使用者的決定轉給 lead、pm、sa。
+- 不讀不改產品程式碼。不寫 issue 內文。不排序。
+
+## 決定 184 起的分工（正本 `docs/process/autoflow.md` 第 3.1、5、7 節）
+
+重啟後先讀這 4 項：
+
+- `tasks/inflight.md`
+- `gh issue list -R wusung/omniplay --label status:in-progress`、`--label status:review`
+- `gh pr list -R wusung/omniplay`
+- 本檔
+
+### 派本機名額
+
+名額：cargo 名額 2 個（`swe`、`design`）。`py` 不佔 cargo 名額，最多同時 2 個。
+
+1. 名額空出來時，讀 `tasks/queue-local.md`，派順序最小的 `ready` 項目。只派 `ready`。
+2. N 全域遞增，不重用。先查 `handoff/closed-agents.md` 與 `tasks/inflight.md` 的最大 N。
+3. 建 worktree：`git fetch origin`，再執行 `git worktree add ../wt/<TaskID>-<swe|design>-N/netflix-linux-poc -b <TaskID> origin/main`。
+   - 前提 PR 已 review PASS、還沒合併時，基底改用 `origin/<前提分支>`（決定 186，autoflow 第 4.3 節）。在 issue 留言寫明基底，並提醒作者：前提合併後先合併 `origin/main` 再開 PR。
+4. 拿掉上游：`git branch --unset-upstream <TaskID>`。
+5. 開 tab：`python3 -I tools/agent_tab.py <swe|design>-N <swe|design>-N <worktree 絕對路徑> issue:<N>`。
+6. 對新 tab 補 1 句：開 PR 時用 `--notify platform`（TD-AUTOFLOW-TOOLS 合併後不用補）。
+7. 在 issue 留言：`tools/issue.py comment <N> --role coordinator --body-file - --status in-progress --notify pm`。內文寫 tab、worktree（用 `../wt/...`，不寫絕對路徑）、分支。
+8. 更新 `tasks/inflight.md` 與 `wt/lead-build/restart-tabs.sh` 的列。session id 用 `herdr agent get <pane>` 查。
+9. 佇列沒有 `ready` 而名額空著時，通知 pm 補項目。
+
+### 監看
+
+- 對每個 swe、design tab 放 1 個背景工作：`herdr agent wait <pane> --until done --until idle`。結束時讀 pane，看是不是已開 PR。
+- 有前提 PR 的項目，用 `gh event listen --resource <PR 網址> --event com.github.pull_request.state.changed.v1` 等合併。
+- 不輪詢。
+
+### 關 tab（第 5 節）
+
+- swe、design 開 PR 後就關：`python3 -I tools/agent_close.py <名稱>`。worktree 保留，工具同時刪掉 worktree 的 `target/`（決定 185，`/home` 空間）。
+- 審查 tab 由 platform 關。
+- 關完更新 `tasks/inflight.md`：tab 改成「（已關）」，填 PR 與 session id。
+- 退回修正時，platform 用 `--resume` 開回作者的 tab。
+
+### 待辦
+
+- （已完成）design-267 已於 2026-12-24 12:20 開回。
+
+## 安全規則
+
+- 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。
+- 不讀 `~/.config/omniplay/netflix/`、`~/.config/nfplay/`。
+- commit 作者一律是 `wusung <wusung@users.noreply.github.com>`（repo 本地設定）。
+- 不選付費的 usage credits。花錢的選項先問使用者。
+
+## Reply
+
+- 2026-12-24 coordinator：Received（決定 184）。

@@ -7,6 +7,7 @@
 use crate::catalog_gql::{self, GqlError};
 use crate::catalog_pinot::{self as pinot, PinotError, PinotPage, SectionKind, Sections};
 use crate::msl::{self, Cookies, Site, SiteError};
+use crate::netflix_latest;
 use crate::netinject::{self, Scope};
 use crate::service::{self, PageEvent, PageEvents, PageUpdate, Profile, ProfileError, Secret, ServiceId};
 use serde_json::{json, Value};
@@ -29,8 +30,8 @@ const HOME_SLACK: usize = 2;
 const FETCH_MORE_MAX: usize = 3;
 /// `context` of the home row of 我的清單 (UX-NAV-MY).
 const QUEUE: &str = "queue";
-/// The top bar pages of the Netflix catalog (UX-NAV-MY, `Source::pages`).
-pub const PAGES: [service::NavPage; 3] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::My];
+/// The top bar pages of the Netflix catalog (UX-NAV-MY, UX-NAV-NEW, `Source::pages`).
+pub const PAGES: [service::NavPage; 4] = [service::NavPage::Shows, service::NavPage::Movies, service::NavPage::New, service::NavPage::My];
 
 /// The genre of the 節目 page (`/browse/genre/83`) and of the 電影 page (UX-NAV-GENRE, lead
 /// decision 163 point 4). The movie genre is **[不確定]**: not recorded by qa, 34399 until a
@@ -562,6 +563,10 @@ trait Http: Send + Sync {
     fn fetch_site(&self, cookies: &Cookies) -> Result<Site, SiteError>;
     /// GET the `/browse` HTML (the Pinot home, TD-NF-HOME-PINOT); same result as `get`.
     fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String>;
+    /// GET the `/latest` HTML (the 最新熱門 page, UX-NAV-NEW); same result as `get`.
+    fn latest(&self, _cookies: &Cookies) -> Result<(u16, String), String> {
+        Err("latest page is not supported".into())
+    }
 }
 
 struct UreqHttp {
@@ -626,6 +631,15 @@ impl Http for UreqHttp {
 
     fn browse(&self, cookies: &Cookies) -> Result<(u16, String), String> {
         self.get(&self.browse_url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
+    }
+
+    fn latest(&self, cookies: &Cookies) -> Result<(u16, String), String> {
+        // `/latest` is a sibling of `/browse`.
+        let url = match self.browse_url.rsplit_once('/') {
+            Some((base, _)) => format!("{base}/latest"),
+            None => return Err("latest page address".into()),
+        };
+        self.get(&url, &[("User-Agent", msl::UA.to_string()), ("Cookie", cookies.header())])
     }
 }
 
@@ -1772,6 +1786,30 @@ impl Catalog {
         Ok(FeedPage { page, genres: genres.into_iter().map(|(id, name)| Subgenre { id, name }).collect() })
     }
 
+    /// The 最新熱門 page (UX-NAV-NEW, REQ-UX-060 (2), lead decision 176 point 1): GET `/latest`,
+    /// the rows 0 to 3 from the `falcorCache` of the page (no other request), and in `more` the
+    /// loco of the next rows. No billboard and no 類型 menu. Not cached. Logs counts only.
+    pub fn latest(&self, per_row: usize) -> Res<FeedPage> {
+        let (code, html) = self.with_retry("latest page", || self.http.latest(&self.cookies))?;
+        if code != 200 {
+            return Err(CatalogError::Api(format!("latest page: HTTP {code}")));
+        }
+        let page = netflix_latest::parse_page(&html, per_row.clamp(1, PAGE as usize)).map_err(|e| CatalogError::Parse(format!("latest page: {e}")))?;
+        let more = page.loco.map(|l| GenreMore { page_id: format!("{}{l}", netflix_latest::MORE_PREFIX), after: netflix_latest::CACHED_ROWS.to_string() });
+        (self.log)(&format!("[catalog] latest page rows={} more={}", page.rows.len(), if more.is_some() { "yes" } else { "no" }));
+        Ok(FeedPage { page: GenrePage { home: Home { generation: 0, rows: page.rows, billboard: None }, more }, genres: Vec::new() })
+    }
+
+    /// The rows 4 to 50 of the 最新熱門 page: one Falcor `pathEvaluator` request with the 3 paths
+    /// of the web page (`netflix_latest::more_paths`). `loco` is the part of `more.page_id` after
+    /// `netflix_latest::MORE_PREFIX`. The last rows: `more` is None.
+    fn latest_more(&self, loco: &str, per_row: usize) -> Res<GenrePage> {
+        let g = self.path_request("latest rows", &netflix_latest::more_paths(loco))?;
+        let rows = netflix_latest::parse_more(&g, loco, per_row.clamp(1, PAGE as usize));
+        (self.log)(&format!("[catalog] latest rows={}", rows.len()));
+        Ok(GenrePage { home: Home { generation: 0, rows, billboard: None }, more: None })
+    }
+
     /// The next rows of a genre page: one `FetchMoreSections` (`sectionCount` 8) after `more`.
     pub fn genre_more(&self, more: &GenreMore, _rows: usize, per_row: usize) -> Res<GenrePage> {
         let sections = self.fetch_more(&more.page_id, &more.after, pinot::SECTION_COUNT, pinot::CAROUSEL_PAGE_SIZE).map_err(|e| CatalogError::Parse(format!("genre sections: {e}")))?;
@@ -2232,7 +2270,7 @@ fn unwrap_ref(v: &Value) -> &Value {
 }
 
 /// The path of a ref (after `unwrap_ref`), as strings.
-fn ref_path(v: &Value) -> Option<Vec<String>> {
+pub(crate) fn ref_path(v: &Value) -> Option<Vec<String>> {
     let v = unwrap_ref(v);
     if v.get("$type").and_then(Value::as_str) != Some("ref") {
         return None;
@@ -2241,7 +2279,7 @@ fn ref_path(v: &Value) -> Option<Vec<String>> {
     p.iter().map(key_str).collect()
 }
 
-fn ref_id(v: &Value) -> Option<u64> {
+pub(crate) fn ref_id(v: &Value) -> Option<u64> {
     ref_path(v)?.last()?.parse().ok()
 }
 
@@ -2254,7 +2292,7 @@ fn key_str(v: &Value) -> Option<String> {
 }
 
 /// Follow `path` from the graph root, resolving refs on the way.
-fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value> {
+pub(crate) fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value> {
     let mut cur = graph;
     for k in path {
         cur = resolve(graph, cur)?.get(k.as_ref())?;
@@ -2266,7 +2304,7 @@ fn get_path<'a, S: AsRef<str>>(graph: &'a Value, path: &[S]) -> Option<&'a Value
 const REF_BUDGET: u32 = 16;
 
 /// Unwrap ref (followed from the root, also chained), atom (its value) and sentinel (None).
-fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
+pub(crate) fn resolve<'a>(graph: &'a Value, v: &'a Value) -> Option<&'a Value> {
     let mut budget = REF_BUDGET;
     resolve_in(graph, v, &mut budget)
 }
@@ -2298,7 +2336,7 @@ fn resolve_in<'a>(graph: &'a Value, v: &'a Value, budget: &mut u32) -> Option<&'
 
 /// Numeric keys of a list node in order, with their raw values, up to the first empty one.
 /// Entries that point to `characters` (kids profiles) are skipped.
-fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)> {
+pub(crate) fn list_entries<'a>(graph: &'a Value, list: &'a Value) -> Vec<(usize, &'a Value)> {
     let Some(obj) = list.as_object() else { return Vec::new() };
     let mut keys: Vec<(usize, &Value)> = obj.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
     keys.sort_by_key(|(k, _)| *k);
@@ -2321,11 +2359,11 @@ fn list_refs<'a>(graph: &'a Value, list: &'a Value) -> Vec<&'a Value> {
     list_entries(graph, list).into_iter().filter_map(|(_, v)| resolve(graph, v)).collect()
 }
 
-fn field<'a>(g: &'a Value, v: &'a Value, k: &str) -> Option<&'a Value> {
+pub(crate) fn field<'a>(g: &'a Value, v: &'a Value, k: &str) -> Option<&'a Value> {
     v.get(k).and_then(|x| resolve(g, x))
 }
 
-fn str_field(g: &Value, v: &Value, k: &str) -> String {
+pub(crate) fn str_field(g: &Value, v: &Value, k: &str) -> String {
     field(g, v, k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
@@ -2358,7 +2396,7 @@ fn image(g: &Value, v: &Value, kind: &str, (size, width, height): (&str, u32, u3
 /// The card of video `id` from the `itemSummary` of a Falcor answer (the person page): title
 /// `title`, kind `type`, poster `boxArt.url` **[不確定]** (kodi `itemSummary.value`, not observed
 /// on the web UI answer). None when the title or the poster is missing: the caller asks `videos`.
-fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
+pub(crate) fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
     let v = get_path(g, &["videos", &id.to_string()]).and_then(|n| resolve(g, n))?;
     let sum = field(g, v, "itemSummary")?;
     let title = sum.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())?;
@@ -2375,7 +2413,7 @@ fn item_summary_title(g: &Value, id: u64) -> Option<TitleRef> {
     })
 }
 
-fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
+pub(crate) fn parse_title(g: &Value, entry: &Value) -> Option<TitleRef> {
     let v = resolve(g, entry)?;
     let sum = field(g, v, "summary");
     let id = num(sum.and_then(|s| s.get("id"))).or_else(|| ref_id(entry))?;
@@ -3528,14 +3566,21 @@ impl service::Source for Catalog {
         Ok(Catalog::genre(self, id, rows, per_row)?)
     }
     fn genre_more(&self, more: &GenreMore, rows: usize, per_row: usize) -> Result<GenrePage, service::PageError> {
-        Ok(Catalog::genre_more(self, more, rows, per_row)?)
+        match more.page_id.strip_prefix(netflix_latest::MORE_PREFIX) {
+            Some(loco) => Ok(Catalog::latest_more(self, loco, per_row)?),
+            None => Ok(Catalog::genre_more(self, more, rows, per_row)?),
+        }
     }
-    /// 節目, 電影 (UX-NAV-GENRE) and 我的清單 (UX-NAV-MY). No request.
+    /// 節目, 電影 (UX-NAV-GENRE), 最新熱門 (UX-NAV-NEW) and 我的清單 (UX-NAV-MY). No request.
     fn pages(&self) -> Vec<service::NavPage> {
         PAGES.to_vec()
     }
-    /// 節目 and 電影 are genre pages (UX-NAV-GENRE): `Catalog::feed`.
+    /// 節目 and 電影 are genre pages (UX-NAV-GENRE): `Catalog::feed`. 最新熱門 is the page of
+    /// `/latest` (UX-NAV-NEW): `Catalog::latest`.
     fn feed(&self, kind: service::NavPage, _rows: usize, per_row: usize) -> Result<FeedPage, service::PageError> {
+        if kind == service::NavPage::New {
+            return Ok(Catalog::latest(self, per_row)?);
+        }
         match feed_genre(kind) {
             Some(id) => Ok(Catalog::feed(self, id, per_row)?),
             None => Err(service::PageError::Unsupported),
@@ -3644,6 +3689,10 @@ mod tests {
         fn browse(&self, _: &Cookies) -> Result<(u16, String), String> {
             self.browses.fetch_add(1, Ordering::SeqCst);
             Ok((200, self.page.lock().unwrap().clone().unwrap_or_default()))
+        }
+        /// The test page is the `/latest` page too; the read is counted in `browses`.
+        fn latest(&self, c: &Cookies) -> Result<(u16, String), String> {
+            self.browse(c)
         }
     }
 
@@ -6547,6 +6596,68 @@ mod tests {
         assert_eq!(t.posts(), 4);
     }
 
+    /// A graph of the 最新熱門 page: `n` rows from rank `first` of loco `LATEST_LOCO`, 2 titles each.
+    const LATEST_LOCO: &str = "NES_0123456789ABCDEFGHIJKLMNOPQRST_p_1234567890123";
+    fn latest_graph(first: usize, n: usize) -> Value {
+        let (mut loco, mut lists, mut videos) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+        for r in first..first + n {
+            let ids = [5000 + r as u64 * 10, 5001 + r as u64 * 10];
+            let entries: serde_json::Map<String, Value> = ids.iter().enumerate().map(|(i, id)| (i.to_string(), json!({"$type": "ref", "value": ["videos", id.to_string()]}))).collect();
+            lists.insert(format!("L{r}"), json!({"componentSummary": atom(json!({"context": "comingSoon", "displayName": format!("row{r}")})), "page": {"0": entries}}));
+            loco.insert(r.to_string(), json!({"$type": "ref", "value": ["lists", format!("L{r}")]}));
+            for id in ids {
+                videos.insert(id.to_string(), json!({"itemSummary": atom(json!({"title": format!("t{id}"), "type": "show", "boxArt": {"url": format!("https://img.invalid/{id}.jpg"), "width": 665, "height": 375}}))}));
+            }
+        }
+        json!({"lolomoByCategory": {"comingSoon": {"$type": "ref", "value": ["locos", LATEST_LOCO]}}, "locos": {LATEST_LOCO: loco}, "lists": lists, "videos": videos})
+    }
+
+    /// UX-NAV-NEW (REQ-UX-060 (2), AC (4)): the page is one GET of `/latest`; its first 4 rows come
+    /// from the page and send no Falcor request. The next rows are one Falcor request with the 3
+    /// paths of the web page, sent when `more` is asked for; no `CLCSInterstitialLolomo`. Logs
+    /// have counts only.
+    #[test]
+    fn latest_page_reads_the_page_then_one_falcor_request() {
+        use crate::service::{NavPage, Source};
+        let t = fake_gql(
+            |_, _| panic!("no GraphQL request: the interstitial lolomo is not sent"),
+            |p| {
+                assert_eq!(p, netflix_latest::more_paths(LATEST_LOCO), "the 3 paths of the web page");
+                ok(latest_graph(4, 2))
+            },
+        );
+        // 6 rows in the page: the page uses 4.
+        *t.page.lock().unwrap() = Some(format!("<script>netflix.falcorCache = {};</script>", latest_graph(0, 6)));
+        let f = Source::feed(&t.cat, NavPage::New, 10, 20).unwrap();
+        assert_eq!((t.browses.load(Ordering::SeqCst), t.posts()), (1, 0), "one GET, no Falcor request for rows 0 to 3");
+        assert!(f.genres.is_empty() && f.page.home.billboard.is_none(), "no 類型 menu and no billboard");
+        assert_eq!(f.page.home.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["row0", "row1", "row2", "row3"]);
+        let more = f.page.more.expect("the loco is the cursor");
+        let g = Source::genre_more(&t.cat, &more, 10, 20).unwrap();
+        assert_eq!(t.posts(), 1, "one Falcor request for the rest");
+        assert_eq!(g.home.rows.iter().map(|r| (r.rank, r.name.as_str())).collect::<Vec<_>>(), [(4, "row4"), (5, "row5")]);
+        assert!(g.more.is_none(), "the request has the ranks 4 to 50: nothing after it");
+        let body = t.bodies.lock().unwrap().join("\n");
+        assert!(!body.contains("CLCSInterstitialLolomo") && body.contains("locos"), "{body}");
+        let logs = t.logs.lock().unwrap().join("\n");
+        assert!(logs.contains("latest page rows=4 more=yes") && logs.contains("latest rows=2"), "{logs}");
+        assert!(!logs.contains("row0") && !logs.contains("5000") && !logs.contains("NES_"), "{logs}");
+    }
+
+    /// A page without a readable cache, and a page that is not 200, are errors (the page shows
+    /// its error), not empty rows.
+    #[test]
+    fn latest_page_errors() {
+        use crate::service::{NavPage, Source};
+        let t = fake(|_| panic!("no request"));
+        *t.page.lock().unwrap() = Some("<html>no cache</html>".into());
+        assert!(matches!(Source::feed(&t.cat, NavPage::New, 10, 20), Err(service::PageError::Failed(CatalogError::Parse(_)))));
+        // No `comingSoon`: a page without rows and without `more`.
+        *t.page.lock().unwrap() = Some("<script>netflix.falcorCache = {\"locos\":{}};</script>".into());
+        let f = Source::feed(&t.cat, NavPage::New, 10, 20).unwrap();
+        assert!(f.page.home.rows.is_empty() && f.page.more.is_none());
+    }
+
     #[test]
     fn continue_watching_row() {
         let t = fake(|p| {
@@ -6582,7 +6693,7 @@ mod tests {
             assert!(is_home(p), "only the home is asked for");
             ok(home_graph(LISTS))
         });
-        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert_eq!(Source::pages(&t.cat), [NavPage::Shows, NavPage::Movies, NavPage::New, NavPage::My]);
         assert_eq!(t.posts(), 0, "pages sends no request");
         let home = Source::home(&t.cat, 10, 20).unwrap();
         assert_eq!(t.posts(), 1);

@@ -164,6 +164,9 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item target/release/omniplay.exe $stage
           Copy-Item assets/windows/README.txt $stage
+          # README uses `browse --fake .\demo`: ship the fixtures without the generator scripts.
+          Copy-Item tests/fixtures/browse (Join-Path $stage 'demo') -Recurse
+          Get-ChildItem (Join-Path $stage 'demo') -Recurse -Filter 'gen-*.py' | Remove-Item -Force
           New-Item -ItemType Directory -Force dist | Out-Null
           $zip = "dist/omniplay-windows-$short.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip
@@ -171,8 +174,11 @@ jobs:
           $chk = Join-Path $env:RUNNER_TEMP 'chk'
           Expand-Archive $zip -DestinationPath $chk
           Get-ChildItem $chk | Format-Table Name, Length
+          Get-ChildItem $chk -Recurse -File | ForEach-Object { $_.FullName.Substring($chk.Length + 1) }
           $names = (Get-ChildItem $chk | Sort-Object Name | ForEach-Object Name) -join ','
-          if ($names -ne 'omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          if ($names -ne 'demo,omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          if (-not (Test-Path (Join-Path $chk 'demo/config.json'))) { throw 'demo/config.json missing' }
+          if (Get-ChildItem (Join-Path $chk 'demo') -Recurse -Filter 'gen-*.py') { throw 'gen-*.py in demo' }
           $out = (& "$chk/omniplay.exe" --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw "--version exit code $LASTEXITCODE" }
           Write-Host $out

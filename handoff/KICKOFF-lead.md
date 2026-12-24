@@ -3196,3 +3196,11 @@ win-lead #463（05:36～05:37，home，main 055ec553）：1 次 license 請求�
    - 使用者要求和網頁版相同時，再另開任務。
 3. 讀設定檔語言的請求：用 omniplay 已經送的 `me` 查詢時，不另外加請求的種類。現有查詢沒有這個欄位時，照網頁版的欄位補上。
 4. DSN-AUDIO-PREF 的前提已滿足：觀察已做。sa 補 REQ-DSN-017 後，pm 排序，lead 派 swe。
+
+**決定 179：UX-NAV-DSN-GRID 的做法（2026-12-24，REQ-UX-090）**
+
+1. 格狀頁的 2 種請求照網頁版用 `explore/v1.21`，分別是 `page/page-<id>` 和 `set/<id>`。omniplay 其他的 Disney+ 請求維持 v1.10，不一起升級，避免影響已經驗過的詳細頁與播放。
+2. `set` 的查詢值用容器的 `params`，`limit` 用 48。`after` 用上一次回應的 `cursorPagination.next`，標 [不確定]，qa 實測時核對。值不對時，請求失敗，留在目前的分頁，log 印 1 行（REQ-UX-090 (8)），不另外猜其他欄位。
+3. 新增 1 個檔 `src/disney_grid.rs`（`lib.rs` 加 1 行），放請求與解析。畫面放在 `src/browse_feed.rs` 或新的 UI 檔，由 designer 在設計文件決定。Netflix 的類型頁（UX-NAV-GENRE）不改。
+4. 已載入的分頁保存在頁面狀態裡，切回去時不重送請求（REQ-UX-090 (8)）。
+5. 派給 design-N，本機名額。順序由 pm 排。v0.18.0 的類型頁修正排在最前面。

@@ -3406,3 +3406,15 @@ CI/CD 盡量在 GitHub Actions 跑（public repo 免費）。本機留給必須�
    - `platform-merge`（合併）：`issue.py merge`、push、pick、`release.py`、測試報告、清 worktree。只有它 push。
    - 交接：platform 在 PASS 後 prompt platform-merge「PR #N PASS，head <sha>」。
 4. 派工避開同檔：pm 排佇列時，2 個 ready 項目改同一個主要檔案（例如 `src/browse_home.rs`、`src/browse.rs` 同一區）時，不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
+
+**決定 193：repo 移到組織 omniplay-player，改用 merge queue（2026-12-24，使用者核准，peer 執行移轉）**
+
+取代決定 192 第 1 點（不開 auto-merge）。merge queue 用最新的 main 重測合併結果，解決了「CI 測的是舊的合併結果」的問題。
+1. 新位置 `omniplay-player/omniplay`（public），main `e6a5e406`。舊網址會轉址。本機主 tree、所有 worktree 與 `../wt/platform-merge` 的 origin 已改成新網址（lead，git config）。home 的 clone 由 win-lead 改。
+2. 順序：
+   a. TD-MERGE-GROUP（py）：`build.yml` 加 `merge_group:` 觸發。沒有這個觸發，merge queue 裡的必過 check 永遠不會跑。照現在的流程合併。
+   b. lead 設 main 的 ruleset：必過 check `linux`；開 merge queue（合併方式 merge commit）；bypass 只有 Repository admin 角色（platform-merge 用的帳號），讓各角色在主 tree commit 的 `docs/`、`tasks/`、`handoff/` 照舊由 platform-merge 直接 push。`windows` 不設必過（ruleset 不能依路徑決定，改 Windows 程式時 platform 照 autoflow 4.4 人工確認）。
+   c. TD-MERGE-QUEUE（py）：`tools/issue.py merge` 改成 `gh pr merge --merge --auto` 送進佇列；合併事件後做關 issue、測試報告、通知、清 worktree。主 tree 用 `git pull --ff-only` 同步；本機 main 有未 push 的 commit 時先 push（bypass）再同步，push 被拒時 `git pull --rebase`（只重排還沒 push 的本機 commit）再 push。
+3. #639（TD-CI-MERGE-FLOW）的 `--update`、tree 比對被 merge queue 取代。#639 不合併，關閉 PR；有用的部分（CI 對到 head SHA 的判斷、regress 提示）併進 TD-MERGE-QUEUE。
+4. TD-ORG-PATHS（py）：tools 與文件裡的 `wusung/omniplay` 改成新路徑（範圍見 `wt/lead-build/slot-fill-2.md`）。舊網址轉址期間不急，但要在 TD-MERGE-QUEUE 之前合併。
+5. 合併從現在起恢復（照現在的流程），ruleset 設好前不變。

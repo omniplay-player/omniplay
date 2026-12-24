@@ -43,7 +43,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 27 | X1-WIN-RELEASE-EXE | py | blocked：#624（PR #626）review PASS 後 ready，從 X1-WIN-PKG 分支開工（兩者都改 `build.yml`，決定 186）。lead 已決定 artifact 來源（#628） | #628 | #624 |
 | 28 | TD-LINUX-PKG | py | blocked：#628（X1-WIN-RELEASE-EXE）合併；issue 待開。排在 Windows 項目之後 | 待開 | #628 |
 | 29 | TD-CI-MERGE-FLOW | py | 進行中（swe-289，py，基底 origin/main） | #632 | — |
-| 30 | TD-CI-ARCH-BUILD | py | ready（決定 191；和 #626、#628 都改 `build.yml`，後合併的一方解衝突） | #633 | — |
+| 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | ready（基底 `origin/TD-AUTOFLOW-TOOLS`，#590 已 review PASS） | #636 | #590 PASS |
 | 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |

@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 13:45（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 14:10（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -12,7 +12,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-273 | DEF-DSN-EXTXMAP-LIMIT | #591 | #597 | 已開 PR，待 platform 審查 | a905c01d-2161-4385-b1a1-48ede6696e3c |
 | 本機 | （已關） | swe-274 | TD-DEV-PROFILE-SIZE | #596 | #601 | 已開 PR，待 platform 審查 | a0635049-274e-4b7e-a357-2b1e8b802d67 |
 | 本機 | w1A:pTY | swe-276 | UX-RATING-NF | #589 | — | 開發中 | db4f167a-1361-495e-a933-251e1c6809f6 |
-| 本機 | w1A:pTZ | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | — | 開發中（基底 origin/main） | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
+| 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
+| 本機 | w1A:pV6 | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | — | 開發中（基底 origin/main） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
+| 本機 | w1A:pV5 | design-256 | UX-REMIND | #549 | #554 | platform 開回，和 main 衝突（src/browse.rs），合併 main | f1b4e5eb-0201-4fd9-9fde-bead477b19fb |
 | 本機 | （已關） | swe-278（`py`） | TD-HOOK-RMDIR | #599 | #603 | 已開 PR，待 platform 審查 | 21dd8883-6ab7-4132-8eee-983fd0facd99 |
 | 本機 | （已關） | swe-275（`py`） | TD-AGENTCLOSE-FAILHEAD | #598 | #600 | 已開 PR，待 platform 審查 | 2a0f067e-693f-4626-9bf7-2ca36315890a |
 | 本機 | （已關） | design-267 | UX-NAV-LANG | #574 | #578 | 已更新（2e85cb9e），待 platform 重審 | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |

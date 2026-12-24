@@ -6,7 +6,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 |---|---|---|---|---|---|---|---|
 | 本機 | （已關） | swe-269 | UX-NAV-GENRE-R3 | #545 | #585 | 已開 PR，待 platform 審查 | 311282c9-8d0a-4c82-88f9-824d22c918d2 |
 | 本機 | （已關） | design-268 | UX-NAV-SVC-SWITCH | #581 | #583 | 已開 PR，待 platform 審查 | 5cc15a82-cb4c-4f16-b770-48c73c73a8d6 |
-| 本機 | w1A:pTC | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | — | 開發中 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
+| 本機 | （已關） | swe-270（`py`） | TD-AUTOFLOW-TOOLS | #582 | #590 | 已開 PR，待 platform 審查 | a8f086f0-2420-4a98-a188-3455090c1fd5 |
 | 本機 | （已關） | swe-271（`py`） | TD-HOOK-RM-VAR-FIX | #584 | #587 | 已開 PR，待 platform 審查 | 83af0e67-7949-44a1-a1e0-7237cd529f9a |
 | 本機 | w1A:pTE | swe-272 | TD-NF-MANIFEST-LOG | #586 | — | 開發中 | 158a214f-54b7-4c95-9f18-09417f7d7962 |
 | 本機 | w1A:pTF | design-267 | UX-NAV-LANG | #574 | #578 | 開回，合併 UX-NAV-NEW 與 main | 7082b8d6-3014-40ca-b94c-6c4430cce8f4 |

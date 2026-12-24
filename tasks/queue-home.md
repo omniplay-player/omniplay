@@ -20,10 +20,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | ready（決定 194 補充 2 排回 home；基底 origin/TD-LINUX-PKG（決定 186）；和第 17 列都改 `release.py`，後合併的一方解衝突） | #655 | #648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | ready（決定 194 補充 2 排回 home；#664 已合併、#648 review PASS；基底 origin/TD-LINUX-PKG） | #666 | #664 合併、#648 PASS |
+| 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | ready：基底 origin/TD-LINUX-PKG（決定 186）。#666、TD-CI-WIN-CLIPPY 等本任務 PASS 後從它的分支開工 | #655 | #648 PASS |
+| 17 | TD-MERGE-QUEUE | swe | `tools/issue.py`、`tools/release.py` | blocked（決定 195 第 6 點，同改 `release.py`）：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（#664 已合併、#648 review PASS） | #666 | #664 合併、#648 PASS |
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
-| 19 | UX-MERGED-LIST | design | `src/browse*.rs`、`gen-disney.py` | blocked：UX-MERGED-HOME（PR #665，本機 design-304 修改中）review PASS 後從 `origin/UX-MERGED-HOME` 開工（同改 `gen-disney.py`，決定 192 第 4 點）。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
+| 19 | UX-MERGED-LIST | design | `src/browse*.rs`、`gen-disney.py` | ready（#665 review PASS，head ee145206）：從 `origin/UX-MERGED-HOME` 開工（決定 186）。home 線一次只給 1 個 design。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
+| 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | ready（0.20.0；只有文件） | #674 | PR #620、#651、#662 已合併 |
+| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
+| 22 | UX-SKIP-WEB-RULES | design | 播放器控制列 | blocked：sa 改 REQ-UX-030、037 後 pm 開 issue。派工前確認本機線沒有任務在改控制列 | 待開 | REQ |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
@@ -31,3 +34,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-24 pm：決定 190 登錄 X1-WIN-NF-AUDIO、X1-WIN-NF-SUBS（內文由 win-lead 寫）。X1-WIN-DSN-FEAS 開 #627，第 1 步排本機。X1-WIN-AUTOUPDATE 等 sa 的 REQ 與 X1-WIN-RELEASE-EXE（#628）。
 2026-12-24 pm（lead：本機負載高）：py、文件、CI workflow 任務從本機移來 home：第 14～17 列。順序 TD-MERGE-GROUP → TD-ORG-PATHS。這些只改 Python、workflow 與文件，測試結果看 PR 的 CI（第 4.4 節）。
 2026-12-24 pm（autoflow 第 9 節第 4 點，home 1 名額用滿）：ready 的 swe 項目 2 個（第 16、17 列，`release.py` 同檔，後合併的一方解衝突）；win-lead 自己做的 ready 2 個（第 10、18 列，要使用者的時段）。本機沒有可以移的 ready 跨平台任務，UX-MERGED-LIST 移來但仍 blocked。已請 lead 補跨平台任務。
+2026-12-24 pm（lead `home-fill-195.md`）：ready 3 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 TD-CI-WIN-CLIPPY ready。

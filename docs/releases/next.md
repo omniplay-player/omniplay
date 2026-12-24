@@ -10,6 +10,7 @@
   - 移 0.21.0（2026-12-24）：TD-CI-WIN-CLIPPY、DEF-WIN-APPEND-QUOTA（changelog 0.20.0 段寫已知問題：Windows 連續跳轉多次後播放中止）。
   - X1-WIN-SLEEP-TEST：使用者給時段才做，rc 時沒做就列 changelog「未驗證的項目」，不擋出版。
   - rc 驗收要做：qa 檢查合併模式 5 頁（不完整時預設改「拆開」）；win-lead 在 winni 用 rc 的 Windows 檔測 1 次真實播放；rc 的 `--version` 印 `0.20.0`。platform-merge 出 rc.1 時通知 lead。
+  - 只有文件的示意稿 PR（UX-MOCKUP-*）不屬於任何版本，review PASS 後切線前就可以合併，不列入目標任務行、已切線表與 rc 驗收（pm，2026-12-25，PR #701）。程式與 CI workflow 的 PR 照舊等切線。
 - rc 驗收（pm，2026-12-24）：0.20.0 的 rc 附 Windows 檔案。win-lead 在 winni 用 rc 測 1 次真實播放（使用者在 winni 用 omniplay 自己的登入流程登入，不複製 cookie；Netflix 票由 coordinator 依決定 189 發），算 rc 驗收的一部分（lead `win-pkg-defects.md` 第 4 節）。DEF-VERSION-SOURCE 要在切線前合併（自動更新的版本比較）。
 - UX-REMIND（design-256，#549，PR #554，REQ-UX-082）、UX-CARD-ART（design-258，#552，PR #556，REQ-UX-063、064）：review PASS，windows CI 失敗由 home 修。0.19.0 不等它們切線，改 0.20.0 目標任務。改執行檔。
 - UX-NAV-DSN-GRID（design-262，#561，PR #564，REQ-UX-090，決定 179）：Disney+ 電影、影集格狀頁。2026-12-24 review PASS，0.19.0 切線後列入目標任務。改執行檔。

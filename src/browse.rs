@@ -2356,6 +2356,8 @@ pub struct Relogin {
 /// Status line of the re-login screen while it waits.
 pub const RELOGIN_WAIT: &str = "登入後會自動檢查（每 2 秒）。也可以按「重新檢查」。";
 pub const RELOGIN_CHECKING: &str = "檢查中…";
+/// Search group text after the re-login screen is cancelled (no raw error).
+pub const RELOGIN_SEARCH_CANCELLED: &str = "登入已失效，搜尋結果無法顯示";
 pub const RELOGIN_STILL: &str = "還沒有登入。請在終端機執行上面的指令，再按「重新檢查」。";
 
 pub struct HomeState {
@@ -3514,7 +3516,10 @@ impl Model {
                 ReloginFrom::Card => self.card_close = true,
                 ReloginFrom::Search => {
                     if let Some(g) = self.search.groups.iter_mut().find(|g| g.service == r.service && g.load == Load::Loading) {
-                        g.load = Load::Failed(CatalogError::NotLoggedIn(r.service.name()).to_string());
+                        // Fixed text for the group; the raw error goes to the log only.
+                        let raw = CatalogError::NotLoggedIn(r.service.name()).to_string();
+                        g.load = Load::Failed(RELOGIN_SEARCH_CANCELLED.into());
+                        self.log(now, format!("relogin cancel search service={} error={raw}", r.service.name()));
                     }
                 }
             }
@@ -14718,6 +14723,12 @@ mod tests {
             m.relogin_cancel(now);
             assert_eq!(m.page(), PageKind::Search);
             assert!(m.search.groups.iter().any(|g| g.service == service && matches!(g.load, Load::Failed(_))));
+            // The group text is the fixed string, the raw error is only in the log.
+            let raw = CatalogError::NotLoggedIn(service.name()).to_string();
+            let g = m.search.groups.iter().find(|g| g.service == service).unwrap();
+            assert_eq!(g.load, Load::Failed(RELOGIN_SEARCH_CANCELLED.into()));
+            assert!(!RELOGIN_SEARCH_CANCELLED.contains(&raw));
+            assert!(m.logs.iter().any(|l| l.contains(&raw)), "{:?}", m.logs);
         }
     }
 

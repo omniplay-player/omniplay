@@ -8741,9 +8741,10 @@ impl App {
                         let (resp, title_kind) = Self::tile(&mut self.art, ui, area, r, svc, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
                         if r.right() <= area.right() && r.left() >= area.left() {
                             card_titles[title_kind as usize] += 1;
+                        }
+                        // The source name on every card of a merged row, also a card cut by the page edge (the painter is clipped).
                         if mixed_row {
                             home::source_tag(&p, r, svc);
-                        }
                         }
                         if resp.clicked() {
                             clicked = Some((ri, ci));

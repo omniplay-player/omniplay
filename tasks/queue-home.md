@@ -26,7 +26,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 19 | UX-MERGED-LIST | design | `src/browse*.rs`、`gen-disney.py` | ready（#665 review PASS，head ee145206）：從 `origin/UX-MERGED-HOME` 開工（決定 186）。home 線一次只給 1 個 design。0.21.0，合併等 0.20.0 切線 | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | ready（0.20.0；只有文件） | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：#655 review PASS 後從 `origin/TD-CI-RELEASE-LINUX` 開工（同改 `build.yml`） | #673 | #655 PASS |
-| 22 | UX-SKIP-WEB-RULES | design | 播放器控制列 | blocked：sa 改 REQ-UX-030、037 後 pm 開 issue。派工前確認本機線沒有任務在改控制列 | 待開 | REQ |
+| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | ready（REQ-UX-030 定案；本機線沒有任務在改 `player_skip.rs`；0.21.0） | #680 | — |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
@@ -35,3 +35,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-24 pm（lead：本機負載高）：py、文件、CI workflow 任務從本機移來 home：第 14～17 列。順序 TD-MERGE-GROUP → TD-ORG-PATHS。這些只改 Python、workflow 與文件，測試結果看 PR 的 CI（第 4.4 節）。
 2026-12-24 pm（autoflow 第 9 節第 4 點，home 1 名額用滿）：ready 的 swe 項目 2 個（第 16、17 列，`release.py` 同檔，後合併的一方解衝突）；win-lead 自己做的 ready 2 個（第 10、18 列，要使用者的時段）。本機沒有可以移的 ready 跨平台任務，UX-MERGED-LIST 移來但仍 blocked。已請 lead 補跨平台任務。
 2026-12-24 pm（lead `home-fill-195.md`）：ready 3 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE），加 win-lead 實機 2 項（10、18）。#655 PASS 後 17 #666 與 21 TD-CI-WIN-CLIPPY ready。
+2026-12-24 pm：UX-SKIP-WEB-RULES #680 ready。home 線 ready 4 項（16 #655、19 UX-MERGED-LIST、20 DOC-0200-USAGE、22 UX-SKIP-WEB-RULES），加 win-lead 實機 2 項。19 與 22 都是 design，主要檔案不重疊。

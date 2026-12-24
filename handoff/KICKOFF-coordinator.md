@@ -57,6 +57,12 @@
 - win-lead 申請 home 票、符合 `docs/process/autoflow.md` 第 6.1 節時，coordinator 直接發：`python3 -I tools/nflease.py grant <TaskID> <pane> --machine home --minutes N`（N ≤ 30）。
 - 不符合 6.1（超過 30 分鐘、要使用者操作、出現 E123 等）時轉給 lead。
 - 前提：PR #590（TD-AUTOFLOW-TOOLS）合併後，nflease.py 才讓 coordinator 發 home 票。合併前仍轉給 lead。
+- 決定 189：試播失敗重試不排隊，直接再發。
+- home 看不到 w1A，win-lead 的申請寫在 issue（目前是 #534）。coordinator 回 win-lead 用 `herdr --machine home agent prompt w3:pA "<訊息>"`。
+
+### Windows 線優先（決定 189）
+
+- 本機名額有空時，可以派 pm 標示「不需要 Windows 實機」的 Windows 項目，排在 UX-MERGED-* 前面。
 
 ## 安全規則
 

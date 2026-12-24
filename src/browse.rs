@@ -5054,7 +5054,7 @@ fn start_work(
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
-            "無法開始下載影片。請檢查網路後重新播放。".to_string()
+            crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
         })?;
         if start_s > 0 {
             view.seek(f64::from(start_s));

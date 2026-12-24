@@ -277,7 +277,8 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
     let opts = Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content: source };
     let (engine, view) = Engine::start(opts).map_err(|e| {
         report.end();
-        user_error(e, "無法開始下載影片。請檢查網路後重新播放。")
+        let text = omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。");
+        user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
     Ok(Session { engine, view, cfg, report: Some(report) })

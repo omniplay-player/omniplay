@@ -59,7 +59,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 42 | TD-MERGE-GROUP | py | — | Merged（3c7ad86b） | #661 | — |
 | 40 | TD-ORG-PATHS | py | — | Merged（d8ff05fc） | #659 | — |
 | 41 | TD-MERGE-QUEUE | py | mxl | ready（決定 194 移回本機佇列，派 mxl；#664 已合併、#648 review PASS；基底 origin/TD-LINUX-PKG） | #666 | 移轉、ruleset |
-| 45 | TD-ISSUE-NOTIFY-NONE | py | 都可 | blocked：TD-MERGE-QUEUE（#666）review PASS 後從 `origin/TD-MERGE-QUEUE` 開工（同改 `tools/issue.py`、`tools/test_issue.py`，決定 192 第 4 點） | #670 | #666 PASS |
+| 45 | TD-ISSUE-NOTIFY-NONE | py | — | Cancelled（決定 194 補充，mxl 不做 GitHub 操作） | #670 | — |
 | 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
 | 18 | UX-MERGED-HOME | design | 本機 | PR #665 review FAIL，design-304 開回修改。0.21.0，合併等 0.20.0 切線 | #614 | #613、#612 |

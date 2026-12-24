@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 16:50（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 17:00（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -14,7 +14,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-276 | UX-RATING-NF | #589 | #605 | 已合併 main（fb20ebd3），待 platform 重審 | db4f167a-1361-495e-a933-251e1c6809f6 |
 | 本機 | （已關） | swe-277 | DEF-PLAY-ERRMSG-CAUSE | #592 | #604 | 已開 PR，待 platform 審查 | 083b3d44-1fdc-4dcb-9710-c9aba803a9fd |
 | 本機 | （已關） | swe-279 | DEF-DSN-PASSWORD-LOGIN | #602 | #606 | 已開 PR，待 platform 審查（高風險：登入） | 072ea068-cdbc-455c-b87d-963d93b14cb4 |
-| 本機 | （已關） | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 已開 PR，待 platform 審查 | 6875a04e-0f2a-490b-acec-ff21a6989732 |
+| 本機 | w1A:pVP | design-280 | UX-REMIND-BILLBOARD | #588 | #611 | 開回，#554 已合併，合併 main | 6875a04e-0f2a-490b-acec-ff21a6989732 |
 | 本機 | （已關） | swe-283 | TD-PLAY-HISTORY | #612 | #618 | 已開 PR，待 platform 審查 | 2e64a179-8133-442c-9129-090b66a9c90b |
 | 本機 | （已關） | swe-285 | TD-TEST-TWTERMS-SPEED | #617 | #621 | 已開 PR，待 platform 審查 | a21df067-8228-4c70-8bfa-021c911eca03 |
 | 本機 | （已關） | design-284 | UX-MERGED-MODE | #613 | #620 | 已開 PR，待 platform 審查 | 40e21b9d-b80b-4643-aace-25ce58ceeeba |

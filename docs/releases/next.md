@@ -1,5 +1,5 @@
 **版本：** 0.20.0
-**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK TD-DSN-REFRESH-LOG DEF-DSN-IDENTITY-REFRESH
+**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK TD-DSN-REFRESH-LOG DEF-DSN-IDENTITY-REFRESH X1-windows-ui TD-HOOK-GUARD-FOLLOWUP
 **排除：** —
 
 ## v0.20.0 範圍
@@ -7,6 +7,8 @@
 - UX-REMIND（design-256，#549，PR #554，REQ-UX-082）、UX-CARD-ART（design-258，#552，PR #556，REQ-UX-063、064）：review PASS，windows CI 失敗由 home 修。0.19.0 不等它們切線，改 0.20.0 目標任務。改執行檔。
 - UX-NAV-DSN-GRID（design-262，#561，PR #564，REQ-UX-090，決定 179）：Disney+ 電影、影集格狀頁。2026-12-24 review PASS，0.19.0 切線後列入目標任務。改執行檔。
 - UX-NAV-NEW（design-263，#562，PR #563，REQ-UX-060 (2)，決定 176）：Netflix「最新熱門」頁。2026-12-24 review PASS，CI 通過，列入目標任務。改執行檔。
+- X1-windows-ui（home，#530，PR #550，決定 160）：Windows 版選片畫面。2026-12-24 home review PASS，CI 通過，列入目標任務。改執行檔。
+- TD-HOOK-GUARD-FOLLOWUP（home，#532，PR #535，含決定 165）：display_guard 的 heredoc 改白名單形狀。2026-12-24 home review PASS，CI 通過，列入目標任務。只有工具。base 就有的繞過另登錄 TD-HOOK-GUARD-HERESTR。
 - UX-NAV-GENRE（修正，2026-12-24）：0.19.0 的任務，Redo（子類型請求少 `options`）。只為了讓 `tools/issue.py merge` 放行修正分支（分支名稱以 `UX-NAV-GENRE` 開頭），列在上方「目標任務」行。合併到 main 後 pick 到 `release/v0.19.0`，出 v0.19.0-rc.2，不算 0.20.0 的內容。0.20.0 切線時不列入已切線表。
 - DEF-DSN-NOPLAYBACK（swe-266，#567，0.19.0 的修正，2026-12-24）：browse 執行中重新登入後，Disney+ 播放回 `NoPlayback`。使用者碰到的缺陷，pm 判定 pick 到 `release/v0.19.0`。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
 - TD-DSN-REFRESH-LOG（home，#568）、DEF-DSN-IDENTITY-REFRESH（home，#569，決定 182）：0.19.0 的修正（2026-12-24）。Disney+ 現在完全不能登入，pm 判定 pick 到 `release/v0.19.0`。2 個改同一段程式碼，#568 先合併，#569 接著做。只為了讓 `tools/issue.py merge` 放行，列在上方「目標任務」行，不算 0.20.0 的內容。
@@ -14,8 +16,8 @@
   - Netflix：UX-NAV-LANG（REQ-UX-060 (3)，本機順序第 5）。
   - 登入（決定 181）：UX-RELOGIN-VISIBLE（design-N，等 sa 改 REQ-MSV-040～043 與 triage）、DEF-DSN-PASSWORD-LOGIN（swe，等 triage 的根因）。使用者回報，排在其他候補之前。
   - 播放：TD-NF-MANIFEST-LOG（swe，等名額）：UX-SKIP-NF 的前提。
-  - 工具：TD-HOOK-GUARD-FOLLOWUP（home，#532）、TD-HOOK-RM-VAR-FIX（條件式，低優先）。
-  - Windows app（決定 160，home）：X1-windows-ui → X1-WIN-PKG。
+  - 工具：TD-HOOK-GUARD-HERESTR（home 候補）、TD-HOOK-RM-VAR-FIX（條件式，低優先）。
+  - Windows app（決定 160，home）：X1-WIN-PKG（X1-windows-ui 之後）。
   - 條件式：UX-REMIND-BILLBOARD（低優先）、UX-SKIP-NF（等 TD-NF-MANIFEST-LOG）、UX-RATING-NF（等 lead 定做法）。
   - review PASS 時列入目標任務。不擋切線。
 - 切線條件：上方「目標任務」全部合併到 main。切線時機：等 v0.19.0 promote 再切。只有工具的版本不切，等至少 1 個改執行檔的任務列入目標任務。

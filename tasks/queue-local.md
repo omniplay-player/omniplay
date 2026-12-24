@@ -9,9 +9,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 3 | TD-AUTOFLOW-TOOLS | py | 進行中（swe-270） | #582 | — |
 | 4 | TD-HOOK-RM-VAR-FIX | py | 進行中（swe-271） | #584 | — |
 | 5 | TD-NF-MANIFEST-LOG | swe | 進行中（swe-272） | #586 | — |
-| 6 | UX-NAV-LANG | design | blocked: PR #563 合併後，用 `--resume` 開回 design-267 | #574 | #563 |
-| 7 | UX-RATING-NF | swe | 需 lead（新的寫入請求 `SetEntityThumbRating`，NF-OBS-BATCH1 第 71 項；lead 定做法、開 issue） | 待開 | — |
+| 6 | UX-NAV-LANG | design | ready：用 `--resume` 開回 design-267，先合併 origin/UX-NAV-NEW 再合併 main（lead，#574 留言） | #574 | — |
+| 7 | UX-RATING-NF | swe | ready | #589 | — |
 | 8 | UX-REMIND-BILLBOARD | design | blocked: PR #554 合併後（做法：主打區 Falcor 多讀 `inRemindMeList`） | #588 | #554 |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
+2026-12-24 lead：UX-RATING-NF 開 issue #589（ready）；UX-NAV-LANG 不等 #563，改 ready。

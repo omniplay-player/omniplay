@@ -74,6 +74,9 @@ pub enum Nav {
     Page(NavPage),
     /// 我的清單 while no service has `NavPage::My`: dimmed, "之後的版本提供".
     MyList,
+    /// The notification bell (UX-NOTIFY): in the bar only while the page has notifications
+    /// (`Model::bar_items`), left of 搜尋.
+    Notify,
     Search,
     Profile,
     /// The 瀏覽 menu: the items that do not fit (UX-NAV-BAR2, `bar_layout`).
@@ -99,6 +102,7 @@ impl Nav {
             Nav::Home => "首頁",
             Nav::Page(k) => k.label(),
             Nav::MyList => "我的清單",
+            Nav::Notify => "通知",
             Nav::Search => "搜尋 /",
             Nav::Profile => "設定檔 P",
             Nav::Browse => "瀏覽",
@@ -110,6 +114,7 @@ impl Nav {
             Nav::Home => "home",
             Nav::Page(k) => k.name(),
             Nav::MyList => "mylist",
+            Nav::Notify => "notify",
             Nav::Search => "search",
             Nav::Profile => "profile",
             Nav::Browse => "browse",
@@ -118,12 +123,15 @@ impl Nav {
 
     /// The width of the item in the bar: its label and the padding at both sides (REQ-STY-002).
     pub fn width(self) -> f32 {
-        item_width(self.label())
+        match self {
+            Nav::Notify => crate::browse_notify::BELL_W,
+            _ => item_width(self.label()),
+        }
     }
 
     /// Stays in the bar when it is narrow (not in the 瀏覽 menu).
     fn fixed(self) -> bool {
-        matches!(self, Nav::Search | Nav::Profile | Nav::Browse)
+        matches!(self, Nav::Notify | Nav::Search | Nav::Profile | Nav::Browse)
     }
 }
 
@@ -313,6 +321,11 @@ impl Model {
     /// An arrow key on the home page, for the top bar and the billboard. True: the key was used
     /// here (else it moves the row focus as before).
     pub fn head_key(&mut self, dir: Dir, now: Instant) -> bool {
+        // The notification list that stays takes the arrows (UX-NOTIFY, REQ-UX-061 (5)).
+        if self.notify_sticky() {
+            self.notify_key(dir, now);
+            return true;
+        }
         if self.nav.menu.is_some() {
             self.menu_key(dir, now);
             return true;
@@ -474,7 +487,18 @@ impl Model {
 
     /// The top bar items and the 瀏覽 menu for the last drawn width (UX-NAV-BAR2).
     pub fn bar_layout(&self) -> BarLayout {
-        bar_layout(&Nav::items(&self.nav_pages()), self.nav.bar_room.unwrap_or(f32::INFINITY))
+        bar_layout(&self.bar_items(), self.nav.bar_room.unwrap_or(f32::INFINITY))
+    }
+
+    /// The items of the bar: `Nav::items` of the pages, and the bell left of 搜尋 while the page
+    /// has notifications (UX-NOTIFY).
+    pub fn bar_items(&self) -> Vec<Nav> {
+        let mut items = Nav::items(&self.nav_pages());
+        if self.notify_shown() {
+            let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
+            items.insert(at, Nav::Notify);
+        }
+        items
     }
 
     /// The width for the top bar items (`bar_room`), each frame. A new split of the bar is
@@ -584,6 +608,9 @@ pub struct BarView {
     pub scrolled: bool,
     /// Room kept at the right end (the add button of M6).
     pub reserve: f32,
+    /// The bell has a dot (a notification is not read), and its list is open (UX-NOTIFY).
+    pub notify_unread: bool,
+    pub notify_open: bool,
 }
 
 /// A click in the top bar.
@@ -605,6 +632,8 @@ pub struct BarItem {
     pub rect: Rect,
     pub text_w: f32,
     pub selected: bool,
+    /// The mouse is on it.
+    pub hovered: bool,
 }
 
 /// The page the top bar highlights for the page stack `stack`: the top page, or under a details
@@ -695,11 +724,11 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> (Option<BarHit>, Vec
         if resp.clicked() {
             hit = Some(BarHit::Back);
         }
-        items.push(BarItem { name: "back", rect: b, text_w, selected: false });
+        items.push(BarItem { name: "back", rect: b, text_w, selected: false, hovered: resp.hovered() });
         x += back_w();
     }
     // 搜尋 and 設定檔 at the right end, the others from the left.
-    let right_from = v.layout.shown.iter().position(|n| matches!(n, Nav::Search | Nav::Profile)).unwrap_or(v.layout.shown.len());
+    let right_from = v.layout.shown.iter().position(|n| matches!(n, Nav::Notify | Nav::Search | Nav::Profile)).unwrap_or(v.layout.shown.len());
     let right_w = row_width(&v.layout.shown[right_from..]);
     let mut browse = None;
     for (i, &n) in v.layout.shown.iter().enumerate() {
@@ -716,13 +745,17 @@ pub fn draw_bar(ui: &mut egui::Ui, r: Rect, v: &BarView) -> (Option<BarHit>, Vec
             Nav::Profile => v.profiles,
             _ => true,
         };
-        let selected = nav_active(n, v) || (n == Nav::Browse && v.menu.is_some());
-        let (resp, text_w) = bar_item(ui, b, n.label(), egui::Id::unique(("bar-item", n.name())), selected, enabled, v.focus == Some(n));
+        let selected = nav_active(n, v) || (n == Nav::Browse && v.menu.is_some()) || (n == Nav::Notify && v.notify_open);
+        let (resp, text_w) = if n == Nav::Notify {
+            (crate::browse_notify::draw_bell(ui, b, egui::Id::unique(("bar-item", n.name())), v.notify_unread, v.notify_open, v.focus == Some(n)), 0.0)
+        } else {
+            bar_item(ui, b, n.label(), egui::Id::unique(("bar-item", n.name())), selected, enabled, v.focus == Some(n))
+        };
         let resp = if n == Nav::MyList { resp.on_hover_text(MYLIST_LATER) } else { resp };
         if resp.clicked() && (enabled || n == Nav::MyList) {
             hit = Some(BarHit::Nav(n));
         }
-        items.push(BarItem { name: n.name(), rect: b, text_w, selected });
+        items.push(BarItem { name: n.name(), rect: b, text_w, selected, hovered: resp.hovered() });
     }
     if let (Some(sel), Some(b)) = (v.menu, browse) {
         let area = Rect::from_min_max(menu_item_rect(b, 0).min, menu_item_rect(b, v.layout.menu.len().saturating_sub(1)).max);
@@ -2241,6 +2274,8 @@ mod tests {
                 menu: None,
                 scrolled: false,
                 reserve: 0.0,
+                notify_unread: false,
+                notify_open: false,
             };
             let mut items = Vec::new();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));

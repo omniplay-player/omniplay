@@ -216,6 +216,62 @@ pub struct PinotPage {
     pub(crate) meta: PageMeta,
     /// Where the GraphQL cache was read (lead decision 120).
     pub(crate) source: CacheSource,
+    /// The notifications of the same cache (UX-NOTIFY). None: the cache has none.
+    pub(crate) notifications: Option<Vec<Notification>>,
+}
+
+/// One notification of `ROOT_QUERY.notifications(...)` (UX-NOTIFY, REQ-UX-061): the texts and the
+/// picture as the service gives them. Never logged (only the counts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notification {
+    pub id: String,
+    pub is_read: bool,
+    /// `text.header` and `text.body`.
+    pub header: String,
+    pub body: String,
+    /// `image.url` (the size is the one the list draws).
+    pub image: Option<crate::catalog::Image>,
+    /// `trackingInfo.titleId`: the title the notification opens. None: it opens nothing.
+    pub title_id: Option<u64>,
+}
+
+/// Size of a notification picture in the list (`Notification::image`): the key of its cache file.
+pub const NOTIFICATION_IMAGE: (u32, u32) = (192, 108);
+
+/// The notifications of the GraphQL `cache`: `ROOT_QUERY.notifications(...)` (any arguments, the
+/// key starts with `notifications(`), a `NotificationsConnection` whose `edges[].node` links to a
+/// `Notification`. None: no `notifications` in the cache (not an error). A connection without
+/// edges gives an empty list. An edge without a node, or a node without `id`, is left out.
+pub fn notifications(cache: &Value) -> Option<Vec<Notification>> {
+    let root = cache.get("ROOT_QUERY")?;
+    let conn = deref(cache, arg_field(root, "notifications")?);
+    if !conn.is_object() {
+        return None;
+    }
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Some(
+        nodes(cache, conn)
+            .filter_map(|n| {
+                let id = n.get("id").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))?;
+                let t = n.get("text").map(|t| deref(cache, t));
+                let image = n
+                    .get("image")
+                    .map(|i| deref(cache, i))
+                    .and_then(|i| i.get("url").and_then(Value::as_str))
+                    .filter(|u| !u.is_empty())
+                    .map(|u| crate::catalog::Image { url: u.to_string(), width: NOTIFICATION_IMAGE.0, height: NOTIFICATION_IMAGE.1 });
+                let title_id = n.get("trackingInfo").map(|t| deref(cache, t)).and_then(|t| t.get("titleId")).and_then(id_num).filter(|id| *id != 0);
+                Some(Notification {
+                    id,
+                    is_read: n.get("isRead").and_then(Value::as_bool).unwrap_or(false),
+                    header: t.map_or(String::new(), |t| text(t, "header")),
+                    body: t.map_or(String::new(), |t| text(t, "body")),
+                    image,
+                    title_id,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// What the page says about its own update (REQ-UX-089, docs/design/UX-HOME-REFRESH.md).
@@ -496,7 +552,7 @@ fn from_graphql(graphql: &Value, at: Instant) -> Result<PinotPage, PinotError> {
     let page_id = page.get("id").and_then(Value::as_str).ok_or(PinotError::Field("id"))?.to_string();
     let conn = deref(cache, arg_field(page, "sections").ok_or(PinotError::Field("sections"))?);
     let meta = page_meta(cache, page, conn);
-    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, meta, source: CacheSource::Context })
+    Ok(PinotPage { at, page_id, first: parse_sections(cache, conn)?, meta, source: CacheSource::Context, notifications: notifications(cache) })
 }
 
 /// Follow an Apollo `{"__ref": key}` link in `cache` (the object itself when it is not a link or
@@ -921,6 +977,74 @@ pub(crate) mod tests {
                 "entities({})": {"edges": [], "pageInfo": {}}}
         }}}});
         from_context(&ctx, Instant::now()).unwrap()
+    }
+
+    /// A cache with the notifications of a web page (UX-NOTIFY): the edges link to the nodes.
+    fn notify_cache() -> Value {
+        json!({
+            "ROOT_QUERY": {"notifications({\"first\":8,\"options\":{}})": {"__ref": "NotificationsConnection:1"}},
+            "NotificationsConnection:1": {"__typename": "NotificationsConnection", "totalCount": 3, "edges": [
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:a"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:b"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:gone"}},
+                {"__typename": "NotificationEdge", "node": {"__ref": "Notification:c"}}
+            ]},
+            "Notification:a": {"__typename": "Notification", "id": "a", "isRead": false, "landingPage": null,
+                "text": {"__typename": "NotificationText", "header": "H-A", "body": "B-A", "tts": "t", "textTarget": "x", "targetUrl": "u"},
+                "image": {"__typename": "NotificationImage", "url": "http://img/a.jpg", "altText": "alt", "imageTarget": "x", "targetUrl": "u"},
+                "trackingInfo": {"__typename": "TrackingInfo", "action": "x", "titleId": 81234567, "trackId": 9}},
+            "Notification:b": {"__typename": "Notification", "id": "b", "isRead": true,
+                "text": {"header": "H-B", "body": "B-B"}, "image": null,
+                "trackingInfo": {"titleId": null, "trackId": 9}},
+            "Notification:c": {"__typename": "Notification", "id": "c", "isRead": false,
+                "text": {"header": "H-C"}, "trackingInfo": {"titleId": "70000001"}}
+        })
+    }
+
+    #[test]
+    fn notifications_follow_the_references() {
+        let list = notifications(&notify_cache()).expect("has notifications");
+        // The edge whose node is not in the cache is left out; the rest keep their order.
+        assert_eq!(list.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        let a = &list[0];
+        assert_eq!((a.is_read, a.header.as_str(), a.body.as_str(), a.title_id), (false, "H-A", "B-A", Some(81234567)));
+        assert_eq!(a.image.as_ref().map(|i| i.url.as_str()), Some("http://img/a.jpg"));
+        // `isRead` true, `titleId` null, no image.
+        let b = &list[1];
+        assert_eq!((b.is_read, b.title_id, b.image.is_none()), (true, None, true));
+        // A title id as a string, and no body.
+        let c = &list[2];
+        assert_eq!((c.title_id, c.body.as_str()), (Some(70000001), ""));
+    }
+
+    #[test]
+    fn no_notifications_is_none_not_an_error() {
+        assert_eq!(notifications(&json!({"ROOT_QUERY": {"other": 1}})), None);
+        assert_eq!(notifications(&json!({})), None);
+        // A connection without edges: the page has the bell, the list is empty.
+        let c = json!({"ROOT_QUERY": {"notifications({})": {"edges": []}}});
+        assert_eq!(notifications(&c), Some(Vec::new()));
+        // The Pinot page of the fixture has none, and it still reads.
+        assert_eq!(page().notifications, None);
+    }
+
+    #[test]
+    fn the_page_has_its_notifications() {
+        let mut ctx: Value = crate::msl::react_context(fixture_html()).unwrap().unwrap();
+        let data = ctx.pointer_mut("/models/graphql/data").unwrap().as_object_mut().unwrap();
+        let more = notify_cache();
+        for (k, v) in more.as_object().unwrap() {
+            if k == "ROOT_QUERY" {
+                let root = data.get_mut("ROOT_QUERY").unwrap().as_object_mut().unwrap();
+                for (rk, rv) in v.as_object().unwrap() {
+                    root.insert(rk.clone(), rv.clone());
+                }
+            } else {
+                data.insert(k.clone(), v.clone());
+            }
+        }
+        let p = from_context(&ctx, Instant::now()).unwrap();
+        assert_eq!(p.notifications.as_ref().map(Vec::len), Some(3));
     }
 
     #[test]

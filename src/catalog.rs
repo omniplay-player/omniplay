@@ -636,6 +636,8 @@ struct PinotHome {
     /// The page version and its events (REQ-UX-089).
     meta: pinot::PageMeta,
     rows: HashMap<String, PinotRow>,
+    /// The notifications of the page that gave the home (UX-NOTIFY).
+    notifications: Option<Vec<pinot::Notification>>,
 }
 
 #[derive(Clone)]
@@ -920,6 +922,7 @@ impl Catalog {
         let page = self.pinot_page()?;
         let page_id = page.page_id;
         let meta = page.meta;
+        let notifications = page.notifications;
         let Sections { mut sections, mut end_cursor, mut has_next } = page.first;
         let listed = |s: &[pinot::Section]| s.iter().filter(|s| matches!(&s.kind, SectionKind::Row(r) if !r.ids.is_empty())).count();
         // Why the loop stopped before `rows` rows (an error only when no row came at all).
@@ -988,7 +991,7 @@ impl Catalog {
             hr.fetched = per_row;
         }
         let billboard = billboard_id.and_then(|id| self.billboard_of(&g, &json!({"$type": "ref", "value": ["videos", id.to_string()]})));
-        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows }) })
+        Ok(HomeFetch { rows: out, billboard, pinot: Some(PinotHome { generation: 0, page_id, meta, rows: prows, notifications }) })
     }
 
     /// The video id to show for a Pinot billboard entity: a movie or show as is, the show of a
@@ -1827,6 +1830,12 @@ impl Catalog {
         let Some(p) = st.pinot.as_ref().filter(|p| st.home.as_ref().is_some_and(|h| h.generation == p.generation)) else { return PageEvents::default() };
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         PageEvents { exit_player: p.meta.can_update(), timeout_in: p.meta.timeout_in(now_ms) }
+    }
+
+    /// The notifications of the Pinot home page now (UX-NOTIFY, REQ-UX-061). Sends no request: the
+    /// page that gave the home has them. None: the page has none, or no Pinot home.
+    pub fn notifications(&self) -> Option<Vec<pinot::Notification>> {
+        self.lock().pinot.as_ref()?.notifications.clone()
     }
 
     /// Run page event `event` (REQ-UX-089). The log lines are the caller's.
@@ -3349,6 +3358,9 @@ impl service::Source for Catalog {
     }
     fn page_events(&self) -> PageEvents {
         Catalog::page_events(self)
+    }
+    fn notifications(&self) -> Option<Vec<crate::catalog_pinot::Notification>> {
+        Catalog::notifications(self)
     }
     fn update_page(&self, event: PageEvent, rows: usize, per_row: usize) -> Res<PageUpdate> {
         Catalog::update_page(self, event, rows, per_row)

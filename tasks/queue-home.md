@@ -13,7 +13,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
 | 10 | X1-WIN-DSN-FEAS | win-lead | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
-| 11 | X1-WIN-AUTOUPDATE | swe | blocked：REQ 已寫並經 lead 確認（REQ-XPL-037～039，sa b3628adc）；做法已定（lead `wt/lead-build/win-autoupdate-tech.md`）。等前提合併後 pm 開 issue | 待開 | X1-WIN-PKG 合併、X1-WIN-RELEASE-EXE 合併（REQ-XPL-036，#628） |
+| 11 | X1-WIN-AUTOUPDATE | swe | blocked：REQ 已寫並經 lead 確認（REQ-XPL-037～039，sa b3628adc）；做法已定（lead `wt/lead-build/win-autoupdate-tech.md`）。等前提合併後 pm 開 issue | 待開 | X1-WIN-PKG 已合併（133bce37）、X1-WIN-RELEASE-EXE 合併（REQ-XPL-036，#628，swe-291 進行中） |
 | 12 | X1-WIN-NF-AUDIO | swe | ready（決定 190：win-lead 寫 issue 內文後派，排在 #576、#529 之後的第 1 個） | 待開（win-lead） | — |
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |

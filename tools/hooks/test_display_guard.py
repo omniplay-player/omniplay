@@ -1105,5 +1105,46 @@ class FollowupShapes(unittest.TestCase):
                 self.assertEqual(self.kind(head + tail, "PowerShell"), "lease")
 
 
+class HeredocOperator(unittest.TestCase):
+    """TD-HOOK-GUARD-HERESTR (issue #571): only a `<<` that bash reads as the operator starts a heredoc."""
+
+    setUp = Windows.setUp
+    kind = Windows.kind
+
+    RUN = "if true; then omniplay play 1; fi"
+
+    def blocked(self):
+        run = self.RUN
+        heads = ["cat <<<EOF", "cat <<< EOF", "cat <<<'EOF'", 'cat <<<"EOF"', "cat<<<EOF", "echo 'cat <<EOF'",
+                 'echo "cat <<EOF"', "echo 'x\ncat <<EOF'", "echo \"x\ncat <<EOF\"", "echo $'\\' <<EOF'",
+                 "# cat <<EOF", "echo \\<<EOF", "echo $((1<<EOF))", "((x = 1<<EOF))", 'echo "$(date) <<EOF"',
+                 "cat <<A\n'\nA\necho '<<EOF'"]
+        cmds = [f"{h}\n{run}\nEOF" for h in heads]
+        cmds += [f"bash -c 'cat <<<EOF\n{run}\nEOF'", f"x=$(cat <<<EOF\n{run}\nEOF\n)"]
+        return cmds
+
+    def test_blocked(self):
+        for c in self.blocked():
+            with self.subTest(tool="Linux", cmd=c), mock.patch.object(g, "WINDOWS", False):
+                self.assertEqual(kind(c), "lease")
+            with self.subTest(tool="Windows Bash", cmd=c):
+                self.assertEqual(self.kind(c, "Bash"), "lease")
+
+    def test_real_heredocs_unchanged(self):
+        prose = "see omniplay play 123, don't run it"
+        for c in [f"cat <<'EOF'\n{prose}\nEOF", f"cat <<EOF\n{prose}\nEOF", f"cat <<-EOF\n\t{prose}\n\tEOF",
+                  f"cat << \"EOF\"\n{prose}\nEOF", f"git commit -m \"$(cat <<'EOF'\n{prose}\nEOF\n)\"",
+                  f"git commit -m \"`cat <<'EOF'\n{prose}\nEOF\n`\"", f"echo '<<X'; cat <<'EOF'\n{prose}\nEOF",
+                  f"cat <<A <<'EOF'\na\nA\n{prose}\nEOF"]:
+            with self.subTest(cmd=c), mock.patch.object(g, "WINDOWS", False):
+                self.assertEqual(kind(c), "allow")
+
+    def test_lead_only_after_fake_heredoc(self):
+        for head in ["cat <<<EOF", "echo 'cat <<EOF'"]:
+            c = f"{head}\nif true; then python3 tools/nflease.py receive; fi\nEOF"
+            with self.subTest(cmd=c):
+                self.assertTrue(g.lead_only_call(c, "Bash"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -4,12 +4,12 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|
-| 1 | UX-CARD-ART 合併 main | swe | ready（PR #556 合併 main 後測試編譯失敗，platform 退回作者，見 #552。決定 189 優先） | #552 | — |
+| 1 | UX-CARD-ART 合併 main | swe | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | ready（Netflix 租約已發，home，到 12:20）。正式驗收等 0.19.0 最終 rc | #534 | — |
 | 3 | DEF-WIN-SEEK-STALL | swe | 進行中（home swe；修正 13d88c8e，未加密片沒有重現停滯，07:11 起等 win-lead 決定可否用 PlayReady 測試片重現，決定 189 第 8 點交 win-lead 決定） | #575 | — |
 | 4 | TD-WIN-PLAYER-FOLLOWUP | swe | PR #630 審查中（第 1、2、4、5 項）。第 3 項 `switch_audio` 等 #575 合併後另做；PR 有 `Closes #576`，合併後 pm 重新開啟 | #576 | — |
 | 5 | TD-WIN-PLAY-VERIFY | swe | PR #631 審查中 | #529 | — |
-| 7 | X1-WIN-NF-TRACKS | win-lead | 調查已交 PR #595（只改文件），platform 優先審（決定 189）。字幕修法要改 profiles，等 lead 決定後由 win-lead 開修正任務 | #594 | — |
+| 7 | X1-WIN-NF-TRACKS | win-lead | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | blocked: #575 合併（同一段供給程式） | #625 | #575 |
 | 10 | X1-WIN-DSN-FEAS | win-lead | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
@@ -17,9 +17,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 12 | X1-WIN-NF-AUDIO | swe | PR #643 審查中（home swe，CI pass）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
 | 14 | TD-MERGE-GROUP | swe | Merged（3c7ad86b，本機 swe-302） | #661 | — |
-| 15 | TD-ORG-PATHS | swe | 本機已派 swe-303（改排 home 前），home 不派 | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | blocked（同檔）：`release.py` 的 PR #648 review PASS（#650 已合併 05696e41，#661 已合併 3c7ad86b）。和 TD-MERGE-QUEUE 也改 `release.py`（只改 `TASK`），後合併的一方解衝突 | #655 | #648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | blocked（同檔，決定 192 第 4 點）：TD-ORG-PATHS（PR #664，`issue.py`）合併、TD-LINUX-PKG（PR #648，`release.py`）review PASS 後 ready。內文已齊 | #666 | #664 合併、#648 PASS |
+| 15 | TD-ORG-PATHS | swe | Merged（d8ff05fc，本機 swe-303） | #659 | — |
+| 16 | TD-CI-RELEASE-LINUX | swe | 移回 `tasks/queue-local.md` 第 33 列（決定 194，派 mxl） | #655 | #648 PASS |
+| 17 | TD-MERGE-QUEUE | swe | 移回 `tasks/queue-local.md` 第 41 列（決定 194，派 mxl） | #666 | #664 合併、#648 PASS |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

@@ -1,6 +1,6 @@
 # 交辦中的名額（`docs/process/autoflow.md` 第 7 節）
 
-coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:50（coordinator）。
+coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：2026-12-24 19:52（coordinator）。
 
 | 機器 | tab | 角色 | TaskID | issue | PR | 狀態 | session |
 |---|---|---|---|---|---|---|---|
@@ -30,12 +30,13 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | platform 退回（照 lead 決定修改）；swe-294 要等 #647（PR #650）合併後合併 main 再修，屆時 coordinator --resume 開回 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | w1A:pXC | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review FAIL，platform 已 --resume 開回修改 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已開 PR，待 platform 審查（v0.19.0 promote 的前提） | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
-| 本機 | w1A:pWV | design-297 | UX-SKIP-RECAP-NF | #649 | — | 執行中（cargo 2/2） | 5447a23d-0057-4145-a934-8e2c3588513d |
+| 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
 | 本機 | （已關） | swe-299 | DEF-TEST-RELOGIN-WATCH | #653 | #658 | 已開 PR，CI pending；驗收要 linux 連續 3 次通過，尚未湊滿 | 86918da6-5023-4058-a665-0c991411d3c7 |
 | 本機 | （已關） | swe-300（`py`） | TD-ROLES-PLATFORM-MERGE | #656 | #657 | 已開 PR，待 platform 審查（改 tools/hooks/，需 lead 審查重點） | b7cdf2dc-616d-4edb-9f1e-96bff1a12aa9 |
 | 本機 | （已關） | swe-301（`py`） | TD-CI-REGRESS-INDEX-JOB | #654 | #660 | 已開 PR，待 platform 審查（基底 #652 分支，#652 合併後先合併 main；基準檔第 1 次 CI 驗證） | ddf13a61-3a96-4dd6-acab-d23513cfb3ff |
 | 本機 | w1A:pXA | swe-302（`py`） | TD-MERGE-GROUP | #661 | — | 執行中（改排 home 前已派，pm 改回本機做完；Scope 加 release/v*） | a6be726c-e24e-4498-a6a0-60bc8c009c4b |
 | 本機 | w1A:pXB | swe-303（`py`） | TD-ORG-PATHS | #659 | — | 執行中（改排 home 前已派，pm 改回本機做完） | f9c8a514-c046-47a7-8bdd-2cab477296e4 |
+| 本機 | w1A:pXD | design-304 | UX-MERGED-HOME | #614 | — | 執行中（基底 origin/UX-MERGED-MODE＋合併 origin/TD-PLAY-HISTORY，決定 186；0.21.0；cargo 2/2） | d5627c4b-73e9-4333-95a5-4e344d1a42f7 |
 | 本機 | （已關） | swe-298（`py`） | TD-CI-REGRESS-NOCDM | #634 | #652 | 已開 PR，待 platform 審查；lead 要決定 CI 能否下載公開 Sintel 檔 | b3127395-5b8d-48c0-94c7-c87853550284 |
 | 本機 | （已關） | swe-281 | TD-DSN-TOKEN-SELFWRITE | #607 | #610 | 已開 PR，待 platform 審查（高風險：登入資料寫檔） | c8d9c6aa-806a-4038-82b9-933f632e8251 |
 | 本機 | （已關） | design-282（`py`） | UX-MOCKUP-MERGED | #608 | #609 | 第 2 版與 triage 標示已更新（24e6f86c），等使用者回饋 | c9ddfecb-18c6-491c-ad83-89d1b45c9a88 |

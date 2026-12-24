@@ -22,7 +22,7 @@
 //!   the error, not the login prompt of the home (M5). Decide this when the real page is there.
 
 use crate::browse::{HomeState, Job, Load, Model, Section};
-use crate::catalog::Home;
+use crate::catalog::{CatalogError, Home};
 use crate::service::{NavPage, PageError, ServiceId};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
@@ -224,6 +224,13 @@ impl Model {
                     self.show_home_tab(now);
                     self.nav.parked.remove(&Some(kind));
                 }
+            }
+            // The login expired: the bar of the section, not an error box (REQ-MSV-040 (3)).
+            Err(PageError::Failed(CatalogError::NotLoggedIn(_))) => {
+                if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
+                    sec.load = Load::Ready;
+                }
+                self.mark_expired(service, "page", now);
             }
             Err(PageError::Failed(e)) => {
                 if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
@@ -560,6 +567,36 @@ mod tests {
         m.open_page(NavPage::Shows, t);
         m.profile_changed(ServiceId::Disney, t);
         assert_eq!((m.nav.tab, m.home.head.focus), (None, None));
+    }
+
+    /// UX-RELOGIN-VISIBLE (REQ-MSV-040 (3)): a page of the top bar says "not logged in": the
+    /// section goes to the expired state in every tab, with no error box (`Load::Failed`), no
+    /// screen, no request; the titles of the home stay; one log line.
+    #[test]
+    fn page_not_logged_in_is_the_expired_bar() {
+        let srcs = sources(&fixtures());
+        let (mut m, t) = ready(&srcs);
+        let home_rows = row_names(&m);
+        m.open_page(NavPage::Shows, t);
+        let (job, pgen) = m.out.iter().find(|(j, _)| j.service() == ServiceId::Disney).cloned().unwrap();
+        m.out.clear();
+        let nli = || crate::browse::Reply::Page(Err(PageError::Failed(CatalogError::NotLoggedIn("disney"))));
+        m.apply(Done { job: job.clone(), pgen, reply: nli() }, t);
+        let sec = m.home.sections.iter().find(|s| s.service == ServiceId::Disney).unwrap();
+        assert_eq!((sec.load.clone(), sec.expired.is_some()), (Load::Ready, true));
+        assert!(!m.failed(), "no error box, no retry");
+        assert!(m.relogin.is_none() && m.out.is_empty(), "{:?}", m.out);
+        // The home tab, parked now, shows the bar too, with its titles.
+        let home = m.home_tab();
+        assert!(home.sections.iter().any(|s| s.service == ServiceId::Disney && s.expired.is_some()));
+        assert!(home.sections.iter().all(|s| s.service != ServiceId::Netflix || s.expired.is_none()));
+        let n = |m: &Model| m.logs.iter().filter(|l| l.contains("login expired service=disney part=page")).count();
+        assert_eq!(n(&m), 1, "{:?}", m.logs);
+        // Again: no second line.
+        m.apply(Done { job, pgen, reply: nli() }, t);
+        assert_eq!(n(&m), 1);
+        m.show_home_tab(t);
+        assert_eq!(row_names(&m), home_rows);
     }
 
     #[test]

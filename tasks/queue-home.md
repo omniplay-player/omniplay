@@ -18,7 +18,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 13 | X1-WIN-NF-SUBS | swe | blocked：X1-WIN-NF-AUDIO 合併並實機測過清單數量；win-lead 寫內文（REQ-XPL-034 已改，b3628adc） | 待開（win-lead） | X1-WIN-NF-AUDIO |
 | 14 | TD-MERGE-GROUP | swe | 本機已派 swe-302（改排 home 前），home 不派 | #661 | — |
 | 15 | TD-ORG-PATHS | swe | 本機已派 swe-303（改排 home 前），home 不派 | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | blocked（同檔，決定 192 第 4 點）：`release.py` 的 PR #650、#648 review PASS，`build.yml` 的 `on:` 等 TD-MERGE-GROUP。注意 `test_release.py` 在 Windows 不跑（release 只在 Linux），以 CI 的 linux job 為準 | #655 | #650、#648 PASS、#661 |
+| 16 | TD-CI-RELEASE-LINUX | swe | blocked：#661 合併（`release/v*` 觸發併進 #661）；同檔等 `release.py` 的 PR #650、#648 review PASS。本任務不改 `build.yml`。`test_release.py` 在 Windows 不跑，以 CI 的 linux job 為準 | #655 | #661 合併、#650、#648 PASS |
 | 17 | TD-MERGE-QUEUE | swe | 需 lead：TD-MERGE-GROUP 合併、lead 設好 ruleset 與 merge queue 後寫技術段落 | 待開 | #661、ruleset |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。

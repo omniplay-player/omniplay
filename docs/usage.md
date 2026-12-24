@@ -69,7 +69,7 @@ Windows 版的中文字型（字幕與介面共用）：
 
 建置：
 
-- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy，並上傳 artifact `omniplay-linux-tar`，保留 7 天，內容是 `omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz`，只有 `omniplay` 與 `README.txt`（原稿在 `assets/linux/README.txt`）。job 會解開 tar.gz，執行 `omniplay --version`，commit 不符時失敗。promote 把它和 Windows 檔一起附到 Release（`omniplay-linux-<版號>.tar.gz`，`SHA256SUMS` 有 3 行）。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy，並上傳 artifact `omniplay-linux-tar`，保留 7 天，內容是 `omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz`，只有 `omniplay` 與 `README.txt`（原稿在 `assets/linux/README.txt`）。job 會解開 tar.gz，執行 `omniplay --version`，commit 不符時失敗。promote 把它和 Windows 檔一起附到 Release（`omniplay-linux-x86_64-ubuntu-<版號>.tar.gz`，`SHA256SUMS` 有 3 行）。本機 rc 執行檔打的 `omniplay-<tag>-x86_64-linux.tar.gz` 照舊另外附。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
 

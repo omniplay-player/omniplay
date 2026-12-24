@@ -3,7 +3,7 @@ omniplay Linux 版
 這個 tar.gz 只有 2 個檔：omniplay 和 README.txt。
 
 一、適用的系統
-執行檔在 Ubuntu 上建置，動態連結 Ubuntu 的 libav（libavcodec、libavutil、libswresample、libavfilter）和 ALSA。
+這個執行檔在 Ubuntu 上建置，動態連結 Ubuntu 的 libav（libavcodec、libavutil、libswresample、libavfilter）和 ALSA。
 Ubuntu 以外的發行版，libav 的版本可能不同，執行檔可能無法啟動。
 這時請自己建置。步驟見 repo 的 docs/usage.md 第 1.2 節「自己建置」。
 

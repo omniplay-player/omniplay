@@ -552,11 +552,11 @@ class CiAssets(unittest.TestCase):
     def test_artifact_found(self):
         files, problems = self.fetch("ok")
         self.assertEqual(problems, [])
-        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-0.5.0.tar.gz", "SHA256SUMS"])
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-x86_64-ubuntu-0.5.0.tar.gz", "SHA256SUMS"])
         sums = files[3].read_text().splitlines()
         self.assertEqual(sums, [f"{hashlib.sha256(b'EXE').hexdigest()}  omniplay-windows-0.5.0.exe",
                                 f"{hashlib.sha256(b'ZIP').hexdigest()}  omniplay-windows-0.5.0.zip",
-                                f"{hashlib.sha256(b'TAR').hexdigest()}  omniplay-linux-0.5.0.tar.gz"])
+                                f"{hashlib.sha256(b'TAR').hexdigest()}  omniplay-linux-x86_64-ubuntu-0.5.0.tar.gz"])
         self.assertEqual(len(sums), 3)
         self.assertIn("-n omniplay-linux-tar", self.log())
         self.assertIn(f"--commit {self.SHA} --workflow build.yml --status success", self.log())
@@ -581,8 +581,26 @@ class CiAssets(unittest.TestCase):
     def test_publish_off_does_not_call_gh(self):
         files, problems = self.fetch("ok", publish="0")
         self.assertEqual(problems, [])
-        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-0.5.0.tar.gz", "SHA256SUMS"])
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "omniplay-linux-x86_64-ubuntu-0.5.0.tar.gz", "SHA256SUMS"])
         self.assertEqual(self.log(), "")
+
+    def test_finish_promote_attaches_local_and_ci_tarballs(self):
+        """Local rc tarball stays; the CI Ubuntu tar.gz is attached next to it (lead decision, PR #648)."""
+        files, _ = self.fetch("ok")
+        dest = self.t / "inst/v0.5.0-rc.1"
+        dest.mkdir(parents=True)
+        (dest / "omniplay").write_text("BIN")
+        with mock.patch.dict(os.environ, {"RELEASE_PUBLISH": "1"}):
+            r = load(self.t / "root")
+        attached = []
+        with mock.patch.object(r, "git"), mock.patch.object(r, "rc_dir", return_value=dest), \
+                mock.patch.object(r, "link", return_value=[]), mock.patch.object(r, "install_desktop"), \
+                mock.patch.object(r, "git_bytes"), mock.patch.object(r, "publish"), \
+                mock.patch.object(r, "changelog_section", return_value="x"), \
+                mock.patch.object(r, "gh_release", side_effect=lambda t, n, fs, pre: attached.extend(f.name for f in fs)):
+            r.finish_promote("0.5.0", "v0.5.0-rc.1", self.SHA, files)
+        self.assertEqual(attached, ["omniplay-v0.5.0-x86_64-linux.tar.gz", "omniplay-windows-0.5.0.exe",
+                                    "omniplay-windows-0.5.0.zip", "omniplay-linux-x86_64-ubuntu-0.5.0.tar.gz", "SHA256SUMS"])
 
 
 class Windows(unittest.TestCase):

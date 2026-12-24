@@ -492,10 +492,10 @@ def rc_dir(rc):
 
 def ci_assets(v, commit, out):
     """Fetch the Windows exe and zip and the Linux tar.gz built by CI for `commit`; write
-    omniplay-windows-<v>.exe/.zip, omniplay-linux-<v>.tar.gz and SHA256SUMS into `out`.
+    omniplay-windows-<v>.exe/.zip, omniplay-linux-x86_64-ubuntu-<v>.tar.gz and SHA256SUMS into `out`.
     Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE, TD-LINUX-PKG)."""
     fix = f"fix: gh workflow run build.yml --ref v{v}-rc.N (rc tag), wait for success, run promote again"
-    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip", f"omniplay-linux-{v}.tar.gz"]
+    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip", f"omniplay-linux-x86_64-ubuntu-{v}.tar.gz"]
     if not PUBLISH:
         return [out / n for n in names] + [out / "SHA256SUMS"], []
 
@@ -615,12 +615,13 @@ def cmd_promote(a):
 def finish_promote(v, rc, commit, win):
     dest = rc_dir(rc)
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
+    asset = tarball(f"v{v}", dest)
     links = link(dest, "")
     install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
     if not PUBLISH:
-        print(f"  (RELEASE_PUBLISH=0) would attach: {' '.join(f.name for f in win)}")
-    gh_release(f"v{v}", changelog_section(f"v{v}"), win, False)
+        print(f"  (RELEASE_PUBLISH=0) would attach: {asset.name} {' '.join(f.name for f in win)}")
+    gh_release(f"v{v}", changelog_section(f"v{v}"), [asset, *win], False)
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
 
 

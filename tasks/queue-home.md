@@ -26,7 +26,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | ready（使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程；0.20.0） | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 已開 | #674 | PR #620、#651、#662 已合併 |
-| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | blocked：本機線的 DEF-WIN-PKG-DEMO（#687）review PASS 後從 `origin/DEF-WIN-PKG-DEMO` 開工（同改 `build.yml` 的 windows job；它本身從 #679 的分支開工）。0.21.0 | #673 | #687 PASS |
+| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | ready：#687 已合併（cb761d43），基底 origin/main。0.21.0（不擋 0.20.0 切線；切線前不合併） | #673 | — |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 已開。看畫面的驗收由 qa 在 0.20.0 rc 的 Linux 上做（win-lead） | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | ready（#684 review PASS）：基底 `origin/UX-MERGED-LIST`（決定 186）。`src/browse.rs` 只改假資料 extra 區塊，和本機線 #677 重疊時算機械式衝突（lead）。0.21.0 | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |

@@ -76,6 +76,15 @@ class Close(unittest.TestCase):
         heads = {c[c.index("--head") + 1] for c in calls if "--head" in c}
         self.assertEqual(heads, {"TASK-X"})
 
+    def test_close_removes_target_keeps_source(self):
+        wt = self.t / "wt/TASK-X-swe-3/repo"
+        (wt / "target/debug").mkdir(parents=True)
+        (wt / "src").mkdir()
+        out = self.close("swe-3", cwd=str(wt))
+        self.assertTrue(out.startswith("CLOSED swe-3 (w1A:tA): PR #8 merged\n  removed "), out)
+        self.assertFalse((wt / "target").exists())
+        self.assertTrue((wt / "src").is_dir())
+
     def test_workspace_from_env(self):
         self.assertEqual(self.close("swe-3", ws="w3"), "SKIP swe-3: no such agent in w1A\n")
         self.assertEqual(self.close("swe-3", ws="w3", NF_WORKSPACE="w3"), "CLOSED swe-3 (w3:tA): PR #8 merged\n")

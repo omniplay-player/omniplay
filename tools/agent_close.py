@@ -4,17 +4,19 @@
   agent_close.py <name>... [--force]
   agent_close.py --candidates          list tabs that can be closed (read-only)
 
-A tab can be closed when it is not working, it is a review tab, or it is a swe tab whose PR
-is merged, has a PASS review on its current head, or has a FAIL review on an older head
-(the author already pushed a fix). --force skips the PR check (not the
+A tab can be closed when it is not working, it is a review tab, or it is a swe/design tab
+whose branch has a PR (open or merged; lead decision 184, docs/process/autoflow.md section 5:
+close after the PR is opened, reopen with --resume on FAIL; a FAIL review stays refused
+until the PR head differs from the reviewed head). --force skips the PR check (not the
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
 the conversation can be resumed:
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
-The worktree is kept. Workspace: $NF_WORKSPACE (default w1A).
+The worktree is kept; a swe/design tab's target/ is removed (decision 185). Workspace: $NF_WORKSPACE (default w1A).
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -67,7 +69,7 @@ def pr_done(a):
             if verdict == "FAIL" and head != p["headRefOid"]:
                 return True, f"FAIL on {head[:8]}, PR head now {p['headRefOid'][:8]}"
             return False, f"PR #{n} latest review {verdict}"
-    return False, f"PR #{p['number']} not reviewed"
+    return True, f"PR #{p['number']} open"  # decision 184: close once the PR exists
 
 
 def closeable(a):
@@ -95,6 +97,18 @@ def close(a, force):
         f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {a.get('cwd', '')} | {sid} | {why} |\n")
     sh(HERDR, "tab", "close", a["tab_id"])
     print(f"CLOSED {a['name']} ({a['tab_id']}): {why}")
+    drop_target(a)
+
+
+def drop_target(a):
+    """Decision 185: a closed swe/design tab's worktree keeps its source but not target/ (disk)."""
+    cwd = a.get("cwd", "")
+    if kind(a) != "swe" or not re.search(r"[\\/]wt[\\/][^\\/]+[\\/]", cwd + "/"):
+        return
+    t = Path(cwd) / "target"
+    if t.is_dir() and not t.is_symlink():
+        shutil.rmtree(t, ignore_errors=True)
+        print(f"  removed {t}")
 
 
 for stream in (sys.stdout, sys.stderr):

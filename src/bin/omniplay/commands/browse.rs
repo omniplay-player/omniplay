@@ -30,7 +30,7 @@ use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
 use omniplay::disney_auth::{self, Http as _};
 use omniplay::disney_catalog::{self, DisneyCatalog};
-use omniplay::disney_play::{self, Account};
+use omniplay::disney_play::{self, Account, BrowseProfile};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
 use omniplay::trailer::{self, TrailerOpener};
@@ -165,8 +165,8 @@ pub fn run(args: &[String]) -> Result<()> {
                 let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
                 let account = DisneyAccount::new(net, login.clone());
                 let opener = disney_opener(account.clone(), opacity, disney_open::playlists());
+                let lazy = Arc::new(DisneyLazy::new(login.clone(), account.browse_profile()));
                 let trailer = disney_trailer(account, opacity, disney_open::playlists());
-                let lazy = Arc::new(DisneyLazy::new(login.clone()));
                 services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener), trailer: Some(trailer) });
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
@@ -289,11 +289,19 @@ struct DisneyAccount {
     net: Arc<dyn disney_play::Net>,
     login: PathBuf,
     shared: Mutex<Option<Arc<Account>>>,
+    /// The profile the browse window chose; the account refuses a playback of another profile
+    /// (DEF-DSN-NOPLAYBACK). Kept up to date by `DisneyLazy`.
+    browse: Arc<BrowseProfile>,
 }
 
 impl DisneyAccount {
     fn new(net: Arc<dyn disney_play::Net>, login: PathBuf) -> Arc<DisneyAccount> {
-        Arc::new(DisneyAccount { net, login, shared: Mutex::new(None) })
+        Arc::new(DisneyAccount { net, login, shared: Mutex::new(None), browse: Arc::new(BrowseProfile::default()) })
+    }
+
+    /// The chosen profile of the browse window, to share with `DisneyLazy`.
+    fn browse_profile(&self) -> Arc<BrowseProfile> {
+        self.browse.clone()
     }
 
     /// The account; the first call (or the first after a failed one) connects.
@@ -303,6 +311,7 @@ impl DisneyAccount {
             Some(a) => Ok(a.clone()),
             None => {
                 let a = disney_open::connect(self.net.clone(), &self.login)?;
+                a.set_browse_profile(self.browse.clone());
                 eprintln!("[browse] service=disney account ready");
                 *g = Some(a.clone());
                 Ok(a)
@@ -332,11 +341,13 @@ fn disney_trailer(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_op
 struct DisneyLazy {
     login: PathBuf,
     catalog: Mutex<Option<Arc<DisneyCatalog>>>,
+    /// The profile list and the chosen profile, for the playback check (DEF-DSN-NOPLAYBACK).
+    browse: Arc<BrowseProfile>,
 }
 
 impl DisneyLazy {
-    fn new(login: PathBuf) -> DisneyLazy {
-        DisneyLazy { login, catalog: Mutex::new(None) }
+    fn new(login: PathBuf, browse: Arc<BrowseProfile>) -> DisneyLazy {
+        DisneyLazy { login, catalog: Mutex::new(None), browse }
     }
 
     /// Re-login (M5): make the catalog again at the next request (it reads the login data file).
@@ -382,7 +393,9 @@ impl Source for DisneyLazy {
         self.catalog()?.continue_watching()
     }
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
-        self.catalog()?.profiles()
+        let list = self.catalog()?.profiles()?;
+        self.browse.set_list(list.iter().map(|p| p.id.clone()).collect());
+        Ok(list)
     }
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
         self.catalog()?.detail_more(id)
@@ -401,7 +414,9 @@ impl Source for DisneyLazy {
     }
     /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
-        self.catalog()?.switch_profile(id, pin)
+        self.catalog()?.switch_profile(id, pin)?;
+        self.browse.set_current(id);
+        Ok(())
     }
     /// The fixed list: the catalog is not made, no request (UX-NAV-DSN lead decision 1).
     fn pages(&self) -> Vec<NavPage> {
@@ -1170,7 +1185,7 @@ mod tests {
     /// request, no login data file read).
     #[test]
     fn disney_lazy_pages_make_no_catalog() {
-        let lazy = DisneyLazy::new(PathBuf::from("/nonexistent/omniplay-test/login.json"));
+        let lazy = DisneyLazy::new(PathBuf::from("/nonexistent/omniplay-test/login.json"), Arc::new(BrowseProfile::default()));
         assert_eq!(lazy.pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
         assert!(lazy.catalog.lock().unwrap().is_none());
     }

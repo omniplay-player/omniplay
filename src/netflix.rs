@@ -324,6 +324,9 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<(nfs
     let m = fetch_manifest(msl.clone(), id, crate::DEFAULT_CDM, crate::storage_dir())
         .map_err(|detail| OpenError { detail, message: "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。" })?;
     eprintln!("manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
+    for line in crate::nf_manifest_shape::shape_lines(&m) {
+        eprintln!("{line}");
+    }
     let title = nfsource::from_manifest(&m, Some(MAX_HEIGHT))
         .map_err(|detail| OpenError { detail, message: "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。" })?;
     let (v, a) = (&title.video, &title.audio[title.default_audio]);

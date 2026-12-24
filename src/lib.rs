@@ -46,6 +46,7 @@ pub mod netflix;
 pub mod netflix_lang;
 pub mod netflix_latest;
 pub mod netinject;
+pub mod nf_manifest_shape;
 pub mod nfsource;
 pub mod platform;
 pub mod player_bar;

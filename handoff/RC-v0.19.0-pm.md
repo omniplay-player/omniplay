@@ -81,3 +81,4 @@
   - changelog 的 v0.19.0 段落已寫入。
   - promote 只剩 2 項：X1-windows-play（win-lead 用 rc.4 驗收，22:00 以後或明天 17:00 前）、#650（TD-RELEASE-WIN-LEGACY）合併。2 項都好了 pm 通知 platform-merge promote。
 - 2026-12-24 #650 已合併（05696e41）。`promote 0.19.0 --check`（`RELEASE_PUBLISH=0`）：`windows assets skipped: v0.19.0 predates tag-triggered CI`，`WAIT X1-windows-play backlog=Merged`。promote 只等 X1-windows-play。
+- 2026-12-24 X1-windows-play rc.4 實機（win-lead，22:08）：部分通過。lead 裁定 (5) PASS（#534），sa 改 REQ-XPL-034 (5) 為「cookie 的值」（3adb58c6）。等補測 (1)、(2) 與 qa 的 (3) Linux 60 秒；(4)、(6) profiles 的處理等 lead。補齊後 pm 判定，再通知 platform-merge promote。

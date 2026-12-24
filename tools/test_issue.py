@@ -346,87 +346,227 @@ class Guard(unittest.TestCase):
 
 
 class MergeCi(unittest.TestCase):
-    """Decision 153: merge reads the linux check of the PR's current head before the test merge.
-    A fake run stands in for gh and git; it stops at the first git fetch, so nothing is merged or pushed."""
-    HEAD = "b" * 40
-
-    class Fetched(Exception):
-        pass
+    """Decision 191 (autoflow 4.4): merge goes by the PR's CI. Real git in temp repos (origin, main tree, dev clone);
+    a fake gh answers from the dev clone's branch head. cargo is never run."""
+    BRANCH = "TASK-X"
 
     def setUp(self):
-        self.calls = []
-        self.old = issue.run
-        issue.run = self.fake
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.origin, self.dev, self.main = base / "origin.git", base / "dev", base / "work/main"
+        self.main.parent.mkdir()
+        self.git(base, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git(base, "clone", "-q", str(self.origin), str(self.dev))
+        self.commit(self.dev, "base.txt", "base\n")
+        self.git(self.dev, "push", "-q", "origin", "main")
+        self.git(base, "clone", "-q", str(self.origin), str(self.main))
+        for repo in (self.dev, self.main):
+            self.git(repo, "config", "user.email", "t@example.invalid")
+            self.git(repo, "config", "user.name", "t")
+        self.main_head = self.git(self.main, "rev-parse", "HEAD")
+        self.rollup = [self.check("linux", "COMPLETED", "SUCCESS")]
+        self.review_head = None
+        self.calls, self.checks_run, self.check_ok = [], 0, True
+        self.old = issue.ROOT, issue.run, issue.cargo_check
+        issue.ROOT, issue.run, issue.cargo_check = self.main, self.fake_run, self.cargo_check
+        self.addCleanup(lambda: setattr(issue, "ROOT", self.old[0]) or setattr(issue, "run", self.old[1])
+                        or setattr(issue, "cargo_check", self.old[2]))
 
-    def tearDown(self):
-        issue.run = self.old
+    @staticmethod
+    def git(cwd, *args):
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
 
-    def fake(self, cmd, cwd=None, check=True, inp=None):
-        self.calls.append(cmd)
-        s = " ".join(cmd)
-        if cmd[0] == "git":
-            if "fetch" in cmd:
-                raise self.Fetched()
-            return "c" * 40   # rev-parse: the release line is cut, so the target check lets any branch pass
-        self.assertEqual(cmd[0], "gh")
-        if "headRefName,state,closingIssuesReferences" in s:
-            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": []})
-        if "comments,headRefOid" in s:
-            body = f"**Review：** PASS\n**Head：** {self.HEAD}\n"
-            return json.dumps({"headRefOid": self.HEAD, "comments": [{"body": body}]})
-        if "headRefOid,statusCheckRollup" in s:
-            return json.dumps({"headRefOid": self.ci_head, "statusCheckRollup": self.rollup})
-        raise AssertionError(f"unexpected call {cmd}")
+    def commit(self, repo, name, text):
+        path = Path(repo) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.git(repo, "add", name)
+        self.git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", f"add {name}")
+
+    def feature(self, name="f.txt", text="f\n"):
+        """Branch TASK-X from origin/main with one commit, pushed."""
+        self.git(self.dev, "checkout", "-q", "-B", self.BRANCH, "origin/main")
+        self.commit(self.dev, name, text)
+        self.git(self.dev, "push", "-q", "-f", "origin", self.BRANCH)
+        self.review_head = self.head()
+
+    def advance_main(self, name="m.txt", text="m\n"):
+        self.git(self.dev, "checkout", "-q", "main")
+        self.git(self.dev, "pull", "-q", "origin", "main")
+        self.commit(self.dev, name, text)
+        self.git(self.dev, "push", "-q", "origin", "main")
+
+    def head(self):
+        return self.git(self.dev, "rev-parse", self.BRANCH)
+
+    def origin_ref(self, ref):
+        return self.git(self.origin, "rev-parse", ref)
 
     @staticmethod
     def check(name, status, conclusion=""):
         return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
 
-    def merge(self, rollup, force=False, ci_head=None):
-        self.rollup, self.ci_head = rollup, ci_head or self.HEAD
+    def cargo_check(self, wt):
+        self.checks_run += 1
+        return self.check_ok
+
+    def fake_run(self, cmd, cwd=None, check=True, inp=None):
+        if cmd[0] != "gh":
+            return self.old[1](cmd, cwd=cwd, check=check, inp=inp)
+        s = " ".join(cmd)
+        self.calls.append(cmd)
+        head = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        if "headRefName,state,closingIssuesReferences" in s:
+            return json.dumps({"headRefName": self.BRANCH, "state": "OPEN", "closingIssuesReferences": []})
+        if "comments,headRefOid" in s:
+            body = f"**Review：** PASS\n**Head：** {self.review_head}\n"
+            return json.dumps({"headRefOid": head, "comments": [{"body": body}]})
+        if "headRefOid,statusCheckRollup" in s:
+            return json.dumps({"headRefOid": head, "statusCheckRollup": self.rollup})
+        if "pr comment" in s:
+            return ""
+        raise AssertionError(f"unexpected call {cmd}")
+
+    def merge(self, update=False):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
-                issue.c_merge(SimpleNamespace(pr=8, force=force))
-                return "returned", out.getvalue()
-            except self.Fetched:
-                return "fetched", out.getvalue()
+                issue.c_merge(SimpleNamespace(pr=8, force=False, update=update))
+                return "ok", out.getvalue()
             except SystemExit as e:
                 self.assertNotEqual(e.code, 0)
                 return "refused", out.getvalue()
 
-    def assert_refused(self, result, *words):
-        self.assertEqual(result[0], "refused", result[1])
-        for w in words:
-            self.assertIn(w, result[1])
-        self.assertFalse(any(c[0] == "git" and "fetch" in c for c in self.calls), "no test merge after a refusal")
+    def assert_main_untouched(self):
+        self.assertEqual(self.git(self.main, "rev-parse", "HEAD"), self.main_head)
+        self.assertFalse(self.git(self.origin, "log", "--merges", "--format=%s", "main"))
 
-    def test_pass_goes_on_to_test_merge(self):
-        # A failing windows check does not count.
-        self.assertEqual(self.merge([self.check("windows", "COMPLETED", "FAILURE"),
-                                     self.check("linux", "COMPLETED", "SUCCESS")])[0], "fetched")
+    def test_head_with_latest_main_and_ci_merges_without_cargo(self):
+        self.feature()
+        r = self.merge()
+        self.assertEqual(r[0], "ok", r[1])
+        self.assertEqual(self.checks_run, 0)
+        self.assertIn(f"Merge branch '{self.BRANCH}'", self.git(self.origin, "log", "-1", "--format=%s", "main"))
+        self.assertTrue(self.calls and any("pr comment" in " ".join(c) for c in self.calls))
 
-    def test_failure_is_refused(self):
-        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "FAILURE"),
-                                        self.check("windows", "COMPLETED", "SUCCESS")]), "linux", "FAILURE")
+    def test_ci_failure_and_running_and_missing_refuse(self):
+        self.feature()
+        for rollup, word in (([self.check("linux", "COMPLETED", "FAILURE")], "FAILURE"),
+                             ([self.check("linux", "IN_PROGRESS")], "等 CI"), ([], "no linux check")):
+            with self.subTest(word=word):
+                self.rollup = rollup
+                r = self.merge()
+                self.assertEqual(r[0], "refused")
+                self.assertIn(word, r[1])
+                self.assert_main_untouched()
 
-    def test_running_is_refused(self):
-        self.assert_refused(self.merge([self.check("linux", "IN_PROGRESS")]), "linux", "等 CI")
+    def test_head_without_latest_main_prints_update_command(self):
+        self.feature()
+        self.advance_main()
+        before = self.origin_ref(f"refs/heads/{self.BRANCH}")
+        r = self.merge()
+        self.assertEqual(r[0], "refused")
+        self.assertIn("--update", r[1])
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), before)
+        self.assertEqual(self.checks_run, 0)
+        self.assert_main_untouched()
 
-    def test_no_linux_check_is_refused(self):
-        for rollup in ([], None, [self.check("windows", "COMPLETED", "SUCCESS")]):
-            with self.subTest(rollup=rollup):
-                self.calls.clear()
-                self.assert_refused(self.merge(rollup), "no linux check")
+    def test_update_pushes_branch_after_cargo_check_only(self):
+        self.feature()
+        self.advance_main()
+        r = self.merge(update=True)
+        self.assertEqual(r[0], "ok", r[1])
+        self.assertEqual(self.checks_run, 1)
+        self.assertIn("等 CI 通過後再執行 merge", r[1])
+        self.assertNotEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), self.review_head)
+        self.assertEqual(self.git(self.origin, "merge-base", "main", self.BRANCH), self.origin_ref("main"))
+        self.assert_main_untouched()
 
-    def test_force_still_checks(self):
-        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "FAILURE")], force=True), "linux", "FAILURE")
-        self.calls.clear()
-        self.assert_refused(self.merge([self.check("linux", "QUEUED")], force=True), "等 CI")
+    def test_update_with_failing_check_does_not_push(self):
+        self.feature()
+        self.advance_main()
+        self.check_ok = False
+        r = self.merge(update=True)
+        self.assertEqual(r[0], "refused")
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), self.review_head)
 
-    def test_checks_of_a_newer_head_are_not_used(self):
-        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "SUCCESS")], ci_head="d" * 40),
-                            "changed after review")
+    def test_update_conflict_refuses(self):
+        self.feature("same.txt", "branch\n")
+        self.advance_main("same.txt", "main\n")
+        r = self.merge(update=True)
+        self.assertEqual(r[0], "refused")
+        self.assertIn("conflicts with main", r[1])
+        self.assertEqual(self.origin_ref(f"refs/heads/{self.BRANCH}"), self.review_head)
+        self.assertEqual(self.checks_run, 0)
+
+    def test_head_after_update_is_accepted_and_merges(self):
+        self.feature()
+        self.advance_main()
+        self.assertEqual(self.merge(update=True)[0], "ok")
+        r = self.merge()
+        self.assertEqual(r[0], "ok", r[1])
+        self.assertEqual(self.checks_run, 1)   # only the --update one
+        self.assertIn(f"Merge branch '{self.BRANCH}'", self.git(self.origin, "log", "-1", "--format=%s", "main"))
+
+    def test_extra_commit_after_update_needs_new_review(self):
+        self.feature()
+        self.advance_main()
+        self.assertEqual(self.merge(update=True)[0], "ok")
+        self.git(self.dev, "fetch", "-q", "origin")
+        self.git(self.dev, "checkout", "-q", "-B", self.BRANCH, f"origin/{self.BRANCH}")
+        self.commit(self.dev, "extra.txt", "x\n")
+        self.git(self.dev, "push", "-q", "origin", self.BRANCH)
+        r = self.merge()
+        self.assertEqual(r[0], "refused")
+        self.assertIn("review again", r[1])
+        self.assert_main_untouched()
+
+    def test_merge_commit_with_edited_tree_needs_new_review(self):
+        self.feature()
+        self.advance_main()
+        self.git(self.dev, "checkout", "-q", self.BRANCH)
+        self.git(self.dev, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+        (self.dev / "sneak.txt").write_text("s\n")
+        self.git(self.dev, "add", "sneak.txt")
+        self.git(self.dev, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "merge main")
+        self.git(self.dev, "push", "-q", "origin", self.BRANCH)
+        r = self.merge()
+        self.assertEqual(r[0], "refused")
+        self.assertIn("review again", r[1])
+
+    def test_windows_check_needed_for_windows_paths(self):
+        for path in ("src/platform/windows/x.rs", ".github/workflows/ci.yml"):
+            with self.subTest(path=path):
+                self.feature(path)
+                r = self.merge()
+                self.assertEqual(r[0], "refused", r[1])
+                self.assertIn("windows", r[1])
+                self.rollup = [self.check("linux", "COMPLETED", "SUCCESS"), self.check("windows", "COMPLETED", "FAILURE")]
+                self.assertEqual(self.merge()[0], "refused")
+                self.rollup = [self.check("linux", "COMPLETED", "SUCCESS"), self.check("windows", "COMPLETED", "SUCCESS")]
+                self.assertEqual(self.merge()[0], "ok")
+                self.rollup = [self.check("linux", "COMPLETED", "SUCCESS")]
+                self.git(self.main, "reset", "-q", "--hard", "HEAD~1")   # test setup: undo the merge in the temp repo
+                self.git(self.main, "push", "-q", "-f", "origin", "HEAD:main")
+
+    def test_windows_check_not_needed_otherwise(self):
+        self.feature("docs/x.md")
+        self.assertEqual(self.merge()[0], "ok")
+
+    def test_regress_note_for_play_paths_only(self):
+        self.feature("src/engine/x.rs")
+        r = self.merge()
+        self.assertEqual(r[0], "ok", r[1])
+        self.assertEqual(r[1].count("tools/regress.sh"), 1)
+        self.git(self.main, "reset", "-q", "--hard", "HEAD~1")
+        self.git(self.main, "push", "-q", "-f", "origin", "HEAD:main")
+        self.feature("docs/y.md")
+        r = self.merge()
+        self.assertEqual(r[0], "ok", r[1])
+        self.assertNotIn("regress", r[1])
 
 
 if __name__ == "__main__":

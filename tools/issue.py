@@ -8,7 +8,7 @@
   issue.py find <TaskID>
   issue.py pr <N> --role swe --body-file F|- [--notify lead]      (run inside the task worktree)
   issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
-  issue.py merge <PR> [--force]                                    (platform only; needs the linux CI check)
+  issue.py merge <PR> [--force|--update]                           (platform only; CI first, decision 191)
 """
 import argparse
 import json
@@ -258,24 +258,74 @@ def latest_review(pr):
     return None, None, head
 
 
-def linux_ci(pr, reviewed):
-    """Decision 153: the merge needs the `linux` check (it runs the debug-build tests) to pass on the PR's
-    current head. Read from one `gh pr view` call, so the checks belong to the head it returns.
-    Returns None when it passed, else the reason. --force does not skip this."""
+def ci_failure(pr, head, windows=False):
+    """Decision 153 and 191 (autoflow 4.4): the merge needs the `linux` check, and the `windows` check when the
+    diff touches WINDOWS_PATHS, to pass on the PR's current head. Read from one `gh pr view` call, so the checks
+    belong to the head it returns. Returns None when it passed, else the reason. --force does not skip this."""
     info = json.loads(gh("pr", "view", str(pr), "--json", "headRefOid,statusCheckRollup"))
-    if info["headRefOid"] != reviewed:
-        return f"PR #{pr} head {info['headRefOid'][:9]} changed after review of {reviewed[:9]}; review again"
-    head = reviewed[:9]
-    runs = [c for c in info.get("statusCheckRollup") or [] if c.get("__typename") == "CheckRun" and c.get("name") == "linux"]
-    if not runs:
-        return f"PR #{pr} head {head} has no linux check; push the branch and wait for CI"
-    running = [c.get("status") or "NONE" for c in runs if c.get("status") != "COMPLETED"]
-    if running:
-        return f"PR #{pr} head {head}: linux check is {running[0]}; 等 CI (wait for CI) and merge again"
-    bad = [c.get("conclusion") or "NONE" for c in runs if c.get("conclusion") != "SUCCESS"]
-    if bad:
-        return f"PR #{pr} head {head}: linux check {bad[0]}; fix it and push again"
+    if info["headRefOid"] != head:
+        return f"PR #{pr} head {info['headRefOid'][:9]} changed while checking {head[:9]}; run merge again"
+    for name in ("linux", "windows") if windows else ("linux",):
+        runs = [c for c in info.get("statusCheckRollup") or [] if c.get("__typename") == "CheckRun" and c.get("name") == name]
+        if not runs:
+            return f"PR #{pr} head {head[:9]} has no {name} check; push the branch and wait for CI"
+        running = [c.get("status") or "NONE" for c in runs if c.get("status") != "COMPLETED"]
+        if running:
+            return f"PR #{pr} head {head[:9]}: {name} check is {running[0]}; 等 CI (wait for CI) and merge again"
+        bad = [c.get("conclusion") or "NONE" for c in runs if c.get("conclusion") != "SUCCESS"]
+        if bad:
+            return f"PR #{pr} head {head[:9]}: {name} check {bad[0]}; fix it and push again"
     return None
+
+
+WINDOWS_PATHS = ("src/platform/windows/", ".github/workflows/")
+# Autoflow 4.4 point 4: a PR that touches play, decode or CDM code gets tools/regress.sh on this machine.
+REGRESS_PATHS = ("src/engine", "src/cdm", "src/decode", "src/audio", "src/video", "src/testcontent.rs")
+
+
+def git_ok(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd or ROOT, capture_output=True, **UTF8).returncode == 0
+
+
+def head_ok_after_review(reviewed, head):
+    """Autoflow 4.4: the head is the reviewed head, or the reviewed head plus one merge of origin/main whose tree is
+    exactly the clean merge (no conflict resolution, nothing else added)."""
+    if head == reviewed:
+        return True
+    parts = run(["git", "rev-list", "--parents", "-n", "1", head], check=False).split()
+    if len(parts) != 3 or parts[1] != reviewed or not git_ok("merge-base", "--is-ancestor", parts[2], "origin/main"):
+        return False
+    r = subprocess.run(["git", "merge-tree", "--write-tree", parts[1], parts[2]], cwd=ROOT, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        return False
+    return r.stdout.split()[0] == run(["git", "rev-parse", f"{head}^{{tree}}"], check=False)
+
+
+def cargo_check(wt):
+    return subprocess.run(["cargo", "check", "--locked", "--all-targets"], cwd=wt).returncode == 0
+
+
+def prepare_wt(branch):
+    wt = ROOT.parent / "wt/platform-merge/netflix-linux-poc"
+    if not wt.exists():
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "worktree", "add", "-q", "--detach", str(wt), "origin/main"])
+    run(["git", "checkout", "-q", "--detach", f"origin/{branch}"], cwd=wt)
+    return wt
+
+
+def update_branch(a, branch):
+    """merge --update: merge origin/main into the PR branch, cargo check, push the branch. No merge into main."""
+    wt = prepare_wt(branch)
+    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"{branch}: merge main", "origin/main"],
+                       cwd=wt, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        run(["git", "merge", "--abort"], cwd=wt, check=False)
+        die(f"{branch} conflicts with main; swe must merge main into the branch")
+    if not cargo_check(wt):
+        die(f"cargo check --locked --all-targets failed on main+{branch}; the branch was not pushed")
+    run(["git", "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], cwd=wt)
+    print(f"UPDATED {branch} with origin/main and pushed it; 等 CI 通過後再執行 merge ({sys.argv[0]} merge {a.pr})")
 
 
 def c_merge(a):
@@ -286,11 +336,9 @@ def c_merge(a):
     verdict, reviewed, head = latest_review(a.pr)
     if verdict != "PASS":
         die(f"PR #{a.pr} has no PASS review (latest: {verdict})")
-    if reviewed != head:
+    run(["git", "fetch", "-q", "origin", "main", branch])
+    if not head_ok_after_review(reviewed, head):
         die(f"PR #{a.pr} head {head[:9]} changed after review of {reviewed[:9]}; review again")
-    ci = linux_ci(a.pr, head)
-    if ci:
-        die(ci)
     task = branch.split("-swe")[0]
     plan = ROOT / "docs/releases/next.md"
     if plan.exists() and not a.force:
@@ -300,39 +348,33 @@ def c_merge(a):
         cut = ver and run(["git", "rev-parse", "--verify", "-q", f"refs/heads/release/v{ver.group(1)}"], check=False)
         if ver and not cut and not any(branch.startswith(t) for t in targets):
             die(f"{branch} is not a target of v{ver.group(1)} and the line is not cut yet; wait for the cut or --force (lead decides)")
-    wt = ROOT.parent / "wt/platform-merge/netflix-linux-poc"
-    run(["git", "fetch", "-q", "origin", "main", branch])
-    if not wt.exists():
-        wt.parent.mkdir(parents=True, exist_ok=True)
-        run(["git", "worktree", "add", "-q", "--detach", str(wt), "origin/main"])
-    run(["git", "checkout", "-q", "--detach", "origin/main"], cwd=wt)
-    r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"test merge {branch}", f"origin/{branch}"], cwd=wt, capture_output=True, **UTF8)
-    if r.returncode != 0:
-        run(["git", "merge", "--abort"], cwd=wt, check=False)
-        die(f"{branch} conflicts with main; swe must merge main into the branch")
-    log = ROOT / f"docs/test-reports/.merge-PR-{a.pr}.log"
-    with open(log, "w", encoding="utf-8") as f:
-        # lead decision 50: clippy warnings fail the merge.
-        for cmd in (["cargo", "build", "--release", "--locked", "--bins"], ["cargo", "test", "--release", "--locked"],
-                    ["cargo", "clippy", "--release", "--locked", "--all-targets", "--", "-D", "warnings"]):
-            f.write(f"$ {' '.join(cmd)}\n")
-            f.flush()
-            if subprocess.run(cmd, cwd=wt, stdout=f, stderr=subprocess.STDOUT).returncode != 0:
-                die(f"{' '.join(cmd)} failed on main+{branch}; log {log}")
+    if not git_ok("merge-base", "--is-ancestor", "origin/main", head):
+        if not a.update:
+            die(f"PR #{a.pr} head {head[:9]} does not contain the latest origin/main; run: {sys.argv[0]} merge {a.pr} --update")
+        return update_branch(a, branch)
+    if a.update:
+        die(f"PR #{a.pr} head already contains origin/main; run merge without --update")
+    files = run(["git", "diff", "--name-only", f"origin/main...{head}"]).splitlines()
+    ci = ci_failure(a.pr, head, any(f.startswith(WINDOWS_PATHS) for f in files))
+    if ci:
+        die(ci)
+    if any(f.startswith(REGRESS_PATHS) for f in files):
+        print(f"NOTE PR #{a.pr} touches play, decode or CDM code: platform, run tools/regress.sh on this machine before the merge")
     # Merge locally (keeps the "Merge branch '<task>'" subject that tools/release.py reads), then push.
     # GitHub marks the PR merged once its head is in main; linked issues are closed explicitly.
     r = subprocess.run(["git", "merge", "--no-ff", "-q", "-m", f"Merge branch '{branch}'", "-m", f"PR #{a.pr}",
-                        f"origin/{branch}"], cwd=ROOT, capture_output=True, **UTF8)
+                        head], cwd=ROOT, capture_output=True, **UTF8)
     if r.returncode != 0:
         run(["git", "merge", "--abort"], check=False)
-        die(f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
+        die(f"{branch} conflicts with main; swe must merge main into the branch" if "onflict" in (r.stdout + r.stderr)
+            else f"merging {branch} into the main tree failed: {(r.stderr or r.stdout).strip()[:300]}")
     sha = run(["git", "rev-parse", "--short", "HEAD"])
     run(["git", "push", "-q", "origin", "main"])
-    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（build／test／clippy PASS）。")
+    gh("pr", "comment", str(a.pr), "--body", f"【platform】\n\nmerged into main as {sha}（head {head[:9]} 含最新 main，CI 通過；本機未 build）。")
     for ref in info.get("closingIssuesReferences") or []:
         set_labels(ref["number"], role="qa", status="merged")
         gh("issue", "close", str(ref["number"]), "--reason", "completed")
-    print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main; build/test/clippy log {log}")
+    print(f"MERGED PR #{a.pr} ({branch}) as {sha}; pushed main")
 
 
 def main():
@@ -352,7 +394,7 @@ def main():
     r = s.add_parser("pr"); r.add_argument("n", type=int); r.add_argument("--role", default="swe")
     r.add_argument("--body-file", required=True); r.add_argument("--notify")
     rv = s.add_parser("review"); rv.add_argument("pr", type=int); rv.add_argument("verdict"); rv.add_argument("--body-file", required=True)
-    m = s.add_parser("merge"); m.add_argument("pr", type=int); m.add_argument("--force", action="store_true")
+    m = s.add_parser("merge"); m.add_argument("pr", type=int); m.add_argument("--force", action="store_true"); m.add_argument("--update", action="store_true")
     a = p.parse_args()
     {"open": c_open, "comment": c_comment, "view": c_view, "find": c_find, "pr": c_pr, "review": c_review, "merge": c_merge}[a.cmd](a)
 

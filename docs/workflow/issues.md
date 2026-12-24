@@ -11,7 +11,7 @@
 | 交接單 `handoff/<TaskID>.md` | issue，標題 `[<TaskID>] <摘要>`，內文是派工內容 |
 | Reply 區 | issue 留言，開頭自動加角色，例如 `【swe-9】` |
 | review 單與 `handoff/.review/*.diff` | PR。review 用 `gh pr diff` 讀 diff，判定寫成 PR 留言 |
-| platform 在主 tree `git merge --no-ff` | platform 用 `tools/issue.py merge`：本機 build、test 通過後，在 GitHub 合併 PR，再更新主 tree |
+| platform 在主 tree `git merge --no-ff` | platform 用 `tools/issue.py merge`：head 含最新 main 且 CI 通過就合併，不在本機 build |
 | 「請執行 <交接單>」 | 「請執行 issue #N」 |
 
 ## label
@@ -37,7 +37,7 @@ tools/issue.py view <N>
 tools/issue.py find <TaskID>
 tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify lead]
 tools/issue.py review <PR> PASS|FAIL --body-file <檔|->
-tools/issue.py merge <PR> [--force]
+tools/issue.py merge <PR> [--force|--update]
 ```
 
 - `--notify <角色>` 會用 `herdr agent prompt` 通知該角色，內容是「issue #N 更新」與留言的第一行。角色與 pane 的對應在 `tools/hooks/roles.json`。
@@ -45,15 +45,15 @@ tools/issue.py merge <PR> [--force]
 - `open` 印出 issue 編號。lead 再用 `tools/agent_tab.py` 開 swe tab，交接參數寫 `issue:<N>`。
 - `pr` 在 swe 的 worktree 執行：push 分支，開 PR，內文最後一行是 `Closes #N`，issue 改成 `status:review`。
 - `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
-- `merge` 只由 platform 執行。步驟：
+- `merge` 只由 platform 執行（lead 決定 191，`docs/process/autoflow.md` 第 4.4 節）。步驟：
   1. 確認 PR 最新的 review 留言是 PASS。
-  2. 確認 PR 目前 head commit 的 `linux` check 通過（lead 決定 153）。這個 check 也跑 debug 編譯的 `cargo test --locked`。`windows` check 不列入判定。
-     - check 失敗、還在跑或沒有 check：`merge` 拒絕，結束碼是 1。還在跑時，等 CI 跑完再執行一次。
-     - `--force` 不略過這項檢查。
-     - review 之後 head 改變：`merge` 拒絕，要重新 review。
-  3. 在 `../wt/platform-merge` 把 PR 分支合併到最新的 `origin/main`，執行 `cargo build --release --locked`、`cargo test --release --locked`、`cargo clippy --release --locked --all-targets -- -D warnings`（lead 決定 50）。
-  4. 通過後在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。
-  5. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
+  2. 確認 head 是 review 的 head，或只多 1 個合併 `origin/main` 的 merge commit（第 1 個 parent 是 review 的 head，樹和乾淨合併的結果相同，沒有衝突解法）。其他差異：`merge` 拒絕，要重新 review。
+  3. 確認 head 含最新 `origin/main`。沒有時，`merge` 印出 `merge <PR> --update` 並結束，不合併。
+  4. 確認這個 head 的 CI 通過。`linux` 必過。diff 改到 `src/platform/windows/` 或 `.github/workflows/` 時，`windows` 也必過。check 失敗、還在跑或沒有 check：`merge` 拒絕，結束碼是 1。`--force` 不略過這項檢查。
+  5. diff 改到 `src/engine*`、`src/cdm*`、`src/decode*`、`src/audio*`、`src/video*`、`src/testcontent.rs` 時，`merge` 印 1 行提示。platform 先在本機跑 `tools/regress.sh`。工具不自動跑。
+  6. 在主 tree 執行 `git merge --no-ff`，合併訊息是 `Merge branch '<TaskID>'`（`tools/release.py` 依這個格式找任務），再 push main。不在本機 build 或 test。
+  7. GitHub 看到 PR 的 commit 已在 main，就把 PR 標成已合併。`merge` 關閉對應的 issue，改成 `status:merged`、`role:qa`。
+  - `merge <PR> --update`：在 `../wt/platform-merge` 把 `origin/main` 合併進功能分支，只跑 `cargo check --locked --all-targets`，通過後 push 功能分支，然後結束。等這個新 head 的 CI 通過，再執行 `merge <PR>`。有衝突時不合併，退回作者。
   - 合併後 platform 刪除 swe 的 worktree（分支保留），也刪除該 swe 的 scratchpad 內的 build 輸出（lead 要求，2026-12-15，`/tmp` 是 32G 的 tmpfs）：
     - 位置：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-wt-<TaskID>-swe-N-netflix-linux-poc/`。
     - 刪除：暫存 build 目錄（`target/`、整份原始碼的 build 目錄）與 ELF 執行檔。log 與結果檔保留。

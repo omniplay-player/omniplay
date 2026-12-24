@@ -54,7 +54,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
 | 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
 | 50 | UX-WINDOW-STATE | swe | 新 `src/window_state.rs`、`src/settings.rs`、`src/app_window.rs`、`src/browse.rs` 與 `src/ui.rs`（只加呼叫點）、`src/platform/windows.rs`、`mfplay.rs` | blocked：`src/browse.rs` 的順序 19 → 47 → 48 → 本任務。#678 review PASS 後從 `origin/DEF-SEARCH-RELOGIN-MSG` 開工。0.21.0 | #688 | #678 PASS |
-| 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | ready（決定 197，YouTube 第 1 個派）。0.21.0 | #698 | — |
+| 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | 進行中（swe-334，cargo，基底 origin/main，0.21.0） | #698 | — |
 | 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、新 `commands/yt_play.rs`、`src/youtube_bg.rs` | blocked：Y-LOGIN 合併、lead 的技術段落（需 lead） | 待開 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | blocked：Y-LOGIN 合併、lead 確認 REQ-YT-040～047 的 6 處預設與播放清單 `browseId`（REQ 已寫，c3d25540） | 待開 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |

@@ -5,12 +5,13 @@
 - `release/v0.19.0` 從 main `11e2cae1` 切線。
 - `v0.19.0-rc.1` 的報告：`docs/releases/v0.19.0-rc.1.md`（52bf3405），build／test PASS。
 - promote 檢查 `docs/releases/next.md` 已切線表 0.19.0 列的 11 個任務。
-- 0.19.0 的修正有 5 個。修正先進 main，再 pick 到 `release/v0.19.0`：
+- 0.19.0 的修正有 6 個（第 6 個是 rc.2 試驗後加的）。修正先進 main，再 pick 到 `release/v0.19.0`：
   1. UX-NAV-GENRE-R2：已 pick（dd6c462a）。
   2. TD-DSN-REFRESH-LOG：已 pick（a4c51ba6）。
   3. DEF-DSN-NOPLAYBACK：已 pick（c5a09d51，main 合併 3fc0ce97）。
   4. DSN-AUDIO-PREF-R2：home 修正中（#559）。
   5. DEF-DSN-IDENTITY-REFRESH：等 #568 之後由 home 做（#569）。
+  6. UX-NAV-GENRE-R3：swe-269 修正中（#545 重開）。
 - 0.20.0 的任務（UX-REMIND、UX-CARD-ART 等）在切線後合併到 main，不進 `release/v0.19.0`。
 
 ## 2. 驗收的時機
@@ -19,8 +20,8 @@
 
 1. rc.1 不做正式驗收。原因：rc.1 沒有 5 個修正中的 3 個，之後的 rc 出版時，rc.1 的報告不算數。
 2. platform 照計畫在 DEF-DSN-NOPLAYBACK pick 後出 rc.2。
-3. 5 個修正都 pick 之前的 rc，qa 可以先試驗已 pick 的修正，提早發現失敗。這不是正式驗收。
-4. 5 個修正都 pick 後的 rc 是最終 rc。pm 通知 qa 後，qa 用它驗收第 3 節的 11 個任務。
+3. 修正都 pick 之前的 rc，qa 可以先試驗已 pick 的修正，提早發現失敗。這不是正式驗收。
+4. 第 1 節的修正都 pick 後的 rc 是最終 rc。pm 通知 qa 後，qa 用它驗收第 3 節的 11 個任務。
 5. 執行檔用 `~/.local/bin/omniplay-rc`。先確認它指向該 rc。
 6. 視窗一律用 `tools/headless.sh`。`--fake` 的執行設暫時的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`。
 7. Netflix 與 Disney+ 的實測向 lead 申請租約。同一時間只播一部，播完確認 license 已釋放。
@@ -54,3 +55,4 @@
 - 2026-12-24 切線（main `11e2cae1`）與 rc.1 完成（platform，報告 52bf3405）。rc.1 第 1 次 build 因高負載計時測試失敗，第 2 次 PASS。
 - 2026-12-24 已 pick UX-NAV-GENRE-R2（dd6c462a）、TD-DSN-REFRESH-LOG（a4c51ba6）。DEF-DSN-NOPLAYBACK 合併後出 rc.2。
 - 2026-12-24 v0.19.0-rc.2 出版（c5a09d51，報告 30f49696）。5 個修正已 pick 3 個。還缺 DSN-AUDIO-PREF-R2、DEF-DSN-IDENTITY-REFRESH，rc.2 不是最終 rc，不做正式驗收。qa 可以用 rc.2 先試驗 DEF-DSN-NOPLAYBACK（Disney+ 從首頁卡片播放，要租約）與 UX-NAV-GENRE (8)（Netflix，不播放），提早發現失敗。
+- 2026-12-24 qa 用 rc.2 試驗 UX-NAV-GENRE (8) FAIL（回應是 `navigationMenuCategories[].subGenres[]`，`id` 是 `genre-<n>`）。pm 判定 Redo，lead 派 swe-269 修 UX-NAV-GENRE-R3（#545 重開），pick 到 `release/v0.19.0`。最終 rc 還差 3 個：DSN-AUDIO-PREF-R2（#559）、DEF-DSN-IDENTITY-REFRESH（#569）、UX-NAV-GENRE-R3（#545）。

@@ -20,7 +20,7 @@
 
 ## 檢查程序
 
-決定 191（`docs/process/autoflow.md` 第 4.4 節）：TD-CI-MERGE-FLOW 完成前照 `tools/issue.py merge` 做。改動不在播放、解碼、CDM 路徑，不跑本機 regress。zip 的內容與 `--version` 的比對看 PR 的 windows job。
+決定 191（`docs/process/autoflow.md` 第 4.4 節）：TD-CI-MERGE-FLOW 完成前照 `tools/issue.py merge` 做。改動不在播放、解碼、CDM 路徑，不跑本機 regress。zip 內容與 `--version` 比對看 PR 的 windows job。
 
 1. 確認 PR head 是 `f97c37c0`，最新 review 是 PASS，head 相同。用 `git merge-tree` 確認和 main 沒有衝突。
 2. 確認 PR 的 Actions 都通過。

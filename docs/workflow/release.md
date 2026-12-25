@@ -15,11 +15,11 @@
 
 只有 platform-merge 執行。
 
-1. 確認 main 的最新 commit 的 CI 全部通過。
+1. 確認 main 的 CI 狀態符合下面第 3 點的規則。
 2. 執行 `python3 -I tools/release.py publish X.Y.Z`。
 3. 工具檢查下列各項。任何一項不成立就停止，不改檔，不打 tag。
    - 目前在 main，沒有未提交的修改，commit 是 main 的最新 commit。
-   - 這個 commit 的 check runs 全部成功。
+   - CI 全部成功。工具從最新 commit 往前找（最多 50 個），找到最近 1 個 check runs 全部成功的 commit。這個 commit 到最新 commit 之間只改了 `docs/`、`tasks/`、`handoff/` 底下的檔時，算通過。改到其他檔時，最新 commit 本身的 CI 要全部成功。
    - `X.Y.Z` 大於最新的 `v*` 正式 tag。
    - `Cargo.toml` 的版號有 `-dev` 時（例如 `0.20.0-dev`），去掉 `-dev` 取核心版號。`X.Y.Z` 要大於或等於核心版號。例：可以出 `0.20.0`，不可以出 `0.19.1`。
    - `Cargo.toml` 的版號沒有 `-dev` 時，`X.Y.Z` 要大於它。

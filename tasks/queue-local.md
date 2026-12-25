@@ -20,6 +20,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | 已開工（Redo，swe-406 用 `--resume` 接續，lead `y-anon-redo.md`、`y-anon-obs-lead.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求；播放後首頁是提示時重讀 1 次。範圍在 #803 pm 留言。和第 99、135 列同檔，有衝突時後合併的一方解 | #803 | — |
+| 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | blocked：和第 114 列 Y-ANON Redo 同檔。第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186），已合併時用 `origin/main`。Y-PROGRESSIVE-LOAD 的第 1 步（量測，不改行為） | #859 | 第 114 列 PASS |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -353,3 +354,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（sa 9e13fff3）：REQ-YT-095 的首頁驗收已照 lead 判斷改好，第 114 列 Y-ANON Redo 的驗收照新版。#846 重新開啟（Redo）。
 2026-12-25 pm（lead）：第 132 列 Y-ADS-REQ2 的 Redo 併進第 137 列 #854，不另開工。
 2026-12-25 pm（qa #804 驗收 5）：真實 cookie 的 browse，首頁 cards=18、訂閱 cards=95、播放清單 200（之前 401），沒有背景更新。v0.20.2 的已知問題「播放清單 401」在 0.20.3 拿掉。
+2026-12-25 pm（lead `y-progressive-load.md`、`pm-784-followup.md`）：新增第 140 列 TD-YT-LOAD-TIME #859（等第 114 列 PASS）。Y-PROGRESSIVE-LOAD 與 Y-SHORTS-SHELF 只登 backlog（Pending）。#784 的播放清單已解決，不開後續任務。

@@ -13,7 +13,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
 | 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 已開。#643 已合併（7029520c），PR 要合併 main。review PASS 後保留不合併：合併前要 win-lead 在 home 恢復後用租約實機驗收 REQ-XPL-034 (6)（決定 190 第 3 點）。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 79 | DOC-0200-USAGE（修正） | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | — |
-| 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | ready（home 暫停期間改排本機）：#681 與 #744 都已合併，從 `origin/main` 開工 | #739 | — |
+| 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | 進行中（swe-366，py，基底 origin/main，含 #681 與 #744） | #739 | — |
 | 81 | X1-WIN-NF-AUDIO（合併 main） | swe | — | Merged（7029520c，PR #643）。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
 | 82 | UX-DETAIL-DSN（CI 修正） | design | — | Merged（fb24451b，PR #697） | #686 | — |
 | 83 | TD-LINUX-DESKTOP | py | `build.yml`（linux job）、新 `install.sh`、`docs/usage.md` Linux 安裝段落 | ready：#648 已合併（bf2304b5），從 `origin/main` 開工（決定 206） | #752 | — |

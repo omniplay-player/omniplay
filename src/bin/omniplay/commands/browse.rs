@@ -98,6 +98,8 @@ pub fn run(args: &[String]) -> Result<()> {
     // X1-WIN-PLAY-TEST; else Netflix, X1-windows-play, set below). Elsewhere the engine plays in
     // the browse window.
     #[allow(unused_mut)]
+    let mut youtube_opener: Option<Opener> = None;
+    #[allow(unused_mut)]
     let mut external: Option<omniplay::browse_external::Player> = None;
     #[cfg(windows)]
     let style = {
@@ -160,6 +162,7 @@ pub fn run(args: &[String]) -> Result<()> {
             #[cfg(not(windows))]
             {
                 youtube = Some(Arc::new(omniplay::browse_youtube::RealYt::production()));
+                youtube_opener = Some(omniplay::youtube_open::opener());
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
@@ -224,7 +227,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
-    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube });
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube, youtube_opener });
     // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
     // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();

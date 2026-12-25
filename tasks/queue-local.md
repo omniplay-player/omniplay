@@ -329,3 +329,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#844 Y-ANON（5624ef82）、#845 TD-LOGIN-LASTOK（1c9165d1）、#848 TD-SABR-REQ-FIELDS3（b09481f3）合併。第 131 列 #843 改成 ready，基底 origin/main，加 Mutex 的 nit。第 134 列 Y-ADS-OBS4 交 qa。
 2026-12-25 pm：第 131 列 #843 派 swe-411（cargo）。
 2026-12-25 pm（qa 6687b80a）：第 134 列 Y-ADS-OBS4 完成，判 Done。結果交 lead 決定第 132 列 #846 的 f38。9337 已歸還。
+2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 119 列 #810、第 135 列 #850 和第 99 列 #798（PR #851 退回 swe-410）同改 `youtube_play.rs`，等它 PASS。第 76、77 列等 #625。已問 lead。

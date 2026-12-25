@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WS = os.environ.get("NF_WORKSPACE", "w1A")
-REPO = "wusung/omniplay"
+REPO = "omniplay-player/omniplay"
 LOG = ROOT / "handoff/closed-agents.md"
 HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
 

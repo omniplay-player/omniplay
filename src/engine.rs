@@ -75,10 +75,12 @@ impl std::error::Error for Unsupported {}
 /// Screen text for a failed `Engine::start`: the `Unsupported` text when the chain has one,
 /// else `fallback` (the network text).
 pub fn start_error_text(e: &anyhow::Error, fallback: &str) -> String {
-    e.chain().find_map(|c| c.downcast_ref::<Unsupported>()).map_or_else(|| fallback.to_string(), |u| u.0.clone())
+    e.chain()
+        .find_map(|c| c.downcast_ref::<Unsupported>().map(|u| u.0.clone()).or_else(|| c.downcast_ref::<nfsource::Fatal>().map(|f| f.0.clone())))
+        .unwrap_or_else(|| fallback.to_string())
 }
 use crate::seek_index::{self, Fragment, SegIndex};
-use crate::nfsource::{LicenseProvider, Source, Track};
+use crate::nfsource::{self, LicenseProvider, Source, Track};
 use crate::testcontent;
 use crate::{cdm, mp4};
 use anyhow::{anyhow, bail, Context, Result};
@@ -375,6 +377,12 @@ struct Shared {
     decoded_any: AtomicBool,
     /// Per stream: a fragment was downloaded in full in this playback (condition B).
     fetched: [AtomicBool; 2],
+    /// Service word of the `[video]` line when the video comes from a `SegmentProvider`
+    /// (`service=youtube`); None for the HTTP path, whose log line does not change.
+    service: Option<&'static str>,
+    /// The clock in µs (`View::last_clock`), for the provider's next server request
+    /// (`SegmentProvider::position`). UNSET until the clock has a value.
+    play_us: AtomicI64,
 }
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
@@ -527,6 +535,8 @@ impl Shared {
             expired: Mutex::new(None),
             decoded_any: AtomicBool::new(false),
             fetched: [AtomicBool::new(false), AtomicBool::new(false)],
+            service: None,
+            play_us: AtomicI64::new(UNSET),
         }
     }
     /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): record the first
@@ -670,7 +680,9 @@ impl HlsSegs {
 /// Largest init segment read (bytes).
 const MAX_INIT_BYTES: u64 = 4 << 20;
 /// Most `EXT-X-MAP` init segments read for one HLS media playlist.
-const MAX_INITS: usize = 16;
+const MAX_INITS: usize = 256;
+/// Most bytes of all init segments of one HLS media playlist together (DEF-DSN-EXTXMAP-LIMIT).
+const MAX_INIT_TOTAL_BYTES: usize = 32 << 20;
 /// A discontinuity region whose time differs from the `EXTINF` times by less than this
 /// keeps its sample times (rounding of `EXTINF`, DEF-DSN-MULTIMAP).
 const SHIFT_MIN_US: i64 = 500_000;
@@ -706,6 +718,10 @@ fn clear_path(content: &Source, video: &[u8], audio: &[u8]) -> bool {
 fn load_index(t: &Track) -> Result<Indexed> {
     let url = t.url.as_str();
     netinject::check(Scope::Media)?;
+    if let Some(p) = nfsource::provider_of(url) {
+        let (init, index) = p.load()?;
+        return Ok(Arc::new((moov_of(&init, "the provider's init segment")?, index, None)));
+    }
     if is_hls(url) {
         return load_hls(url);
     }
@@ -749,6 +765,9 @@ fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     for map in &p.maps {
         let init = read_init(agent, map)?;
         bytes += init.len();
+        if bytes > MAX_INIT_TOTAL_BYTES {
+            return Err(Unsupported("這部片的分段格式不支援（init segment 合計超過 32 MiB），已停止播放。".into()).into());
+        }
         maps.push(HlsMap::new(moov_of(&init, &map.uri)?));
     }
     let first = &maps[p.segments[0].map.unwrap_or(0)];
@@ -830,6 +849,16 @@ fn open_whole(agent: &ureq::Agent, url: &str) -> Result<(Body, usize)> {
 /// response. Returns the body and the size. HLS segment requests are logged.
 fn open_frag(agent: &ureq::Agent, url: &str, ix: &Indexed, i: usize, pos: u64, size: usize, idx: usize) -> Result<(Body, usize)> {
     let f = ix.1.fragments.get(i).ok_or_else(|| anyhow!("fragment {i} out of range ({})", ix.1.fragments.len()))?;
+    if let Some(p) = nfsource::provider_of(url) {
+        // A provider gives the whole fragment from memory; a reconnect reads on from `pos`.
+        let Some(seg) = p.segment(i)? else { bail!("{} request superseded", STREAM[idx]) };
+        if seg.len() != size {
+            return Err(nfsource::Fatal(format!("影片資料損壞，已停止播放（{} fragment {} 大小 {} bytes，索引是 {size} bytes）。請關閉視窗後重新播放。", STREAM[idx], i + 1, seg.len())).into());
+        }
+        let mut c = std::io::Cursor::new(seg);
+        c.set_position(pos);
+        return Ok((Box::new(c), size));
+    }
     let furl = match &ix.2 {
         Some(h) => h.segs.get(i).ok_or_else(|| anyhow!("segment {i} out of range"))?.uri.as_str(),
         None => url,
@@ -903,6 +932,36 @@ fn lowres_after_license(keys: &[(Vec<u8>, u32)], kid: Option<[u8; 16]>) -> Lowre
     }
 }
 
+/// The providers (`nfsource::SegmentProvider`) of the tracks of a `Source`, while
+/// `Engine::start` runs. A download thread closes the providers of its own tracks when it
+/// ends (`download_main`); the guard closes the others: all of them when start fails before
+/// the threads run, and the ones no thread takes (the audio tracks without audio output).
+/// The tracks of a thread are not closed here, since the threads of the video and the audio
+/// end at different times and a connection may serve both.
+struct ProviderGuard(Vec<String>);
+
+impl ProviderGuard {
+    fn new(c: &Source) -> Self {
+        let mut urls = vec![c.video.url.clone()];
+        urls.extend(c.video_alternates.iter().map(|a| a.1.url.clone()));
+        urls.extend(c.audio.iter().map(|a| a.track.url.clone()));
+        ProviderGuard(urls)
+    }
+
+    /// A download thread owns `urls` now.
+    fn hand_off(&mut self, urls: &[String]) {
+        self.0.retain(|u| !urls.contains(u));
+    }
+}
+
+impl Drop for ProviderGuard {
+    fn drop(&mut self) {
+        for u in &self.0 {
+            nfsource::close_provider(u);
+        }
+    }
+}
+
 /// Owner of the playback threads. Keep it in main; give the `View` to the GUI.
 pub struct Engine {
     sh: Arc<Shared>,
@@ -914,6 +973,8 @@ pub struct Engine {
 impl Engine {
     pub fn start(opts: Options) -> Result<(Engine, View)> {
         let content = opts.content;
+        // Closes the providers of tracks that no download thread owns when start ends or fails.
+        let mut guard = ProviderGuard::new(&content);
         // Plan A: the alternate video file nearest 480p (its height is checked below).
         let heights: Vec<u32> = content.video_alternates.iter().map(|a| a.0).collect();
         let alt = pick_lowres(u32::MAX, &heights).map(|i| content.video_alternates[i].1.clone());
@@ -951,6 +1012,7 @@ impl Engine {
         } else {
             *shared.lowres.get_mut().unwrap() = Lowres::Wait;
         }
+        shared.service = nfsource::provider_of(&content.video.url).map(|p| p.service());
         let sh = Arc::new(shared);
         let audio = if opts.no_audio {
             eprintln!("[engine] audio off (NFVIEW_NO_AUDIO); using the monotonic clock");
@@ -986,13 +1048,17 @@ impl Engine {
             }
             Err(_) => None,
         };
+        let vown: Vec<String> = vurls.iter().map(|t| t.url.clone()).collect();
         let mut downloads = vec![spawn_download("download-video", vurls, vcache, vtx, sh.clone(), VIDEO)?];
+        guard.hand_off(&vown);
         let (arx, autx) = match &pcm {
             Some(p) => {
                 let (atx, arx) = mpsc::sync_channel(FRAG_CHAN);
-                let urls = content.audio.iter().map(|t| t.track.clone()).collect();
+                let urls: Vec<Track> = content.audio.iter().map(|t| t.track.clone()).collect();
+                let aown: Vec<String> = urls.iter().map(|t| t.url.clone()).collect();
                 let acache = HashMap::from([(content.audio[0].track.url.clone(), aidx)]);
                 downloads.push(spawn_download("download-audio", urls, acache, atx, sh.clone(), AUDIO)?);
+                guard.hand_off(&aown);
                 let (autx, aurx) = mpsc::sync_channel(AU_CHAN);
                 let (p, s) = (p.clone(), sh.clone());
                 let h = std::thread::Builder::new().name("audio-decode".into()).spawn(move || {
@@ -1605,6 +1671,8 @@ impl View {
         let from = self.position().unwrap_or(0.0);
         self.g[VIDEO] += 1;
         self.g[AUDIO] += 1;
+        // Before the new generation: a provider's first request of it reads the target.
+        self.sh.play_us.store(us, Ordering::Relaxed);
         {
             let mut r = self.sh.req.lock().unwrap();
             r.g = self.g;
@@ -1900,6 +1968,7 @@ impl View {
         }
         self.sh.trace(TR_VIEW, TR_START, self.g[VIDEO]);
         self.last_clock = Some(c0);
+        self.sh.play_us.store(c0, Ordering::Relaxed);
         self.phase = Phase::Playing { resume_clock: c0, resume_play: self.play_us };
         self.play_mark = Some(now);
         Tick { frame, wait: Some(Duration::ZERO) }
@@ -2009,6 +2078,7 @@ impl View {
             }
         }
         self.last_clock = Some(clock);
+        self.sh.play_us.store(clock, Ordering::Relaxed);
         if let Some(f) = &show {
             self.last_shown = Some(f.ts);
             self.record(f.ts, clock, resume_clock, resume_play, now);
@@ -2175,7 +2245,15 @@ impl Retries {
 
 /// Download thread: one job per request generation. After the end of the stream, or after
 /// the retries failed (network error state), wait for the next request.
-fn download_main(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncSender<Msg>, sh: &Shared, idx: usize) {
+fn download_main(urls: &[Track], cache: HashMap<String, Indexed>, tx: &SyncSender<Msg>, sh: &Shared, idx: usize) {
+    download_loop(urls, cache, tx, sh, idx);
+    // The providers of the tracks (YouTube SABR) end their connections with the thread.
+    for t in urls {
+        nfsource::close_provider(&t.url);
+    }
+}
+
+fn download_loop(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncSender<Msg>, sh: &Shared, idx: usize) {
     let agent = testcontent::agent();
     loop {
         if sh.stopped() {
@@ -2199,6 +2277,11 @@ fn download_main(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncS
             }
             Err(e) => {
                 if sh.current_gen(idx) != g || sh.stopped() {
+                    continue;
+                }
+                if let Some(text) = fatal_text(&e) {
+                    sh.fail(text);
+                    sh.wait_change(idx, g, None);
                     continue;
                 }
                 if sh.is_expired() {
@@ -2226,6 +2309,9 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnM
                 if sh.current_gen(idx) != g || sh.stopped() {
                     return Ok(None);
                 }
+                if fatal_text(&e).is_some() {
+                    return Err(e);
+                }
                 if is_http_403(&e) && sh.fetched[idx].load(Ordering::SeqCst) && sh.decoded_any.load(Ordering::SeqCst) {
                     // A frame and a fragment of this stream came before: the stream URL expired
                     // (3.1 B). No retry. The error is not logged: it holds the URL.
@@ -2248,6 +2334,11 @@ fn retrying<T>(sh: &Shared, idx: usize, g: u64, r: &mut Retries, mut f: impl FnM
             }
         }
     }
+}
+
+/// The text of a `nfsource::Fatal` in `e`: the error stops playback and is not retried.
+fn fatal_text(e: &anyhow::Error) -> Option<String> {
+    e.chain().find_map(|c| c.downcast_ref::<nfsource::Fatal>()).map(|f| f.0.clone())
 }
 
 /// `e` (or an error under it) is an HTTP 403 answer (`seek_index::http_error`).
@@ -2311,6 +2402,11 @@ fn download_job(
     };
     let (moov, index) = (&ix.0, &ix.1);
     let n = index.fragments.len();
+    // A provider (SABR) starts its server request at the target of this job.
+    let provider = nfsource::provider_of(url);
+    if let Some(p) = &provider {
+        p.begin((target != UNSET).then_some(target));
+    }
     // The target is a presentation time; the sidx times are media times (G7-AV).
     let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
     let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
@@ -2500,6 +2596,12 @@ fn download_job(
                 return Ok(JobEnd::Closed);
             }
             sent = m;
+        }
+        if let Some(p) = &provider {
+            let clock = sh.play_us.load(Ordering::Relaxed);
+            if clock != UNSET {
+                p.position(clock);
+            }
         }
         if let Some(end) = fetch(url, &ix, next, next as u32 + 1)? {
             return Ok(end);
@@ -3136,7 +3238,7 @@ impl VideoTrack {
 
     /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`) from
     /// fragment `seq` on.
-    fn configure<D: Dec>(&mut self, c: &mut D, moov: &[u8], track: usize, seq: u32) -> Result<()> {
+    fn configure<D: Dec>(&mut self, c: &mut D, sh: &Shared, moov: &[u8], track: usize, seq: u32) -> Result<()> {
         let vi = mp4::video_info(moov)?;
         let first = self.info.is_none();
         let t0 = Instant::now();
@@ -3150,7 +3252,10 @@ impl VideoTrack {
         // Decision 54: every video sample, clear parts included, goes through the CDM. One
         // line per init segment (DEF-DSN-MULTIMAP).
         let scheme = vi.crypto.as_ref().map_or("clear", |c| if &c.scheme == b"cbcs" { "cbcs" } else { "cenc" });
-        eprintln!("[video] path={} scheme={scheme} segment={seq} {}x{}", c.path(), vi.width, vi.height);
+        let service = sh.service.map_or(String::new(), |s| format!("service={s} "));
+        // REQ-CLR-002: the libav path is `path=clear` in the log.
+        let path = if c.path() == "libav" { "clear" } else { c.path() };
+        eprintln!("[video] {service}path={path} scheme={scheme} segment={seq} {}x{}", vi.width, vi.height);
         if !first {
             let which = if track == V_LOW { "low-resolution" } else { "main" };
             eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
@@ -3196,7 +3301,7 @@ impl VideoTrack {
                 Some(f) => self.emit(f, sh),
                 None => {
                     let (moov, t, seq) = self.switch_to.take().unwrap();
-                    self.configure(c, &moov, t, seq)?;
+                    self.configure(c, sh, &moov, t, seq)?;
                     self.log_back = t == V_MAIN;
                 }
             }
@@ -3238,7 +3343,7 @@ impl VideoTrack {
                     return Ok(false);
                 }
                 match action {
-                    InitAction::Configure => self.configure(c, &moov, t, seq)?,
+                    InitAction::Configure => self.configure(c, sh, &moov, t, seq)?,
                     InitAction::Drain => self.switch_to = Some((moov, t, seq)),
                     InitAction::Keep => {}
                 }
@@ -4096,6 +4201,78 @@ mod tests {
         // Resume does nothing now.
         v.pause(false);
         assert!(v.is_paused());
+    }
+
+    /// The guard of `Engine::start` closes the providers that no download thread owns.
+    #[test]
+    fn provider_guard_closes_what_no_thread_owns() {
+        struct P(Arc<AtomicUsize>);
+        impl nfsource::SegmentProvider for P {
+            fn service(&self) -> &'static str {
+                "test"
+            }
+            fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+                Err(nfsource::Fatal("停止".into()).into())
+            }
+            fn begin(&self, _: Option<i64>) {}
+            fn position(&self, _: i64) {}
+            fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
+                Ok(None)
+            }
+            fn close(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let closed = Arc::new(AtomicUsize::new(0));
+        let track = || Track { url: nfsource::register_provider(Arc::new(P(closed.clone()))), sidx: None };
+        let src = |v: Track, a: Track| Source {
+            name: "t".into(),
+            video: v,
+            video_alternates: Vec::new(),
+            audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: a }],
+            pssh: Vec::new(),
+            license: Box::new(testcontent::ProxyLicense),
+        };
+        // Start fails at the index: both are closed and forgotten.
+        let (v, a) = (track(), track());
+        let urls = (v.url.clone(), a.url.clone());
+        let e = Engine::start(Options { limit_secs: 1.0, no_audio: true, inject_decode_err: Vec::new(), content: src(v, a) }).err().expect("load fails");
+        assert_eq!(start_error_text(&e, "網路"), "停止");
+        assert_eq!(closed.load(Ordering::SeqCst), 2);
+        assert!(nfsource::provider_of(&urls.0).is_none() && nfsource::provider_of(&urls.1).is_none());
+        // Video owned by a thread, audio not (no audio output): only the audio is closed.
+        let (v, a) = (track(), track());
+        let urls = (v.url.clone(), a.url.clone());
+        let mut g = ProviderGuard::new(&src(v, a));
+        g.hand_off(std::slice::from_ref(&urls.0));
+        drop(g);
+        assert!(nfsource::provider_of(&urls.0).is_some() && nfsource::provider_of(&urls.1).is_none());
+        nfsource::close_provider(&urls.0);
+    }
+
+    /// A provider's `Fatal` error (SSAP, protocol change) is not retried; the text is the
+    /// screen text of the failed start and of the failed download.
+    #[test]
+    fn provider_fatal_error_is_not_retried() {
+        let sh = Shared::new(10_000_000);
+        let mut tries = 0;
+        let fatal = || -> Result<()> {
+            tries += 1;
+            Err(anyhow::Error::from(nfsource::Fatal("服務協定改變，已停止播放。".into())).context("fragment 3"))
+        };
+        let res = retrying(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), fatal);
+        let e = res.unwrap_err();
+        assert_eq!(tries, 1);
+        assert_eq!(fatal_text(&e).as_deref(), Some("服務協定改變，已停止播放。"));
+        assert_eq!(start_error_text(&e, "網路"), "服務協定改變，已停止播放。");
+        // Another error is retried as before.
+        let mut tries = 0;
+        let res = retrying(&sh, VIDEO, 0, &mut Retries::new(&SHORT_WAITS), || -> Result<()> {
+            tries += 1;
+            Err(anyhow!("HTTP 503"))
+        });
+        assert!(res.is_err());
+        assert_eq!(tries, 4);
     }
 
     /// DEF-PAUSE-EXPIRE 6.1 (c): a 403 after a decoded frame and a downloaded fragment is the
@@ -5022,6 +5199,41 @@ mod tests {
         // The ok playlist fails only on the missing init segment (404), not on its structure.
         let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}ok.m3u8")).err().unwrap());
         assert!(e.contains("HTTP 404"), "{e}");
+    }
+
+    /// DEF-DSN-EXTXMAP-LIMIT: 19 different init segments load; 257 stop on the count;
+    /// more than 32 MiB together stops on the total.
+    #[test]
+    fn hls_init_count_and_total_limits() {
+        let pl = |n: usize| {
+            let mut s = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+            for i in 0..n {
+                s += &format!("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"i{i}.mp4\"\n#EXTINF:4.0,\ns.m4s\n");
+            }
+            s + "#EXT-X-ENDLIST\n"
+        };
+        let name = |i: usize| -> &'static str { Box::leak(format!("i{i}.mp4").into_boxed_str()) };
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("n19.m3u8", pl(19).into_bytes()), ("n257.m3u8", pl(257).into_bytes()), ("big.m3u8", pl(9).into_bytes()), ("s.m4s", moof_tfdt(0))];
+        for i in 0..19 {
+            files.push((name(i), tagged_moov(i as u8)));
+        }
+        let base = serve(files);
+        let ix = load_hls_with(&ureq::agent(), &format!("{base}n19.m3u8")).unwrap();
+        assert_eq!(ix.2.as_ref().unwrap().maps.len(), 19);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}n257.m3u8")).err().unwrap());
+        assert!(e.contains("257 個 EXT-X-MAP") && e.contains("上限 256"), "{e}");
+        let err = load_hls_with(&ureq::agent(), &format!("{base}n257.m3u8")).err().unwrap();
+        assert!(start_error_text(&err, "網路").starts_with("這部片的分段格式不支援"));
+        // 9 inits of 4 MiB are 36 MiB: over the total, each within its own limit.
+        let mut files: Vec<(&'static str, Vec<u8>)> = vec![("big.m3u8", pl(9).into_bytes())];
+        for i in 0..9 {
+            files.push((name(i), [tagged_moov(1), bx(b"free", &vec![0u8; MAX_INIT_BYTES as usize - 1000])].concat()));
+        }
+        let base = serve(files);
+        let e = format!("{:#}", load_hls_with(&ureq::agent(), &format!("{base}big.m3u8")).err().unwrap());
+        assert!(e.contains("合計超過 32 MiB") && e.starts_with("這部片"), "{e}");
+        let err = load_hls_with(&ureq::agent(), &format!("{base}big.m3u8")).err().unwrap();
+        assert!(start_error_text(&err, "網路").contains("合計超過 32 MiB"));
     }
 
     /// DEF-PLAY-ERRMSG-CAUSE: the screen text of a failed start is the `Unsupported` text, also

@@ -1,13 +1,16 @@
 # Linux: build, tar.gz package, test, clippy, Python tool tests. Windows: build, test, Python tool tests.
-# The Windows job does not block a merge (decisions 153, 155).
-# No secrets, no CDM download, no service requests, no tests that open a window.
+# The arch job builds the release binary in an Arch Linux container (decision 191).
+# The Windows and arch jobs do not block a merge (decisions 153, 155).
+# No secrets, no CDM download, no requests to streaming services, no tests that open a window.
+# Public test content (Sintel) may be downloaded.
 name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/v*']
     tags: ['v*']
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -65,6 +68,7 @@ jobs:
           path: dist/*.tar.gz
           retention-days: 7
           if-no-files-found: error
+      # After the upload, so a failed test still leaves the tar.gz.
       - run: cargo test --release --locked
       # Decision 153: debug_assert! fails only in a debug build; tools/issue.py merge needs this job.
       - run: cargo test --locked
@@ -79,6 +83,80 @@ jobs:
             python3 -B "$f" || { echo "::error::$f failed"; rc=1; }
           done
           exit $rc
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux
+    steps:
+      - name: System packages (libav, ALSA, clang for bindgen, rustup)
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git ffmpeg alsa-lib clang pkgconf rustup
+      - uses: actions/checkout@v4
+      - name: Let build.rs read the commit id (checkout owner differs in the container)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: arch-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked --bins
+      - name: Library versions
+        run: pacman -Q ffmpeg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniplay-arch
+          path: target/release/omniplay
+          retention-days: 7
+          if-no-files-found: error
+
+  # Sintel test-index (public test content, no CDM, no window). Not a required job: it does not
+  # block a merge, but a DIFF or a failed download makes it red. Base file: tools/regress-index.base.
+  regress-index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (libav incl. libavfilter, ALSA, clang for bindgen)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libavcodec-dev libavutil-dev libswresample-dev libavfilter-dev libasound2-dev
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked
+      - name: Regress (index only)
+        shell: bash
+        run: |
+          set +e
+          run() { tools/regress.sh --only index --bin target/release/omniplay --out regress-index.txt --base tools/regress-index.base; }
+          run; rc=$?
+          # Exit 2 = test-index failed (for example a failed download): retry once. Exit 1 = DIFF: no retry.
+          if [ $rc = 2 ]; then echo "retry once"; run; rc=$?; fi
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: regress-index
+          path: |
+            regress-index.txt
+            regress-index.txt.log
+          retention-days: 7
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest
@@ -110,6 +188,9 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item target/release/omniplay.exe $stage
           Copy-Item assets/windows/README.txt $stage
+          # README uses `browse --fake .\demo`: ship the fixtures without the generator scripts.
+          Copy-Item tests/fixtures/browse (Join-Path $stage 'demo') -Recurse
+          Get-ChildItem (Join-Path $stage 'demo') -Recurse -Filter 'gen-*.py' | Remove-Item -Force
           New-Item -ItemType Directory -Force dist | Out-Null
           $zip = "dist/omniplay-windows-$short.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip
@@ -117,8 +198,11 @@ jobs:
           $chk = Join-Path $env:RUNNER_TEMP 'chk'
           Expand-Archive $zip -DestinationPath $chk
           Get-ChildItem $chk | Format-Table Name, Length
+          Get-ChildItem $chk -Recurse -File | ForEach-Object { $_.FullName.Substring($chk.Length + 1) }
           $names = (Get-ChildItem $chk | Sort-Object Name | ForEach-Object Name) -join ','
-          if ($names -ne 'omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          if ($names -ne 'demo,omniplay.exe,README.txt') { throw "unexpected zip content: $names" }
+          if (-not (Test-Path (Join-Path $chk 'demo/config.json'))) { throw 'demo/config.json missing' }
+          if (Get-ChildItem (Join-Path $chk 'demo') -Recurse -Filter 'gen-*.py') { throw 'gen-*.py in demo' }
           $out = (& "$chk/omniplay.exe" --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw "--version exit code $LASTEXITCODE" }
           Write-Host $out
@@ -131,6 +215,10 @@ jobs:
           if-no-files-found: error
       # After the upload, so a failed test still leaves the exe.
       - run: cargo test --release --locked
+      # REQ-XPL-038 (3), REQ-XPL-039 (1): check, download, compare, rename on local files (no network);
+      # then a wrong hash leaves no exe in the download folder.
+      - name: Update flow with a fake release
+        run: cargo test --release --locked --lib update::tests::fake_release_flow -- --exact --nocapture
       - name: Python tool tests
         if: ${{ !cancelled() }}
         shell: bash

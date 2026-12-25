@@ -20,6 +20,11 @@ use std::time::Duration;
 /// and AAC 128 kbit/s, one key for both tracks.
 pub const MPD_URL: &str = "https://test.playready.microsoft.com/media/profficialsite/tearsofsteel_4k.ism/manifest.mpd";
 
+/// Unencrypted test content (TD-WIN-PLAY-VERIFY, lead decision 167): Tears of Steel of the
+/// public Axinom DASH test vectors, no `ContentProtection`. `browse --fake` with
+/// `NFVIEW_WIN_PLAY_CLEAR=1` only.
+pub const CLEAR_MPD_URL: &str = "https://media.axprod.net/TestVectors/v7-Clear/Manifest_1080p.mpd";
+
 /// The public PlayReady test license server. Its `cfg` query sets the license rights.
 pub const LA_URL: &str = "https://test.playready.microsoft.com/service/rightsmanager.asmx";
 
@@ -220,7 +225,13 @@ pub fn parse_mpd(xml: &str, mpd_url: &str, max_height: u32) -> Result<Manifest> 
                 let kind = attr(&a, "contentType").map(str::to_string).unwrap_or_else(|| mime.split('/').next().unwrap_or("").to_string());
                 cur = Some(Set { kind, mime, codecs: attr(&a, "codecs").unwrap_or("").to_string(), ..Set::default() });
             }
-            ("AdaptationSet", true) => sets.extend(cur.take()),
+            ("AdaptationSet", true) => sets.extend(cur.take().map(|mut s| {
+                // Some manifests name the type on the representations only.
+                if s.kind.is_empty() {
+                    s.kind = s.reps.first().and_then(|r| r.mime.split('/').next()).unwrap_or("").to_string();
+                }
+                s
+            })),
             ("Representation", false) => {
                 if let Some(s) = cur.as_mut() {
                     s.reps.push(Rep {
@@ -417,6 +428,65 @@ pub fn pssh_from_pro(pro: &[u8]) -> Vec<u8> {
     b
 }
 
+// ---------------------------------------------------------------- clear content and statistics
+
+/// The manifest names a protection, or an init segment has an encrypted sample entry or a
+/// `pssh`: not clear content.
+pub fn encryption_signal(mpd: &str, inits: &[&[u8]]) -> bool {
+    mpd.contains("ContentProtection") || inits.iter().any(|b| b.windows(4).any(|w| matches!(w, b"encv" | b"enca" | b"pssh")))
+}
+
+/// Samples in a media segment: the `sample_count` of each `moof`/`traf`/`trun`. Box headers
+/// only, never the sample data; 0 for an init segment.
+pub fn fragment_samples(b: &[u8]) -> u64 {
+    let (mut o, mut n) = (0usize, 0u64);
+    while let Some(head) = b.get(o..o + 8) {
+        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        // A 64-bit or open size is that of an `mdat`: no box of interest is that large.
+        let Some(body) = (size >= 8).then(|| b.get(o + 8..o.saturating_add(size))).flatten() else { break };
+        match &head[4..8] {
+            b"moof" | b"traf" => n += fragment_samples(body),
+            // Version and flags, then the count.
+            b"trun" => n += body.get(4..8).map_or(0, |c| u64::from(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))),
+            _ => {}
+        }
+        o += size;
+    }
+    n
+}
+
+/// What the player knows of the audio it gave the engine. It does not show that sound is heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AudioStats {
+    /// Media segments appended to the audio source buffer, and their samples.
+    pub segments: u64,
+    pub samples: u64,
+    /// The audio buffered range that holds the play position.
+    pub buffered: Option<(f64, f64)>,
+    pub has_audio: bool,
+    pub muted: bool,
+    pub volume: f64,
+}
+
+impl AudioStats {
+    /// Count 1 appended segment (an init segment has no samples and is not counted).
+    pub fn appended(&mut self, segment: &[u8]) {
+        let n = fragment_samples(segment);
+        if n > 0 {
+            self.segments += 1;
+            self.samples += n;
+        }
+    }
+
+    pub fn line(&self, t: f64) -> String {
+        let buffered = self.buffered.map_or_else(|| "none".to_string(), |(a, b)| format!("{a:.1}-{b:.1}"));
+        format!(
+            "[mfplay] audio segments={} samples={} buffered={buffered} t={t:.1} has_audio={} muted={} volume={:.2}",
+            self.segments, self.samples, self.has_audio, self.muted, self.volume
+        )
+    }
+}
+
 // ---------------------------------------------------------------- license exchange
 
 /// HTTP request headers (name, value).
@@ -521,6 +591,20 @@ pub fn segment_at(t: &Track, secs: f64) -> usize {
     t.segments.iter().take_while(|s| s.start <= secs).count().saturating_sub(1)
 }
 
+/// The end of the buffered range (`(start, end)` in seconds) that holds `now`, when one does.
+/// A range that starts after `now` does not: what is before it is still to be fetched.
+pub fn held_end(ranges: impl IntoIterator<Item = (f64, f64)>, now: f64) -> Option<f64> {
+    ranges.into_iter().find(|&(a, b)| a <= now && now < b).map(|(_, b)| b)
+}
+
+/// The segment to fetch: `next`, or the one that holds the end of what is buffered from the
+/// play position on (`held`) when that is further. After a seek into buffered media the
+/// segments up to there are not appended again: an append over the play position makes the
+/// video stall (DEF-WIN-SEEK-STALL).
+pub fn next_segment(next: usize, held: Option<f64>, at: impl Fn(f64) -> usize) -> usize {
+    held.map_or(next, |end| next.max(at(end)))
+}
+
 /// The position of a seek by `delta` s from `now`: in the film, not in its last second.
 pub fn seek_target(now: f64, delta: f64, duration: f64) -> f64 {
     (now + delta).clamp(0.0, (duration - 1.0).max(0.0))
@@ -540,6 +624,31 @@ mod tests {
         assert_eq!(seek_target(5.0, -10.0, 734.0), 0.0);
         assert_eq!(seek_target(100.0, 10.0, 734.0), 110.0);
         assert_eq!(seek_target(730.0, 10.0, 734.0), 733.0);
+    }
+
+    #[test]
+    fn buffered_range_that_holds_the_position() {
+        let ranges = [(0.0, 8.0), (20.0, 40.0)];
+        assert_eq!(held_end(ranges, 0.0), Some(8.0));
+        assert_eq!(held_end(ranges, 25.0), Some(40.0));
+        // In a gap, at the end of a range and before a range: nothing is held.
+        assert_eq!(held_end(ranges, 8.0), None);
+        assert_eq!(held_end(ranges, 19.9), None);
+        assert_eq!(held_end([], 1.0), None);
+    }
+
+    #[test]
+    fn no_fetch_of_buffered_segments_after_a_seek() {
+        let v = parse_mpd(MPD, MPD_URL, MAX_HEIGHT).unwrap().video;
+        let at = |t| segment_at(&v, t);
+        // A seek to 104 s with 84..130 s buffered: go on at 130 s, not at 104 s.
+        assert_eq!(next_segment(at(104.0), held_end([(84.0, 130.0)], 104.0), at), at(130.0));
+        // A seek out of the buffer: from the target.
+        assert_eq!(next_segment(at(104.0), held_end([(364.0, 390.0)], 104.0), at), at(104.0));
+        // Never back: the segments after the buffered end are queued already.
+        assert_eq!(next_segment(70, Some(130.0), at), 70);
+        // An end a little past a segment boundary (composition offset): the next segment.
+        assert_eq!(next_segment(0, Some(130.083), at), at(130.0));
     }
 
     /// The shape of the Tears of Steel MPD (shortened: 3 video, 1 audio representation).
@@ -588,6 +697,49 @@ mod tests {
         assert_eq!(u, ["https://h.example/a/v1/seg-00001.m4s", "https://h.example/a/v1/seg-00002.m4s", "https://h.example/a/v1/seg-00003.m4s"]);
         assert_eq!(m.video.init, "https://h.example/a/v1/init.mp4");
         assert!(m.audio.is_none());
+    }
+
+    /// The shape of the Axinom clear manifest: the type is on the representations only.
+    #[test]
+    fn mpd_type_on_the_representation() {
+        let set = |mime: &str, id: &str| format!(r#"<AdaptationSet><SegmentTemplate timescale="24" duration="96" media="$RepresentationID$/$Number%04d$.m4s" initialization="$RepresentationID$/init.mp4"/><Representation id="{id}" mimeType="{mime}" codecs="c" height="288" bandwidth="1"></Representation></AdaptationSet>"#);
+        let x = format!(r#"<MPD mediaPresentationDuration="PT0H0M8.000S"><Period>{}{}{}</Period></MPD>"#, set("video/mp4", "1"), set("audio/mp4", "15"), set("application/mp4", "18"));
+        let m = parse_mpd(&x, CLEAR_MPD_URL, MAX_HEIGHT).unwrap();
+        assert_eq!(m.video.mime, r#"video/mp4; codecs="c""#);
+        assert_eq!(m.audio.unwrap().segments[1].url, "https://media.axprod.net/TestVectors/v7-Clear/15/0002.m4s");
+    }
+
+    #[test]
+    fn encryption_signals() {
+        assert!(!encryption_signal("<MPD/>", &[b"....avc1....", b"....mp4a...."]));
+        assert!(encryption_signal(MPD, &[]));
+        for x in [b"..encv..", b"..enca..", b"..pssh.."] {
+            assert!(encryption_signal("<MPD/>", &[b"clear", x]));
+        }
+    }
+
+    #[test]
+    fn audio_samples_and_line() {
+        let trun = |n: u32| boxed(b"trun", &[[0u8; 4], n.to_be_bytes()].concat());
+        let traf = boxed(b"traf", &[boxed(b"tfhd", &[0; 8]), trun(93)].concat());
+        let moof = boxed(b"moof", &[traf, boxed(b"traf", &trun(2))].concat());
+        let segment = [boxed(b"styp", b"msdh"), moof, boxed(b"mdat", &trun(1000))].concat();
+        // The bytes of `mdat` are not read as boxes.
+        assert_eq!(fragment_samples(&segment), 95);
+        assert_eq!(fragment_samples(&boxed(b"moov", &[0; 16])), 0);
+        // Cut off or broken sizes: no panic.
+        for n in 0..segment.len() {
+            fragment_samples(&segment[..n]);
+        }
+        assert_eq!(fragment_samples(&[0, 0, 0, 1, b'm', b'o', b'o', b'f']), 0);
+
+        let mut s = AudioStats { has_audio: true, volume: 1.0, ..AudioStats::default() };
+        s.appended(&boxed(b"moov", &[]));
+        s.appended(&segment);
+        assert_eq!((s.segments, s.samples), (1, 95));
+        assert_eq!(s.line(4.25), "[mfplay] audio segments=1 samples=95 buffered=none t=4.2 has_audio=true muted=false volume=1.00");
+        s.buffered = Some((0.0, 24.0));
+        assert!(s.line(4.0).contains(" buffered=0.0-24.0 "));
     }
 
     #[test]

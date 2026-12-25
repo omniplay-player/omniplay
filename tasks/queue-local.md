@@ -2,24 +2,27 @@
 
 pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 2 個，`py` 另計最多 2 個。
 
-| 順序 | TaskID | 角色 | 狀態 | issue | 前提 |
-|---|---|---|---|---|---|
-| 0 | UX-MOCKUP-MERGED | py（design） | Done（7f41ebe5） | #608 | — |
-| 1 | UX-NAV-GENRE-R3 | swe | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
-| 2 | UX-NAV-SVC-SWITCH | design | PR #583 review PASS 後和 main 衝突，退回 design-268 合併 main | #581 | — |
-| 3 | TD-AUTOFLOW-TOOLS | py | Merged（f5ce1736） | #582 | — |
-| 4 | TD-HOOK-RM-VAR-FIX | py | Merged（8cbf21a1） | #584 | — |
-| 5 | TD-NF-MANIFEST-LOG | swe | Merged（4ac3de72） | #586 | — |
-| 6 | UX-NAV-LANG | design | Merged（2188b27e） | #574 | — |
-| 7 | TD-DEV-PROFILE-SIZE | swe | Merged（1c5a97db） | #596 | — |
-| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | PR #597 review PASS 後和 main 衝突，退回 swe-273 | #591 | — |
-| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | Merged（b3e1f54f） | #592 | — |
-| 10 | UX-RATING-NF | swe | PR #605，swe-276 開回修 clippy | #589 | — |
-| 11 | UX-REMIND-BILLBOARD | design | Merged（6fa3392a） | #588 | #554 |
-| 12 | TD-AGENTCLOSE-FAILHEAD | py | Merged（9129feb3） | #598 | — |
-| 13 | TD-HOOK-RMDIR | py | Merged（ba084e4b） | #599 | — |
-| 14 | DEF-DSN-PASSWORD-LOGIN | swe | PR #606 已開（swe-279 已關 tab），交 platform | #602 | — |
-| 15 | TD-DSN-TOKEN-SELFWRITE | swe | Merged（68ba359d） | #607 | — |
+「主要檔案」欄（決定 195，autoflow 第 9 節第 6 點）：本機線與 home 線並行。需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）的任務排本機線，其他排 home 線。同一個檔案不給 2 條線同時改：另一條線在改的檔案，排在後面或從它的分支開工（決定 186）。已結束的列寫 `—`。
+
+| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
+|---|---|---|---|---|---|---|
+| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main）。#675（home，同改 `tools/issue.py`）後合併的一方解衝突 | #745 | — |
+| 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
+| 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
+| 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
+| 3 | TD-AUTOFLOW-TOOLS | py | — | Merged（f5ce1736） | #582 | — |
+| 4 | TD-HOOK-RM-VAR-FIX | py | — | Merged（8cbf21a1） | #584 | — |
+| 5 | TD-NF-MANIFEST-LOG | swe | — | Merged（4ac3de72） | #586 | — |
+| 6 | UX-NAV-LANG | design | — | Merged（2188b27e） | #574 | — |
+| 7 | TD-DEV-PROFILE-SIZE | swe | — | Merged（1c5a97db） | #596 | — |
+| 8 | DEF-DSN-EXTXMAP-LIMIT | swe | — | Merged（04ceecee） | #591 | — |
+| 9 | DEF-PLAY-ERRMSG-CAUSE | swe | — | Merged（b3e1f54f） | #592 | — |
+| 10 | UX-RATING-NF | swe | — | Merged（ed10a463） | #589 | — |
+| 11 | UX-REMIND-BILLBOARD | design | — | Merged（6fa3392a） | #588 | #554 |
+| 12 | TD-AGENTCLOSE-FAILHEAD | py | — | Merged（9129feb3） | #598 | — |
+| 13 | TD-HOOK-RMDIR | py | — | Merged（ba084e4b） | #599 | — |
+| 14 | DEF-DSN-PASSWORD-LOGIN | swe | — | Merged（f3040676） | #602 | — |
+| 15 | TD-DSN-TOKEN-SELFWRITE | swe | — | Merged（68ba359d） | #607 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -36,25 +39,65 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：cargo 1/2、py 0/2，沒有 ready。可以補的只有 TD-DSN-TOKEN-SELFWRITE（home 佇列，等 DEF-DSN-PASSWORD-LOGIN）：已問 lead 能否移來本機，以 origin/DEF-DSN-PASSWORD-LOGIN 為基底，並寫技術段落（改到登入資料，需 lead）。
 2026-12-24 lead：UX-MOCKUP-MERGED（使用者要求優先，design-N，py 名額）排第 1，pm 開 issue #608；TD-DSN-TOKEN-SELFWRITE 移來本機，issue #607，基底 origin/main，已派 swe-281。
 2026-12-24 pm：沒有 ready。下一個候選是 UX-SKIP-NF：TD-NF-MANIFEST-LOG 已合併（4ac3de72），等 qa 用 main 播 1 集取得 `[nfmanifest]` 結果，lead 再寫技術段落。
-| 16 | TD-PLAY-HISTORY | swe | PR #618 review PASS（0.21.0，等 0.20.0 切線後合併） | #612 | — |
-| 24 | X1-WIN-PKG | swe | Merged（133bce37） | #624 | — |
-| 25 | X1-WIN-INSTALL-DOC | py | 進行中（swe-292，py，基底 origin/X1-WIN-PKG，已在 main 133bce37） | #638 | #624 |
-| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
-| 27 | X1-WIN-RELEASE-EXE | py | 進行中（swe-291，py，基底 origin/X1-WIN-PKG） | #628 | #624 |
-| 28 | TD-LINUX-PKG | py | ready（基底 `origin/X1-WIN-RELEASE-EXE`，PR #641 已 review PASS，決定 186） | #645 | #641 PASS |
-| 29 | TD-CI-MERGE-FLOW | py | PR #639 和 main 衝突（#590 的 `build_parser()`），退回 swe-289 | #632 | — |
-| 30 | TD-CI-ARCH-BUILD | py | 進行中（swe-290，py，基底 origin/main） | #633 | — |
-| 31 | TD-REREVIEW-WARN | py | 進行中（swe-293，py，基底 origin/main） | #636 | #590 PASS |
-| 32 | TD-CI-REGRESS-NOCDM | py | ready（只查與寫文件） | #634 | — |
-| 33 | TD-CI-RELEASE-LINUX | py | blocked：TD-CI-ARCH-BUILD 與 #628 合併；issue 待開 | 待開 | #633、#628 |
-| 34 | X1-WIN-AUTOUPDATE | swe | ready（lead 移本機；Windows 程式以 CI 的 windows job 驗，本機只做 Linux 的 `cargo check`、clippy） | #644 | — |
-| 17 | UX-MERGED-MODE | design | PR #620 已修正（head 69f16017，design-284 已關 tab），等 platform 重審。review PASS 後 PAGES、HOME、LIST 可以開工 | #613 | — |
-| 18 | UX-MERGED-HOME | design | blocked: #612 已 review PASS；還差 #613（PR #620）review PASS（決定 186 可從其分支開工）；改 `gen-disney.py` 加 Disney+ 繼續觀看排 | #614 | #613、#612 |
-| 19 | UX-MERGED-LIST | design | blocked: #613 review PASS，且排在 UX-MERGED-HOME 之後（兩者都改 `gen-disney.py`，依序做）；加 3 部含「海」的片 | #615 | #613、#614 |
-| 20 | UX-MERGED-PAGES | design | blocked: #613 review PASS（決定 186 可從其分支開工） | #616 | #613 |
-| 21 | TD-TEST-TWTERMS-SPEED | swe | Merged（d68b28c7） | #617 | — |
-| 22 | UX-SKIP-NF | swe | Merged（53810fce） | #619 | — |
-| 23 | UX-RELOGIN-VISIBLE-R2 | design | PR #623 已開（design-265 已關 tab），交 platform | #565 | — |
+| 16 | TD-PLAY-HISTORY | swe | — | Merged（65aaa1de） | #612 | — |
+| 24 | X1-WIN-PKG | swe | — | Merged（133bce37） | #624 | — |
+| 25 | X1-WIN-INSTALL-DOC | py | — | Merged（ac6d23ec） | #638 | #624 |
+| 26 | X1-WIN-DSN-FEAS（第 1 步） | py | — | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
+| 27 | X1-WIN-RELEASE-EXE | py | — | Merged（afaf612e） | #628 | #624 |
+| 28 | TD-LINUX-PKG | py | `tools/release.py`、`build.yml`、`docs/usage.md` | PR #648 review PASS，platform-merge 在 v0.19.0 promote 後合併 | #645 | #641 PASS |
+| 29 | TD-CI-MERGE-FLOW | py | — | Closed（決定 193，被 merge queue 取代；PR #639 關閉） | #632 | — |
+| 30 | TD-CI-ARCH-BUILD | py | — | Merged（e5d672b3） | #633 | — |
+| 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
+| 32 | TD-CI-REGRESS-NOCDM | py | — | Merged（f0a638f4），只有文件，Done | #634 | — |
+| 46 | DEF-HOME-UPDATEPAGE-2 | swe | — | Merged（0a5b894f），qa main 實測 PASS（b2ada377），0.20.0 rc 時判定 | #676 | — |
+| 47 | DEF-CARD-RELOGIN | swe | — | Merged（5acdbb10） | #677 | — |
+| 48 | DEF-SEARCH-RELOGIN-MSG | swe | — | Merged（3473013a） | #678 | #677 PASS |
+| 51 | DEF-VERSION-SOURCE | swe | — | Merged（75693495）。rc 時檢查 --version 印 0.20.0 | #691 | — |
+| 49 | DEF-WIN-PKG-DEMO | py | — | Merged（cb761d43）。條件 5 待 win-lead 在 winni 驗 | #687 | — |
+| 50 | UX-WINDOW-STATE | swe | — | Merged（6e3785a3） | #688 | #710 PASS |
+| 52 | Y-LOGIN | swe | — | Merged（4d248c11） | #698 | — |
+| 53 | Y-PLAY | swe | — | Merged（c0922a8b） | #702 | Y-LOGIN |
+| 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
+| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | blocked：只差第 71 列 DEF-YT-SEEK-SABR PASS（#738 第 2 次審查中）。第 72 列 #742 PASS、合併中；第 73 列已合併。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」（pm 定案）。開工分支：#738、#742 都合併時 `origin/main`，否則從後 PASS 的分支開工再 merge 另 1 個（決定 186）。需 lead，review 風險高 | #737 | 第 71、72、73 列 |
+| 56 | Y-SUBS | swe | 待 lead 定（PO token 在 `src/youtube_play.rs`，和第 55 列同檔） | blocked：Y-PLAY 已合併（c0922a8b），等 lead 定主要檔案與開工順序（和第 55 列同檔時排在它之前或之後） | 待開 | lead 回覆 |
+| 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
+| 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
+| 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 review PASS，交 platform-merge 合併（合併前本機 regress） | #703 | — |
+| 60 | DEF-CARD-RELOGIN-LATE | swe | — | Merged（392cb9ee） | #704 | #678 PASS |
+| 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
+| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | PR #723 review PASS（head a08de89a）。PASS 就合併（決定 203），排 #716、#718、#713 之後 | #721 | #716、#718 PASS |
+| 63 | Y-CATALOG-NEXT | swe | — | Merged（47361a0a） | #714 | Y-CATALOG（PASS） |
+| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | PR #725 和 main 衝突，platform 退回 swe-347 合併 main | #717 | #718、#720 PASS |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 review PASS（head 6c69c8b6）。0.21.0，切線後排 #713 之後合併。qa 等 #724 | #719 | Y-PLAY-WIRE（PASS） |
+| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 review PASS（head 3a6d2691），platform-merge 合併中。第 70、71、72 列的 worktree 都已含 3a6d2691，不用再 merge | #722 | #720 第 3 輪 push |
+| 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
+| 68 | TD-PR-QUEUE | py | — | Merged（6064d2d1） | #726 | — |
+| 69 | TD-RELEASE-CONTINUOUS | py | — | Merged（709dbab5） | #727 | — |
+| 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | PR #735 合併 main 後 review PASS，交 platform-merge 合併 | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
+| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | PR #738 第 2 次審查中（swe-351 照 lead 的根因修正後） | #733 | Y-JSC-EJS（FAIL 已修） |
+| 72 | DEF-YT-AD-FORECAST | swe | `src/youtube_play.rs` | PR #742 review PASS，交 platform-merge 合併 | #734 | Y-JSC-EJS（FAIL 已修） |
+| 73 | Y-ADS-PLAY-DSN | design（只有文件） | — | Merged（5238be8c） | #736 | — |
+| 74 | TD-PR-QUEUE-RISK | py | — | Merged（10c5ba59） | #740 | TD-PR-QUEUE（PASS） |
+| 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
+| 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
+| 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
+| 34 | X1-WIN-AUTOUPDATE | swe | — | Merged（f0afdef5） | #644 | — |
+| 35 | TD-RELEASE-WIN-LEGACY | py | — | Merged（05696e41） | #647 | — |
+| 36 | UX-SKIP-RECAP-NF | design | — | Merged（00b61331） | #649 | — |
+| 37 | DEF-TEST-RELOGIN-WATCH | swe | — | Merged（2399f44f） | #653 | — |
+| 39 | TD-ROLES-PLATFORM-MERGE | py | — | Merged（c9329faf） | #656 | — |
+| 42 | TD-MERGE-GROUP | py | — | Merged（3c7ad86b） | #661 | — |
+| 40 | TD-ORG-PATHS | py | — | Merged（d8ff05fc） | #659 | — |
+| 41 | TD-MERGE-QUEUE | py | — | 移到 `tasks/queue-home.md` 第 17 列（決定 194 補充 2） | #666 | 移轉、ruleset |
+| 45 | TD-ISSUE-NOTIFY-NONE | py | — | Cancelled（決定 194 補充，mxl 不做 GitHub 操作） | #670 | — |
+| 43 | DEF-RELOGIN-POLL-RACE | swe | — | Merged（8051e2ab） | #668 | #658 PASS |
+| 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
+| 18 | UX-MERGED-HOME | design | — | Merged（2d9b193c） | #614 | #613、#612 |
+| 19 | UX-MERGED-LIST | design | — | Merged（81cd26e9） | #615 | #613、#614 |
+| 20 | UX-MERGED-PAGES | design | — | Merged（0b204379） | #616 | #613 |
+| 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
+| 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |
+| 23 | UX-RELOGIN-VISIBLE-R2 | design | — | Merged（63dc754e） | #565 | — |
 2026-12-24 pm：本機 cargo 0/2、py 0/2 全空，沒有 ready。已請 lead 先寫 TD-PLAY-HISTORY 的技術段落（和 sa 的 REQ 並行）。
 2026-12-24 lead 開 TD-PLAY-HISTORY issue #612，ready。
 2026-12-24 pm 依決定 188 拆 UX-MERGED-MODE #613、HOME #614、LIST #615、PAGES #616（0.21.0），內文的行為與驗收已寫，Scope 等 lead 補。lead 補完 #613 後改 ready。
@@ -73,3 +116,64 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-24 pm：#626 review PASS。py 的下 2 個：X1-WIN-RELEASE-EXE（27）→ X1-WIN-INSTALL-DOC（25），都從 `origin/X1-WIN-PKG` 開工；之後 TD-REREVIEW-WARN（31）→ TD-CI-REGRESS-NOCDM（32）。
 2026-12-24 pm：py 只剩 1 個 ready（TD-CI-REGRESS-NOCDM #634），cargo 沒有 ready（UX-MERGED-* 等 #620，Windows 項目都要實機）。已請 lead 判斷能否把不需要 Windows 實機的項目（例如 X1-WIN-NF-AUDIO 的診斷 log）排本機，或補新任務。
 2026-12-24 lead 補本機佇列（`wt/lead-build/local-queue-fill.md`）：X1-WIN-AUTOUPDATE #644（cargo，34，排在 UX-MERGED-* 前面）、TD-LINUX-PKG #645（py，28）ready。X1-WIN-NF-AUDIO 不移：win-lead 已在 home 做完，PR #643 審查中。py 順序：TD-LINUX-PKG（28）→ TD-CI-REGRESS-NOCDM（32）。
+2026-12-24 pm：cargo 1/2 空出，沒有 ready。候選都缺前提：UX-MERGED-*（#620 重審）、X1-WIN-NF-SUBS（#643 合併與實機數量）、UX-SKIP-RECAP-NF（sa 的 REQ、lead 確認種類值）。已請 lead 補 cargo 任務，並請 sa 評估 UX-SKIP-RECAP-NF 的 REQ。
+2026-12-24 pm：TD-RELEASE-WIN-LEGACY #647（35）排 py 第 1 個（lead，v0.19.0 promote 的前提）。UX-SKIP-RECAP-NF（36）等 sa 的 REQ，之後是 cargo 的下一個。
+2026-12-24 pm：py 1/2 空出，沒有 ready。TD-CI-RELEASE-LINUX 的 rc 流程已請 lead 決定。
+2026-12-24 lead：DEF-TEST-RELOGIN-WATCH #653（cargo，37）ready；TD-CI-REGRESS-INDEX-JOB #654（py，38）等 #652 合併。py 仍沒有 ready（TD-CI-RELEASE-LINUX 等 lead 定 rc 流程）。
+2026-12-24 pm（決定 192 第 4 點，autoflow 第 4.5 節）：同一個主要檔案的項目不同時派。目前 `tools/release.py`：#650、#648 審查中，TD-CI-RELEASE-LINUX（#655）排在它們後面。`src/browse.rs` 系列：UX-SKIP-RECAP-NF（design-297）進行中，UX-MERGED-* 解開時要避開同一區。
+2026-12-24 pm：cargo 1/2 空出，沒有 ready。UX-MERGED-HOME、LIST、PAGES 等 #620 重審：判定 FAIL（06:40）後作者 07:07 用說明回覆、沒有改程式，到現在沒有重審，已請 platform 先審 #620。也已請 lead 補 cargo 任務。
+2026-12-24 lead（`wt/lead-build/slot-fill-2.md`）：cargo 這次不補，空 1 個到 #620 重審或 #643 合併（合併因 repo 移轉暫停）為止，不為填名額開新任務。py：移轉後 TD-ORG-PATHS（40）ready，TD-MERGE-QUEUE（41）等 lead 的技術段落。
+2026-12-24 lead 決定 193：repo 移到 `omniplay-player/omniplay`，改用 merge queue。py 順序：TD-MERGE-GROUP（42）→ TD-ORG-PATHS（40）。#632 關閉。
+2026-12-24 lead：本機負載高。py、文件、CI workflow 任務改排 home：TD-MERGE-GROUP、TD-ORG-PATHS、TD-CI-RELEASE-LINUX、TD-MERGE-QUEUE 移到 queue-home。已派的 swe-300（#656）、swe-301（#654）照舊做完。本機 py 名額不再補，cargo 照 lead 不補。
+2026-12-24 #620 重審 PASS：cargo ready 2 個，HOME（18）→ PAGES（20）；LIST（19）等 HOME PASS。3 項都是 0.21.0，合併等 0.20.0 切線。`src/browse.rs` 的接線和 UX-SKIP-RECAP-NF（design-297）不同區。
+2026-12-24 pm：UX-MERGED-MODE 移進 0.20.0（#651 X1-WIN-AUTOUPDATE 的開關在它的設定畫面）。HOME、LIST、PAGES 仍是 0.21.0，合併等 0.20.0 切線；從 `origin/UX-MERGED-MODE` 開工不變。
+2026-12-24 pm：cargo 1/2 空出。照 lead（`wt/lead-build/slot-fill-2.md`）不為填名額開新任務。下一個是 UX-MERGED-LIST（#615），等 #665 review PASS 後從 UX-MERGED-HOME 分支開工；X1-WIN-NF-SUBS 等 #643（還沒有審查判定）；DEF-WIN-APPEND-QUOTA 等 #575。
+2026-12-24 pm（autoflow 第 9 節第 4 點）：本機佇列沒有 ready 的跨平台任務可以移。UX-MERGED-LIST（blocked）移到 home。UX-MERGED-HOME 由 design-304 在本機修改中，不移。
+2026-12-24 pm（決定 195）：加「主要檔案」欄。本機線 ready 0 項（名額 cargo 2、py 2），需要 Linux 的候補都要 lead 的技術段落；已請 lead 補。
+2026-12-24 pm（lead `local-fill-195.md`）：本機線 ready 1 項（46 DEF-HOME-UPDATEPAGE-2，cargo）。47、48 是跨平台，同改 `src/browse.rs`，排在 home 線的 UX-MERGED-LIST 之後。DOC-0200-USAGE 留在 home 線（ready）；本機 py 名額空時可以依第 9 節第 6 點拿。
+2026-12-24 pm（lead `local-fill-195b.md`）：UX-MERGED-LIST 改回本機線。cargo 2 個：DEF-HOME-UPDATEPAGE-2（進行中）與 UX-MERGED-LIST（ready）。`src/browse.rs` 只給本機線，依序 19 → 47 → 48。本機 py 名額沒有本機專屬任務，空著（lead：不為填名額開任務）。
+2026-12-24 pm：本機線 cargo 0/2、py 0/2，沒有 ready。Linux 專屬只有 DEF-HOME-UPDATEPAGE-2（PR #682）。跨平台的 ready 都已由 home 開工（#679、#675、#681、#683）；#677 等 #684 PASS。照 lead `local-fill-195b.md` 不為填名額開任務，已請 lead 判斷。
+2026-12-24 本機線暫時空，lead 同意：Linux 專屬已做完，跨平台都在 home 開工，本機 load 高，資源留給 qa 實測與 platform。#684 PASS 後 #677 接本機；DEF-HOME-UPDATEPAGE-2 合併後 qa 實測；新的 Linux 需求（qa 報告、使用者回報、REQ）進來再排。
+2026-12-25 pm（lead 決定 197，`yt-start.md` 第 1、2 節）：YouTube 7 項排本機線第 52～58 列。ready 2 項：Y-LOGIN #698（cargo，先派）、UX-MOCKUP-YT #699（決定 198 專用 designer tab，不佔 cargo）。Y-PLAY、Y-ADS-PLAY 需 lead；Y-CATALOG、Y-UI 等 sa 的 REQ。
+2026-12-25 pm：sa 寫 Y-CATALOG 的 REQ-YT-040～047（c3d25540）。第 54 列改成等 Y-LOGIN 合併與 lead 確認 6 處預設。
+2026-12-25 pm：Y-CATALOG REQ 定案（7d883eef），開 issue #700。Y-LOGIN 合併後 ready；Y-PLAY 和 Y-CATALOG 同改 `src/youtube_bg.rs`，先 ready 的先派，另一個等它 PASS 後從它的分支開工。
+2026-12-25 pm（lead `y-play-tech.md`）：Y-PLAY 拆成 Y-PLAY #702（第 53 列，等 Y-LOGIN 合併）與 Y-PLAY-SABR #703（第 59 列，ready）。`--user-agent` 模式歸 Y-PLAY，Y-CATALOG 不改 `src/youtube_bg.rs`。#696 PASS，第 48 列 DEF-SEARCH-RELOGIN-MSG ready（基底 `origin/DEF-CARD-RELOGIN`）。本機 cargo ready 2 項：48、59。
+2026-12-25 pm（`platform-to-merge-9.md`）：#705、#706 PASS，都等 0.20.0 切線合併。依決定 186 解開：Y-PLAY #702、Y-CATALOG #700 從 `origin/Y-LOGIN`，DEF-CARD-RELOGIN-LATE #704 從 `origin/DEF-SEARCH-RELOGIN-MSG`。本機 cargo 1 個空：順序 53 → 60 → 54。
+2026-12-25 pm（lead `wt/lead-build/yt-catalog-708-lead.md`）：Y-CATALOG #700 可以派，已派 swe-339。新增第 61 列 Y-PLAY-WIRE #709（等 #707、#708 合併與 U2）。T 觀察加第 84 項。
+2026-12-25 pm：#710 PASS。本機 cargo 0/2：Y-PLAY-SABR #707、Y-CATALOG #711 審查中，Y-PLAY-WIRE #709 等 #707、#708 合併與 U2。本機沒有 ready 的 cargo 項目；py 只有 UX-MOCKUP-YT #699（ready，未派）。
+2026-12-25 pm：補正上一行。UX-WINDOW-STATE #688（第 50 列）的前提已滿足，ready，基底 `origin/DEF-CARD-RELOGIN-LATE`。本機 cargo ready 1 項。
+2026-12-25 pm（lead `yt-next-steps.md` 第 1 節）：#707 PASS，Y-PLAY-WIRE #709 ready（基底 origin/Y-PLAY 加 merge origin/Y-PLAY-SABR）。UX-WINDOW-STATE 派 swe-340。本機 cargo 1/2，ready 1 項（第 61 列）。
+2026-12-25 pm：#711 PASS。本機 cargo 的 Linux 專屬 ready 0 項。等切線合併的 Y 系列：#705 → #708、#711；#707；#713 審查中。
+2026-12-25 pm（決定 199）：Y-UI 改成 V2 格狀與獨立分頁，另拆 Y-UI-WATCH（第 62 列）與 Y-CATALOG-NEXT（第 63 列）。3 項都等 sa 的 REQ；Y-CATALOG-NEXT 另等 lead 的技術段落。
+2026-12-25 pm（lead `wt/lead-build/y-catalog-next-tech.md`）：Y-CATALOG-NEXT #714 ready（本機 cargo，基底 origin/Y-CATALOG）。Y-UI-WATCH 的開工分支規則記在第 62 列。
+2026-12-25 pm（sa REQ（c830741c，`multi-service.md` 第 12.6 節））：Y-UI 060～065、Y-UI-WATCH 066～070、Y-CATALOG-NEXT 071、072。lead 確認完（bd07cb05）。Y-UI #715 ready（design，基底 origin/Y-CATALOG）。Y-CATALOG-NEXT 派 swe-342。061 的「稍後觀看」「紀錄」第 1 版不做（pm）。
+2026-12-25 pm（lead `wt/lead-build/r716.md`）：新增第 64 列 Y-CLIENT-INFO #717。規則補充：`src/browse.rs` 的任務，開工分支要含當時鏈的最後 1 個分支（現在是 `origin/UX-WINDOW-STATE`，Y-UI 合併它之後是 `origin/Y-UI`）。派 Y-UI 時漏查，是 pm 的疏失。
+2026-12-25 pm：示意稿 PR 只有文件，切線前可以合併（`docs/releases/next.md`）。示意稿的選擇結果檔一律隨 PR 進 `docs/design/confirmations/`。
+2026-12-25 pm：#716 PASS，#718 審查中。#718 PASS 後：Y-UI-WATCH（第 62 列，開工分支要含 `src/browse.rs` 鏈的最後，現在是 `origin/Y-UI`）與 Y-CLIENT-INFO（第 64 列，等 lead 確認開工分支）都可以派。
+2026-12-25 pm（lead `def-ytbg-bindings.md`）：第 65 列 DEF-YTBG-BINDINGS #719 急，本機 cargo 下一個先派它。Y-CLIENT-INFO 改成也等它 PASS（同改 `src/bin/omniplay-ytbg/main.rs`）。YT-OBS（T1～T6、第 82～85 項）lead 已交 qa。
+2026-12-25 pm：#718 PASS。Y-UI-WATCH #721 ready（design，本機 cargo）。Y-CLIENT-INFO 只剩等 #720 PASS 與 lead 確認開工分支。
+2026-12-25 pm（決定 200）：第 66 列 Y-JSC-EJS #722（急，需 lead，技術段落已寫）。#720 push 第 3 輪第 1～4 點後就派，排在所有本機 cargo 之前。
+2026-12-25 pm（決定 201）：第 67 列 Y-JSC-ISOLATE（需 lead），YT-FIRST 播出後才排。Y-UI-WATCH PR #723 審查中。
+2026-12-25 pm：#720 PASS，#724 審查中。Y-CLIENT-INFO #717 ready（本機 cargo，worktree 從 origin/DEF-YTBG-BINDINGS 建，再 merge origin/Y-CATALOG-NEXT）。
+2026-12-25 pm（lead 決定 203（e37d2e5c）、202）：review PASS 就合併，不再等切線；本檔各列的「等切線」「等 0.20.0 切線」都改讀成「PASS 就照相依順序合併」。新增第 68 列 TD-PR-QUEUE #726、第 69 列 TD-RELEASE-CONTINUOUS #727（py，急，排最前面）、第 70 列 Y-UI-WATCH-PLAY（等 lead）。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY 收到 lead 技術段落（`wt/lead-build/y-ui-watch-play.md`），改派 swe，開 #730。#724 的 FAIL 修好後改 ready。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 改 ready（#724 FAIL 已修，head 3a6d2691，coordinator 通知）。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 派 swe-350（pm 確認 worktree 含 origin/Y-UI-WATCH 與 origin/Y-JSC-EJS）。
+2026-12-25 pm：新增第 71 列 DEF-YT-SEEK-SABR #733（lead `def-yt-seek-sabr.md`，急，YouTube 第 1 版最後 1 個問題），本機 cargo 排最前面。
+2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR #733 派 swe-351（pm 確認 worktree 含 origin/Y-JSC-EJS）。
+2026-12-25 pm（lead 決定 204，c63cb073，`y-ads-play.md`）：新增第 72 列 DEF-YT-AD-FORECAST #734（急）、第 73 列 Y-ADS-PLAY-DSN #736（design 只有文件）。第 55 列 Y-ADS-PLAY 開 #737，等第 71、72、73 列。
+2026-12-25 pm：第 72 列 DEF-YT-AD-FORECAST #734 派 swe-352（pm 確認 worktree 含 origin/Y-JSC-EJS）。
+2026-12-25 pm：第 73 列 Y-ADS-PLAY-DSN #736 派 design-353。新增第 74 列 TD-PR-QUEUE-RISK #740（lead `pr-queue-risk.md`，PR #728 review 備註，py，不急）。
+2026-12-25 pm（platform-to-merge-23）：#728 PASS，第 74 列 TD-PR-QUEUE-RISK #740 改 ready。#724 第 2 次 FAIL（只差內文）、#729 FAIL，都退回作者。
+2026-12-25 pm：第 74 列 TD-PR-QUEUE-RISK #740 派 swe-354（pm 確認 worktree 含 origin/TD-PR-QUEUE）。
+2026-12-25 pm：#724 PASS（head 3a6d2691）。第 70、71、72 列已經從這個 head 開工，pm 確認 3 個 worktree 都含它，作者不用再 merge。
+2026-12-25 pm：第 20 列 UX-MERGED-PAGES #667 和 main 衝突，platform-merge 退回作者（main 已合併 #684、#696、#706、#710、#712，都改 `src/browse.rs`）。
+2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR PR #738 FAIL，退回 swe-351，根因等 qa 的 log。Y-ADS-PLAY（第 55 列）照舊等本列 PASS。
+2026-12-25 pm（platform-to-merge-24）：#724 第 3 次審查 PASS（head 3a6d2691），合併後 qa 做 YT-FIRST。
+2026-12-25 pm（lead）：#741 Y-ADS-PLAY-DSN PASS 可以合併；設計文件的廣告文字由 Y-ADS-PLAY 同 PR 補改（#737 已留言）。#743 TD-PR-QUEUE-RISK PASS，排在 #728 之後合併。
+2026-12-25 pm（platform-to-merge-25）：#729 TD-RELEASE-CONTINUOUS 第 2 次 PASS。#738 DEF-YT-SEEK-SABR 已收到 lead 的根因與修法，swe-351 修正中。
+2026-12-25 pm（platform-to-merge-26）：#742、#741、#743 PASS。#741 第 7 節第 1 點 pm 定案：「（廣告後開始）」只加在播放頁的標題（REQ-YT-070），控制列不寫。#735 衝突退回 swe-350。Y-ADS-PLAY 只差 #738。
+2026-12-25 pm（platform-to-merge-27）：#667 UX-MERGED-PAGES 重審 PASS；#738 第 2 次審查中。
+2026-12-25 pm：本機線第 16、18～20、47、48、50、52～54、58、60、63、68、69、73、74 列改 Merged（main 已合併）。第 56 列 Y-SUBS 等 lead 定主要檔案。本機線目前沒有 ready 項目，已請 lead 補任務。
+2026-12-25 pm（lead 決定 205）：新增第 75 列 TD-AUTOFLOW-WATCHDOG #745，排本機最前面。
+2026-12-25 pm：#707、#735、#742 PASS 交 platform-merge。#725 退回 swe-347 合併 main。

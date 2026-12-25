@@ -38,12 +38,13 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 |---|---|
 | `OMNIPLAY_NO_AUDIO=1` | 播放器一直靜音 |
 | `NFVIEW_WIN_PLAY_FAIL=mpd\|license\|segment` | 讓該步驟失敗，不送那個請求，用來看錯誤畫面 |
+| `NFVIEW_WIN_PLAY_CLEAR=1` | 只在 `browse --fake` 生效。改播未加密的公開測試片（Axinom `v7-Clear`，Tears of Steel），走同一個播放器，不送 license 請求。給截圖看比例、黑邊與 WASAPI loopback 用 |
 | `NFVIEW_WIN_PLAYER_SCRIPT` | 在播放器執行 `NFVIEW_UI_SCRIPT` 的動作（`key=`、`menu=`、`sub=`、`track=`、`seek=`、`move=`、`tap=`），時間從播放器開啟起算。不存截圖 |
 | `NFVIEW_UI_LAYOUT=1` | 印控制列、字幕、影片矩形的 `[ui] layout` 行 |
 
 ## log
 
-播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。`position` 行後面接 1 行 `audio segments=<數> samples=<數> buffered=<起>-<訖> t=<秒> has_audio=<bool> muted=<bool> volume=<0.00>`：已送入音訊 `SourceBuffer` 的分段數與樣本數（AAC 影格，讀分段的 `trun` 標頭）、含目前位置的緩衝範圍（沒有時是 `none`）、引擎的靜音與音量（按 `M` 是 `volume=0.00`，`muted` 只由 `OMNIPLAY_NO_AUDIO` 決定）。通過條件見 issue #529。這些只證明音訊有送進播放器，不能證明有聲音。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
 
 ## Netflix 播放（X1-windows-play，REQ-XPL-034）
 
@@ -54,5 +55,8 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 - 結束順序：`engage`＋`stop` 排入佇列 → license release → 關閉 CDM 工作階段。
 - 播畢停在播畢畫面，license 到離開該畫面才釋放。
 - 睡眠或硬體情境重設：釋放舊 license，重建工作階段、重取 license，從同一位置繼續，保留暫停、速度與字幕選擇。最多 3 次。
+- 播畢畫面上睡眠：不重建。在播畢畫面按重播或跳轉時才重建。播畢畫面上硬體情境重設：結束播放，回瀏覽視窗。
+- 視窗放在瀏覽視窗的位置；超出螢幕工作區時移入，比工作區大時縮小。client 區最小 640x360（邏輯像素）。
+- 播放器最小化時，瀏覽視窗的按鍵照常處理；`F` 先還原視窗。
 - 每個工作階段只送 1 次 license 請求，失敗不重試。
 - 還沒做：下一集、選集、跳過片頭、字幕、音軌切換、串流網址過期後重開。

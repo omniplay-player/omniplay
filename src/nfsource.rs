@@ -433,6 +433,76 @@ pub struct Source {
     pub license: Box<dyn LicenseProvider>,
 }
 
+/// A fragment source that is not an HTTP Range request: the engine asks it for the init
+/// segment with the index, and for fragment `i` of the index (YouTube SABR, Y-PLAY-SABR).
+/// A track uses it when its `Track::url` is the one `register_provider` returned. The HTTP
+/// path (Netflix, Disney+, test content) does not use it and works as before.
+pub trait SegmentProvider: Send + Sync {
+    /// Service word of the `[video]` log line (`service=youtube`).
+    fn service(&self) -> &'static str;
+    /// The init segment (it holds the moov box) and the seek index of the stream. Blocks
+    /// until the server has sent them.
+    fn load(&self) -> Result<(Vec<u8>, crate::seek_index::SegIndex)>;
+    /// A new request of the stream starts: playback start, seek or track switch. `target_us`
+    /// is the media time to start from (`None`: from the start). Ends the waits of the
+    /// older request, and drops the segments held for it.
+    fn begin(&self, target_us: Option<i64>);
+    /// The play position of the engine in µs (the clock), for the next server request.
+    fn position(&self, us: i64);
+    /// Fragment `i` of the index, whole. Blocks until it has arrived. `Ok(None)`: `begin` or
+    /// `close` came first. An error that holds `Fatal` ends playback; any other error is
+    /// retried like a network error.
+    fn segment(&self, i: usize) -> Result<Option<std::sync::Arc<[u8]>>>;
+    /// The engine has finished with the stream: end the connection and its thread.
+    fn close(&self);
+}
+
+/// An error that stops playback at once, without the network retries. The text is shown to
+/// the user (in Chinese, without URLs, cookies or tokens).
+#[derive(Debug)]
+pub struct Fatal(pub String);
+
+impl std::fmt::Display for Fatal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Fatal {}
+
+/// Providers by the `Track::url` that `register_provider` made.
+static PROVIDERS: std::sync::Mutex<Vec<(String, std::sync::Arc<dyn SegmentProvider>)>> = std::sync::Mutex::new(Vec::new());
+static PROVIDER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Make `p` the source of a track. Returns the track's `url` (`provider://<n>`, no secret).
+pub fn register_provider(p: std::sync::Arc<dyn SegmentProvider>) -> String {
+    let url = format!("provider://{}", PROVIDER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    PROVIDERS.lock().unwrap().push((url.clone(), p));
+    url
+}
+
+/// The provider of the track at `url`, if it has one.
+pub fn provider_of(url: &str) -> Option<std::sync::Arc<dyn SegmentProvider>> {
+    if !url.starts_with("provider://") {
+        return None;
+    }
+    PROVIDERS.lock().unwrap().iter().find(|(u, _)| u == url).map(|(_, p)| p.clone())
+}
+
+/// The engine has finished with the track at `url`: close its provider and forget it.
+pub fn close_provider(url: &str) {
+    if !url.starts_with("provider://") {
+        return;
+    }
+    let p = {
+        let mut v = PROVIDERS.lock().unwrap();
+        v.iter().position(|(u, _)| u == url).map(|i| v.remove(i).1)
+    };
+    if let Some(p) = p {
+        p.close();
+    }
+}
+
 impl Track {
     fn of(s: &NfStream) -> Track {
         Track { url: s.url.clone(), sidx: s.sidx }

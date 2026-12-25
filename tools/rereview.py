@@ -38,7 +38,7 @@ def git(*a, check=True, cwd=None):
 
 
 def gh_pr(pr):
-    r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "comments,headRefOid", "-R", "wusung/omniplay"],
+    r = subprocess.run(["gh", "pr", "view", str(pr), "--json", "comments,headRefOid", "-R", "omniplay-player/omniplay"],
                        capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     if r.returncode != 0:
         die(f"gh pr view {pr}: {r.stderr.strip()[:300]}")
@@ -92,6 +92,16 @@ def remerge(commit):
     return out or "-"
 
 
+def merge_lines(m):
+    """Output lines for one merge commit; a non-empty remerge-diff adds 1 warning line."""
+    lines = [f"  {m[:9]} {git('log', '-1', '--format=%s', m).strip()}"]
+    diff = remerge(m)
+    if diff != "-":
+        lines.append(f"  WARNING: merge commit {m[:9]} has manual conflict resolution; review these hunks.")
+    lines.extend("    " + l for l in diff.splitlines())
+    return lines
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("pr", type=int)
@@ -121,8 +131,7 @@ def main():
     if not ms:
         print("  -")
     for m in ms:
-        print(f"  {m[:9]} {git('log', '-1', '--format=%s', m).strip()}")
-        print("\n".join("    " + l for l in remerge(m).splitlines()))
+        print("\n".join(merge_lines(m)))
     print("range-diff:")
     print(rd.rstrip() or "(empty)")
 

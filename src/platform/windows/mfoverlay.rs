@@ -91,9 +91,12 @@ impl Overlay {
     pub(super) fn frame(&mut self, player: &mut Player, screen: &mut ui::Player, clear: bool) -> Result<PlayerState> {
         let ppp = player.pixels_per_point();
         self.events.extend(player.input().into_iter().filter_map(|m| mfmedia::event(m, ppp)));
-        let (w, h) = player.client_size();
-        if w == 0 || h == 0 {
-            return Ok(PlayerState::Running);
+        // Minimized: no client area. The screen still runs, at its last size, so the keys of the
+        // browse window act at once; nothing is presented.
+        let (mut w, mut h) = player.client_size();
+        let minimized = w == 0 || h == 0;
+        if minimized {
+            (w, h) = (self.config.width, self.config.height);
         }
         let resized = (w, h) != (self.config.width, self.config.height);
         let now = Instant::now();
@@ -152,9 +155,9 @@ impl Overlay {
             }
         }
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+        let frame = match (!minimized).then(|| self.surface.get_current_texture()) {
+            Some(wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t)) => Some(t),
+            Some(wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost) => {
                 self.surface.configure(&self.device, &self.config);
                 player.commit()?;
                 self.due = now;

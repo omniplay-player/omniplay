@@ -1,6 +1,6 @@
 # 交接改用 GitHub issue 與 PR
 
-從 2026-12-14 起，新任務的派工、回報、審查一律用 GitHub issue 與 PR（repo `wusung/omniplay`）。舊的 `handoff/*.md` 保留當歷史紀錄。切換前已經派出的任務照舊流程做完。
+從 2026-12-14 起，新任務的派工、回報、審查一律用 GitHub issue 與 PR（repo `omniplay-player/omniplay`）。舊的 `handoff/*.md` 保留當歷史紀錄。切換前已經派出的任務照舊流程做完。
 
 所有 issue、PR 操作都用 `tools/issue.py`，不要直接用 `gh issue`、`gh pr` 寫入。讀取可以直接用 `gh`。
 
@@ -39,6 +39,20 @@ tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify lead]
 tools/issue.py review <PR> PASS|FAIL --body-file <檔|->
 tools/issue.py merge <PR> [--force]
 ```
+
+待審佇列（決定 202）：正本是 GitHub 的 PR，不是通知。工具是 `tools/pr_queue.py`。
+
+```
+python3 -I tools/pr_queue.py list                  # 依序列出待審的 PR
+python3 -I tools/pr_queue.py watch [--interval 300] # 每 5 分鐘查 1 次；有新的待審 PR 或名額空出才 prompt platform
+python3 -I tools/pr_queue.py claim <PR> <名額>      # 名額：review、review-2、review-3、review-4
+python3 -I tools/pr_queue.py release <PR>           # 移除 review:* 標籤
+```
+
+- 待審：開啟中、不是 draft、和 main 沒有衝突、head 的 CI 全部通過、這個 head 還沒有判定。
+- 順序：標 `agent:urgent` 或 `release-blocker`（PR 或對應 issue）的先，其他照 CI 通過的時間。高風險 PR 沒有 `wt/lead-build/r<PR>.md` 時標「等 lead」。
+- `claim` 在 PR 加 `review:<名額>`。已有 `review:*` 時拒絕，結束碼 1。`issue.py review` 送出判定時移除這個標籤。
+- `issue.py` 的通知失敗（herdr 結束碼不是 0）時，印 `NOTIFY FAILED` 到 stderr，不印 `notified`。`pr` 仍然成功，佇列會接手。
 
 - `--notify <角色>` 會用 `herdr agent prompt` 通知該角色，內容是「issue #N 更新」與留言的第一行。角色與 pane 的對應在 `tools/hooks/roles.json`。
 - `--flag`、`--unflag` 加上或移除 `agent:<旗標>`，旗標是 `hold`、`urgent`、`await-user`。可以重複使用。

@@ -90,6 +90,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let expired = parse_expired(&std::env::var("NFVIEW_FAKE_AUTH_EXPIRED").unwrap_or_default());
     let mut services = Services::new();
     let mut auth = Auths::new();
+    // The YouTube pages (Y-UI): a page of the top bar, not a service of the home. Not on Windows
+    // (REQ-YT-060: WebKitGTK has no Windows build).
+    #[allow(unused_mut)]
+    let mut youtube: Option<Arc<dyn omniplay::browse_youtube::YtSource>> = None;
     // Windows: playback is path B in a window of its own (`--fake`: the PlayReady test content,
     // X1-WIN-PLAY-TEST; else Netflix, X1-windows-play, set below). Elsewhere the engine plays in
     // the browse window.
@@ -127,6 +131,11 @@ pub fn run(args: &[String]) -> Result<()> {
             let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(ft.trailer_content(&key.id), opacity));
             services.insert(ServiceId::Netflix, Service { source: f, opener: Some(opener), trailer: Some(trailer) });
             auth.insert(ServiceId::Netflix, fake_auth(netflix_login_file(), &base, ServiceId::Netflix));
+            #[cfg(not(windows))]
+            if let Some(y) = omniplay::browse_youtube::FakeYt::load(&dir) {
+                eprintln!("[browse] fake catalog service=youtube");
+                youtube = Some(Arc::new(y));
+            }
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {
                 d.fail.extend(FakeFail::of(&fails, ServiceId::Disney));
@@ -147,6 +156,10 @@ pub fn run(args: &[String]) -> Result<()> {
         None => {
             if fake_delay.is_some() || !fails.is_empty() {
                 bail!("--fake-delay-ms and --fake-fail need --fake\n{USAGE}");
+            }
+            #[cfg(not(windows))]
+            {
+                youtube = Some(Arc::new(omniplay::browse_youtube::RealYt::production()));
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
@@ -211,7 +224,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
-    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external });
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube });
     // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
     // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();
@@ -255,9 +268,9 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
         let (msl, site) = live_msl(&login)?;
-        let (source, title, ids, intro) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+        let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-        let cfg = omniplay::ui::Config { intro, ..ui_config(&title, audio, opacity) };
+        let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
         Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None })
     })
@@ -616,6 +629,13 @@ impl Source for AuthExpired {
         self.gate()?;
         self.inner.set_reminder(id, add)
     }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate()?;
+        self.inner.set_thumb(id, up)
+    }
 }
 
 /// One Netflix login: the cookies, the `Site`, the catalog and the playback `Msl` (made at the
@@ -800,6 +820,13 @@ impl Source for NetflixLogin {
     }
     fn set_reminder(&self, id: &str, add: bool) -> Res<omniplay::service::Reminder> {
         Source::set_reminder(self.catalog()?.as_ref(), id, add)
+    }
+    /// No connect, no request, as `list_supported` (UX-RATING-NF).
+    fn thumb_supported(&self) -> bool {
+        true
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        Source::set_thumb(self.catalog()?.as_ref(), id, up)
     }
     /// UX-NAV-MY: no connect, no request (as `AuthExpired::pages`): the top bar shows 我的清單
     /// also before the first use and while the login is expired.

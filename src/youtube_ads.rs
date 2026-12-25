@@ -670,7 +670,8 @@ mod tests {
 
     // --- sending ---
 
-    struct Rec(Mutex<Vec<(String, Vec<(String, String)>)>>, bool);
+    type Seen = Vec<(String, Vec<(String, String)>)>;
+    struct Rec(Mutex<Seen>, bool);
     impl Http for Rec {
         fn request(&self, _: &str, url: &str, headers: &[(String, String)], _: Option<&str>) -> Result<String, Error> {
             self.0.lock().unwrap().push((url.to_string(), headers.to_vec()));

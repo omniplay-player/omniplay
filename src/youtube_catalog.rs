@@ -99,6 +99,15 @@ impl PlaylistPos {
         let at = self.items.iter().position(|i| i.video_id == current)?;
         self.items.get(at + 1)
     }
+
+    /// The video before `current`: not from the first one, and only when the list has it.
+    pub fn prev_before(&self, current: &str) -> Option<&PlaylistItem> {
+        if self.infinite || self.current_index == 0 {
+            return None;
+        }
+        let at = self.items.iter().position(|i| i.video_id == current)?;
+        self.items.get(at.checked_sub(1)?)
+    }
 }
 
 /// The watch page data of one video (REQ-YT-071).

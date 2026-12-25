@@ -39,6 +39,15 @@ pub trait Media {
     /// The video format of the source changed (YouTube quality menu): load the video track again
     /// from the position now, the sound goes on. Only the engine does it.
     fn reload_video(&mut self) {}
+    /// Show the next or the previous frame while paused (REQ-PLAY-073); the result comes from
+    /// [`Media::take_step`]. Err: why it cannot, nothing changes. Only the engine does it.
+    fn step_frame(&mut self, _next: bool) -> Result<(), &'static str> {
+        Err("unsupported")
+    }
+    /// The pts in µs of the frame a step showed, or why there is none. Once per step.
+    fn take_step(&mut self) -> Option<Result<i64, &'static str>> {
+        None
+    }
 }
 
 impl Media for View {
@@ -110,5 +119,11 @@ impl Media for View {
     }
     fn reload_video(&mut self) {
         View::reload_video(self)
+    }
+    fn step_frame(&mut self, next: bool) -> Result<(), &'static str> {
+        View::step_frame(self, next)
+    }
+    fn take_step(&mut self) -> Option<Result<i64, &'static str>> {
+        View::take_step(self)
     }
 }

@@ -132,6 +132,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
 | 本機 | w1A:p15R | swe-410 | Y-RESUME | #798 | #851 | review 退回（lead r851 選 b：補 reported_to 初始值），--resume 修正中（舊 head e42e9018） | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | 本機 | （已關） | swe-411 | TD-LOGIN-LASTOK-YT | #843 | #852 | 已開 PR，待 platform 審查 | d95c2a28-4a17-4645-b25c-53319d40ee7f |
+| 本機 | w1A:p15T | swe-412 | TD-YT-REQ-UNIFY | #810 | — | 開工中（cargo，origin/main；lead 准許和 #798 並行，同改 youtube_play.rs） | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

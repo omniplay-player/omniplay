@@ -1216,7 +1216,7 @@ mod tests {
 
     #[test]
     fn the_states_of_a_failed_page() {
-        for (state, text) in [("notlogged", "尚未登入 YouTube"), ("notinstalled", "YouTube 元件沒有安裝"), ("protocol", "服務協定改變"), ("network", "無法連線 YouTube")] {
+        for (state, text) in [("notlogged", "登入後可用"), ("notinstalled", "YouTube 元件沒有安裝"), ("protocol", "服務協定改變"), ("network", "無法連線 YouTube")] {
             let (mut w, spy) = open("vid-001", Some(state));
             assert!(matches!(w.info, Info::Failed(_)), "{state}");
             let t = settle(&mut w);

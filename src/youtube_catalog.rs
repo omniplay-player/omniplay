@@ -33,6 +33,8 @@ pub const NOT_INSTALLED_MSG: &str = "YouTube 元件沒有安裝";
 pub const ORIGIN: &str = "https://www.youtube.com";
 /// The `browseId` of the home recommendations (research 7.2).
 pub const BROWSE_HOME: &str = "FEwhat_to_watch";
+/// The trending page: the one `browse` of the home fallback (REQ-YT-095).
+pub const BROWSE_TRENDING: &str = "FEtrending";
 /// The `browseId` of the subscriptions (research 7.2).
 pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 /// The `browseId` that lists the account's playlists. Not confirmed: qa records the prefix and
@@ -169,13 +171,16 @@ pub struct CardPage {
     pub history_off: bool,
     /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
     pub logged_out: bool,
+    /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
+    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` are then the trending page's, or empty.
+    pub nudge: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The helper is missing or failed. No request was sent.
     NotInstalled,
-    /// No login cookie. No request was sent.
+    /// The page needs the login (subscriptions, playlists). No request was sent.
     NotLoggedIn,
     Network,
     Http(u16),
@@ -187,7 +192,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotInstalled => f.write_str(NOT_INSTALLED_MSG),
-            Error::NotLoggedIn => f.write_str("youtube: not logged in (run `omniplay login youtube`)"),
+            Error::NotLoggedIn => f.write_str("youtube: needs a login (run `omniplay login youtube`)"),
             Error::Network => f.write_str("youtube: network error"),
             Error::Http(c) => write!(f, "youtube: http {c}"),
             Error::ProtocolChanged(field) => write!(f, "youtube: unexpected response, field {field}"),
@@ -215,7 +220,8 @@ pub struct Config {
     pub base_url: String,
     /// The helper that prints the User-Agent and `clientVersion` with `--client-info`.
     pub helper: PathBuf,
-    /// The value of the `Cookie` header. None: not logged in.
+    /// The value of the `Cookie` header. None: the anonymous mode (REQ-YT-095): no `Cookie` and
+    /// no `Authorization` in any request.
     pub cookie: Option<String>,
 }
 
@@ -256,13 +262,29 @@ impl Catalog {
 
     pub fn with_log(cfg: Config, log: Log) -> Catalog {
         let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+        log(if cfg.cookie.is_some() { "youtube mode=login" } else { "youtube mode=anon" });
         Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
     /// The home recommendations (REQ-YT-042).
+    ///
+    /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
+    /// card) the trending page is asked once; its cards, if any, go under the text of the page.
     pub fn home(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
-        cards_page(&body, Kind::Browse, false, &self.log)
+        let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
+            return Ok(page);
+        }
+        let fallback = if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" };
+        let trending = self.send(Kind::Browse, json!({ "browseId": BROWSE_TRENDING })).and_then(|b| cards_page(&b, Kind::Browse, false, &self.log)).ok();
+        (self.log)(&format!("youtube home fallback={fallback} trending_cards={}", trending.as_ref().map_or(0, |t| t.cards.len())));
+        page.nudge = true;
+        if let Some(t) = trending {
+            page.cards = t.cards;
+            page.next = t.next;
+        }
+        Ok(page)
     }
 
     /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
@@ -275,6 +297,7 @@ impl Catalog {
 
     /// The videos of the subscribed channels (REQ-YT-044).
     pub fn subscriptions(&self) -> Res<CardPage> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_SUBSCRIPTIONS }))?;
         cards_page(&body, Kind::Browse, false, &self.log)
     }
@@ -287,12 +310,14 @@ impl Catalog {
 
     /// The playlists of the account (REQ-YT-045).
     pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
         playlists_of(&body)
     }
 
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
     pub fn playlist(&self, id: &str) -> Res<CardPage> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
         cards_page(&body, Kind::Browse, false, &self.log)
     }
@@ -349,6 +374,12 @@ impl Catalog {
         cards_page(&body, c.kind, c.kind == Kind::Search, &self.log).map(Some)
     }
 
+    /// Subscriptions and playlists need the login: in the anonymous mode no request is sent
+    /// (REQ-YT-095).
+    fn need_login(&self) -> Res<()> {
+        if self.cfg.cookie.is_some() { Ok(()) } else { Err(Error::NotLoggedIn) }
+    }
+
     /// The page identity: the helper runs once, the values stay in memory (REQ-YT-047).
     fn remember_visitor(&self, body: &str) {
         let mut slot = self.visitor.lock().unwrap_or_else(|e| e.into_inner());
@@ -377,12 +408,15 @@ impl Catalog {
     fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
         let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
-        let cookie = self.cfg.cookie.as_deref().ok_or(Error::NotLoggedIn)?;
+        let cookie = self.cfg.cookie.as_deref();
         let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (headers, context) = identity(&client_version, visitor.as_deref(), cookie, now_s());
         body["context"] = context;
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
-        let mut req = self.agent.post(&url).set("User-Agent", &ua).set("Cookie", cookie);
+        let mut req = self.agent.post(&url).set("User-Agent", &ua);
+        if let Some(c) = cookie {
+            req = req.set("Cookie", c);
+        }
         for (k, v) in &headers {
             req = req.set(k, v);
         }
@@ -438,7 +472,7 @@ fn authorization(cookie: &str, now: u64) -> Option<String> {
 /// The one place that makes the request identity, as `youtube_play.rs` does for `player`: the
 /// headers (without `User-Agent` and `Cookie`) and the `context` of the body. `visitor` is the
 /// page's `visitorData`, when known.
-fn identity(client_version: &str, visitor: Option<&str>, cookie: &str, now: u64) -> (Vec<(&'static str, String)>, Value) {
+fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
     let mut client = json!({"clientName": "WEB", "clientVersion": client_version, "hl": "zh-TW"});
     let mut h = vec![
         ("Content-Type", "application/json".to_string()),
@@ -451,7 +485,7 @@ fn identity(client_version: &str, visitor: Option<&str>, cookie: &str, now: u64)
         client["visitorData"] = json!(v);
         h.push(("X-Goog-Visitor-Id", v.to_string()));
     }
-    if let Some(auth) = authorization(cookie, now) {
+    if let Some(auth) = cookie.and_then(|c| authorization(c, now)) {
         h.push(("X-Goog-AuthUser", "0".to_string()));
         h.push(("Authorization", auth));
     }
@@ -792,7 +826,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false, logged_out: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -878,7 +912,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
 }
@@ -996,6 +1030,9 @@ mod tests {
         path: String,
         ua: String,
         body: Value,
+        /// The `Cookie` and `Authorization` headers are in the request.
+        cookie: bool,
+        auth: bool,
     }
 
     /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
@@ -1040,7 +1077,9 @@ mod tests {
                     .find_map(|l| l.to_lowercase().starts_with("user-agent:").then(|| l[11..].trim().to_string()))
                     .unwrap_or_default();
                 let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
-                log.lock().unwrap().push(Seen { path, ua, body });
+                let lower = head.to_lowercase();
+                let has = |n: &str| lower.lines().any(|l| l.starts_with(n));
+                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:") });
                 let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
                 // `status:<code>` as a reply: an empty answer with that status.
                 let (code, reply) = match reply.strip_prefix("status:").and_then(|c| c.parse::<u16>().ok()) {
@@ -1338,15 +1377,95 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// REQ-YT-095 (1), (2), (3), (5): no cookie is the anonymous mode. Home and search are sent
+    /// without `Cookie` and `Authorization`; subscriptions and playlists send nothing; the
+    /// `visitorData` of the first answer goes into the later requests and not into the log.
     #[cfg(unix)]
     #[test]
-    fn no_cookie_sends_nothing() {
+    fn anonymous_mode_sends_no_cookie_and_keeps_visitor_in_memory() {
         let _g = serial();
-        let dir = tmp("nocookie");
-        let (base, seen) = server(vec![grid(vec![])]);
+        let dir = tmp("anon");
+        let first = json!({"responseContext": {"visitorData": "FAKEvisitorVALUE"}, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let search = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}]}}}}}).to_string();
+        let (base, seen) = server(vec![first, search]);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
         let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
-        assert_eq!(Catalog::new(cfg).home().unwrap_err(), Error::NotLoggedIn);
-        assert!(seen.lock().unwrap().is_empty());
+        let c = Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+        assert_eq!(ids(&c.home().unwrap()), ["h1"]);
+        assert_eq!(ids(&c.search("x").unwrap()), ["s1"]);
+        assert_eq!(c.subscriptions().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(c.playlists().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(c.playlist("PL1").unwrap_err(), Error::NotLoggedIn);
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 2, "no request for the pages that need the login");
+        assert_eq!(s[0].path, "/youtubei/v1/browse");
+        assert_eq!(s[1].path, "/youtubei/v1/search");
+        assert!(s.iter().all(|r| !r.cookie && !r.auth));
+        assert!(s[0].body["context"]["client"].get("visitorData").is_none());
+        assert_eq!(s[1].body["context"]["client"]["visitorData"], "FAKEvisitorVALUE");
+        let lines = lines.lock().unwrap();
+        assert!(lines.iter().any(|l| l == "youtube mode=anon"));
+        assert!(lines.iter().all(|l| !l.contains("FAKEvisitorVALUE")));
+        drop(lines);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let t = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&t).contains("FAKEvisitorVALUE"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cookie_goes_out_as_before_and_the_log_says_login() {
+        let _g = serial();
+        let dir = tmp("login-mode");
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let (c, lines) = catalog(&base, &dir);
+        c.home().unwrap();
+        assert!(seen.lock().unwrap().iter().all(|r| r.cookie && r.auth));
+        assert!(lines.lock().unwrap().iter().any(|l| l == "youtube mode=login"));
+    }
+
+    /// The home fallback: a nudge only, no card, then the trending page once.
+    #[cfg(unix)]
+    #[test]
+    fn anonymous_home_without_recommendation_asks_trending_once() {
+        let _g = serial();
+        let nudge = json!({"contents": {"richGridRenderer": {"contents": [{"feedNudgeRenderer": {}}]}}}).to_string();
+        let empty = json!({"contents": {"richGridRenderer": {"contents": []}}}).to_string();
+        for (name, home, trending, fallback, n) in [
+            ("nudge-cards", nudge.clone(), grid(vec![video("t1"), video("t2")]), "nudge", 2),
+            ("nudge-empty", nudge, empty.clone(), "nudge", 0),
+            ("empty-cards", empty.clone(), grid(vec![video("t1")]), "empty", 1),
+            ("empty-empty", empty.clone(), empty, "empty", 0),
+        ] {
+            let dir = tmp(name);
+            let (base, seen) = server(vec![home, trending]);
+            let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+            let l = lines.clone();
+            let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+            let page = c.home().unwrap();
+            assert!(page.nudge, "{name}");
+            assert_eq!(page.cards.len(), n, "{name}");
+            let s = seen.lock().unwrap();
+            assert_eq!(s.len(), 2, "{name}: home and trending, no other page");
+            assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
+            assert_eq!(s[1].body["browseId"], "FEtrending");
+            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback} trending_cards={n}")), "{name}");
+        }
+    }
+
+    /// A logged in home with cards, and a failed trending page, do not change the answer.
+    #[cfg(unix)]
+    #[test]
+    fn home_with_cards_has_no_fallback() {
+        let _g = serial();
+        let dir = tmp("nofallback");
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
+        let page = Catalog::new(cfg).home().unwrap();
+        assert!(!page.nudge);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// The 4 kinds of answer: cards, empty from the service, unreadable, HTTP error. The log
@@ -1657,7 +1776,7 @@ mod tests {
 
     #[test]
     fn identity_has_client_headers_and_context() {
-        let (h, ctx) = identity("2.2026.1", Some("FAKEvisitor"), "SAPISID=fa", 5);
+        let (h, ctx) = identity("2.2026.1", Some("FAKEvisitor"), Some("SAPISID=fa"), 5);
         let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("X-Youtube-Client-Name"), Some("1"));
         assert_eq!(get("X-Youtube-Client-Version"), Some("2.2026.1"));
@@ -1666,8 +1785,10 @@ mod tests {
         assert_eq!(ctx["client"]["visitorData"], "FAKEvisitor");
         assert_eq!(ctx["client"]["clientName"], "WEB");
         assert_eq!(ctx["client"]["clientVersion"], "2.2026.1");
-        let (h, ctx) = identity("2.2026.1", None, "SID=1", 5);
+        let (h, ctx) = identity("2.2026.1", None, Some("SID=1"), 5);
         assert!(!h.iter().any(|(n, _)| *n == "X-Goog-Visitor-Id" || *n == "Authorization"));
+        let (h, _) = identity("2.2026.1", None, None, 5);
+        assert!(!h.iter().any(|(n, _)| *n == "Authorization" || *n == "X-Goog-AuthUser"));
         assert!(ctx["client"].get("visitorData").is_none());
     }
 

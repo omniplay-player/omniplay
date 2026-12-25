@@ -41,8 +41,8 @@ use crate::youtube_sabr::{ClientInfo, FormatId};
 pub const ADS_MSG: &str = "這部影片有廣告，播放器還不支援廣告";
 /// Text for a video without H.264 and AAC formats.
 pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
-/// Text for no cookie file.
-pub const NOT_LOGGED_IN_MSG: &str = "還沒登入 YouTube，先執行 omniplay login youtube";
+/// Text for a `player` answer that asks for a login (`LOGIN_REQUIRED`, REQ-YT-095): playback stops.
+pub const NOT_LOGGED_IN_MSG: &str = "YouTube 要求登入才能播放這部影片，可以先執行 omniplay login youtube";
 /// Text for a missing or failing helper.
 pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
 /// Text for protocol parse failures (decision 68 L5).
@@ -277,6 +277,12 @@ pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
     let text = std::fs::read_to_string(path).map_err(|_| Error::NotLoggedIn)?;
     let cookies = parse_cookie_header(&text);
     if cookies.is_empty() { Err(Error::NotLoggedIn) } else { Ok(cookies) }
+}
+
+/// [`load_cookies`] for playback: no file or no cookie is the anonymous mode (REQ-YT-095), an
+/// empty list. The helper then gets no cookie and the `player` request has no `Cookie` header.
+pub fn load_cookies_or_anon(path: &Path) -> Vec<Cookie> {
+    load_cookies(path).unwrap_or_default()
 }
 
 /// `a=b; c=d` into cookies for `.youtube.com`.
@@ -745,9 +751,10 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     if !valid_video_id(video_id) {
         return Err(Error::BadVideoId);
     }
-    let cookies = load_cookies(&cfg.cookies_file)?;
+    let cookies = load_cookies_or_anon(&cfg.cookies_file);
     let names: Vec<&str> = cookies.iter().map(|c| c.name.as_str()).collect();
     log(&format!("cookies n={} names={names:?}", cookies.len()));
+    log(if cookies.is_empty() { "youtube mode=anon" } else { "youtube mode=login" });
 
     let bg = youtube_bg::fetch_with(&cfg.bg, &cookies, &[video_id])?;
     let po_token = bg.token_for(video_id).ok_or(Error::Protocol("helper po_tokens"))?.to_string();
@@ -1530,18 +1537,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
+    /// REQ-YT-095 (4), (6): no cookie file is the anonymous mode. The helper gets an empty
+    /// cookie list (its engine store is always ephemeral), the `player` request has no
+    /// `Cookie` and no `Authorization`, and `LOGIN_REQUIRED` stops after the first request.
     #[test]
-    fn no_cookie_stops_without_a_request() {
+    fn no_cookie_file_plays_in_anonymous_mode() {
         let e = env("nocookie");
-        let http = Fake::new("");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
         let mut c = cfg(&e, &http, "ok");
         c.cookies_file = e.dir.join("missing");
-        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
+        prepare(&c, ID).unwrap();
+        let stdin: Value = serde_json::from_str(&std::fs::read_to_string(e.dir.join("rec/stdin")).unwrap()).unwrap();
+        assert_eq!(stdin["cookies"], json!([]));
+        let recs = http.recs();
+        let r = recs.iter().find(|r| r.url.contains("/youtubei/v1/player")).unwrap();
+        assert!(!r.headers.iter().any(|(k, _)| k == "Cookie" || k == "Authorization"));
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "youtube mode=anon"));
         std::fs::write(e.dir.join("empty"), "  \n").unwrap();
         c.cookies_file = e.dir.join("empty");
-        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
-        assert!(http.recs().is_empty());
+        prepare(&c, ID).unwrap();
         assert_eq!(prepare(&cfg(&e, &http, "ok"), "bad id!").err(), Some(Error::BadVideoId));
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn anonymous_login_required_stops_with_one_player_request() {
+        let e = env("anonlogin");
+        let http = Fake::new(&player_json("LOGIN_REQUIRED", None, vec![]));
+        let mut c = cfg(&e, &http, "ok");
+        c.cookies_file = e.dir.join("missing");
+        let err = prepare(&c, ID).unwrap_err();
+        assert_eq!(err, Error::NotLoggedIn);
+        assert!(err.to_string().contains("登入"));
+        assert_eq!(http.recs().iter().filter(|r| r.url.contains("/youtubei/v1/player")).count(), 1);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 

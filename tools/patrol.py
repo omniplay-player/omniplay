@@ -404,7 +404,14 @@ def gather(roles, agents, swe, errors, now):
         try:
             scr = sh(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], timeout=20)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            errors.append(f"pane read {a['pane_id']}: {e}")
+            try:  # the tab may have been closed between the agent list and the read
+                gone = a["pane_id"] not in {p.get("pane_id") for p in json.loads(sh(["herdr", "pane", "list", "--workspace", WS], timeout=20))["result"]["panes"]}
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+                gone = False
+            if gone:
+                print(f"pane gone {a['pane_id']}")
+            else:
+                errors.append(f"pane read {a['pane_id']}: {e}")
             continue
         if LOGIN_RE.search("\n".join(scr.splitlines()[-LOGIN_TAIL:])):  # only the match is used; the screen is not kept
             f["login"].append(a["pane_id"])

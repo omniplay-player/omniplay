@@ -11,7 +11,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 134 | Y-ADS-OBS4 | qa | — | blocked：第 133 列合併後交 qa。照 OBS3 的方法載入 1 次有片頭廣告的 `hSf_sSSortI` 或 `LXb3EKWsInQ`，記錄第 2 個請求的 f1.f38、f72、f79 子欄位樹。結果寫 `docs/qa/Y-ADS-OBS4.md`，在 #759 留言。CDP 9337 由 lead 開 | #759 | 第 133 列合併 |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
 | 130 | Y-ADS-OBS3 | qa | — | Done（qa 0e3ece8c，`docs/qa/Y-ADS-OBS3.md`，#759 留言）：廣告中網頁請求的 f2 是廣告的格式（251、397），`player_time_ms` 照廣告位置遞增；f1 有 20～22 個子欄位（f59=1080、f18、f19 是視窗大小）；f16 的 20 個不是正片格式；正片 f2 選 251 的 DRC 版。lead 寫修正任務 | #759 | — |
-| 124 | DEF-YT-SEARCH-IME | design | `src/browse_youtube.rs`、`src/browse.rs`（只改輸入與 IME 的處理）、`tools/headless.sh`（選用的輸入法） | 進行中（急件，design-385 用 `--resume` 接續分支 DEF-YT-SEARCH-HIDDEN，先合併 main，佔 1 個額外的 cargo 名額）。`browse_youtube.rs` 和第 96 列（PR #821）、第 114 列同檔，開 PR 前先合併 main | #825 | — |
+| 124 | DEF-YT-SEARCH-IME | design | — | Merged（c9e0755a，PR #832）。lead 依使用者開著輸入法跑的 log 判 Done 或另開修正 | #825 | — |
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
@@ -102,7 +102,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 25 | X1-WIN-INSTALL-DOC | py | — | Merged（ac6d23ec） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | — | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | — | Merged（afaf612e） | #628 | #624 |
-| 28 | TD-LINUX-PKG | py | — | Merged（bf2304b5，PR #648） | #645 | #641 PASS |
+| 28 | TD-LINUX-PKG | py | — | Done（bf2304b5，PR #648；v0.20.0 的 Release 有 4 個檔，platform-merge 在 #645 確認） | #645 | #641 PASS |
 | 29 | TD-CI-MERGE-FLOW | py | — | Closed（決定 193，被 merge queue 取代；PR #639 關閉） | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | — | Merged（e5d672b3） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
@@ -321,3 +321,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 132 列 #846 派 swe-408（cargo）。
 2026-12-25 pm：第 133 列 #847 派 swe-409（py）。
 2026-12-25 pm（qa 676eff2e）：第 125 列 DSN-LOGIN-REFRESH qa PASS，判 Done。
+2026-12-25 pm（platform-merge face570d）：#832 DEF-YT-SEARCH-IME 合併（c9e0755a），等 lead 判定。TD-LINUX-PKG 驗收 3 已確認，判 Done。

@@ -67,8 +67,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | 進行中（design-345，基底 origin/Y-UI 加 merge origin/Y-CATALOG-NEXT、origin/Y-PLAY-WIRE）。0.21.0 | #721 | #716、#718 PASS |
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
 | 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#720（DEF-YTBG-BINDINGS，第 2 輪修改中）PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS` 建，再 merge `origin/Y-CATALOG-NEXT`（#718 已 PASS；開工分支等 lead 確認）。加做 ETXTBSY 還原。0.21.0 | #717 | DEF-YTBG-BINDINGS PASS |
-| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720：swe-344 push 第 3 輪第 1～4 點（第 5 點改由 Y-JSC-EJS，決定 200）後照一般流程審查。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
-| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | blocked，**急，#720 更新後本機最優先**：#720 push 第 3 輪第 1～4 點後，從 `origin/DEF-YTBG-BINDINGS` 開工。風險高。0.21.0，合併接 #720 之後 | #722 | #720 第 3 輪 push |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 更新為 6c69c8b6（第 3 輪第 1～4 點），審查中。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
+| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | 進行中（swe-346，cargo，基底 origin/DEF-YTBG-BINDINGS 6c69c8b6，急）。風險高。0.21.0，合併接 #720 之後 | #722 | #720 第 3 輪 push |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |

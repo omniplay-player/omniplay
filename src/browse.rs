@@ -6270,6 +6270,9 @@ impl App {
                 external::Event::Playing => {
                     x.playing = true;
                     let line = format!("playing id={} title={}", x.req.log_id(), x.req.title.id);
+                    if !x.req.trailer {
+                        crate::play_history::record_async(x.req.title.service, &x.req.title.id, &x.req.id.id);
+                    }
                     self.say(now, line);
                     self.art.free();
                     self.loading_hide("playing", now);
@@ -6640,6 +6643,9 @@ impl App {
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.log_id(), req.title.id, self.attempt));
+                    if !req.trailer {
+                        crate::play_history::record_async(req.title.service, &req.title.id, &req.id.id);
+                    }
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);

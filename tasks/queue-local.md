@@ -62,7 +62,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 53 | Y-PLAY | swe | — | Merged（c0922a8b） | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | blocked：只差第 71 列 DEF-YT-SEEK-SABR PASS（#738 第 2 次審查中）。第 72 列 #742 PASS、合併中；第 73 列已合併。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」（pm 定案）。開工分支：#738、#742 都合併時 `origin/main`，否則從後 PASS 的分支開工再 merge 另 1 個（決定 186）。需 lead，review 風險高 | #737 | 第 71、72、73 列 |
-| 56 | Y-SUBS | swe | 新 `src/youtube_subs.rs`、`src/lib.rs` 1 行、`src/youtube_play.rs`（只加 2 處）、`src/youtube_open.rs` | ready：從 `origin/Y-UI-WATCH-PLAY` 開工（#735 PASS，決定 186）。和第 55 列可以同時做（`youtube_play.rs` 機械式衝突第 5 種，後合併的一方合併 main） | #746 | Y-PLAY 已合併、#735 PASS |
+| 56 | Y-SUBS | swe | 新 `src/youtube_subs.rs`、`src/lib.rs` 1 行、`src/youtube_play.rs`（只加 2 處）、`src/youtube_open.rs` | 進行中（swe-357，cargo，基底 origin/Y-UI-WATCH-PLAY）。和第 55 列可以同時做（`youtube_play.rs` 機械式衝突第 5 種，後合併的一方合併 main） | #746 | Y-PLAY 已合併、#735 PASS |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
 | 59 | Y-PLAY-SABR | swe | — | Merged（50b89ecc） | #703 | — |

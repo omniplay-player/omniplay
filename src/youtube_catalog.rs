@@ -283,6 +283,12 @@ impl Catalog {
         Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
+    /// Runs the helper before the first request (TD-YT-YTBG-PREWARM). No request is sent. A
+    /// failure is only logged and nothing is kept: the first request runs the helper again.
+    pub fn prewarm(&self) {
+        let _ = self.client_info(None);
+    }
+
     /// The home recommendations (REQ-YT-042).
     ///
     /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
@@ -1404,6 +1410,25 @@ mod tests {
         let failing = Config { base_url: base, helper: helper(&dir2, 3), cookie: Some(COOKIE.into()) };
         assert_eq!(Catalog::new(failing).home().unwrap_err(), Error::NotInstalled);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// TD-YT-YTBG-PREWARM: a failed `prewarm` keeps nothing and sends nothing; the first request
+    /// runs the helper once more.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prewarm_is_tried_again_by_the_first_request() {
+        let _g = serial();
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let dir = tmp("prewarm");
+        let (c, _) = catalog(&base, &dir);
+        helper(&dir, 3);
+        c.prewarm();
+        assert_eq!(runs(&dir), 1);
+        assert!(seen.lock().unwrap().is_empty());
+        helper(&dir, 0);
+        c.home().unwrap();
+        assert_eq!(runs(&dir), 2);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[cfg(unix)]

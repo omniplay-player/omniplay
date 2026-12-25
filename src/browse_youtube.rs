@@ -155,6 +155,10 @@ pub trait YtSource: Send + Sync {
     }
     /// Start the browser login (`omniplay login youtube`). Does not block.
     fn start_login(&self) {}
+
+    /// Starts the helper in the background when browse starts, so the first page does not wait
+    /// for it (TD-YT-YTBG-PREWARM). A failure shows nothing: the first page tries again.
+    fn start_prewarm(&self) {}
     /// A cookie file with a cookie exists. Without it `loggedOut` is the anonymous mode, not an
     /// expired login (REQ-YT-094): no refresh runs.
     fn has_cookie(&self) -> bool {
@@ -213,6 +217,11 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn start_prewarm(&self) {
+        if let Ok(cat) = self.catalog() {
+            std::thread::spawn(move || cat.prewarm());
+        }
+    }
     fn refresh_login(&self) -> Res<()> {
         let before = self.cookie_text();
         match crate::youtube_login::refresh_once() {
@@ -705,6 +714,7 @@ impl Yt {
         let login_file = source.login_file();
         let (rtx, rrx) = channel();
         let _ = yc::t_s();
+        source.start_prewarm();
         Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
@@ -1687,11 +1697,12 @@ mod tests {
     struct Spy {
         inner: FakeYt,
         calls: Mutex<Vec<String>>,
+        prewarms: std::sync::atomic::AtomicUsize,
     }
 
     impl Spy {
         fn new(state: Option<&str>) -> Arc<Spy> {
-            Arc::new(Spy { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake").with_state(state), calls: Mutex::new(Vec::new()) })
+            Arc::new(Spy { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake").with_state(state), calls: Mutex::new(Vec::new()), prewarms: Default::default() })
         }
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
@@ -1702,6 +1713,9 @@ mod tests {
     }
 
     impl YtSource for Spy {
+        fn start_prewarm(&self) {
+            self.prewarms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         fn home(&self) -> Res<Page> {
             self.note("home");
             self.inner.home()
@@ -1745,6 +1759,16 @@ mod tests {
 
     fn ids(y: &Yt, sec: &Sec) -> Vec<String> {
         y.cards_of(sec).iter().map(|c| c.video_id.clone()).collect()
+    }
+
+    /// TD-YT-YTBG-PREWARM: the helper is started by `Yt::new`, before the tab is opened.
+    #[test]
+    fn the_helper_is_started_once_before_the_tab_is_opened() {
+        let spy = Spy::new(None);
+        let y = Yt::new(spy.clone(), Arc::new(|| {}));
+        assert_eq!(spy.prewarms.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(spy.calls(), Vec::<String>::new(), "no page was asked for");
+        assert!(y.status().is_none());
     }
 
     #[test]

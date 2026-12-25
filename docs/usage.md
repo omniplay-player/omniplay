@@ -160,6 +160,7 @@ usage: omniplay [command]
   test-subs [lang]  Sintel WebVTT: parse and print cues
   test-subs-render <file|lang> [--at secs] [--from secs]  draw subtitles in a window
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
+  yt-play <video id> [secs] [--max-height <px>]  YouTube: helper, player request, format choice (prints the chosen formats; playback comes with Y-PLAY-SABR)
 ```
 
 - `omniplay` 不加指令時，開啟瀏覽視窗，和 `omniplay browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
@@ -537,6 +538,49 @@ log 的紀錄（不寫網址、license、影片資訊的內容，也不寫到期
 ```
 NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
 ```
+
+### 3.5 YouTube：`omniplay yt-play`
+
+`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 取得 YouTube 影片的播放資料（Y-PLAY，REQ-YT-020、021、026、027、028）。
+
+目前（Y-PLAY-SABR 合併前）命令只做到選格式。它不播放，也不開視窗。
+
+前提：已執行 `omniplay login youtube`。
+
+步驟：
+
+1. 命令讀 cookie 檔。沒有 cookie 時，印 `還沒登入 YouTube，先執行 omniplay login youtube`，結束碼是 1，不送任何請求。
+2. 命令啟動輔助程序 `omniplay-ytbg` 1 次。輔助程序和 `omniplay` 放在同一個目錄。輔助程序只收到 cookie 與影片 id。找不到輔助程序時，印 `YouTube 元件沒有安裝`，結束碼是 1。
+3. 命令用輔助程序交回的 User-Agent 與 `INNERTUBE_CONTEXT`，送 `player` 請求。所有 YouTube 請求都用同一個 User-Agent。
+4. 命令選格式，印 2 行，結束碼是 0：
+
+```
+video itag=299 height=1080 codec=avc1.64002a
+audio itag=140 codec=mp4a.40.2
+```
+
+格式的規則：
+
+- 影片只選 MP4 的 `avc1`，高度不超過 1080 的最高 1 個。`--max-height` 可以改上限。
+- 音訊只選 MP4 的 `mp4a.40.2`（AAC）。
+- 沒有這 2 種格式時，印 `這部影片沒有播放器支援的格式`，結束碼是 1。命令不改選 VP9、AV1 或 Opus。
+
+停止的情況，都印 1 行原因，結束碼是 1：
+
+| 情況 | 訊息 |
+|---|---|
+| `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
+| `adPlacements` 不是空的 | `這部影片有廣告，播放器還不支援廣告` |
+| 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
+| `base.js` 的 `n` 轉換失敗 | `服務協定改變` |
+
+有廣告的影片，命令不送 SABR 請求，也沒有略過廣告的路徑（REQ-YT-028）。
+
+檔案與 log：
+
+- `base.js` 存在 `$XDG_CACHE_HOME/omniplay/youtube/base-<版本>.js`，沒設 `XDG_CACHE_HOME` 時是 `~/.cache/omniplay/youtube/`。檔案不放進 repo。
+- log 印在 stderr，前綴是 `[youtube_play]`、`[youtube_bg]`。log 只有 cookie 的名稱與數量、token 的長度與 `ttl_s`。網址的簽章與查詢字串已遮蔽。
+- 輔助程序的 `--user-agent` 模式：`omniplay-ytbg --user-agent` 印引擎預設的 User-Agent 就結束。這個模式不連網路，不讀 stdin，不讀 cookie，不寫檔，不開視窗。它要有顯示（GTK 初始化）。
 
 ## 4. 瀏覽
 

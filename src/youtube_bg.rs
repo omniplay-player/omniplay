@@ -1,11 +1,15 @@
 //! YouTube PO token helper client: runs `omniplay-ytbg` (WebKitGTK) once per playback
-//! and reads back the PO token, its lifetime and INNERTUBE_CONTEXT (Y-BGPROTO, REQ-YT-021, 026, 027).
+//! and reads back the PO tokens, their lifetime, INNERTUBE_CONTEXT and the engine's
+//! User-Agent (Y-BGPROTO, Y-PLAY, REQ-YT-020, 021, 026, 027, 047).
 //!
-//! Protocol (lead decision for Y-BGPROTO):
-//! - stdin: 1 JSON line `{"cookies":[...], "content_binding":"<video id>"}`.
-//!   Cookies never go into argv or the environment.
-//! - stdout: 1 JSON line with exactly `po_token`, `ttl_s`, `innertube_context`,
+//! Protocol (lead decision for Y-BGPROTO, extended by Y-PLAY):
+//! - stdin: 1 JSON line `{"cookies":[...], "content_bindings":["<video id>", ...]}`.
+//!   Cookies never go into argv or the environment. The helper only gets cookies and video ids.
+//! - stdout: 1 JSON line with exactly `po_tokens` (one `{"content_binding","po_token"}` per id,
+//!   in the order of the request), `ttl_s`, `innertube_context`, `user_agent`, `player_js_url`,
 //!   or `{"error":"<kind>"}`.
+//! - `--user-agent`: no stdin, no network. Prints the engine's default User-Agent as one line of
+//!   plain text and exits (REQ-YT-047). See [`user_agent`].
 //!
 //! The player never links WebKit: the engine lives only in the helper process.
 //! Logs carry cookie names and count, token length and `ttl_s`, never values.
@@ -41,7 +45,7 @@ const MAX_OUTPUT: u64 = 1 << 20;
 const MAX_LOG_LINE: usize = 4096;
 
 /// One browser cookie handed to the engine's ephemeral cookie store.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -51,6 +55,13 @@ pub struct Cookie {
     pub http_only: bool,
     /// Unix time in seconds; `None` is a session cookie.
     pub expires: Option<i64>,
+}
+
+/// `Debug` shows the name only: the value never reaches a log.
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cookie {{ name: {:?}, value: <{} bytes> }}", self.name, self.value.len())
+    }
 }
 
 impl Cookie {
@@ -70,12 +81,50 @@ impl Cookie {
     }
 }
 
-/// What the helper hands back (REQ-YT-027): exactly these 3 items.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PoToken {
+/// The PO token minted for one video id.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BindingToken {
+    pub content_binding: String,
     pub po_token: String,
+}
+
+/// `Debug` shows the length only: the token value never reaches a log.
+impl std::fmt::Debug for BindingToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BindingToken {{ content_binding: {:?}, po_token: <{} bytes> }}", self.content_binding, self.po_token.len())
+    }
+}
+
+/// What the helper hands back (REQ-YT-027): exactly these 5 items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoTokens {
+    pub tokens: Vec<BindingToken>,
     pub ttl_s: u64,
     pub innertube_context: Value,
+    /// The engine's real User-Agent: every YouTube request uses it (REQ-YT-020).
+    pub user_agent: String,
+    /// `PLAYER_JS_URL` of the page the engine loaded: a path like `/s/player/<8 hex>/…/base.js`.
+    /// It is a path, not a secret. The player downloads `base.js` from it.
+    pub player_js_url: String,
+}
+
+/// True for `/s/player/<8 hex>/<path of letters, digits, _ . - />` without `..`.
+pub fn valid_player_js_path(p: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^/s/player/[0-9a-f]{8}/[A-Za-z0-9_./-]+$").unwrap());
+    p.len() <= 256 && RE.is_match(p) && !p.contains("..")
+}
+
+impl PoTokens {
+    /// The 8-hex player version in `player_js_url`.
+    pub fn player_id(&self) -> &str {
+        self.player_js_url.get(10..18).unwrap_or("")
+    }
+
+    /// The token minted for `id`.
+    pub fn token_for(&self, id: &str) -> Option<&str> {
+        self.tokens.iter().find(|t| t.content_binding == id).map(|t| t.po_token.as_str())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,17 +179,80 @@ impl Default for Config {
     }
 }
 
-/// Runs the helper once and returns the PO token for `content_binding` (the video id).
-pub fn fetch(cookies: &[Cookie], content_binding: &str) -> Result<PoToken, Error> {
-    fetch_with(&Config::default(), cookies, content_binding)
+/// Runs the helper once and returns the PO tokens for the video ids `ids`.
+pub fn fetch(cookies: &[Cookie], ids: &[&str]) -> Result<PoTokens, Error> {
+    fetch_with(&Config::default(), cookies, ids)
 }
 
-#[cfg(unix)]
-pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Result<PoToken, Error> {
+/// Runs the helper once: cookies and video ids go in through stdin.
+pub fn fetch_with(cfg: &Config, cookies: &[Cookie], ids: &[&str]) -> Result<PoTokens, Error> {
     let log = cfg.log;
     let names: Vec<&str> = cookies.iter().map(|c| c.name.as_str()).collect();
-    log(&format!("start {}: cookies n={} names={names:?}", cfg.program.display(), cookies.len()));
+    log(&format!("start {}: cookies n={} names={names:?} ids n={}", cfg.program.display(), cookies.len(), ids.len()));
+    let line = run_helper(cfg, Some(input_line(cookies, ids)))?;
+    let res = parse_output(&line, ids);
+    match &res {
+        Ok(t) => log(&format!(
+            "po_tokens n={} lens={:?} ttl_s={} user_agent len={} player_js_url={}",
+            t.tokens.len(),
+            t.tokens.iter().map(|t| t.po_token.len()).collect::<Vec<_>>(),
+            t.ttl_s,
+            t.user_agent.len(),
+            t.player_js_url
+        )),
+        Err(e) => log(&format!("{e}")),
+    }
+    res
+}
 
+/// The engine's default User-Agent, from `omniplay-ytbg --user-agent` (REQ-YT-047). The mode
+/// makes no network request, reads no cookie and writes no file.
+pub fn user_agent() -> Result<String, Error> {
+    user_agent_with(&Config::default())
+}
+
+/// [`user_agent`] with an explicit helper. `cfg.args` gets `--user-agent` added.
+pub fn user_agent_with(cfg: &Config) -> Result<String, Error> {
+    let mut c = Config { program: cfg.program.clone(), args: cfg.args.clone(), ..*cfg };
+    c.args.push("--user-agent".into());
+    c.log_start();
+    let line = run_helper(&c, None)?;
+    let ua = line.trim();
+    if ua.is_empty() || ua.chars().any(char::is_control) {
+        return Err(Error::BadOutput);
+    }
+    (c.log)(&format!("user_agent len={}", ua.len()));
+    Ok(ua.to_string())
+}
+
+impl Config {
+    fn log_start(&self) {
+        (self.log)(&format!("start {} {}", self.program.display(), self.args.last().map(String::as_str).unwrap_or("")));
+    }
+}
+
+/// stdin line of the helper.
+#[cfg(unix)]
+fn input_line(cookies: &[Cookie], ids: &[&str]) -> String {
+    let input = json!({
+        "cookies": cookies.iter().map(Cookie::to_json).collect::<Vec<_>>(),
+        "content_bindings": ids,
+    });
+    let mut line = input.to_string();
+    line.push('\n');
+    line
+}
+
+#[cfg(not(unix))]
+fn input_line(_cookies: &[Cookie], _ids: &[&str]) -> String {
+    String::new()
+}
+
+/// Starts the helper, writes `stdin_line` (none: closes stdin at once), and returns the first
+/// stdout line. The helper is stopped at the time limit.
+#[cfg(unix)]
+fn run_helper(cfg: &Config, stdin_line: Option<String>) -> Result<String, Error> {
+    let log = cfg.log;
     let start = Instant::now();
     let mut child = Command::new(&cfg.program)
         .args(&cfg.args)
@@ -152,13 +264,9 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Re
         .spawn()
         .map_err(|e| Error::Spawn(e.to_string()))?;
 
-    let input = json!({
-        "cookies": cookies.iter().map(Cookie::to_json).collect::<Vec<_>>(),
-        "content_binding": content_binding,
-    });
-    if let Some(mut stdin) = child.stdin.take() {
-        let mut line = input.to_string();
-        line.push('\n');
+    if let Some(mut stdin) = child.stdin.take()
+        && let Some(line) = stdin_line
+    {
         // A helper that exits early closes the pipe; its stdout still decides the result.
         if let Err(e) = stdin.write_all(line.as_bytes()) {
             log(&format!("write stdin: {}", e.kind()));
@@ -191,22 +299,12 @@ pub fn fetch_with(cfg: &Config, cookies: &[Cookie], content_binding: &str) -> Re
         signal_group(&child, libc::SIGTERM);
     }
     log(&format!("helper ended after {} ms", start.elapsed().as_millis()));
-
-    let line = match line {
-        Some(l) => l,
-        None => return Err(Error::Timeout),
-    };
-    let res = parse_output(&line);
-    match &res {
-        Ok(t) => log(&format!("po_token len={} ttl_s={}", t.po_token.len(), t.ttl_s)),
-        Err(e) => log(&format!("{e}")),
-    }
-    res
+    line.ok_or(Error::Timeout)
 }
 
 /// Windows: build only (PUB-REPO). The helper is not started.
 #[cfg(not(unix))]
-pub fn fetch_with(_cfg: &Config, _cookies: &[Cookie], _content_binding: &str) -> Result<PoToken, Error> {
+fn run_helper(_cfg: &Config, _stdin_line: Option<String>) -> Result<String, Error> {
     Err(Error::Spawn("此平台不支援".into()))
 }
 
@@ -271,8 +369,9 @@ fn terminate(child: &mut Child, grace: Duration, log: fn(&str)) {
     }
 }
 
-/// Parses the helper's stdout line. Only the 3 result fields, or only `error`, are accepted.
-pub fn parse_output(line: &str) -> Result<PoToken, Error> {
+/// Parses the helper's stdout line. Only the 4 result fields, or only `error`, are accepted.
+/// `ids` are the ids of the request: there must be one token for each, in the same order.
+pub fn parse_output(line: &str, ids: &[&str]) -> Result<PoTokens, Error> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|_| Error::BadOutput)?;
     let obj = v.as_object().ok_or(Error::BadOutput)?;
     if let Some(kind) = obj.get("error") {
@@ -282,13 +381,29 @@ pub fn parse_output(line: &str) -> Result<PoToken, Error> {
         }
         return Err(Error::Helper(kind.to_string()));
     }
-    if obj.len() != 3 {
+    if obj.len() != 5 {
         return Err(Error::BadOutput);
     }
-    let po_token = obj.get("po_token").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::BadOutput)?;
+    let list = obj.get("po_tokens").and_then(Value::as_array).ok_or(Error::BadOutput)?;
+    if list.len() != ids.len() {
+        return Err(Error::BadOutput);
+    }
+    let mut tokens = Vec::with_capacity(list.len());
+    for (item, id) in list.iter().zip(ids) {
+        let o = item.as_object().filter(|o| o.len() == 2).ok_or(Error::BadOutput)?;
+        let binding = o.get("content_binding").and_then(Value::as_str).filter(|b| b == id).ok_or(Error::BadOutput)?;
+        let token = o.get("po_token").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::BadOutput)?;
+        tokens.push(BindingToken { content_binding: binding.to_string(), po_token: token.to_string() });
+    }
     let ttl_s = obj.get("ttl_s").and_then(Value::as_u64).ok_or(Error::BadOutput)?;
     let ctx = obj.get("innertube_context").filter(|c| c.is_object()).ok_or(Error::BadOutput)?;
-    Ok(PoToken { po_token: po_token.to_string(), ttl_s, innertube_context: ctx.clone() })
+    let ua = obj
+        .get("user_agent")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .ok_or(Error::BadOutput)?;
+    let js = obj.get("player_js_url").and_then(Value::as_str).filter(|p| valid_player_js_path(p)).ok_or(Error::BadOutput)?;
+    Ok(PoTokens { tokens, ttl_s, innertube_context: ctx.clone(), user_agent: ua.to_string(), player_js_url: js.to_string() })
 }
 
 #[cfg(all(test, unix))]
@@ -301,6 +416,8 @@ mod tests {
     const FAKE_COOKIE_VALUE_2: &str = "FAKEsecondCOOKIE-bgproto-91c2";
     // Must match tests/fixtures/youtube/bgproto_ok.json.
     const FAKE_TOKEN: &str = "FAKEpoTOKEN-bgproto-MnAbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+
+    const FAKE_UA: &str = "FakeEngine/1.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -376,17 +493,21 @@ mod tests {
     #[test]
     fn youtube_bg_ok_reads_three_items() {
         let rec = rec_dir("ok");
-        let t = fetch_with(&cfg("ok", &rec, TIMEOUT, KILL_GRACE), &cookies(), "dQw4w9WgXcQ").unwrap();
+        let t = fetch_with(&cfg("ok", &rec, TIMEOUT, KILL_GRACE), &cookies(), &["dQw4w9WgXcQ"]).unwrap();
         let fake: Value =
             serde_json::from_str(&std::fs::read_to_string(fixtures().join("bgproto_ok.json")).unwrap()).unwrap();
-        assert_eq!(t.po_token, FAKE_TOKEN);
+        assert_eq!(t.token_for("dQw4w9WgXcQ"), Some(FAKE_TOKEN));
+        assert_eq!(t.token_for("other"), None);
+        assert_eq!(t.user_agent, FAKE_UA);
         assert_eq!(t.ttl_s, 21600);
         assert_eq!(t.innertube_context, fake["innertube_context"]);
         assert_eq!(t.innertube_context["client"]["clientName"], "WEB");
 
         // Cookies and the binding reach the helper through stdin only.
         let stdin: Value = serde_json::from_str(&std::fs::read_to_string(rec.join("stdin")).unwrap()).unwrap();
-        assert_eq!(stdin["content_binding"], "dQw4w9WgXcQ");
+        assert_eq!(stdin["content_bindings"], serde_json::json!(["dQw4w9WgXcQ"]));
+        // The helper gets cookies and video ids only.
+        assert_eq!(stdin.as_object().unwrap().len(), 2);
         assert_eq!(stdin["cookies"][0]["value"], FAKE_COOKIE_VALUE);
         assert_eq!(stdin["cookies"][1]["name"], "FAKE_PREF");
         assert!(stdin["cookies"][1].get("expires").is_none());
@@ -404,13 +525,13 @@ mod tests {
         assert_no_secret_in_log();
         let log = LOG.lock().unwrap();
         assert!(log.iter().any(|l| l.contains("cookies n=2") && l.contains("FAKE_SID") && l.contains("FAKE_PREF")));
-        assert!(log.iter().any(|l| l.contains(&format!("po_token len={} ttl_s=21600", FAKE_TOKEN.len()))));
+        assert!(log.iter().any(|l| l.contains(&format!("lens=[{}] ttl_s=21600", FAKE_TOKEN.len()))));
     }
 
     #[test]
     fn youtube_bg_helper_error() {
         let rec = rec_dir("error");
-        let r = fetch_with(&cfg("error", &rec, TIMEOUT, KILL_GRACE), &cookies(), "dQw4w9WgXcQ");
+        let r = fetch_with(&cfg("error", &rec, TIMEOUT, KILL_GRACE), &cookies(), &["dQw4w9WgXcQ"]);
         assert_eq!(r, Err(Error::Helper("web_po_client_unavailable".into())));
         let _ = std::fs::remove_dir_all(&rec);
         assert_no_secret_in_log();
@@ -419,7 +540,7 @@ mod tests {
     #[test]
     fn youtube_bg_bad_json() {
         let rec = rec_dir("badjson");
-        let r = fetch_with(&cfg("badjson", &rec, TIMEOUT, KILL_GRACE), &cookies(), "dQw4w9WgXcQ");
+        let r = fetch_with(&cfg("badjson", &rec, TIMEOUT, KILL_GRACE), &cookies(), &["dQw4w9WgXcQ"]);
         assert_eq!(r, Err(Error::BadOutput));
         let _ = std::fs::remove_dir_all(&rec);
         assert_no_secret_in_log();
@@ -428,7 +549,7 @@ mod tests {
     #[test]
     fn youtube_bg_no_output() {
         let rec = rec_dir("silent");
-        let r = fetch_with(&cfg("silent", &rec, TIMEOUT, KILL_GRACE), &cookies(), "dQw4w9WgXcQ");
+        let r = fetch_with(&cfg("silent", &rec, TIMEOUT, KILL_GRACE), &cookies(), &["dQw4w9WgXcQ"]);
         assert_eq!(r, Err(Error::BadOutput));
         let _ = std::fs::remove_dir_all(&rec);
     }
@@ -438,7 +559,7 @@ mod tests {
     fn youtube_bg_timeout_ends_within_35s() {
         let rec = rec_dir("hang");
         let start = Instant::now();
-        let r = fetch_with(&cfg("hang", &rec, TIMEOUT, KILL_GRACE), &cookies(), "dQw4w9WgXcQ");
+        let r = fetch_with(&cfg("hang", &rec, TIMEOUT, KILL_GRACE), &cookies(), &["dQw4w9WgXcQ"]);
         let took = start.elapsed();
         assert_eq!(r, Err(Error::Timeout));
         assert!(took < Duration::from_secs(35), "took {took:?}");
@@ -456,7 +577,7 @@ mod tests {
         let r = fetch_with(
             &cfg("hang_ignore_term", &rec, Duration::from_secs(2), Duration::from_secs(1)),
             &cookies(),
-            "dQw4w9WgXcQ",
+            &["dQw4w9WgXcQ"],
         );
         let took = start.elapsed();
         assert_eq!(r, Err(Error::Timeout));
@@ -470,7 +591,7 @@ mod tests {
     #[test]
     fn youtube_bg_spawn_failure() {
         let c = Config { program: PathBuf::from("/nonexistent/omniplay-ytbg"), log: capture, ..Config::default() };
-        assert!(matches!(fetch_with(&c, &[], "x"), Err(Error::Spawn(_))));
+        assert!(matches!(fetch_with(&c, &[], &["x"]), Err(Error::Spawn(_))));
     }
 
     #[test]
@@ -491,19 +612,76 @@ mod tests {
     #[test]
     fn youtube_bg_parse_output_rules() {
         let ctx = r#"{"client":{"clientName":"WEB"}}"#;
-        assert!(parse_output(&format!(r#"{{"po_token":"t","ttl_s":10,"innertube_context":{ctx}}}"#)).is_ok());
-        // Extra field: only the 3 items are allowed.
+        let ok = |toks: &str, extra: &str| {
+            format!(r#"{{"po_tokens":{toks},"ttl_s":10,"innertube_context":{ctx},"user_agent":"UA/1","player_js_url":"/s/player/6a2b8527/player_ias.vflset/en_US/base.js"{extra}}}"#)
+        };
+        let one = r#"[{"content_binding":"a","po_token":"t"}]"#;
+        let r = parse_output(&ok(one, ""), &["a"]).unwrap();
+        assert_eq!(r.token_for("a"), Some("t"));
+        assert_eq!(r.user_agent, "UA/1");
+        assert_eq!(r.player_id(), "6a2b8527");
+        // The path must be a player path: no other host, query or `..`.
+        for bad in ["https://evil/s/player/6a2b8527/base.js", "/s/player/6a2b8527/../x", "/x/base.js", "/s/player/6a2b8527/b.js?x=1", ""] {
+            assert!(!valid_player_js_path(bad), "{bad}");
+        }
+        let with_bad = ok(one, "").replace("/s/player/6a2b8527/player_ias.vflset/en_US/base.js", "https://evil/base.js");
+        assert_eq!(parse_output(&with_bad, &["a"]), Err(Error::BadOutput));
+        let without = ok(one, "").replace(r#","player_js_url":"/s/player/6a2b8527/player_ias.vflset/en_US/base.js""#, "");
+        assert_eq!(parse_output(&without, &["a"]), Err(Error::BadOutput));
+        // Extra field: only the 4 items are allowed.
+        assert_eq!(parse_output(&ok(one, r#","x":1"#), &["a"]), Err(Error::BadOutput));
+        // One token for each id, in order, with the same id.
+        assert_eq!(parse_output(&ok(one, ""), &["a", "b"]), Err(Error::BadOutput));
+        assert_eq!(parse_output(&ok(one, ""), &["b"]), Err(Error::BadOutput));
+        assert_eq!(parse_output(&ok("[]", ""), &["a"]), Err(Error::BadOutput));
+        assert_eq!(parse_output(&ok(r#"[{"content_binding":"a","po_token":""}]"#, ""), &["a"]), Err(Error::BadOutput));
+        assert_eq!(parse_output(&ok(r#"[{"content_binding":"a","po_token":"t","x":1}]"#, ""), &["a"]), Err(Error::BadOutput));
+        // The old single-token format is not accepted.
         assert_eq!(
-            parse_output(&format!(r#"{{"po_token":"t","ttl_s":10,"innertube_context":{ctx},"x":1}}"#)),
+            parse_output(&format!(r#"{{"po_token":"t","ttl_s":10,"innertube_context":{ctx}}}"#), &["a"]),
             Err(Error::BadOutput)
         );
-        assert_eq!(parse_output(r#"{"po_token":"t","ttl_s":10}"#), Err(Error::BadOutput));
-        assert_eq!(parse_output(r#"{"po_token":"","ttl_s":10,"innertube_context":{}}"#), Err(Error::BadOutput));
-        assert_eq!(parse_output(r#"{"po_token":"t","ttl_s":-1,"innertube_context":{}}"#), Err(Error::BadOutput));
-        assert_eq!(parse_output(r#"{"po_token":"t","ttl_s":1,"innertube_context":"x"}"#), Err(Error::BadOutput));
-        assert_eq!(parse_output(r#"{"error":"timeout","x":1}"#), Err(Error::BadOutput));
-        assert_eq!(parse_output(r#"{"error":"load_failed"}"#), Err(Error::Helper("load_failed".into())));
-        assert_eq!(parse_output(""), Err(Error::BadOutput));
-        assert_eq!(parse_output("[1]"), Err(Error::BadOutput));
+        assert_eq!(
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":-1,"innertube_context":{ctx},"user_agent":"u","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
+            Err(Error::BadOutput)
+        );
+        assert_eq!(
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":{ctx},"user_agent":"","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
+            Err(Error::BadOutput)
+        );
+        assert_eq!(
+            parse_output(&format!(r#"{{"po_tokens":{one},"ttl_s":1,"innertube_context":"x","user_agent":"u","player_js_url":"/s/player/6a2b8527/b/base.js"}}"#), &["a"]),
+            Err(Error::BadOutput)
+        );
+        assert_eq!(parse_output(r#"{"error":"timeout","x":1}"#, &["a"]), Err(Error::BadOutput));
+        assert_eq!(parse_output(r#"{"error":"load_failed"}"#, &["a"]), Err(Error::Helper("load_failed".into())));
+        assert_eq!(parse_output("", &["a"]), Err(Error::BadOutput));
+        assert_eq!(parse_output("[1]", &["a"]), Err(Error::BadOutput));
+    }
+
+    #[test]
+    fn youtube_bg_user_agent_mode() {
+        let rec = rec_dir("ua");
+        let c = cfg("ok", &rec, TIMEOUT, KILL_GRACE);
+        assert_eq!(user_agent_with(&c).unwrap(), FAKE_UA);
+        // Only the mode flag was added; no stdin line was sent and no cookie exists in this call.
+        let argv = std::fs::read_to_string(rec.join("argv")).unwrap();
+        assert!(argv.lines().any(|l| l == "--user-agent"));
+        assert!(!rec.join("stdin").exists());
+        // An empty answer or a failing helper is an error.
+        assert_eq!(user_agent_with(&cfg("silent", &rec, TIMEOUT, KILL_GRACE)), Err(Error::BadOutput));
+        assert_eq!(user_agent_with(&cfg("error", &rec, TIMEOUT, KILL_GRACE)), Err(Error::BadOutput));
+        let c = Config { program: PathBuf::from("/nonexistent/omniplay-ytbg"), log: capture, ..Config::default() };
+        assert!(matches!(user_agent_with(&c), Err(Error::Spawn(_))));
+        let _ = std::fs::remove_dir_all(&rec);
+    }
+
+    #[test]
+    fn youtube_bg_debug_hides_values() {
+        let c = cookies();
+        let d = format!("{:?}", c[0]);
+        assert!(d.contains("FAKE_SID") && !d.contains(FAKE_COOKIE_VALUE));
+        let t = BindingToken { content_binding: "id".into(), po_token: FAKE_TOKEN.into() };
+        assert!(!format!("{t:?}").contains(FAKE_TOKEN));
     }
 }

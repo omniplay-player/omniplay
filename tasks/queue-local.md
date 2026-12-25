@@ -14,8 +14,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | 審查中（swe-383 補完 3 項，PR #821 head 98387cfc）。PASS 後第 99 列 #798 可以從 `origin/DEF-YT-RELOGIN` 開工，合併後第 114 列 #803 開工 | #781 | — |
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | blocked（決定 209）：等第 96 列 #781 合併，從它的分支開工（同改 `browse_youtube.rs`）。sa 改 REQ-YT-065、094 並新增未登入模式的 REQ。順序：第 113 列 → 第 96 列 → 本列。Y-LOGIN-BROWSER 可以同時做 | #803 | 第 96 列合併 |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
-| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | 進行中（swe-393 用 `--resume` 接續，cargo，基底 origin/main）。`browse_relogin.rs` 和第 107 列可能同檔，先問 lead。Netflix 實測要租約（qa） | #817 | — |
-| 125 | DSN-LOGIN-REFRESH | swe | `src/browse_relogin.rs`（Disney+ 的失效處理）、`src/disney_login_browser.rs`（只在呼叫背景嘗試要改時） | blocked：等第 105 列 #817（同改 `browse_relogin.rs`）與第 107 列 #827 合併 | #828 | #817、#827 合併 |
+| 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
+| 125 | DSN-LOGIN-REFRESH | swe | `src/browse_relogin.rs`（Disney+ 的失效處理）、`src/disney_login_browser.rs`（只在呼叫背景嘗試要改時） | ready（cargo，基底 origin/main；#817、#827 都已合併） | #828 | — |
 | 120 | DEF-RELEASE-ARCH | py | — | Merged（ab76983b，PR #812）。v0.20.2 第 1 次附 Arch 版 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | — | Done（lead：原因是輸入法開著時欄位收不到字），由第 124 列接手 | #802 | — |
@@ -307,3 +307,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：qa 重跑 #759（a4cb21c4）沒有收到廣告分段，結束碼 1。第 86 列等 lead 判斷。
 2026-12-25 pm（lead `y-ads-obs3.md`）：2b 不開工。新增第 129 列 TD-SABR-REQ-FIELDS2 #840（py，ready）與第 130 列 Y-ADS-OBS3（qa，第 129 列合併後）。V9Z1TM9x560 沒有片頭廣告，不當樣本。
 2026-12-25 pm：第 129 列 #840 派 swe-404（py）。
+2026-12-25 pm：#833 NF-LOGIN-BROWSER 合併（4fbeeb8d）。第 125 列 #828 改成 ready。

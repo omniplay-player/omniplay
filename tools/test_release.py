@@ -83,10 +83,11 @@ case "$1 $2" in
 "run download")
   [ "$GH_MODE" = expired ] && { echo "artifact expired" >&2; exit 1; }
   while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; shift; done
-  mkdir -p "$d/omniplay-windows" "$d/omniplay-windows-zip" "$d/omniplay-linux-tar"
+  mkdir -p "$d/omniplay-windows" "$d/omniplay-windows-zip" "$d/omniplay-linux-tar" "$d/omniplay-arch-tar"
   printf 'EXE' > "$d/omniplay-windows/omniplay.exe"
   printf 'ZIP' > "$d/omniplay-windows-zip/omniplay-windows-abcdef12.zip"
-  printf 'TAR' > "$d/omniplay-linux-tar/omniplay-linux-x86_64-abcdef12.tar.gz";;
+  printf 'ARCH' > "$d/omniplay-arch-tar/omniplay-arch-x86_64-abcdef12.tar.gz"
+  printf 'TAR' > "$d/omniplay-linux-tar/omniplay-ubuntu-x86_64-abcdef12.tar.gz";;
 "release view")
   [ "$GH_RELEASE" = exists ] && exit 0
   exit 1;;
@@ -97,7 +98,7 @@ case "$1 $2" in
 esac
 """
 
-FILES = ["omniplay-v0.5.0-x86_64-linux.tar.gz", "omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"]
+FILES = ["omniplay-v0.5.0-x86_64-ubuntu.tar.gz", "omniplay-v0.5.0-x86_64-arch.tar.gz", "omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"]
 
 
 @LINUX_ONLY
@@ -147,13 +148,14 @@ class CiFiles(unittest.TestCase):
         files, problems = self.fetch("ok")
         self.assertEqual(problems, [])
         self.assertEqual([f.name for f in files], FILES)
-        sums = files[3].read_text().splitlines()
-        self.assertEqual(len(sums), 3)
+        sums = files[4].read_text().splitlines()
+        self.assertEqual(len(sums), 4)
         self.assertEqual(sums, [f"{hashlib.sha256(b'TAR').hexdigest()}  {FILES[0]}",
-                                f"{hashlib.sha256(b'EXE').hexdigest()}  {FILES[1]}",
-                                f"{hashlib.sha256(b'ZIP').hexdigest()}  {FILES[2]}"])
+                                f"{hashlib.sha256(b'ARCH').hexdigest()}  {FILES[1]}",
+                                f"{hashlib.sha256(b'EXE').hexdigest()}  {FILES[2]}",
+                                f"{hashlib.sha256(b'ZIP').hexdigest()}  {FILES[3]}"])
         self.assertIn(f"--commit {self.SHA} --workflow build.yml --status success", self.log())
-        self.assertIn("-n omniplay-linux-tar", self.log())
+        self.assertIn("-n omniplay-linux-tar -n omniplay-arch-tar", self.log())
 
     def test_artifact_missing(self):
         files, problems = self.fetch("none")
@@ -195,7 +197,7 @@ class CiFiles(unittest.TestCase):
         self.assertIn("RELEASE ATTACHED v0.5.0", out)
         log = self.log()
         self.assertIn("release create v0.5.0", log)
-        for n, body in zip(FILES[:3], ("TAR", "EXE", "ZIP")):
+        for n, body in zip(FILES[:4], ("TAR", "ARCH", "EXE", "ZIP")):
             self.assertIn(f"ATTACH {n} {body}", log)
         self.assertIn(f"ATTACH SHA256SUMS {hashlib.sha256(b'TAR').hexdigest()}  {FILES[0]}", log)
 
@@ -227,12 +229,12 @@ class CiFiles(unittest.TestCase):
             return e.code, out.getvalue()
         return 0, out.getvalue()
 
-    def test_publish_attaches_four_files(self):
+    def test_publish_attaches_five_files(self):
         rc, out = self.publish("ok")
         self.assertEqual(rc, 0, out)
         log = self.log()
         self.assertIn("run watch 7 --exit-status", log)
-        self.assertEqual(sum(1 for l in log.splitlines() if l.startswith("ATTACH ")), 4)
+        self.assertEqual(sum(1 for l in log.splitlines() if l.startswith("ATTACH ")), 5)
         self.assertIn("RELEASE PUBLISHED v0.5.0", out)
 
     def test_ci_failure_attaches_nothing(self):

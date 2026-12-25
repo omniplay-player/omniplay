@@ -48,7 +48,7 @@ jobs:
       - run: cargo build --release --locked
       # YouTube helper (decision 207): the player looks for it next to the omniplay binary.
       - run: cargo build --release --locked --features ytbg --bin omniplay-ytbg
-      - name: Tar package (omniplay-linux-tar)
+      - name: Tar package (omniplay-linux-tar, Ubuntu)
         run: |
           short=$(git rev-parse --short=8 HEAD)
           stage="$RUNNER_TEMP/pkg"
@@ -56,12 +56,12 @@ jobs:
           cp target/release/omniplay target/release/omniplay-ytbg assets/linux/README.txt assets/linux/install.sh assets/omniplay.desktop "$stage"/
           mkdir -p "$stage/icons"
           cp assets/icons/omniplay-*.png "$stage/icons"/
-          tar czf "dist/omniplay-linux-x86_64-$short.tar.gz" -C "$stage" omniplay omniplay-ytbg README.txt install.sh omniplay.desktop icons
-          tar tzf "dist/omniplay-linux-x86_64-$short.tar.gz"
+          tar czf "dist/omniplay-ubuntu-x86_64-$short.tar.gz" -C "$stage" omniplay omniplay-ytbg README.txt install.sh omniplay.desktop icons
+          tar tzf "dist/omniplay-ubuntu-x86_64-$short.tar.gz"
           # Unpack and check the packed binary reports this commit.
           chk="$RUNNER_TEMP/chk"
           mkdir -p "$chk"
-          tar xzf "dist/omniplay-linux-x86_64-$short.tar.gz" -C "$chk"
+          tar xzf "dist/omniplay-ubuntu-x86_64-$short.tar.gz" -C "$chk"
           names=$(ls "$chk" | sort | paste -sd,)
           [ "$names" = "README.txt,icons,install.sh,omniplay,omniplay-ytbg,omniplay.desktop" ] || { echo "::error::unexpected tar content: $names"; exit 1; }
           out=$("$chk/omniplay" --version)
@@ -97,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: omniplay-linux-tar
-          path: dist/*.tar.gz
+          path: dist/*-ubuntu-*.tar.gz
           retention-days: 7
           if-no-files-found: error
       # After the upload, so a failed test still leaves the tar.gz.
@@ -142,6 +142,60 @@ jobs:
       - run: cargo build --release --locked --features ytbg --bin omniplay-ytbg
       - name: Library versions
         run: pacman -Q ffmpeg
+      - name: Tar package (omniplay-arch-tar, Arch)
+        shell: bash
+        run: |
+          short=$(git rev-parse --short=8 HEAD)
+          stage="$RUNNER_TEMP/pkg"
+          mkdir -p "$stage" dist
+          cp target/release/omniplay target/release/omniplay-ytbg assets/linux/README.txt assets/linux/install.sh assets/omniplay.desktop "$stage"/
+          mkdir -p "$stage/icons"
+          cp assets/icons/omniplay-*.png "$stage/icons"/
+          tar czf "dist/omniplay-arch-x86_64-$short.tar.gz" -C "$stage" omniplay omniplay-ytbg README.txt install.sh omniplay.desktop icons
+          tar tzf "dist/omniplay-arch-x86_64-$short.tar.gz"
+          # Unpack and check the packed binary reports this commit.
+          chk="$RUNNER_TEMP/chk"
+          mkdir -p "$chk"
+          tar xzf "dist/omniplay-arch-x86_64-$short.tar.gz" -C "$chk"
+          names=$(ls "$chk" | sort | paste -sd,)
+          [ "$names" = "README.txt,icons,install.sh,omniplay,omniplay-ytbg,omniplay.desktop" ] || { echo "::error::unexpected tar content: $names"; exit 1; }
+          out=$("$chk/omniplay" --version)
+          echo "$out"
+          # The helper must resolve all its shared libraries on the runner.
+          ldd "$chk/omniplay-ytbg" | tee "$RUNNER_TEMP/ldd-ytbg.txt"
+          ! grep -q 'not found' "$RUNNER_TEMP/ldd-ytbg.txt" || { echo "::error::omniplay-ytbg has missing libraries"; exit 1; }
+          case "$out" in *"($short)"*) ;; *) echo "::error::commit mismatch: expected $short, got: $out"; exit 1;; esac
+      - name: install.sh check (REQ-CLI-066)
+        shell: bash
+        run: |
+          pacman -S --noconfirm --needed desktop-file-utils
+          chk="$RUNNER_TEMP/chk"
+          t="$RUNNER_TEMP/inst"
+          rm -rf "$t"; mkdir -p "$t/home" "$t/data"
+          export HOME="$t/home" XDG_DATA_HOME="$t/data"
+          list() { (cd "$t" && find home data -type f ! -name '*.cache' | sort | xargs sha256sum); }
+          sh "$chk/install.sh"; list > "$t/run1"
+          sh "$chk/install.sh"; list > "$t/run2"
+          cmp "$t/run1" "$t/run2" || { echo "::error::install.sh not idempotent"; exit 1; }
+          n=$(wc -l < "$t/run1")
+          [ "$n" = 9 ] || { echo "::error::expected 9 files, got $n"; cat "$t/run1"; exit 1; }
+          exe="$HOME/.local/bin/omniplay"
+          cmp "$chk/omniplay" "$exe"
+          cmp "$chk/omniplay-ytbg" "$HOME/.local/bin/omniplay-ytbg"
+          desk="$XDG_DATA_HOME/applications/omniplay.desktop"
+          [ "$(grep '^Exec=' "$desk")" = "Exec=$exe" ] || { echo "::error::bad Exec"; exit 1; }
+          diff <(grep -v '^Exec=' assets/omniplay.desktop) <(grep -v '^Exec=' "$desk")
+          for s in 16 32 48 64 128 256; do
+            cmp "assets/icons/omniplay-$s.png" "$XDG_DATA_HOME/icons/hicolor/${s}x${s}/apps/omniplay.png"
+          done
+          desktop-file-validate "$desk"
+          desktop-file-validate assets/omniplay.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniplay-arch-tar
+          path: dist/*-arch-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: omniplay-arch

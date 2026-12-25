@@ -3266,7 +3266,7 @@ impl VideoTrack {
             let which = if track == V_LOW { "low-resolution" } else { "main" };
             eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
         }
-        let (ps, len_size) = mp4::avcc_annexb(&vi.avcc);
+        let (ps, len_size) = if vi.av1c.is_empty() { mp4::avcc_annexb(&vi.avcc) } else { (Vec::new(), 4) };
         if len_size != 4 {
             bail!("NAL length size {len_size} not supported");
         }
@@ -3530,6 +3530,8 @@ impl Dec for cdm::Cdm {
 #[derive(Default)]
 struct Libav {
     dec: Option<crate::ffdec::H264>,
+    /// `av1C` of the open track (AV1); empty for H.264.
+    av1c: Vec<u8>,
     out: VecDeque<cdm::VideoFrame>,
     /// `None` was sent since the decoder was made: no more input until a reset.
     drained: bool,
@@ -3540,7 +3542,7 @@ impl Libav {
         self.dec = None;
         self.out.clear();
         self.drained = false;
-        self.dec = Some(crate::ffdec::H264::new(&[], 0)?);
+        self.dec = Some(if self.av1c.is_empty() { crate::ffdec::H264::new(&[], 0)? } else { crate::ffdec::H264::new_av1(&self.av1c, 0)? });
         Ok(())
     }
 }
@@ -3556,6 +3558,7 @@ impl Dec for Libav {
         if vi.crypto.is_some() {
             bail!("encrypted video init segment on the libav path");
         }
+        self.av1c = vi.av1c.clone();
         self.open()
     }
     fn deinit_video(&mut self) {
@@ -3638,7 +3641,7 @@ fn key_licensed(keys: &[(Vec<u8>, u32)], crypto: Option<&mp4::TrackCrypto>, seq:
 fn decode_sample<D: Dec>(c: &mut D, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
     let pts_us = presentation_us(s.dts, s.cto, vi.timescale, origin);
     // Annex B like Chrome feeds the CDM; SPS/PPS before every IDR.
-    if mp4::avc_to_annexb(&mut data)? {
+    if vi.av1c.is_empty() && mp4::avc_to_annexb(&mut data)? {
         let mut v = ps.to_vec();
         v.extend_from_slice(&data);
         data = v;
@@ -4937,7 +4940,7 @@ mod tests {
 
     fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
         let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
-        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), crypto }
+        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto }
     }
 
     /// UX-TRAILER-BTN (lead decision 126): the libav path only with a clear manifest (the

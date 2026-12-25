@@ -268,7 +268,7 @@ NOW = 1_000_000.0
 
 def facts(**kw):
     f = {"roles": ROLES2, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": 2,
-         "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+         "ready_py": 0, "swe_py": 2, "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
     f.update(kw)
     return f
 
@@ -283,6 +283,47 @@ def targets(f, state=None, status="idle", now=NOW):
 
 
 class Act(unittest.TestCase):
+    def setUp(self):
+        # never read the real watchdog state dir (a real paused-home would change the results)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.object(patrol, "STATE_DIR", Path(tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_real_paused_home_does_not_leak(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "paused-home").write_text("", encoding="utf-8")
+            with mock.patch.object(patrol, "STATE_DIR", Path(d)):
+                self.assertEqual(targets(facts(merge=[(5, "abc")])), [(("", "w1A:pX3"), "merge")])
+
+    def test_refill_counts_cargo_and_py_apart(self):
+        pm = (("", "w1A:p9"), "refill-local")
+        cp = (("", "w1A:pCP"), "dispatch-local")
+        # cargo full, py has 1 free slot and 0 ready: remind pm
+        self.assertEqual(targets(facts(local_ready=0, swe_count=2, swe_py=1, ready_py=0)), [pm])
+        # cargo full, py 1 free and 1 ready: dispatch, no refill
+        self.assertEqual(targets(facts(local_ready=0, swe_count=2, swe_py=1, ready_py=1)), [cp])
+        # cargo and py ready both cover the free slots: no refill
+        self.assertEqual(targets(facts(local_ready=2, swe_count=0, swe_py=0, ready_py=2)), [cp])
+        self.assertEqual(targets(facts(local_ready=0, swe_count=2, swe_py=2, ready_py=0)), [])
+        # cargo has 1 free slot and 0 ready, py full: remind pm
+        self.assertEqual(targets(facts(local_ready=0, swe_count=1, swe_py=2)), [pm])
+
+    def test_py_swe_counted_by_queue_role(self):
+        with tempfile.TemporaryDirectory() as d:
+            q = Path(d) / "q.md"
+            rows = [("A-PY", "py"), ("B-CARGO", "swe"), ("D-DOC", "designer（只有文件）"), ("E-PYDOC", "py（文件）"),
+                    ("F-PYSLOT", "py（名額）"), ("G-DDOC", "design（只有文件）"), ("H-DLEAD", "design（加 swe，lead 定）")]
+            q.write_text("| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |\n|---|---|---|---|---|---|---|\n"
+                         + "".join(f"| {i} | {t} | {r} | x | ready | #{i} | — |\n" for i, (t, r) in enumerate(rows, 1)), encoding="utf-8")
+            wt = lambda t: {"cwd": f"/h/wt/{t}-swe-1/netflix-linux-poc"}
+            swe = [wt("A-PY"), wt("B-CARGO"), wt("D-DOC"), wt("E-PYDOC"), wt("NOT-IN-QUEUE")]
+            self.assertEqual(patrol.count_py_swe(swe, q), (2, 1))
+            self.assertEqual(patrol.queue_ready_py(q), 3)       # py, py（文件）, py（名額）
+            self.assertEqual(patrol.queue_ready(q), 5)          # docs-only rows excluded
+            self.assertEqual([patrol.slot_kind(r) for _, r in rows], ["py", "cargo", "none", "py", "py", "none", "cargo"])
+
     def test_each_row_prompts_its_role(self):
         self.assertEqual(targets(facts(merge=[(5, "abc")])), [(("", "w1A:pX3"), "merge")])
         self.assertEqual(targets(facts(review=[6])), [(("", "w1A:pC"), "review")])

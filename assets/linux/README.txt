@@ -3,14 +3,17 @@ omniplay Linux 版
 這個 tar.gz 的主要檔案：omniplay、omniplay-ytbg（YouTube 輔助程式）、install.sh、README.txt。omniplay-ytbg 要和 omniplay 放在同一個資料夾。
 
 一、適用的系統
-這個執行檔在 Ubuntu 上建置，動態連結 Ubuntu 的 libav（libavcodec、libavutil、libswresample、libavfilter）和 ALSA。
-Ubuntu 以外的發行版，libav 的版本可能不同，執行檔可能無法啟動。
-這時請自己建置。步驟見 repo 的 docs/usage.md 第 1.2 節「自己建置」。
+Release 有 2 個 Linux 的 tar.gz。依你的發行版選 1 個。
+執行檔動態連結系統的 libav（libavcodec、libavutil、libswresample、libavfilter）和 ALSA，所以要選和系統相同的版本。
+- omniplay-v<版號>-x86_64-ubuntu.tar.gz：Ubuntu 與 Debian 系。要先安裝 libav 的套件與 libwebkit2gtk-4.1-0。
+- omniplay-v<版號>-x86_64-arch.tar.gz：Arch Linux、CachyOS、Manjaro 等 Arch 系。要先安裝 ffmpeg 與 webkit2gtk-4.1：
+    sudo pacman -S ffmpeg webkit2gtk-4.1
+其他發行版請自己建置。步驟見 repo 的 docs/usage.md 第 1.2 節「自己建置」。
 
 二、解壓縮
 1. 開終端機，進到要放檔案的資料夾。
 2. 執行：
-    tar xzf omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz
+    tar xzf omniplay-v<版號>-x86_64-<ubuntu 或 arch>.tar.gz
 3. 執行：
     chmod +x omniplay omniplay-ytbg
 

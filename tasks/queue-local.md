@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | `src/platform/windows.rs`（只搬移） | ready（急，最前面，lead）：用 py 名額馬上派，從 `origin/main` 開工，CI 驗收。合併後 #756、#757 等 PR 由 platform-merge 合併 main 再跑 CI | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | `tools/systemd/omniplay-watchdog.service`、`omniplay-watchdog-fail.service`、`docs/workflow/hooks.md` | 進行中（swe-362，py，基底 origin/main，含 acf8d3fa）。合併後 platform-merge 做 daemon-reload 與失敗通知測試 | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
 | 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked（home 暫停期間改排本機）：和第 81 列 #643 同改 `mfbrowse.rs`，等 #643 合併後從 `origin/main` 開工（lead）。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | 第 81 列（#643 合併） |
@@ -199,3 +200,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 61、62、65、66、70、72 列已合併。#648 PASS（lead），合併後第 83 列改 ready。Y-ADS-PLAY 只差 #738。
 2026-12-25 pm（lead 急）：新增第 84 列 DEF-WATCHDOG-HERDR-SOCK #755，排本機 py 最前面。第 75、71 列已合併；第 55 列 Y-ADS-PLAY 改 ready（從 origin/main）。
 2026-12-25 pm（lead `y-ads-play-2.md`）：Y-ADS-PLAY 拆 3 部分。新增第 85 列 2a #758（ready，resume swe-363）、第 86 列 2b #759（等 2a PASS）。
+2026-12-25 pm（lead 急）：新增第 87 列 DEF-MAIN-WIN-CLIPPY #760，排最前面，用 py 名額。

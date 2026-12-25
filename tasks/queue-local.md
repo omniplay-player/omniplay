@@ -25,9 +25,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
-| 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #860 | — |
-| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 已開工（design-417，基底 origin/main）。和第 141 列同時做，骨架樣式照它的 design 文件。第 86 列 2b 還沒 ready（等 #855 新 head PASS），所以先派本列 | #861 | — |
-| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ 已寫（sa a57ba55c，REQ-YT-110～112）。和第 141、142 列同檔，排在它們之後，或它們 PASS 後從它們的分支開工（決定 186）。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #863 | 第 141、142 列 PASS |
+| 141 | Y-PROGRESSIVE-LOAD-GRID | design | — | Merged（8f5f11fc，PR #865）。design 文件 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` 是第 142 列的樣式依據 | #860 | — |
+| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 審查中（PR #866，design-417）。骨架樣式要照 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`（已合併） | #861 | — |
+| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ-YT-110～112 已定。第 141 列已合併；等第 142 列 PASS 後從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工（決定 186），2 列都合併時用 `origin/main`。排在 Y-ADS 各列之後 | #863 | 第 141、142 列 PASS |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -385,3 +385,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 97 列 #782 的 design 部分 PR #836 衝突，退回 design-401。
 2026-12-25 pm：PR #855 Y-ADS-REQ3 PASS（head 3ce0ee84）。第 86 列 2b 改成 ready，從 `origin/Y-ADS-REQ3` 開工，下一個名額先派。
 2026-12-25 pm：第 86 列 2b #759 派 design-418（基底 origin/Y-ADS-REQ3）。
+2026-12-25 pm（platform-merge）：#865 Y-PROGRESSIVE-LOAD-GRID 合併（8f5f11fc）。第 142 列 PR #866 審查中，樣式照 GRID 的 design 文件。

@@ -67,7 +67,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 52 | Y-LOGIN | swe | — | Merged（4d248c11） | #698 | — |
 | 53 | Y-PLAY | swe | — | Merged（c0922a8b） | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
-| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | 進行中（swe-363，cargo，基底 origin/main，含 #738、#742、#741）。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」。和 Y-SUBS 同改 `youtube_play.rs`，後合併的一方合併 main。需 lead，review 風險高 | #737 | 第 71、72、73 列已合併 |
+| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | 拆 3 部分（lead `y-ads-play-2.md`）：第 1 部分 PR #757 審查中（內文改 `Part of #737`）；第 2a 部分第 85 列 #758；第 2b 部分第 86 列 #759。#737 等 2b 合併時關閉。需 lead，review 風險高 | #737 | 第 71、72、73 列已合併 |
+| 85 | Y-ADS-PLAY-2A | swe | `src/youtube_media.rs`、`src/youtube_play.rs`、`src/youtube_open.rs`、`ui.rs` 的播放迴圈 | ready：用 `--resume` 開回 swe-363，從 `origin/Y-ADS-PLAY` 開工（決定 186），不用等 #757 合併。新程式只在測試與 `OMNIPLAY_YT_ADS=1` 時走得到。需 lead，review 風險高 | #758 | 第 55 列第 1 部分（#757 分支） |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`（另拿掉停止規則與 `OMNIPLAY_YT_ADS`） | blocked：第 85 列 PASS 後從 `origin/Y-ADS-PLAY-2A` 開工（決定 186）。合併時關閉 #737 | #759 | 第 85 列 PASS |
 | 56 | Y-SUBS | swe | 新 `src/youtube_subs.rs`、`src/lib.rs` 1 行、`src/youtube_play.rs`（只加 2 處）、`src/youtube_open.rs` | 進行中（swe-357，cargo，基底 origin/Y-UI-WATCH-PLAY）。和第 55 列可以同時做（`youtube_play.rs` 機械式衝突第 5 種，後合併的一方合併 main） | #746 | Y-PLAY 已合併、#735 PASS |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
@@ -196,3 +198,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead）：#754 PASS 後保留不合併，等 home 恢復後 win-lead 用租約實機驗收。
 2026-12-25 pm：第 61、62、65、66、70、72 列已合併。#648 PASS（lead），合併後第 83 列改 ready。Y-ADS-PLAY 只差 #738。
 2026-12-25 pm（lead 急）：新增第 84 列 DEF-WATCHDOG-HERDR-SOCK #755，排本機 py 最前面。第 75、71 列已合併；第 55 列 Y-ADS-PLAY 改 ready（從 origin/main）。
+2026-12-25 pm（lead `y-ads-play-2.md`）：Y-ADS-PLAY 拆 3 部分。新增第 85 列 2a #758（ready，resume swe-363）、第 86 列 2b #759（等 2a PASS）。

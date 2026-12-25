@@ -94,7 +94,7 @@ fn step_line(what: &str, name: &str, ok: bool) -> String {
 
 /// The login cookies of a `Network.getCookies` answer: `NetflixId`, `SecureNetflixId` and the
 /// optional `nfvdid`. None until both session cookies are there (as `Cookies::load` needs).
-fn login_cookies(answer: &Value) -> Option<(String, String, Option<String>)> {
+fn login_cookies(answer: &Value) -> Option<Cookie3> {
     let list = answer.get("cookies")?.as_array()?;
     let get = |name: &str| {
         list.iter()
@@ -166,11 +166,14 @@ impl Tab<'_> {
     }
 
     /// The login cookies now (names only are tested; values go to the caller).
-    fn cookies(&mut self, clock: &dyn Clock, limit: Duration) -> Result<Option<(String, String, Option<String>)>> {
+    fn cookies(&mut self, clock: &dyn Clock, limit: Duration) -> Result<Option<Cookie3>> {
         let a = call(self.cdp, clock, limit, &mut self.ids, GET_COOKIES, json!({"urls": [COOKIE_URL]}), Some(&self.session))?;
         Ok(login_cookies(&a))
     }
 }
+
+/// `NetflixId`, `SecureNetflixId` and the optional `nfvdid`.
+pub type Cookie3 = (String, String, Option<String>);
 
 /// How the browser login ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -183,13 +186,13 @@ pub enum BrowserLogin {
 
 /// REQ-MSV-081: open the login page, check the cookies every `LOGIN_POLL`, write the cookie file
 /// when both session cookies are there, then close the browser. `save` gets the file text.
-pub fn browser_login(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
-    let r = browser_login_inner(cdp, clock, save, log);
+pub fn browser_login(cdp: &mut dyn Cdp, clock: &mut dyn Clock, verify: &dyn Fn(&Cookie3) -> bool, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
+    let r = browser_login_inner(cdp, clock, verify, save, log);
     cdp.finish();
     r
 }
 
-fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
+fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, verify: &dyn Fn(&Cookie3) -> bool, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
     let mut tab = match Tab::open(cdp, clock, LOGIN_TIMEOUT + CALL_SLACK, LOGIN_URL) {
         Ok(t) => {
             log(&step_line("login", "open", true));
@@ -200,8 +203,24 @@ fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&
             return Err(e);
         }
     };
+    let mut hinted = false;
     loop {
         if let Some((a, b, c)) = tab.cookies(clock, LOGIN_TIMEOUT + CALL_SLACK)? {
+            // Cookies that were there before the login (an old profile, a visitor) do not count:
+            // the website must accept them (`Site::fetch`) before the browser closes.
+            if !verify(&(a.clone(), b.clone(), c.clone())) {
+                if !hinted {
+                    hinted = true;
+                    log(&step_line("login", "verify", false));
+                    eprintln!("Netflix 還沒有登入。請在瀏覽器視窗內登入。");
+                }
+                if clock.elapsed() >= LOGIN_TIMEOUT {
+                    log(&step_line("login", "wait", false));
+                    return Ok(BrowserLogin::Timeout);
+                }
+                clock.pause(LOGIN_POLL);
+                continue;
+            }
             let r = save(&cookie_file_text(&a, &b, c.as_deref()));
             log(&step_line("login", "save", r.is_ok()));
             r?;
@@ -241,6 +260,16 @@ static REFRESH_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// A re-login happened: the next expiry may be updated in the background again.
 pub fn reset_refresh() {
     REFRESH_TRIED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Mark the background update as tried (for the test of the reset).
+pub fn mark_refresh_tried() {
+    REFRESH_TRIED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True after a background update was tried and no re-login came since.
+pub fn refresh_tried() -> bool {
+    REFRESH_TRIED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Run `refresh` unless an update was tried already (`tried`). The first call sets `tried`.
@@ -299,12 +328,12 @@ pub fn login() -> Result<()> {
         Ok(Box::new(login_browser::Guarded::new(c, LOGIN_METHODS, Some(COOKIE_DOMAIN))))
     };
     let path = msl::config_dir().join("cookies.json");
-    login_with(open, login_paste, &mut RealClock::new(), &|t| write_cookie_file(&path, t), &log)?;
+    login_with(open, login_paste, &mut RealClock::new(), &site_accepts, &|t| write_cookie_file(&path, t), &log)?;
     verify()
 }
 
 /// The flow of `login` with a given browser, paste login, clock and cookie file.
-pub fn login_with(open: impl FnOnce() -> Result<Box<dyn Cdp>>, paste: impl FnOnce() -> Result<()>, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<()> {
+pub fn login_with(open: impl FnOnce() -> Result<Box<dyn Cdp>>, paste: impl FnOnce() -> Result<()>, clock: &mut dyn Clock, verify: &dyn Fn(&Cookie3) -> bool, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<()> {
     let mut cdp = match open() {
         Ok(c) => c,
         Err(e) => {
@@ -313,10 +342,17 @@ pub fn login_with(open: impl FnOnce() -> Result<Box<dyn Cdp>>, paste: impl FnOnc
             return paste();
         }
     };
-    match browser_login(cdp.as_mut(), clock, save, log)? {
+    match browser_login(cdp.as_mut(), clock, verify, save, log)? {
         BrowserLogin::Saved => Ok(()),
         BrowserLogin::Timeout => bail!("5 分鐘內沒有登入，瀏覽器已關閉。備用的指令：{PASTE_COMMAND}"),
     }
+}
+
+/// True unless the website says these cookies are not a login (`SiteError::NotLoggedIn`). Another
+/// error (the network) is not a verdict on the login, so it counts as accepted.
+fn site_accepts(c: &Cookie3) -> bool {
+    let cookies = Cookies::new(c.0.clone(), c.1.clone(), c.2.clone());
+    !matches!(Site::fetch(&cookies).err().and_then(|e| e.downcast_ref::<msl::SiteError>().map(|s| matches!(s, msl::SiteError::NotLoggedIn(_)))), Some(true))
 }
 
 /// Check the saved cookies against the website (no MSL yet).
@@ -1308,7 +1344,7 @@ mod login_tests {
         let (mut cdp, mut time, closed, _) = fake(Some(6));
         let path = tmp("ok");
         let logs = RefCell::new(String::new());
-        let r = browser_login(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|l| logs.borrow_mut().push_str(l)).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t), &|l| logs.borrow_mut().push_str(l)).unwrap();
         assert_eq!(r, BrowserLogin::Saved);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
         let c = closed.get().expect("browser closed");
@@ -1325,7 +1361,7 @@ mod login_tests {
         let path = tmp("timeout");
         let mut cdp = cdp;
         let mut time = time;
-        let r = browser_login(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Timeout);
         assert!(closed.get().is_some());
         assert!(!path.exists());
@@ -1334,7 +1370,7 @@ mod login_tests {
         assert!((149..=152).contains(&n), "{n}");
         // `login_with` turns the timeout into the exit-1 error with the backup command.
         let (cdp, mut time, _, _) = fake(None);
-        let e = login_with(|| Ok(Box::new(cdp) as Box<dyn Cdp>), || panic!("no paste"), &mut time, &|_| Ok(true), &|_| {}).unwrap_err();
+        let e = login_with(|| Ok(Box::new(cdp) as Box<dyn Cdp>), || panic!("no paste"), &mut time, &|_| true, &|_| Ok(true), &|_| {}).unwrap_err();
         assert!(e.to_string().contains(PASTE_COMMAND));
     }
 
@@ -1342,9 +1378,31 @@ mod login_tests {
     fn no_browser_uses_the_paste_login() {
         let (mut time, pasted_called) = (Time::default(), Cell::new(false));
         let logs = RefCell::new(String::new());
-        login_with(|| Err(anyhow!(login_browser::NO_BROWSER)), || { pasted_called.set(true); Ok(()) }, &mut time, &|_| panic!("no save"), &|l| logs.borrow_mut().push_str(l)).unwrap();
+        login_with(|| Err(anyhow!(login_browser::NO_BROWSER)), || { pasted_called.set(true); Ok(()) }, &mut time, &|_| true, &|_| panic!("no save"), &|l| logs.borrow_mut().push_str(l)).unwrap();
         assert!(pasted_called.get());
         assert!(logs.borrow().contains("fallback=no-browser"));
+    }
+
+    /// Cookies that were there before the login (a failed verify) are not a login: no file, the
+    /// browser stays open; once the website accepts them the login is saved.
+    #[test]
+    fn old_cookies_do_not_finish_the_login() {
+        let (mut cdp, mut time, closed, _) = fake(Some(0));
+        let path = tmp("old");
+        let seen = Cell::new(0);
+        // The website refuses the first 3 checks, then accepts.
+        let r = browser_login(&mut cdp, &mut time, &|_| { seen.set(seen.get() + 1); seen.get() > 3 }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        assert_eq!(r, BrowserLogin::Saved);
+        assert_eq!(seen.get(), 4);
+        assert!(closed.get().unwrap() >= Duration::from_secs(6));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        // Never accepted: no file, and the end is the timeout (the browser closes then only).
+        let (mut cdp, mut time, closed, _) = fake(Some(0));
+        let path = tmp("old2");
+        let r = browser_login(&mut cdp, &mut time, &|_| false, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        assert_eq!(r, BrowserLogin::Timeout);
+        assert!(!path.exists());
+        assert!(closed.get().unwrap() >= LOGIN_TIMEOUT);
     }
 
     #[test]

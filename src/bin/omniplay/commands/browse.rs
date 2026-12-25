@@ -376,8 +376,6 @@ impl DisneyLazy {
 
     /// Re-login (M5): make the catalog again at the next request (it reads the login data file).
     fn reload(&self) {
-        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
-        netflix::reset_refresh();
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -711,6 +709,8 @@ impl NetflixLogin {
 
     /// Re-login: a new login from the login data file. A failure keeps no old login.
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        netflix::reset_refresh();
         let live = self.reconnect();
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
     }
@@ -1234,6 +1234,17 @@ mod tests {
         assert_eq!(n(), 1);
         nf.reload();
         assert_eq!(n(), 2);
+    }
+
+    /// REQ-MSV-084: the Netflix reload (a re-login) clears the once-per-expiry flag of the
+    /// background update; it is the Netflix one, not the Disney+ one.
+    #[test]
+    fn netflix_reload_resets_the_refresh_flag() {
+        let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
+        netflix::mark_refresh_tried();
+        assert!(netflix::refresh_tried());
+        nf.reload();
+        assert!(!netflix::refresh_tried());
     }
 
     /// A network failure at the first use stays not started: the next call connects again.

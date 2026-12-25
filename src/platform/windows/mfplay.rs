@@ -62,6 +62,8 @@ pub struct Options {
 const SIZE_AFTER: Duration = Duration::from_secs(10);
 /// Seconds of media buffered ahead of the play position before the next append.
 const AHEAD: f64 = 20.0;
+/// Seconds a source buffer keeps before the play position after a seek (DEF-WIN-APPEND-QUOTA).
+const SEEK_BACK: f64 = 30.0;
 /// Internal URL the engine extension answers with the MSE source.
 const MSE_URL: &str = "omniplay-mse:probe";
 
@@ -615,6 +617,24 @@ fn buffered_end(sb: &IMFSourceBuffer, t: f64) -> f64 {
             }
         }
         end
+    }
+}
+
+/// Remove from `sb` all media but the range that holds `t` from `back` s before it
+/// ([`mfdash::stale_spans`]). One remove runs at a time: the first span goes now, the other at
+/// the next trim.
+fn remove_stale(sb: &IMFSourceBuffer, t: f64, back: f64, duration: f64, clear_if_none: bool) {
+    if !(duration.is_finite() && duration > 0.0) {
+        return;
+    }
+    // SAFETY: queries and a remove on a live source buffer and its range object.
+    unsafe {
+        let Ok(r) = sb.GetBuffered() else { return };
+        let ranges = (0..r.GetLength()).filter_map(|k| Some((r.GetStart(k).ok()?, r.GetEnd(k).ok()?)));
+        if let Some(&(a, b)) = mfdash::stale_spans(ranges, t, back, duration, clear_if_none).first() {
+            eprintln!("[mfplay] remove {a:.1}-{b:.1} s (position {t:.1})");
+            let _ = sb.Remove(a, b);
+        }
     }
 }
 
@@ -1195,6 +1215,7 @@ impl Player {
             }
             f.queue.clear();
             f.done = false;
+            remove_stale(&f.sb, t, SEEK_BACK, self.media.duration, true);
         }
         self.eos = false;
         self.ended = false;
@@ -1204,17 +1225,15 @@ impl Player {
 
     /// Remove what was played more than `keep` s ago.
     pub(super) fn trim(&mut self, keep: f64) {
-        let end = self.time() - keep;
         // After the end of the stream a remove would open the source again.
-        if end <= 0.0 || self.eos {
+        if self.eos {
             return;
         }
+        let now = self.time();
         for f in self.feeds.iter().flatten() {
-            // SAFETY: calls on the live source buffer, only while it is idle.
-            unsafe {
-                if !f.sb.GetUpdating().as_bool() && f.sb.GetBuffered().is_ok_and(|r| r.GetLength() > 0 && r.GetStart(0).is_ok_and(|a| a < end)) {
-                    let _ = f.sb.Remove(0.0, end);
-                }
+            // SAFETY: a query on the live source buffer.
+            if !unsafe { f.sb.GetUpdating() }.as_bool() {
+                remove_stale(&f.sb, now, keep, self.media.duration, false);
             }
         }
     }

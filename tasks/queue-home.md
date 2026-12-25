@@ -4,6 +4,20 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 「主要檔案」欄（決定 195，autoflow 第 9 節第 6 點）：本機線與 home 線並行，home 的 ready 不少於 4 項。需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）的任務排本機線，其他排 home 線。同一個檔案不給 2 條線同時改：另一條線在改的檔案，排在後面或從它的分支開工（決定 186）。已結束的列寫 `—`。
 
+## 建置上限（決定 217，2026-12-25，使用者要求）
+
+home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
+
+1. 同一時間只跑 1 個 cargo build、test 或 clippy。4 個名額可以同時寫程式，建置要排隊。
+2. 每次建置設 `CARGO_BUILD_JOBS=8`，行程優先權設 BelowNormal。留 4 個執行緒給使用者與其他程式。
+3. 17:00～22:00 是使用者使用的時段。這段時間設 `CARGO_BUILD_JOBS=4`，只跑必要的建置。
+4. 下面任一種情況成立時，不開始排隊中的下一個建置：
+   - 可用記憶體低於 4 GB。
+   - 使用者在前景操作，CPU 持續超過 80%。
+5. 能交給 PR CI 的 clippy 與 test，都交給 CI。home 只做要實機的建置與驗收。
+6. 排隊的方式由 win-lead 定，先用 1 個鎖檔串起來。要改 `tools/` 時，開 py 任務，不由 coordinator 改。
+7. peer 在建置開始後會再量 1 次。超過上限時，lead 再調整。
+
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | ready（home 恢復，win-lead 實機）：#796 已合併。Windows 實機跑 1 次登入，看 3 項：Edge 開得起來、讀得到 `DevToolsActivePort`、登入完成後 Edge 關閉。不動使用者自己的 Edge 視窗 | #792 | — |
@@ -64,3 +78,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm（lead `r796.md` 第 4 點）：新增第 30 列 TD-LOGIN-BROWSER 的 Windows 實機驗收（Edge 登入）。home 恢復後才轉給 win-lead。
 2026-12-25 pm（platform-merge）：#576 被 #630 的 `Closes` 關閉後又重新開啟。第 3 項 `switch_audio` 已由第 27 列 TD-WIN-SWITCH-AUDIO #732 追蹤，#576 不保留，再次關閉並指向 #732。
 2026-12-25 pm（lead `home-resume.md`，使用者 22:15）：home 恢復。本機代排的第 77 列 TD-WIN-SWITCH-AUDIO 移回第 27 列（win-lead 派）。第 9、13 列的實機驗收、第 26、29、30 列的實機檢查改成 ready。#754、#764 的 `merge:hold` 等 win-lead 驗過。WIN-V0202-ACCEPT 照 lead 已交本機 qa（本機第 144 列），win-lead 不重做。
+2026-12-25 pm（lead 決定 217）：表格前加「建置上限」節。

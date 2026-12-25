@@ -43,6 +43,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | 已交 qa（一般優先，排在 qa 手上的驗收之後，lead `y-home-chips.md` 第 2 點）。9337（已登入）與 1 個全新未登入設定檔各看 1 次網頁版首頁，寫 `docs/qa/Y-HOME-CHIPS-OBS.md`。不記 token、continuation 的值與 cookie | — | — |
 | 160 | Y-HOME-CHIPS | design | `src/browse_youtube.rs`（sa REQ 後由 lead 定） | blocked：等第 159 列觀察、sa 的 REQ 與 designer 的版面。排在 v0.21.1、廣告各列與第 143 列 #863 之後（同改 `browse_youtube.rs`） | — | 第 159 列、sa REQ、第 143 列合併 |
 | 162 | UX-CSD-TITLEBAR | design | （sa REQ 後由 lead 定；視窗狀態相關檔） | blocked：REQ-UX-100～102（1d031cc1）已定。排在第 157 列 Y-WINDOWED-PLAY 之後，或它 PASS 後從它的分支開工（決定 186）。範圍先限 browse 選片畫面 | — | 第 157 列 PASS |
+| 163 | Y-HOTKEYS | design（或 swe，REQ 後由 lead 定） | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | blocked：等 sa 的 REQ。排在廣告各列、第 161 列 #888 與第 157 列 #889 之後，或 #889 PASS 後從它的分支開工（決定 186）。播放器 3 個服務共用，Shift+N、Shift+P 只用在 YouTube | — | sa REQ、第 157 列 PASS |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | In Progress（swe-424，`../wt/TD-VERSION-RULE-swe-424/`，py，基底 origin/main，決定 220） | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -446,3 +447,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（lead `pm-yt-home-more-fix.md`）：第 161 列 DEF-YT-HOME-MORE 開修正 issue #888，改 ready。
 2026-12-26 pm（sa 460bb723、1d031cc1）：第 157 列 Y-WINDOWED-PLAY 開 issue #889，改 ready。第 158 列 REQ-UX-099 已定，等 #863 合併。第 162 列 REQ-UX-100～102 已定，等第 157 列。
 2026-12-26 pm（coordinator）：第 161 列 #888 派給 swe-428。
+2026-12-26 pm（lead `y-hotkeys.md`，使用者需求）：新增第 163 列 Y-HOTKEYS（blocked，等 sa REQ，排在 Y-WINDOWED-PLAY 之後）。

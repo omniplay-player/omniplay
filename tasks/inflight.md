@@ -126,7 +126,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-403 | DOC-YT-LOGIN-USAGE | #823 | #839 | 已開 PR，待 platform 審查；文件第 146 行 omniplay --help 範例輸出未核對（超出範圍） | e1df4c93-aebe-40e7-92ed-9e18e8caa55a |
 | 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
 | 本機 | （已關） | swe-405 | DSN-LOGIN-REFRESH | #828 | #842 | r842 2 項已修（head c5c65579），待 platform 重審 | 61802a40-4fe9-478b-8769-bf081c4dd970 |
-| 本機 | （已關） | swe-406 | Y-ANON（Redo） | #803 | #858 | Redo 已開新 PR（head 1820eafb，含第 3 點），待 platform 審查；播放失敗沒回報位置時不重讀；qa 待用無 cookie 的 HOME 實測首頁卡片數 | e378af7c-719f-4d29-92eb-9612963e9a8c |
+| 本機 | w1A:p16C | swe-406 | Y-ANON（第 2 次 Redo） | #803 | #858（已合併） | 第 2 次 Redo（pm）：只改 youtube_login.rs，--resume 接續，先合併 origin/main，完成後開新 PR；#850 同檔排在後面 | e378af7c-719f-4d29-92eb-9612963e9a8c |
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | 本機 | （已關） | swe-408 | Y-ADS-REQ2 | #846 | #849 | f18／f19 接線已補（head aae69b25），待 platform 重審；fake 伺服器改成自己記錄已送完的節目，真實伺服器會不會重送廣告待 qa 實測；沒有 hook 時行為不變 | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
@@ -135,7 +135,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-412 | TD-YT-REQ-UNIFY | #810 | #853 | 已開 PR，待 platform 審查；和 #851 同改 youtube_play.rs，後合併者先合併 main | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
 | 本機 | （已關） | swe-413 | Y-ADS-REQ3 | #854 | #855 | SabrConfig.viewport 已補（head 3ce0ee84），待 platform 重審；qa 待驗 f18、f19 從第 1 個請求起在 abr fields= 與驗收 5。PASS 後派 2b（#759，從 origin/Y-ADS-REQ3） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
 | 本機 | （已關） | swe-414 | DEF-NF-NO-LOGIN-EXIT | #856 | #857 | 已開 PR，待 platform 審查；測試用假 connect 函式（config_dir() 走全域路徑，無法指到暫時目錄） | 91406409-1a68-4be5-98f0-8b81bcb2e0ef |
-| 本機 | w1A:p16B | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | review FAIL（log 格式照 REQ-YT-100、補測試），--resume 修正中（舊 head cf439c84） | eb594598-0f60-416c-aef1-fc198acd2e9d |
+| 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | design-417 | Y-PROGRESSIVE-LOAD-WATCH | #861 | #866 | 已開 PR，待 platform 審查（browse_youtube_watch 21 個過、新增 2 個測試） | f5bdda03-35be-4afe-929e-d94b742dafea |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |

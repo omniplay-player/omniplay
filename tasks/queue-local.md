@@ -8,8 +8,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 137 | Y-ADS-REQ3 | swe | — | Merged（530a630b，PR #855）。qa 驗收（含第 132 列 #846 的 f18、f19） | #854 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 已開工（第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
-| 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先）：lead 技術段落已在 #864 留言（暫定，決定 216）。等第 146 列 Y-ADS-OBS6 完成（lead 再定做法）與第 86 列 2b 審查 PASS，從 2b 的分支開工（決定 186） | #864 | 第 146 列完成、第 86 列 PASS |
-| 146 | Y-ADS-OBS6 | qa | — | 已交 qa（高優先，lead 決定 216）。用 9337 測試瀏覽器（少宣告照 OBS5 第 1 輪），找 1 部這次載入有片中廣告的影片（10 分鐘以上，`adPlacements` 有不在位置 0 的項目，最多試 5 部），記錄 `ad_break` 的時間點與 renderer、廣告前後的 SABR 請求（主機、路徑、f2、f3、f28）、media header、有沒有新的 `player` 請求或 SABR 網址、正片接著播的位置、控制訊息。結果寫 `docs/qa/Y-ADS-OBS6.md`，在 #759 留言 | #759 | — |
+| 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先）：第 146 列 OBS6 完成，但沒有觀察到實際的片中廣告。等 lead 依 OBS6 定做法，與第 86 列 2b 審查 PASS | #864 | 第 146 列完成、第 86 列 PASS |
+| 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
 | 114 | Y-ANON | swe | `src/youtube_login.rs`（`refresh_once` 的判斷） | 已開工（第 2 次 Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead 技術段落在 #803 留言）：沒有 cookie 檔的判斷移到 `refresh_once`，只改 `youtube_login.rs`。第 135 列 #850 等本列 PASS | #803 | — |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
@@ -389,3 +389,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目（watchdog 算到的 1 項是第 144 列 qa 的 WIN-V0202-ACCEPT，不佔 cargo）。審查或待合併：#855、#862、#866、#867、#836。第 135 列等 #867 PASS，第 143 列等 #866 PASS，第 145 列等 OBS6 與 2b PASS。lead 決定不補 py。
 2026-12-25 pm（home 恢復）：第 77 列移回 home 第 27 列。第 76、78 列的實機驗收交 win-lead。
 2026-12-25 pm（platform-merge）：#855 Y-ADS-REQ3 合併（530a630b），交 qa 驗收。v0.20.3 等 2b 合併與 qa 片頭廣告 PASS（含未登入）後出版，pm 屆時寫 changelog。
+2026-12-25 pm（qa 0aec4ec7）：第 146 列 Y-ADS-OBS6 結束，判 Done（5 部都沒有實際的片中廣告）。第 145 列 #864 的做法交 lead。

@@ -317,26 +317,46 @@ pub struct Selected {
     pub xtags: Option<String>,
 }
 
-/// The pair for playback: H.264 video and AAC audio (the engine decodes only these).
+/// The pair for playback: H.264 or AV1 video and AAC audio.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub video: Selected,
     pub audio: Selected,
 }
 
-/// MP4 `avc1` video up to `max_height` (highest one) and MP4 `mp4a.40.2` audio (highest bitrate,
-/// the default language track). No other codec is chosen: not VP9, AV1 or Opus. Without both
-/// kinds: [`Error::NoFormat`].
+/// MP4 video up to `max_height` and MP4 `mp4a.40.2` audio (highest bitrate, the default language
+/// track). Video: the highest height first; at one height H.264 (`avc1`) before AV1 (`av01`, 8 bit,
+/// SDR, only when libav has an AV1 decoder), then the higher bitrate. No VP9, no 10 bit, no HDR,
+/// no format with a DRM signal (decision 59, 207). Without both kinds: [`Error::NoFormat`].
 pub fn select_formats(adaptive: &[Value], max_height: u32) -> Result<Selection, Error> {
+    select_formats_with(adaptive, max_height, crate::ffdec::av1_available())
+}
+
+/// `true` for an `av01` codec string of 8 bit depth (`av01.P.LLT.DD`).
+fn av1_8bit(codec: &str) -> bool {
+    codec.split('.').nth(3) == Some("08")
+}
+
+/// SDR when there is no `colorInfo`, or its transfer is BT.709 (or not given).
+fn is_sdr(f: &Value) -> bool {
+    f.pointer("/colorInfo/transferCharacteristics").and_then(Value::as_str).is_none_or(|t| t.contains("BT709"))
+}
+
+/// [`select_formats`] with the AV1 decoder switch given (`av1_ok`).
+pub fn select_formats_with(adaptive: &[Value], max_height: u32, av1_ok: bool) -> Result<Selection, Error> {
     let mut video: Option<Selected> = None;
     let mut audio: Option<Selected> = None;
+    let rank = |s: &Selected| (s.height, s.codec.starts_with("avc1."), s.bitrate);
     for f in adaptive {
         let Some(s) = parse_format(f) else { continue };
-        if s.mime_type.starts_with("video/mp4") && s.codec.starts_with("avc1.") {
+        let v_ok = s.mime_type.starts_with("video/mp4")
+            && (s.codec.starts_with("avc1.") || (av1_ok && s.codec.starts_with("av01.") && av1_8bit(&s.codec) && is_sdr(f)))
+            && f.get("drmFamilies").is_none();
+        if v_ok {
             if s.height == 0 || s.height > max_height {
                 continue;
             }
-            if video.as_ref().is_none_or(|b| (s.height, s.bitrate) > (b.height, b.bitrate)) {
+            if video.as_ref().is_none_or(|b| rank(&s) > rank(b)) {
                 video = Some(s);
             }
         } else if s.mime_type.starts_with("audio/mp4") && s.codec == "mp4a.40.2" {
@@ -1139,10 +1159,37 @@ mod tests {
     fn avc(itag: u32, h: u32, br: u64) -> Value {
         fmt_json(itag, "video/mp4; codecs=\"avc1.640028\"", h, br)
     }
+    fn av1(itag: u32, h: u32, br: u64, codec: &str) -> Value {
+        fmt_json(itag, &format!("video/mp4; codecs=\"{codec}\""), h, br)
+    }
     fn aac(itag: u32, br: u64) -> Value {
         let mut v = fmt_json(itag, "audio/mp4; codecs=\"mp4a.40.2\"", 0, br);
         v.as_object_mut().unwrap().remove("height");
         v
+    }
+
+    #[test]
+    fn av1_selection_rules() {
+        let mut f = vec![avc(137, 1080, 5), av1(399, 1080, 9, "av01.0.08M.08"), av1(701, 2160, 20, "av01.0.12M.08"), av1(702, 1440, 30, "av01.0.12M.10"), aac(140, 1)];
+        // 1080p has both: H.264.
+        assert_eq!(select_formats_with(&f, 1080, true).unwrap().video.itag, 137);
+        // Limit 2160: AV1 2160p.
+        assert_eq!(select_formats_with(&f, 2160, true).unwrap().video.itag, 701);
+        // No AV1 decoder: no AV1.
+        assert_eq!(select_formats_with(&f, 2160, false).unwrap().video.itag, 137);
+        // 10 bit is not chosen.
+        f.retain(|v| v["itag"] != 701);
+        assert_eq!(select_formats_with(&f, 2160, true).unwrap().video.itag, 137);
+        // HDR is not chosen.
+        let mut hdr = av1(703, 2160, 40, "av01.0.12M.08");
+        hdr["colorInfo"] = json!({"transferCharacteristics": "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"});
+        f.push(hdr);
+        assert_eq!(select_formats_with(&f, 2160, true).unwrap().video.itag, 137);
+        // A DRM signal is not chosen.
+        let mut drm = av1(704, 2160, 40, "av01.0.12M.08");
+        drm["drmFamilies"] = json!(["WIDEVINE"]);
+        f.push(drm);
+        assert_eq!(select_formats_with(&f, 2160, true).unwrap().video.itag, 137);
     }
 
     fn player_json(status: &str, ads: Option<Value>, formats: Vec<Value>) -> String {

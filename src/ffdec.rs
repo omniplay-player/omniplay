@@ -8,6 +8,10 @@ use anyhow::{bail, Result};
 use crate::av_sys::*;
 
 #[cfg(not(windows))]
+const AV_PIX_FMT_YUV420P: i32 = 0;
+#[cfg(not(windows))]
+const AV_PIX_FMT_YUVJ420P: i32 = 12;
+#[cfg(not(windows))]
 const EAGAIN: i32 = -11;
 #[cfg(not(windows))]
 const AVERROR_EOF: i32 = -0x2046_4F45; // FFERRTAG('E','O','F',' ')
@@ -27,6 +31,21 @@ impl H264 {
         unsafe {
             let codec = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_H264);
             if codec.is_null() { bail!("no H.264 decoder"); }
+            Self::open(codec, avcc, threads)
+        }
+    }
+
+    /// AV1 decoder (`libdav1d`, else `libaom-av1`). `av1c`: the `av1C` record as extradata.
+    pub fn new_av1(av1c: &[u8], threads: i32) -> Result<Self> {
+        unsafe {
+            let codec = av1_decoder();
+            if codec.is_null() { bail!("no AV1 decoder"); }
+            Self::open(codec, av1c, threads)
+        }
+    }
+
+    unsafe fn open(codec: *const AVCodec, avcc: &[u8], threads: i32) -> Result<Self> {
+        unsafe {
             let ctx = avcodec_alloc_context3(codec);
             let pad = AV_INPUT_BUFFER_PADDING_SIZE as usize;
             let ed = av_mallocz(avcc.len() + pad) as *mut u8;
@@ -61,6 +80,13 @@ impl H264 {
                 if rc == EAGAIN || rc == AVERROR_EOF { break; }
                 if rc < 0 { bail!("receive_frame {rc}"); }
                 let f = &*self.frame;
+                // The copy below is 8 bit 4:2:0 only (yuv420p, or the full-range yuvj420p).
+                if f.format != AV_PIX_FMT_YUV420P && f.format != AV_PIX_FMT_YUVJ420P {
+                    let name = av_get_pix_fmt_name(f.format);
+                    let name = if name.is_null() { format!("#{}", f.format) } else { std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned() };
+                    av_frame_unref(self.frame);
+                    bail!("unsupported pixel format {name} (8 bit 4:2:0 only)");
+                }
                 let (w, h) = (f.width as usize, f.height as usize);
                 let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
                 let mut v = Vec::with_capacity(w * h + 2 * cw * ch);
@@ -77,6 +103,26 @@ impl H264 {
             Ok(())
         }
     }
+}
+
+#[cfg(not(windows))]
+fn av1_decoder() -> *const AVCodec {
+    unsafe {
+        // libav's own `av1` decoder needs a hardware device: it opens, then fails to decode.
+        let d = avcodec_find_decoder_by_name(c"libdav1d".as_ptr());
+        if d.is_null() { avcodec_find_decoder_by_name(c"libaom-av1".as_ptr()) } else { d }
+    }
+}
+
+/// True when a decoder for AV1 exists (`libdav1d` or `libaom-av1`).
+#[cfg(not(windows))]
+pub fn av1_available() -> bool {
+    !av1_decoder().is_null()
+}
+
+#[cfg(windows)]
+pub fn av1_available() -> bool {
+    false
 }
 
 #[cfg(not(windows))]
@@ -97,6 +143,10 @@ pub struct H264;
 #[cfg(windows)]
 impl H264 {
     pub fn new(_avcc: &[u8], _threads: i32) -> Result<Self> {
+        bail!("此平台不支援")
+    }
+
+    pub fn new_av1(_av1c: &[u8], _threads: i32) -> Result<Self> {
         bail!("此平台不支援")
     }
 

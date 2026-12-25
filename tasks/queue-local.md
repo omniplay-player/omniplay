@@ -46,11 +46,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | Merged（6d83fac3，PR #896）。等 qa：逐格與影音同步（Netflix 要租約，暫停時前後各 3 次、播完 `license released`），YouTube 做 1 次；用低負載的機器量時間；決定 222 播放檢查 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | In Progress（design-440，`../wt/Y-BROWSE-PAGEKEYS-design-440/`，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | In Progress（swe-437，`../wt/DEF-YT-AUTOPLAY-BROWSE-swe-437/`，cargo，一般，決定 186）：#895 已合併，#896 已 PASS（`merge:hold` 的條件已滿足、等合併）。從 `origin/Y-HOTKEYS` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #896。廣告各列有可派的時名額先給廣告。#896 已合併（6d83fac3），`merge:hold` 的條件已滿足 | #897 | #896 合併（合併前） |
-| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | In Progress（swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
+| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | 審查中（PR #908，swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | blocked：REQ-FML-020、021 已定。等第 166 列的模型驗過修正後的協定。py 第 2 順位 | — | 第 166 列 |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | In Progress（swe-438，`../wt/FORMAL-PLAYER-swe-438/`，py，基底 origin/main）：REQ-FML-001～006、040～044 已定（23d460fc）。py 第 4 順位，排在第 166、170 列之後 | #905 | — |
-| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | 審查中（PR #906，swe-435，`../wt/TD-CI-TLC-swe-435/`，py，基底 origin/main）：REQ-FML-001、002（473d9e98）。workflow 規則：不用 secrets、不用 `pull_request_target`、`permissions: contents: read` | #903 | — |
+| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | In Progress（swe-439，`../wt/DEF-WINDOW-FS-SIZE-swe-439/`，cargo，決定 186）：PR #900（#898）已 PASS，從 `origin/UX-CSD-TITLEBAR` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #900。廣告各列有可派的時名額先給廣告。2 個問題：XWayland 全螢幕中結束播放，選片畫面變成播放視窗大小；Netflix 離開全螢幕後記成全螢幕大小（#895 之後） | #909 | #900 合併（合併前） |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
@@ -497,3 +497,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 171 列 #909 派給 swe-439，基底 origin/UX-CSD-TITLEBAR。
 2026-12-26 pm（platform-merge）：第 160 列 #892 合併（60af0cac），等 qa。第 164 列 #893 改 ready，從 origin/main 開工。
 2026-12-26 pm（coordinator）：第 164 列 #893 派給 design-440。
+2026-12-26 pm：補單：第 170 列 #903 合併（1e17c6f1），判 Done。第 166 列 #902 開 PR #908。py 空 1 個：第 167 列等 #908 驗過協定，已問 lead 能不能先從 origin/FORMAL-WORKFLOW 開工。

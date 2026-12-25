@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 88 | TD-MERGE-HOLD | py | `tools/pr_queue.py`、`tools/test_pr_queue.py`、`tools/issue.py`、`docs/workflow/issues.md` | 進行中（swe-368，py，基底 origin/main） | #766 | — |
+| 88 | TD-MERGE-HOLD | py | — | Merged（b6b433ff） | #766 | — |
 | 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | — | Merged（70ecefbd） | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | — | Merged（35577f61） | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
 | 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |

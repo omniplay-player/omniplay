@@ -13,6 +13,11 @@ Usage (run from anywhere; operates on the main tree that contains this file):
                                          Windows exe and zip for that commit (attached with SHA256SUMS; rc has none);
                                          links ~/.local/bin/omniplay to it.
                                          Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
+  release.py publish X.Y.Z [<commit>]    continuous release (decision 203): tag vX.Y.Z on main, no line, no rc.
+                                         <commit> (default main tip) must be the tip of main with all CI checks green;
+                                         X.Y.Z must be greater than every v* final tag. Sets Cargo.toml version,
+                                         commits it to main, tags, pushes main and the tag, attaches the Linux tarball
+                                         (and the Windows files when CI already has them). Run by platform-merge only.
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
 
@@ -71,8 +76,8 @@ TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
-def git(*a, cwd=ROOT, check=True):
-    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, **UTF8)
+def git(*a, cwd=None, check=True):
+    r = subprocess.run(["git", *a], cwd=cwd or ROOT, capture_output=True, **UTF8)
     if check and r.returncode != 0:
         die(f"git {' '.join(a)}: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -698,9 +703,67 @@ def finish_promote(v, rc, commit, win):
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
 
 
+def ci_state(commit):
+    """(ok, why) for the check runs of `commit`: at least 1, all completed, none failed."""
+    repo = os.environ.get("NF_REPO", "omniplay-player/omniplay")
+    r = subprocess.run(["gh", "api", "--paginate", "-R", repo, f"repos/{repo}/commits/{commit}/check-runs",
+                        "--jq", ".check_runs[] | [.name, .status, (.conclusion // \"\")] | @tsv"],
+                       cwd=ROOT, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        return False, f"gh api failed: {r.stderr.strip()}"
+    rows = [l.split("\t") for l in r.stdout.splitlines() if l.strip()]
+    if not rows:
+        return False, "no check runs"
+    bad = [f"{n} ({st}/{c or '-'})" for n, st, c in rows if st != "completed" or c not in ("success", "neutral", "skipped")]
+    return (not bad), ("not green: " + ", ".join(bad)) if bad else ""
+
+
+def cmd_publish(a):
+    v = ver(a[0])
+    tag = f"v{v}"
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        die("publish runs on the main tree with main checked out")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        die("main tree has uncommitted changes")
+    commit = git("rev-parse", "--verify", f"{a[1] if len(a) > 1 else 'HEAD'}^{{commit}}")
+    if commit != git("rev-parse", "HEAD"):
+        die(f"{commit[:9]} is not the tip of main (the version commit goes on the tip)")
+    if tag in tags():
+        die(f"{tag} already exists")
+    last = finals()
+    if last and vkey(tag) <= vkey(last[-1]):
+        die(f"{tag} is not greater than the latest tag {last[-1]}")
+    ok, why = ci_state(commit)
+    if not ok:
+        die(f"CI of {commit[:9]}: {why}")
+    set_version(ROOT, v, "release.py")
+    new = git("rev-parse", "HEAD")
+    git("tag", "-a", tag, "-m", tag, new)
+    publish("main", tag)
+    assets, url = [], "(RELEASE_PUBLISH=0: none)"
+    if PUBLISH:
+        if subprocess.run(["cargo", "build", "--release"], cwd=ROOT).returncode != 0:
+            die(f"cargo build --release failed; {tag} is tagged and pushed, attach the files by hand")
+        out = Path(tempfile.mkdtemp(prefix="omniplay-publish-"))
+        try:
+            dest = out / "bin"
+            dest.mkdir()
+            shutil.copy2(ROOT / "target/release" / BIN, dest / BIN)
+            assets = [tarball(tag, dest)]
+            win, problems = windows_assets(v, new, out)
+            for p in problems:
+                print(f"  WARN windows files not attached: {p}")
+            gh_release(tag, changelog_section(tag) or f"{tag}: continuous release from main @ {new[:9]}", assets + win, False)
+            repo = os.environ.get("NF_REPO", "omniplay-player/omniplay")
+            url = f"https://github.com/{repo}/releases/tag/{tag}"
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+    print(f"RELEASE PUBLISHED {tag} @ {new[:9]} (CI-checked base {commit[:9]}); release {url}")
+
+
 CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,
         "revert": cmd_revert, "rc": cmd_rc, "promote": cmd_promote,
-        "abandon": cmd_abandon}
+        "abandon": cmd_abandon, "publish": cmd_publish}
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

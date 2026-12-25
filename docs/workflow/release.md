@@ -112,6 +112,18 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 2. platform 執行 `python3 -I tools/release.py hotfix X.Y.Z`，從正式版 `vX.Y.Z` 建立 `hotfix/vX.Y.(Z+1)`。
 3. platform 執行 `pick`，再照步驟 2 到 5 出 rc 與正式版。
 
+## 持續出版（決定 203）
+
+不切線、不出 rc。只有 platform-merge 執行。
+
+1. 確認 main 的最新 commit 的 CI 全部通過。
+2. 執行 `python3 -I tools/release.py publish X.Y.Z`。
+3. 工具檢查 4 件事：目前在 main 且沒有未提交的修改、commit 是 main 的最新 commit、`X.Y.Z` 大於最新的 `v*` 正式 tag、這個 commit 的 check runs 全部成功。任何一件不成立就停止，不打 tag。
+4. 工具把 `Cargo.toml` 的 version 改成 `X.Y.Z`（`Cargo.lock` 跟著更新）並 commit，打 `vX.Y.Z` tag，push main 與 tag。
+5. 工具編 release 版，把 Linux tar.gz 與 Windows 檔（CI 已有時）附到 GitHub Release，最後印出版號、tag、Release 網址。platform-merge 通知 lead。
+
+`cut`、`rc`、`promote` 保留，不再使用。
+
 ## 查詢
 
 | 想知道 | 指令 |

@@ -3648,3 +3648,18 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 4. v0.20.1 本身：不重出。qa 改用 v0.20.1 版號 commit（83482e46）的 CI arch artifact 做實播驗收。結果通過就算 v0.20.1 的驗收通過，在 `docs/qa/v0.20.1.md` 寫明。
 
 5. 技術段落：`wt/lead-build/def-release-arch.md`。
+
+**決定 212：YouTube 廣告階段的請求照網頁用戶端改（2026-12-25，Y-ADS-OBS2 的結果）**
+
+1. 廣告階段的請求照網頁用戶端：不送 f17（不選影片），讓服務決定廣告的影片格式。`player_time_ms` 填 0。f2、f3 照實際有的 init 與緩衝填，沒有就不送。
+2. f16 送 omniplay 能解的音訊 itag（目前是 140）。
+   - 理由：網頁用戶端選 251、250（Opus，WebM）。omniplay 不能解 WebM 與 Opus，所以不能照抄。
+   - 服務不照偏好、送了 omniplay 不能解的格式（WebM、Opus、VP9）時：這個廣告階段失敗，結束碼 1，log 寫格式（決定 54）。
+   - 不改 User-Agent，不宣稱其他用戶端。
+3. 廣告階段收到正片的分段時，放進正片的軌，先緩衝，不丟掉。正片階段開始時直接用。
+4. 廣告的格式：397、396 是 AV1（MP4）。#794 已經可以解 AV1（`libdav1d`）。
+5. 這些改在 2b（#759）開工前，另做 1 個任務 Y-ADS-REQ。2b 等它合併、qa 重跑之後再做。
+
+6. 任務 Y-ADS-REQ 是 #829，Scope `src/youtube_media.rs`。准許和 #782 同時做：同檔，但改不同的函式。
+
+7. 技術段落：`wt/lead-build/y-ads-req.md`。

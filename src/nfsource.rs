@@ -433,6 +433,9 @@ pub struct Source {
     pub license: Box<dyn LicenseProvider>,
 }
 
+/// Value of the shared clock (`SegmentProvider::set_clock`) before the engine has a clock.
+pub const CLOCK_UNSET: i64 = i64::MIN;
+
 /// A fragment source that is not an HTTP Range request: the engine asks it for the init
 /// segment with the index, and for fragment `i` of the index (YouTube SABR, Y-PLAY-SABR).
 /// A track uses it when its `Track::url` is the one `register_provider` returned. The HTTP
@@ -449,6 +452,11 @@ pub trait SegmentProvider: Send + Sync {
     fn begin(&self, target_us: Option<i64>);
     /// The play position of the engine in µs (the clock), for the next server request.
     fn position(&self, us: i64);
+    /// The engine's clock (µs, [`CLOCK_UNSET`] until it has a value), shared once when a
+    /// download starts. A provider that sends requests on its own reads it at each request,
+    /// since `position` comes only when the engine asks for the next fragment (while it waits
+    /// for one, the clock runs on). Default: not used.
+    fn set_clock(&self, _clock: std::sync::Arc<std::sync::atomic::AtomicI64>) {}
     /// Fragment `i` of the index, whole. Blocks until it has arrived. `Ok(None)`: `begin` or
     /// `close` came first. An error that holds `Fatal` ends playback; any other error is
     /// retried like a network error.

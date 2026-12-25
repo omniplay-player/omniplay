@@ -125,6 +125,7 @@ impl SabrMedia {
             err: None,
             err_pause: false,
             play_ms: 0,
+            clock: None,
             url: cfg.url,
             cookie: cfg.playback_cookie,
             backoff: None,
@@ -190,6 +191,10 @@ impl SegmentProvider for SabrTrack {
 
     fn position(&self, us: i64) {
         self.inner.lock().play_ms = us.div_euclid(1000).max(0);
+    }
+
+    fn set_clock(&self, clock: Arc<std::sync::atomic::AtomicI64>) {
+        self.inner.lock().clock = Some(clock);
     }
 
     fn segment(&self, i: usize) -> Result<Option<Arc<[u8]>>> {
@@ -351,6 +356,8 @@ struct State {
     err: Option<String>,
     err_pause: bool,
     play_ms: i64,
+    /// The engine's clock in µs (`SegmentProvider::set_clock`), read at each request.
+    clock: Option<Arc<std::sync::atomic::AtomicI64>>,
     url: String,
     cookie: Option<Vec<u8>>,
     /// From `NextRequestPolicy::backoff_time_ms`.
@@ -508,7 +515,14 @@ impl Inner {
         });
         let player_ms = match first {
             Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
-            None => st.play_ms,
+            // Later requests: the engine's clock now, not the last position it pushed. The engine
+            // pushes only when it asks for the next fragment; while it waits for one the clock
+            // runs on, and the server (which sends the next fragment when the position comes
+            // near it) saw a position that stood still (DEF-YT-SEEK-SABR).
+            None => match st.clock.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                Some(us) if us != crate::nfsource::CLOCK_UNSET => us.div_euclid(1000).max(0),
+                _ => st.play_ms,
+            },
         };
         let req = VideoPlaybackAbrRequest {
             client_abr_state: Some(ClientAbrState { player_time_ms: Some(player_ms), playback_rate: Some(1.0), enabled_track_types_bitfield: Some(0), ..Default::default() }),
@@ -810,6 +824,9 @@ pub(crate) mod tests {
         pub(crate) silent_after: Option<usize>,
         /// Silent responses carry a `NextRequestPolicy` with this `backoff_time_ms`.
         pub(crate) silent_backoff_ms: Option<i32>,
+        /// A segment is sent only when `player_time_ms` is at least its start minus this (ms);
+        /// else the response asks to back off (like the real server with a full buffer).
+        pub(crate) gate_ahead_ms: Option<i64>,
         /// Real files instead of the made-up streams.
         pub(crate) data: Option<Arc<Data>>,
     }
@@ -957,16 +974,20 @@ pub(crate) mod tests {
                 None => fake.num_at(k, st.player_time_ms.unwrap_or(0)),
             };
         }
+        let mut held_back = false;
         for round in 0..fake.per_response.max(1) {
             for (k, itag) in itags.iter().enumerate() {
                 let num = next[k] + round as i32;
-                if num as usize <= fake.count(k) && !silent {
+                let start_ms = (num as i64 - 1) * SEG_MS;
+                let gated = fake.gate_ahead_ms.is_some_and(|g| st.player_time_ms.unwrap_or(0) < start_ms - g);
+                held_back |= gated && num as usize <= fake.count(k);
+                if num as usize <= fake.count(k) && !silent && !gated {
                     let (times, data) = fake.seg(k, num as usize - 1);
                     media(&mut out, next_id(), *itag, false, num, times, &data);
                 }
             }
         }
-        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), backoff_time_ms: fake.silent_backoff_ms.filter(|_| silent), ..Default::default() });
+        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), backoff_time_ms: fake.silent_backoff_ms.filter(|_| silent || held_back), ..Default::default() });
         if fake.redirect_at == Some(n) {
             let host = c.local_addr().unwrap();
             part(&mut out, sabr::part::SABR_REDIRECT, &sabr::SabrRedirect { url: Some(format!("http://{host}/sabr2")) });
@@ -1231,6 +1252,57 @@ pub(crate) mod tests {
         assert!(st.err.is_none() && !st.err_pause, "a back-off response is not a failure: {:?}", st.err);
         drop(st);
         v.close();
+    }
+
+    /// The server sends the next fragment only when the position is near it. The engine waits
+    /// for the fragment (it pushes no position); its clock runs on and the requests follow it.
+    fn clock_run(start_us: Option<i64>) {
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+        let (m, seen) = start(Fake { per_response: 2, gate_ahead_ms: Some(2000), silent_backoff_ms: Some(100), ..Fake::default() });
+        let v = provider_of(&m.video.url).unwrap();
+        v.load().unwrap();
+        let clock = Arc::new(AtomicI64::new(start_us.unwrap_or(crate::nfsource::CLOCK_UNSET)));
+        v.set_clock(clock.clone());
+        v.begin(start_us);
+        // The clock: 50 ms of play time per 25 ms.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (c2, s2) = (clock.clone(), stop.clone());
+        let ticker = std::thread::spawn(move || {
+            while !s2.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(25));
+                let now = c2.load(Ordering::Relaxed);
+                c2.store(if now == crate::nfsource::CLOCK_UNSET { 50_000 } else { now + 50_000 }, Ordering::Relaxed);
+            }
+        });
+        let first = start_us.map_or(0, |u| (u / (SEG_MS * 1000)) as usize);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let v2 = v.clone();
+        std::thread::spawn(move || {
+            for i in first..SEGS {
+                tx.send(v2.segment(i).map(|s| s.is_some())).unwrap();
+            }
+        });
+        for i in first..SEGS {
+            let got = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("fragment {i}: the server waited for a position that did not move"));
+            assert!(got.unwrap(), "fragment {i}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        ticker.join().unwrap();
+        let t: Vec<i64> = seen.lock().unwrap().iter().map(|r| r.player_ms).collect();
+        assert!(t.windows(2).all(|w| w[1] >= w[0]), "player_time_ms went back: {t:?}");
+        assert!(t.last().unwrap() > t.first().unwrap(), "the position stood still: {t:?}");
+        v.close();
+    }
+
+    #[test]
+    fn requests_follow_the_engine_clock_from_120_s_style_start() {
+        // Fragment 6 (12 s) on: the server holds fragment 8 back until the position is near.
+        clock_run(Some(12_000_000));
+    }
+
+    #[test]
+    fn requests_follow_the_engine_clock_from_0_s() {
+        clock_run(None);
     }
 
     #[test]

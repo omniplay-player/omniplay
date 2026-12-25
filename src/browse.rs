@@ -2630,6 +2630,9 @@ pub struct Model {
     pub play_unattended: u32,
     /// The re-login screen, when open (M5).
     pub relogin: Option<Relogin>,
+    /// Services whose expired-login bar the user closed with 「稍後」: no bar for them until the
+    /// next start (REQ-MSV-085).
+    pub bar_later: Vec<ServiceId>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
@@ -2780,6 +2783,7 @@ impl Model {
             next_failed: None,
             play_unattended: 0,
             relogin: None,
+            bar_later: Vec::new(),
             play_when_ready: None,
             reprofile: Vec::new(),
             card_close: false,
@@ -3489,6 +3493,21 @@ impl Model {
         g.since = now;
         self.log(now, format!("relogin reload search service={} term_len={}", service.name(), term.chars().count()));
         self.send(Job::Search { service, term }, true);
+    }
+
+    /// 「稍後」 on the expired-login bar of `service`: the bar goes away for this run (REQ-MSV-085).
+    pub fn bar_later(&mut self, service: ServiceId) {
+        if !self.bar_later.contains(&service) {
+            self.bar_later.push(service);
+        }
+        if self.home.head.bar == Some(service) {
+            self.home.head.bar = None;
+        }
+    }
+
+    /// The expired-login bar of the section is on the screen (not closed with 「稍後」).
+    fn bar_on(&self, sec: &Section) -> bool {
+        sec.expired.is_some() && !self.bar_later.contains(&sec.service)
     }
 
     /// The `L` key on the home page: the re-login screen of the focused row's service when it
@@ -5357,7 +5376,7 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
             }
             // An expired section has the bar under its title, with or without rows; the bar also
             // says what a status line would (UX-RELOGIN-VISIBLE).
-            if sec.expired.is_some() {
+            if m.bar_on(sec) {
                 seq.push(Line::Expired(si));
             }
             // A grid page: the tab bar is under the title, also while the tab has no card.
@@ -5394,7 +5413,7 @@ fn merged_page_lines(m: &Model) -> Vec<Line> {
         if h.head.feeds.contains_key(&sec.service) || range.is_empty() || sec.expired.is_some() {
             own.push(Line::Title(si));
         }
-        if sec.expired.is_some() {
+        if m.bar_on(sec) {
             own.push(Line::Expired(si));
         }
         if range.is_empty() && sec.expired.is_none() {
@@ -9082,6 +9101,7 @@ impl App {
         let mut clicked = None;
         let mut retry = false;
         let mut relogin = None;
+        let mut later = None;
         let mut switch = None;
         let mut remove = None;
         let mut arrow = None;
@@ -9184,17 +9204,31 @@ impl App {
                     p.rect_filled(bar, EXPIRED_RADIUS, EXPIRED_BG);
                     p.rect_stroke(bar, EXPIRED_RADIUS, Stroke::new(1.0, EXPIRED_EDGE), StrokeKind::Inside);
                     let cy = bar.center().y;
-                    let t = p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy), Align2::LEFT_CENTER, "登入已失效", FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
-                    let note = match sec.expired {
-                        Some(Expired { fetched: Some(t) }) => format!("目錄取得時間 {}", catalog_cache::local_text(t)),
-                        _ if self.model.rows_of(sec.service).is_empty() => format!("請重新登入 {}", sec.service.label()),
-                        _ => String::new(),
-                    };
-                    if !note.is_empty() {
-                        p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                    let mut right = bar.right() - EXPIRED_PAD;
+                    if sec.service == ServiceId::Netflix {
+                        // After a failed background update (REQ-MSV-085): 2 lines, 2 buttons.
+                        let [l1, l2] = browse_relogin::expired_lines(sec.service);
+                        p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy - 11.0), Align2::LEFT_CENTER, l1, FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
+                        p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy + 11.0), Align2::LEFT_CENTER, l2, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                        let lb = Rect::from_min_size(Pos2::new(right - 80.0, cy - EXPIRED_BUTTON.y / 2.0), Vec2::new(80.0, EXPIRED_BUTTON.y));
+                        if ui.put(lb, egui::Button::new(egui::RichText::new(browse_relogin::BAR_LATER).size(FONT_RELOGIN_BUTTON))).clicked() {
+                            later = Some(sec.service);
+                        }
+                        right = lb.left() - 12.0;
+                    } else {
+                        let t = p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy), Align2::LEFT_CENTER, "登入已失效", FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
+                        let note = match sec.expired {
+                            Some(Expired { fetched: Some(t) }) => format!("目錄取得時間 {}", catalog_cache::local_text(t)),
+                            _ if self.model.rows_of(sec.service).is_empty() => format!("請重新登入 {}", sec.service.label()),
+                            _ => String::new(),
+                        };
+                        if !note.is_empty() {
+                            p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                        }
                     }
-                    let b = Rect::from_min_size(Pos2::new(bar.right() - EXPIRED_PAD - EXPIRED_BUTTON.x, cy - EXPIRED_BUTTON.y / 2.0), EXPIRED_BUTTON);
-                    if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
+                    let (bw, label) = if sec.service == ServiceId::Netflix { (100.0, browse_relogin::BAR_RELOGIN) } else { (EXPIRED_BUTTON.x, "重新登入（L）") };
+                    let b = Rect::from_min_size(Pos2::new(right - bw, cy - EXPIRED_BUTTON.y / 2.0), Vec2::new(bw, EXPIRED_BUTTON.y));
+                    if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_RELOGIN_BUTTON))).clicked() {
                         relogin = Some(sec.service);
                     }
                     // The keyboard focus on the button (Up from the first row of the section).
@@ -9504,6 +9538,9 @@ impl App {
         }
         if retry {
             self.model.retry("click", now);
+        }
+        if let Some(s) = later {
+            self.model.bar_later(s);
         }
         if let Some(s) = relogin {
             self.model.open_relogin(s, None, now);
@@ -16408,6 +16445,13 @@ mod tests {
         assert!(matches!(after[at + 1].0, Line::Row(_)));
         assert_eq!(after[at + 1].1 - after[at].1, EXPIRED_BAR_H);
         assert_eq!(after.len(), before.len() + 1);
+        // REQ-MSV-085: 「稍後」 takes the bar away, for this run; the other lines stay.
+        m.bar_later(ds);
+        assert_eq!(lines(&m).len(), before.len());
+        assert!(!lines(&m).iter().any(|(l, _)| matches!(l, Line::Expired(_))));
+        m.bar_later(ds);
+        assert_eq!(m.bar_later, [ds]);
+        m.bar_later.clear();
         // No rows (start, no cache): the bar, and no status line.
         let dir = m5_dir("barnorows");
         let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));

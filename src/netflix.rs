@@ -49,6 +49,8 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Time limit of the background update (REQ-MSV-084).
 pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 /// The page needs this long to renew its cookies before the background update reads them.
+/// A command that starts before a time limit may finish this much after it.
+const CALL_SLACK: Duration = Duration::from_secs(10);
 const REFRESH_SETTLE: Duration = Duration::from_secs(3);
 /// The command of the paste login, named when the browser login does not finish.
 pub const PASTE_COMMAND: &str = "omniplay login netflix --paste";
@@ -133,7 +135,7 @@ fn call(cdp: &mut dyn Cdp, clock: &dyn Clock, limit: Duration, next_id: &mut u64
     }
     cdp.send(&msg)?;
     loop {
-        let left = limit.checked_sub(clock.elapsed()).ok_or_else(|| anyhow!("{method}: timeout"))?;
+        let left = limit.checked_sub(clock.elapsed()).filter(|l| !l.is_zero()).ok_or_else(|| anyhow!("{method}: timeout"))?;
         match cdp.recv(left.min(Duration::from_secs(1)))? {
             Some(m) if m.get("id").and_then(Value::as_u64) == Some(id) => {
                 if m.get("error").is_some() {
@@ -188,7 +190,7 @@ pub fn browser_login(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&st
 }
 
 fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
-    let mut tab = match Tab::open(cdp, clock, LOGIN_TIMEOUT, LOGIN_URL) {
+    let mut tab = match Tab::open(cdp, clock, LOGIN_TIMEOUT + CALL_SLACK, LOGIN_URL) {
         Ok(t) => {
             log(&step_line("login", "open", true));
             t
@@ -199,7 +201,7 @@ fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&
         }
     };
     loop {
-        if let Some((a, b, c)) = tab.cookies(clock, LOGIN_TIMEOUT)? {
+        if let Some((a, b, c)) = tab.cookies(clock, LOGIN_TIMEOUT + CALL_SLACK)? {
             let r = save(&cookie_file_text(&a, &b, c.as_deref()));
             log(&step_line("login", "save", r.is_ok()));
             r?;
@@ -1211,5 +1213,225 @@ mod tests {
             eprintln!("{max_h:?} {want}: {} / {}", new.1[0], new.1[1]);
             assert_eq!(new, old, "max_h {max_h:?} want {want}");
         }
+    }
+}
+
+/// REQ-MSV-081, 083, 084: fake `Cdp`, fake clock, temporary cookie file.
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    const FAKE_A: &str = "fake-netflix-id-AAA";
+    const FAKE_B: &str = "fake-secure-id-BBB";
+
+    /// Fake time; `FakeCdp::recv` moves it by the wait it was given when it has no message.
+    #[derive(Clone, Default)]
+    struct Time(Rc<Cell<Duration>>);
+
+    impl Clock for Time {
+        fn elapsed(&self) -> Duration {
+            self.0.get()
+        }
+        fn pause(&mut self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
+    /// Cookies appear at `at`: `getCookies` before it answers an empty list.
+    struct FakeCdp {
+        time: Time,
+        at: Option<Duration>,
+        sent: Rc<RefCell<Vec<Value>>>,
+        queue: VecDeque<Value>,
+        closed: Rc<Cell<Option<Duration>>>,
+    }
+
+    impl Cdp for FakeCdp {
+        fn send(&mut self, msg: &Value) -> Result<()> {
+            self.sent.borrow_mut().push(msg.clone());
+            let id = msg["id"].clone();
+            let result = match msg["method"].as_str().unwrap() {
+                "Target.createTarget" => json!({"targetId": "T1"}),
+                "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                GET_COOKIES => {
+                    assert_eq!(msg["sessionId"], "S1");
+                    if self.at.is_some_and(|t| self.time.elapsed() >= t) {
+                        json!({"cookies": [
+                            {"name": "NetflixId", "value": FAKE_A, "domain": ".netflix.com"},
+                            {"name": "SecureNetflixId", "value": FAKE_B, "domain": ".netflix.com"},
+                            {"name": "other", "value": "x", "domain": ".example.com"}]})
+                    } else {
+                        json!({"cookies": [{"name": "other", "value": "x", "domain": ".netflix.com"}]})
+                    }
+                }
+                m => panic!("unexpected {m}"),
+            };
+            self.queue.push_back(json!({"id": id, "result": result}));
+            Ok(())
+        }
+        fn recv(&mut self, wait: Duration) -> Result<Option<Value>> {
+            if let Some(m) = self.queue.pop_front() {
+                return Ok(Some(m));
+            }
+            self.time.pause(wait);
+            Ok(None)
+        }
+        fn finish(&mut self) {
+            self.closed.set(Some(self.time.elapsed()));
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn fake(at: Option<u64>) -> (FakeCdp, Time, Rc<Cell<Option<Duration>>>, Rc<RefCell<Vec<Value>>>) {
+        let time = Time::default();
+        let closed = Rc::new(Cell::new(None));
+        let sent = Rc::new(RefCell::new(vec![]));
+        (FakeCdp { time: time.clone(), at: at.map(Duration::from_secs), sent: sent.clone(), queue: VecDeque::new(), closed: closed.clone() }, time, closed, sent)
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-nflogin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("cookies.json")
+    }
+
+    /// The text the paste login writes for the same values.
+    fn pasted() -> String {
+        cookie_file_text(FAKE_A, FAKE_B, None)
+    }
+
+    #[test]
+    fn login_at_6s_writes_same_file_and_closes() {
+        let (mut cdp, mut time, closed, _) = fake(Some(6));
+        let path = tmp("ok");
+        let logs = RefCell::new(String::new());
+        let r = browser_login(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|l| logs.borrow_mut().push_str(l)).unwrap();
+        assert_eq!(r, BrowserLogin::Saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
+        let c = closed.get().expect("browser closed");
+        assert!(c >= Duration::from_secs(6) && c <= Duration::from_secs(11), "{c:?}");
+        // The log has steps only.
+        assert!(!logs.borrow().contains(FAKE_A) && !logs.borrow().contains(FAKE_B));
+        assert!(logs.borrow().contains("step=save ok=1"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn no_login_in_5_minutes_times_out_and_names_paste_command() {
+        let (cdp, time, closed, sent) = fake(None);
+        let path = tmp("timeout");
+        let mut cdp = cdp;
+        let mut time = time;
+        let r = browser_login(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        assert_eq!(r, BrowserLogin::Timeout);
+        assert!(closed.get().is_some());
+        assert!(!path.exists());
+        // One check every 2 s.
+        let n = sent.borrow().iter().filter(|m| m["method"] == GET_COOKIES).count();
+        assert!((149..=152).contains(&n), "{n}");
+        // `login_with` turns the timeout into the exit-1 error with the backup command.
+        let (cdp, mut time, _, _) = fake(None);
+        let e = login_with(|| Ok(Box::new(cdp) as Box<dyn Cdp>), || panic!("no paste"), &mut time, &|_| Ok(true), &|_| {}).unwrap_err();
+        assert!(e.to_string().contains(PASTE_COMMAND));
+    }
+
+    #[test]
+    fn no_browser_uses_the_paste_login() {
+        let (mut time, pasted_called) = (Time::default(), Cell::new(false));
+        let logs = RefCell::new(String::new());
+        login_with(|| Err(anyhow!(login_browser::NO_BROWSER)), || { pasted_called.set(true); Ok(()) }, &mut time, &|_| panic!("no save"), &|l| logs.borrow_mut().push_str(l)).unwrap();
+        assert!(pasted_called.get());
+        assert!(logs.borrow().contains("fallback=no-browser"));
+    }
+
+    #[test]
+    fn only_the_service_domain_counts() {
+        let a = json!({"cookies": [{"name": "NetflixId", "value": "v", "domain": ".evil.com"}, {"name": "SecureNetflixId", "value": "w", "domain": ".netflix.com"}]});
+        assert!(login_cookies(&a).is_none());
+        // One of the two is not enough.
+        let b = json!({"cookies": [{"name": "NetflixId", "value": "v", "domain": ".netflix.com"}]});
+        assert!(login_cookies(&b).is_none());
+    }
+
+    #[test]
+    fn profile_is_under_netflix_browser() {
+        assert!(login_browser::profile_dir("netflix").ends_with("netflix/browser"));
+    }
+
+    /// REQ-MSV-084 (1), (2): a headless refresh writes the file and reports success.
+    #[test]
+    fn refresh_reads_cookies_and_writes_file() {
+        let (mut cdp, mut time, closed, sent) = fake(Some(0));
+        let path = tmp("refresh");
+        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
+        assert!(closed.get().is_some());
+        let create = sent.borrow().iter().find(|m| m["method"] == "Target.createTarget").cloned().unwrap();
+        assert_eq!(create["params"]["url"], REFRESH_URL);
+        // Unchanged cookies: the file is not written again.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (mut cdp, mut time, _, _) = fake(Some(0));
+        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// REQ-MSV-084 (3): no login cookie, or a broken browser: failure, file untouched.
+    #[test]
+    fn refresh_fails_without_cookies_or_within_30s() {
+        let (mut cdp, mut time, closed, _) = fake(None);
+        let path = tmp("refresh-fail");
+        assert!(!refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        assert!(!path.exists() && closed.get().is_some());
+        // The limit: a browser that never answers fails after 30 s of fake time.
+        struct Silent(Time);
+        impl Cdp for Silent {
+            fn send(&mut self, _: &Value) -> Result<()> {
+                Ok(())
+            }
+            fn recv(&mut self, w: Duration) -> Result<Option<Value>> {
+                self.0.pause(w);
+                Ok(None)
+            }
+        }
+        let mut time = Time::default();
+        let mut s = Silent(time.clone());
+        assert!(!refresh_with(&mut s, &mut time, &|_| panic!("no save"), &|_| {}));
+        assert!(time.elapsed() <= REFRESH_TIMEOUT + Duration::from_secs(1), "{:?}", time.elapsed());
+    }
+
+    /// REQ-MSV-084 (2), (3), (4): one update per expiry; success sends the request again.
+    #[test]
+    fn one_refresh_per_expiry_then_retry() {
+        let tried = std::sync::atomic::AtomicBool::new(false);
+        let runs = Cell::new(0);
+        let go = |works: bool| {
+            let first: Result<u8, &str> = Err("expired");
+            retry_after_refresh(first, |e| *e == "expired", || once(&tried, || { runs.set(runs.get() + 1); works }), || Ok(7))
+        };
+        assert_eq!(go(false), Err("expired"));
+        assert_eq!(runs.get(), 1);
+        // Failed once: no second browser until the user logs in again.
+        assert_eq!(go(true), Err("expired"));
+        assert_eq!(runs.get(), 1);
+        // A new run (or a re-login) clears it.
+        tried.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(go(true), Ok(7));
+        assert_eq!(runs.get(), 2);
+        // Another error or a good answer: no refresh.
+        let r: Result<u8, &str> = retry_after_refresh(Ok(1), |_| true, || panic!("no refresh"), || Ok(2));
+        assert_eq!(r, Ok(1));
+        let r: Result<u8, &str> = retry_after_refresh(Err("net"), |e| *e == "expired", || panic!("no refresh"), || Ok(2));
+        assert_eq!(r, Err("net"));
+    }
+
+    #[test]
+    fn headless_args_for_the_refresh() {
+        let a = login_browser::browser_args(std::path::Path::new("/p"), true);
+        assert!(a.contains(&"--headless=new".to_string()));
+        assert!(!login_browser::browser_args(std::path::Path::new("/p"), false).contains(&"--headless=new".to_string()));
     }
 }

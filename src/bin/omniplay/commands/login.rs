@@ -1,5 +1,7 @@
 //! login <service>: log in from the terminal (TD-RENAME-CLI, REQ-CLI-052).
-//! `netflix`: `netflix::login` (hidden prompts, writes only the login data file, REQ-CLI-001).
+//! `netflix`: `netflix::login`, a dedicated browser window (REQ-MSV-081); no browser: the hidden
+//! prompts. `netflix --paste`: `netflix::login_paste` (hidden prompts, writes only the login data
+//! file, REQ-CLI-001). A Netflix failure prints one line on stderr and exits 1.
 //! `disney [--cdp <host:port>]`: `disney_login_browser::login`, a browser-assisted login: the
 //! user logs in at a browser window, the program reads the result over CDP (REQ-DSN-030, lead
 //! decision 182). No browser or no result: the user pastes the URL after the login.
@@ -18,7 +20,8 @@ const USAGE_EXIT: i32 = 2;
 
 pub fn run(args: &[String]) -> Result<()> {
     match args {
-        [s] if s == "netflix" => omniplay::netflix::login(),
+        [s] if s == "netflix" => netflix(omniplay::netflix::login()),
+        [s, o] if s == "netflix" && o == "--paste" => netflix(omniplay::netflix::login_paste()),
         [s] if s == "youtube" => youtube(omniplay::youtube_login::login()),
         [s] if s == "disney" => disney(disney_login_browser::login(None)),
         [s, o, addr] if s == "disney" && o == "--cdp" => disney(disney_login_browser::login(Some(addr))),
@@ -50,6 +53,15 @@ pub fn run_logout(args: &[String]) -> Result<()> {
     }
 }
 
+/// Netflix result: the error on stderr, exit 1 (REQ-MSV-081: no login in 5 minutes).
+fn netflix(r: Result<()>) -> Result<()> {
+    if let Err(e) = r {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 /// YouTube result: the error on stderr, exit 1.
 fn youtube(r: Result<()>) -> Result<()> {
     if let Err(e) = r {
@@ -62,7 +74,7 @@ fn youtube(r: Result<()>) -> Result<()> {
 /// Usage line: the services, then the Disney+ option (REQ-DSN-033).
 fn usage() -> String {
     format!(
-        "usage: omniplay login <service>; services: {}\n       omniplay login disney [--cdp <host:port>]  log in at a browser window (--cdp: use a Chrome that is already running)\n       omniplay login disney --from-browser  paste the web refreshToken value\n       omniplay login youtube  paste the browser Cookie header (no echo)\n       omniplay logout youtube  remove the YouTube login",
+        "usage: omniplay login <service>; services: {}\n       omniplay login netflix  log in at a dedicated browser window (--paste: paste the cookie values, no echo)\n       omniplay login disney [--cdp <host:port>]  log in at a browser window (--cdp: use a Chrome that is already running)\n       omniplay login disney --from-browser  paste the web refreshToken value\n       omniplay login youtube  paste the browser Cookie header (no echo)\n       omniplay logout youtube  remove the YouTube login",
         SERVICES.join(", ")
     )
 }

@@ -376,6 +376,8 @@ impl DisneyLazy {
 
     /// Re-login (M5): make the catalog again at the next request (it reads the login data file).
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        netflix::reset_refresh();
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -690,7 +692,15 @@ impl NetflixLogin {
 
     fn connect() -> Result<Arc<NetflixLive>> {
         let cookies = Cookies::load()?;
-        let site = msl::shared(Site::fetch(&cookies)?);
+        // Login expired: one background update with the dedicated profile, then the request again
+        // (REQ-MSV-084). A failure is the expired state (REQ-MSV-085).
+        let site = netflix::retry_after_refresh(
+            Site::fetch(&cookies),
+            Self::not_logged_in,
+            || netflix::background_refresh(&cookies),
+            || Site::fetch(&cookies),
+        )?;
+        let site = msl::shared(site);
         let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
         Ok(Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) }))
     }

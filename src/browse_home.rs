@@ -426,7 +426,7 @@ impl Model {
         // The service switch of the page, between the top bar and the billboard.
         let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.list_filter)));
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
+            (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
                 // An item that went into the menu (the window got narrower): from 瀏覽.

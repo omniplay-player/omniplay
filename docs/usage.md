@@ -744,16 +744,16 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 
 #### 跳過片頭
 
-在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭之間，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。
+在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭開始之後、結束前 1.5 秒之前時，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。進入這個範圍後，按鈕先顯示 6 秒；之後只在控制列顯示時顯示。
 
-- 點按鈕或按 Enter，播放器跳到片頭結束的位置。按鈕消失。
-- 不點時，播放到片頭結束的位置，按鈕消失。
+- 點按鈕或按 Enter，按鈕淡出，500 ms 後播放器跳到片頭結束的位置。淡出期間再按 Enter 不會再跳。
+- 不點時，播放到片頭結束前 1.5 秒，按鈕消失。離開範圍後再進入，6 秒重新計算。
 - 往回跳到片頭之間，按鈕再出現。
 - 選集面板、片尾的倒數、「還在觀看嗎？」或音軌與字幕面板開啟時，按鈕不顯示。這時 Enter 照這些畫面的動作。
 - 按鈕沒有顯示時，Enter 的動作和以前相同。
 - 片頭位置來自服務的資料。Netflix 與 Disney+ 目前沒有提供片頭位置，所以不顯示按鈕。用 `omniplay play` 與 `test-*` 指令播放時也不顯示。
 - 播放開始時，log 有 1 行 `[ui] skip intro: <開始>-<結束>s`。沒有片頭位置時是 `[ui] skip intro: (none)`。
-- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `end`（播到片頭結束）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `bar`（6 秒後控制列隱藏）、`end`（播到片頭結束前 1.5 秒）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
 - 跳轉的 log 是 `seek via=skip-intro-Enter` 或 `seek via=skip-intro-click`。
 
 假目錄的片頭位置寫在片名或單集的 `intro_s` 欄位，格式是 `[開始, 結束]`，單位是秒，例如 `"intro_s": [10, 40]`。開始要小於結束，否則程式當作沒有片頭位置。`--fake tests/fixtures/browse` 的測試片在 `titles-ux-skip.json`，在搜尋頁輸入「片頭測試」可以找到：
@@ -917,7 +917,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 合併只改首頁、我的清單頁與搜尋頁（4.9.2、4.9.3 節）。節目與電影頁在 2 種模式相同。
+- 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
 
 ### 4.9.2 合併模式的首頁
 
@@ -956,6 +956,17 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
 
 測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
+
+### 4.9.4 合併模式的節目與電影頁
+
+設計見 `docs/design/UX-MERGED-PAGES.md`。
+
+- 沒有服務分區，沒有分頁列，沒有服務切換。
+- 排的順序：Netflix 第 1 排、Disney+ 第 1 個分頁、Netflix 第 2 排、Disney+ 第 2 個分頁……。一邊用完後，接另一邊剩下的排。
+- 每個 Disney+ 分頁是 1 排，排名稱是分頁名稱。每排的標題後面有服務名稱。
+- Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
+- 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
+- 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
 
 ### 4.10 登入失效與重新登入
 

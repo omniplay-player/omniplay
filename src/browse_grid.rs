@@ -25,6 +25,10 @@ use std::time::Instant;
 /// The `context` of a row that is a line of grid cards (no title, `row_h` is `HomeState::grid_h`).
 pub const GRID_CONTEXT: &str = "grid";
 
+/// The `context` of a row that is a whole tab (UX-MERGED-PAGES): the merged 電影 and 節目 pages
+/// show each tab as one row of cards, with the name of the tab as its title.
+pub const GRID_TAB_CONTEXT: &str = "gridtab";
+
 /// One tab of the grid.
 #[derive(Debug)]
 pub struct TabState {
@@ -38,6 +42,8 @@ pub struct TabState {
     pub more: bool,
     /// The `after` of the next request.
     pub next: Option<String>,
+    /// The first batch failed in the merged pages: it is not asked for again (REQ-UX-090 (8)).
+    pub failed: bool,
 }
 
 /// The grid page of one service on a top bar page (`Head::grids`).
@@ -62,6 +68,10 @@ pub struct Grid {
     pub reveal: bool,
     /// Number of lines made so far (the `RowId::generation` of the cards).
     pub made: u64,
+    /// The rows of the page are made for the merged pages: one row for each tab, and no tab bar.
+    pub merged: bool,
+    /// The `[ui] merged page` line was written.
+    pub logged: bool,
 }
 
 impl Grid {
@@ -78,15 +88,21 @@ impl Model {
         let Some(since) = self.home.sections.iter().find(|s| s.service == service).map(|s| s.since) else { return };
         match r {
             Ok(p) => {
-                let tabs: Vec<TabState> = p.tabs.into_iter().map(|t| TabState { name: t.name, set: t.set, cards: Vec::new(), loaded: false, more: false, next: None }).collect();
+                let tabs: Vec<TabState> = p.tabs.into_iter().map(|t| TabState { name: t.name, set: t.set, cards: Vec::new(), loaded: false, more: false, next: None, failed: false }).collect();
                 let n = tabs.len();
-                let grid = Grid { title: p.title, empty: p.empty, pending: (n > 0).then_some(0), tabs, sel: 0, busy: false, cols: 0, tab_x: 0.0, reveal: false, made: 0 };
+                // The merged pages: every tab is a row, read when it comes into view (`grid_check`).
+                let merged = self.merged_tab(Some(kind));
+                let grid = Grid { title: p.title, empty: p.empty, pending: (n > 0 && !merged).then_some(0), tabs, sel: 0, busy: false, cols: 0, tab_x: 0.0, reveal: false, made: 0, merged, logged: false };
                 self.home.head.grids.insert(service, grid);
                 if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
                     sec.load = Load::Ready;
                 }
                 self.log(now, format!("page={} ready ms={} service={} grid tabs={n}", kind.name(), now.saturating_duration_since(since).as_millis(), service.name()));
-                self.grid_pump(service, kind);
+                if merged {
+                    self.grid_tab_rows(service);
+                } else {
+                    self.grid_pump(service, kind);
+                }
             }
             Err(e) => self.page_done(service, kind, Err(e), now),
         }
@@ -142,6 +158,7 @@ impl Model {
         if tab >= g.tabs.len() {
             return;
         }
+        let merged = g.merged;
         match r {
             Ok(set) => {
                 let items = set.items.len();
@@ -152,6 +169,7 @@ impl Model {
                     t.cards = set.items;
                 }
                 t.loaded = true;
+                t.failed = false;
                 // Without a cursor the next batch cannot be asked for.
                 t.more = set.more && set.next.is_some();
                 t.next = set.next;
@@ -167,18 +185,23 @@ impl Model {
                     self.logs.push(format!("[{}] grid set tab={tab} items={items} more={}", service.name(), u8::from(more)));
                 }
                 self.log(now, format!("page={} grid set tab={tab} items={items} total={} more={}", kind.name(), self.home.head.grids.get(&service).map_or(0, |g| g.tabs[tab].cards.len()), if more { "yes" } else { "no" }));
-                if show {
+                if merged {
+                    self.grid_tab_update(service, tab);
+                } else if show {
                     self.grid_rebuild(service, switched);
                 }
             }
             Err(e) => {
-                let first = !g.tabs.iter().any(|t| t.loaded);
+                // The merged pages: a tab that fails shows its note; the others go on.
+                let first = !merged && !g.tabs.iter().any(|t| t.loaded);
                 if g.pending == Some(tab) {
                     g.pending = None;
                 }
                 if after {
                     // No retry: the cards read stay, and the grid stops asking.
                     g.tabs[tab].more = false;
+                } else if merged {
+                    g.tabs[tab].failed = true;
                 }
                 self.log(now, format!("error page={} grid set tab={tab} ({e})", kind.name()));
                 // A login that expired: the bar of the section, not an error box
@@ -260,13 +283,22 @@ impl Model {
     /// next batch when the rows in view reach the last line (REQ-UX-090 (4)). One request for
     /// each grid at a time; none once `hasMore` is false.
     pub fn grid_check(&mut self, now: Instant) {
+        self.switch_sync();
         let Some(kind) = self.nav.tab else { return };
         if self.page() != PageKind::Home || self.home.head.grids.is_empty() {
             return;
         }
         let cols = self.home.vis_cols.max(1);
+        let merged = self.merged_pages();
         let services: Vec<ServiceId> = self.home.head.grids.keys().copied().collect();
         for service in services {
+            if self.home.head.grids.get(&service).is_some_and(|g| g.merged != merged) {
+                self.grid_mode(service, kind, merged);
+            }
+            if merged {
+                self.grid_tabs_check(service, kind, now);
+                continue;
+            }
             let Some(g) = self.home.head.grids.get(&service) else { continue };
             if g.cols != cols && g.shown().is_some_and(|t| t.loaded) {
                 self.grid_rebuild(service, false);
@@ -285,6 +317,121 @@ impl Model {
             self.log(now, format!("page={} grid more tab={tab}", kind.name()));
             self.send(Job::GridSet { service, kind, tab, set, after }, false);
         }
+    }
+
+    /// The mode changed (`set_view_mode`): make the rows of the grid again, with the cards read so
+    /// far. No request for the cards read. The split page shows its selected tab, and asks for it
+    /// when it was not read.
+    fn grid_mode(&mut self, service: ServiceId, kind: NavPage, merged: bool) {
+        let Some(g) = self.home.head.grids.get_mut(&service) else { return };
+        g.merged = merged;
+        g.logged = false;
+        if merged {
+            g.cols = 0;
+            g.pending = None;
+            self.grid_tab_rows(service);
+        } else if g.shown().is_some_and(|t| t.loaded) {
+            self.grid_rebuild(service, false);
+        } else {
+            g.pending = (!g.tabs.is_empty()).then_some(g.sel);
+            let generation = g.made;
+            self.set_rows(service, Home { generation, rows: Vec::new(), billboard: None }, None);
+            self.grid_pump(service, kind);
+        }
+    }
+
+    /// The merged pages: one row for each tab of `service`, with the cards read so far. The focus
+    /// goes to the first row of the grid when it was on a row of it.
+    fn grid_tab_rows(&mut self, service: ServiceId) {
+        let range = self.rows_of(service);
+        let focus_in = self.home.head.focus.is_none() && range.contains(&self.home.focus);
+        let Some(g) = self.home.head.grids.get_mut(&service) else { return };
+        g.made += 1;
+        let made = g.made;
+        let rows: Vec<Row> = g
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Row { rank: i, id: RowId { generation: made, list_id: format!("gridtab-{i}") }, context: GRID_TAB_CONTEXT.to_string(), name: t.name.clone(), length: t.cards.len(), items: t.cards.clone() })
+            .collect();
+        let more: Vec<Option<u32>> = g.tabs.iter().map(|t| t.more.then_some(t.cards.len() as u32)).collect();
+        self.set_rows(service, Home { generation: made, rows, billboard: None }, None);
+        let range = self.rows_of(service);
+        for (r, next) in self.home.rows[range.clone()].iter_mut().zip(more) {
+            r.next = next;
+        }
+        if focus_in && !range.is_empty() {
+            self.home.focus = range.start;
+        }
+        self.home.focus = self.home.focus.min(self.home.rows.len().saturating_sub(1));
+        self.scroll_to(self.home.scroll);
+    }
+
+    /// The merged pages: the cards of tab `tab` changed (a batch came). Its row keeps its place,
+    /// its focus and its sideways position: the cards shown stay where they are.
+    fn grid_tab_update(&mut self, service: ServiceId, tab: usize) {
+        let Some(t) = self.home.head.grids.get(&service).and_then(|g| g.tabs.get(tab)) else { return };
+        let (cards, next) = (t.cards.clone(), t.more.then_some(t.cards.len() as u32));
+        let ri = self.rows_of(service).start + tab;
+        if let Some(r) = self.home.rows.get_mut(ri).filter(|r| r.row.context == GRID_TAB_CONTEXT) {
+            r.row.length = cards.len();
+            r.row.items = cards;
+            r.next = next;
+        }
+    }
+
+    /// The note of a row that is a tab with no card to show (UX-MERGED-PAGES): not read yet, no
+    /// card, or failed.
+    pub fn tab_row_note(&self, ri: usize) -> Option<&str> {
+        let r = self.home.rows.get(ri).filter(|r| r.row.context == GRID_TAB_CONTEXT && r.row.items.is_empty())?;
+        let g = self.home.head.grids.get(&r.service)?;
+        let t = g.tabs.get(ri.checked_sub(self.rows_of(r.service).start)?)?;
+        Some(if t.failed { "載入失敗" } else if t.loaded { g.empty.as_str() } else { "載入中…" })
+    }
+
+    /// Every frame of a merged page: write its log line once, and ask for the first batch of
+    /// the first tab that has a row in view and was not read (one request at a time).
+    fn grid_tabs_check(&mut self, service: ServiceId, kind: NavPage, now: Instant) {
+        if !self.home.head.grids.get(&service).is_some_and(|g| g.merged) {
+            return;
+        }
+        if self.home.head.grids.values().any(|g| !g.logged) && self.home.sections.iter().all(|s| !matches!(s.load, Load::Loading)) {
+            let (n, d) = (self.rows_of(ServiceId::Netflix).len(), self.rows_of(ServiceId::Disney).len());
+            self.logs.push(format!("[ui] merged page page={} netflix={n} disney={d}", kind.name()));
+            for g in self.home.head.grids.values_mut() {
+                g.logged = true;
+            }
+        }
+        let Some(g) = self.home.head.grids.get(&service).filter(|g| !g.busy && g.tabs.iter().any(|t| !t.loaded && !t.failed)) else { return };
+        let start = self.rows_of(service).start;
+        let (s, v) = (self.home.scroll, self.home.view_h);
+        let lay = crate::browse::home_layout(self);
+        let in_view = |ri: usize| lay.iter().any(|&(l, y)| l == Line::Row(ri) && y + self.row_height(ri) > s && y < s + v);
+        let Some(tab) = g.tabs.iter().enumerate().position(|(i, t)| !t.loaded && !t.failed && in_view(start + i)) else { return };
+        let set = g.tabs[tab].set.clone();
+        if let Some(g) = self.home.head.grids.get_mut(&service) {
+            g.busy = true;
+        }
+        self.log(now, format!("page={} grid tab={tab} ask", kind.name()));
+        self.send(Job::GridSet { service, kind, tab, set, after: None }, false);
+    }
+
+    /// A row that is a tab moved sideways (`maybe_more`): ask for its next batch with `after`
+    /// when fewer than 2 screens of cards are right of the view (REQ-UX-090 (4)).
+    pub(crate) fn grid_tab_more(&mut self, ri: usize, now: Instant) {
+        let Some(kind) = self.nav.tab else { return };
+        let Some(service) = self.home.rows.get(ri).map(|r| r.service) else { return };
+        let Some(tab) = ri.checked_sub(self.rows_of(service).start) else { return };
+        let (vc, left, len) = (self.home.vis_cols.max(1), self.home.rows[ri].left, self.home.rows[ri].row.items.len());
+        let Some(g) = self.home.head.grids.get_mut(&service) else { return };
+        let Some(t) = g.tabs.get(tab).filter(|t| t.loaded && t.more) else { return };
+        if g.busy || !crate::browse::prefetch(left, vc, len, true, false) {
+            return;
+        }
+        let (set, after) = (t.set.clone(), t.next.clone());
+        g.busy = true;
+        self.log(now, format!("page={} grid more tab={tab}", kind.name()));
+        self.send(Job::GridSet { service, kind, tab, set, after }, false);
     }
 
     /// The tab bar moved to `x` points (wheel, buttons).
@@ -725,5 +872,184 @@ mod tests {
         assert!(scroll > 0.0);
         m.back(t);
         assert_eq!((m.page(), m.nav.tab, grid(&m).sel, m.home.focus, m.home.scroll), (PageKind::Home, Some(NavPage::Movies), 1, r, scroll));
+    }
+
+    // ---- the merged pages (UX-MERGED-PAGES, REQ-MSV-075) ----
+
+    /// The page `kind` in merged mode, with a view `view_h` points high (None: the window of the
+    /// model). The requests of the page are in `m.out`.
+    fn open_merged(kind: NavPage, view_h: Option<f32>) -> (Model, Sources, Instant) {
+        let srcs = sources();
+        let t = Instant::now();
+        let services: Vec<ServiceId> = srcs.keys().copied().collect();
+        let mut m = Model::new(&services, t);
+        m.view_mode = crate::browse_settings::ViewMode::Merged;
+        for (s, src) in &srcs {
+            m.set_pages(*s, src.pages());
+        }
+        settle(&mut m, &srcs, t);
+        m.open_page(kind, t);
+        if let Some(v) = view_h {
+            m.home.view_h = v;
+        }
+        (m, srcs, t)
+    }
+
+    /// Run the jobs of `m.out` and the frame check, until nothing is left. Returns the `set` jobs.
+    fn run(m: &mut Model, srcs: &Sources, t: Instant) -> Vec<Job> {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            m.grid_check(t);
+            m.feed_check(t);
+            let jobs = settle(m, srcs, t);
+            if jobs.is_empty() {
+                break;
+            }
+            seen.extend(jobs);
+        }
+        seen
+    }
+
+    /// The services of the rows in the order of the screen.
+    fn order(m: &Model) -> Vec<(ServiceId, String)> {
+        m.row_order().into_iter().map(|r| (m.home.rows[r].service, m.home.rows[r].row.name.clone())).collect()
+    }
+
+    /// REQ-MSV-075 (1), (2), (3): Netflix row, Disney+ tab, Netflix row, ... with the names of
+    /// the tabs; no tab bar, no service title for the Disney+ rows; one `set` for the tab in view.
+    #[test]
+    fn merged_page_has_rows_in_turn_and_asks_for_the_tabs_in_view() {
+        let (mut m, srcs, t) = open_merged(NavPage::Movies, None);
+        let jobs = run(&mut m, &srcs, t);
+        assert!(m.merged_pages());
+        let o = order(&m);
+        assert_eq!(o[0].0, ServiceId::Netflix);
+        assert_eq!(o[1], (ServiceId::Disney, grid(&m).tabs[0].name.clone()));
+        assert_eq!(o[2].0, ServiceId::Netflix);
+        assert_eq!(o[3], (ServiceId::Disney, grid(&m).tabs[1].name.clone()));
+        let lay = crate::browse::home_layout(&m);
+        assert!(!lay.iter().any(|(l, _)| matches!(l, Line::Tabs(_))), "no tab bar");
+        assert!(lay.iter().filter(|(l, _)| matches!(l, Line::Title(_))).count() <= 1, "one heading");
+        assert_eq!(m.rows_of(ServiceId::Disney).len(), 3, "one row for each tab");
+        // The Disney+ row of the first tab (2nd) is in view, the second tab's (4th) is not.
+        assert_eq!(sets(&jobs), [(0, false)], "{jobs:?}");
+        assert_eq!(m.home.rows[m.rows_of(ServiceId::Disney).start].row.items.len(), 31);
+        assert!(m.tab_row_note(m.rows_of(ServiceId::Disney).start + 1).is_some_and(|n| n.contains("載入中")));
+        assert!(m.logs.iter().any(|l| l.starts_with("[ui] merged page page=movies netflix=") && l.contains("disney=3")), "{:?}", m.logs);
+    }
+
+    /// REQ-MSV-075 (3): the page scrolled down: each tab asks when its row comes in view.
+    #[test]
+    fn merged_page_asks_for_each_tab_when_its_row_comes_into_view() {
+        let (mut m, srcs, t) = open_merged(NavPage::Movies, None);
+        run(&mut m, &srcs, t);
+        let mut asked = Vec::new();
+        for ri in m.row_order() {
+            let y = crate::browse::home_layout(&m).into_iter().find(|&(l, _)| l == Line::Row(ri)).unwrap().1;
+            m.scroll_to(y);
+            asked.extend(sets(&run(&mut m, &srcs, t)));
+        }
+        assert_eq!(asked, [(1, false), (2, false)], "each tab once, in the order of the screen");
+        assert!(grid(&m).tabs.iter().all(|t| t.loaded));
+        assert_eq!(m.tab_row_note(m.rows_of(ServiceId::Disney).start + 2), Some(grid(&m).empty.as_str()));
+    }
+
+    /// REQ-MSV-075 (4): the Disney+ row moved to its end: a `set` with `after`; the new cards are
+    /// at the end and the cards shown stay.
+    #[test]
+    fn merged_row_right_end_asks_with_after() {
+        let (mut m, srcs, t) = open_merged(NavPage::Movies, Some(5000.0));
+        run(&mut m, &srcs, t);
+        let ri = m.rows_of(ServiceId::Disney).start + 1;
+        assert_eq!(m.home.rows[ri].row.items.len(), 48);
+        let first: Vec<String> = m.home.rows[ri].row.items.iter().map(|c| c.id.clone()).collect();
+        m.home.focus = ri;
+        m.home.rows[ri].col = 47;
+        m.home.rows[ri].left = 43;
+        m.maybe_more(ri, t);
+        let jobs = settle(&mut m, &srcs, t);
+        assert_eq!(sets(&jobs), [(1, true)]);
+        let now: Vec<String> = m.home.rows[ri].row.items.iter().map(|c| c.id.clone()).collect();
+        assert_eq!((now.len(), &now[..48]), (96, &first[..]));
+        assert_eq!((m.home.rows[ri].col, m.home.focus), (47, ri), "focus stays");
+        // Not at the end: no request.
+        m.home.rows[ri].left = 0;
+        m.maybe_more(ri, t);
+        assert!(m.out.is_empty());
+    }
+
+    /// Up and Down follow the screen: Netflix row, Disney+ row, Netflix row.
+    #[test]
+    fn merged_page_keys_follow_the_screen() {
+        let (mut m, srcs, t) = open_merged(NavPage::Shows, None);
+        run(&mut m, &srcs, t);
+        let o = m.row_order();
+        m.home.focus = o[0];
+        for want in &o[1..5] {
+            m.move_focus(crate::browse::Dir::Down, t);
+            assert_eq!(m.home.focus, *want);
+        }
+        m.move_focus(crate::browse::Dir::Up, t);
+        assert_eq!(m.home.focus, o[3]);
+        assert_eq!(m.first_row(), o[0]);
+    }
+
+    /// A tab that fails keeps its note and is not asked for again; the other tabs work.
+    #[test]
+    fn merged_failed_tab_is_not_asked_again() {
+        let (mut m, srcs, t) = open_merged(NavPage::Movies, None);
+        m.grid_check(t);
+        for (job, pgen) in std::mem::take(&mut m.out) {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        m.grid_check(t);
+        let (job, pgen) = m.out.remove(0);
+        assert!(matches!(job, Job::GridSet { tab: 0, .. }));
+        m.apply(Done { job, pgen, reply: crate::browse::Reply::GridSet(Err(PageError::Failed(crate::catalog::CatalogError::Network))) }, t);
+        assert!(grid(&m).tabs[0].failed);
+        assert_eq!(m.tab_row_note(m.rows_of(ServiceId::Disney).start), Some("載入失敗"));
+        m.grid_check(t);
+        assert!(m.out.is_empty(), "{:?}", m.out);
+        assert!(!m.failed(), "not a failed page");
+    }
+
+    /// REQ-MSV-075 (6): the mode changes on the page: the layout changes, the cards read stay, and
+    /// the split page shows the first tab. No request for a tab read.
+    #[test]
+    fn switching_the_mode_keeps_the_cards() {
+        let (mut m, srcs, t) = open_merged(NavPage::Movies, None);
+        run(&mut m, &srcs, t);
+        assert!(m.switch_items().is_none(), "no switch in the merged page");
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        assert!(m.switch_items().is_some());
+        m.switch_to(ServiceId::Disney, t);
+        let jobs = run(&mut m, &srcs, t);
+        assert!(sets(&jobs).is_empty() && !jobs.iter().any(|j| matches!(j, Job::Page { .. })), "{jobs:?}");
+        assert!(!grid(&m).merged);
+        assert_eq!(cards(&m), 31);
+        assert!(crate::browse::home_layout(&m).iter().any(|(l, _)| matches!(l, Line::Tabs(_))));
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        let jobs = run(&mut m, &srcs, t);
+        assert!(sets(&jobs).is_empty() && !jobs.iter().any(|j| matches!(j, Job::Page { .. })), "{jobs:?}");
+        assert!(grid(&m).merged);
+        assert_eq!(m.home.rows[m.rows_of(ServiceId::Disney).start].row.items.len(), 31);
+        assert_eq!(m.row_order().len(), m.home.rows.len());
+    }
+
+    /// One service: the page is the same in both modes.
+    #[test]
+    fn merged_mode_with_one_service_is_the_split_page() {
+        let srcs = sources();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Disney], t);
+        m.view_mode = crate::browse_settings::ViewMode::Merged;
+        m.set_pages(ServiceId::Disney, srcs[&ServiceId::Disney].pages());
+        settle(&mut m, &srcs, t);
+        m.open_page(NavPage::Movies, t);
+        settle(&mut m, &srcs, t);
+        assert!(!m.merged_pages());
+        assert!(!grid(&m).merged);
+        assert_eq!(cards(&m), 31);
     }
 }

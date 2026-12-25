@@ -91,7 +91,7 @@ lead 保留的工作：
    - 工具：`tools/nflease.py`、`tools/hooks/`。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
-6. 判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
+6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
 7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
 
@@ -208,6 +208,10 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
    - `gh pr list`
    - 自己的 KICKOFF 檔
 3. lead 的 `wt/lead-build/restart-tabs.sh` 改由 coordinator 依 `tasks/inflight.md` 維護。
+4. 看門狗（決定 205）：`tools/patrol.py --act` 由 systemd user timer 每 5 分鐘執行。條件成立而且負責的 pane 閒置時，prompt 那個角色。表與存活檢查見 `wt/lead-build/td-autoflow-watchdog.md` 第 3、4 節。
+   - 看門狗合併前：coordinator 收到常駐角色的 idle 事件時，照同一張表手動檢查 1 次。
+   - 看門狗通知 lead 的停滯告警，lead 處理不了時才通知使用者。
+5. session 重啟後：看門狗發現 swe 的 issue 是 `status:in-progress` 而 pane 閒置時，prompt 它接續。常駐角色由看門狗表上的條件叫醒。
 
 ## 8. 工具任務
 

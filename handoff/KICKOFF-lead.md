@@ -3581,3 +3581,22 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 4. 急件 DEF-RELEASE-YTBG：tar.gz 與 Arch artifact 沒有 `omniplay-ytbg`，正式版不能播 YouTube。CI 也沒有編譯 `ytbg` feature。修好後出 v0.20.1。出版驗收加 1 項：解開 tar.gz，用裡面的執行檔實際播 1 部 YouTube 影片。
 5. 急件 DEF-YT-HOME-EMPTY：browse 的 YouTube 首頁與訂閱 0 張卡片，播放清單 65 ms 就回 `failed=network`。先分辨「服務回空的」「解析失敗」「HTTP 錯誤」，log 只記狀態碼與 renderer 名稱。
 6. `handoff/closed-agents.md` 是各機器的本機檔，不 commit（#770）。
+
+**決定 208：3 個服務的登入一律改用專用瀏覽器設定檔，另做帳號中心（2026-12-25，使用者送出 UX-MOCKUP-LOGIN 表單）**
+
+1. 確認結果：`docs/design/confirmations/UX-MOCKUP-LOGIN-20261225-171304.json`（design-378 的 worktree，隨 designer 的 PR 進 main）。
+   - 方式 1（專用瀏覽器設定檔），Netflix、Disney+、YouTube 都用這個方式。
+   - 要另做帳號中心畫面（方式 5）。
+   - 沒有備註。
+2. 做法（技術段落 `wt/lead-build/login-profile.md`）：
+   - 共用模組 `src/login_browser.rs`。從 `disney_login_browser.rs` 抽出開瀏覽器與 CDP 的部分。
+   - 每個服務 1 個設定檔目錄：`~/.config/omniplay/<服務>/browser/`，權限 700。
+   - Linux 用 Chrome 或 Chromium，Windows 用 Edge。
+   - Netflix、YouTube 經 CDP 的 `Network.getCookies` 讀 cookie，只讀這個服務的網域，寫進現有的 cookie 檔。Disney+ 照舊用 PKCE 換 token。
+   - 過期時用同一個設定檔在背景開無視窗的瀏覽器更新。失敗才開登入失效畫面。
+3. 現有的貼上方式保留，當作沒有瀏覽器時的備用，不在畫面上提示。
+4. 硬界線不變：
+   - 帳密只在服務自己的登入頁輸入。
+   - User-Agent 是真的瀏覽器的值，omniplay 不改。
+   - cookie 與 token 不印出、不寫進 log。
+   - 開發與測試的 agent 不讀這些目錄。

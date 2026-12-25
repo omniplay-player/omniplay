@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | ready（急，本機最前面，lead 決定 205）。從 `origin/main` 開工。#675（home，同改 `tools/issue.py`）後合併的一方解衝突 | #745 | — |
+| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main）。#675（home，同改 `tools/issue.py`）後合併的一方解衝突 | #745 | — |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |

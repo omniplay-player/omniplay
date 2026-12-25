@@ -127,7 +127,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
 | 本機 | （已關） | swe-405 | DSN-LOGIN-REFRESH | #828 | #842 | r842 2 項已修（head c5c65579），待 platform 重審 | 61802a40-4fe9-478b-8769-bf081c4dd970 |
 | 本機 | （已關） | swe-406 | Y-ANON | #803 | #844 | 已開 PR，待 platform 審查；「登入」按鈕只能用滑鼠（鍵盤要改 browse.rs，超出 Scope）；首頁無推薦時焦點先到搜尋頁、按 Esc 才看到熱門卡片，待 lead 確認；qa 待用無 cookie 的 HOME 實測；#798、#835 同檔等本列 PASS | e378af7c-719f-4d29-92eb-9612963e9a8c |
-| 本機 | w1A:p15E | swe-407 | TD-LOGIN-LASTOK | #835 | — | 開工中（cargo，低優先，origin/main；只有 Netflix 與 Disney+） | e33d0c58-069a-43b2-903c-cc46a1678f48 |
+| 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

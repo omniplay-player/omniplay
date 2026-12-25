@@ -66,9 +66,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
 | 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | PR #723 審查中（design-345 已交 PR）。0.21.0，切線後排 #716、#718、#713 之後合併 | #721 | #716、#718 PASS |
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
-| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#720（DEF-YTBG-BINDINGS，第 2 輪修改中）PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS` 建，再 merge `origin/Y-CATALOG-NEXT`（#718 已 PASS；開工分支等 lead 確認）。加做 ETXTBSY 還原。0.21.0 | #717 | DEF-YTBG-BINDINGS PASS |
-| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 更新為 6c69c8b6（第 3 輪第 1～4 點），審查中。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
-| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | 進行中（swe-346，cargo，基底 origin/DEF-YTBG-BINDINGS 6c69c8b6，急）。風險高。0.21.0，合併接 #720 之後 | #722 | #720 第 3 輪 push |
+| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | ready：worktree 從 `origin/DEF-YTBG-BINDINGS` 建，再 `git merge origin/Y-CATALOG-NEXT`（#718、#720 PASS，決定 186）。其他衝突先問 lead。0.21.0 | #717 | #718、#720 PASS |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 review PASS（head 6c69c8b6）。0.21.0，切線後排 #713 之後合併。qa 等 #724 | #719 | Y-PLAY-WIRE（PASS） |
+| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 審查中（swe-346 已交 PR，風險高，lead 寫審查重點）。0.21.0，切線後排 #720 之後合併 | #722 | #720 第 3 輪 push |
 | 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
@@ -146,3 +146,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：#718 PASS。Y-UI-WATCH #721 ready（design，本機 cargo）。Y-CLIENT-INFO 只剩等 #720 PASS 與 lead 確認開工分支。
 2026-12-25 pm（決定 200）：第 66 列 Y-JSC-EJS #722（急，需 lead，技術段落已寫）。#720 push 第 3 輪第 1～4 點後就派，排在所有本機 cargo 之前。
 2026-12-25 pm（決定 201）：第 67 列 Y-JSC-ISOLATE（需 lead），YT-FIRST 播出後才排。Y-UI-WATCH PR #723 審查中。
+2026-12-25 pm：#720 PASS，#724 審查中。Y-CLIENT-INFO #717 ready（本機 cargo，worktree 從 origin/DEF-YTBG-BINDINGS 建，再 merge origin/Y-CATALOG-NEXT）。

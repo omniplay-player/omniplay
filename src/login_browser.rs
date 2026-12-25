@@ -358,17 +358,65 @@ pub fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
     a
 }
 
-/// True while a browser holds the profile (`SingletonLock` on Linux, `lockfile` on Windows).
+/// True while a browser holds the profile.
+/// Unix: `SingletonLock` is a symlink to `<host>-<pid>`. It is stale (a crashed browser left it)
+/// when the host is this host and the pid is gone. Windows: a running browser keeps `lockfile`
+/// open, so a `lockfile` that can be removed is stale.
 pub fn is_locked(profile: &Path) -> bool {
-    ["SingletonLock", "lockfile"].iter().any(|n| profile.join(n).symlink_metadata().is_ok())
+    #[cfg(unix)]
+    {
+        let lock = profile.join("SingletonLock");
+        match std::fs::read_link(&lock) {
+            Ok(target) => !stale_singleton(&target.to_string_lossy()),
+            // Not a symlink (or not readable): locked when the entry exists.
+            Err(_) => lock.symlink_metadata().is_ok(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let lock = profile.join("lockfile");
+        lock.symlink_metadata().is_ok() && std::fs::remove_file(&lock).is_err()
+    }
+}
+
+/// `target` is `<host>-<pid>` of this host and `pid` does not exist.
+#[cfg(unix)]
+fn stale_singleton(target: &str) -> bool {
+    let Some((host, pid)) = target.rsplit_once('-') else { return false };
+    let Ok(pid) = pid.parse::<i32>() else { return false };
+    if pid <= 0 || host != this_host() {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    let r = unsafe { libc::kill(pid, 0) };
+    r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(unix)]
+fn this_host() -> String {
+    let mut b = [0u8; 256];
+    // SAFETY: `gethostname` writes at most `b.len()` bytes.
+    if unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len()) } != 0 {
+        return String::new();
+    }
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
 }
 
 /// Wait until no browser holds the profile. Error after `max`; no second browser is started.
+/// After 1 s of waiting, tell the user once (stderr, no value of the profile).
 pub fn wait_unlocked(profile: &Path, max: Duration, poll: Duration) -> Result<()> {
-    let end = Instant::now() + max;
+    let start = Instant::now();
+    let mut told = false;
     while is_locked(profile) {
-        if Instant::now() >= end {
+        let waited = start.elapsed();
+        if waited >= max {
             bail!("the login browser profile is in use by another browser");
+        }
+        if !told && waited >= Duration::from_secs(1) {
+            told = true;
+            eprintln!("這個服務的登入瀏覽器已經開著，等它關閉");
+            eprintln!("[login] browser step=wait-lock");
         }
         std::thread::sleep(poll);
     }
@@ -518,6 +566,7 @@ mod tests {
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://other.test/"]})).is_err());
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://example.test/", "https://other.test/"]})).is_err());
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://notexample.test/"]})).is_err());
+        assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://evil-example.test/"]})).is_err());
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://example.test.evil.test/"]})).is_err());
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["https://evil.test/example.test"]})).is_err());
         assert!(call(&mut g, GET_COOKIES, json!({"urls": ["http://example.test/"]})).is_err());
@@ -562,23 +611,81 @@ mod tests {
         }
     }
 
-    /// 5: a lock file makes `wait_unlocked` wait, then fail; a removed lock ends the wait.
+    /// Make the profile look locked by a browser.
+    fn lock(d: &Path, unix_target: &str) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(unix_target, d.join("SingletonLock")).unwrap();
+        #[cfg(not(unix))]
+        {
+            let _ = unix_target;
+            // A held `lockfile`: keep it open (no delete share) in the test thread is not portable;
+            // an existing file that cannot be removed is the Windows case. Not tested here.
+        }
+    }
+
+    fn unlock(d: &Path) {
+        #[cfg(unix)]
+        std::fs::remove_file(d.join("SingletonLock")).unwrap();
+        #[cfg(not(unix))]
+        let _ = d;
+    }
+
+    /// 5: a lock of a live browser makes `wait_unlocked` wait, then fail; removing it ends the wait.
+    #[cfg(unix)]
     #[test]
     fn lock_wait() {
         let d = temp("lock");
         wait_unlocked(&d, Duration::from_millis(50), Duration::from_millis(5)).unwrap();
-        std::fs::write(d.join("lockfile"), b"").unwrap();
+        // This process is alive: a valid lock.
+        lock(&d, &format!("{}-{}", this_host(), std::process::id()));
+        assert!(is_locked(&d));
         let t = Instant::now();
         assert!(wait_unlocked(&d, Duration::from_millis(100), Duration::from_millis(10)).is_err());
         assert!(t.elapsed() >= Duration::from_millis(100));
-        let l = d.join("lockfile");
+        let d2 = d.clone();
         let h = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            std::fs::remove_file(l).unwrap();
+            unlock(&d2);
         });
         wait_unlocked(&d, Duration::from_secs(5), Duration::from_millis(10)).unwrap();
         h.join().unwrap();
         assert_eq!(LOCK_WAIT, Duration::from_secs(30));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A lock left by a crashed browser (this host, pid gone) does not make anyone wait.
+    #[cfg(unix)]
+    #[test]
+    fn stale_lock_does_not_wait() {
+        let d = temp("stale");
+        // pid 2^22 + 1 is above the Linux default pid_max range of a live process here.
+        let mut dead = 4_194_305i32;
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(dead, 0) } == 0 {
+            dead += 1;
+        }
+        lock(&d, &format!("{}-{dead}", this_host()));
+        assert!(!is_locked(&d));
+        let t = Instant::now();
+        wait_unlocked(&d, Duration::from_secs(5), Duration::from_millis(10)).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(1));
+        // Another host cannot be checked: still locked.
+        unlock(&d);
+        lock(&d, &format!("{}-other-1", this_host()));
+        assert!(is_locked(&d));
+        unlock(&d);
+        lock(&d, "some-other-host-1");
+        assert!(is_locked(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows: a `lockfile` that cannot be removed means a running browser; a free one is stale.
+    #[cfg(windows)]
+    #[test]
+    fn lockfile_stale_when_removable() {
+        let d = temp("winlock");
+        std::fs::write(d.join("lockfile"), b"").unwrap();
+        assert!(!is_locked(&d));
         let _ = std::fs::remove_dir_all(&d);
     }
 

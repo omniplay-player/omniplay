@@ -9,6 +9,8 @@ pub const SUB_BG_OPACITY: &str = "SUB_BG_OPACITY";
 pub const SUB_LANG: &str = "SUB_LANG";
 /// `1`: no audio output (monotonic clock).
 pub const NO_AUDIO: &str = "NO_AUDIO";
+/// `1`: play the YouTube pre-roll ads (Y-ADS-PLAY 2a; goes away with 2b).
+pub const YT_ADS: &str = "YT_ADS";
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

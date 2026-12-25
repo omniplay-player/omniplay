@@ -290,7 +290,7 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
         user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
-    Ok(Session { engine, view, cfg, report: Some(report) })
+    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and
@@ -338,6 +338,7 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
     } else {
         let r = Retry { id: movie_id, restart, finish, set_stopper: Box::new(signal::set_stopper), interrupted: signal::interrupted,
             failed: Box::new(move |m| *lf.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.to_string())),
+            next_stage: None,
         };
         ui::run_retry(first, since, r)
     };

@@ -28,6 +28,9 @@ pub fn opener() -> Opener {
             cookies_file: crate::youtube_login::cookies_file(),
             cache_dir: youtube_play::default_cache_dir(),
             max_height: None,
+            // The ad stages are started by the command yt-play only (Y-ADS-PLAY 2a): the browse window
+            // does not start them, so a video with ads stops here as before (REQ-YT-028).
+            ads: false,
             log: youtube_play::log_stderr,
         };
         // The error text is the message for the user (`youtube_play::Error` Display).

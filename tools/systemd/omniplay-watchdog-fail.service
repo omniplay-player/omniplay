@@ -3,4 +3,5 @@ Description=Tell lead that the omniplay watchdog failed
 
 [Service]
 Type=oneshot
+Environment=HERDR_SOCKET_PATH=%h/.config/herdr/sessions/alpha/herdr.sock
 ExecStart=%h/.local/bin/herdr agent prompt w1A:pAT "看門狗 omniplay-watchdog.service 失敗。請執行 systemctl --user status omniplay-watchdog.service 與 journalctl --user -u omniplay-watchdog.service"

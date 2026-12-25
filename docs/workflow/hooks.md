@@ -100,10 +100,11 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 0. 使用者要求 home 暫停時，先執行 `mkdir -p ~/.cache/omniplay/watchdog` 與 `touch ~/.cache/omniplay/watchdog/paused-home`。使用者說 home 可以恢復時，再刪除這個檔。
 1. 執行 `mkdir -p ~/.config/systemd/user`。
 2. 對 `tools/systemd/` 的 3 個檔各執行 `ln -sf <主 tree 絕對路徑>/tools/systemd/<檔> ~/.config/systemd/user/<檔>`。
-3. 執行 `systemctl --user daemon-reload`。
-4. 執行 `systemctl --user enable --now omniplay-watchdog.timer`。
-5. 執行 `systemctl --user list-timers`，確認看得到 `omniplay-watchdog.timer`。
-6. 執行 `systemctl --user start omniplay-watchdog.service`，確認 `~/.cache/omniplay/watchdog/heartbeat` 的時間更新。
+3. 確認 2 個 service 檔都有 `Environment=HERDR_SOCKET_PATH=%h/.config/herdr/sessions/alpha/herdr.sock`。沒有這行，herdr 會連到預設的 session，看不到 `w1A` 的 pane。herdr 的 session 名稱不是 `alpha` 時，改 `omniplay-watchdog.service` 與 `omniplay-watchdog-fail.service` 這 2 個檔的這一行。
+4. 執行 `systemctl --user daemon-reload`。
+5. 執行 `systemctl --user enable --now omniplay-watchdog.timer`。
+6. 執行 `systemctl --user list-timers`，確認看得到 `omniplay-watchdog.timer`。
+7. 執行 `systemctl --user start omniplay-watchdog.service`，確認 `~/.cache/omniplay/watchdog/heartbeat` 的時間更新。
 
 失敗通知的測試：
 

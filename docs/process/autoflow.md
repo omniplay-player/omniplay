@@ -92,7 +92,7 @@ lead 保留的工作：
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
-7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
+7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`，各機器的本機檔，不 commit）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
 
 ### 4.0 待審佇列與審查名額（決定 202）
@@ -170,7 +170,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 1. 審查 tab：判定送出後立刻關（platform）。
 2. swe、design tab：開 PR 後就關（作者的最後 1 步是 `issue.py pr`，之後由 coordinator 或 win-lead 關）。worktree 保留，coordinator 同時刪掉它的 `target/`（決定 185）。
 3. 退回修正時，用 `--resume` 開回原本的 tab。
-4. 關 tab 一律用 `tools/agent_close.py`。沒有 agent 名稱時，先把 session id 記進 `handoff/closed-agents.md`，再用精確的 tab id 關。
+4. 關 tab 一律用 `tools/agent_close.py`。沒有 agent 名稱時，先把 session id 記進 `handoff/closed-agents.md`（本機檔，不 commit），再用精確的 tab id 關。
 
 ## 6. 租約
 

@@ -49,7 +49,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830）。design 部分 PR #836 審查中 | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
-| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | ready（cargo，從 `origin/Y-ANON` d54a6fb5 開工，決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198）。第 119、135 列和本列同改 `youtube_play.rs`，排在本列之後 | #798 | — |
+| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | 已開工（swe-410，cargo，基底 `origin/Y-ANON` d54a6fb5，決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198）。第 119、135 列和本列同改 `youtube_play.rs`，排在本列之後 | #798 | — |
 | 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_play.rs` 的 `prepare()`（檔案由 lead 確認） | blocked（一般優先，需 lead）：等 lead 在 #850 寫技術段落。和第 99 列同改 `youtube_play.rs`，排在它之後 | #850 | lead 技術段落、第 99 列 |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
@@ -324,3 +324,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 676eff2e）：第 125 列 DSN-LOGIN-REFRESH qa PASS，判 Done。
 2026-12-25 pm（platform-merge face570d）：#832 DEF-YT-SEARCH-IME 合併（c9e0755a），等 lead 判定。TD-LINUX-PKG 驗收 3 已確認，判 Done。
 2026-12-25 pm（platform `platform-844-pm.md`）：PR #844 Y-ANON PASS。第 99 列 #798 改成 ready，從 `origin/Y-ANON` 開工。review 建議的後續開成第 135 列 TD-YT-PLAY-DEAD #850（需 lead）。
+2026-12-25 pm：第 99 列 #798 派 swe-410（cargo，基底 origin/Y-ANON）。

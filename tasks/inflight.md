@@ -121,7 +121,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-399 | Y-ADS-REQ | #829 | #831 | 已開 PR，待 platform 審查（youtube_media 30 個過）；驗收 4 待 qa 用 OMNIPLAY_YT_ADS=1 重跑；和 #830 同改 youtube_media.rs，後合併者先合併 main | 1d4b071a-95f2-46f2-92f9-8386f4ee1af5 |
 | 本機 | （已關） | swe-398 | Y-QUALITY-MENU（swe 部分） | #782 | #830 | 接線已補（head 24c87aa8），待 platform 審查；多動 media.rs、trailer.rs、bin/omniplay/commands/*.rs（只加 quality: None 或讓 ui.rs 呼叫 reload_video） | 41d19eb1-faa4-4c6c-88b0-e8928c0f3816 |
 | 本機 | （已關） | design-400 | UX-ACCOUNT-HUB | #819 | #834 | windows clippy 已修（只改 cfg，head fb3b2539；browse_accounts 10 個過），待 CI 與 platform 重審 | e433baa1-71d1-436b-894c-51000646b7cf |
-| 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已開 PR，待 platform 審查（依賴 #830）；選單畫面與換畫質實測留給 qa | 35c1bffd-540c-4906-845c-d90b1d04bcca |
+| 本機 | w1A:p16D | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 和 main 衝突（ui.rs，#849），--resume 合併 main 中（舊 head 83817af7） | 35c1bffd-540c-4906-845c-d90b1d04bcca |
 | 本機 | （已關） | swe-402 | DEF-PATROL-PANE-GONE | #837 | #838 | 已開 PR，待 platform 審查；驗收 4（合併後 1 小時內 watchdog 無新 Failed）合併後確認 | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
 | 本機 | （已關） | swe-403 | DOC-YT-LOGIN-USAGE | #823 | #839 | 已開 PR，待 platform 審查；文件第 146 行 omniplay --help 範例輸出未核對（超出範圍） | e1df4c93-aebe-40e7-92ed-9e18e8caa55a |
 | 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |

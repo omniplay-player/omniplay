@@ -115,7 +115,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-392 | Y-LOGIN-BROWSER | #816 | #820 | r820 2 項已修（head 46807e3a），待 platform 重審；Catalog::logged_out() 無單元測試（測試設施在 youtube_catalog.rs，超出 Scope） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
 | 本機 | （已關） | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | 已合併 main（head 79b4d0b4，login 測試 2 個過；合併後未重跑 clippy），待 CI 與 platform 重審 | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
 | 本機 | （已關） | swe-394 | DSN-LOGIN-PROFILE | #818 | #827 | r827 2 項已修（head ddbe7f23；clippy 無警告、disney_login_browser 22 個過），待 platform 重審；DSN-LOGIN-REFRESH 另開（前提 #817，交 pm） | 3209482a-045c-42d5-87dc-af08fc92fb00 |
-| 本機 | w1A:p158 | design-385 | DEF-YT-SEARCH-IME | #825 | #832 | 內容衝突退回（platform-merge），--resume 合併 main 中（舊 head 1fb1c9c0，見 #825 留言） | c713ae89-776a-48e4-937c-eb177f79ae6c |
+| 本機 | （已關） | design-385 | DEF-YT-SEARCH-IME | #825 | #832 | 已合併 main（head af076d2d），待 platform 重審 | c713ae89-776a-48e4-937c-eb177f79ae6c |
 | 本機 | （已關） | swe-396 | DEF-PATROL-TEST | #822 | — | pm 關閉 issue（不用改），tab 已關、無改動 | 36cca868-ba0c-4fc2-ab27-9ad159c0ebe4 |
 | 本機 | （已關） | swe-397 | TD-FMT-CLEANUP | #824 | #826 | 已開 PR，待 platform 審查 | 6708e430-315d-4957-a705-fff0f4c1f66a |
 | 本機 | （已關） | swe-399 | Y-ADS-REQ | #829 | #831 | 已開 PR，待 platform 審查（youtube_media 30 個過）；驗收 4 待 qa 用 OMNIPLAY_YT_ADS=1 重跑；和 #830 同改 youtube_media.rs，後合併者先合併 main | 1d4b071a-95f2-46f2-92f9-8386f4ee1af5 |

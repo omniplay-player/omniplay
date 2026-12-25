@@ -124,7 +124,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已開 PR，待 platform 審查（依賴 #830）；選單畫面與換畫質實測留給 qa | 35c1bffd-540c-4906-845c-d90b1d04bcca |
 | 本機 | （已關） | swe-402 | DEF-PATROL-PANE-GONE | #837 | #838 | 已開 PR，待 platform 審查；驗收 4（合併後 1 小時內 watchdog 無新 Failed）合併後確認 | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
 | 本機 | （已關） | swe-403 | DOC-YT-LOGIN-USAGE | #823 | #839 | 已開 PR，待 platform 審查；文件第 146 行 omniplay --help 範例輸出未核對（超出範圍） | e1df4c93-aebe-40e7-92ed-9e18e8caa55a |
-| 本機 | w1A:p15A | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | — | 開工中（py，origin/main） | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
+| 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

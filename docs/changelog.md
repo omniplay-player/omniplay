@@ -2,6 +2,38 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.20.1
+
+修正 v0.20.0 的 Linux 版不能播 YouTube 的問題：tar.gz 少了 `omniplay-ytbg`。
+
+### Linux
+
+- tar.gz 加入 `omniplay-ytbg`。`install.sh` 把它裝在 `omniplay` 旁邊，重複執行的結果相同。Arch Linux 的 CI 產物也加入這個檔（DEF-RELEASE-YTBG）。
+- README 寫明執行時要有 WebKitGTK 4.1（DEF-RELEASE-YTBG）。
+
+### YouTube
+
+- 廣告：播放器把 SABR 的 context 回送給服務。廣告階段停住時，整個播放失敗，不停在等待的狀態。log 寫廣告停止的原因（DEF-YT-ADS-SABR-CTX）。有實際廣告的影片照舊停止，不播正片。
+- log 記錄求解子行程的開始與結束（Y-JSC-WORKER-LOG）。
+
+### 開發工具
+
+- 看門狗：ready 的任務少於空的名額時提醒 pm。只認畫面最後 15 行中獨立的 `/login` 提示（TD-WATCHDOG-READY、DEF-PATROL-LOGIN-RE）。
+- 修正 2 組不穩定的測試（DEF-FLAKY-YT-TESTS、DEF-FLAKY-DSN-WAIT）。
+
+### 已知問題
+
+- YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
+- Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Windows 版的 v0.20.0 修正由 win-lead 實機驗收。home 暫停中，恢復後做。
+- 出版後 qa 用 tar.gz 實測 YouTube 播放（`docs/workflow/release.md` 的「出版驗收」）。
+
 ## v0.20.0
 
 可以看 YouTube：選片畫面、播放頁、播放與字幕（免費帳號）。選片畫面加合併模式，可以把 Netflix 與 Disney+ 合在一起看。Windows 版有選片畫面、打包、自動更新與 Netflix 登入。GitHub Release 從這一版起附 Windows 與 Linux 的檔案。

@@ -1365,11 +1365,23 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/youtube")
     }
 
+    /// A new directory on each call: tests that run in parallel can use the same tag.
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("omniplay-yplay-{}-{tag}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("omniplay-yplay-{}-{n}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn tmp_gives_a_new_directory_for_the_same_tag() {
+        let (a, b) = (tmp("same"), tmp("same"));
+        assert_ne!(a, b);
+        assert!(a.is_dir() && b.is_dir());
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     fn fmt_json(itag: u32, mime: &str, h: u32, br: u64) -> Value {

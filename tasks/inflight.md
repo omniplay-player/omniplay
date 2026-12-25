@@ -133,7 +133,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p150 | swe-410 | Y-RESUME | #798 | #851 | review FAIL（進度條紅色改中性色），--resume 修正中（舊 head 1ce85826） | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | 本機 | （已關） | swe-411 | TD-LOGIN-LASTOK-YT | #843 | #852 | 已開 PR，待 platform 審查 | d95c2a28-4a17-4645-b25c-53319d40ee7f |
 | 本機 | （已關） | swe-412 | TD-YT-REQ-UNIFY | #810 | #853 | 已開 PR，待 platform 審查；和 #851 同改 youtube_play.rs，後合併者先合併 main | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
-| 本機 | w1A:p15X | swe-413 | Y-ADS-REQ3 | #854 | — | 開工中（cargo，高優先，決定 215，origin/main） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
+| 本機 | （已關） | swe-413 | Y-ADS-REQ3 | #854 | #855 | 已開 PR，待 platform 審查；驗收 5 待 qa 合併後用 OMNIPLAY_YT_ADS=1 播 3 部（廣告格式、正片不再是 278、abr caps 與本機相符） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

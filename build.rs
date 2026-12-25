@@ -53,7 +53,7 @@ fn main() {
         .header("ffi/av.h")
         .header_contents("avfilter.h", "#include <libavfilter/avfilter.h>\n#include <libavfilter/buffersrc.h>\n#include <libavfilter/buffersink.h>\n")
         .allowlist_function("avcodec_(find_decoder|find_decoder_by_name|alloc_context3|open2|send_packet|receive_frame|free_context|flush_buffers)")
-        .allowlist_function("av_(packet_alloc|packet_free|packet_unref|frame_alloc|frame_free|frame_unref|frame_get_buffer|malloc|mallocz|strerror|channel_layout_default|channel_layout_uninit)")
+        .allowlist_function("av_(get_pix_fmt_name|packet_alloc|packet_free|packet_unref|frame_alloc|frame_free|frame_unref|frame_get_buffer|malloc|mallocz|strerror|channel_layout_default|channel_layout_uninit)")
         .allowlist_function("avfilter_(graph_alloc|graph_free|get_by_name|graph_create_filter|link|graph_config)")
         .allowlist_function("av_buffersrc_add_frame_flags|av_buffersink_get_frame")
         .allowlist_function("swr_(alloc_set_opts2|init|convert|free|get_out_samples)")

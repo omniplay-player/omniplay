@@ -465,6 +465,10 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
             }
         }
     }
+    if !info.av1c.is_empty() {
+        if info.av1c.len() < 4 { bail!("av1C too short ({} bytes)", info.av1c.len()); }
+        if info.crypto.is_some() { bail!("加密的 AV1 不支援"); }
+    }
     if info.avcc.is_empty() && info.av1c.is_empty() { bail!("no avcC or av1C (only H.264 and AV1 supported)"); }
     Ok(info)
 }
@@ -786,6 +790,29 @@ mod tests {
         b.extend([0x11; 16]);
         b.extend(tail);
         bx(b"schi", &bx(b"tenc", &b))
+    }
+
+    #[test]
+    fn av1_track_rules() {
+        let av01 = |ext: &[Vec<u8>]| {
+            let mut e = vec![0; 78];
+            e[24..26].copy_from_slice(&3840u16.to_be_bytes());
+            e[26..28].copy_from_slice(&2160u16.to_be_bytes());
+            e.extend(ext.concat());
+            e
+        };
+        let mdhd = [0u8; 24];
+        // A good av01 with a 4-byte av1C.
+        let good = moov_with(&mdhd, &bx(b"av01", &av01(&[bx(b"av1C", &[0x81, 0, 0, 0])])));
+        let vi = video_info(&good).unwrap();
+        assert_eq!((vi.width, vi.height, vi.av1c.len(), vi.avcc.len()), (3840, 2160, 4, 0));
+        // av1C shorter than 4 bytes.
+        assert!(video_info(&moov_with(&mdhd, &bx(b"av01", &av01(&[bx(b"av1C", &[0x81, 0, 0])])))).is_err());
+        // Encrypted AV1 (encv with frma av01): refused, never the H.264 CDM init.
+        let mut b = av01(&[bx(b"av1C", &[0x81, 0, 0, 0])]);
+        b.extend(bx(b"sinf", &[bx(b"frma", b"av01"), tenc(8, &[])].concat()));
+        let Err(e) = video_info(&moov_with(&mdhd, &bx(b"encv", &b))) else { panic!("encrypted AV1 accepted") };
+        assert!(format!("{e:#}").contains("加密的 AV1"), "{e:#}");
     }
 
     #[test]

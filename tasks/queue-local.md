@@ -7,6 +7,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
+| 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | ready（lead，排在第 100 列之後）：#778 已 PASS，從 `origin/TD-WATCHDOG-READY` 開工，#778 合併後從 `origin/main`（決定 186）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
 | 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。根因是 `lockupViewModel`（lead 在 #784 留言）。第 96 列等本列 PASS | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
 | 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | blocked：等 sa 的 REQ（決定 208，lead `login-profile.md`）。需 lead，先做 | 待開 | sa REQ |
@@ -16,7 +17,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 108 | UX-ACCOUNT-HUB | design | browse 設定的帳號中心畫面（design 定） | blocked：等 sa 的 REQ 與第 104 列。和第 105～107 列同時做 | 待開 | 第 104 列 |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
-| 109 | TD-PATROL-FOLLOWUP | py | `tools/patrol.py`、`tools/test_patrol.py` | blocked：和第 93 列同檔。#778 合併後從 `origin/main` 開工，或 PASS 後從 `origin/TD-WATCHDOG-READY`（決定 186） | #789 | 第 93 列 |
+| 109 | TD-PATROL-FOLLOWUP | py | `tools/patrol.py`、`tools/test_patrol.py` | blocked：和第 110 列同檔，排在它之後。第 110 列 PASS 後從 `origin/DEF-PATROL-LOGIN-RE` 開工，已合併時從 `origin/main`（決定 186） | #789 | 第 110 列 |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
 | 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | 進行中（swe-377，cargo，基底 origin/main）。review 風險高。第 97 列等本列合併 | #780 | — |
@@ -241,3 +242,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-flaky-dsn-wait.md`）：新增第 103 列 DEF-FLAKY-DSN-WAIT #787。
 2026-12-25 pm（決定 208，lead `login-profile.md`）：登入改用專用瀏覽器設定檔，新增第 104～108 列，等 sa 的 REQ 後開 issue。Windows 的 Edge 實測等 home 恢復。
 2026-12-25 pm：#778 review 的 2 項不擋合成第 109 列 TD-PATROL-FOLLOWUP #789（pm 決定：refill-local 分開算 cargo 2、py 2）。
+2026-12-25 pm（lead `def-patrol-login-re.md`）：新增第 110 列 DEF-PATROL-LOGIN-RE #791。同改 `patrol.py` 的順序：#778 → 第 110 列 → 第 109 列。

@@ -113,8 +113,8 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-390 | TD-AV1-NITS | #799 | #815 | 已開 PR，待 platform 審查（clippy --all-targets 無警告）；驗收 4 的本機 regress 未跑（依決定 191），合併前要有人跑 | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
 | 本機 | （已關） | swe-391 | DOC-HOOKS-REFILL | #805 | #814 | 已開 PR，待 platform 審查 | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
 | 本機 | w1A:p14B | swe-392 | Y-LOGIN-BROWSER | #816 | #820 | review FAIL（lead r820 2 項）退回，--resume 修正中 | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
-| 本機 | w1A:p149 | swe-393 | NF-LOGIN-BROWSER | #817 | — | 暫停中：名額讓給 #816、#781 的 FAIL 修正；本機 commit 進度後關 tab，之後 --resume、先合併 main | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
-| 本機 | w1A:p147 | swe-394 | DSN-LOGIN-PROFILE | #818 | — | 暫停中：名額讓給 #816、#781 的 FAIL 修正；本機 commit 進度後關 tab，之後 --resume、先合併 main | 3209482a-045c-42d5-87dc-af08fc92fb00 |
+| 本機 | w1A:p149 | swe-393 | NF-LOGIN-BROWSER | #817 | — | 暫停（已關）：名額讓給 #816、#781；WIP 本機 commit 4a93a72a 未 push；之後 --resume、先合併 main | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
+| 本機 | （已關） | swe-394 | DSN-LOGIN-PROFILE | #818 | — | 暫停（已關）：名額讓給 #816、#781；WIP 本機 commit 4a93a72a 未 push；之後 --resume、先合併 main | 3209482a-045c-42d5-87dc-af08fc92fb00 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

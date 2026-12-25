@@ -9,6 +9,7 @@
   HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
                             not checked on Windows (needs ps and /proc); says so on stderr
   WATCHDOG-STALE <min>      the heartbeat of `patrol.py --act` is older than 15 min (timer not running)
+  REBOOT <btime> prompted=<n>  --act: the machine rebooted since the last heartbeat; n idle panes were told to resume
   OK      nothing to do
 --act: also prompts the role that owns a waiting job (decision 205, docs/workflow/hooks.md). Only panes that
 are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
@@ -179,6 +180,9 @@ HEARTBEAT_MAX = 15 * 60
 SWE_IDLE = 10 * 60
 RELEASE_QUIET = 60 * 60
 STALL_AFTER = 90 * 60
+BOOT_WAIT = 120  # after a reboot wait this long (uptime) so the sessions finish resuming
+BOOT_WINDOW = 30 * 60  # a reboot event is dropped when not served within this time after boot
+BOOT_TEXT = "本機重開機，請讀交接檔接著做中斷的工作"
 LOCAL_SLOTS = CAP
 PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
@@ -304,6 +308,41 @@ def plan(f, now, state, status_of):
     return out
 
 
+def read_btime(path="/proc/stat"):
+    """Boot time (epoch s) from the btime line of /proc/stat; None where it does not exist (Windows)."""
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def boot_plan(now, state, btime, hb_prev, local, home):
+    """Reboot event: [(key, target, text)] for each idle/done pane not yet told for this btime.
+    hb_prev: mtime of the heartbeat before this run (None: never ran, no event). local/home: {pane: status}."""
+    if btime is None:
+        return []
+    boot = state.setdefault("boot", {})
+    if boot.get("btime") != btime:
+        if hb_prev is None or hb_prev >= btime:
+            return []  # not a new boot as far as the last --act run knows
+        boot.clear()
+        boot.update({"btime": btime, "done": []})
+    if now - btime < BOOT_WAIT or now - btime > BOOT_WINDOW:
+        return []
+    out = []
+    for machine, panes in (("", local), ("home", home)):
+        if paused(machine):
+            continue
+        for pane, status in panes.items():
+            key = f"{machine}:{pane}"
+            if status in ("idle", "done") and key not in boot["done"]:
+                out.append((key, (machine, pane), BOOT_TEXT))
+    return out
+
+
 def herdr_cmd(machine, *a):
     return ["herdr", *(["--machine", machine] if machine else []), *a]
 
@@ -313,7 +352,7 @@ def load_state(d=None):
         st = json.loads((Path(d or STATE_DIR) / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         st = {}
-    return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {})}
+    return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {}), "boot": dict(st.get("boot") or {})}
 
 
 def save_state(st, now, d=None):
@@ -427,6 +466,13 @@ def run_act(roles, agents, swe, now=None):
     now = time.time() if now is None else now
     errors = []
     state = load_state()
+    try:
+        hb_prev = (STATE_DIR / "heartbeat").stat().st_mtime
+    except OSError:
+        hb_prev = None
+    btime = read_btime()
+    if btime is None:
+        print("patrol --act: no /proc/stat btime (Windows): reboot check skipped", file=sys.stderr)
     local = {a["pane_id"]: a["agent_status"] for a in agents if a.get("workspace_id") == WS and a.get("agent")}
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
     f = gather(roles, agents, swe, errors, now)
@@ -440,6 +486,16 @@ def run_act(roles, agents, swe, now=None):
             sent += 1
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             errors.append(f"prompt {target[1]}: {e}")
+    booted = 0
+    for key, target, text in boot_plan(now, state, btime, hb_prev, local, f.get("home_status") or {}):
+        try:
+            sh(herdr_cmd(target[0], "agent", "prompt", target[1], text), timeout=15)
+            state["boot"]["done"].append(key)
+            booted += 1
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"boot prompt {target[1]}: {e}")
+    if booted:
+        print(f"REBOOT {btime} prompted={booted}")
     for e in errors:
         print(f"patrol --act: {e}", file=sys.stderr)
     try:

@@ -386,3 +386,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：PR #855 Y-ADS-REQ3 PASS（head 3ce0ee84）。第 86 列 2b 改成 ready，從 `origin/Y-ADS-REQ3` 開工，下一個名額先派。
 2026-12-25 pm：第 86 列 2b #759 派 design-418（基底 origin/Y-ADS-REQ3）。
 2026-12-25 pm（platform-merge）：#865 Y-PROGRESSIVE-LOAD-GRID 合併（8f5f11fc）。第 142 列 PR #866 審查中，樣式照 GRID 的 design 文件。
+2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目（watchdog 算到的 1 項是第 144 列 qa 的 WIN-V0202-ACCEPT，不佔 cargo）。審查或待合併：#855、#862、#866、#867、#836。第 135 列等 #867 PASS，第 143 列等 #866 PASS，第 145 列等 OBS6 與 2b PASS。lead 決定不補 py。

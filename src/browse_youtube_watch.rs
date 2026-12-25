@@ -1181,6 +1181,13 @@ mod tests {
         assert!(!t.iter().any(|x| x.starts_with("說明第 1 行")), "no description yet");
         // No related card yet.
         assert!(!has(&t, "在山城用柴火煮一鍋湯") && !has(&t, "三十分鐘做完的夜市小吃"));
+        // The load thread sends the request: on a busy machine it can be later than the first frame.
+        for _ in 0..200 {
+            if !gate.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         // Only the watch request was sent (REQ-YT-105); the player was not asked for.
         assert_eq!(gate.calls.lock().unwrap().clone(), ["watch:vid-001"]);
         assert!(!w.wants_play());

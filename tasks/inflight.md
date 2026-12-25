@@ -27,7 +27,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
-| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | 已照 lead 修（head bdb541be）；#650 已合併，platform-merge 在 v0.19.0 promote 後合併 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | w1A:p113 | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | platform 退回（--resume）：照 lead release-prs-205 改寫並合併 main | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review PASS，已交 platform-merge 合併 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已合併 | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
@@ -74,9 +74,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
-| 本機 | w1A:p0Y | swe-355 | X1-WIN-LOGIN | #744 | — | 開發中（home win-lead 登入失效，lead 同意改本機派；基底 origin/main） | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
+| 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已開 PR（head e77df884），待 platform 審查；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | w1A:p111 | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | — | 開發中（決定 205，py，基底 origin/main） | df054a75-ff43-4db3-b698-c35f99f15861 |
-| home | w3:pA | win-lead | 派工與實機驗收 | — | — | OAuth token 失效，停住，等使用者在 home pane 執行 /login；沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
+| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 已用新 token 重開（--resume 38339262），沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
 | home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |

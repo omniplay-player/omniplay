@@ -79,7 +79,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-357 | Y-SUBS | #746 | #751 | 已合併 main 重送（head 1cd4023e，MERGEABLE，merge base 1 個），待 platform 審查 | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
 | 本機 | w1A:p11K | swe-358 | Y-JSC-ISOLATE | #750 | #753 | 審查前退回（--resume，lead r753）：合併 main、RLIMIT_AS 2 GiB、n/sig 輸出檢查、300 ms 條件改寫（隔離增加 ≤ 200 ms） | 922b61ea-988f-48ef-b407-8367e5695653 |
 | 本機 | （已關） | swe-359 | X1-WIN-NF-AUDIO（合併 main，第 81 列） | #640 | #643 | 已合併 main（head 5c15caf3，MERGEABLE）；語意合併，lead 看過方向正確，審查重點 r643.md 已交 platform；重審走 rereview.py | 44cf08bf-855b-4ec6-9957-416f8c5a0e2a |
-| 本機 | w1A:p11D | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | 接手 home 作者：在原分支修 CI linux、windows 失敗（home 暫停） | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
+| 本機 | （已關） | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | CI 修正已推（head a741e089，MERGEABLE），等 CI 與 platform 審查；PASS 後照 browse.rs 鏈順序合併 | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
 | 本機 | w1A:p11G | swe-361 | X1-WIN-NF-SUBS | #747 | — | 開發中（home 暫停改本機；基底 origin/X1-WIN-NF-AUDIO 5c15caf3） | ad2e2a26-62e1-415a-8405-3e2794300d08 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

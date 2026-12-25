@@ -29,7 +29,7 @@
 //! `prost::Message` types with the same field numbers; the test
 //! `structs_match_proto_file` checks that they agree.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use prost::Message;
@@ -894,6 +894,8 @@ pub struct ResponseReader {
     ump: UmpReader,
     /// Header ids from `MEDIA_HEADER` that have no `MEDIA_END` yet.
     open: HashSet<u8>,
+    /// Parts received so far, by kind (for [`response_shape`]).
+    kinds: BTreeMap<u32, u32>,
 }
 
 impl ResponseReader {
@@ -913,7 +915,13 @@ impl ResponseReader {
         self.ump.finish()
     }
 
+    /// How many parts of each kind came, also the one that gave an error.
+    pub fn kinds(&self) -> &BTreeMap<u32, u32> {
+        &self.kinds
+    }
+
     fn event(&mut self, p: Part) -> Result<Event> {
+        *self.kinds.entry(p.kind).or_default() += 1;
         Ok(match p.kind {
             part::MEDIA_HEADER => {
                 let h: MediaHeader = decode(&p.data, "MediaHeader")?;
@@ -1042,6 +1050,39 @@ fn wire_fields(mut b: &[u8]) -> Option<Vec<(u32, &'static str, &[u8])>> {
         b = rest;
     }
     Some(out)
+}
+
+/// `1:170,5:1411,16:77/63`: the number and the value length in bytes of each field, in the
+/// notation of `docs/qa/Y-ADS-OBS8.md` (the lengths of a repeated field are joined with `/`).
+fn field_lens(message: &[u8]) -> String {
+    let Some(fields) = wire_fields(message) else { return "?".into() };
+    let mut lens = BTreeMap::<u32, Vec<String>>::new();
+    for (n, _, v) in fields {
+        lens.entry(n).or_default().push(v.len().to_string());
+    }
+    lens.iter().map(|(n, l)| format!("{n}:{}", l.join("/"))).collect::<Vec<_>>().join(",")
+}
+
+/// The first 8 hex digits of the SHA-256.
+fn sha8(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b).iter().take(4).map(|x| format!("{x:02x}")).collect()
+}
+
+/// The log lines of an encoded request, to compare it with the web client's (decision 228):
+/// field numbers, lengths and hashes, never a value.
+pub fn request_shape(serial: u64, url: &str, body: &[u8]) -> [String; 3] {
+    let bytes_field = |n: u32| wire_fields(body).unwrap_or_default().into_iter().find(|(m, t, _)| (*m, *t) == (n, "bytes")).map(|(_, _, v)| v);
+    [
+        format!("sabr request #{serial} fields={}", field_lens(body)),
+        format!("sabr request #{serial} streamer_context={}", bytes_field(19).map_or("-".into(), field_lens)),
+        format!("sabr request #{serial} sha256 config={} url={}", bytes_field(5).map_or("-".into(), sha8), sha8(url.as_bytes())),
+    ]
+}
+
+/// The log line of a response: `kind:count` of its parts.
+pub fn response_shape(serial: u64, kinds: &BTreeMap<u32, u32>) -> String {
+    format!("sabr response #{serial} parts={}", kinds.iter().map(|(k, n)| format!("{k}:{n}")).collect::<Vec<_>>().join(","))
 }
 
 /// The log line of a `RELOAD_PLAYER_RESPONSE` part: number, type and length in bytes of each
@@ -1553,6 +1594,35 @@ mod tests {
                 unsent_sabr_contexts: vec![3, 9],
             }),
         }
+    }
+
+    /// Decision 228: the lines have numbers, lengths and hashes, and no value.
+    #[test]
+    fn shapes_have_no_values() {
+        const URL: &str = "https://synthetic.example/videoplayback?sig=synthetic-sig&id=synthetic-id";
+        let mut req = sample_request();
+        req.client_abr_state = Some(ClientAbrState { player_time_ms: Some(12_345), ..Default::default() });
+        let lines = request_shape(3, URL, &encode_request(&req));
+        // The hashes are the ones of `printf %s <text> | sha256sum`.
+        assert_eq!(lines, [
+            "sabr request #3 fields=1:4,2:14/14,3:37,5:26,16:14,17:14,19:117",
+            "sabr request #3 streamer_context=1:35,2:18,3:25,5:27,6:1/1",
+            "sabr request #3 sha256 config=ce62c275 url=e1463321",
+        ]);
+        let mut d = Vec::new();
+        write_part(&mut d, 47, b"synthetic-part");
+        write_part(&mut d, part::SABR_CONTEXT_UPDATE, &upd(5, b"synthetic-context", true, 1).encode_to_vec());
+        write_part(&mut d, 47, b"synthetic-part");
+        let mut r = ResponseReader::new();
+        r.feed(&d).unwrap();
+        let response = response_shape(3, r.kinds());
+        assert_eq!(response, "sabr response #3 parts=47:2,57:1");
+        let all = lines.join("\n") + &response;
+        for secret in ["synthetic", "videoplayback", "sig", "2.2026", "12345"] {
+            assert!(!all.contains(secret), "{secret} in {all}");
+        }
+        assert_eq!(request_shape(1, URL, &[])[1], "sabr request #1 streamer_context=-");
+        assert_eq!(request_shape(1, URL, b"\x0a\x7fsecret")[0], "sabr request #1 fields=?");
     }
 
     fn upd(t: i32, v: &[u8], send: bool, wp: i32) -> SabrContextUpdate {

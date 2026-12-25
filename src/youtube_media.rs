@@ -251,7 +251,7 @@ impl SabrMedia {
             ads: cfg.ads.clone(),
             reloads: 0,
         };
-        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None) });
+        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
         let t = inner.clone();
         std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
         let track = |k| Track { url: crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k })), sidx: None };
@@ -650,6 +650,10 @@ struct Inner {
     f72: Option<QualityLimits>,
     /// See [`SabrMedia::set_reloader`]. Used by the connection thread only; never taken while `st` is held.
     reloader: Mutex<Option<Reloader>>,
+    /// `OMNIPLAY_YT_ADS=1`: log the shape of each request and response (decision 228).
+    shape_log: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    shape_lines: Mutex<Vec<String>>,
 }
 
 /// A request to send.
@@ -942,10 +946,18 @@ impl Inner {
             r = r.set(k, v);
         }
         self.log_request(req);
+        self.log_shape(|| sabr::request_shape(req.serial, &req.url, &req.body).into());
         let sent_at = Instant::now();
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
-        let mut rd = resp.into_reader();
-        let (mut reader, mut open) = (ResponseReader::new(), HashMap::<u8, Open>::new());
+        let mut reader = ResponseReader::new();
+        let result = self.read_response(req, resp.into_reader(), sent_at, &mut reader);
+        // Also after an error: the parts up to it are what the comparison needs.
+        self.log_shape(|| vec![sabr::response_shape(req.serial, reader.kinds())]);
+        result
+    }
+
+    fn read_response(&self, req: &Req, mut rd: impl Read, sent_at: Instant, reader: &mut ResponseReader) -> Result<(), Stop> {
+        let mut open = HashMap::<u8, Open>::new();
         let (mut chunk, mut news) = (vec![0u8; 64 << 10], 0u32);
         // After a seek the response is still read to its end: its media is dropped, but its
         // cookie and redirect belong to the connection, not to the old window.
@@ -1009,6 +1021,18 @@ impl Inner {
             return Err(Stop::Transport("the server sent no data the tracks need".into()));
         }
         Ok(())
+    }
+
+    /// Prints the lines, only with `OMNIPLAY_YT_ADS=1`.
+    fn log_shape(&self, lines: impl FnOnce() -> Vec<String>) {
+        if !self.shape_log.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        for line in lines() {
+            eprintln!("[youtube_media] {line}");
+            #[cfg(test)]
+            self.shape_lines.lock().unwrap().push(line);
+        }
     }
 
     /// Diagnostics of a request: numbers only (no URL, cookie or token).
@@ -2326,6 +2350,33 @@ pub(crate) mod tests {
         let m = SabrMedia::start(config(url)).unwrap();
         assert_eq!(selected_text(&m.inner.lock()), format!("selected video itag {VIDEO_ITAG} audio itag {AUDIO_ITAG}"));
         m.close_all();
+    }
+
+    /// Decision 228: 3 lines for a request and 1 for its response, only with `OMNIPLAY_YT_ADS=1`.
+    #[test]
+    fn shape_lines_only_with_the_ads_flag() {
+        for on in [false, true] {
+            let (url, seen) = serve(Fake::default());
+            let m = SabrMedia::start(SabrConfig { po_token: Some(b"synthetic-po".to_vec()), playback_cookie: Some(b"synthetic-cookie".to_vec()), ustreamer_config: b"synthetic-config".to_vec(), ..config(format!("{url}?sig=synthetic-sig")) }).unwrap();
+            // The start value is the flag of the environment.
+            assert_eq!(m.inner.shape_log.swap(on, std::sync::atomic::Ordering::Relaxed), crate::youtube_play::ads_enabled());
+            provider_of(&m.video.url).unwrap().load().unwrap();
+            let lines = || m.inner.shape_lines.lock().unwrap().clone();
+            if on {
+                wait_for("the line of the first response", || lines().iter().any(|l| l.starts_with("sabr response #1 parts=")));
+                let l = lines();
+                for start in ["sabr request #1 fields=1:", "sabr request #1 streamer_context=1:", "sabr request #1 sha256 config="] {
+                    assert_eq!(l.iter().filter(|x| x.starts_with(start)).count(), 1, "{start} in {l:?}");
+                }
+                assert!(l.iter().all(|x| !x.contains("synthetic") && !x.contains("sig") && !x.contains("127.0.0.1")), "{l:?}");
+            } else {
+                // The second request goes out after the first response was read.
+                wait_for("a second request", || seen.lock().unwrap().len() >= 2 || m.inner.lock().bandwidth.is_some());
+                assert_eq!(lines(), Vec::<String>::new());
+                m.inner.log_shape(|| unreachable!("built without the flag"));
+            }
+            m.close_all();
+        }
     }
 
     #[test]

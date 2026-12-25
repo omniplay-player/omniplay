@@ -101,7 +101,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
 | 本機 | （已關） | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | #793 | 已開 PR（head 7ac8a3aa），待 platform 審查；基底 TD-WATCHDOG-READY，#778 合併後先合併 main | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
 | 本機 | （已關） | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | #795 | 已開 PR（head 2ae78496），待 platform 審查 | 725403c2-eee8-4e45-a809-789b2d063813 |
-| 本機 | w1A:p13C | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | review FAIL（r796 2 項）退回，--resume 修正中（舊 head 3de4214a）；登入告警為誤判（login_browser.rs 路徑），#793 合併前同類告警不處理 | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
+| 本機 | （已關） | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | r796 2 項已修（head 64a167e1），等 CI 與 platform 重審；Windows lockfile 測試未實跑，實機等 home | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

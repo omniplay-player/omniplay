@@ -8,9 +8,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | 已開工（swe-414，cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行；有衝突時後合併的一方合併 main 後解 | #854 | — |
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。併入第 132 列的 Redo：f18、f19 在 `SabrConfig` 開播前設定（lead #854 留言）。qa 驗收時一起驗第 132 列。`youtube_play.rs` 和第 99 列同檔，有衝突時後合併的一方解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
-| 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs` | Redo（qa FAIL e0e1d10e，`docs/qa/Y-ADS-REQ2.md`）：3 部 21 個請求的 `abr fields` 都沒有 18、19（qa 推論：yt-play 在 open 時就送請求，`quality_hook` 還沒建立）；服務仍送正片 278、330（VP9），沒有廣告分段，`player_time_ms` 都是 0，結束碼都是 1。做法等 lead。第 137 列 #854 建在本列上 | #846 | lead 決定做法 |
+| 132 | Y-ADS-REQ2 | swe | — | Redo 併進第 137 列 #854（lead，#854 留言）：f18、f19 改在 `SabrConfig` 開播前設定，yt-play 不經 `quality_hook`。本列不另開工，qa 驗 #854 時一起驗 | #846 | 第 137 列 |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
@@ -351,3 +351,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `y-anon-obs-lead.md`）：第 114 列 Y-ANON Redo 加第 3 點：播放後首頁是提示時重讀 1 次。REQ-YT-095 的首頁驗收交 sa。
 2026-12-25 pm（qa e0e1d10e）：第 132 列 Y-ADS-REQ2 qa FAIL，判 Redo，做法交 lead。lead 補充：Y-ANON Redo 的重讀首頁維持 `browse` 請求。
 2026-12-25 pm（sa 9e13fff3）：REQ-YT-095 的首頁驗收已照 lead 判斷改好，第 114 列 Y-ANON Redo 的驗收照新版。#846 重新開啟（Redo）。
+2026-12-25 pm（lead）：第 132 列 Y-ADS-REQ2 的 Redo 併進第 137 列 #854，不另開工。

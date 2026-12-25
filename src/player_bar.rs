@@ -223,6 +223,10 @@ impl Player {
         }];
         // Playback speed (UX-SPEED, REQ-UX-025); `S` opens its menu too.
         right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap });
+        // Quality menu (Y-QUALITY-MENU, REQ-YT-091): only with a choice; `H` opens it too.
+        if self.quality_choices().len() >= 2 {
+            right_slots.push(Slot { name: "quality", icon: Icon::Quality, tip: "畫質（H）", gap: st.gap });
+        }
         // One audio and subtitle panel (REQ-UX-024); `A` opens it too. A wider gap on its left.
         right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel });
         if has_episodes {
@@ -233,7 +237,7 @@ impl Player {
         }
         let mut x = row.right();
         let mut right_start = x;
-        let (mut panel, mut speed) = (None, None);
+        let (mut panel, mut speed, mut quality) = (None, None, None);
         for s in right_slots {
             let r = Rect::from_min_size(Pos2::new(x - st.button, row.top()), Vec2::splat(st.button));
             rects.push((s.name, r));
@@ -252,6 +256,12 @@ impl Player {
                         self.open_menu(MenuKind::Speed);
                     }
                 }
+                "quality" => {
+                    quality = Some(r);
+                    if clicked {
+                        self.open_menu(MenuKind::Quality);
+                    }
+                }
                 "episodes" if clicked => self.next_click(false),
                 "next" if clicked => self.next_click(true),
                 _ => {}
@@ -261,13 +271,15 @@ impl Player {
         }
         // The open menu above its button: the speed menu, or the panel.
         let anchor = match self.menu.as_ref().map(|m| m.kind) {
-            Some(MenuKind::Speed) => speed.map(|r| (r, true)),
-            Some(_) => panel.map(|r| (r, false)),
+            Some(MenuKind::Speed) => speed.map(|r| (r, MenuKind::Speed)),
+            Some(MenuKind::Quality) => quality.map(|r| (r, MenuKind::Quality)),
+            Some(_) => panel.map(|r| (r, MenuKind::Subs)),
             None => None,
         };
         match anchor {
-            Some((r, true)) => self.draw_speed_menu(r),
-            Some((r, false)) => self.draw_panel(r),
+            Some((r, MenuKind::Speed)) => self.draw_speed_menu(r),
+            Some((r, MenuKind::Quality)) => self.draw_quality_menu(r),
+            Some((r, _)) => self.draw_panel(r),
             None => self.menu_rect = None,
         }
 
@@ -397,6 +409,7 @@ enum Icon {
     Episodes,
     Panel,
     Speed,
+    Quality,
     Fullscreen,
     ExitFullscreen,
     Back,
@@ -482,6 +495,11 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
             let a = (-60f32).to_radians();
             line(vec![pt(0.0, cy), pt(0.6 * a.cos(), cy + 0.6 * a.sin())]);
             p.circle_filled(pt(0.0, cy), 0.14 * h, col);
+        }
+        Icon::Quality => {
+            // A rounded frame with "HD" in it.
+            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.65), pt(0.95, 0.65)), st.radius_bubble, s, egui::StrokeKind::Middle);
+            p.text(pt(0.0, 0.04), egui::Align2::CENTER_CENTER, "HD", FontId::proportional(st.font_icon_10), col);
         }
         Icon::Fullscreen | Icon::ExitFullscreen => {
             // 4 corner brackets, open to the outside (enter) or to the inside (exit).

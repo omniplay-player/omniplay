@@ -352,3 +352,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa e0e1d10e）：第 132 列 Y-ADS-REQ2 qa FAIL，判 Redo，做法交 lead。lead 補充：Y-ANON Redo 的重讀首頁維持 `browse` 請求。
 2026-12-25 pm（sa 9e13fff3）：REQ-YT-095 的首頁驗收已照 lead 判斷改好，第 114 列 Y-ANON Redo 的驗收照新版。#846 重新開啟（Redo）。
 2026-12-25 pm（lead）：第 132 列 Y-ADS-REQ2 的 Redo 併進第 137 列 #854，不另開工。
+2026-12-25 pm（qa #804 驗收 5）：真實 cookie 的 browse，首頁 cards=18、訂閱 cards=95、播放清單 200（之前 401），沒有背景更新。v0.20.2 的已知問題「播放清單 401」在 0.20.3 拿掉。

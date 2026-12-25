@@ -48,7 +48,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工。等第 137 列 Y-ADS-REQ3 合併、qa 收到廣告的分段並看到畫面，lead 另外通知 pm 後才開工 | #759 | 第 137 列合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
-| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | 審查中（PR #853，swe-412）。和第 99 列並行（lead 准許），後合併的一方合併 main 後解衝突 | #810 | — |
+| 119 | TD-YT-REQ-UNIFY | swe | — | Merged（4aca5b66，PR #853） | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830）。design 部分 PR #836 審查中 | #782 | — |
@@ -345,3 +345,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 0b07d7b1）：第 114 列 Y-ANON qa FAIL 2 項，判 Redo。做法交 lead。
 2026-12-25 pm（lead `y-anon-redo.md`）：第 114 列 Y-ANON Redo 改成 ready（2 項修正合成 1 個）。新增第 138 列 Y-ANON-OBS（qa）與第 139 列 DEF-NF-NO-LOGIN-EXIT #856（cargo）。3 項可以同時做。
 2026-12-25 pm：第 139 列 #856 派 swe-414（cargo）。
+2026-12-25 pm（platform-merge）：#853 TD-YT-REQ-UNIFY 合併（4aca5b66）。

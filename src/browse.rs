@@ -8540,6 +8540,14 @@ impl App {
     /// The keys and the wheel of the YouTube pages. The top bar has the focus when
     /// `Focus::Nav` is set: `←` `→` move in the bar, `↓` goes back to the pages.
     fn yt_input(&mut self, now: Instant) {
+        // The scrolling first: it sees the keys too, as a key stops a fling (Y-SCROLL-PARITY).
+        // Not under the 瀏覽 menu, nor with the pointer over the notification list.
+        let over_list = self.model.notify.panel().zip(self.ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p));
+        let on = self.model.nav.menu.is_none() && !over_list;
+        let t0 = self.layout_log.then_some(self.t0);
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.scroll_input(&self.ctx, now, on, t0);
+        }
         let editing = self.model.nav.yt.as_ref().is_some_and(|y| y.editing);
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         use crate::browse_youtube::Key as Yk;
@@ -8552,13 +8560,6 @@ impl App {
             eprintln!("[browse] t={:.3} quit via=Q youtube", self.secs(now));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
-        }
-        let dy = self.ctx.input(|i| i.smooth_scroll_delta.y);
-        if dy != 0.0
-            && self.model.nav.menu.is_none()
-            && let Some(y) = self.model.nav.yt.as_mut()
-        {
-            y.wheel(dy);
         }
         for k in keys {
             // The 瀏覽 menu of the bar takes the arrows, `Enter` and `Esc`.
@@ -8607,13 +8608,13 @@ impl App {
     }
 
     /// Draw the YouTube pages in `area`.
-    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect) {
+    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let bar = self.model.home.head.focus.is_some();
         let Some(y) = self.model.nav.yt.as_mut() else { return };
         y.bar_focus = bar;
         let art = &mut self.art;
         let mut tex = |ctx: &egui::Context, id: &str, url: &str| art.texture(ctx, &TitleKey::new(ServiceId::YouTube, id), &Image { url: url.to_string(), width: 320, height: 180 });
-        y.draw(ui, area, &mut tex);
+        y.draw(ui, area, now, &mut tex);
         if self.layout_log
             && let Some(line) = y.layout_line.take()
         {
@@ -10140,7 +10141,7 @@ impl eframe::App for App {
                             self.draw_search(ui, area, now);
                         }
                         PageKind::Person => self.draw_person(ui, area, now),
-                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area),
+                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area, now),
                         _ => self.draw_home(ui, area, now),
                     }
                 });

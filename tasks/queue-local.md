@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs`（只改傳視窗大小的參數） | ready（cargo，高優先，基底 origin/main，決定 213）。和第 133 列同時開工 | #846 | — |
+| 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs`（只改傳視窗大小的參數） | 已開工（swe-408，cargo，高優先，基底 origin/main，決定 213）。f38 等第 134 列 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py` | ready（py，高優先，基底 origin/main，決定 213 任務 1 的 py 部分） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | blocked：第 133 列合併後交 qa。照 OBS3 的方法載入 1 次有片頭廣告的 `hSf_sSSortI` 或 `LXb3EKWsInQ`，記錄第 2 個請求的 f1.f38、f72、f79 子欄位樹。結果寫 `docs/qa/Y-ADS-OBS4.md`，在 #759 留言。CDP 9337 由 lead 開 | #759 | 第 133 列合併 |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
@@ -318,3 +318,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 127 列 #835 派 swe-407（cargo）。
 2026-12-25 pm：#841 TD-SABR-REQ-FIELDS2（1770623e）合併。第 130 列 Y-ADS-OBS3 完成（0e3ece8c），判 Done，結果交 lead 寫修正任務。
 2026-12-25 pm（lead 決定 213，`y-ads-req2.md`）：新增第 132 列 Y-ADS-REQ2 #846（cargo，ready）、第 133 列 TD-SABR-REQ-FIELDS3 #847（py，ready）、第 134 列 Y-ADS-OBS4（qa，第 133 列合併後）。lead 的任務 1 拆成 py 工具（第 133 列）與 qa 觀察（第 134 列）。#842 DSN-LOGIN-REFRESH 合併（00617be5）。#844、#845 審查中。
+2026-12-25 pm：第 132 列 #846 派 swe-408（cargo）。

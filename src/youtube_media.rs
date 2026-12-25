@@ -159,6 +159,26 @@ impl SabrMedia {
         Ok(SabrMedia { video: track(VIDEO), audio: track(AUDIO), ads, inner })
     }
 
+    /// The user picked another video format (REQ-YT-091). The video stream starts over with
+    /// `format`: its init segment, index and segments are dropped, the request in progress ends
+    /// (the epoch changes), and a waiting `segment` call returns `None`. The next requests carry
+    /// the new format. The engine then loads the video track again and `begin`s it at the
+    /// position (the player's restart), so the old picture stays until the new one is there.
+    /// The audio stream and the ads are not touched.
+    pub fn set_quality(&self, format: FormatId) {
+        let mut st = self.inner.lock();
+        let old = &st.s[VIDEO];
+        let mut s = Stream::new(format);
+        s.era = old.era + 1;
+        s.want_init = old.want_init;
+        s.closed = old.closed;
+        st.s[VIDEO] = s;
+        st.epoch += 1;
+        st.backoff = None;
+        st.idle = 0;
+        self.inner.cv.notify_all();
+    }
+
     /// Ends the connection: every track is closed, also the ones no engine took (the video's
     /// tracks when the user left during an ad). The providers of the tracks are removed.
     pub fn close_all(&self) {
@@ -1800,6 +1820,26 @@ pub(crate) mod tests {
         let (url, _) = serve(Fake::default());
         let m = SabrMedia::start(config(url)).unwrap();
         assert_eq!(selected_text(&m.inner.lock()), format!("selected video itag {VIDEO_ITAG} audio itag {AUDIO_ITAG}"));
+        m.close_all();
+    }
+
+    #[test]
+    fn set_quality_restarts_the_video_stream_with_the_new_format() {
+        let (url, _) = serve(Fake::default());
+        let m = SabrMedia::start(config(url)).unwrap();
+        let (epoch, era) = {
+            let st = m.inner.lock();
+            (st.epoch, st.s[VIDEO].era)
+        };
+        m.set_quality(fid(136));
+        let st = m.inner.lock();
+        assert_eq!(selected_text(&st), format!("selected video itag 136 audio itag {AUDIO_ITAG}"));
+        assert!(st.epoch > epoch && st.s[VIDEO].era > era, "the request in progress and the waits end");
+        assert!(st.s[VIDEO].init.is_none() && st.s[VIDEO].index.is_none() && st.s[VIDEO].segs.is_empty());
+        let (body, _) = m.inner.build(&st);
+        let req = <sabr::VideoPlaybackAbrRequest as prost::Message>::decode(body.as_slice()).unwrap();
+        assert_eq!(req.selected_video_format_ids.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), [136]);
+        drop(st);
         m.close_all();
     }
 

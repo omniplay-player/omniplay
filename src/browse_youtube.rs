@@ -21,6 +21,7 @@
 //! - Logs: `youtube ...` lines; never a search term, a cookie or an address.
 
 use crate::browse_home;
+use crate::browse_pagekeys::PageKey;
 use crate::browse_youtube_watch::{self as watch, CommentsData, Watch, WatchData};
 use crate::theme::youtube as st;
 use yscroll::Scroll;
@@ -615,6 +616,8 @@ struct SecState {
     scroll: Scroll<1>,
     /// The focused item comes into view at the next draw.
     reveal: bool,
+    /// The page keys for the next draw, which knows the height of the page.
+    page_keys: Vec<PageKey>,
     /// `step=skeleton` was logged for this request (REQ-YT-101).
     skeleton_logged: bool,
     /// The chip bar of the home (REQ-YT-130 to 132). Empty: no bar.
@@ -628,7 +631,7 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page"]), reveal: false, skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
     }
 
     /// The cards go and the page loads again as `rev`: the chip bar, its selection and its
@@ -685,6 +688,8 @@ pub enum Key {
     Esc,
     Retry,
     Search,
+    /// `Page Up`, `Page Down`, `Home`, `End` (REQ-PLAY-079).
+    Page(PageKey),
 }
 
 /// What a key did that the window has to act on.
@@ -1335,6 +1340,13 @@ impl Yt {
             }
             return KeyOut::None;
         }
+        if let Key::Page(p) = k {
+            if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| s.load == Load::Ready && s.len(&self.cur) > 0) {
+                s.page_keys.push(p);
+                self.zone = Zone::Grid;
+            }
+            return KeyOut::None;
+        }
         match self.zone {
             Zone::Nav(i) => match k {
                 Key::Up if i == 0 => return KeyOut::Bar,
@@ -1615,6 +1627,7 @@ pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
 /// ones of `browse_scroll`; the rules here are the ones of `App::flick_input`, `release` and
 /// `wheel_inertia` in `browse.rs` for `Scroller::Page`.
 pub(crate) mod yscroll {
+    use crate::browse_pagekeys::PageKey;
     use crate::browse_scroll::{self as bs, Flick, Gesture, Origin, ScrollAnim, Scroller, Src, Under};
     use crate::theme::{flick, scroll::{PAGE, STEP}};
     use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase};
@@ -1841,6 +1854,26 @@ pub(crate) mod yscroll {
             p.anim.scroll_to(p.keep(to), STEP, now);
         }
 
+        /// Page key `k` on pane `i`, which `End` scrolls to `end`: the target before and after it.
+        pub fn page_key(&mut self, i: usize, k: PageKey, end: f32, now: Instant) -> (f32, f32) {
+            let p = &mut self.panes[i];
+            let (old, view) = (p.anim.target(), p.rect.map_or(0.0, |r| r.height()));
+            let from = p.anim.page_from(k.target(0.0, view, 0.0), now);
+            let to = p.keep(k.target(from, view, end.max(old)));
+            p.anim.page_to(to, now);
+            (old, to)
+        }
+
+        /// The pane under the pointer.
+        pub fn hovered(&self, ctx: &egui::Context) -> Option<usize> {
+            self.pane_under(ctx.input(|i| i.pointer.latest_pos()))
+        }
+
+        /// The height of the view of pane `i`.
+        pub fn view(&self, i: usize) -> f32 {
+            self.panes[i].rect.map_or(0.0, |r| r.height())
+        }
+
         /// After the panes took their positions: the `[ui] scroll` lines, the end of the finished
         /// animations, and the next frame while one runs (none after that: idle CPU).
         pub fn end_frame(&mut self, ctx: &egui::Context, now: Instant) {
@@ -1856,9 +1889,13 @@ pub(crate) mod yscroll {
             }
         }
 
+        fn pane_under(&self, at: Option<Pos2>) -> Option<usize> {
+            at.and_then(|q| self.panes.iter().position(|p| p.rect.is_some_and(|r| r.contains(q))))
+        }
+
         /// The pane at `at`, else the first one.
         fn pane_at(&self, at: Option<Pos2>) -> usize {
-            at.and_then(|q| self.panes.iter().position(|p| p.rect.is_some_and(|r| r.contains(q)))).unwrap_or(0)
+            self.pane_under(at).unwrap_or(0)
         }
 
         /// One `[ui]` line, when they are on. `line` gets the seconds since the start of a time.
@@ -1976,6 +2013,8 @@ pub(crate) mod yscroll {
                             (dy, dx, py) = (dy + delta.y * f, dx + delta.x * f, py + delta.y * px);
                         }
                     }
+                    // The page keys add to the movement of the page (REQ-PLAY-079).
+                    ref e if PageKey::pressed(e) => drop(self.strip.stop(now)),
                     Event::Key { pressed: true, .. } => {
                         self.stop_flings(now);
                     }
@@ -2182,7 +2221,9 @@ impl Yt {
     fn draw_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, main: Rect, p: &egui::Painter, now: Instant, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         let cur = self.cur.clone();
         self.note_first_card();
+        let mut page_keys = Vec::new();
         if let Some(s) = self.secs.get_mut(&cur) {
+            page_keys = std::mem::take(&mut s.page_keys);
             // No drag starts on a page without cards; `place` below sets it.
             s.scroll.clear();
         }
@@ -2255,6 +2296,15 @@ impl Yt {
         let more_row = s.more || ask;
         let content_h = (rows + usize::from(more_row)) as f32 * row_h + end_h + st::BOTTOM_PAD;
         s.scroll.place(0, body, content_h, now);
+        for k in page_keys {
+            // `End`: the last loaded row, not the row of skeletons under it.
+            let end = content_h - if more_row { row_h } else { 0.0 } - view_h;
+            let (old, at) = s.scroll.page_key(0, k, end, now);
+            let items: Vec<(f32, f32)> = (0..rows).map(|r| (r as f32 * row_h, row_h - st::ROW_GAP)).collect();
+            if let Some(r) = k.focus(&items, (s.focus / cols) as f32 * row_h - old, at, view_h) {
+                s.focus = (r * cols + s.focus % cols).min(n - 1);
+            }
+        }
         if s.reveal {
             s.reveal = false;
             let top = (s.focus / cols) as f32 * row_h;
@@ -3616,6 +3666,11 @@ mod tests {
                         y.key(yk);
                     }
                 }
+                for (k, p) in PageKey::KEYS {
+                    if !y.editing && ui.ctx().input(|i| i.key_pressed(k)) {
+                        y.key(Key::Page(p));
+                    }
+                }
                 y.draw(ui, Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max), now, &mut |_, _, _| None);
             });
             out.textures_delta.clear();
@@ -3851,6 +3906,117 @@ mod tests {
             let at = w.at(i).0;
             assert!(top >= at && top + h <= at + view, "{name}: {top} + {h} in {at} + {view}");
         }
+    }
+
+    /// The rows of the grid of `w`: columns, row height, view height.
+    fn grid_of(name: &str) -> (usize, f32, f32) {
+        let view = 720.0 - 80.0 - st::HEAD_H - if name == "home" { st::CHIP_BAR_H } else { 0.0 };
+        if name == "search" { (1, search_row_h(), view) } else { (metrics(1280.0 - st::NAV_W).cols, metrics(1280.0 - st::NAV_W).row_h, view) }
+    }
+
+    /// REQ-PLAY-079 on the grid pages: `Page Down` is one view, the focus stays in its column and
+    /// is fully in view; `Page Up` goes back; `Home` and `End` go to the first and the last loaded
+    /// row; at the ends nothing moves.
+    #[test]
+    fn page_keys_on_the_grid_pages() {
+        for (name, mut w, i, _) in pages().into_iter().take(3) {
+            let (cols, row_h, view) = grid_of(name);
+            let cur = w.y.cur.clone();
+            let col = 1.min(cols - 1);
+            w.y.secs.get_mut(&cur).unwrap().focus = col;
+            w.frame(16, vec![key(egui::Key::PageDown)]);
+            let max = w.y.secs[&cur].len(&cur).div_ceil(cols) as f32 * row_h;
+            assert_eq!(w.at(i).1, view.min(max + st::BOTTOM_PAD - view), "{name}");
+            let v = w.run(i, 800);
+            assert!(rising(&v) && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
+            let f = w.y.focus_of(&cur);
+            let top = (f / cols) as f32 * row_h;
+            assert!(f % cols == col && top >= w.at(i).0 - 0.5 && top + row_h - st::ROW_GAP <= w.at(i).0 + view + 0.5, "{name}: {f}");
+            w.frame(16, vec![key(egui::Key::PageUp)]);
+            w.run(i, 800);
+            let f = w.y.focus_of(&cur);
+            assert_eq!((w.at(i), f % cols), ((0.0, 0.0), col), "{name}");
+            for (k, f) in [(egui::Key::PageUp, f), (egui::Key::Home, col)] {
+                w.frame(16, vec![key(k)]);
+                assert_eq!((w.at(i), w.y.focus_of(&cur)), ((0.0, 0.0), f), "{name}");
+            }
+            let n = w.y.secs[&cur].len(&cur);
+            w.frame(16, vec![key(egui::Key::End)]);
+            let f = w.y.focus_of(&cur);
+            assert!(f / cols == (n - 1) / cols && (f % cols == col || f == n - 1), "{name}: {f} of {n}");
+            let end = w.at(i).1;
+            assert!((f / cols) as f32 * row_h + row_h - st::ROW_GAP <= end + view, "{name}: the row is in view");
+            assert_eq!(*w.run(i, 2500).last().unwrap(), end, "{name}");
+            w.frame(16, vec![key(egui::Key::Home)]);
+            assert_eq!((w.at(i).1, w.y.focus_of(&cur)), (0.0, col), "{name}");
+        }
+    }
+
+    /// `End` asks for the next page once; the page stays when it comes. The next `End` goes to the
+    /// new last row. From the left list and the chips the keys go to the grid too.
+    #[test]
+    fn end_key_asks_for_the_next_page_once() {
+        let (y, spy) = yt(None);
+        let mut w = Win::new(y);
+        let more = |spy: &Spy| spy.calls().iter().filter(|c| c.starts_with("more:")).count();
+        let n = w.y.cards_of(&Sec::Home).len();
+        w.y.zone = Zone::Nav(0);
+        w.frame(16, vec![key(egui::Key::End)]);
+        assert_eq!(w.y.zone, Zone::Grid);
+        let (f, end) = (w.y.focus_of(&Sec::Home), w.at(0).1);
+        for _ in 0..100 {
+            w.frame(16, vec![]);
+            w.y.poll();
+        }
+        assert_eq!((more(&spy), w.at(0), w.y.focus_of(&Sec::Home)), (1, (end, end), f));
+        assert!(w.y.cards_of(&Sec::Home).len() > n);
+        w.frame(16, vec![key(egui::Key::End)]);
+        assert!(w.at(0).1 > end && w.y.focus_of(&Sec::Home) > f);
+    }
+
+    /// The watch page: the keys scroll the column of the focus ring, or the one under the pointer
+    /// when no ring is shown; the other column stays.
+    #[test]
+    fn page_keys_on_the_watch_page() {
+        for (name, mut w, i, x) in pages().into_iter().skip(3) {
+            let watch = |w: &Win| w.y.watch.as_ref().unwrap().focus;
+            w.y.watch.as_mut().unwrap().keyed = false;
+            w.frame(16, vec![moved(x, 400.0)]);
+            w.frame(16, vec![key(egui::Key::PageDown)]);
+            let view = 720.0 - 80.0 - st::WATCH_BACK_H;
+            assert_eq!(w.at(i).1, view, "{name}");
+            assert_eq!(matches!(watch(&w), watch::Item::Related(_)), i == 1, "{name}: {:?}", watch(&w));
+            // The ring is on now: the pointer over the other column changes nothing.
+            w.frame(16, vec![moved(1400.0 - x, 400.0)]);
+            w.run(i, 800);
+            w.frame(16, vec![key(egui::Key::PageUp)]);
+            w.run(i, 800);
+            assert_eq!((w.at(i), w.at(1 - i)), ((0.0, 0.0), (0.0, 0.0)), "{name}");
+            w.frame(16, vec![key(egui::Key::End)]);
+            let last = if i == 1 { watch::Item::Related(19) } else { watch::Item::Comments };
+            assert_eq!(watch(&w), last, "{name}");
+            let end = w.at(i).1;
+            assert!(end > view, "{name}: {end}");
+            w.frame(16, vec![key(egui::Key::Home)]);
+            assert_eq!((w.at(i).1, watch(&w)), (0.0, if i == 1 { watch::Item::Related(0) } else { watch::Item::Player }), "{name}");
+        }
+    }
+
+    /// While the search field is in use, `Home` moves its cursor and the page stays.
+    #[test]
+    fn home_and_page_down_in_the_search_field() {
+        let mut w = pages().remove(1).1;
+        w.y.query.clear();
+        w.y.editing = true;
+        w.frame(16, vec![]);
+        w.frame(16, vec![]);
+        w.frame(16, vec![Event::Text("abc".into())]);
+        w.frame(16, vec![key(egui::Key::Home)]);
+        w.frame(16, vec![Event::Text("x".into())]);
+        w.frame(16, vec![key(egui::Key::PageDown)]);
+        w.frame(16, vec![key(egui::Key::End)]);
+        w.frame(16, vec![Event::Text("y".into())]);
+        assert_eq!((w.y.query.as_str(), w.at(0)), ("xabcy", (0.0, 0.0)));
     }
 
     /// REQ-YT-112 (a), (b), (c), (e): the next page is asked for once at the drawn position and

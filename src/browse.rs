@@ -67,6 +67,7 @@ use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
+use crate::browse_pagekeys::PageKey;
 use crate::service::{NavPage, PageError, PageEvent, PageUpdate, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_details as details;
@@ -7981,6 +7982,11 @@ impl App {
                     stop = stop.or(Some(true));
                     true
                 }
+                // The page keys add to the movement of the page too (REQ-PLAY-079).
+                e if page == PageKind::Home && PageKey::pressed(e) => {
+                    stop = stop.or(Some(true));
+                    true
+                }
                 Event::MouseWheel { .. } | Event::Key { pressed: true, .. } => {
                     stop = Some(false);
                     true
@@ -8313,7 +8319,7 @@ impl App {
             return;
         }
         let page = self.model.page();
-                let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
+        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
         // An open egui pop-up closes on Esc first (the season list of the details page is the
         // app's own: `Model::season_menu_close`, UX-DETAIL-KEYNAV).
         if !egui::Popup::is_any_open(&self.ctx) {
@@ -8321,6 +8327,7 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
+            keys.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, _)| k));
             if self.upd.active() {
                 keys.push(Key::U);
             }
@@ -8346,6 +8353,12 @@ impl App {
             // The 類型 menu of the 節目 and 電影 pages takes the same keys (UX-NAV-GENRE).
             if self.model.feed_menu_open() && closes_menu(k) {
                 self.model.feed_menu_close("key", now);
+            }
+            if let Some(p) = PageKey::of(k) {
+                let from = self.scroll.page.page_from(p.target(0.0, self.model.home.view_h, 0.0), now);
+                let to = self.model.page_key(p, from, now);
+                self.scroll.page.page_to(to, now);
+                continue;
             }
             let dir = match k {
                 Key::ArrowUp => Some(Dir::Up),
@@ -8631,6 +8644,7 @@ impl App {
         let mut want = vec![(Key::ArrowUp, Yk::Up), (Key::ArrowDown, Yk::Down), (Key::Enter, Yk::Enter), (Key::Escape, Yk::Esc), (Key::F5, Yk::Retry)];
         if !editing {
             want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
+            want.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, p)| (k, Yk::Page(p))));
         }
         let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
         if !editing && take(Key::Q) {
@@ -8652,6 +8666,10 @@ impl App {
                     _ => self.model.menu_close("key", now),
                 }
                 continue;
+            }
+            if matches!(k, Yk::Page(_)) {
+                // The page scrolls and takes the focus from the bar.
+                self.model.home.head.focus = None;
             }
             if let Some(Focus::Nav(n)) = self.model.home.head.focus {
                 match k {
@@ -11234,6 +11252,89 @@ mod tests {
         scroll_pass(&mut app, vec![], t3);
         assert!(!app.scroll.page.running());
         assert_eq!(app.scroll.page.pos(t3), app.model.home.scroll);
+    }
+
+    // ---- Y-BROWSE-PAGEKEYS (REQ-PLAY-079) ----
+
+    fn plain(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    /// `Page Down` and `Page Up` move the target by the height of the view, the focus is a row
+    /// fully in view in the same column; `End` and `Home` go to the last and the first row; at the
+    /// two ends the keys move nothing. No row moves sideways, and no key asks for more cards.
+    #[test]
+    fn page_keys_on_the_home() {
+        let mut app = flick_app();
+        let mut t = Instant::now();
+        app.model.home.rows[0].col = 1;
+        app.model.take_logs();
+        let v = app.model.home.view_h;
+        app.model.scroll_to(f32::MAX);
+        let end = app.model.home.scroll;
+        app.model.scroll_to(0.0);
+        assert!(end > v, "{end}");
+        let last = app.model.home.rows.len() - 1;
+        for (key, to, row) in [(Key::PageDown, v, None), (Key::PageUp, 0.0, Some(0)), (Key::End, end, Some(last)), (Key::End, end, Some(last)), (Key::PageDown, end, Some(last)), (Key::Home, 0.0, Some(0)), (Key::Home, 0.0, Some(0)), (Key::PageUp, 0.0, Some(0))] {
+            let from = app.scroll.page.pos(t);
+            scroll_pass(&mut app, vec![plain(key)], t);
+            assert_eq!((app.model.home.scroll, app.scroll.page.target()), (to, to), "{key:?}");
+            assert_eq!(app.scroll.page.pos(t), from, "{key:?}: no jump");
+            assert_eq!(app.scroll.page.running(), from != to, "{key:?}");
+            let h = &app.model.home;
+            assert_eq!(h.rows[h.focus].col, 1.min(h.rows[h.focus].row.items.len() - 1), "{key:?}: the column");
+            assert!(app.model.row_in_view(h.focus), "{key:?}: row {}", h.focus);
+            assert!(row.is_none_or(|r| r == h.focus), "{key:?}: row {}", h.focus);
+            t += Duration::from_secs(4);
+            assert_eq!(app.scroll.page.pos(t), to, "{key:?}");
+            app.scroll.settle(t);
+        }
+        assert!(app.model.home.rows.iter().all(|r| r.left == 0));
+        assert!(!app.model.take_logs().iter().any(|l| l.contains("request")));
+    }
+
+    /// Quick presses add up: the second `Page Down` does not stop the first one; another key
+    /// stops the page where it is.
+    #[test]
+    fn page_keys_add_up() {
+        let mut app = flick_app();
+        let t = Instant::now();
+        app.model.home.view_h = 200.0;
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], t);
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], at(t, 50));
+        assert_eq!(app.scroll.page.target(), 400.0);
+        scroll_pass(&mut app, vec![plain(Key::PageUp)], at(t, 100));
+        assert_eq!(app.scroll.page.target(), 200.0);
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], at(t, 120));
+        let p = app.scroll.page.pos(at(t, 150));
+        scroll_pass(&mut app, vec![plain(Key::F5)], at(t, 150));
+        assert_eq!((app.scroll.page.target(), app.scroll.page.running()), (p, false));
+    }
+
+    /// The billboard and the top bar give the focus to the rows; at the top `Page Up` leaves it.
+    /// A key with `Ctrl`, `Shift` or `Alt`, and the keys on the search page, do nothing.
+    #[test]
+    fn page_keys_from_the_bar_and_not_in_the_search() {
+        let mut app = flick_app();
+        let t = Instant::now();
+        app.model.home.head.focus = Some(Focus::Nav(Nav::Home));
+        scroll_pass(&mut app, vec![plain(Key::PageUp)], t);
+        assert_eq!(app.model.home.head.focus, Some(Focus::Nav(Nav::Home)));
+        for modifiers in [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::ALT] {
+            scroll_pass(&mut app, vec![Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers }], t);
+            assert_eq!(app.model.home.scroll, 0.0, "{modifiers:?}");
+        }
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], t);
+        assert!(app.model.home.head.focus.is_none() && app.model.home.scroll > 0.0);
+        let s = app.model.home.scroll;
+        app.model.open_search(t);
+        for (k, _) in PageKey::KEYS {
+            app.ctx.begin_pass(egui::RawInput { events: vec![plain(k)], ..Default::default() });
+            app.scrolled_input(t);
+            assert!(app.ctx.input(|i| i.key_pressed(k)), "{k:?}: left for the text field");
+            app.ctx.end_pass().textures_delta.clear();
+        }
+        assert_eq!(app.model.home.scroll, s);
     }
 
     /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press
@@ -14662,6 +14763,27 @@ mod tests {
         app.yt_input(Instant::now());
         assert!(app.model.nav.yt.as_ref().unwrap().editing);
         assert!(app.model.home.head.focus.is_none());
+    }
+
+    /// REQ-PLAY-079: a page key takes the focus from the top bar; while the search field is in
+    /// use the keys stay for the field.
+    #[test]
+    fn youtube_page_keys_bar_and_field() {
+        let mut app = yt_app();
+        let push = |app: &mut App, k: Key| app.ctx.input_mut(|i| i.events.push(plain(k)));
+        app.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+        app.ctx.input_mut(|i| i.events.push(Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }));
+        app.yt_input(Instant::now());
+        assert!(app.model.home.head.focus.is_some(), "Shift: nothing");
+        push(&mut app, Key::PageDown);
+        app.yt_input(Instant::now());
+        assert!(app.model.home.head.focus.is_none());
+        app.model.nav.yt.as_mut().unwrap().open_search();
+        for (k, _) in PageKey::KEYS {
+            push(&mut app, k);
+            app.yt_input(Instant::now());
+            assert!(app.ctx.input(|i| i.key_pressed(k)), "{k:?}: left for the text field");
+        }
     }
 
     /// The next video started from a player in fullscreen (`kept_fs`) is cancelled with `Esc`,

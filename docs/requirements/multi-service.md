@@ -328,7 +328,7 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 - `browse` 要不要等 PO token、要不要快取 client-info，由 lead 依 REQ-YT-100 的結果決定，決定後另補 REQ [待觀察]。
 - Y-PROGRESSIVE-LOAD（REQ-YT-101～105）只改畫面，不改請求。
 - 骨架卡片、預留框的樣式與尺寸由 design 寫在 `docs/design/Y-PROGRESSIVE-LOAD.md`。
-- 使用者列的「頻道」頁第 1 版不存在。REQ-YT-061 只有首頁、訂閱、播放清單 3 項。這裡改用訂閱頁與播放清單頁 [sa 預設，待 pm 確認範圍]。
+- 使用者列的「頻道」頁第 1 版不存在。REQ-YT-061 只有首頁、訂閱、播放清單 3 項。這裡改用訂閱頁與播放清單頁（pm 確認）。頻道頁做出來時再補 1 條 REQ。
 
 | REQ-ID | 需求 | 驗收條件 | 里程碑 |
 |---|---|---|---|

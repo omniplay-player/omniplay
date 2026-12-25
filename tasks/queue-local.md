@@ -20,7 +20,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
-| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
+| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | 進行中（swe-393，cargo，基底 origin/main）。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
 | 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 要改時和第 105 列同檔，先問 lead | #818 | — |
 | 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | ready（design，從 `origin/main` 開工）。和第 105～107 列同時做 | #819 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
@@ -275,3 +275,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead，#796 合併 f127d46c，REQ-MSV-081～087 已定）：第 106 列 Y-LOGIN-BROWSER #816 急件，移到最前面（#804 判定 cookie 失效，這是根本修正）。第 105 列 #817、第 107 列 #818、第 108 列 #819 ready。cargo 名額空出來依序派 106 → 105 → 107，design 派 108。v0.20.2 不為 #809 單獨出。
 2026-12-25 pm（lead）：第 113 列 #802 改 blocked，等 qa 重現與使用者回報，名額已還。空出的 cargo 名額先派第 106 列 #816。第 96 列 #781 是否現在恢復，已問 lead。
 2026-12-25 pm（lead）：第 96 列 #781 現在恢復，不等 #802（#802 沒有改 `browse_youtube.rs` 的 commit）。順序：第 106 列 #816（已派 swe-392）→ 第 96 列 #781 → 第 114 列 #803，3 列移到最前面。
+2026-12-25 pm：第 105 列 #817 派 swe-393（coordinator 在 #781 恢復的通知前派出）。cargo 名額是 #816、#817。下一個 cargo 名額是第 96 列 #781，再來第 114 列 #803，第 107 列 #818 排在後面。

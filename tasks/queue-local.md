@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | ready（高優先，py，從 `origin/main` 開工）。決定 211。v0.20.2 要有 5 個附檔，合併後才出 v0.20.2 | #811 | — |
+| 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | `src/youtube_catalog.rs`、`src/youtube_play.rs`（只加 1 行 log） | 進行中（急件，swe-386，cargo，基底 origin/main）。`youtube_play.rs` 只加 log，開 PR 前先合併 main。第 99、114 列排在本列之後 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | 進行中（急件，design-385，cargo，基底 origin/main）。占第 96 列的名額，第 96 列在本列合併後接續 | #802 | — |
 | 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |

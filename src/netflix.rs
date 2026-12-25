@@ -204,11 +204,16 @@ fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, verify: &dyn Fn
         }
     };
     let mut hinted = false;
+    let mut refused: Option<Cookie3> = None;
     loop {
         if let Some((a, b, c)) = tab.cookies(clock, LOGIN_TIMEOUT + CALL_SLACK)? {
             // Cookies that were there before the login (an old profile, a visitor) do not count:
             // the website must accept them (`Site::fetch`) before the browser closes.
-            if !verify(&(a.clone(), b.clone(), c.clone())) {
+            // The same refused cookies are not sent to the website again: only a change is
+            // checked again (at most one `Site::fetch` per new value).
+            let now = (a.clone(), b.clone(), c.clone());
+            if refused.as_ref() == Some(&now) || !verify(&now) {
+                refused = Some(now);
                 if !hinted {
                     hinted = true;
                     log(&step_line("login", "verify", false));
@@ -1280,6 +1285,8 @@ mod login_tests {
     struct FakeCdp {
         time: Time,
         at: Option<Duration>,
+        /// From this time the cookies have new values (the user logged in).
+        new_at: Option<Duration>,
         sent: Rc<RefCell<Vec<Value>>>,
         queue: VecDeque<Value>,
         closed: Rc<Cell<Option<Duration>>>,
@@ -1296,7 +1303,7 @@ mod login_tests {
                     assert_eq!(msg["sessionId"], "S1");
                     if self.at.is_some_and(|t| self.time.elapsed() >= t) {
                         json!({"cookies": [
-                            {"name": "NetflixId", "value": FAKE_A, "domain": ".netflix.com"},
+                            {"name": "NetflixId", "value": if self.new_at.is_some_and(|t| self.time.elapsed() >= t) { "fake-new-id" } else { FAKE_A }, "domain": ".netflix.com"},
                             {"name": "SecureNetflixId", "value": FAKE_B, "domain": ".netflix.com"},
                             {"name": "other", "value": "x", "domain": ".example.com"}]})
                     } else {
@@ -1325,7 +1332,7 @@ mod login_tests {
         let time = Time::default();
         let closed = Rc::new(Cell::new(None));
         let sent = Rc::new(RefCell::new(vec![]));
-        (FakeCdp { time: time.clone(), at: at.map(Duration::from_secs), sent: sent.clone(), queue: VecDeque::new(), closed: closed.clone() }, time, closed, sent)
+        (FakeCdp { time: time.clone(), at: at.map(Duration::from_secs), new_at: None, sent: sent.clone(), queue: VecDeque::new(), closed: closed.clone() }, time, closed, sent)
     }
 
     fn tmp(tag: &str) -> PathBuf {
@@ -1388,19 +1395,23 @@ mod login_tests {
     #[test]
     fn old_cookies_do_not_finish_the_login() {
         let (mut cdp, mut time, closed, _) = fake(Some(0));
+        cdp.new_at = Some(Duration::from_secs(20));
         let path = tmp("old");
         let seen = Cell::new(0);
-        // The website refuses the first 3 checks, then accepts.
-        let r = browser_login(&mut cdp, &mut time, &|_| { seen.set(seen.get() + 1); seen.get() > 3 }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        // The old cookies are refused; they stay the same for 20 s but are checked once. The new
+        // value after the login is checked and accepted.
+        let r = browser_login(&mut cdp, &mut time, &|c| { seen.set(seen.get() + 1); c.0 == "fake-new-id" }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Saved);
-        assert_eq!(seen.get(), 4);
-        assert!(closed.get().unwrap() >= Duration::from_secs(6));
+        assert_eq!(seen.get(), 2, "old cookies once, new cookies once");
+        assert!(closed.get().unwrap() >= Duration::from_secs(20));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         // Never accepted: no file, and the end is the timeout (the browser closes then only).
         let (mut cdp, mut time, closed, _) = fake(Some(0));
         let path = tmp("old2");
-        let r = browser_login(&mut cdp, &mut time, &|_| false, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        let checks = Cell::new(0);
+        let r = browser_login(&mut cdp, &mut time, &|_| { checks.set(checks.get() + 1); false }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Timeout);
+        assert_eq!(checks.get(), 1, "the same cookies are sent to the website once in 5 minutes");
         assert!(!path.exists());
         assert!(closed.get().unwrap() >= LOGIN_TIMEOUT);
     }

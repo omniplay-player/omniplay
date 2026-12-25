@@ -1211,10 +1211,14 @@ mod tests {
         Err(msl::SiteError::NotLoggedIn("test".into()).into())
     }
 
+    /// Serializes the tests that call `NetflixLogin::reload` (it clears a global flag).
+    static RELOAD_LOCK: Mutex<()> = Mutex::new(());
+
     /// TD-MSV-LAZY: Netflix removed at the start, no connect. Added back: the first call
     /// connects once; "not logged in" is kept (re-login screen, M5) until a reload.
     #[test]
     fn netflix_removed_no_connect_until_used() {
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let n = || EXPIRED_CALLS.load(Ordering::SeqCst);
         let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
         assert_eq!(n(), 0);
@@ -1240,7 +1244,13 @@ mod tests {
     /// background update; it is the Netflix one, not the Disney+ one.
     #[test]
     fn netflix_reload_resets_the_refresh_flag() {
-        let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
+        // Own connect (no shared counter); `RELOAD_LOCK`: the flag is global, so the tests that
+        // call `reload` run one at a time.
+        fn connect_own() -> Result<Arc<NetflixLive>> {
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nf = NetflixLogin::start_with(false, connect_own).unwrap();
         netflix::mark_refresh_tried();
         assert!(netflix::refresh_tried());
         nf.reload();

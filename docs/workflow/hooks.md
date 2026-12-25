@@ -83,7 +83,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |
-| 本機佇列的 `ready` 數少於本機空的名額 | pm | 補單 |
+| cargo 的 `ready` 數少於 cargo 空的名額（名額 2 個），或 py 的 `ready` 數少於 py 空的名額（名額 2 個）。designer 與只有文件的項目不算名額 | pm | 補單 |
 | home 佇列有 `ready` | win-lead（`herdr --machine home`） | 派工 |
 | issue 有 `status:in-progress`，對應的 swe pane 閒置 10 分鐘以上 | 那個 swe pane | 接續 issue |
 | 90 分鐘內 main 沒有合併，open PR 也沒有更新，佇列有 `ready` | lead | 停滯告警 |

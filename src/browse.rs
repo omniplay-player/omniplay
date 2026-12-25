@@ -75,6 +75,7 @@ use crate::browse_nav::{NavState, Tab};
 use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
+use crate::browse_accounts as acct;
 use crate::browse_settings as bset;
 use crate::{nfsource, ui};
 use crate::theme::browse::{
@@ -6220,6 +6221,9 @@ struct App {
     upd: crate::update::Updater,
     /// The settings screen (UX-MERGED-MODE), when open.
     settings_ui: Option<bset::Screen>,
+    /// The account hub (UX-ACCOUNT-HUB), when open, and the logout that runs for it.
+    accounts_ui: Option<acct::Hub>,
+    logout_rx: Option<(ServiceId, std::sync::mpsc::Receiver<Result<(), String>>)>,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
     /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
@@ -6415,6 +6419,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 set,
                 upd: crate::update::Updater::start(wake_for_update),
                 settings_ui: None,
+                accounts_ui: None,
+                logout_rx: None,
                 flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, ..Flow::default() },
                 hover: None,
                 card_rect: None,
@@ -7482,13 +7488,82 @@ impl App {
                     eprintln!("[update] switch not saved: settings.json cannot be written");
                 }
             }
+            Some(bset::Action::OpenAccounts) => {
+                self.settings_ui = None;
+                self.open_accounts();
+            }
             None => {}
+        }
+    }
+
+    /// The rows of the account hub, read from the files of the services now.
+    fn account_rows(&self) -> Vec<acct::Row> {
+        acct::rows(&acct::Dirs::current(), |s| self.model.expired_section(s))
+    }
+
+    /// Open the account hub (UX-ACCOUNT-HUB, REQ-MSV-086).
+    fn open_accounts(&mut self) {
+        self.accounts_ui = Some(acct::Hub::open(self.account_rows(), acct::now(), acct::local_offset()));
+    }
+
+    /// What the account hub asked for: back to the settings, the login of a service (its re-login
+    /// screen), or a logout on its own thread (it may wait up to 5 s for the browser to close).
+    fn accounts_act(&mut self, a: Option<acct::Action>, now: Instant) {
+        match a {
+            Some(acct::Action::Back) => {
+                self.accounts_ui = None;
+                self.open_settings();
+            }
+            Some(acct::Action::Login(s)) => {
+                self.accounts_ui = None;
+                eprintln!("[accounts] login service={}", s.name());
+                self.model.open_relogin(s, None, now);
+            }
+            Some(acct::Action::Logout(s)) => {
+                eprintln!("[accounts] logout start service={}", s.name());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let r = acct::logout(&acct::Dirs::current(), s, &acct::close_own_browser, acct::LOGOUT_WAIT);
+                    let _ = tx.send(r);
+                    ctx.request_repaint();
+                });
+                self.logout_rx = Some((s, rx));
+            }
+            None => {}
+        }
+    }
+
+    /// The end of a logout: the rows are read again, a failure shows its reason.
+    fn accounts_poll(&mut self) {
+        let Some((s, rx)) = self.logout_rx.as_ref() else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        let s = *s;
+        self.logout_rx = None;
+        eprintln!("[accounts] logout end service={} ok={}", s.name(), r.is_ok());
+        let rows = self.account_rows();
+        if let Some(h) = self.accounts_ui.as_mut() {
+            h.done(s, r, rows);
+        }
+    }
+
+    /// Keys of the account hub.
+    fn accounts_input(&mut self, now: Instant) {
+        let keys = [(Key::ArrowUp, acct::Key::Up), (Key::ArrowDown, acct::Key::Down), (Key::ArrowLeft, acct::Key::Left), (Key::ArrowRight, acct::Key::Right), (Key::Enter, acct::Key::Enter), (Key::Escape, acct::Key::Esc)];
+        let hit: Vec<acct::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let a = self.accounts_ui.as_mut().and_then(|h| h.key(k));
+            self.accounts_act(a, now);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     /// Keys of the settings screen.
     fn settings_input(&mut self) {
-        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update)];
+        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
         let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
         for k in hit {
             let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
@@ -7749,6 +7824,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
             && !self.ctxmenu.is_open()
@@ -8076,8 +8152,12 @@ impl App {
         }
         // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
         // closes, whatever opened the screen (review F3 of #271).
-        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() {
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() || self.accounts_ui.is_some() {
             self.model.menu_close("dialog", now);
+        }
+        if self.accounts_ui.is_some() {
+            self.accounts_input(now);
+            return;
         }
         if self.settings_ui.is_some() {
             self.settings_input();
@@ -8410,6 +8490,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && !self.ctxmenu.is_open()
             && self.model.page() == PageKind::Home
@@ -9712,6 +9793,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
     }
@@ -9954,6 +10036,15 @@ impl eframe::App for App {
                 }
             }
             self.sync_profiles(now);
+        } else if self.accounts_ui.is_some() {
+            // The account hub (UX-ACCOUNT-HUB), full screen like the settings screen.
+            self.accounts_poll();
+            if let Some(h) = self.accounts_ui.as_mut() {
+                if let Some(hit) = acct::draw(ui, full, h) {
+                    let a = h.hit(hit);
+                    self.accounts_act(a, now);
+                }
+            }
         } else if let Some(sc) = self.settings_ui {
             // The settings screen (UX-MERGED-MODE), full screen like the profile menu.
             let a = bset::draw(ui, full, &sc, self.model.view_mode);
@@ -10571,6 +10662,8 @@ mod tests {
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
             upd: crate::update::Updater::inert(),
             settings_ui: None,
+            accounts_ui: None,
+            logout_rx: None,
             flow: Flow::default(),
             hover: None,
             card_rect: None,

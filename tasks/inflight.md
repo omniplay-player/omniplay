@@ -128,7 +128,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-405 | DSN-LOGIN-REFRESH | #828 | #842 | r842 2 項已修（head c5c65579），待 platform 重審 | 61802a40-4fe9-478b-8769-bf081c4dd970 |
 | 本機 | （已關） | swe-406 | Y-ANON | #803 | #844 | 已開 PR，待 platform 審查；「登入」按鈕只能用滑鼠（鍵盤要改 browse.rs，超出 Scope）；首頁無推薦時焦點先到搜尋頁、按 Esc 才看到熱門卡片，待 lead 確認；qa 待用無 cookie 的 HOME 實測；#798、#835 同檔等本列 PASS | e378af7c-719f-4d29-92eb-9612963e9a8c |
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
-| 本機 | （已關） | swe-408 | Y-ADS-REQ2 | #846 | #849 | 已開 PR，待 platform 審查；youtube_open.rs 開 SabrMedia 時視窗還沒有大小，接線要改播放器視窗的檔（超出 Scope），已請 lead 決定；接線前 log 的 abr fields= 沒有 18、19 | c0db8fed-3a9e-497b-918e-3e8885d106df |
+| 本機 | w1A:p15P | swe-408 | Y-ADS-REQ2 | #846 | #849 | review 退回（lead r849 選 b：補 f18／f19 接線），--resume 修正中（舊 head 812176cd） | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
 | 本機 | w1A:p15N | swe-410 | Y-RESUME | #798 | — | 開工中（cargo，基底 origin/Y-ANON d54a6fb5，依賴 #844，決定 186） | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |

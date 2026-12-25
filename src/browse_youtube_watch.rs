@@ -15,7 +15,7 @@
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
-use crate::browse_youtube::{badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
@@ -28,6 +28,27 @@ pub const NO_COMMENTS: &str = "沒有留言";
 pub const NO_RELATED: &str = "沒有推薦影片";
 /// The line of a comment page that failed after the first one.
 pub const MORE_FAILED: &str = "無法載入更多留言，按 F5 重試";
+
+/// Skeleton rows of the related column and of the comments while their answer is on its way
+/// (REQ-YT-104).
+const SKEL_RELATED: usize = 6;
+const SKEL_COMMENTS: usize = 3;
+/// A skeleton box: the grey, the pulse and the redraw rhythm are the ones of the grid pages
+/// (`browse_youtube::skel`, `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` section 2).
+fn skel_box(ui: &egui::Ui, p: &egui::Painter, r: Rect, radius: f32) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(skel::FRAME_MS));
+    p.rect_filled(r, radius, skel::color(ui.input(|i| i.time)));
+}
+
+/// `n` (at most 4) text bars from `(x, y)` in a width `w`, with the widths of `skel::BARS`.
+/// Returns the y under them, after the last gap.
+fn skel_lines(ui: &egui::Ui, p: &egui::Painter, x: f32, mut y: f32, w: f32, n: usize) -> f32 {
+    for k in skel::BARS.iter().take(n) {
+        skel_box(ui, p, Rect::from_min_size(Pos2::new(x, y), Vec2::new((w * k).max(8.0), skel::BAR_H)), skel::BAR_RADIUS);
+        y += skel::BAR_H + skel::BAR_GAP;
+    }
+    y
+}
 
 /// What `YtSource::watch` gives (REQ-YT-071).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -596,6 +617,10 @@ impl Watch {
             if self.card.length_secs > 0 {
                 badge(&lp, player, &length_text(self.card.length_secs));
             }
+            if matches!(self.info, Info::Loading) {
+                // The page is still loading: the mark sits in the corner, the play button stays.
+                lp.text(Pos2::new(player.left() + 12.0, player.bottom() - 12.0), Align2::LEFT_BOTTOM, LOADING, font(st::WATCH_SMALL_FONT), Color32::WHITE);
+            }
             let c = player.center();
             lp.circle_filled(c, 34.0, st::BADGE_BG);
             let tri = vec![Pos2::new(c.x - 11.0, c.y - 16.0), Pos2::new(c.x - 11.0, c.y + 16.0), Pos2::new(c.x + 19.0, c.y)];
@@ -631,8 +656,7 @@ impl Watch {
             let mut has_box = true;
             match self.info {
                 Info::Loading => {
-                    lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, LOADING, font(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                    iy += 22.0;
+                    iy = skel_lines(ui, &lp, ix, iy, inner_w, 3) - skel::BAR_GAP;
                 }
                 Info::Failed(f) => {
                     let (t, hint) = f.text();
@@ -748,8 +772,17 @@ impl Watch {
             y += 36.0;
             match (&self.info, self.data.as_ref()) {
                 (Info::Loading, _) => {
-                    rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, LOADING, FontId::proportional(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                    y += 24.0;
+                    let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
+                    for i in 0..SKEL_RELATED {
+                        let top = y + i as f32 * step;
+                        if top + step < right.top() || top > right.bottom() {
+                            continue;
+                        }
+                        skel_box(ui, &rp, Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H)), st::WATCH_REL_RADIUS);
+                        let tx = right.left() + st::WATCH_REL_W + 12.0;
+                        skel_lines(ui, &rp, tx, top, (right.right() - tx).max(40.0), 3);
+                    }
+                    y += SKEL_RELATED as f32 * step;
                 }
                 (Info::Failed(f), _) => {
                     let (t, hint) = f.text();
@@ -855,8 +888,10 @@ impl Watch {
             CState::Idle | CState::Loading => {
                 // Idle with the page data not here yet: the first request is on its way.
                 if !matches!(self.info, Info::Failed(_)) {
-                    dim(lp, y, LOADING);
-                    y += 28.0;
+                    for _ in 0..SKEL_COMMENTS {
+                        y = skel_lines(ui, lp, left.left() + 4.0, y, left.width() - 8.0, 3);
+                        y += st::WATCH_COMMENT_GAP - skel::BAR_GAP;
+                    }
                 }
                 return y;
             }
@@ -1012,6 +1047,106 @@ mod tests {
 
     fn has(texts: &[String], t: &str) -> bool {
         texts.iter().any(|x| x == t)
+    }
+
+    /// A source whose `watch` waits for a go (the reply is held), to see the loading frames.
+    struct Gate {
+        inner: FakeYt,
+        calls: Mutex<Vec<String>>,
+        go: Mutex<Receiver<()>>,
+    }
+
+    impl YtSource for Gate {
+        fn home(&self) -> Res<Page> {
+            self.inner.home()
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn watch(&self, id: &str) -> Res<WatchData> {
+            self.calls.lock().unwrap().push(format!("watch:{id}"));
+            let _ = self.go.lock().unwrap().recv();
+            self.inner.watch(id)
+        }
+        fn comments(&self, token: &str) -> Res<CommentsData> {
+            self.calls.lock().unwrap().push(format!("comments:{token}"));
+            let _ = self.go.lock().unwrap().recv();
+            self.inner.comments(token)
+        }
+    }
+
+    #[test]
+    fn the_first_frame_has_title_and_channel_with_skeletons_then_the_answer_replaces_them() {
+        // REQ-YT-104: the `watch` reply is held; the first frame still has the card's text.
+        let (go_tx, go_rx) = channel();
+        let gate = Arc::new(Gate { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake"), calls: Mutex::new(Vec::new()), go: Mutex::new(go_rx) });
+        let mut w = Watch::open(gate.clone(), Arc::new(|| {}), true, card("vid-001"));
+        let t = settle(&mut w);
+        assert_eq!(w.info, Info::Loading);
+        for want in ["標題 vid-001", "頻道甲", "推薦影片", "留言"] {
+            assert!(has(&t, want), "{want} in {t:?}");
+        }
+        assert!(has(&t, LOADING), "the loading mark of the player box");
+        assert!(!t.iter().any(|x| x.starts_with("說明第 1 行")), "no description yet");
+        // No related card yet.
+        assert!(!has(&t, "在山城用柴火煮一鍋湯") && !has(&t, "三十分鐘做完的夜市小吃"));
+        // Only the watch request was sent (REQ-YT-105); the player was not asked for.
+        assert_eq!(gate.calls.lock().unwrap().clone(), ["watch:vid-001"]);
+        assert!(!w.wants_play());
+        // The answer comes: the page is filled without the player.
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.info, Info::Ready);
+        let t = settle(&mut w);
+        assert!(t.iter().any(|x| x.starts_with("說明第 1 行")), "the description: {t:?}");
+        assert!(!has(&t, LOADING));
+    }
+
+    #[test]
+    fn the_comments_show_three_skeleton_rows_while_they_load() {
+        let (go_tx, go_rx) = channel();
+        let gate = Arc::new(Gate { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake"), calls: Mutex::new(Vec::new()), go: Mutex::new(go_rx) });
+        let mut w = Watch::open(gate.clone(), Arc::new(|| {}), true, card("vid-001"));
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        w.toggle_comments();
+        assert_eq!(w.c_state, CState::Loading);
+        // The reply is held: no "載入中…" text and no comment, only the bars.
+        let t = settle(&mut w);
+        assert!(!has(&t, LOADING));
+        assert!(!has(&t, NO_COMMENTS));
+        assert_eq!(w.c_requests, 1);
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.c_state, CState::Ready);
+        assert!(!w.c_list.is_empty());
     }
 
     #[test]

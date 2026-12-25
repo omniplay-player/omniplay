@@ -5653,6 +5653,9 @@ fn start_work(
     move |cancelled| {
         let id = &log_id;
         let start_s = title.start_s;
+        if key.service == ServiceId::YouTube {
+            crate::youtube_open::set_start(&key.id, start_s);
+        }
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
         // YouTube has no details page: its opener names the video (`youtube_open`).
         if key.service != ServiceId::YouTube {

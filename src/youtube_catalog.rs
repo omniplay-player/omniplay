@@ -381,12 +381,12 @@ impl Catalog {
     }
 
     /// The page identity: the helper runs once, the values stay in memory (REQ-YT-047).
-    fn remember_visitor(&self, body: &str) {
+    fn remember_visitor(&self, body: Option<&Value>) {
         let mut slot = self.visitor.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(v) = body {
             *slot = v.pointer("/responseContext/visitorData").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         }
     }
@@ -428,7 +428,13 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
-                self.remember_visitor(&text);
+                let parsed = serde_json::from_str::<Value>(&text).ok();
+                self.remember_visitor(parsed.as_ref());
+                // A logged-in answer (`loggedOut` is not true): the last check time of the account
+                // hub. The anonymous mode and a `loggedOut` answer write nothing (decision 209).
+                if cookie.is_some() && parsed.as_ref().is_some_and(|v| !signed_out(v)) {
+                    crate::login_lastok::record(crate::service::ServiceId::YouTube);
+                }
                 Ok(text)
             }
             Err(ureq::Error::Status(code, _)) => {
@@ -1375,6 +1381,36 @@ mod tests {
             assert_eq!(runs(&dir), 1);
         }
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// TD-LOGIN-LASTOK-YT: a logged-in answer records the time of YouTube; a `loggedOut` answer
+    /// and the anonymous mode write nothing; the file has only the id and the time.
+    #[cfg(unix)]
+    #[test]
+    fn logged_in_answer_records_last_ok_and_logged_out_or_anon_does_not() {
+        let _g = serial();
+        let dir = tmp("lastok");
+        let p = dir.join(crate::login_lastok::FILE);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = Some(p.clone()));
+        let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}}).to_string();
+        let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}, "contents": {}}).to_string();
+        let (base, _) = server(vec![out.clone()]);
+        let (c, _) = catalog(&base, &dir);
+        let _ = c.home();
+        assert!(!p.exists(), "loggedOut answer");
+        let (base, _) = server(vec![inn.clone()]);
+        let anon = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(|_: &str| {}));
+        let _ = anon.home();
+        assert!(!p.exists(), "anonymous mode");
+        let (base, _) = server(vec![inn]);
+        let (c, _) = catalog(&base, &dir);
+        let _ = c.home();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys.len(), 2, "{text}");
+        assert!(v["youtube"].as_u64().unwrap() > 1_700_000_000 && v["version"] == 1);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = None);
     }
 
     /// REQ-YT-095 (1), (2), (3), (5): no cookie is the anonymous mode. Home and search are sent

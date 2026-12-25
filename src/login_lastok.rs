@@ -19,6 +19,10 @@ const EVERY: Duration = Duration::from_secs(60);
 /// Last write of this process, by file and service.
 static LAST: Mutex<Option<HashMap<(PathBuf, &'static str), Instant>>> = Mutex::new(None);
 
+/// One read-modify-write of the file at a time in this process: two services writing at once
+/// must not drop the key of the other.
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 thread_local! {
     /// Tests: the file `record` and `forget` use on this thread (None: they do nothing).
@@ -90,6 +94,7 @@ fn write_to(path: &Path, times: &HashMap<ServiceId, u64>) -> std::io::Result<()>
 
 /// Set the time of `service` in `path` to `at`.
 pub fn record_to(path: &Path, service: ServiceId, at: u64) {
+    let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut times = read_from(path);
     times.insert(service, at);
     if write_to(path, &times).is_err() {
@@ -99,6 +104,7 @@ pub fn record_to(path: &Path, service: ServiceId, at: u64) {
 
 /// Remove the time of `service` from `path`.
 pub fn forget_in(path: &Path, service: ServiceId) {
+    let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut times = read_from(path);
     if times.remove(&service).is_none() {
         return;
@@ -155,6 +161,23 @@ mod tests {
         }
         forget_in(&p, ServiceId::Netflix);
         assert_eq!(read_from(&p).len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_threads_recording_different_services_keep_both_keys() {
+        let d = tmp("race");
+        let p = d.join(FILE);
+        for round in 0..20u64 {
+            let _ = std::fs::remove_file(&p);
+            let (a, b) = (p.clone(), p.clone());
+            let t1 = std::thread::spawn(move || record_to(&a, ServiceId::Netflix, 10 + round));
+            let t2 = std::thread::spawn(move || record_to(&b, ServiceId::Disney, 20 + round));
+            t1.join().unwrap();
+            t2.join().unwrap();
+            let r = read_from(&p);
+            assert_eq!((r.get(&ServiceId::Netflix), r.get(&ServiceId::Disney)), (Some(&(10 + round)), Some(&(20 + round))));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

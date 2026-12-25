@@ -15,11 +15,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 5 | TD-WIN-PLAY-VERIFY | swe | — | Merged（d237ea3a，PR #631）。win-lead 實機驗收 | #529 | — |
 | 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | 移到 `tasks/queue-local.md` 第 76 列（home 暫停期間，lead `y-subs-lead.md` 第 2 節）。實機驗收仍由 win-lead 做 | #625 | #685（PASS） |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 恢復後移回，lead）：從 `origin/main` 開工。和第 27 列同檔（`mfbrowse.rs`），先派本列 | #625 | #685（PASS） |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 合併時和 main 衝突（`mfbrowse.rs`，#685、#630 剛合併），platform-merge 退回 home 作者合併 main（#640 留言）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | 移到 `tasks/queue-local.md` 第 78 列（home 暫停期間，lead `y-subs-lead.md` 第 2 節）。實機驗收仍由 win-lead 做 | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 恢復後移回，lead）：從 `origin/X1-WIN-NF-AUDIO` 開工；#643 作者合併 main 後，本列再 merge 一次新的 head。issue #747 已由 pm 開（REQ-XPL-034、決定 190）。實機（REQ-XPL-034 (6)）是合併前的驗收 | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | — | Cancelled（lead `release-prs-205.md`：併進 #648；PR #679 與 #655 已關閉） | #655 | #648 PASS |
@@ -32,7 +32,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | PR #697 CI 的 linux 與 windows job 失敗，platform 退回 home 作者（#686 留言，已在 #534 轉 win-lead）。修好後照相依順序合併（`src/browse.rs` 鏈之後） | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
-| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | 移到 `tasks/queue-local.md` 第 77 列（home 暫停期間，lead `y-subs-lead.md` 第 2 節）。實機驗收仍由 win-lead 做 | #732 | 第 9 列 |
+| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | blocked：和第 9 列同檔（`mfbrowse.rs`），不同時派。第 9 列 #625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186） | #732 | 第 9 列 |
 | 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | blocked：#681 review PASS 後從 `origin/DOC-0200-USAGE` 開工（決定 186），已合併時從 `origin/main`。和第 29 列 X1-WIN-LOGIN 同檔（`usage.md` Windows 段落、`install.md`），排在它之後 | #739 | 第 20、29 列 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
@@ -55,3 +55,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm：win-lead 的 Claude Code 登入失效（OAuth token revoked，#534 coordinator 留言），home 暫停派工。恢復前 home 的 ready 列不動；能不能改排本機線（只靠 CI 驗、實機驗收等 win-lead）請 lead 判斷。
 2026-12-25 pm：#697 UX-DETAIL-DSN CI 失敗退回 home 作者（#686 留言，已在 #534 轉 win-lead；home 暫停中）。
 2026-12-25 pm：第 9、27、13 列改排本機（queue-local 第 76～78 列）。第 16、17 列 Cancelled，PR #679、#675 與 issue #655、#666 已關閉。
+2026-12-25 pm（lead）：home 恢復。第 9、27、13 列移回 home，win-lead 派。第 9 列先派，第 27 列等 #625 PASS 後從它的分支開工。第 13 列只改 `src/msl.rs`，和第 9 列不同檔。

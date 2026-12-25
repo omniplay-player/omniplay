@@ -7,9 +7,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main） | #745 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 暫停期間改排本機，lead `y-subs-lead.md` 第 2 節）。從 `origin/main` 開工。程式用 CI 的 windows job 驗收，實機等 win-lead 恢復。和第 77 列同檔，先派本列 | #625 | #685 已合併 |
-| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked：和第 76 列同檔。第 76 列派出後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186），或排在它之後。驗收方式同第 76 列 | #732 | 第 76 列 |
-| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 暫停期間改排本機，lead `y-subs-lead.md` 第 2 節）。從 `origin/X1-WIN-NF-AUDIO` 開工；#643 作者合併 main 後，本列再 merge 一次新的 head。實機（REQ-XPL-034 (6)）是合併前的驗收，等 win-lead 恢復後用租約做 | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | — | 移回 `tasks/queue-home.md` 第 9 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #625 | #685 已合併 |
+| 77 | TD-WIN-SWITCH-AUDIO | swe | — | 移回 `tasks/queue-home.md` 第 27 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #732 | 第 76 列 |
+| 78 | X1-WIN-NF-SUBS | swe | — | 移回 `tasks/queue-home.md` 第 13 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -181,3 +181,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 205）：新增第 75 列 TD-AUTOFLOW-WATCHDOG #745，排本機最前面。
 2026-12-25 pm：#707、#735、#742 PASS 交 platform-merge。#725 退回 swe-347 合併 main。
 2026-12-25 pm（lead `y-subs-lead.md` 第 2 節）：Y-SUBS 開 #746，ready。home 第 9、27、13 列改排本機第 76、77、78 列（X1-WIN-NF-SUBS 開 #747）。本機 ready：第 56、76、78 列，加上進行中的第 75 列。第 28 列 TD-LINUX-PKG 照 lead `release-prs-205.md` 改寫。
+2026-12-25 pm（lead）：home 恢復，第 76、77、78 列移回 queue-home 第 9、27、13 列，沒有在本機派出。

@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | ready（高優先，py，從 `origin/main` 開工）。決定 211。v0.20.2 要有 5 個附檔，合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | `src/youtube_catalog.rs`、`src/youtube_play.rs`（只加 1 行 log） | 進行中（急件，swe-386，cargo，基底 origin/main）。`youtube_play.rs` 只加 log，開 PR 前先合併 main。第 99、114 列排在本列之後 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | 進行中（急件，design-385，cargo，基底 origin/main）。占第 96 列的名額，第 96 列在本列合併後接續 | #802 | — |
 | 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
@@ -267,3 +268,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-yt-catalog-auth.md`）：新增第 115 列 DEF-YT-CATALOG-AUTH #804（急件），放在最前面。PR #800 審查的不擋項目登錄第 116 列 DOC-HOOKS-REFILL #805（py，只改文件）。
 2026-12-25 pm（lead `y-ads-obs2.md`，#806 第 3 部分的結論不清楚）：新增第 117 列 TD-SABR-REQ-FIELDS #807（py）與第 118 列 Y-ADS-OBS2（qa，第 117 列合併後）。不照 `SsapPlaybackInfo` 直接實驗。第 86 列 2b 等觀察結果。v0.20.1 出版期間開的 issue，出版完成後才 commit。
 2026-12-25 pm（lead 選 a，PR #809）：新增第 119 列 TD-YT-REQ-UNIFY #810，排在第 114 列之後。
+2026-12-25 pm（lead 決定 211，`def-release-arch.md`）：v0.20.1 出版驗收 FAIL（libav 62）。新增第 120 列 DEF-RELEASE-ARCH #811（py，高優先），放在最前面。v0.20.1 不重出，qa 用 83482e46 的 CI arch artifact 實播驗收。首頁 cards=0 由 #804、#810、#803 處理。

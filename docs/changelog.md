@@ -27,7 +27,7 @@
 - YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
 - YouTube 首頁用真實帳號時仍然沒有卡片：服務把選片的請求當成未登入（`loggedOut=true`），播放不受影響。下一版修正（DEF-YT-CATALOG-AUTH）。
 - YouTube 播放清單用真實帳號時回 401（DEF-YT-CATALOG-AUTH）。
-- Linux 的 tar.gz 動態連結 Ubuntu 的 libav（`libavcodec.so.62`）。libav 版本不同的發行版（例如 `libavcodec.so.63`）啟動時停止，結束碼 127。這些發行版要自己 build（TD-LINUX-PKG）。
+- Linux 的 tar.gz 動態連結 Ubuntu 的 libav（`libavcodec.so.62`）。libav 版本不同的發行版（例如 `libavcodec.so.63`）啟動時停止，結束碼 127。下一版另附 Arch 版的 tar.gz（DEF-RELEASE-ARCH）。
 - YouTube 分頁看不到搜尋欄位，上方列的右側空白。v0.20.0 起就有，下一版修正（DEF-YT-SEARCH-HIDDEN）。
 - Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
 - Windows 版連續跳轉後影格停滯約 10 秒（#575）。

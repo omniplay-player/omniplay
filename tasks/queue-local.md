@@ -301,3 +301,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa）：v0.20.2 出版驗收 PASS（Arch 實播、Ubuntu 容器檢查）。DEF-RELEASE-ARCH 判 Done。
 2026-12-25 pm（qa #780）：Y-FORMATS 判 Done。提高預設畫質上限與否交 lead。
 2026-12-25 pm：#831 Y-ADS-REQ（856b8809）、#830 Y-QUALITY-MENU 的 swe 部分（a4cb21c4）合併。第 96 列改成審查中。cargo、py 都沒有 ready 的項目。
+2026-12-25 pm：lead 決定名額先空著，不另開任務（pm-idle-slots.md）。#821 PASS 後第 99 列 #798 改成 ready，從 `origin/DEF-YT-RELOGIN` 開工。

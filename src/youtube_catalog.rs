@@ -242,6 +242,14 @@ impl Config {
 
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
+static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the first call (TD-YT-LOAD-TIME): the browse window calls it at start, so the
+/// value is the time from the start of browse. Only for log lines of the load steps.
+pub fn t_s() -> f64 {
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
 pub struct Catalog {
     cfg: Config,
     info: Mutex<Option<ClientInfo>>,
@@ -273,6 +281,7 @@ impl Catalog {
     pub fn home(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
         let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        (self.log)(&format!("[youtube] step=6 parsed cards={} t={:.3}", page.cards.len(), t_s()));
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
@@ -305,7 +314,9 @@ impl Catalog {
     /// Search: the term only, video cards only (REQ-YT-043).
     pub fn search(&self, term: &str) -> Res<CardPage> {
         let body = self.send(Kind::Search, json!({ "query": term }))?;
-        cards_page(&body, Kind::Search, true, &self.log)
+        let page = cards_page(&body, Kind::Search, true, &self.log)?;
+        (self.log)(&format!("[youtube] step=6 parsed cards={} t={:.3}", page.cards.len(), t_s()));
+        Ok(page)
     }
 
     /// The playlists of the account (REQ-YT-045).
@@ -397,10 +408,14 @@ impl Catalog {
             return Ok(info.clone());
         }
         let cfg = youtube_bg::Config { program: self.cfg.helper.clone(), ..youtube_bg::Config::default() };
+        (self.log)(&format!("[youtube] step=1 ytbg_start t={:.3}", t_s()));
         let info = youtube_bg::client_info_with(&cfg).map_err(|e| {
             (self.log)(&format!("[youtube] helper failed: {e}"));
             Error::NotInstalled
         })?;
+        (self.log)(&format!("[youtube] step=2 client_info_back t={:.3}", t_s()));
+        // The browse path asks for no PO token: the step has no wait.
+        (self.log)(&format!("[youtube] step=3 po_token none t={:.3}", t_s()));
         *slot = Some(info.clone());
         Ok(info)
     }
@@ -423,6 +438,7 @@ impl Catalog {
             req = req.set(k, v);
         }
         let path = kind.path();
+        (self.log)(&format!("[youtube] step=4 browse_sent path={path} t={:.3}", t_s()));
         match req.send_string(&body.to_string()) {
             Ok(r) => {
                 (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
@@ -430,6 +446,7 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
+                (self.log)(&format!("[youtube] step=5 browse_reply path={path} t={:.3}", t_s()));
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 self.remember_visitor(parsed.as_ref());
                 // A logged-in answer (`loggedOut` is not true): the last check time of the account

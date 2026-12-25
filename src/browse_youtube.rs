@@ -677,6 +677,8 @@ pub struct Yt {
     refresh_started: bool,
     /// The refresh failed: the notice with the 重新登入 button is shown (REQ-YT-094).
     pub login_notice: bool,
+    /// TD-YT-LOAD-TIME: the first-card log line was written.
+    first_card_logged: bool,
     rtx: Sender<bool>,
     rrx: Receiver<bool>,
 }
@@ -686,7 +688,8 @@ impl Yt {
         let (tx, rx) = channel();
         let login_file = source.login_file();
         let (rtx, rrx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, rtx, rrx }
+        let _ = yc::t_s();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_logged: false, rtx, rrx }
     }
 
 
@@ -1320,6 +1323,10 @@ pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
 impl Yt {
     fn draw_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, main: Rect, p: &egui::Painter, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         let cur = self.cur.clone();
+        if !self.first_card_logged && !self.cards_of(&cur).is_empty() {
+            self.first_card_logged = true;
+            self.log(format!("youtube step=7 first_card_drawn page={} t={:.3}", cur.name(), yc::t_s()));
+        }
         if cur == Sec::Search {
             self.draw_field(ui, main);
         } else {

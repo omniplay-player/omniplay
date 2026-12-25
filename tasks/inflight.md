@@ -113,7 +113,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-390 | TD-AV1-NITS | #799 | #815 | 已開 PR，待 platform 審查（clippy --all-targets 無警告）；驗收 4 的本機 regress 未跑（依決定 191），合併前要有人跑 | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
 | 本機 | （已關） | swe-391 | DOC-HOOKS-REFILL | #805 | #814 | 已開 PR，待 platform 審查 | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
 | 本機 | （已關） | swe-392 | Y-LOGIN-BROWSER | #816 | #820 | r820 2 項已修（head 46807e3a），待 platform 重審；Catalog::logged_out() 無單元測試（測試設施在 youtube_catalog.rs，超出 Scope） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
-| 本機 | w1A:p14Y | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | CI 失敗（新測試共用 EXPIRED_CALLS），--resume 修正中（舊 head a1b1b2c9） | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
+| 本機 | （已關） | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | CI 失敗已修（head 4418f4cb；netflix_ 測試 6 個過），待 CI 與 platform 重審 | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
 | 本機 | （已關） | swe-394 | DSN-LOGIN-PROFILE | #818 | #827 | r827 2 項已修（head ddbe7f23；clippy 無警告、disney_login_browser 22 個過），待 platform 重審；DSN-LOGIN-REFRESH 另開（前提 #817，交 pm） | 3209482a-045c-42d5-87dc-af08fc92fb00 |
 | 本機 | w1A:p14H | design-385 | DEF-YT-SEARCH-IME | #825 | — | 急件，--resume 接續（分支 DEF-YT-SEARCH-HIDDEN，先合併 main） | c713ae89-776a-48e4-937c-eb177f79ae6c |
 | 本機 | （已關） | swe-396 | DEF-PATROL-TEST | #822 | — | pm 關閉 issue（不用改），tab 已關、無改動 | 36cca868-ba0c-4fc2-ab27-9ad159c0ebe4 |

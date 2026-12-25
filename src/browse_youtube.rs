@@ -21,6 +21,7 @@
 //! - Logs: `youtube ...` lines; never a search term, a cookie or an address.
 
 use crate::browse_home;
+use crate::browse_youtube_watch::{self as watch, CommentsData, Watch, WatchData};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{self as yc, Continuation, Error, Kind as YcKind};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Vec2};
@@ -67,7 +68,8 @@ pub struct YtCard {
 
 impl From<yc::Card> for YtCard {
     fn from(c: yc::Card) -> YtCard {
-        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: None, published: None, summary: None }
+        let some = |t: String| Some(t).filter(|t| !t.is_empty());
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None }
     }
 }
 
@@ -103,6 +105,15 @@ pub trait YtSource: Send + Sync {
     fn search(&self, term: &str) -> Res<Page>;
     /// The next page of a page that gave `next`.
     fn more(&self, next: &Continuation) -> Res<Page>;
+    /// The description, chapters, related videos and the comment token of a video (Y-UI-WATCH).
+    /// A source without a watch page says it is not installed.
+    fn watch(&self, _video_id: &str) -> Res<WatchData> {
+        Err(Error::NotInstalled)
+    }
+    /// One page of comments (Y-UI-WATCH). Sent only after the user opened the comments.
+    fn comments(&self, _token: &str) -> Res<CommentsData> {
+        Err(Error::NotInstalled)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -169,6 +180,14 @@ impl YtSource for RealYt {
         let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()) };
         Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None }))
     }
+    fn watch(&self, video_id: &str) -> Res<WatchData> {
+        let w = self.catalog()?.watch(video_id)?;
+        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments })
+    }
+    fn comments(&self, token: &str) -> Res<CommentsData> {
+        let c = self.catalog()?.comments(token)?;
+        Ok(CommentsData { comments: c.comments, next: c.next })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -230,6 +249,11 @@ impl FakeYt {
             return Ok(Page { cards: Vec::new(), next: None });
         }
         let v = self.read(name)?;
+        self.page_of(&v)
+    }
+
+    /// The cards and the token of `{"cards": [...], "next": "..."}`.
+    fn page_of(&self, v: &serde_json::Value) -> Res<Page> {
         let list = v.get("cards").and_then(|c| c.as_array()).ok_or_else(|| Error::ProtocolChanged("cards".into()))?;
         let text = |c: &serde_json::Value, k: &str| c.get(k).and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
         let cards: Vec<YtCard> = list
@@ -254,7 +278,7 @@ impl FakeYt {
         if dropped > 0 {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
-        let next = text(&v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
+        let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
         Ok(Page { cards, next })
     }
 }
@@ -296,6 +320,39 @@ impl YtSource for FakeYt {
             return Err(Error::ProtocolChanged("continuation".into()));
         }
         self.page(&format!("youtube-more-{}.json", next.token))
+    }
+    fn watch(&self, video_id: &str) -> Res<WatchData> {
+        self.gate()?;
+        let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !safe(video_id) {
+            return Err(Error::ProtocolChanged("videoId".into()));
+        }
+        let name = format!("youtube-watch-{video_id}.json");
+        let v = if self.dir.join(&name).is_file() { self.read(&name)? } else { self.read("youtube-watch-default.json")? };
+        let text = |k: &str| v.get(k).and_then(|t| t.as_str()).unwrap_or_default().to_string();
+        let chapters = v
+            .get("chapters")
+            .and_then(|c| c.as_array())
+            .map(|l| l.iter().filter_map(|c| Some(yc::Chapter { title: c.get("title")?.as_str()?.to_string(), start_secs: c.get("start")?.as_u64()? })).collect())
+            .unwrap_or_default();
+        let related = match v.get("related") {
+            Some(r) => self.page_of(r)?.cards,
+            None => Vec::new(),
+        };
+        let comments = Some(text("comments")).filter(|t| !t.is_empty());
+        Ok(WatchData { description: text("description"), chapters, related, comments })
+    }
+    fn comments(&self, token: &str) -> Res<CommentsData> {
+        self.gate()?;
+        if !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(Error::ProtocolChanged("continuation".into()));
+        }
+        let v = self.read(&format!("youtube-comments-{token}.json"))?;
+        let list = v.get("comments").and_then(|c| c.as_array()).ok_or_else(|| Error::ProtocolChanged("comments".into()))?;
+        let text = |c: &serde_json::Value, k: &str| c.get(k).and_then(|t| t.as_str()).unwrap_or_default().to_string();
+        let comments = list.iter().map(|c| yc::Comment { author: text(c, "author"), text: text(c, "text"), published: text(c, "published"), likes: text(c, "likes") }).collect();
+        let next = Some(text(&v, "next")).filter(|t| !t.is_empty());
+        Ok(CommentsData { comments, next })
     }
 }
 
@@ -496,8 +553,10 @@ pub struct Yt {
     /// The size of the area of the last draw.
     view: Vec2,
     pub logs: Vec<String>,
-    /// The video of a card that was opened: the window asks for the watch page (Y-UI-WATCH).
+    /// The video of the last card that was opened.
     pub opened: Option<String>,
+    /// The watch page of an opened video (Y-UI-WATCH). It covers the main area.
+    pub watch: Option<Watch>,
     /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
     pub layout_line: Option<String>,
     /// The top bar has the keyboard focus (the model's `Focus::Nav`): no ring in the pages.
@@ -510,7 +569,7 @@ pub struct Yt {
 impl Yt {
     pub fn new(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>) -> Yt {
         let (tx, rx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, layout_line: None, bar_focus: false, keyed: false, threads: true }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true }
     }
 
     /// Tests: requests run on the calling thread (`poll` then has the reply at once).
@@ -623,7 +682,8 @@ impl Yt {
 
     /// Take the replies that came. True: something changed.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.watch.as_mut().is_some_and(|w| w.poll());
+        self.pump_watch();
         while let Ok(r) = self.rx.try_recv() {
             let Some(s) = self.secs.get_mut(&r.sec).filter(|s| s.rev == r.rev) else {
                 self.log(format!("youtube reply dropped page={}", r.sec.name()));
@@ -666,6 +726,66 @@ impl Yt {
         changed
     }
 
+    // ---- the watch page (Y-UI-WATCH) ----
+
+    /// Open the watch page of `card`. The log lines of the page go to `logs`.
+    fn open_watch(&mut self, card: YtCard) {
+        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+        w.bar_focus = self.bar_focus;
+        w.keyed = self.keyed;
+        self.watch = Some(w);
+        self.pump_watch();
+    }
+
+    /// Leave the watch page: what it loaded, the comments too, is dropped.
+    fn close_watch(&mut self) {
+        if self.watch.take().is_some() {
+            self.log("youtube watch close".into());
+        }
+    }
+
+    /// The tab was left (another item of the top bar).
+    pub fn leave(&mut self) {
+        self.close_watch();
+    }
+
+    /// Move the log lines of the watch page into `logs`.
+    fn pump_watch(&mut self) {
+        if let Some(w) = self.watch.as_mut() {
+            let l = std::mem::take(&mut w.logs);
+            self.logs.extend(l);
+        }
+    }
+
+    fn apply_watch(&mut self, out: watch::Out) -> KeyOut {
+        self.pump_watch();
+        match out {
+            watch::Out::None => KeyOut::None,
+            watch::Out::Bar => KeyOut::Bar,
+            watch::Out::Close => {
+                self.close_watch();
+                KeyOut::None
+            }
+            watch::Out::Open(c) => {
+                self.open_watch(c);
+                KeyOut::None
+            }
+        }
+    }
+
+    /// The video and the second that the player has to start at, once (a play button or a
+    /// chapter of the watch page).
+    pub fn take_play(&mut self) -> Option<(String, u32)> {
+        self.watch.as_mut().and_then(|w| w.take_play())
+    }
+
+    /// The playing position, for the chapters of the watch page.
+    pub fn set_position(&mut self, secs: f64) {
+        if let Some(w) = self.watch.as_mut() {
+            w.set_position(secs);
+        }
+    }
+
     /// F5: ask the shown page again, or its next page when only that failed.
     pub fn retry(&mut self) {
         let sec = self.cur.clone();
@@ -683,6 +803,7 @@ impl Yt {
     /// `/` or 搜尋 of the top bar: the search page with the field in use. The page before it
     /// is where `Esc` goes back.
     pub fn open_search(&mut self) {
+        self.close_watch();
         if self.cur != Sec::Search {
             self.back.push(self.cur.clone());
             self.cur = Sec::Search;
@@ -729,6 +850,10 @@ impl Yt {
     /// One key of the pages (not the keys of the top bar, which the window handles).
     pub fn key(&mut self, k: Key) -> KeyOut {
         self.keyed = true;
+        if self.watch.is_some() && k != Key::Search {
+            let out = self.watch.as_mut().map_or(watch::Out::None, |w| w.key(k));
+            return self.apply_watch(out);
+        }
         if k == Key::Retry {
             self.retry();
             return KeyOut::None;
@@ -837,19 +962,27 @@ impl Yt {
             cur => {
                 let Some(c) = self.secs.get(&cur).and_then(|s| s.cards.get(i)) else { return };
                 let id = c.video_id.clone();
-                self.log(format!("youtube open video={id}"));
+                let card = c.clone();
                 self.opened = Some(id);
+                self.open_watch(card);
             }
         }
     }
 
     /// The shown page is scrolled down: the top bar is black, not shaded (REQ-STY-002).
     pub fn scrolled(&self) -> bool {
+        if let Some(w) = &self.watch {
+            return w.scrolled();
+        }
         self.secs.get(&self.cur).is_some_and(|s| s.scroll > 0.0)
     }
 
     /// The wheel: `dy` points (positive: the page moves up, as the finger).
     pub fn wheel(&mut self, dy: f32) {
+        if let Some(w) = self.watch.as_mut() {
+            w.wheel(dy);
+            return;
+        }
         if let Some(s) = self.secs.get_mut(&self.cur) {
             s.scroll -= dy;
         }
@@ -887,6 +1020,13 @@ impl Yt {
     /// of a picture (`id` is a stable key of it, then its address), or None while it loads.
     pub fn draw(&mut self, ui: &mut egui::Ui, area: Rect, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         self.view = area.size();
+        if let Some(w) = self.watch.as_mut() {
+            w.bar_focus = self.bar_focus;
+            let out = w.draw(ui, area, tex);
+            self.layout_line = w.layout_line.take();
+            self.apply_watch(out);
+            return;
+        }
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(area);
         // The left list.
@@ -930,7 +1070,7 @@ impl Yt {
 /// Paint `text` at `pos`, wrapped at `width`, at most `rows` rows with an ellipsis. Returns the
 /// height used.
 #[allow(clippy::too_many_arguments)]
-fn paint_text(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, size: f32, color: Color32, width: f32, rows: usize) -> f32 {
+pub(crate) fn paint_text(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, size: f32, color: Color32, width: f32, rows: usize) -> f32 {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), color, width);
     job.wrap.max_rows = rows;
     job.wrap.break_anywhere = true;
@@ -942,7 +1082,7 @@ fn paint_text(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, size: f32
 }
 
 /// A badge (length or count) at the bottom right of picture `thumb`.
-fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
+pub(crate) fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
     let g = p.layout_no_wrap(text.to_string(), FontId::proportional(st::FONT_BADGE), Color32::WHITE);
     let size = g.size() + Vec2::new(2.0 * st::BADGE_PAD_X, 2.0 * st::BADGE_PAD_Y);
     let r = Rect::from_min_size(Pos2::new(thumb.right() - st::BADGE_EDGE - size.x, thumb.bottom() - st::BADGE_EDGE - size.y), size);
@@ -951,7 +1091,7 @@ fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
 }
 
 /// The picture box: the texture, or a grey box while it loads.
-fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
+pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
     match tex {
         Some(t) => browse_home::rounded_image(p, t, r, st::RADIUS),
         None => {

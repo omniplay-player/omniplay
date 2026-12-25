@@ -1,0 +1,112 @@
+{
+ "description": "說明第 1 行：這是假影片的說明，只用來檢查版面。\n說明第 2 行：這是假影片的說明，只用來檢查版面。\n說明第 3 行：這是假影片的說明，只用來檢查版面。\n說明第 4 行：這是假影片的說明，只用來檢查版面。\n說明第 5 行：這是假影片的說明，只用來檢查版面。\n說明第 6 行：這是假影片的說明，只用來檢查版面。\n說明第 7 行：這是假影片的說明，只用來檢查版面。\n說明第 8 行：這是假影片的說明，只用來檢查版面。\n說明第 9 行：這是假影片的說明，只用來檢查版面。\n說明第 10 行：這是假影片的說明，只用來檢查版面。",
+ "chapters": [
+  {
+   "start": 0,
+   "title": "開場"
+  },
+  {
+   "start": 130,
+   "title": "準備材料"
+  },
+  {
+   "start": 420,
+   "title": "開始動手"
+  },
+  {
+   "start": 1260,
+   "title": "完成與心得"
+  }
+ ],
+ "related": {
+  "cards": [
+   {
+    "id": "vid-020",
+    "title": "在山城用柴火煮一鍋湯",
+    "channel": "Harbor Notes",
+    "length": 2835,
+    "thumbnail": "backdrops/b2.png",
+    "views": "71 萬次觀看",
+    "published": "10 天前"
+   },
+   {
+    "id": "vid-021",
+    "title": "三十分鐘做完的夜市小吃",
+    "channel": "週末單車隊",
+    "length": 2972,
+    "thumbnail": "backdrops/b0.png",
+    "views": "70 萬次觀看",
+    "published": "11 天前"
+   },
+   {
+    "id": "vid-022",
+    "title": "Harbor Notes 港邊的一天",
+    "channel": "小島日記",
+    "length": 3109,
+    "thumbnail": "backdrops/b1.png",
+    "views": "69 萬次觀看",
+    "published": "1 天前"
+   },
+   {
+    "id": "vid-023",
+    "title": "週末單車環島第 3 天",
+    "channel": "Quiet Lab",
+    "length": 3246,
+    "thumbnail": "backdrops/b2.png"
+   },
+   {
+    "id": "vid-024",
+    "title": "小島日記：下雨的早晨",
+    "channel": "山城手作",
+    "length": 3383,
+    "thumbnail": "backdrops/b0.png",
+    "views": "67 萬次觀看",
+    "published": "3 天前"
+   },
+   {
+    "id": "vid-025",
+    "title": "Quiet Lab 安靜的實驗室導覽",
+    "channel": "夜市料理研究室",
+    "length": 3520,
+    "thumbnail": "backdrops/b1.png",
+    "views": "66 萬次觀看",
+    "published": "4 天前"
+   },
+   {
+    "id": "vid-026",
+    "title": "把舊書桌改成工作台的過程，從拆解到上漆全部記錄下來",
+    "channel": "Harbor Notes",
+    "length": 3657,
+    "thumbnail": "backdrops/b2.png",
+    "views": "65 萬次觀看",
+    "published": "5 天前"
+   },
+   {
+    "id": "vid-027",
+    "title": "清晨的菜市場散步",
+    "channel": "週末單車隊",
+    "length": 194,
+    "thumbnail": "backdrops/b0.png"
+   },
+   {
+    "id": "vid-028",
+    "title": "手沖咖啡的 5 個常見錯誤",
+    "channel": "小島日記",
+    "length": 331,
+    "thumbnail": "backdrops/b1.png",
+    "views": "63 萬次觀看",
+    "published": "7 天前"
+   },
+   {
+    "id": "vid-029",
+    "title": "老屋翻新：地板篇",
+    "channel": "Quiet Lab",
+    "length": 468,
+    "thumbnail": "backdrops/b2.png",
+    "views": "62 萬次觀看",
+    "published": "8 天前"
+   }
+  ]
+ },
+ "comments": "c1"
+}

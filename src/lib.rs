@@ -24,6 +24,7 @@ pub mod browse_settings;
 pub mod browse_similar;
 pub mod browse_switch;
 pub mod browse_youtube;
+pub mod browse_youtube_watch;
 pub mod catalog;
 pub mod catalog_cache;
 pub mod catalog_gql;

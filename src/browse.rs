@@ -6081,6 +6081,8 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
+    yt_start: Option<(TitleKey, u32)>,
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
     /// a retry after E123 starts with it again.
     carry: Option<(TitleKey, crate::player_next::Carry)>,
@@ -6686,6 +6688,9 @@ impl App {
         let mut title = self.model.play_title(req);
         if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
             title.start_s = *s;
+        }
+        if let Some((_, s)) = self.flow.yt_start.take_if(|(k, _)| *k == req.id) {
+            title.start_s = s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
         let episodes = self.model.play_episodes(req, self.unattended);
@@ -8318,8 +8323,23 @@ impl App {
     fn yt_leave(&mut self, now: Instant) {
         if self.model.nav.youtube_on {
             self.model.nav.youtube_on = false;
+            if let Some(y) = self.model.nav.yt.as_mut() {
+                y.leave();
+            }
+            self.yt_logs(now);
             self.say(now, "youtube leave");
         }
+    }
+
+    /// The watch page asked to play (the play button or a chapter): the play request of the
+    /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
+    /// supported and the page stays (`start_play`, `not_wired`).
+    fn yt_take_play(&mut self, now: Instant) {
+        let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
+        let key = TitleKey::new(ServiceId::YouTube, id);
+        self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
+        self.say(now, format!("youtube play start_s={start}"));
+        self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
     }
 
     /// The log lines of the YouTube pages.
@@ -8338,6 +8358,7 @@ impl App {
             self.ctx.request_repaint();
         }
         self.yt_logs(now);
+        self.yt_take_play(now);
     }
 
     /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
@@ -8434,6 +8455,10 @@ impl App {
             && let Some(line) = y.layout_line.take()
         {
             self.layout("youtube", line);
+        }
+        if self.model.nav.yt.as_ref().is_some_and(|y| y.watch.as_ref().is_some_and(|w| w.wants_play())) {
+            // A click on the player box or a chapter: the next frame starts the player.
+            self.ctx.request_repaint();
         }
     }
 

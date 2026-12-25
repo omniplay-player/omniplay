@@ -3544,3 +3544,16 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 8. 略過：照 `instreamVideoAdRenderer` 的略過時間顯示略過按鈕。按下時送 `skipPings`，回到正片。T5 觀察到同一時段的第 2 則廣告沒有播放，照這個行為做。
 9. 播放清單（第 82、83 項）：清單總覽 `browseId` 是 `FEplaylist_aggregation`，單一清單是 `VL` 加清單 id。交 sa 寫進 Y-CATALOG 的 REQ。
 10. Y-ADS-PLAY 的技術段落：`wt/lead-build/y-ads-play.md`。
+
+**決定 205：review 判定的通知改送 platform，停滯時由 coordinator 叫醒（2026-12-25，使用者經 peer 回報「開發停了」）**
+
+1. 現象：11:20～13:10 沒有合併。#707、#735、#742 都 PASS，但 platform-merge 在等「#707 PASS」的 prompt，platform 在等這 3 個判定。
+2. 根因：`tools/issue.py review` 的通知固定送 lead（第 260 行）。這是決定 192 以前的流程。決定 192 之後判定由 platform 處理，platform 收不到通知。之前靠 lead 轉達，lead 這次沒有轉。
+3. 觸發點：11:17～11:26 所有 claude session 經 `--resume` 重啟（peer 查 ps 的啟動時間，可能是切換 OAuth token）。重啟後各角色停在輸入提示，原本等待中的背景工作與監看都消失。流程全靠 prompt 推動，沒有定時檢查，所以沒有人發現，也沒有告警。
+4. 修正（使用者要求「一直 loop 開發」）：工具任務 TD-AUTOFLOW-WATCHDOG（`py`，技術段落 `wt/lead-build/td-autoflow-watchdog.md`）。
+   - `issue.py review` 的通知改送 platform。lead 不收判定通知。
+   - `pr_queue.py ready-to-merge`：列出最新 head 是 PASS、CI 通過、還沒合併的 PR。
+   - 看門狗 `tools/patrol.py --act`：systemd user timer 每 5 分鐘執行。條件成立而且負責的 pane 閒置時，prompt 那個角色：合併、審查、出版、派工、swe 接續、停滯告警、要登入的 pane。同一件事 15 分鐘內只 prompt 1 次。
+   - 存活檢查：service 失敗時 `OnFailure` 通知 lead。心跳超過 15 分鐘沒有更新時，`patrol.py` 印 `WATCHDOG-STALE`。
+5. 看門狗合併前：lead 收到判定通知時，直接轉給 platform（PASS 時也轉給 platform-merge）。coordinator 收到常駐角色的 idle 事件時，照看門狗的表手動檢查 1 次。
+6. 這是定時檢查，不是 agent 的輪詢。檢查用程式做，不用 agent 的 token。只在條件成立時才 prompt agent。

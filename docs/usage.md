@@ -847,7 +847,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 這一版的合併只改首頁。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+- 合併只改首頁、我的清單頁與搜尋頁（4.9.2、4.9.3 節）。節目與電影頁在 2 種模式相同。
 
 ### 4.9.2 合併模式的首頁
 
@@ -869,6 +869,23 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - log：`[ui] merged row name=<排名> netflix=<張數> disney=<張數> local=<依紀錄排前面的張數> cards=<總張數>`。
 
 測試用的假資料：`browse --fake tests/fixtures/browse` 的 Disney+ 有「繼續觀看」排（4 張）。要試播放紀錄排序，在暫時的資料目錄放 `fake/play_history.json`，不要放進 `tests/fixtures`。
+
+### 4.9.3 合併模式的我的清單與搜尋
+
+合併模式、2 個服務都在時：
+
+- 「我的清單」頁是 1 排。Netflix 的我的片單與 Disney+ 的片單 1:1 交錯，第 1 張是 Netflix。卡片左上角有服務名稱。開頁時向 2 個服務各要 1 次。
+- 搜尋結果是 1 個結果格，2 個服務的結果 1:1 交錯。同一部片在 2 個服務都有時，各有 1 張卡片。
+- 一個服務搜尋失敗時，結果格上方有 1 行失敗提示，格內只有另一個服務的結果。
+- 一個服務較慢時，先顯示另一個服務的結果。慢的服務到了以後，已顯示的卡片位置不變，新卡片接在最後。
+- 2 頁上方都有篩選「全部｜Netflix｜Disney+」。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
+- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
+- 篩選用鍵盤操作：我的清單頁在第 1 排按 `↑`，搜尋頁在文字欄按 `↓`。`←` `→` 選項目，`Enter` 套用。也可以用滑鼠點。
+- 只有 1 個服務時沒有篩選。拆開模式的這 2 頁和以前相同（我的清單頁用服務切換，搜尋結果依服務分組）。
+- 切換模式時，我的清單頁的狀態丟掉，再開頁面時重新載入。切換當下不送請求。
+- log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
+
+測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
 
 ### 4.10 登入失效與重新登入
 

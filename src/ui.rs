@@ -17,7 +17,7 @@
 //! Log lines start with `[ui]` and give the time since start, the action, how it was
 //! triggered (`via=`), and the latency where the action is delayed or asynchronous.
 
-use crate::browse::Starter;
+use crate::browse::{key_arg, Starter};
 use crate::engine::{Engine, Stopper, View};
 pub use crate::player_bar::BarTitle;
 use crate::player_bar::{back_rect, bar_rect, fmt_time, ACCENT, SLIDER_RAIL};
@@ -51,13 +51,8 @@ const GEOMETRY_LOG: Duration = Duration::from_secs(3);
 /// X11: the window counts as placed after the exit from fullscreen when its rectangle has not
 /// changed for this long (see `watch_geometry`).
 const SETTLE: Duration = Duration::from_millis(250);
-/// Volume step of the up and down keys, in percent.
-const VOLUME_STEP: i32 = 10;
 /// A volume or mute change is saved once no other change came for this long (REQ-PLAY-034).
 const VOLUME_SAVE_AFTER: Duration = Duration::from_millis(500);
-/// Seek step of the left and right keys and of the 10 s buttons, in seconds (REQ-PLAY-021,
-/// REQ-UX-021).
-pub(crate) const SEEK_STEP: f64 = 10.0;
 /// Message on the video while the engine is paused on a network error (REQ-PLAY-082).
 const NET_MSG: &str = "網路中斷，按播放鍵重試";
 /// The default subtitle track's menu neighbours are downloaded in the background after this
@@ -448,7 +443,7 @@ pub struct Player {
     pub(crate) drag: Option<f64>,
     /// A seek or a track switch was asked after the tick: tick again at once, so the engine
     /// is polled for the new frame (its waker only fires after a tick found no frame).
-    kick: bool,
+    pub(crate) kick: bool,
     /// Since the last seek: waiting for its first frame, and for the first regular subtitle
     /// cue (logged once each, for the seek tests).
     seek_frame: Option<Instant>,
@@ -461,6 +456,14 @@ pub struct Player {
     /// A YouTube video (`set_windowed`, REQ-YT-121): while it plays, `Esc` only closes a menu or
     /// leaves fullscreen, and `Backspace` goes back as `Q` does.
     pub(crate) windowed: bool,
+    /// The speeds of the speed menu and keys (`atempo::SPEEDS`, or a YouTube video's).
+    pub(crate) speeds: &'static [f64],
+    /// The new speed shown in the middle of the video, and since when (`player_keys`).
+    pub(crate) speed_note: Option<(f64, Instant)>,
+    /// Direction of the last frame step (`player_keys`).
+    pub(crate) step_dir: bool,
+    /// `take_video_step`.
+    pub(crate) video_step: Option<bool>,
     /// Embedded player: closed, and how.
     pub(crate) closed: Option<&'static str>,
     /// Retry button on the E123 screen (`enable_retry`); None: no retry (`run`, test commands).
@@ -584,6 +587,10 @@ impl Player {
             net_seen: false,
             embedded,
             windowed: false,
+            speeds: &crate::atempo::SPEEDS,
+            speed_note: None,
+            step_dir: true,
+            video_step: None,
             closed: None,
             retry: None,
             retrying: false,
@@ -766,6 +773,20 @@ impl Player {
     /// A YouTube video in the browse window (Y-WINDOWED-PLAY): see `windowed`.
     pub fn set_windowed(&mut self) {
         self.windowed = true;
+        self.set_speeds(&crate::atempo::SPEEDS_YOUTUBE);
+    }
+
+    /// The speeds the user can pick (REQ-PLAY-074).
+    pub fn set_speeds(&mut self, speeds: &'static [f64]) {
+        self.speeds = speeds;
+    }
+
+    /// Close for the next (`via` `next-video`) or previous video: the browse window starts it.
+    /// The window keeps its fullscreen state, as for the next episode (REQ-UX-035).
+    pub fn close_for_video(&mut self, via: &'static str) {
+        eprintln!("[ui] t={:.3} back via={via} fullscreen={} (kept)", self.secs(Instant::now()), self.fullscreen);
+        self.closed = Some(via);
+        self.ctx.request_repaint();
     }
 
     /// The error screen shows. Not the network error: playback goes on there with the play key.
@@ -1093,6 +1114,10 @@ impl Player {
 
     /// The volume and mute of the last play (REQ-PLAY-034), shared by all services.
     fn restore_volume(&mut self) {
+        // Unit tests must not read or write the settings file of the user who runs them.
+        if cfg!(test) {
+            return self.output_volume("test");
+        }
         let (volume, muted, warn) = crate::settings::saved_volume(crate::settings::Settings::load(&crate::settings::file()));
         if let Some(w) = warn {
             eprintln!("[ui] warning: saved volume not used ({w}); default used");
@@ -1112,6 +1137,9 @@ impl Player {
             return Some(left);
         }
         self.volume_unsaved = None;
+        if cfg!(test) {
+            return None;
+        }
         let path = crate::settings::file();
         let r = crate::settings::Settings::load(&path).and_then(|mut s| {
             s.set_int(crate::settings::VOLUME, self.volume.into());
@@ -1125,7 +1153,7 @@ impl Player {
         None
     }
 
-    fn step_volume(&mut self, d: i32, via: &str) {
+    pub(crate) fn step_volume(&mut self, d: i32, via: &str) {
         self.muted = false;
         self.volume = (self.volume + d).clamp(0, 100);
         self.apply_volume(via);
@@ -1275,7 +1303,7 @@ impl Player {
         }
     }
 
-    fn toggle_subs(&mut self, via: &str) {
+    pub(crate) fn toggle_subs(&mut self, via: &str) {
         if self.sel.is_some() {
             self.select_sub(None, via);
         } else {
@@ -1297,9 +1325,9 @@ impl Player {
             eprintln!("[ui] t={:.3} script {a}", self.secs(now));
             let (verb, arg) = a.split_once('=').unwrap_or((a.as_str(), ""));
             match verb {
-                "key" => match script_key(arg) {
-                    Some(&key) => self.ctx.input_mut(|i| {
-                        i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+                "key" => match key_arg(arg) {
+                    Some((key, modifiers)) => self.ctx.input_mut(|i| {
+                        i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers })
                     }),
                     None => eprintln!("[ui] script: unknown key {arg}"),
                 },
@@ -1373,55 +1401,36 @@ impl Player {
         }
     }
 
-    /// Shortcuts (REQ-PLAY-070, 071). Keys are consumed before the widgets run, so a focused
-    /// slider or button does not act on them a second time. A key shows the control bar, as
-    /// a mouse movement does (REQ-UX-022, keyboard only: REQ-UX-051).
-    fn keys(&mut self) {
-        let pass_start = Instant::now();
-        let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A, Key::S, Key::H];
-        // A text field with the focus keeps `Backspace` (REQ-YT-121).
-        let backspace = (self.windowed && !self.ctx.text_edit_focused()).then_some(Key::Backspace);
-        let hit: Vec<Key> = keys.into_iter().chain(backspace).filter(|k| pressed(*k)).collect();
-        if !hit.is_empty() {
-            self.last_move = pass_start;
+    /// `Esc` with no menu open (`player_keys`).
+    pub(crate) fn escape_key(&mut self) {
+        if self.fullscreen {
+            self.toggle_fullscreen("Esc");
+        } else if self.windowed && !self.start_loading && !self.stopped_on_error() {
+            // The loading screen and the error screen keep `Esc` = back: nothing plays there.
+        } else if self.embedded {
+            self.close("Esc");
+        } else if self.e123() {
+            self.leave_error("Esc");
         }
-        let e123 = !hit.is_empty() && self.e123();
-        for k in hit {
-            // Panel open: arrows, space and enter only work the panel (`menu_key`).
-            if self.menu_key(k) {
-                continue;
-            }
-            match k {
-                Key::Space => self.toggle_pause("space", pass_start),
-                Key::K => self.toggle_pause("K", pass_start),
-                Key::ArrowUp => self.step_volume(VOLUME_STEP, "up"),
-                Key::ArrowDown => self.step_volume(-VOLUME_STEP, "down"),
-                Key::ArrowLeft => self.step_seek(-SEEK_STEP, "left"),
-                Key::ArrowRight => self.step_seek(SEEK_STEP, "right"),
-                Key::M => self.toggle_mute("M"),
-                Key::F => self.toggle_fullscreen("F"),
-                Key::Escape if self.fullscreen => self.toggle_fullscreen("Esc"),
-                // The loading screen and the error screen keep `Esc` = back: nothing plays there.
-                Key::Escape if self.windowed && !self.start_loading && !self.stopped_on_error() => {}
-                Key::Escape if self.embedded => self.close("Esc"),
-                Key::Backspace => self.close("Backspace"),
-                Key::Escape if e123 => self.leave_error("Esc"),
-                Key::Enter if e123 => self.press_retry("Enter"),
-                Key::C => self.toggle_subs("C"),
-                Key::A => self.toggle_panel("A"),
-                // Playback speed menu (UX-SPEED, REQ-UX-025, 051).
-                Key::S => self.open_menu(MenuKind::Speed),
-                // Quality menu (Y-QUALITY-MENU, REQ-YT-091): only when there is a choice.
-                Key::H if self.quality_choices().len() >= 2 => self.open_menu(MenuKind::Quality),
-                Key::Q if self.embedded => self.close("Q"),
-                Key::Q => {
-                    eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                _ => {}
-            }
+    }
+
+    pub(crate) fn enter_key(&mut self) {
+        if self.e123() {
+            self.press_retry("Enter");
         }
+    }
+
+    pub(crate) fn quit_key(&mut self) {
+        if self.embedded {
+            return self.close("Q");
+        }
+        eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// An ad plays (`set_ad_stage`).
+    pub(crate) fn in_ad(&self) -> bool {
+        self.ad_stage.is_some()
     }
 
     /// Track the real fullscreen state and log each change with its latency.
@@ -1906,6 +1915,7 @@ impl Player {
                 eprintln!("[ui] t={:.3} seek frame shown pts={:.3} bar={} pos={pos:.3} latency={:.0}ms", self.secs(now), f.ts as f64 / 1e6, fmt_time(pos), (now - at).as_secs_f64() * 1000.0);
             }
         }
+        self.log_step();
         self.watch_expired(now);
         if !self.clock_seen && self.view.position().is_some() {
             self.clock_seen = true;
@@ -2013,6 +2023,7 @@ impl Player {
         if let Some((msg, _)) = &self.notice {
             self.draw_notice(ui, area, msg);
         }
+        let speed_note = self.draw_speed_note(ui, area, now);
         if net.is_some() {
             // Paused by the engine; the play key resumes and reconnects (REQ-PLAY-082).
             self.draw_error(ui, NET_MSG);
@@ -2082,6 +2093,9 @@ impl Player {
             wait = wait.min(d);
         }
         if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
+            wait = wait.min(d);
+        }
+        if let Some(d) = speed_note {
             wait = wait.min(d);
         }
         if let Some(d) = self.next_wake() {
@@ -2286,6 +2300,8 @@ pub struct Session {
     /// Pre-roll ad `n` of `m` (Y-ADS-PLAY): the player blocks seeks and ends with
     /// `PlayerState::NextStage`. None: the video, or any other title.
     pub ad_stage: Option<(usize, usize)>,
+    /// `Player::set_speeds`.
+    pub speeds: &'static [f64],
 }
 
 /// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
@@ -2375,6 +2391,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             let (intro, recap) = (first.cfg.intro, first.cfg.recap);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.set_skips(intro, recap);
+            p.set_speeds(first.speeds);
             p.enable_retry(since);
             match first.ad_stage {
                 Some((n, m)) => p.set_ad_stage(n, m),
@@ -2534,6 +2551,7 @@ impl Retrying {
                 let (intro, recap) = (st.cfg.intro, st.cfg.recap);
                 let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
                 p.set_skips(intro, recap);
+                p.set_speeds(st.speeds);
                 p.set_loading();
                 p.resume_script(script);
                 p.enable_retry(since);
@@ -2574,8 +2592,8 @@ impl Retrying {
         while script.items.front().is_some_and(|(at, _)| now - script.t0 >= *at) {
             let (_, a) = script.items.pop_front().unwrap();
             eprintln!("[ui] t={:.3} script {a}", (now - script.t0).as_secs_f64());
-            match a.strip_prefix("key=").and_then(script_key) {
-                Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
+            match a.strip_prefix("key=").and_then(key_arg) {
+                Some((key, modifiers)) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers })),
                 None => eprintln!("[ui] script: {a} ignored (no player)"),
             }
         }
@@ -2782,19 +2800,14 @@ pub fn shot(ctx: &egui::Context, path: &str, allowed: bool, tag: &'static str, t
     true
 }
 
-/// Key of a `key=` script action: the egui name (`Down`) or the variant name (`ArrowDown`),
-/// any case.
-fn script_key(arg: &str) -> Option<&'static Key> {
-    Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg))
-}
-
 /// Latest `NFVIEW_UI_SCRIPT` time (one day), so `t0 + secs` cannot overflow.
 const SCRIPT_MAX_SECS: f64 = 86400.0;
 
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;` (time since the window
 /// opened, in seconds, 0 to 86400). A malformed item is logged as `bad item` and skipped. Actions:
 /// - `key=<name>`: press a key (egui key name, any case: `space`, `k`, `c`, `m`, `f`, `q`,
-///   `escape`, `arrowup`, `arrowdown`, `enter`, ...). Same handling as a real key.
+///   `escape`, `arrowup`, `arrowdown`, `enter`, `comma`, `period`, ...), after `shift+` with
+///   Shift (`key=shift+period`). Same handling as a real key.
 /// - `menu=subs` / `menu=audio`: open the audio and subtitle panel on that column (or close it,
 ///   when it is open on that column). `menu=panel`: open or close it, like its button.
 ///   `menu=speed`: open or close the speed menu, like its button (UX-SPEED).
@@ -3086,11 +3099,19 @@ mod tests {
     struct FakeMedia {
         pos: f64,
         error: Option<String>,
+        paused: bool,
+        /// None: 1x.
+        speed: Option<f64>,
+        /// Why it cannot step a frame.
+        no_step: Option<&'static str>,
+        step: Option<Result<i64, &'static str>>,
     }
 
     impl Media for FakeMedia {
         fn tick(&mut self) -> crate::engine::Tick {
-            self.pos += 0.1;
+            if !self.paused {
+                self.pos += 0.1;
+            }
             crate::engine::Tick { frame: None, wait: Some(Duration::from_millis(100)) }
         }
         fn picture(&self) -> Option<(u32, u32)> {
@@ -3109,18 +3130,22 @@ mod tests {
         fn ended(&self) -> bool {
             false
         }
-        fn pause(&mut self, _on: bool) {}
+        fn pause(&mut self, on: bool) {
+            self.paused = on;
+        }
         fn is_paused(&self) -> bool {
-            false
+            self.paused
         }
         fn expired(&self) -> Option<(&'static str, f64)> {
             None
         }
         fn fail_expired(&self) {}
         fn set_volume(&self, _v: f32) {}
-        fn set_speed(&mut self, _speed: f64) {}
+        fn set_speed(&mut self, speed: f64) {
+            self.speed = Some(speed);
+        }
         fn speed(&self) -> f64 {
-            1.0
+            self.speed.unwrap_or(1.0)
         }
         fn has_audio(&self) -> bool {
             true
@@ -3140,7 +3165,20 @@ mod tests {
         fn audio_track(&self) -> usize {
             0
         }
-        fn seek(&mut self, _t: f64) {}
+        fn seek(&mut self, t: f64) {
+            self.pos = t.clamp(0.0, 99.5);
+        }
+        fn step_frame(&mut self, next: bool) -> Result<(), &'static str> {
+            if let Some(why) = self.no_step {
+                return Err(why);
+            }
+            self.pos += if next { 0.04 } else { -0.04 };
+            self.step = Some(Ok((self.pos * 1e6) as i64));
+            Ok(())
+        }
+        fn take_step(&mut self) -> Option<Result<i64, &'static str>> {
+            self.step.take()
+        }
         fn set_audio_track(&mut self, _i: usize) {}
         fn take_event(&mut self) -> Option<crate::engine::EventReport> {
             None
@@ -3215,8 +3253,26 @@ mod tests {
         }
 
         fn key(&mut self, key: Key) {
-            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            self.press(key, Modifiers::NONE);
+        }
+
+        fn shift(&mut self, key: Key) {
+            self.press(key, Modifiers::SHIFT);
+        }
+
+        fn press(&mut self, key: Key, modifiers: Modifiers) {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
             self.frame(Vec::new());
+        }
+
+        fn pos(&self) -> f64 {
+            self.p.view.position().unwrap()
+        }
+
+        /// Paused at `t`, so the position only moves by keys.
+        fn paused_at(&mut self, t: f64) {
+            self.p.view.pause(true);
+            self.p.view.seek(t);
         }
 
         fn click(&mut self, pos: Pos2) {
@@ -3237,6 +3293,189 @@ mod tests {
         fn playing(&self) -> bool {
             self.state == PlayerState::Running
         }
+    }
+
+    /// REQ-PLAY-072 (1) to (3): the seek keys, for YouTube and the other services.
+    #[test]
+    fn hotkeys_seek_targets() {
+        for youtube in [true, false] {
+            let mut w = Win::new(youtube);
+            w.paused_at(50.0);
+            for (key, want) in [
+                (Key::J, 40.0),
+                (Key::ArrowLeft, 30.0),
+                (Key::L, 40.0),
+                (Key::ArrowRight, 50.0),
+                (Key::Num0, 0.0),
+                (Key::Num1, 10.0),
+                (Key::Num2, 20.0),
+                (Key::Num3, 30.0),
+                (Key::Num4, 40.0),
+                (Key::Num5, 50.0),
+                (Key::Num6, 60.0),
+                (Key::Num7, 70.0),
+                (Key::Num8, 80.0),
+                (Key::Num9, 90.0),
+                (Key::Home, 0.0),
+                // The engine stops short of the end and plays the rest.
+                (Key::End, 99.5),
+            ] {
+                w.key(key);
+                assert!((w.pos() - want).abs() < 1e-6, "youtube={youtube} {key:?}: {}", w.pos());
+            }
+            assert!(w.p.view.is_paused() && w.playing());
+        }
+    }
+
+    /// REQ-PLAY-072 (4): with a menu open, and with the focus in a text field, no key seeks,
+    /// steps a frame or changes the video.
+    #[test]
+    fn hotkeys_leave_menus_and_text_fields_alone() {
+        let keys = [Key::J, Key::L, Key::Num5, Key::Home, Key::End, Key::Period, Key::Comma];
+        for menu in [Key::A, Key::S] {
+            let mut w = Win::new(true);
+            w.paused_at(42.0);
+            w.key(menu);
+            for k in keys {
+                w.key(k);
+            }
+            w.shift(Key::N);
+            assert!((w.pos() - 42.0).abs() < 1e-6 && w.p.menu.is_some(), "{menu:?}: {}", w.pos());
+            assert_eq!(w.p.take_video_step(), None);
+        }
+        let mut w = Win::new(true);
+        w.paused_at(42.0);
+        w.text = Some(String::new());
+        w.frame(Vec::new());
+        for k in keys.into_iter().chain([Key::M, Key::Q, Key::Space]) {
+            w.key(k);
+        }
+        w.shift(Key::Period);
+        assert!((w.pos() - 42.0).abs() < 1e-6 && w.playing() && w.p.view.is_paused() && !w.p.muted);
+        assert_eq!(w.p.view.speed(), 1.0);
+    }
+
+    /// REQ-PLAY-073: `.` and `,` step while paused, do nothing while playing, and change nothing
+    /// when the media cannot step.
+    #[test]
+    fn hotkeys_frame_step() {
+        let mut w = Win::new(false);
+        w.paused_at(10.0);
+        w.key(Key::Period);
+        w.key(Key::Period);
+        assert!((w.pos() - 10.08).abs() < 1e-6, "{}", w.pos());
+        w.key(Key::Comma);
+        assert!((w.pos() - 10.04).abs() < 1e-6 && w.p.view.is_paused());
+
+        w.p.view.pause(false);
+        let mut same = Win::new(false);
+        same.p.view.seek(w.pos());
+        w.key(Key::Period);
+        same.frame(Vec::new());
+        same.frame(Vec::new());
+        assert!((w.pos() - same.pos()).abs() < 1e-6, "playing: only the clock moves");
+
+        let mut w = Win::with(false, FakeMedia { no_step: Some("test"), ..Default::default() });
+        w.paused_at(10.0);
+        w.key(Key::Period);
+        w.key(Key::Comma);
+        assert_eq!((w.pos(), w.p.view.is_paused()), (10.0, true));
+    }
+
+    /// REQ-PLAY-074: the steps of each service, both ends, the text in the middle, and the
+    /// highlight of the open speed menu.
+    #[test]
+    fn hotkeys_speed_steps() {
+        let mut w = Win::new(false);
+        let run = |w: &mut Win, key: Key, want: &[f64]| {
+            for s in want {
+                w.shift(key);
+                assert_eq!(w.p.view.speed(), *s);
+                assert_eq!(w.p.speed_note.map(|n| n.0), Some(*s));
+            }
+        };
+        run(&mut w, Key::Period, &[1.25, 1.5, 1.5]);
+        run(&mut w, Key::Comma, &[1.25, 1.0, 0.75, 0.5, 0.5]);
+        let mut w = Win::new(true);
+        run(&mut w, Key::Period, &[1.25, 1.5, 1.75, 2.0, 2.0]);
+        run(&mut w, Key::Comma, &[1.75, 1.5, 1.25, 1.0, 0.75, 0.5, 0.25, 0.25]);
+        // The plain keys do not change the speed.
+        w.key(Key::Period);
+        assert_eq!(w.p.view.speed(), 0.25);
+
+        w.key(Key::S);
+        assert_eq!(w.p.menu.as_ref().unwrap().hi, 0);
+        run(&mut w, Key::Period, &[0.5]);
+        assert_eq!(w.p.menu.as_ref().unwrap().hi, 1);
+        // The text goes away after 1 s.
+        w.p.speed_note = Some((0.5, Instant::now() - Duration::from_millis(1001)));
+        w.frame(Vec::new());
+        assert!(w.p.speed_note.is_none());
+    }
+
+    /// REQ-PLAY-075: `Shift`+`N` and `Shift`+`P` ask for another video of YouTube only; with
+    /// the episodes of another service `Shift`+`N` does not play the next one, `N` does.
+    #[test]
+    fn hotkeys_video_step_is_youtube_only() {
+        let mut w = Win::new(true);
+        w.shift(Key::N);
+        assert_eq!(w.p.take_video_step(), Some(true));
+        w.shift(Key::P);
+        assert_eq!(w.p.take_video_step(), Some(false));
+        w.key(Key::N);
+        w.key(Key::P);
+        assert_eq!((w.p.take_video_step(), w.playing()), (None, true));
+
+        let mut w = Win::new(false);
+        let item = |n| crate::player_next::EpisodeItem { number: n, title: String::new(), runtime_s: None, unreleased: None };
+        w.p.next = Some(crate::player_next::NextState::new(crate::player_next::Episodes {
+            season: String::new(),
+            list: vec![item(1), item(2)],
+            current: 0,
+            next_season: None,
+            credits_s: None,
+            late_credits: Default::default(),
+            unattended: 0,
+        }));
+        w.shift(Key::N);
+        w.shift(Key::P);
+        assert_eq!((w.p.take_video_step(), w.playing()), (None, true));
+        w.key(Key::N);
+        assert_eq!(w.state, PlayerState::Closed("next"));
+    }
+
+    /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,
+    /// fullscreen and `Q` work.
+    #[test]
+    fn hotkeys_during_an_ad() {
+        let mut w = Win::new(true);
+        w.p.set_ad_stage(1, 2);
+        w.key(Key::K);
+        assert!(w.p.view.is_paused());
+        let at = w.pos();
+        for k in [Key::J, Key::L, Key::ArrowLeft, Key::ArrowRight, Key::Num0, Key::Num5, Key::Num9, Key::Home, Key::End, Key::Comma, Key::Period, Key::S] {
+            w.key(k);
+        }
+        for k in [Key::Comma, Key::Period, Key::N, Key::P] {
+            w.shift(k);
+        }
+        let speed_button = w.control("speed");
+        w.click(speed_button);
+        assert_eq!((w.pos(), w.p.view.speed(), w.p.take_video_step()), (at, 1.0, None));
+        assert!(w.p.menu.is_none() && w.p.speed_note.is_none());
+        w.key(Key::Space);
+        assert!(!w.p.view.is_paused());
+        let volume = w.p.volume;
+        w.key(Key::ArrowDown);
+        assert_eq!(w.p.volume, volume - 10);
+        w.key(Key::M);
+        assert!(w.p.muted);
+        w.key(Key::F);
+        assert!(w.fullscreen);
+        w.key(Key::Escape);
+        assert!(!w.fullscreen && w.playing());
+        w.key(Key::Q);
+        assert_eq!(w.state, PlayerState::Closed("Q"));
     }
 
     /// REQ-YT-121 (1), (2): `F`, the button and a double click go to fullscreen and back; `Esc`
@@ -3954,9 +4193,10 @@ mod tests {
     #[test]
     fn script_key_names() {
         for (arg, key) in [("arrowdown", Key::ArrowDown), ("Down", Key::ArrowDown), ("ArrowUp", Key::ArrowUp), ("space", Key::Space), ("escape", Key::Escape), ("f", Key::F)] {
-            assert_eq!(script_key(arg), Some(&key), "{arg}");
+            assert_eq!(key_arg(arg), Some((key, Modifiers::NONE)), "{arg}");
         }
-        assert_eq!(script_key("nokey"), None);
+        assert_eq!(key_arg("shift+period"), Some((Key::Period, Modifiers::SHIFT)));
+        assert_eq!(key_arg("nokey"), None);
     }
 
     #[test]

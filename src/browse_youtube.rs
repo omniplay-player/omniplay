@@ -1080,7 +1080,23 @@ impl Yt {
     /// replaces this one and asks to play it at once, without a count down. False: not a
     /// playlist, the last video, or no watch page: the page stays as it is.
     pub fn autoplay_next(&mut self) -> bool {
-        let Some(mut w) = self.watch.as_ref().and_then(|w| w.next_in_playlist()) else { return false };
+        let next = self.watch.as_ref().and_then(|w| w.next_in_playlist());
+        self.replace_watch(next)
+    }
+
+    /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (`Watch::can_step`).
+    pub fn can_step(&self, next: bool) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.can_step(next))
+    }
+
+    /// The watch page of that video replaces this one and asks to play it (REQ-PLAY-075).
+    pub fn step_video(&mut self, next: bool) -> bool {
+        let to = self.watch.as_ref().and_then(|w| w.step(next));
+        self.replace_watch(to)
+    }
+
+    fn replace_watch(&mut self, to: Option<Watch>) -> bool {
+        let Some(mut w) = to else { return false };
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.opened = Some(w.card.video_id.clone());
@@ -2375,6 +2391,54 @@ mod tests {
         let n = spy.calls().len();
         assert_eq!(end_of_play(&mut y), None);
         assert_eq!(spy.calls().len(), n);
+    }
+
+    /// REQ-PLAY-075 (1) to (3): the next and the previous video of a playlist, and outside one
+    /// the first related video and no previous one.
+    #[test]
+    fn video_step_in_and_outside_a_playlist() {
+        let step = |y: &mut Yt, next: bool| {
+            let can = y.can_step(next);
+            assert_eq!(y.step_video(next), can);
+            let w = y.watch.as_mut().unwrap();
+            w.poll();
+            w.take_play().map(|p| p.0)
+        };
+        let (mut y, _) = open_fake4(1);
+        assert_eq!(step(&mut y, true).as_deref(), Some("vid-092"));
+        assert_eq!(step(&mut y, true), None, "the last video");
+        assert_eq!(step(&mut y, false).as_deref(), Some("vid-091"));
+        assert_eq!(step(&mut y, false).as_deref(), Some("vid-090"));
+        assert_eq!(step(&mut y, false), None, "the first video");
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-090");
+
+        let (mut y, _) = yt(None);
+        y.activate(0);
+        y.poll();
+        y.watch.as_mut().unwrap().poll();
+        let first = y.watch.as_ref().unwrap().data.as_ref().unwrap().related[0].video_id.clone();
+        assert_eq!(step(&mut y, false), None);
+        assert_eq!(step(&mut y, true), Some(first.clone()));
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, first);
+    }
+
+    /// REQ-PLAY-078: `/` opens the search, the arrows and `Enter` open the second card, `Esc`
+    /// comes back to the home with the focus on it.
+    #[test]
+    fn browse_keys_open_the_second_card_and_come_back() {
+        let (mut y, _) = yt(None);
+        let second = y.cards_of(&Sec::Home)[1].video_id.clone();
+        y.key(Key::Search);
+        assert!(y.editing);
+        y.key(Key::Esc);
+        assert!(!y.editing && y.cur == Sec::Home);
+        y.zone = Zone::Grid;
+        y.key(Key::Right);
+        y.key(Key::Enter);
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, second);
+        y.key(Key::Esc);
+        assert!(y.watch.is_none() && y.cur == Sec::Home);
+        assert_eq!((y.focus_of(&Sec::Home), y.zone), (1, Zone::Grid));
     }
 
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.

@@ -7,7 +7,8 @@
 
 use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_BUFFERED, TRACK_PLAYED};
 use crate::player_menu::MenuKind;
-use crate::ui::{epoch, Player, SEEK_STEP};
+use crate::player_keys::SEEK_STEP;
+use crate::ui::{epoch, Player};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 
@@ -168,14 +169,14 @@ impl Player {
         let ended = self.view.ended();
         let (play_icon, play_tip) = match (ended, self.view.is_paused()) {
             (true, _) => (Icon::Replay, "重播"),
-            (false, true) => (Icon::Play, "播放（空白鍵）"),
-            (false, false) => (Icon::Pause, "暫停（空白鍵）"),
+            (false, true) => (Icon::Play, "播放（空白鍵、K）"),
+            (false, false) => (Icon::Pause, "暫停（空白鍵、K）"),
         };
         let muted = self.muted || self.volume == 0;
         let left_slots = [
             Slot { name: "play", icon: play_icon, tip: play_tip, gap: st.gap },
-            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←）", gap: st.gap },
-            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→）", gap: st.gap },
+            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←、J）", gap: st.gap },
+            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→、L）", gap: st.gap },
             Slot { name: "mute", icon: if muted { Icon::Muted } else { Icon::Speaker }, tip: if muted { "取消靜音（M）" } else { "靜音（M）" }, gap: st.gap },
         ];
         let mut x = row.left();
@@ -222,7 +223,7 @@ impl Player {
             Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap }
         }];
         // Playback speed (UX-SPEED, REQ-UX-025); `S` opens its menu too.
-        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap });
+        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S、<、>）", gap: st.gap });
         // Quality menu (Y-QUALITY-MENU, REQ-YT-091): only with a choice; `H` opens it too.
         if self.quality_choices().len() >= 2 {
             right_slots.push(Slot { name: "quality", icon: Icon::Quality, tip: "畫質（H）", gap: st.gap });

@@ -17,7 +17,7 @@
 use crate::browse_home;
 use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
-use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
+use crate::youtube_catalog::{Chapter, Comment, PlaylistItem, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -395,12 +395,39 @@ impl Watch {
     /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
     /// page keeps the playlist and the panel, with the index moved to the next video.
     pub fn next_in_playlist(&self) -> Option<Watch> {
+        self.in_playlist(true)
+    }
+
+    fn playlist_neighbor(&self, next: bool) -> Option<&PlaylistItem> {
+        let p = self.list.as_ref().and(self.plist.as_ref())?;
+        if next { p.next_after(&self.card.video_id) } else { p.prev_before(&self.card.video_id) }
+    }
+
+    /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (REQ-PLAY-075): the neighbor in
+    /// the playlist; outside a playlist only the next one, the first related video.
+    pub fn can_step(&self, next: bool) -> bool {
+        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.related_len() > 0)
+    }
+
+    /// The page of that video, which asks to play it at once.
+    pub fn step(&self, next: bool) -> Option<Watch> {
+        if self.list.is_some() || !next {
+            return self.in_playlist(next);
+        }
+        let card = self.data.as_ref()?.related.first()?.clone();
+        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+        w.play_now();
+        Some(w)
+    }
+
+    fn in_playlist(&self, next: bool) -> Option<Watch> {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
-        let n = p.next_after(&self.card.video_id)?;
+        let n = self.playlist_neighbor(next)?;
+        let index = if next { p.current_index + 1 } else { p.current_index - 1 };
         let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
-        let moved = PlaylistPos { current_index: p.current_index + 1, ..p.clone() };
+        let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
-        w.logs.push(format!("youtube playlist next video={} index={}", w.card.video_id, p.current_index + 1));
+        w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
         w.pos = 0.0;
         w.play_now();
         Some(w)

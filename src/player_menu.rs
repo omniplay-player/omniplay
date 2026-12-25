@@ -18,7 +18,7 @@
 //! it; up and down move, space and enter pick (the menu closes), `Esc` closes. Left and right
 //! do nothing there.
 
-use crate::atempo::{self, SPEEDS};
+use crate::atempo;
 use crate::browse_scroll::{self, ScrollAnim};
 use crate::subs_twterms;
 use crate::theme::player_menu::{
@@ -98,11 +98,6 @@ fn needs_scroll(rows: usize, pitch: f32, max_h: f32) -> bool {
     rows > 0 && rows as f32 * pitch - (pitch - ITEM_H) > max_h
 }
 
-/// Speed menu item of `speed` (1x when it is not in the menu).
-fn speed_item(speed: f64) -> usize {
-    SPEEDS.iter().position(|s| *s == speed).unwrap_or(atempo::NORMAL)
-}
-
 /// Scroll offset that shows list item `i` (items `pitch` apart) in a view `view_h` high, now
 /// at offset `off`: no change when the item is fully visible; else the least move that shows it.
 fn offset_to_show(off: f32, i: usize, pitch: f32, view_h: f32) -> f32 {
@@ -128,7 +123,7 @@ impl Player {
         match kind {
             MenuKind::Subs => self.subs.len() + 2,
             MenuKind::Audio => self.title_audio.len(),
-            MenuKind::Speed => SPEEDS.len(),
+            MenuKind::Speed => self.speeds.len(),
             MenuKind::Quality => 1 + self.quality_choices().len(),
         }
     }
@@ -174,7 +169,7 @@ impl Player {
         match kind {
             MenuKind::Subs => self.sel.and_then(|i| self.order.iter().position(|&j| j == i)).map_or(0, |k| k + 1),
             MenuKind::Audio => self.view.audio_track(),
-            MenuKind::Speed => speed_item(self.view.speed()),
+            MenuKind::Speed => atempo::index_of(self.speeds, self.view.speed()),
             MenuKind::Quality => self.quality_item(),
         }
     }
@@ -193,14 +188,6 @@ impl Player {
             Some(k) if k.is_list() => self.open_menu(MenuKind::Subs),
             Some(_) => self.close_menu(via),
         }
-    }
-
-    /// Change the playback speed to menu item `item` (UX-SPEED, REQ-UX-025). The engine logs
-    /// `[player] speed=`.
-    fn select_speed(&mut self, item: usize, via: &str) {
-        let Some(&speed) = SPEEDS.get(item) else { return };
-        eprintln!("[ui] t={:.3} speed menu pick {} via={via}", self.secs(Instant::now()), atempo::speed_s(speed));
-        self.view.set_speed(speed);
     }
 
     /// Quality menu labels: "自動", then one per resolution, high to low.
@@ -238,6 +225,10 @@ impl Player {
     /// speed menu (`MenuKind::Speed`). Open on that column (or the speed menu open): close it;
     /// the panel on the other column: focus `kind`. The other menu open: it closes first.
     pub(crate) fn open_menu(&mut self, kind: MenuKind) {
+        if kind == MenuKind::Speed && self.in_ad() {
+            // An ad plays at 1x (REQ-PLAY-076).
+            return eprintln!("[ui] t={:.3} speed menu blocked reason=ad", self.secs(Instant::now()));
+        }
         match self.menu.as_ref().map(|m| m.kind) {
             Some(k) if k == kind => return self.close_menu("button"),
             Some(k) if k.is_list() => self.close_menu("other-menu"),
@@ -246,8 +237,8 @@ impl Player {
             None => {}
         }
         if kind == MenuKind::Speed {
-            let cur = speed_item(self.view.speed());
-            let list: Vec<String> = SPEEDS.iter().map(|s| atempo::speed_s(*s)).collect();
+            let cur = self.current_item(kind);
+            let list: Vec<String> = self.speeds.iter().map(|s| atempo::speed_s(*s)).collect();
             eprintln!("[ui] t={:.3} speed menu open: {} (current {})", self.secs(Instant::now()), list.join(" "), list[cur]);
             self.menu = Some(Menu::new(kind, cur));
             return;
@@ -332,7 +323,11 @@ impl Player {
                 self.select_sub(i, via);
             }
             MenuKind::Audio => self.select_audio(item, if via == "script" { "script" } else { "menu" }),
-            MenuKind::Speed => self.select_speed(item, via),
+            MenuKind::Speed => {
+                if let Some(&speed) = self.speeds.get(item) {
+                    self.change_speed(speed, via);
+                }
+            }
             MenuKind::Quality => self.select_quality(item, via),
         }
         self.menu = None;
@@ -341,8 +336,8 @@ impl Player {
     /// The speed menu above the speed button `anchor`, right edges aligned: one item per
     /// speed, the current one marked (UX-SPEED).
     pub(crate) fn draw_speed_menu(&mut self, anchor: Rect) {
-        let labels: Vec<String> = SPEEDS.iter().map(|s| atempo::label(*s)).collect();
-        let cur = speed_item(self.view.speed());
+        let labels: Vec<String> = self.speeds.iter().map(|s| atempo::label(*s)).collect();
+        let cur = self.current_item(MenuKind::Speed);
         self.draw_list_menu(anchor, MenuKind::Speed, "播放速度", &labels, cur, SPEED_ITEM_W);
     }
 

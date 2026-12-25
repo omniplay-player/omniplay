@@ -87,6 +87,7 @@ pub mod youtube_media;
 pub mod youtube_open;
 pub mod youtube_play;
 pub mod youtube_sabr;
+pub mod youtube_subs;
 
 #[cfg(not(windows))]
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unnecessary_transmutes, clippy::all)]

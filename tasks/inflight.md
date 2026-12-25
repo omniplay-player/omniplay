@@ -122,7 +122,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-398 | Y-QUALITY-MENU（swe 部分） | #782 | #830 | 接線已補（head 24c87aa8），待 platform 審查；多動 media.rs、trailer.rs、bin/omniplay/commands/*.rs（只加 quality: None 或讓 ui.rs 呼叫 reload_video） | 41d19eb1-faa4-4c6c-88b0-e8928c0f3816 |
 | 本機 | （已關） | design-400 | UX-ACCOUNT-HUB | #819 | #834 | r834 3 項已修（head f76fdcab），待 platform 重審；Netflix、Disney+ 只確認 reload 在成功時被呼叫（實作在 bin 的 browse.rs，lib 測試碰不到） | e433baa1-71d1-436b-894c-51000646b7cf |
 | 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已開 PR，待 platform 審查（依賴 #830）；選單畫面與換畫質實測留給 qa | 35c1bffd-540c-4906-845c-d90b1d04bcca |
-| 本機 | w1A:p14V | swe-402 | DEF-PATROL-PANE-GONE | #837 | — | 開工中（py，中優先，origin/main） | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
+| 本機 | （已關） | swe-402 | DEF-PATROL-PANE-GONE | #837 | #838 | 已開 PR，待 platform 審查；驗收 4（合併後 1 小時內 watchdog 無新 Failed）合併後確認 | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

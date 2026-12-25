@@ -32,7 +32,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
 | 108 | UX-ACCOUNT-HUB | design | — | Merged（5a22a33e，PR #834） | #819 | — |
 | 127 | TD-LOGIN-LASTOK | swe | — | Merged（1c9165d1，PR #845）。review 的 nit（Mutex）併入第 131 列 | #835 | — |
-| 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`）、`src/login_lastok.rs`（`record_to`、`forget_in` 加 Mutex） | ready（cargo，低優先，基底 origin/main）。加 PR #845 review 的 nit：`record_to`、`forget_in` 加程序內的 Mutex | #843 | — |
+| 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`）、`src/login_lastok.rs`（`record_to`、`forget_in` 加 Mutex） | 已開工（swe-411，cargo，低優先，基底 origin/main，含 #844、#845）。含 PR #845 review 的 Mutex nit | #843 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | — | Merged（cf1729c2） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | — | Merged（380d3152） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
@@ -327,3 +327,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 99 列 #798 派 swe-410（cargo，基底 origin/Y-ANON）。
 2026-12-25 pm（lead）：第 135 列 #850 技術段落已確認，第 99 列 PASS 後 ready。第 132 列 PR #849 退回補 f18、f19 的接線。
 2026-12-25 pm（platform-merge）：#844 Y-ANON（5624ef82）、#845 TD-LOGIN-LASTOK（1c9165d1）、#848 TD-SABR-REQ-FIELDS3（b09481f3）合併。第 131 列 #843 改成 ready，基底 origin/main，加 Mutex 的 nit。第 134 列 Y-ADS-OBS4 交 qa。
+2026-12-25 pm：第 131 列 #843 派 swe-411（cargo）。

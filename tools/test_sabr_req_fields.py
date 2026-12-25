@@ -40,7 +40,7 @@ def run(data):
 class SabrReqFieldsTest(unittest.TestCase):
     def sample(self):
         abr = vfield(28, 123456) + vfield(21, 720)
-        fmt = vfield(1, 137) + vfield(2, 999)
+        fmt = vfield(1, 137) + vfield(2, 999) + lfield(3, b"SECRETX")
         return (
             lfield(1, abr)
             + lfield(17, fmt)
@@ -56,8 +56,29 @@ class SabrReqFieldsTest(unittest.TestCase):
         self.assertTrue(any(l == "  f1 varint len=2 itag=137" for l in lines))
         self.assertIn("f17 len len=", out)
         self.assertIn("  f2 varint len=2", out)
-        self.assertNotIn("999", out)
-        self.assertNotIn("720", out)
+        self.assertIn("  f21 varint len=2 value=720", lines)
+        self.assertIn("  f2 varint len=2 lmt=999", lines)
+        self.assertIn("  f3 len len=7 xtags_len=7", lines)
+
+    def test_f1_children(self):
+        abr = (vfield(1, 5) + lfield(2, b"SECRETLEN") + varint(9 << 3 | 5)
+               + (77).to_bytes(4, "little") + varint(10 << 3 | 1)
+               + (88).to_bytes(8, "little"))
+        lines = t.render(lfield(1, abr))
+        self.assertIn("  f1 varint len=1 value=5", lines)
+        self.assertIn("  f2 len len=9", lines)
+        self.assertIn("  f9 i32 len=4 value=77", lines)
+        self.assertIn("  f10 i64 len=8 value=88", lines)
+        self.assertNotIn("SECRETLEN", "\n".join(lines))
+
+    def test_f19_lengths_only(self):
+        lines = t.render(lfield(19, lfield(2, b"SECRET") + vfield(4, 31337)))
+        self.assertNotIn("31337", "\n".join(lines))
+        self.assertIn("  f2 len len=6", lines)
+
+    def test_one_line_trial(self):
+        r = run(base64.b64encode(bytes([10, 2, 8, 5])))
+        self.assertIn("  f1 varint len=1 value=5", r.stdout.decode())
 
     def test_fields_21_24_numbers_only(self):
         lines = t.render(self.sample())

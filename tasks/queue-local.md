@@ -67,7 +67,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | blocked：sa 的 REQ、第 58 列 Y-UI PASS、第 63 列 Y-CATALOG-NEXT PASS。開工分支：都已合併時 `origin/main`；否則 `origin/Y-UI` 再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`（lead），其他衝突先問 lead。`src/browse.rs` 鏈：開工分支要含當時鏈的最後（lead `r716.md` 第 2 節），派前再查 | 待開 | Y-UI、Y-CATALOG-NEXT |
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 審查中（swe-342 已交 PR）。0.21.0 | #714 | Y-CATALOG（PASS） |
 | 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#714（PR #718）與 DEF-YTBG-BINDINGS 都 PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS`（含 Y-PLAY-WIRE）建，再 merge `origin/Y-CATALOG-NEXT`（pm 排法，等 lead 確認）。0.21.0 | #717 | Y-CATALOG-NEXT PASS、DEF-YTBG-BINDINGS PASS |
-| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs` | ready，**急，本機最優先**（使用者在等 YT-FIRST）：基底 `origin/Y-PLAY-WIRE`。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs` | 進行中（swe-344，cargo，基底 origin/Y-PLAY-WIRE，急）。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |

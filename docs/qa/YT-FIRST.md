@@ -62,3 +62,19 @@
 
 - 帳號：使用者的免費帳號（U2 的 cookie，25 個）。播放會送統計，影片會進帳號的觀看紀錄。
 - `po_token` 與跳轉以外的問題已交 lead：參數型別、物件名稱、`mws` 的重試（#719 的留言）。
+
+## REQ-YT-026：輔助程序的 PSS（NF-OBS 第 86 項，2026-12-25 10:10）
+
+- 執行檔：同上（PR #724 `936cb3d8`）。影片 `ES_jsbC0JRc`，`yt-play … 20`，`tools/headless.sh`。執行 2 次。
+- 方式：每 0.3 秒讀 1 次 `/proc/<pid>/smaps_rollup` 的 `Pss`。輔助程序算 `omniplay-ytbg` 與它啟動的所有程序的合計。播放器算 `omniplay` 程序。
+- 輔助程序只執行 5～6 秒，每次只取到 6～7 個樣本。表中是取到的最大值，實際的高峰可能更高。
+
+| 次 | 輔助程序合計 | 內容（KiB） | 輔助程序執行時間 | 播放器 PSS 最大值 |
+|---|---|---|---|---|
+| 1 | 567489 KiB（554.2 MiB），3 個程序 | `omniplay-ytbg`=78764、`WebKitNetworkPr`=46184、`WebKitWebProces`=442541 | 5265 ms | 260471 KiB（254.4 MiB） |
+| 2 | 640076 KiB（625.1 MiB），4 個程序 | `omniplay-ytbg`=78234、`WebKitNetworkPr`=55265、`WebKitWebProces`=456426、`WebKitWebProces`=50151 | 5826 ms | 262976 KiB（256.8 MiB） |
+
+- 輔助程序在第 1 個畫面之前結束（log 的 `helper ended after … ms` 早於 `first frame`）。
+- 開始播放後，`pgrep` 找不到 `omniplay-ytbg`（播放器的樣本都是 `helper_alive=0`）。
+- 播放器的 PSS 不超過 REQ-PLAY-101 的 300 MiB。
+- 輔助程序執行時，播放器本身只有 1426～39267 KiB，因為還沒開始解碼。所以 2 者同時存在時的合計約 0.6～0.7 GiB。上限由 lead 決定。

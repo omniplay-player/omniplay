@@ -138,6 +138,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | design-417 | Y-PROGRESSIVE-LOAD-WATCH | #861 | #866 | 已開 PR，待 platform 審查（browse_youtube_watch 21 個過、新增 2 個測試） | f5bdda03-35be-4afe-929e-d94b742dafea |
+| 本機 | w1A:p16G | design-418 | Y-ADS-PLAY-2B | #759 | — | 開工中（design，cargo，使用者決定優先；基底 origin/Y-ADS-REQ3 3ce0ee84，依賴 #855）；MIDROLL 等本列 PASS 後從本分支開工 | 35392dc4-c401-424d-9d86-a8bc2de377cf |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

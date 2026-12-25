@@ -97,7 +97,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-374（`py`） | TD-WATCHDOG-READY | #776 | #778 | 已開 PR（head d29cb666），待 platform 審查 | b0ff78e1-8d99-4a87-b606-d273ea883574 |
 | 本機 | w1A:p12Y | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | — | 開發中（急，最優先；合併後 v0.20.1；基底 origin/main） | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
 | 本機 | w1A:p135 | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | 擴大範圍（lead）：--resume 做驗收 6～10（lockupViewModel 解析等，見 #784） | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
-| 本機 | （已關） | swe-377 | Y-FORMATS | #780 | #794 | 已開 PR（head 763fec47），待 lead 審查重點；VAAPI、顯示器高度上限 2 項交 lead 判斷 | 67b55780-ec9d-4702-ac2e-34d7c113390a |
+| 本機 | （已關） | swe-377 | Y-FORMATS | #780 | #794 | 已開 PR（head 763fec47），lead 審查重點已交 platform；VAAPI 等 qa 量測超標再開低優先任務，顯示器高度等提高預設時再做（lead） | 67b55780-ec9d-4702-ac2e-34d7c113390a |
 | 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
 | 本機 | w1A:p133 | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | — | 開發中（基底 origin/TD-WATCHDOG-READY；#778 合併後先合併 main） | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
 | 本機 | w1A:p134 | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | — | 開發中（基底 origin/main；只改 1 個測試） | 725403c2-eee8-4e45-a809-789b2d063813 |

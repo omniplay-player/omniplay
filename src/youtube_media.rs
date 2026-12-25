@@ -141,6 +141,7 @@ impl SabrMedia {
             clock: None,
             url: cfg.url,
             cookie: cfg.playback_cookie,
+            ctx: sabr::SabrContexts::default(),
             backoff: None,
             idle: 0,
             backoff_total: Duration::ZERO,
@@ -400,6 +401,8 @@ fn event_kind(ev: &Event) -> &'static str {
         Event::SabrError(_) => "sabr_error",
         Event::StreamProtectionStatus(_) => "protection_status",
         Event::CuepointList(_) => "cuepoints",
+        Event::SabrContextUpdate(_) => "context_update",
+        Event::SabrContextSendingPolicy(_) => "context_policy",
         Event::Skipped { .. } => "skipped",
     }
 }
@@ -419,6 +422,8 @@ struct State {
     clock: Option<Arc<std::sync::atomic::AtomicI64>>,
     url: String,
     cookie: Option<Vec<u8>>,
+    /// The contexts of `SABR_CONTEXT_UPDATE` parts, sent back in `StreamerContext`.
+    ctx: sabr::SabrContexts,
     /// From `NextRequestPolicy::backoff_time_ms`.
     backoff: Option<Instant>,
     /// Responses in a row without anything new.
@@ -602,7 +607,10 @@ impl Inner {
             video_playback_ustreamer_config: Some(self.ustreamer.clone()),
             selected_audio_format_ids: ids(AUDIO),
             selected_video_format_ids: ids(VIDEO),
-            streamer_context: Some(StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone() }),
+            streamer_context: Some({
+                let (sabr_contexts, unsent_sabr_contexts) = st.ctx.prepare();
+                StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
+            }),
         };
         (sabr::encode_request(&req), player_ms)
     }
@@ -758,6 +766,8 @@ impl Inner {
                     return Err(Stop::Fatal(SSAP_MESSAGE.into()));
                 }
             }
+            Event::SabrContextUpdate(u) => self.lock().ctx.update(u),
+            Event::SabrContextSendingPolicy(p) => self.lock().ctx.policy(&p),
             Event::Skipped { .. } => {}
         }
         Ok(0)
@@ -952,6 +962,7 @@ pub(crate) mod tests {
         buffered: Vec<(i32, i32, i32)>,
         init_ids: Vec<i32>,
         cookie: Option<Vec<u8>>,
+        contexts: Vec<sabr::SabrContext>,
     }
 
     #[derive(Clone, Default)]
@@ -978,6 +989,9 @@ pub(crate) mod tests {
         /// With `progs`: each response also holds the init segment and fragment 1 of the last
         /// program (the video), as the web client's server buffers it during an ad.
         pub(crate) prefetch_last: bool,
+        /// Every response holds a context update (type 7). A request that does not send it back
+        /// gets no media, only a back-off.
+        pub(crate) require_ctx: bool,
     }
 
     /// One program of the fake server: a video id, its 2 formats and its length.
@@ -1160,9 +1174,10 @@ pub(crate) mod tests {
         let ranges: Vec<(i32, i32, i32)> = req.buffered_ranges.iter().map(|b| (b.format_id.itag.unwrap(), b.start_segment_index, b.end_segment_index)).collect();
         let init_ids: Vec<i32> = req.initialization_format_ids.iter().filter_map(|f| f.itag).collect();
         let cookie = req.streamer_context.as_ref().and_then(|s| s.playback_cookie.clone());
+        let contexts = req.streamer_context.as_ref().map(|s| s.sabr_contexts.clone()).unwrap_or_default();
         let n = {
             let mut v = seen.lock().unwrap();
-            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie });
+            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie, contexts: contexts.clone() });
             v.len()
         };
         if !fake.progs.is_empty() {
@@ -1189,7 +1204,11 @@ pub(crate) mod tests {
             };
             part(&mut out, sabr::part::CUEPOINT_LIST, &sabr::CuepointList { ssap_infos: vec![info] });
         }
-        let silent = fake.silent_after.is_some_and(|k| n > k);
+        let has_ctx = contexts.iter().any(|c| c.r#type == Some(7) && c.value.as_deref() == Some(b"ctx-value"));
+        if fake.require_ctx {
+            part(&mut out, sabr::part::SABR_CONTEXT_UPDATE, &sabr::SabrContextUpdate { r#type: Some(7), scope: Some(4), value: Some(b"ctx-value".to_vec()), send_by_default: Some(true), write_policy: Some(1) });
+        }
+        let silent = fake.silent_after.is_some_and(|k| n > k) || (fake.require_ctx && n > 1 && !has_ctx);
         let itags = [VIDEO_ITAG, AUDIO_ITAG];
         let mut next = [0i32; 2];
         for (k, itag) in itags.iter().enumerate() {
@@ -1459,6 +1478,26 @@ pub(crate) mod tests {
         let e = v.segment(0).err();
         let e = e.expect("an error after the empty responses");
         assert!(fatal_of(&e).is_none(), "the engine retries a transport error: {e:#}");
+        v.close();
+    }
+
+    /// DEF-YT-ADS-SABR-CTX: the server sends media only when the request carries the context
+    /// of the response before.
+    #[test]
+    fn the_context_update_is_sent_back_and_media_follows() {
+        let (m, seen) = start(Fake { per_response: 1, require_ctx: true, silent_backoff_ms: Some(100), ..Fake::default() });
+        let v = provider_of(&m.video.url).unwrap();
+        v.load().unwrap();
+        v.begin(None);
+        for i in 0..3 {
+            assert!(v.segment(i).unwrap().is_some(), "segment {i} needs the context");
+        }
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].contexts.is_empty(), "nothing to send in the first request");
+        let c = &seen[1].contexts;
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].r#type, c[0].value.as_deref()), (Some(7), Some(&b"ctx-value"[..])));
+        drop(seen);
         v.close();
     }
 

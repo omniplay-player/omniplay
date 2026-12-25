@@ -117,7 +117,14 @@ pub mod part {
     pub const FORMAT_INITIALIZATION_METADATA: u32 = 42;
     pub const SABR_REDIRECT: u32 = 43;
     pub const SABR_ERROR: u32 = 44;
+    /// GV `protos/video_streaming/ump_part_id.proto:37`.
+    pub const SABR_CONTEXT_UPDATE: u32 = 57;
     pub const STREAM_PROTECTION_STATUS: u32 = 58;
+    /// GV `ump_part_id.proto:39`.
+    pub const SABR_CONTEXT_SENDING_POLICY: u32 = 59;
+    /// GV `ump_part_id.proto:47`. A message for the user interface. It has
+    /// no part in the send rules of the contexts.
+    pub const SNACKBAR_MESSAGE: u32 = 67;
     pub const CUEPOINT_LIST: u32 = 69;
 }
 
@@ -392,6 +399,131 @@ pub struct StreamerContext {
     pub po_token: Option<Vec<u8>>,
     #[prost(bytes = "vec", optional, tag = "3")]
     pub playback_cookie: Option<Vec<u8>>,
+    /// GV `streamer_context.proto:34`.
+    #[prost(message, repeated, tag = "5")]
+    pub sabr_contexts: Vec<SabrContext>,
+    /// GV `streamer_context.proto:35`.
+    #[prost(int32, repeated, packed = "false", tag = "6")]
+    pub unsent_sabr_contexts: Vec<i32>,
+}
+
+/// GV `StreamerContext.SabrContext` (`streamer_context.proto:15`). `Debug`
+/// shows the type and the length of the value, not the value.
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+pub struct SabrContext {
+    #[prost(int32, optional, tag = "1")]
+    pub r#type: Option<i32>,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    pub value: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for SabrContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SabrContext")
+            .field("type", &self.r#type)
+            .field("value", &Len(&self.value))
+            .finish()
+    }
+}
+
+/// GV `SabrContextUpdate` (`sabr_context_update.proto:4`).
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+pub struct SabrContextUpdate {
+    #[prost(int32, optional, tag = "1")]
+    pub r#type: Option<i32>,
+    #[prost(int32, optional, tag = "2")]
+    pub scope: Option<i32>,
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub value: Option<Vec<u8>>,
+    #[prost(bool, optional, tag = "4")]
+    pub send_by_default: Option<bool>,
+    /// 0 unspecified, 1 overwrite, 2 keep existing.
+    #[prost(int32, optional, tag = "5")]
+    pub write_policy: Option<i32>,
+}
+
+impl fmt::Debug for SabrContextUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SabrContextUpdate")
+            .field("type", &self.r#type)
+            .field("scope", &self.scope)
+            .field("value", &Len(&self.value))
+            .field("send_by_default", &self.send_by_default)
+            .field("write_policy", &self.write_policy)
+            .finish()
+    }
+}
+
+/// GV `SabrContextSendingPolicy` (`sabr_context_sending_policy.proto:4`).
+#[derive(Clone, PartialEq, Message)]
+pub struct SabrContextSendingPolicy {
+    #[prost(int32, repeated, packed = "false", tag = "1")]
+    pub start_policy: Vec<i32>,
+    #[prost(int32, repeated, packed = "false", tag = "2")]
+    pub stop_policy: Vec<i32>,
+    #[prost(int32, repeated, packed = "false", tag = "3")]
+    pub discard_policy: Vec<i32>,
+}
+
+/// The contexts that the server asked the client to keep, with the rule of
+/// GV `SabrStream.ts` (lines 754 to 797 and `prepareSabrContexts`, 958 to
+/// 967). Not `Debug`-printing values: see [`SabrContext`].
+#[derive(Default, Debug)]
+pub struct SabrContexts {
+    updates: std::collections::BTreeMap<i32, SabrContextUpdate>,
+    active: std::collections::BTreeSet<i32>,
+}
+
+impl SabrContexts {
+    /// A context update part. An update without a type or a value is ignored.
+    /// `KEEP_EXISTING` (2) does not replace a context of the same type.
+    pub fn update(&mut self, u: SabrContextUpdate) {
+        let Some(t) = u.r#type else { return };
+        if u.value.as_ref().is_none_or(Vec::is_empty) {
+            return;
+        }
+        if u.write_policy == Some(2) && self.updates.contains_key(&t) {
+            return;
+        }
+        if u.send_by_default == Some(true) {
+            self.active.insert(t);
+        }
+        self.updates.insert(t, u);
+    }
+
+    /// A sending policy part: start, stop (still kept), discard (forget).
+    pub fn policy(&mut self, p: &SabrContextSendingPolicy) {
+        self.active.extend(p.start_policy.iter().copied());
+        for t in &p.stop_policy {
+            self.active.remove(t);
+        }
+        for t in &p.discard_policy {
+            self.updates.remove(t);
+        }
+    }
+
+    /// Forget all (the player response is loaded again).
+    pub fn clear(&mut self) {
+        self.updates.clear();
+        self.active.clear();
+    }
+
+    /// The fields of the next request: the active contexts, and the types of
+    /// the kept ones that are not active.
+    pub fn prepare(&self) -> (Vec<SabrContext>, Vec<i32>) {
+        let mut sent = Vec::new();
+        let mut unsent = Vec::new();
+        for (t, u) in &self.updates {
+            if self.active.contains(t) {
+                sent.push(SabrContext { r#type: Some(*t), value: u.value.clone() });
+            } else {
+                unsent.push(*t);
+            }
+        }
+        (sent, unsent)
+    }
 }
 
 impl fmt::Debug for StreamerContext {
@@ -400,6 +532,8 @@ impl fmt::Debug for StreamerContext {
             .field("client_info", &self.client_info)
             .field("po_token", &Len(&self.po_token))
             .field("playback_cookie", &Len(&self.playback_cookie))
+            .field("sabr_contexts", &self.sabr_contexts)
+            .field("unsent_sabr_contexts", &self.unsent_sabr_contexts)
             .finish()
     }
 }
@@ -679,6 +813,8 @@ pub enum Event {
     StreamProtectionStatus(StreamProtectionStatus),
     /// All cue points of one `CUEPOINT_LIST` part, in order, none removed.
     CuepointList(Vec<AdCuepoint>),
+    SabrContextUpdate(SabrContextUpdate),
+    SabrContextSendingPolicy(SabrContextSendingPolicy),
     /// A part type that this module does not decode. Only the type and the
     /// size are kept.
     Skipped {
@@ -769,9 +905,26 @@ impl ResponseReader {
                 let l: CuepointList = decode(&p.data, "CuepointList")?;
                 Event::CuepointList(cuepoints(&l)?)
             }
-            kind => {
+            part::SABR_CONTEXT_UPDATE => {
+                let u: SabrContextUpdate = decode(&p.data, "SabrContextUpdate")?;
+                // Type and value length only: the value may hold account data.
                 eprintln!(
-                    "youtube_sabr: skip UMP part kind {kind} ({} bytes)",
+                    "youtube_sabr: context update type {:?} scope {:?} value {} bytes send_by_default {:?} write_policy {:?}",
+                    u.r#type,
+                    u.scope,
+                    u.value.as_ref().map_or(0, Vec::len),
+                    u.send_by_default,
+                    u.write_policy
+                );
+                Event::SabrContextUpdate(u)
+            }
+            part::SABR_CONTEXT_SENDING_POLICY => {
+                Event::SabrContextSendingPolicy(decode(&p.data, "SabrContextSendingPolicy")?)
+            }
+            kind => {
+                let name = if kind == part::SNACKBAR_MESSAGE { " SNACKBAR_MESSAGE" } else { "" };
+                eprintln!(
+                    "youtube_sabr: skip UMP part kind {kind}{name} ({} bytes)",
                     p.data.len()
                 );
                 Event::Skipped {
@@ -883,7 +1036,7 @@ mod tests {
             (21, 5001),  // MEDIA, 5000 bytes
             (22, 1),     // MEDIA_END
             (300, 4),    // unknown kind, 2-byte type
-            (57, 3),     // SABR_CONTEXT_UPDATE, not decoded
+            (57, 4),     // SABR_CONTEXT_UPDATE
             (69, 89),    // CUEPOINT_LIST
             (35, 48),    // NEXT_REQUEST_POLICY
             (43, 40),    // SABR_REDIRECT
@@ -967,7 +1120,7 @@ mod tests {
         assert_eq!(ev[8], Event::MediaEnd { header_id: 1 });
 
         assert_eq!(ev[9], Event::Skipped { kind: 300, size: 4 });
-        assert_eq!(ev[10], Event::Skipped { kind: 57, size: 3 });
+        assert_eq!(ev[10], Event::SabrContextUpdate(SabrContextUpdate { r#type: Some(1), scope: Some(4), ..Default::default() }));
         assert!(matches!(ev[11], Event::CuepointList(_)));
 
         let Event::NextRequestPolicy(n) = &ev[12] else {
@@ -1241,8 +1394,67 @@ mod tests {
                 }),
                 po_token: Some(b"synthetic-po-token".to_vec()),
                 playback_cookie: Some(COOKIE.to_vec()),
+                sabr_contexts: vec![SabrContext { r#type: Some(7), value: Some(b"synthetic-context-value".to_vec()) }],
+                unsent_sabr_contexts: vec![3, 9],
             }),
         }
+    }
+
+    fn upd(t: i32, v: &[u8], send: bool, wp: i32) -> SabrContextUpdate {
+        SabrContextUpdate { r#type: Some(t), scope: Some(4), value: Some(v.to_vec()), send_by_default: Some(send), write_policy: Some(wp) }
+    }
+
+    /// GV `SabrStream.ts` 754-797 and 958-967.
+    #[test]
+    fn contexts_follow_the_gv_send_rules() {
+        let mut c = SabrContexts::default();
+        assert_eq!(c.prepare(), (vec![], vec![]));
+        c.update(upd(1, b"a", true, 1));
+        c.update(upd(2, b"b", false, 1));
+        // No value, no type: ignored.
+        c.update(upd(3, b"", true, 1));
+        c.update(SabrContextUpdate { value: Some(b"x".to_vec()), ..Default::default() });
+        let (sent, unsent) = c.prepare();
+        assert_eq!(sent, vec![SabrContext { r#type: Some(1), value: Some(b"a".to_vec()) }]);
+        assert_eq!(unsent, vec![2]);
+        // KEEP_EXISTING does not replace; OVERWRITE does.
+        c.update(upd(1, b"new", true, 2));
+        assert_eq!(c.prepare().0[0].value.as_deref(), Some(&b"a"[..]));
+        c.update(upd(1, b"new", true, 1));
+        assert_eq!(c.prepare().0[0].value.as_deref(), Some(&b"new"[..]));
+        // Policy: start sends type 2, stop keeps 1 but unsent, discard forgets 2.
+        c.policy(&SabrContextSendingPolicy { start_policy: vec![2], stop_policy: vec![1], discard_policy: vec![] });
+        let (sent, unsent) = c.prepare();
+        assert_eq!((sent.iter().map(|x| x.r#type).collect::<Vec<_>>(), unsent), (vec![Some(2)], vec![1]));
+        c.policy(&SabrContextSendingPolicy { discard_policy: vec![2], ..Default::default() });
+        assert_eq!(c.prepare(), (vec![], vec![1]));
+        c.clear();
+        assert_eq!(c.prepare(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn context_parts_decode_and_hide_the_value() {
+        let u = upd(7, b"secret-context-value", true, 1);
+        let mut out = Vec::new();
+        write_part(&mut out, part::SABR_CONTEXT_UPDATE, &u.encode_to_vec());
+        let p = SabrContextSendingPolicy { start_policy: vec![7], stop_policy: vec![], discard_policy: vec![8] };
+        write_part(&mut out, part::SABR_CONTEXT_SENDING_POLICY, &p.encode_to_vec());
+        write_part(&mut out, part::SNACKBAR_MESSAGE, b"text");
+        let ev = parse_in_chunks(&out, out.len()).unwrap();
+        assert_eq!(ev, vec![Event::SabrContextUpdate(u), Event::SabrContextSendingPolicy(p), Event::Skipped { kind: 67, size: 4 }]);
+        let s = format!("{ev:?}");
+        assert!(!s.contains("secret-context-value") && s.contains("value: <20 bytes>"), "{s}");
+    }
+
+    #[test]
+    fn request_carries_the_contexts_in_fields_5_and_6() {
+        let req = sample_request();
+        let sc = decode_request(&encode_request(&req)).unwrap().streamer_context.unwrap();
+        assert_eq!(sc.sabr_contexts[0].r#type, Some(7));
+        assert_eq!(sc.unsent_sabr_contexts, vec![3, 9]);
+        let raw = StreamerContext { sabr_contexts: vec![SabrContext { r#type: Some(7), value: Some(vec![1]) }], unsent_sabr_contexts: vec![3, 9], ..Default::default() }.encode_to_vec();
+        // Field 5 (tag 0x2a), then field 6 not packed (tag 0x30 twice).
+        assert_eq!(raw, [0x2a, 5, 0x08, 7, 0x12, 1, 1, 0x30, 3, 0x30, 9]);
     }
 
     #[test]
@@ -1276,6 +1488,7 @@ mod tests {
         );
         assert!(s.contains("po_token: <18 bytes>"), "{s}");
         assert!(s.contains("playback_cookie: <25 bytes>"), "{s}");
+        assert!(!s.contains("synthetic-context-value") && s.contains("value: <23 bytes>"), "{s}");
 
         let ev = parse_in_chunks(FIXTURE, FIXTURE.len()).unwrap();
         let s = format!("{ev:?}");

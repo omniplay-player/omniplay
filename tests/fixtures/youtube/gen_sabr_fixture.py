@@ -131,7 +131,7 @@ data = b"".join(
         part(21, b"\x01" + seg[20_000:]),
         part(22, b"\x01"),
         part(300, b"\x01\x02\x03\x04"),
-        part(57, b"\x08\x01\x10"),
+        part(57, b"\x08\x01\x10\x04"),
         part(69, cuepoints),
         part(35, nrp),
         part(43, f_bytes(1, URL)),

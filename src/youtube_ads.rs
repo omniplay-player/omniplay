@@ -70,6 +70,22 @@ pub struct Placements {
     pub midroll_ms: Vec<u64>,
     /// Items that are an ad but not a pre-roll ad this version can play.
     pub unplayable: usize,
+    /// What each unplayable item is (renderer type and why), for the log.
+    pub unplayable_types: Vec<String>,
+}
+
+impl Placements {
+    /// Why the break has no playable pre-roll ad: some items cannot be played (with their types),
+    /// or `preroll` is empty. None when the pre-roll ads can play.
+    pub fn stop_reason(&self) -> Option<String> {
+        if self.unplayable > 0 {
+            Some(format!("{} ad item(s) cannot be played: {}", self.unplayable, self.unplayable_types.join(", ")))
+        } else if self.preroll.is_empty() {
+            Some("preroll is empty".to_string())
+        } else {
+            None
+        }
+    }
 }
 
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -159,12 +175,16 @@ pub fn parse_placements(player: &Value) -> Placements {
         }
         if !preroll {
             p.unplayable += renderers.len();
+            p.unplayable_types.extend(renderers.iter().map(|_| "instreamVideoAdRenderer (not a pre-roll)".to_string()));
             continue;
         }
         for r in renderers {
             match parse_ad(r) {
                 Some(a) => p.preroll.push(a),
-                None => p.unplayable += 1,
+                None => {
+                    p.unplayable += 1;
+                    p.unplayable_types.push("instreamVideoAdRenderer (no externalVideoId or pings)".to_string());
+                }
             }
         }
     }
@@ -752,6 +772,18 @@ mod tests {
         }
         assert!(all.iter().all(|f| !f.list.starts_with("activeView") && !f.url.contains("activeView")));
         assert_eq!(p.close().len(), 2);
+    }
+
+    #[test]
+    fn the_stop_reason_is_an_empty_preroll_or_the_unplayable_types() {
+        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}));
+        assert_eq!(empty.stop_reason().as_deref(), Some("preroll is empty"));
+        // A renderer in a slot that is not a pre-roll, and one that lacks its pings.
+        let mid = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_AFTER_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {"externalVideoId": "x", "pings": {}}}}});
+        let broken = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {}}}});
+        let r = parse_placements(&json!({"adSlots": [mid, broken]})).stop_reason().unwrap();
+        assert!(r.starts_with("2 ad item(s) cannot be played:"), "{r}");
+        assert!(r.contains("not a pre-roll") && r.contains("no externalVideoId or pings"), "{r}");
     }
 
     #[test]

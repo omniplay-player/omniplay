@@ -15,6 +15,7 @@
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
+use crate::browse_pagekeys::PageKey;
 use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{Chapter, Comment, PlaylistItem, PlaylistPos};
@@ -174,6 +175,10 @@ pub struct Watch {
     view: Vec2,
     /// `↓` on the open comments: points to scroll the left column at the next draw.
     key_dy: f32,
+    /// The page keys for the next draw, and whether the focus ring was shown (`page_key`).
+    page_keys: Vec<(PageKey, bool)>,
+    /// Each item with its top and height in its column, from the last draw.
+    places: Vec<(Item, f32, f32)>,
     reveal: bool,
     play: Option<(String, u32)>,
     pub logs: Vec<String>,
@@ -230,6 +235,8 @@ impl Watch {
             right_h: 0.0,
             view: Vec2::new(1000.0, 600.0),
             key_dy: 0.0,
+            page_keys: Vec::new(),
+            places: Vec::new(),
             reveal: false,
             play: None,
             logs: Vec::new(),
@@ -499,8 +506,13 @@ impl Watch {
 
     /// One key of the page.
     pub fn key(&mut self, k: Key) -> Out {
+        let ring = self.keyed && !self.bar_focus;
         self.keyed = true;
         match k {
+            Key::Page(p) => {
+                self.page_keys.push((p, ring));
+                return Out::None;
+            }
             Key::Esc => return Out::Close,
             Key::Retry => {
                 self.retry();
@@ -535,6 +547,23 @@ impl Watch {
             }
         }
         Out::None
+    }
+
+    /// Page key `k` (REQ-PLAY-079): it scrolls the column of the focus when the ring was shown,
+    /// else the one under the pointer. The focus goes to an item in view of that column.
+    fn page_key(&mut self, k: PageKey, ring: bool, ctx: &egui::Context, now: Instant) {
+        let col = |it: &Item| if matches!(it, Item::Related(_)) { RIGHT } else { LEFT };
+        let focus = col(&self.focus);
+        let i = if ring { focus } else { self.scroll.hovered(ctx).unwrap_or(focus) };
+        let (old, at) = self.scroll.page_key(i, k, f32::MAX, now);
+        let places: Vec<(Item, f32, f32)> = self.places.iter().filter(|p| col(&p.0) == i).copied().collect();
+        let y = places.iter().find(|p| p.0 == self.focus).map_or(0.0, |p| p.1 - old);
+        let items: Vec<(f32, f32)> = places.iter().map(|p| (p.1, p.2)).collect();
+        if let Some(n) = k.focus(&items, y, at, self.scroll.view(i)) {
+            self.set_focus(places[n].0);
+            // The key placed the page: no scrolling to the item.
+            self.reveal = false;
+        }
     }
 
     /// `Enter` or a click on `it`.
@@ -619,6 +648,10 @@ impl Watch {
         if key_dy != 0.0 {
             self.scroll.key_to(LEFT, self.scroll.target(LEFT) + key_dy, now);
         }
+        for (k, ring) in std::mem::take(&mut self.page_keys) {
+            self.page_key(k, ring, &ctx, now);
+        }
+        self.places.clear();
         let (scroll, rscroll) = (self.scroll.pos(LEFT), self.scroll.pos(RIGHT));
 
         let mut hits: Vec<Item> = Vec::new();
@@ -652,6 +685,7 @@ impl Watch {
             if clicked(ui, player, left, ("player", 0)).is_some_and(|r| r.clicked()) {
                 hits.push(Item::Player);
             }
+            self.places.push((Item::Player, rel(player.top()), player.height()));
             if ring && self.focus == Item::Player {
                 browse_home::focus_ring(&lp, player, st::RADIUS);
                 focus_y = Some((rel(player.top()), rel(player.bottom())));
@@ -707,6 +741,7 @@ impl Watch {
                             if clicked(ui, hit, left, ("more", 0)).is_some_and(|r| r.clicked()) {
                                 hits.push(Item::More);
                             }
+                            self.places.push((Item::More, rel(hit.top()), hit.height()));
                             if ring && self.focus == Item::More {
                                 browse_home::focus_ring(&lp, hit, 6.0);
                                 focus_y = Some((rel(hit.top()), rel(hit.bottom())));
@@ -742,6 +777,7 @@ impl Watch {
                                     hits.push(Item::Chapter(i));
                                 }
                             }
+                            self.places.push((Item::Chapter(i), rel(r.top()), r.height()));
                             if ring && self.focus == Item::Chapter(i) {
                                 browse_home::focus_ring(&lp, r, 8.0);
                                 focus_y = Some((rel(r.top()), rel(r.bottom())));
@@ -767,6 +803,7 @@ impl Watch {
             if clicked(ui, row, left, ("comments", 0)).is_some_and(|r| r.clicked()) {
                 hits.push(Item::Comments);
             }
+            self.places.push((Item::Comments, rel(row.top()), row.height()));
             if ring && self.focus == Item::Comments {
                 browse_home::focus_ring(&lp, row, st::WATCH_BOX_RADIUS);
                 focus_y = Some((rel(row.top()), rel(row.bottom())));
@@ -825,6 +862,7 @@ impl Watch {
                     let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
                     for (i, c) in d.related.iter().enumerate() {
                         let top = y + i as f32 * step;
+                        self.places.push((Item::Related(i), top - top0, st::WATCH_REL_H));
                         if ring && self.focus == Item::Related(i) {
                             // Also out of view: the reveal below brings it in.
                             focus_y = Some((top - top0, top - top0 + st::WATCH_REL_H));

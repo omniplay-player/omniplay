@@ -381,6 +381,20 @@ impl ScrollAnim {
         (top * u) as f32
     }
 
+    /// Where a page key counts its page from (Y-BROWSE-PAGEKEYS), `d` points signed: the target,
+    /// so quick presses add up; on a drag or touchpad fling as a wheel notch (`wheel_from`).
+    pub fn page_from(&self, d: f32, now: Instant) -> f32 {
+        if self.origin() == Some(Origin::Drag) { self.wheel_from(d, 1.0, now).1 } else { self.to }
+    }
+
+    /// A page key: to `to` (points) on the curve and the limits of the wheel (`wheel_to`). When
+    /// the movement cannot stop before `to`, or goes the other way, it stops first.
+    pub fn page_to(&mut self, to: f32, now: Instant) {
+        let v = self.lead(now).2[1] as f32;
+        let base = self.wheel_stop(-v, 1.0, now).filter(|b| (to - b) * v < 0.0);
+        self.wheel_to(to, base, 1.0, now);
+    }
+
     /// From `from` to `to` in `dur` on the ease-out curve (no fling). `began`: the movement
     /// went on from then.
     fn go(&mut self, from: f32, to: f32, dur: Duration, began: Option<Instant>, now: Instant) {
@@ -837,6 +851,36 @@ mod tests {
                     assert!((150.0..=250.0).contains(&ms), "{what}: {ms}");
                     assert!(lines.len() >= 8 || frame_us > 16_667, "{what}: {}", lines.len());
                 }
+            }
+        }
+    }
+
+    /// REQ-PLAY-079 (4): the page keys, also pressed while the page moves (down twice, then up;
+    /// `End`, then `Home`): at the target at the end, at most 20000 px/s², one way only when the
+    /// keys go one way.
+    #[test]
+    fn page_keys_accel_limit() {
+        for keys in [vec![(0u64, 640.0f32)], vec![(0, 40.0)], vec![(0, 9000.0)], vec![(0, 640.0), (100, 1280.0)], vec![(0, 640.0), (50, 0.0)], vec![(0, 640.0), (50, 1280.0), (200, 640.0)], vec![(0, 9000.0), (700, 0.0)]] {
+            let t0 = Instant::now();
+            let (mut a, mut lines) = (ScrollAnim::at(0.0), Vec::new());
+            for n in 0..400u64 {
+                let now = t0 + Duration::from_micros(n * 16_667);
+                for (at, to) in &keys {
+                    if (n * 16_667).checked_sub(at * 1000).is_some_and(|d| d < 16_667) {
+                        let p = a.pos(now);
+                        a.page_to(*to, now);
+                        assert_eq!(a.pos(now), p, "{keys:?}: no jump");
+                    }
+                }
+                lines.push((n as f64 * 16.667, a.pos(now) as f64, a.target() as f64));
+                a.settle(now);
+            }
+            let acc = max_accel(&lines);
+            assert!(acc <= 20000.0, "{keys:?}: {acc:.0} px/s²");
+            assert_eq!(a.pos(t0 + Duration::from_secs(9)), keys.last().unwrap().1, "{keys:?}");
+            assert!(!a.running());
+            if keys.windows(2).all(|k| k[1].1 >= k[0].1) {
+                assert!(lines.windows(2).all(|w| w[1].1 >= w[0].1), "{keys:?}");
             }
         }
     }

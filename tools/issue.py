@@ -291,9 +291,11 @@ def linux_ci(pr, reviewed):
 
 
 def c_merge(a):
-    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences"))
+    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences,labels"))
     if info["state"] != "OPEN":
         die(f"PR #{a.pr} is {info['state']}")
+    if any(l["name"] == "merge:hold" for l in info.get("labels") or []):
+        die(f"PR #{a.pr} has the merge:hold label; lead removes it when the condition is met")
     branch = info["headRefName"]
     verdict, reviewed, head = latest_review(a.pr)
     if verdict != "PASS":

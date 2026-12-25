@@ -61,6 +61,10 @@ class ReadyToMerge(unittest.TestCase):
                pr(7, comments=[verdict(H1)], isDraft=True)]
         self.assertEqual(pq.ready_to_merge(prs), [(1, "aaaaaaaaa"), (5, "aaaaaaaaa")])
 
+    def test_merge_hold_label_is_skipped(self):
+        prs = [pr(1, comments=[verdict(H1)], labels=lab("merge:hold")), pr(2, comments=[verdict(H1)])]
+        self.assertEqual(pq.ready_to_merge(prs), [(2, "aaaaaaaaa")])
+
     def test_command_prints_number_and_head9(self):
         pq_gh = pq.gh
         pq.gh = lambda *a: json.dumps([pr(1, comments=[verdict(H1)]), pr(2)])

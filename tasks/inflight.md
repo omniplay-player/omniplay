@@ -64,7 +64,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-342 | Y-CATALOG-NEXT | #714 | #718 | 已開 PR，待 platform 審查（基底 Y-CATALOG；只改 youtube_catalog.rs；範圍外：helper spawn 遇 ETXTBSY 重試；欄位路徑待 qa 對真實回應） | 6493aafb-4791-4cde-8732-80c396b66432 |
 | 本機 | （已關） | design-343 | Y-UI | #715 | #716 | CI 修正已推（測試路徑改用 Path 比對），待 platform 審查；真實帳號實測等 Y-CLIENT-INFO | 53958b6d-f50b-42db-8a9a-76f82f89746e |
 | 本機 | （已關） | swe-344 | DEF-YTBG-BINDINGS | #719 | #720 | 第 3 輪第 1～4 點已推（head 6c69c8b6），待 platform 審查；第 5 點改由 Y-JSC-EJS（決定 200），#[ignore] 測試保留不要求通過；qa 這次不重 build | d4c1ac0d-6919-46fa-816d-1b4004d28f35 |
-| 本機 | w1A:pZJ | design-345 | Y-UI-WATCH | #721 | — | 開工中（基底 origin/Y-UI，已 merge Y-CATALOG-NEXT、Y-PLAY-WIRE 無衝突，HEAD 03c41a5c；含 browse.rs 鏈最後 UX-WINDOW-STATE） | edd7041a-6d48-4b19-8c1e-641542dd583b |
+| 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
 | 本機 | w1A:pZM | swe-346 | Y-JSC-EJS | #722 | — | 開工中（急，決定 200；基底 origin/DEF-YTBG-BINDINGS 6c69c8b6；風險高） | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

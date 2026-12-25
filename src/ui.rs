@@ -357,6 +357,9 @@ pub struct QualityHook {
     pub choices: Vec<(u32, u32)>,
     /// Sets the format (`None`: automatic); false when the itag is not a choice.
     pub set: Box<dyn Fn(Option<u32>) -> bool + Send>,
+    /// Called with the size of the screen (logical pixels) in the first frame and when it changes
+    /// (the SABR request's viewport, Y-ADS-REQ2). None: nothing is told.
+    pub viewport: Option<Box<dyn Fn(i32, i32) + Send>>,
 }
 
 /// The playback screen of one `engine::View`.
@@ -467,6 +470,8 @@ pub struct Player {
     reopening: bool,
     /// The video formats of the playing video and how to pick one (Y-QUALITY-MENU). None: no menu.
     quality: Option<QualityHook>,
+    /// The screen size last given to `QualityHook::viewport`.
+    viewport_sent: Option<(i32, i32)>,
     /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
     /// seek is possible in it, and its end asks for the next stage (`PlayerState::NextStage`).
     ad_stage: Option<(usize, usize)>,
@@ -580,6 +585,7 @@ impl Player {
             reopening: false,
             ad_stage: None,
             quality: None,
+            viewport_sent: None,
             stage_done: false,
             closed_fs: false,
             report: None,
@@ -1728,6 +1734,14 @@ impl Player {
     }
 
     fn step(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) -> PlayerState {
+        if let Some(tell) = self.quality.as_ref().and_then(|q| q.viewport.as_ref()) {
+            let size = ui.ctx().content_rect().size();
+            let now = (size.x.round() as i32, size.y.round() as i32);
+            if now.0 > 0 && now.1 > 0 && self.viewport_sent != Some(now) {
+                self.viewport_sent = Some(now);
+                tell(now.0, now.1);
+            }
+        }
         if self.closed.is_none() && !self.retrying && !self.stage_done {
             self.pass(ui, rs);
         }

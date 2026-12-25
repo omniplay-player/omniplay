@@ -118,6 +118,16 @@ pub struct SabrMedia {
 }
 
 impl SabrMedia {
+    /// The size of the play window in logical pixels, sent as f18 and f19 of the next requests.
+    pub fn set_viewport(&self, width: i32, height: i32) {
+        self.inner.lock().viewport = Some((width, height));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn viewport_for_test(&self) -> Option<(i32, i32)> {
+        self.inner.lock().viewport
+    }
+
     /// Start the connection thread. It sends its first request when the engine loads a
     /// track.
     pub fn start(cfg: SabrConfig) -> Result<SabrMedia> {
@@ -150,6 +160,8 @@ impl SabrMedia {
             s: streams,
             kinds: HashMap::new(),
             active: VIDEO,
+            viewport: None,
+            bandwidth: None,
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers, video_id: cfg.video_id, ads: cfg.ads.clone() });
         let t = inner.clone();
@@ -490,6 +502,10 @@ struct State {
     kinds: HashMap<(String, i32), bool>,
     /// The track the engine loaded or began last: the phase that plays (for the log).
     active: usize,
+    /// The size of the play window in logical pixels (`SabrMedia::set_viewport`). None: not known.
+    viewport: Option<(i32, i32)>,
+    /// The measured download rate in bytes/s of the last response that brought media. None: none yet.
+    bandwidth: Option<i64>,
 }
 
 impl State {
@@ -519,6 +535,8 @@ struct Req {
     body: Vec<u8>,
     /// `player_time_ms` of the body (for the log).
     player_ms: i64,
+    /// The numbers of the `ClientAbrState` fields that are set (for the log).
+    fields: String,
 }
 
 /// Why a response was left.
@@ -559,6 +577,25 @@ fn header_line(class: String, itag: Option<i32>, placed: &str) -> String {
 }
 
 /// The formats a request names (`selected_*_format_ids`), for the log.
+/// The numbers of the `ClientAbrState` fields that are set, for the log (no values).
+fn abr_fields(a: &ClientAbrState) -> String {
+    let set = [
+        (13, a.time_since_last_manual_format_selection_ms.is_some()),
+        (16, a.last_manual_selected_resolution.is_some()),
+        (18, a.client_viewport_width.is_some()),
+        (19, a.client_viewport_height.is_some()),
+        (21, a.sticky_resolution.is_some()),
+        (23, a.bandwidth_estimate_bytes_per_sec.is_some()),
+        (28, a.player_time_ms.is_some()),
+        (34, a.visibility.is_some()),
+        (35, a.playback_rate.is_some()),
+        (40, a.enabled_track_types_bitfield.is_some()),
+        (46, a.drc_enabled.is_some()),
+        (69, a.audio_track_id.is_some()),
+    ];
+    set.iter().filter(|(_, on)| *on).map(|(n, _)| n.to_string()).collect::<Vec<_>>().join(",")
+}
+
 fn selected_text(st: &State) -> String {
     let t = |k: usize| st.s[k].format.itag.map_or("-".to_string(), |i| i.to_string());
     format!("selected video itag {} audio itag {}", t(VIDEO), t(AUDIO))
@@ -593,7 +630,7 @@ impl Inner {
             // The request runs on its own thread, so a seek does not wait for the network:
             // the old thread ends at its next chunk and its events are dropped (`apply`).
             let (tx, rx) = mpsc::channel();
-            let (me, r) = (self.clone(), Req { epoch: req.epoch, serial: req.serial, url: req.url.clone(), body: req.body.clone(), player_ms: req.player_ms });
+            let (me, r) = (self.clone(), Req { epoch: req.epoch, serial: req.serial, url: req.url.clone(), body: req.body.clone(), player_ms: req.player_ms, fields: req.fields.clone() });
             if std::thread::Builder::new().name("sabr-request".into()).spawn(move || drop(tx.send(me.exchange(&r)))).is_err() {
                 self.lock().fatal.get_or_insert("無法開始網路連線，已停止播放。".into());
                 self.cv.notify_all();
@@ -649,27 +686,29 @@ impl Inner {
                 }
                 st.backoff = None;
                 st.requests += 1;
-                let (body, player_ms) = self.build(&st);
-                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), body, player_ms });
+                let (body, player_ms, fields) = self.build(&st);
+                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), body, player_ms, fields });
             }
             st = self.wait(st);
         }
     }
 
     /// The request body (REQ-YT-010).
-    fn build(&self, st: &State) -> (Vec<u8>, i64) {
+    fn build(&self, st: &State) -> (Vec<u8>, i64, String) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
         // An ad stage: the request is the web client's. No video format is selected (the server
-        // picks the ad's), the audio is 140, and the position is 0 (decision 212).
+        // picks the ad's) and the audio is 140 (decision 212). The position, the formats with an
+        // init segment (f2) and the buffered ranges (f3) are the ones of the stage that plays
+        // (decision 213).
         let ad_stage = st.active >= 2;
+        let current = &st.s[st.active / 2 * 2..st.active / 2 * 2 + 2];
         // The first request of a window: the server picks the fragment by the time, so the
         // time is inside the fragment the engine asked for (its edit list may move the target).
-        let first = st.s.iter().find_map(|s| match (s.cursor, &s.index) {
+        let first = current.iter().find_map(|s| match (s.cursor, &s.index) {
             (Some(c), Some(ix)) if c == s.window_start => ix.bounds_us(c),
             _ => None,
         });
         let player_ms = match first {
-            _ if ad_stage => 0,
             Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
             // Later requests: the engine's clock now, not the last position it pushed. The engine
             // pushes only when it asks for the next fragment; while it waits for one the clock
@@ -680,11 +719,22 @@ impl Inner {
                 _ => st.play_ms,
             },
         };
+        let abr = ClientAbrState {
+            client_viewport_width: st.viewport.map(|v| v.0),
+            client_viewport_height: st.viewport.map(|v| v.1),
+            bandwidth_estimate_bytes_per_sec: st.bandwidth,
+            player_time_ms: Some(player_ms),
+            visibility: Some(0),
+            playback_rate: Some(1.0),
+            enabled_track_types_bitfield: Some(0),
+            ..Default::default()
+        };
+        let fields = abr_fields(&abr);
         let req = VideoPlaybackAbrRequest {
-            client_abr_state: Some(ClientAbrState { player_time_ms: Some(player_ms), playback_rate: Some(1.0), enabled_track_types_bitfield: Some(0), ..Default::default() }),
+            client_abr_state: Some(abr),
             // The formats whose init segment the client has.
-            initialization_format_ids: st.s.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
-            buffered_ranges: st.s.iter().filter_map(Stream::buffered).collect(),
+            initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
+            buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(self.ustreamer.clone()),
             selected_audio_format_ids: if ad_stage { vec![FormatId { itag: Some(AD_AUDIO_ITAG), last_modified: None, xtags: None }] } else { ids(AUDIO) },
             selected_video_format_ids: if ad_stage { Vec::new() } else { ids(VIDEO) },
@@ -693,7 +743,7 @@ impl Inner {
                 StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
             }),
         };
-        (sabr::encode_request(&req), player_ms)
+        (sabr::encode_request(&req), player_ms, fields)
     }
 
     /// Send `req` and read the response. Ends when the response ends, or at the first chunk
@@ -704,6 +754,7 @@ impl Inner {
             r = r.set(k, v);
         }
         self.log_request(req);
+        let sent_at = Instant::now();
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
         let mut rd = resp.into_reader();
         let (mut reader, mut open) = (ResponseReader::new(), HashMap::<u8, Open>::new());
@@ -741,9 +792,13 @@ impl Inner {
             }
         }
         reader.finish()?;
+        let secs = sent_at.elapsed().as_secs_f64();
         let mut st = self.lock();
         if st.epoch != req.epoch {
             return Err(Stop::Superseded);
+        }
+        if media_bytes > 0 && secs > 0.0 {
+            st.bandwidth = Some((media_bytes as f64 / secs) as i64);
         }
         eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, headers {}, live {live}", req.serial, headers.count);
         // A response that asks the client to wait (`backoff_time_ms`) is not a failure: the
@@ -776,7 +831,7 @@ impl Inner {
             })
             .collect();
         let sent_ms = req.player_ms;
-        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], {}, window_start {:?}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), selected_text(&st), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>());
+        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], {}, window_start {:?}, abr fields={}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), selected_text(&st), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>(), req.fields);
     }
 
     /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
@@ -1108,6 +1163,7 @@ pub(crate) mod tests {
         init_ids: Vec<i32>,
         cookie: Option<Vec<u8>>,
         contexts: Vec<sabr::SabrContext>,
+        abr: ClientAbrState,
     }
 
     #[derive(Clone, Default)]
@@ -1137,6 +1193,9 @@ pub(crate) mod tests {
         /// Every response holds a context update (type 7). A request that does not send it back
         /// gets no media, only a back-off.
         pub(crate) require_ctx: bool,
+        /// With `progs`: the programs the server has sent whole. A request after an ad stage does
+        /// not name the ad's formats (decision 213), so the server counts for itself.
+        pub(crate) done: Arc<Mutex<Vec<usize>>>,
     }
 
     /// One program of the fake server: a video id, its 2 formats and its length.
@@ -1173,7 +1232,8 @@ pub(crate) mod tests {
         let end_of = |itag: i32| ranges.iter().filter(|r| r.0 == itag).map(|r| r.2).max().unwrap_or(0);
         let whole = |p: &Prog| p.itags.iter().all(|t| end_of(*t) as usize >= p.count);
         let last = fake.progs.len() - 1;
-        if let Some((i, p)) = fake.progs.iter().enumerate().find(|(_, p)| !whole(p)) {
+        let sent_whole = fake.done.lock().unwrap().clone();
+        if let Some((i, p)) = fake.progs.iter().enumerate().find(|(i, p)| !whole(p) && !sent_whole.contains(i)) {
             if !p.silent {
                 for (k, itag) in p.itags.iter().enumerate() {
                     if !init_ids.contains(itag) {
@@ -1190,6 +1250,9 @@ pub(crate) mod tests {
                         media_of(&mut out, Some(&p.video_id), next_id(), *itag, false, num, (start, SEG_MS), &data);
                     }
                 }
+            }
+            if !p.silent && p.itags.iter().all(|t| end_of(*t) as usize + 1 >= p.count) {
+                fake.done.lock().unwrap().push(i);
             }
             if fake.prefetch_last && i != last {
                 let v = &fake.progs[last];
@@ -1322,7 +1385,7 @@ pub(crate) mod tests {
         let contexts = req.streamer_context.as_ref().map(|s| s.sabr_contexts.clone()).unwrap_or_default();
         let n = {
             let mut v = seen.lock().unwrap();
-            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie, contexts: contexts.clone() });
+            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie, contexts: contexts.clone(), abr: st.clone() });
             v.len()
         };
         if !fake.progs.is_empty() {
@@ -1756,6 +1819,43 @@ pub(crate) mod tests {
         a.close();
     }
 
+    /// Decision 213: f1 of an ad stage has the window size, the position and the visibility, and
+    /// not `drc_enabled` or the audio track id; f2 names the ad's formats after its init segment,
+    /// and the video's own after the ad; f3 has the stage's buffered ranges only.
+    #[test]
+    fn ad_stage_requests_fill_f1_and_name_the_ad_formats_in_f2() {
+        let (m, seen) = ad_media(ad_fake(false));
+        m.set_viewport(1280, 720);
+        play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+        play_stage(&m.ads[1].0, &m.ads[1].1, [303, 304], 2);
+        play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
+        let seen = seen.lock().unwrap().clone();
+        let is_ad = |r: &Seen| !r.init_ids.is_empty() && r.init_ids.iter().all(|i| [301, 302].contains(i));
+        let ad: Vec<&Seen> = seen.iter().filter(|r| is_ad(r)).collect();
+        assert!(!ad.is_empty(), "{seen:?}");
+        for r in &ad {
+            let a = &r.abr;
+            assert_eq!((a.client_viewport_width, a.client_viewport_height), (Some(1280), Some(720)));
+            assert!(a.player_time_ms.is_some() && a.drc_enabled.is_none() && a.audio_track_id.is_none());
+            assert_eq!((a.visibility, a.enabled_track_types_bitfield), (Some(0), Some(0)));
+            // The position is in the ad (3 fragments), not the video's.
+            assert!(a.player_time_ms.unwrap() <= 3 * SEG_MS, "{r:?}");
+            assert!(!r.init_ids.contains(&VIDEO_ITAG), "{:?}", r.init_ids);
+        }
+        // The video stage names its own formats only (f2); the second ad names its own.
+        let content: Vec<&Seen> = seen.iter().filter(|r| r.init_ids.contains(&VIDEO_ITAG)).collect();
+        assert!(!content.is_empty(), "{seen:?}");
+        assert!(content.iter().all(|r| r.init_ids.iter().all(|i| [VIDEO_ITAG, AUDIO_ITAG].contains(i))), "{content:?}");
+        assert!(seen.iter().any(|r| r.init_ids.contains(&303) && !r.init_ids.contains(&301)), "{seen:?}");
+        m.close_all();
+    }
+
+    #[test]
+    fn abr_fields_names_the_set_fields_only() {
+        let a = ClientAbrState { client_viewport_width: Some(1), client_viewport_height: Some(2), player_time_ms: Some(0), visibility: Some(0), playback_rate: Some(1.0), enabled_track_types_bitfield: Some(0), ..Default::default() };
+        assert_eq!(abr_fields(&a), "18,19,28,34,35,40");
+    }
+
     #[test]
     fn two_ads_then_the_video_in_order_and_the_video_waits() {
         for prefetch in [false, true] {
@@ -1853,7 +1953,8 @@ pub(crate) mod tests {
         m.close_all();
     }
 
-    /// Decision 212: an ad stage asks like the web client: no video format, audio 140, time 0.
+    /// Decision 212: an ad stage asks like the web client: no video format, audio 140. Decision 213:
+    /// the time is the position in the stage.
     #[test]
     fn an_ad_stage_request_has_no_video_format_and_audio_140() {
         let (m, _) = ad_media(ad_fake(false));
@@ -1863,11 +1964,11 @@ pub(crate) mod tests {
             st.play_ms = 7000;
             m.inner.build(&st)
         };
-        let (b, ms) = body(2);
+        let (b, ms, _) = body(2);
         let req = sabr::decode_request(&b).unwrap();
         assert!(req.selected_video_format_ids.is_empty());
         assert_eq!(req.selected_audio_format_ids.iter().map(|f| f.itag).collect::<Vec<_>>(), [Some(140)]);
-        assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (0, Some(0)));
+        assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (7000, Some(7000)));
         // The video stage selects its own formats.
         let req = sabr::decode_request(&body(0).0).unwrap();
         assert_eq!(req.selected_video_format_ids.len(), 1);
@@ -1964,7 +2065,7 @@ pub(crate) mod tests {
         assert_eq!(selected_text(&st), format!("selected video itag 136 audio itag {AUDIO_ITAG}"));
         assert!(st.epoch > epoch && st.s[VIDEO].era > era, "the request in progress and the waits end");
         assert!(st.s[VIDEO].init.is_none() && st.s[VIDEO].index.is_none() && st.s[VIDEO].segs.is_empty());
-        let (body, _) = m.inner.build(&st);
+        let (body, _, _) = m.inner.build(&st);
         let req = <sabr::VideoPlaybackAbrRequest as prost::Message>::decode(body.as_slice()).unwrap();
         assert_eq!(req.selected_video_format_ids.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), [136]);
         drop(st);

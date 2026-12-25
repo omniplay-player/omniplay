@@ -744,16 +744,16 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 
 #### 跳過片頭
 
-在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭之間，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。
+在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭開始之後、結束前 1.5 秒之前時，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。進入這個範圍後，按鈕先顯示 6 秒；之後只在控制列顯示時顯示。
 
-- 點按鈕或按 Enter，播放器跳到片頭結束的位置。按鈕消失。
-- 不點時，播放到片頭結束的位置，按鈕消失。
+- 點按鈕或按 Enter，按鈕淡出，500 ms 後播放器跳到片頭結束的位置。淡出期間再按 Enter 不會再跳。
+- 不點時，播放到片頭結束前 1.5 秒，按鈕消失。離開範圍後再進入，6 秒重新計算。
 - 往回跳到片頭之間，按鈕再出現。
 - 選集面板、片尾的倒數、「還在觀看嗎？」或音軌與字幕面板開啟時，按鈕不顯示。這時 Enter 照這些畫面的動作。
 - 按鈕沒有顯示時，Enter 的動作和以前相同。
 - 片頭位置來自服務的資料。Netflix 與 Disney+ 目前沒有提供片頭位置，所以不顯示按鈕。用 `omniplay play` 與 `test-*` 指令播放時也不顯示。
 - 播放開始時，log 有 1 行 `[ui] skip intro: <開始>-<結束>s`。沒有片頭位置時是 `[ui] skip intro: (none)`。
-- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `end`（播到片頭結束）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `bar`（6 秒後控制列隱藏）、`end`（播到片頭結束前 1.5 秒）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
 - 跳轉的 log 是 `seek via=skip-intro-Enter` 或 `seek via=skip-intro-click`。
 
 假目錄的片頭位置寫在片名或單集的 `intro_s` 欄位，格式是 `[開始, 結束]`，單位是秒，例如 `"intro_s": [10, 40]`。開始要小於結束，否則程式當作沒有片頭位置。`--fake tests/fixtures/browse` 的測試片在 `titles-ux-skip.json`，在搜尋頁輸入「片頭測試」可以找到：

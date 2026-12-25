@@ -398,7 +398,7 @@ pub struct Player {
     pub(crate) layout_log: bool,
     /// The loading screen of the start goes on until the first frame (`set_loading`,
     /// REQ-UX-070).
-    start_loading: bool,
+    pub(crate) start_loading: bool,
     pub(crate) last_layout: String,
     /// `NFVIEW_UI_LAYOUT=1`: the last `[ui] layout video` line (DEF-SEEK-SHRINK).
     video_layout: String,
@@ -451,6 +451,8 @@ pub struct Player {
     carry: Option<crate::player_next::NextTracks>,
     /// The "跳過片頭" button (`set_skips`, UX-SKIP).
     pub(crate) skip: crate::player_skip::SkipState,
+    /// How the button was pressed (`Enter` or `click`), for the log of the later seek.
+    pub(crate) skip_via: &'static str,
     /// The right-click menu of the video (UX-CONTEXT-MENU-PLAYER, REQ-UX-076).
     pub(crate) ctxmenu: crate::context_menu::Host<()>,
     /// `close_at_end`: a trailer (UX-TRAILER-BTN) closes at its end, back to the details page.
@@ -545,6 +547,7 @@ impl Player {
             post_play: None,
             carry: None,
             skip: Default::default(),
+            skip_via: "",
             ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
             close_at_end: false,
         };

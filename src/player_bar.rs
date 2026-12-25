@@ -80,6 +80,11 @@ impl Player {
         (show_bar, idle)
     }
 
+    /// Whether the bar shows at `now`, as `watch_bar` decides it (the skip buttons).
+    pub(crate) fn bar_visible(&self, now: Instant) -> bool {
+        !self.start_loading && (self.bar_stays() || now - self.last_move < HIDE_AFTER)
+    }
+
     /// The bar does not hide now, whatever the mouse does: paused, ended, a menu (the panel,
     /// the speed menu or the right-click menu) is open or the progress bar is dragged.
     fn bar_stays(&self) -> bool {

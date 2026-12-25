@@ -7523,8 +7523,15 @@ impl App {
                 eprintln!("[accounts] logout start service={}", s.name());
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = self.ctx.clone();
+                // After the files are gone the service drops the login it holds in memory
+                // (Netflix, Disney+). YouTube reads its cookie file for each request.
+                let reload = self.auth.get(&s).map(|a| a.reload.clone());
                 std::thread::spawn(move || {
-                    let r = acct::logout(&acct::Dirs::current(), s, &acct::close_own_browser, acct::LOGOUT_WAIT);
+                    let r = acct::logout(&acct::Dirs::current(), s, &acct::close_own_browser, acct::LOGOUT_WAIT, &|| {
+                        if let Some(f) = &reload {
+                            f();
+                        }
+                    });
                     let _ = tx.send(r);
                     ctx.request_repaint();
                 });
@@ -10039,11 +10046,11 @@ impl eframe::App for App {
         } else if self.accounts_ui.is_some() {
             // The account hub (UX-ACCOUNT-HUB), full screen like the settings screen.
             self.accounts_poll();
-            if let Some(h) = self.accounts_ui.as_mut() {
-                if let Some(hit) = acct::draw(ui, full, h) {
-                    let a = h.hit(hit);
-                    self.accounts_act(a, now);
-                }
+            if let Some(h) = self.accounts_ui.as_mut()
+                && let Some(hit) = acct::draw(ui, full, h)
+            {
+                let a = h.hit(hit);
+                self.accounts_act(a, now);
             }
         } else if let Some(sc) = self.settings_ui {
             // The settings screen (UX-MERGED-MODE), full screen like the profile menu.

@@ -53,10 +53,12 @@
 
 1. 只刪這個服務的登入資料檔與 `browser/` 目錄。其他服務的檔不動。
 2. 先看 `browser/` 的鎖檔（Linux `SingletonLock`，Windows `lockfile`，`login_browser::is_locked`）。
-3. 有鎖檔：對鎖檔寫的 pid 送 SIGTERM（只限鎖檔的主機名是本機）。每 50 ms 查 1 次鎖檔。
+3. 有鎖檔：對鎖檔寫的 pid 送 SIGTERM。送出前要符合 2 個條件：鎖檔的主機名是本機，`/proc/<pid>/cmdline` 有且只有 1 個參數等於 `--user-data-dir=<這個設定檔的絕對路徑>`。不符合或讀不到就不送（鎖檔可能是當掉的瀏覽器留下的，pid 已被別的程式用）。每 50 ms 查 1 次鎖檔。
 4. 5 s 內鎖檔沒有消失：登出失敗，不刪任何檔，畫面寫原因。Windows 版目前不送關閉訊號，會在 5 s 後失敗並顯示原因。
 5. 沒有鎖檔：不關任何程序。
-6. 刪除失敗時顯示原因，不寫路徑與內容。
+6. 登入資料檔或 `browser/` 不是絕對路徑（`XDG_CONFIG_HOME` 是相對路徑）時，登出失敗，不刪任何檔。
+7. 登出成功後呼叫這個服務的 `reload`（Netflix、Disney+），讓選片畫面丟掉記憶體中的登入。YouTube 每次請求都讀 cookie 檔，沒有檔就是未登入。
+8. 刪除失敗時顯示原因，不寫路徑與內容。
 
 log（不含路徑與內容）：`[accounts] login service=<id>`、`[accounts] logout start service=<id>`、`[accounts] logout end service=<id> ok=<true|false>`。
 

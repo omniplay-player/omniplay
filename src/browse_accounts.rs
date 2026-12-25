@@ -193,9 +193,30 @@ pub fn rows(dirs: &Dirs, expired: impl Fn(ServiceId) -> bool) -> Vec<Row> {
     rows_with(dirs, expired, |_| None)
 }
 
+/// The host name of this machine.
+#[cfg(unix)]
+fn this_host() -> Vec<u8> {
+    let mut b = [0u8; 256];
+    // SAFETY: `gethostname` writes at most `b.len()` bytes.
+    if unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len()) } != 0 {
+        return Vec::new();
+    }
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    b[..n].to_vec()
+}
+
+/// `cmdline` (`/proc/<pid>/cmdline`, arguments split by NUL) has exactly 1 argument that is
+/// `--user-data-dir=<profile>`: the process is a browser started on this profile.
+fn cmdline_matches(cmdline: &[u8], profile: &Path) -> bool {
+    let want = format!("--user-data-dir={}", profile.display());
+    cmdline.split(|&c| c == 0).filter(|a| *a == want.as_bytes()).count() == 1
+}
+
 /// Close the browser that holds the lock of `profile` (Unix: SIGTERM to the pid in
-/// `SingletonLock`, only when the lock names this host). Nothing else is closed. Elsewhere it
-/// does nothing and `logout` fails after `LOGOUT_WAIT`.
+/// `SingletonLock`). The signal goes out only when the lock names this host and the command line
+/// of that pid has `--user-data-dir=<profile>`: a crashed browser leaves its lock, and the pid may
+/// belong to another program by now. Anything else: no signal, and `logout` fails after
+/// `LOGOUT_WAIT`. Elsewhere it does nothing.
 pub fn close_own_browser(profile: &Path) {
     #[cfg(unix)]
     {
@@ -203,14 +224,12 @@ pub fn close_own_browser(profile: &Path) {
         let target = target.to_string_lossy().into_owned();
         let Some((host, pid)) = target.rsplit_once('-') else { return };
         let Ok(pid) = pid.parse::<i32>() else { return };
-        let mut b = [0u8; 256];
-        // SAFETY: `gethostname` writes at most `b.len()` bytes.
-        if pid <= 1 || unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len()) } != 0 {
+        if pid <= 1 || host.as_bytes() != this_host().as_slice() {
             return;
         }
-        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        if host.as_bytes() == &b[..n] {
-            // SAFETY: a plain signal to the pid that holds the profile lock.
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return };
+        if cmdline_matches(&cmdline, profile) {
+            // SAFETY: a plain signal to the browser of this profile.
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
     }
@@ -220,9 +239,14 @@ pub fn close_own_browser(profile: &Path) {
 
 /// REQ-MSV-087: remove the login data files and `browser/` of `service`. Other services are not
 /// touched. While a browser holds the profile lock, `close` runs once and the lock is awaited for
-/// at most `wait`; when it is still held, nothing is deleted. The error text is shown to the user.
-pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Duration) -> Result<(), String> {
+/// at most `wait`; when it is still held, nothing is deleted. A path that is not absolute (a
+/// relative `XDG_CONFIG_HOME`) is an error before anything is deleted. After a good logout,
+/// `reload` runs: the service drops the login it holds in memory. The error text is shown.
+pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Duration, reload: &dyn Fn()) -> Result<(), String> {
     let profile = dirs.browser(service);
+    if !profile.is_absolute() || !dirs.login_file(service).is_absolute() {
+        return Err("設定目錄不是絕對路徑。沒有刪除任何檔案。".to_string());
+    }
     if login_browser::is_locked(&profile) {
         close(&profile);
         let start = std::time::Instant::now();
@@ -243,6 +267,7 @@ pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Dura
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("專用設定檔目錄刪不乾淨。登入資料已刪除，請關閉使用它的程式後再登出一次。".to_string()),
     }
+    reload();
     Ok(())
 }
 
@@ -554,7 +579,9 @@ mod tests {
         let d = tmp("logout");
         let dirs = Dirs::under(&d);
         fill(&dirs);
-        logout(&dirs, ServiceId::Netflix, &|_| panic!("no lock: nothing to close"), Duration::from_millis(200)).unwrap();
+        let reloads = std::cell::Cell::new(0);
+        logout(&dirs, ServiceId::Netflix, &|_| panic!("no lock: nothing to close"), Duration::from_millis(200), &|| reloads.set(reloads.get() + 1)).unwrap();
+        assert_eq!(reloads.get(), 1);
         assert!(!dirs.login_file(ServiceId::Netflix).exists() && !dirs.browser(ServiceId::Netflix).exists());
         for s in services().into_iter().filter(|s| *s != ServiceId::Netflix) {
             assert!(dirs.login_file(s).exists() && dirs.browser(s).join("Default/Cookies").exists());
@@ -573,28 +600,99 @@ mod tests {
         // A lock of another host is never stale; the fake browser does not close.
         std::os::unix::fs::symlink("otherhost-4242", dirs.browser(ServiceId::Netflix).join("SingletonLock")).unwrap();
         let closed = std::cell::Cell::new(0);
-        let err = logout(&dirs, ServiceId::Netflix, &|_| closed.set(closed.get() + 1), Duration::from_millis(200)).unwrap_err();
+        let err = logout(&dirs, ServiceId::Netflix, &|_| closed.set(closed.get() + 1), Duration::from_millis(200), &|| panic!("failed logout must not reload")).unwrap_err();
         assert!(err.contains("5 秒"));
         assert_eq!(closed.get(), 1);
         assert!(dirs.login_file(ServiceId::Netflix).exists() && dirs.browser(ServiceId::Netflix).join("Default/Cookies").exists());
         // The browser closes while `logout` waits: the lock goes, the files go.
         let lock = dirs.browser(ServiceId::Netflix).join("SingletonLock");
-        logout(&dirs, ServiceId::Netflix, &|_| std::fs::remove_file(&lock).unwrap(), Duration::from_millis(500)).unwrap();
+        logout(&dirs, ServiceId::Netflix, &|_| std::fs::remove_file(&lock).unwrap(), Duration::from_millis(500), &|| {}).unwrap();
         assert!(!dirs.browser(ServiceId::Netflix).exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn close_own_browser_ignores_other_hosts() {
+    fn cmdline_needs_exactly_the_profile_argument() {
+        let p = Path::new("/c/omniplay/netflix/browser");
+        assert!(cmdline_matches(b"chrome\0--user-data-dir=/c/omniplay/netflix/browser\0--no-first-run\0", p));
+        assert!(!cmdline_matches(b"sleep\x0030\0", p));
+        assert!(!cmdline_matches(b"chrome\0--user-data-dir=/c/omniplay/netflix/browser2\0", p));
+        assert!(!cmdline_matches(b"chrome\0--user-data-dir=/c/omniplay/netflix/browser\0--user-data-dir=/c/omniplay/netflix/browser\0", p));
+        assert!(!cmdline_matches(b"", p));
+    }
+
+    #[cfg(unix)]
+    fn lock_to(profile: &Path, pid: u32) {
+        std::fs::create_dir_all(profile).unwrap();
+        let _ = std::fs::remove_file(profile.join("SingletonLock"));
+        let host = String::from_utf8(this_host()).unwrap();
+        std::os::unix::fs::symlink(format!("{host}-{pid}"), profile.join("SingletonLock")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_own_browser_signals_only_a_browser_of_this_profile() {
         let d = tmp("close");
-        std::fs::create_dir_all(&d).unwrap();
-        // No lock, a lock of another host: no signal is sent (the test process would not survive).
-        close_own_browser(&d);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(format!("otherhost-{}", std::process::id()), d.join("SingletonLock")).unwrap();
-            close_own_browser(&d);
+        let profile = d.join("browser");
+        // No lock, a lock of another host: no signal (the test process would not survive).
+        std::fs::create_dir_all(&profile).unwrap();
+        close_own_browser(&profile);
+        std::os::unix::fs::symlink(format!("otherhost-{}", std::process::id()), profile.join("SingletonLock")).unwrap();
+        close_own_browser(&profile);
+        // A stale lock whose pid is another program (its command line has no profile argument).
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        lock_to(&profile, other.id());
+        close_own_browser(&profile);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(other.try_wait().unwrap().is_none(), "an unrelated program got the signal");
+        // The logout then fails after the wait, and every file is still there.
+        let dirs = Dirs::under(&d);
+        std::fs::create_dir_all(&dirs.netflix).unwrap();
+        std::fs::write(dirs.login_file(ServiceId::Netflix), "x").unwrap();
+        let profile = dirs.browser(ServiceId::Netflix);
+        lock_to(&profile, other.id());
+        let err = logout(&dirs, ServiceId::Netflix, &close_own_browser, Duration::from_millis(300), &|| {}).unwrap_err();
+        assert!(err.contains("5 秒"));
+        assert!(other.try_wait().unwrap().is_none() && dirs.login_file(ServiceId::Netflix).exists() && profile.exists());
+        let _ = other.kill();
+        let _ = other.wait();
+        // A program that has the profile argument gets SIGTERM.
+        let mut mine = std::process::Command::new("sh").arg("-c").arg("sleep 30; :").arg(format!("--user-data-dir={}", profile.display())).spawn().unwrap();
+        lock_to(&profile, mine.id());
+        std::thread::sleep(Duration::from_millis(200));
+        close_own_browser(&profile);
+        assert!(mine.wait().is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn logout_refuses_relative_paths() {
+        let d = tmp("rel");
+        let rel = Dirs::under(Path::new("rel-config-never-created"));
+        // A relative directory that exists under the current directory must survive.
+        let dirs = Dirs { netflix: PathBuf::from("target/hub-rel-test/netflix"), ..rel };
+        std::fs::create_dir_all(dirs.browser(ServiceId::Netflix)).unwrap();
+        std::fs::write(dirs.login_file(ServiceId::Netflix), "x").unwrap();
+        let err = logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(50), &|| panic!("no reload")).unwrap_err();
+        assert!(err.contains("絕對路徑"));
+        assert!(dirs.login_file(ServiceId::Netflix).exists() && dirs.browser(ServiceId::Netflix).exists());
+        let _ = std::fs::remove_dir_all("target/hub-rel-test");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn youtube_source_has_no_login_after_logout() {
+        use crate::browse_youtube::{RealYt, YtSource};
+        if cfg!(windows) {
+            return;
         }
+        let d = tmp("yt");
+        let dirs = Dirs::under(&d);
+        fill(&dirs);
+        let src = RealYt::with(dirs.login_file(ServiceId::YouTube), d.join("no-helper"));
+        logout(&dirs, ServiceId::YouTube, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
+        // No cookie file: not logged in at once, no helper run.
+        assert!(matches!(src.home(), Err(crate::youtube_catalog::Error::NotLoggedIn)));
         let _ = std::fs::remove_dir_all(&d);
     }
 

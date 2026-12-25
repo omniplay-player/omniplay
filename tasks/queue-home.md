@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。#796 合併後 ready（lead `r796.md` 第 4 點）：Windows 實機跑 1 次登入，看 3 項：Edge 開得起來、讀得到 `DevToolsActivePort`、登入完成後 Edge 關閉。#796 先合併，不等這項 | #792 | #796 合併 |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。實機驗收等 home 恢復 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。win-lead 實機驗收 3 | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
@@ -60,3 +61,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm（lead 急）：使用者要求 home 全部暫停（有人在使用），等 peer 通知才恢復。win-lead 不派工。第 9、27、13、20、28 列的程式部分改排本機（queue-local 第 76～80 列）。第 10、12、18、21、23 列暫停。
 2026-12-25 pm（lead 判斷）：第 12 列（#643 合併 main）、第 23 列（#697 CI 修正）改排本機第 81、82 列。第 21 列 #731 已 PASS 交 platform-merge。
 2026-12-25 pm：home 暫停期間不轉給 win-lead（#534 不再留言），等恢復再一次轉。#643（#640）、#697（#686）、#681（#674）的退回內容已在各 issue。home 的 PR 重送時 platform 照常審查。
+2026-12-25 pm（lead `r796.md` 第 4 點）：新增第 30 列 TD-LOGIN-BROWSER 的 Windows 實機驗收（Edge 登入）。home 恢復後才轉給 win-lead。

@@ -13,7 +13,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | 進行中（swe-381，cargo，基底 origin/main）。需 lead，review 風險高。第 105～108 列等本列 | #792 | — |
 | 105 | NF-LOGIN-BROWSER | swe | `omniplay login netflix` 的指令與 Netflix cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列。Netflix 實測要租約（qa） | 待開 | 第 104 列 |
 | 106 | Y-LOGIN-BROWSER | swe | `omniplay login youtube` 的指令與 YouTube cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
-| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
+| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
 | 108 | UX-ACCOUNT-HUB | design | browse 設定的帳號中心畫面（design 定） | blocked：等 sa 的 REQ 與第 104 列。和第 105～107 列同時做 | 待開 | 第 104 列 |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
@@ -246,3 +246,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：REQ-MSV-080～087 已寫（46059939），lead 確認。backlog 的 REQ 欄已填。TD-LOGIN-BROWSER 等 sa 補 2 句後開 issue。
 2026-12-25 pm：REQ-MSV-080～087 定案（96f473e7）。第 104 列 TD-LOGIN-BROWSER 開 #792，ready。第 110 列派 swe-379。
 2026-12-25 pm（lead `yt-fill-obs-lead.md`、`yt-094-093-lead.md`，sa 3bdd3402、2b49365c）：第 98 列開 #797，第 99 列開 #798。第 86 列 2b 改在第 98 列合併後開工（同改 `youtube_open.rs`）。#781 留言 lead 的 094 決定：`loggedOut=true` 且 `status` 是 `OK` 時照播，顯示登入失效列。
+2026-12-25 pm（lead `r796.md` 第 1 點）：第 107 列 DSN-LOGIN-PROFILE 範圍加 1 項：第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`。#796 不搬也不刪舊目錄。

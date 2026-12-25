@@ -283,6 +283,12 @@ impl Catalog {
         Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
+    /// Runs the helper before the first request (TD-YT-YTBG-PREWARM). No request is sent. A
+    /// failure is only logged and nothing is kept: the first request runs the helper again.
+    pub fn prewarm(&self) {
+        let _ = self.client_info(None);
+    }
+
     /// The home recommendations (REQ-YT-042).
     ///
     /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
@@ -536,18 +542,22 @@ fn protocol(field: &str) -> Error {
     Error::ProtocolChanged(field.to_string())
 }
 
-/// The renderers in document order. A renderer is not searched inside.
+/// The card renderers.
+const NAMES: [&str; 8] = [
+    "videoRenderer",
+    "compactVideoRenderer",
+    "playlistVideoRenderer",
+    "gridVideoRenderer",
+    "gridPlaylistRenderer",
+    "playlistRenderer",
+    "lockupViewModel",
+    "shortsLockupViewModel",
+];
+
+/// The renderers. An array keeps its order; the keys of an object come in alphabetical order, not
+/// in the order of the answer (`serde_json` without `preserve_order`). A renderer is not searched
+/// inside.
 fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Value)>) {
-    const NAMES: [&str; 8] = [
-        "videoRenderer",
-        "compactVideoRenderer",
-        "playlistVideoRenderer",
-        "gridVideoRenderer",
-        "gridPlaylistRenderer",
-        "playlistRenderer",
-        "lockupViewModel",
-        "shortsLockupViewModel",
-    ];
     match v {
         Value::Object(m) => {
             for (k, child) in m {
@@ -562,7 +572,40 @@ fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Val
     }
 }
 
-/// The last continuation token of the answer.
+/// The token of the next page of a card list: the `continuationItemRenderer` in the same array as
+/// the cards (or as the sections with the cards). With more than one such array, the one with the
+/// most cards; a card counts for the nearest array only. An array without a card gives its token
+/// when no other array has one, so an empty page can go on. The tokens of the filter chips, of the
+/// header and of the search filters are not read.
+fn grid_token(root: &Value) -> Option<String> {
+    const NOT_A_LIST: [&str; 4] = ["header", "subMenu", "feedFilterChipBarRenderer", "chipCloudChipRenderer"];
+    /// The number of cards under `v` that no array with a token took.
+    fn walk(v: &Value, best: &mut Option<(u32, String)>) -> u32 {
+        match v {
+            Value::Object(m) => m
+                .iter()
+                .filter(|(k, _)| !NOT_A_LIST.contains(&k.as_str()))
+                .map(|(k, c)| if NAMES.contains(&k.as_str()) { 1 } else { walk(c, best) })
+                .sum(),
+            Value::Array(a) => {
+                let cards = a.iter().map(|c| walk(c, best)).sum();
+                let Some(token) = a.iter().rev().find_map(|i| i.get("continuationItemRenderer").and_then(last_token)) else { return cards };
+                if best.as_ref().is_none_or(|(n, _)| cards > *n) {
+                    *best = Some((cards, token));
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+    let mut best = None;
+    walk(root, &mut best);
+    best.map(|(_, token)| token)
+}
+
+/// The last continuation token under `v`. Only for the inside of a `continuationItemRenderer` or
+/// of a section with one token: the keys of an object are in alphabetical order, so "last" says
+/// nothing about the place in a whole answer.
 fn last_token(v: &Value) -> Option<String> {
     fn walk(v: &Value, found: &mut Option<String>) {
         match v {
@@ -758,8 +801,9 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    log_shape(&root, log);
-    let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
+    let token = grid_token(&root);
+    log_shape(&root, token.is_some(), log);
+    let mut page = cards_of(&root, kind, video_only, log, token)?;
     if signed_out(&root) {
         log("[youtube] service=youtube logged_out=1");
         page.logged_out = true;
@@ -802,16 +846,28 @@ fn count_renderers(v: &Value, counts: &mut std::collections::BTreeMap<String, u3
     }
 }
 
-/// The names of the renderers under `contents` (the 8 most frequent) and `loggedOut`. No text of
-/// the answer.
-fn log_shape(root: &Value, log: &Log) {
+/// The names of the renderers (the 8 most frequent) under `contents`, or under the actions of a
+/// next page with the names of the actions; `loggedOut`; where the next token is from. No text and
+/// no token of the answer.
+fn log_shape(root: &Value, next: bool, log: &Log) {
     let mut counts = std::collections::BTreeMap::new();
-    count_renderers(root.get("contents").unwrap_or(&Value::Null), &mut counts);
+    let mut actions: Vec<&str> = Vec::new();
+    match root.get("contents") {
+        Some(c) => count_renderers(c, &mut counts),
+        None => {
+            let lists = ["onResponseReceivedActions", "onResponseReceivedCommands", "onResponseReceivedEndpoints"];
+            for a in lists.iter().filter_map(|k| root.get(*k)?.as_array()).flatten() {
+                count_renderers(a, &mut counts);
+                actions.extend(a.as_object().into_iter().flat_map(|m| m.keys()).map(String::as_str).filter(|k| k.ends_with("Action") || k.ends_with("Command")));
+            }
+        }
+    }
     let mut top: Vec<(String, u32)> = counts.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let names: Vec<String> = top.iter().take(8).map(|(k, n)| format!("{k}:{n}")).collect();
     let lo = logged_out(root).map_or("none".to_string(), |b| b.to_string());
-    log(&format!("[youtube] reply renderers=[{}] loggedOut={lo}", names.join(",")));
+    let from = if next { "grid" } else { "none" };
+    log(&format!("[youtube] reply renderers=[{}] actions=[{}] loggedOut={lo} next_from={from}", names.join(","), actions.join(",")));
 }
 
 /// Cards under `root`. One card with a missing field is dropped and counted in the log. When
@@ -879,7 +935,8 @@ fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     path.iter().try_fold(v, |v, k| v.get(*k))?.as_str()
 }
 
-/// Every object under `v` (document order) that has `key`, with the value of `key`.
+/// The value of `key` of every object under `v` that has it. An array keeps its order; the keys of
+/// an object come in alphabetical order.
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     match v {
         Value::Object(m) => {
@@ -957,7 +1014,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     // The related list only: the comment token lives elsewhere in the same answer.
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
-        Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
+        Some(s) => cards_of(s, Kind::Next, false, log, grid_token(s))?,
         None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
@@ -1406,6 +1463,25 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// TD-YT-YTBG-PREWARM: a failed `prewarm` keeps nothing and sends nothing; the first request
+    /// runs the helper once more.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prewarm_is_tried_again_by_the_first_request() {
+        let _g = serial();
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let dir = tmp("prewarm");
+        let (c, _) = catalog(&base, &dir);
+        helper(&dir, 3);
+        c.prewarm();
+        assert_eq!(runs(&dir), 1);
+        assert!(seen.lock().unwrap().is_empty());
+        helper(&dir, 0);
+        c.home().unwrap();
+        assert_eq!(runs(&dir), 2);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn helper_without_client_version_sends_nothing() {
@@ -1645,6 +1721,86 @@ mod tests {
                 ]}}
             }}
         }}}})
+    }
+
+    #[cfg(unix)]
+    fn shape(body: &Value, kind: Kind, video_only: bool) -> (CardPage, String) {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
+        let page = cards_page(&body.to_string(), kind, video_only, &log).unwrap();
+        let text = lines.lock().unwrap().join("\n");
+        (page, text)
+    }
+
+    #[cfg(unix)]
+    fn chips() -> Value {
+        let chip = |t: &str| json!({"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": t}}}});
+        json!({"feedFilterChipBarRenderer": {"contents": [{"chipCloudChipRenderer": {"isSelected": true}}, chip("CHIP_A"), chip("CHIP_LAST")]}})
+    }
+
+    #[cfg(unix)]
+    fn next_of(p: &CardPage) -> Option<&str> {
+        p.next.as_ref().map(|n| n.token.as_str())
+    }
+
+    /// DEF-YT-HOME-MORE: the token of the grid, not of the last filter chip (`header` comes after
+    /// `contents` in the alphabet). Home and subscriptions have this shape.
+    #[cfg(unix)]
+    #[test]
+    fn next_is_the_grid_token_not_a_chip_token() {
+        let item = |id: &str| json!({"richItemRenderer": {"content": {"videoRenderer": video(id)}}});
+        let first = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {
+            "header": chips(), "contents": [item("a"), item("b"), token("GRID_NEXT")]}}}}]}}});
+        let (p, log) = shape(&first, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["a", "b"], Some("GRID_NEXT")));
+        assert!(log.contains("next_from=grid") && !log.contains("GRID_NEXT") && !log.contains("CHIP"), "{log}");
+        // The last page: the chips are no next page.
+        let last = json!({"contents": {"richGridRenderer": {"header": chips(), "contents": [item("z")]}}});
+        let (p, log) = shape(&last, Kind::Browse, false);
+        assert_eq!(next_of(&p), None);
+        assert!(log.contains("next_from=none"), "{log}");
+        // A chip was picked: two actions, the chip bar is the last one.
+        let reload = json!({"onResponseReceivedActions": [
+            {"reloadContinuationItemsCommand": {"continuationItems": [item("c"), token("GRID_3")]}},
+            {"reloadContinuationItemsCommand": {"continuationItems": [chips()]}}]});
+        let (p, log) = shape(&reload, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["c"], Some("GRID_3")));
+        assert!(log.contains("actions=[reloadContinuationItemsCommand,reloadContinuationItemsCommand]") && log.contains("richItemRenderer:1"), "{log}");
+        // A page with no card still has its token.
+        let empty = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [token("GRID_4")]}}]});
+        let (p, _) = shape(&empty, Kind::Browse, false);
+        assert_eq!((p.cards.len(), next_of(&p)), (0, Some("GRID_4")));
+    }
+
+    /// DEF-YT-HOME-MORE: search and one playlist use the same rule.
+    #[cfg(unix)]
+    #[test]
+    fn next_of_search_and_playlist() {
+        let sections = json!([{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}, token("SEARCH_2")]);
+        let first = json!({"contents": {"sectionListRenderer": {"contents": sections, "subMenu": {"searchSubMenuRenderer": {"groups": [{"x": {"continuationCommand": {"token": "FILTER"}}}]}}}}});
+        let (p, _) = shape(&first, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        // The chip bar of the search is in the `header` at the top of the answer.
+        let mut chipped = first.clone();
+        chipped["header"] = json!({"searchHeaderRenderer": {"chipBar": {"chipCloudRenderer": {"chips": [
+            {"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": "CHIP_1"}}}},
+            {"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": "CHIP_2"}}}}]}}}});
+        let (p, log) = shape(&chipped, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        assert!(log.contains("next_from=grid"), "{log}");
+        let more = json!({"onResponseReceivedCommands": [{"appendContinuationItemsAction": {"continuationItems": sections}}]});
+        let (p, log) = shape(&more, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        assert!(log.contains("actions=[appendContinuationItemsAction]"), "{log}");
+        // The token next to the videos, not the one of the section list around them.
+        let mut v = video("p1");
+        v["shortBylineText"] = json!({"simpleText": "ch"});
+        let list = json!({"contents": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"contents": [{"playlistVideoRenderer": v}, token("LIST_2")]}}]}},
+            token("OUTER")]}}});
+        let (p, _) = shape(&list, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["p1"], Some("LIST_2")));
     }
 
     #[cfg(unix)]

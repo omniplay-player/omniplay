@@ -338,16 +338,16 @@ fn session(
     let names: Vec<String> = audio.iter().map(|a| a.name.clone()).collect();
     let chosen = kept_audio(&names, keep.audio.as_deref());
     // Another track than the first: its init segment comes from the download thread.
-    let ainit = (chosen == 0).then_some(ainit);
-    if let Some(init) = &ainit {
-        player.push(1, Some(init.clone()));
+    let has_ainit = chosen == 0;
+    if has_ainit {
+        player.push(1, Some(ainit));
     }
 
     let mut last_at = at;
     let mut slept = false;
     // The screen is made and dropped in here: the UI layer goes before the player.
     let r = screen(content.fakes(), req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
-        drive(content, req, &mut player, &mut view, &video, &audio, chosen, ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
+        drive(content, req, &mut player, &mut view, &video, &audio, chosen, has_ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
     });
     // Stop and release first, then the CDM session (the drop of the player).
     content.end(slept);
@@ -414,9 +414,9 @@ fn drive(
     view: &mut View,
     video: &Arc<dyn Segments>,
     audio: &[AudioChoice],
-    // The audio track that plays, and its init segment once it is here.
+    // The audio track that plays, and whether its init segment is in the player.
     mut chosen: usize,
-    mut ainit: Option<Vec<u8>>,
+    has_ainit: bool,
     level: mfdash::Level,
     cmds: &Receiver<Command>,
     stop: &AtomicBool,
@@ -434,7 +434,7 @@ fn drive(
     let mut tracks = [video.clone(), audio[chosen].track.clone()];
     let mut ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx.clone())];
     // `None`: the init segment of the track comes first (it has no index before it).
-    let mut next = [Some(tracks[0].at(at)), ainit.is_some().then(|| tracks[1].at(at))];
+    let mut next = [Some(tracks[0].at(at)), has_ainit.then(|| tracks[1].at(at))];
     let (mut busy, mut round) = ([false; 2], [0u32; 2]);
     // A seek or an audio switch until the position moves again: what, since when, from where.
     let mut waiting: Option<(&'static str, Instant, f64)> = None;
@@ -513,13 +513,6 @@ fn drive(
                     eprintln!("[mfplay] seek from={:.1} to={to:.1}", player.time());
                     player.seek(to)?;
                     seeks += 1;
-                    // The queue was dropped, with it the init segment of a new audio stream
-                    // that may not be in yet.
-                    if matches!(waiting, Some(("audio switch", ..)))
-                        && let Some(init) = &ainit
-                    {
-                        player.push(1, Some(init.clone()));
-                    }
                     waiting = Some(("seek", Instant::now(), to));
                     for i in 0..2 {
                         round[i] += 1;
@@ -546,7 +539,6 @@ fn drive(
                     // A download thread of its own: the old one may still be in a request.
                     tracks[1] = a.track.clone();
                     ask[1] = worker(1, tracks[1].clone(), tx.clone());
-                    ainit = None;
                     round[1] += 1;
                     next[1] = None;
                     busy[1] = false;
@@ -565,10 +557,11 @@ fn drive(
                 *step = "下載影片";
                 let data = data?;
                 if next[i].is_none() {
-                    ainit = Some(data.clone());
                     next[i] = Some(tracks[i].at(player.time()));
+                    player.push_init(i, data);
+                } else {
+                    player.push(i, Some(data));
                 }
-                player.push(i, Some(data));
                 *step = "播放";
             }
         }

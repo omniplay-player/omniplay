@@ -22,6 +22,15 @@ type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
 /// The bar title when the video has no title of its own.
 pub const BAR_TITLE: &str = "YouTube";
 
+/// The resume second of the video the browse window starts next (`browse::start_work` sets it
+/// before it calls the opener, which takes it). One start at a time.
+static START: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// `id` starts at `secs` (a resumed video).
+pub fn set_start(id: &str, secs: u32) {
+    *START.lock().unwrap_or_else(|e| e.into_inner()) = (secs > 0).then(|| (id.to_string(), secs));
+}
+
 /// The opener for `Options::youtube_opener`. `key.id` is the video id.
 pub fn opener() -> Opener {
     Arc::new(|key| {
@@ -39,6 +48,9 @@ pub fn opener() -> Opener {
         };
         // The error text is the message for the user (`youtube_play::Error` Display).
         let opened = youtube_play::open(&cfg, &key.id, http.clone()).map_err(|e| anyhow!("{e}"))?;
+        if let Some((_, secs)) = START.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, _)| *id == key.id) {
+            opened.reporter.set_start(f64::from(secs));
+        }
         let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
         let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
         let quality = quality_hook(opened.media.clone(), opened.qualities.clone());
@@ -51,8 +63,9 @@ pub fn opener() -> Opener {
 /// then loads the video track again from the position (Y-QUALITY-MENU, REQ-YT-091).
 fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityHook {
     let choices = qualities.iter().map(|q| (q.height, q.itag)).collect();
-    // The start size is in `SabrConfig::viewport`; the player tells the real one.
-    let m = media.clone();
+    let (m, size) = (media.clone(), crate::theme::window_size());
+    // The window of `yt-play` has this size until the player tells the real one (Y-ADS-REQ2).
+    m.set_viewport(size[0].round() as i32, size[1].round() as i32);
     ui::QualityHook { choices, set: Box::new(move |itag| youtube_play::set_quality(&media, &qualities, itag)), viewport: Some(Box::new(move |w, h| m.set_viewport(w, h))) }
 }
 
@@ -151,9 +164,7 @@ mod tests {
             headers: Vec::new(),
             video_id: None,
             ads: Vec::new(),
-            max_height: 1080,
-            av1: false,
-            viewport: None,
+            extra: Default::default(),
         };
         let media = Arc::new(SabrMedia::start(cfg).unwrap());
         let hook = quality_hook(media.clone(), vec![sel(137, 1080), sel(136, 720), sel(18, 360)]);
@@ -173,10 +184,11 @@ mod tests {
         use crate::youtube_media::{SabrConfig, SabrMedia};
         use crate::youtube_sabr::FormatId;
         let fid = |i: i32| FormatId { itag: Some(i), last_modified: Some(7), xtags: None };
-        let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new(), max_height: 1080, av1: false, viewport: Some((1280, 720)) };
+        let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new(), extra: Default::default() };
         let media = Arc::new(SabrMedia::start(cfg).unwrap());
         let hook = quality_hook(media.clone(), vec![sel(137, 1080)]);
-        assert_eq!(media.viewport_for_test(), Some((1280, 720)), "the start size is the config's, not the hook's");
+        let [w, h] = crate::theme::window_size();
+        assert_eq!(media.viewport_for_test(), Some((w.round() as i32, h.round() as i32)), "the start size");
         (hook.viewport.as_ref().unwrap())(1000, 600);
         assert_eq!(media.viewport_for_test(), Some((1000, 600)));
         media.close_all();

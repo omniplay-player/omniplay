@@ -83,3 +83,48 @@
   - `player` 回應 `status=OK` 而且 `loggedOut=true` 時，另開 1 個執行緒呼叫 `youtube_login::refresh_once()`。
   - 這裡不看有沒有 cookie 檔。
   - log 的順序：`[youtube_play] service=youtube logged_out=1 status=OK` 之後出現 `[login] youtube step=open ok=true`。
+
+## 第 2 次 Redo 驗收（PR #867）
+
+- **執行檔：** main `84426f65`（含 #867 7e81a36a），用 `git archive` 取出後 release build。
+- **日期：** 2026-12-25 23:20
+- **判定：** 背景更新的 3 項 PASS。播放 FAIL，原因不在 #867：main 從 #855（530a630b）起，YouTube 播放全部收不到分段。
+- **方式：** 和上一次相同。每次用新的暫時 `HOME` 與 XDG 目錄，沒有任何登入資料。執行 1 次 browse，切到 YouTube 分頁，搜尋後播第 1 個結果，再按 `Esc`。共 2 次：
+  - 第 1 次搜尋 `aqz-KE-bpKQ`，第 1 個結果是別的影片。這部有片頭廣告，畫面顯示「這部影片有廣告，播放器還不支援廣告」。
+  - 第 2 次搜尋片名，開的是 `aqz-KE-bpKQ`。
+
+| 項目 | 結果 | 依據（第 2 次） |
+|---|---|---|
+| (1) 首頁不做背景更新 | PASS | `youtube logged_out=1 refresh skip=no-cookie` |
+| (1) 播放時不做背景更新 | PASS | `player` 回應 `logged_out=1 status=OK` 之後是 `[login] youtube refresh skip=no-cookie`。2 次都沒有 `step=open` |
+| (1) 沒有新增 `youtube/browser/` | PASS | 暫時目錄只有 `omniplay/youtube/` 的 2 個 js 快取與 `posters/`。沒有 `youtube/browser/`，沒有 `google-chrome/` |
+| (2) 不送熱門頁的請求 | PASS | `/youtubei/v1/browse` 只有 1 次，是首頁，回 200 |
+| (3) 首頁是提示 | PASS | `youtube home fallback=nudge`，`cards=0` |
+| (3) 搜尋 | PASS | `cards=20` |
+| (3) 播 30 s | FAIL | `phase content`，5 個 response 都是 media 0 bytes，`the server sent no data the tracks need`，畫面顯示「無法開始下載影片。請檢查網路後重新播放。」 |
+| (3) 回首頁重新載入 | 沒有驗 | 播放失敗，沒有回到首頁的重新載入 |
+| 結束碼 | 0 | 按 `q` 結束，沒有 `panic` |
+
+- 播放失敗和登入狀態無關：
+  - 同一部影片用真實 cookie 跑 `yt-play aqz-KE-bpKQ 20`，main `84426f65` 也是結束碼 1，media 0 bytes。
+  - #855 之前的 `f7d43ea6` 是結束碼 0，`frames: shown=1148`。
+  - 已報 lead。
+- #867 要驗的背景更新已經改好。播放要等 #855 的問題修好後再驗 1 次。
+
+## 播放補驗（revert #882 之後）
+
+- **執行檔：** main `54045310`（含 #867 與 revert #882）的 release build。
+- **日期：** 2026-12-26 00:15
+- **判定：** PASS。第 2 次 Redo 留下的 2 項（播 30 s、回首頁重新載入）都通過。
+- **方式：** 新的暫時 `HOME` 與 XDG 目錄，沒有任何登入資料。搜尋片名，開 `aqz-KE-bpKQ`，按 `Enter` 播放，80 s 按 `Esc`。
+
+| 項目 | 結果 | 依據 |
+|---|---|---|
+| 首頁不做背景更新 | PASS | `youtube logged_out=1 refresh skip=no-cookie` |
+| 播放時不做背景更新 | PASS | `[login] youtube refresh skip=no-cookie`，沒有 `step=open` |
+| 播 30 s | PASS | `frames: shown=2218 dropped=4 (0.18%) span=37.54s avg_fps=59.05` |
+| 回首頁重新載入 | PASS | `play end id=aqz-KE-bpKQ via=Esc` 之後是 `youtube home reload after=play`，首頁 `cards=0`（提示） |
+| 沒有新增 `youtube/browser/` 與 `google-chrome/` | PASS | 暫時目錄沒有這 2 個目錄 |
+| 結束碼 | 0 | `quit via=Q youtube` |
+
+- 前 1 次（`Esc` 在 58 s）的 `span=16.64s` 不到 30 s。播放前的準備花了約 18 s，所以把 `Esc` 改到 80 s 再跑 1 次。上表是第 2 次的結果。

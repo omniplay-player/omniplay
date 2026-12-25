@@ -23,6 +23,36 @@ const LOGIN_NAMES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
 pub const NOT_LOGGED_IN_MSG: &str = "這不是登入後的 cookie";
 const EMPTY_MSG: &str = "沒有輸入 cookie";
 
+/// Hash of the cookie text whose refresh failed (REQ-YT-094). Memory only: the text itself is
+/// not kept, and neither text nor hash is written or logged.
+static DEAD: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// This cookie text is dead: browse and playback use the anonymous mode until the text changes.
+pub fn mark_dead(cookie_text: &str) {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(text_hash(cookie_text));
+}
+
+/// No cookie is dead (a refresh worked).
+pub fn clear_dead() {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// True when `cookie_text` is the text that was marked dead.
+pub fn is_dead(cookie_text: &str) -> bool {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) == Some(text_hash(cookie_text))
+}
+
+/// Tests that use the process-wide dead mark take this lock and call `clear_dead()` at the end.
+#[cfg(test)]
+pub static DEAD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `$XDG_CONFIG_HOME/omniplay/youtube`.
 pub fn youtube_dir() -> PathBuf {
     crate::userenv::state_dirs().config.join("youtube")
@@ -314,6 +344,12 @@ pub struct Refresher {
 
 impl Refresher {
     pub fn refresh(&mut self, launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, dir: &Path, clock: &dyn Clock, verify: &dyn Fn(&str) -> bool) -> Result<()> {
+        // No cookie file is the anonymous mode, not an expired login (REQ-YT-094): nothing to
+        // update, no browser. Only the path is looked at, and this call does not use the one try.
+        if !dir.join(COOKIES_FILE).exists() {
+            eprintln!("[login] youtube refresh skip=no-cookie");
+            bail!("YouTube: no cookie file, no background update");
+        }
         if self.tried {
             bail!("YouTube: the background update was already tried");
         }
@@ -583,6 +619,22 @@ mod tests {
         // A second try starts no browser.
         assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
         assert_eq!(r.launches.borrow().len(), 1);
+        cleanup(&d);
+    }
+
+    /// No cookie file: no browser starts, the call fails, no profile directory is made, and the
+    /// one try is not used: a cookie file that comes later can still be updated.
+    #[test]
+    fn refresh_without_a_cookie_file_starts_no_browser() {
+        let r = Rig::new();
+        let d = tmpdir("b4-nocookie");
+        let mut f = Refresher::default();
+        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
+        assert!(r.launches.borrow().is_empty());
+        assert!(!d.join("browser").exists());
+        save(&d, "SAPISID=old").unwrap();
+        f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).unwrap();
+        assert_eq!(*r.launches.borrow(), [true]);
         cleanup(&d);
     }
 

@@ -57,6 +57,20 @@ try {
 } catch (e) { return JSON.stringify({ version: '', visitor: '' }); }
 "#;
 
+/// How often `--client-info` looks for `ytcfg` after the page is committed.
+const POLL_MS: u64 = 100;
+
+/// Async function body: `"1"` when the page has `INNERTUBE_CONTEXT` and the client version that
+/// [`CLIENT_VERSION_JS`] reports, else `""`.
+const CLIENT_READY_JS: &str = r#"
+try {
+  const cfg = window.ytcfg;
+  if (!cfg || typeof cfg.get !== 'function') return '';
+  const v = cfg.get('INNERTUBE_CONTEXT_CLIENT_VERSION');
+  return cfg.get('INNERTUBE_CONTEXT') && typeof v === 'string' && v !== '' ? '1' : '';
+} catch (e) { return ''; }
+"#;
+
 /// JS function declaration: returns `{ wpc, candidates }`. Only names starting with `prefix` are
 /// read (other getters are not touched). `candidates` is the count of such names, never the names.
 const FIND_WPC_JS: &str = r#"
@@ -325,6 +339,49 @@ fn watch_load(view: &WebView, done: &Rc<Done>, on_ready: impl Fn(&WebView) + 'st
     });
 }
 
+/// Reads the values and writes the reply line (once, see [`Done`]).
+fn read_client_info(view: &WebView, done: &Rc<Done>, user_agent: &str) {
+    let (done, user_agent) = (done.clone(), user_agent.to_string());
+    run_script(view, CLIENT_VERSION_JS, &[], move |res| match res {
+        Ok(v) => on_client_info(&done, &v.to_str(), &user_agent),
+        Err(e) => {
+            log(&format!("script error: {e}"));
+            done.error("js_error");
+        }
+    });
+}
+
+/// From the first commit on, checks every [`POLL_MS`] whether `ytcfg` is there and then calls
+/// `on_ready` once, without waiting for the end of the page load. A failed check (the page is
+/// being replaced) is tried again. The polling stops when the reply line is written.
+fn poll_after_commit(view: &WebView, done: &Rc<Done>, on_ready: impl Fn(&WebView) + 'static) {
+    let started = Cell::new(false);
+    let done = done.clone();
+    let on_ready = Rc::new(on_ready);
+    view.connect_load_changed(move |view, ev| {
+        if ev != LoadEvent::Committed || started.replace(true) {
+            return;
+        }
+        let (view, done, on_ready) = (view.clone(), done.clone(), on_ready.clone());
+        let (busy, found) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        glib::timeout_add_local(std::time::Duration::from_millis(POLL_MS), move || {
+            if done.written.get() || found.get() {
+                return glib::ControlFlow::Break;
+            }
+            if !busy.replace(true) {
+                let (view2, busy, found, on_ready) = (view.clone(), busy.clone(), found.clone(), on_ready.clone());
+                run_script(&view, CLIENT_READY_JS, &[], move |res| {
+                    busy.set(false);
+                    if res.is_ok_and(|v| v.to_str() == "1") && !found.replace(true) {
+                        on_ready(&view2);
+                    }
+                });
+            }
+            glib::ControlFlow::Continue
+        });
+    });
+}
+
 /// `--client-info`: load the page once and print the User-Agent and `clientVersion`.
 fn run_client_info() -> ! {
     if gtk::init().is_err() {
@@ -348,16 +405,15 @@ fn run_client_info() -> ! {
     });
     {
         let done = done.clone();
+        let (early, ua) = (done.clone(), user_agent.clone());
+        poll_after_commit(&view, &done, move |view| {
+            log("ytcfg ready after commit");
+            read_client_info(view, &early, &ua);
+        });
+        // A page whose `ytcfg` never gets both values: read what it has when the load ends.
         watch_load(&view, &done.clone(), move |view| {
             log("page loaded; reading ytcfg");
-            let (done, user_agent) = (done.clone(), user_agent.clone());
-            run_script(view, CLIENT_VERSION_JS, &[], move |res| match res {
-                Ok(v) => on_client_info(&done, &v.to_str(), &user_agent),
-                Err(e) => {
-                    log(&format!("script error: {e}"));
-                    done.error("js_error");
-                }
-            });
+            read_client_info(view, &done, &user_agent);
         });
     }
     {

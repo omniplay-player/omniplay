@@ -20,9 +20,11 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | ready（home 恢復，win-lead 實機）：#796 已合併。Windows 實機跑 1 次登入，看 3 項：Edge 開得起來、讀得到 `DevToolsActivePort`、登入完成後 Edge 關閉。不動使用者自己的 Edge 視窗 | #792 | — |
+| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | ready（win-lead 派）：#754、#732 都已合併，從 origin/main 開工 | #876 | — |
+| 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | ready（win-lead 派）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔 | #877 | — |
+| 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。ready（win-lead 實機驗收，home 恢復） | #744 | — |
-| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。ready（win-lead 實機驗收 3，home 恢復） | #692 | — |
+| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
 | 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | Merged（PR #685）。#575 保持開啟（不宣稱修好） | #575 | — |
@@ -30,11 +32,11 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 5 | TD-WIN-PLAY-VERIFY | swe | — | Merged（d237ea3a，PR #631）。win-lead 實機驗收 | #529 | — |
 | 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | 程式在本機第 76 列做完：PR #764 review PASS（head 338d2efa），`merge:hold`。ready（win-lead 實機驗收，home 恢復），驗過後通知 platform-merge 拿掉 `merge:hold` | #625 | #685（PASS） |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | Merged（d8be40ad，PR #764）。實機 PASS（win-lead） | #625 | #685（PASS） |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | — | Merged（7029520c，PR #643）。實機測 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | 程式在本機第 78 列做完：PR #754 review PASS，`merge:hold`。ready（win-lead 用租約實機驗收 REQ-XPL-034 (6)，只送 1 次 license 請求；被拒時退回前 4 項，回報 lead）。驗過後通知 platform-merge 拿掉 `merge:hold` | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754）。實機 PASS（win-lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | — | Cancelled（lead `release-prs-205.md`：併進 #648；PR #679 與 #655 已關閉） | #655 | #648 PASS |
@@ -47,7 +49,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 23 | UX-DETAIL-DSN | design | — | Merged（fb24451b，PR #697） | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
-| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | 移回 home（home 恢復）：win-lead 派。和第 9 列同檔，#764 已 PASS，從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）；#764 合併後用 `origin/main` | #732 | #764 PASS |
+| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | Merged（727fb384，PR #875）。等 win-lead 實機驗收 | #732 | #764 PASS |
 | 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停）。X1-WIN-LOGIN 已合併，只等 #681 | #739 | 第 20、29 列 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
@@ -79,3 +81,5 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 2026-12-25 pm（platform-merge）：#576 被 #630 的 `Closes` 關閉後又重新開啟。第 3 項 `switch_audio` 已由第 27 列 TD-WIN-SWITCH-AUDIO #732 追蹤，#576 不保留，再次關閉並指向 #732。
 2026-12-25 pm（lead `home-resume.md`，使用者 22:15）：home 恢復。本機代排的第 77 列 TD-WIN-SWITCH-AUDIO 移回第 27 列（win-lead 派）。第 9、13 列的實機驗收、第 26、29、30 列的實機檢查改成 ready。#754、#764 的 `merge:hold` 等 win-lead 驗過。WIN-V0202-ACCEPT 照 lead 已交本機 qa（本機第 144 列），win-lead 不重做。
 2026-12-25 pm（lead 決定 217）：表格前加「建置上限」節。
+2026-12-25 pm（win-lead #534 23:05）：第 9、13 列實機 PASS，等拿掉 `merge:hold`。第 26 列驗收 3 PASS。第 30 列 2/3 PASS，第 3 項等使用者。#640 REQ-XPL-035 (3) PASS。新增第 31 列 X1-WIN-NF-SUBS-UI #876、第 32 列 DEF-WIN-SEEK-END #877。
+2026-12-26 pm：第 9、13、27 列已合併（#764、#754、#875）。第 31 列 #876、第 32 列 #877 改 ready。

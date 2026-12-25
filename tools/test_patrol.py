@@ -470,6 +470,80 @@ class Act(unittest.TestCase):
             self.assertEqual(len(sent), 1)
 
 
+class Reboot(unittest.TestCase):
+    B = 1_000_000
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.object(patrol, "STATE_DIR", Path(tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+        self.dir = Path(tmp.name)
+
+    def plan(self, state, now, local, home=None, hb=None):
+        return patrol.boot_plan(now, state, self.B, self.B - 600 if hb is None else hb, local, home or {})
+
+    def test_idle_panes_prompted_working_not(self):
+        got = self.plan({}, self.B + 200, {"w1A:p1": "idle", "w1A:p2": "working", "w1A:p3": "done"})
+        self.assertEqual([k for k, _, _ in got], [":w1A:p1", ":w1A:p3"])
+        self.assertTrue(all(t == patrol.BOOT_TEXT for _, _, t in got))
+
+    def test_second_round_same_btime_sends_nothing(self):
+        st = {}
+        for key, _, _ in self.plan(st, self.B + 200, {"w1A:p1": "idle"}):
+            st["boot"]["done"].append(key)
+        self.assertEqual(self.plan(st, self.B + 800, {"w1A:p1": "idle"}, hb=self.B + 300), [])
+
+    def test_uptime_below_120_sends_nothing_then_next_round_sends(self):
+        st = {}
+        self.assertEqual(self.plan(st, self.B + 119, {"w1A:p1": "idle"}), [])
+        # the heartbeat was rewritten in that round, the event must survive
+        self.assertEqual(len(self.plan(st, self.B + 300, {"w1A:p1": "idle"}, hb=self.B + 119)), 1)
+
+    def test_no_event_when_heartbeat_newer_than_boot_or_missing(self):
+        idle = {"w1A:p1": "idle"}
+        self.assertEqual(patrol.boot_plan(self.B + 200, {}, self.B, self.B + 50, idle, {}), [])
+        self.assertEqual(patrol.boot_plan(self.B + 200, {}, self.B, None, idle, {}), [])
+        self.assertEqual(patrol.boot_plan(self.B + 200, {}, None, self.B - 5, idle, {}), [])
+
+    def test_paused_home_gets_nothing(self):
+        (self.dir / "paused-home").write_text("", encoding="utf-8")
+        got = self.plan({}, self.B + 200, {"w1A:p1": "idle"}, {"p9": "idle"})
+        self.assertEqual([t for _, t, _ in got], [("", "w1A:p1")])
+        (self.dir / "paused-home").unlink()
+        got = self.plan({}, self.B + 200, {"w1A:p1": "idle"}, {"p9": "idle"})
+        self.assertEqual([t for _, t, _ in got], [("", "w1A:p1"), ("home", "p9")])
+
+    def test_read_btime(self):
+        f = self.dir / "stat"
+        f.write_text("cpu 1 2\nbtime 1234\n", encoding="utf-8")
+        self.assertEqual(patrol.read_btime(f), 1234)
+        self.assertIsNone(patrol.read_btime(self.dir / "none"))
+
+    def test_run_act_prints_reboot_once(self):
+        prompts = []
+
+        def fake(cmd, timeout=60):
+            if cmd[:3] == ["herdr", "agent", "prompt"]:
+                prompts.append(cmd[3])
+            return ""
+
+        (self.dir / "heartbeat").write_text("x", encoding="utf-8")
+        b = int((self.dir / "heartbeat").stat().st_mtime) + 100  # booted after the last heartbeat
+        agents = [ag("w1A:p1", "idle"), ag("w1A:p2", "working")]
+        outs = []
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "read_btime", lambda: b), \
+                mock.patch.object(patrol, "queue_ready", lambda p: 0), contextlib.redirect_stderr(io.StringIO()):
+            for now in (b + 300, b + 400):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    patrol.run_act(ROLES2, agents, [], now=now)
+                outs.append(out.getvalue())
+        self.assertIn(f"REBOOT {b} prompted=1", outs[0])
+        self.assertEqual(outs[1], "")
+        self.assertEqual(prompts, ["w1A:p1"])
+
+
 class LoginRe(unittest.TestCase):
     def test_paths_and_urls_are_not_login(self):
         for t in ("wt/lead-build/login-profile.md", "~/.config/omniplay/login", "https://example.com/login"):

@@ -1,0 +1,60 @@
+{
+ "description": "短說明的第 1 行。\n短說明的第 2 行。",
+ "chapters": [],
+ "related": {
+  "cards": [
+   {
+    "id": "vid-040",
+    "title": "在山城用柴火煮一鍋湯",
+    "channel": "小島日記",
+    "length": 1975,
+    "thumbnail": "backdrops/b1.png",
+    "views": "51 萬次觀看",
+    "published": "8 天前"
+   },
+   {
+    "id": "vid-041",
+    "title": "三十分鐘做完的夜市小吃",
+    "channel": "Quiet Lab",
+    "length": 2112,
+    "thumbnail": "backdrops/b2.png",
+    "views": "50 萬次觀看",
+    "published": "9 天前"
+   },
+   {
+    "id": "vid-042",
+    "title": "Harbor Notes 港邊的一天",
+    "channel": "山城手作",
+    "length": 2249,
+    "thumbnail": "backdrops/b0.png",
+    "views": "49 萬次觀看",
+    "published": "10 天前"
+   },
+   {
+    "id": "vid-043",
+    "title": "週末單車環島第 3 天",
+    "channel": "夜市料理研究室",
+    "length": 2386,
+    "thumbnail": "backdrops/b1.png"
+   },
+   {
+    "id": "vid-044",
+    "title": "小島日記：下雨的早晨",
+    "channel": "Harbor Notes",
+    "length": 2523,
+    "thumbnail": "backdrops/b2.png",
+    "views": "47 萬次觀看",
+    "published": "1 天前"
+   },
+   {
+    "id": "vid-045",
+    "title": "Quiet Lab 安靜的實驗室導覽",
+    "channel": "週末單車隊",
+    "length": 2660,
+    "thumbnail": "backdrops/b0.png",
+    "views": "46 萬次觀看",
+    "published": "2 天前"
+   }
+  ]
+ }
+}

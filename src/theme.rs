@@ -971,6 +971,42 @@ pub mod youtube {
     pub const WHEEL_STEP: f32 = 80.0;
     /// A key press that moves the focus off screen scrolls by the card row.
     pub const BOTTOM_PAD: f32 = 32.0;
+
+    // --- 播放頁（Y-UI-WATCH，`docs/design/Y-UI-WATCH.md` 第 3 節） ---
+    /// The line with 返回 above the page.
+    pub const WATCH_BACK_H: f32 = 48.0;
+    /// The right column (the recommended videos) and the space between the columns.
+    pub const WATCH_RIGHT_W: f32 = 380.0;
+    pub const WATCH_RIGHT_NARROW: f32 = 300.0;
+    pub const WATCH_COL_GAP: f32 = 32.0;
+    /// The player box is 16:9, at most this high.
+    pub const WATCH_PLAYER_MAX_H: f32 = 520.0;
+    /// ... and at most this part of the column height, so the title shows in a short window.
+    pub const WATCH_PLAYER_MAX_FRAC: f32 = 0.62;
+    /// The description and chapter box.
+    pub const WATCH_BOX_BG: Color32 = Color32::from_gray(28);
+    pub const WATCH_BOX_PAD: f32 = 16.0;
+    pub const WATCH_BOX_RADIUS: f32 = 12.0;
+    pub const WATCH_SECTION_GAP: f32 = 18.0;
+    pub const WATCH_TITLE_FONT: f32 = 22.0;
+    pub const WATCH_CHANNEL_FONT: f32 = 16.0;
+    pub const WATCH_TEXT_FONT: f32 = 15.0;
+    pub const WATCH_SMALL_FONT: f32 = 13.0;
+    /// The rows of the description before 更多.
+    pub const WATCH_DESC_ROWS: usize = 3;
+    pub const WATCH_CHAPTER_H: f32 = 36.0;
+    pub const WATCH_CHAPTER_TIME_W: f32 = 72.0;
+    pub const WATCH_COMMENTS_H: f32 = 48.0;
+    pub const WATCH_COMMENT_GAP: f32 = 18.0;
+    /// The next page of the comments is asked for when the end is less than this far away.
+    pub const WATCH_COMMENT_MORE: f32 = 200.0;
+    /// A related row: the picture, the space to the text, the space under the row.
+    pub const WATCH_REL_W: f32 = 168.0;
+    pub const WATCH_REL_H: f32 = 94.0;
+    pub const WATCH_REL_GAP: f32 = 12.0;
+    pub const WATCH_REL_RADIUS: f32 = 8.0;
+    /// `↓` on the open comments row scrolls by this much.
+    pub const WATCH_KEY_SCROLL: f32 = 120.0;
 }
 
 /// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after

@@ -99,7 +99,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | 擴大範圍已做（head af5ef77b，驗收 1～10 對照寫在 PR 內文），待 platform 審查 | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
 | 本機 | （已關） | swe-377 | Y-FORMATS | #780 | #794 | r794 的 3 項已修（head 7694e8fd），待 platform 審查 | 67b55780-ec9d-4702-ac2e-34d7c113390a |
 | 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
-| 本機 | w1A:p133 | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | — | 開發中（基底 origin/TD-WATCHDOG-READY；#778 合併後先合併 main） | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
+| 本機 | （已關） | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | #793 | 已開 PR（head 7ac8a3aa），待 platform 審查；基底 TD-WATCHDOG-READY，#778 合併後先合併 main | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
 | 本機 | （已關） | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | #795 | 已開 PR（head 2ae78496），待 platform 審查 | 725403c2-eee8-4e45-a809-789b2d063813 |
 | 本機 | w1A:p139 | swe-381 | TD-LOGIN-BROWSER | #792 | — | 開發中（基底 origin/main；登入，高風險；第 105～108 列等本列） | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |

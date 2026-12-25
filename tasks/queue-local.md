@@ -44,7 +44,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | Merged（60af0cac，PR #901）。等 qa：真實 cookie，點 2 個標籤各自換內容，回到「全部」 | #892 | 第 143 列合併（合併前） |
 | 162 | UX-CSD-TITLEBAR | design | `src/app_window.rs`、`src/window_state.rs`、`src/browse_nav.rs`、`src/platform/windows.rs`、`src/browse.rs`、`src/browse_home.rs`、`src/theme.rs`、`docs/usage.md`（lead 在 #898 同意，不改 `src/ui.rs`） | In Progress（design-431，`../wt/UX-CSD-TITLEBAR-design-431/`，cargo，一般，決定 186）：第 157 列 PR #895 已 PASS（head 0d69304e），從 `origin/Y-WINDOWED-PLAY` 開工。PR 加 `merge:hold`，寫「等 #895」。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告。範圍先限選片畫面 | #898 | 第 157 列合併（合併前） |
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | Merged（6d83fac3，PR #896）。等 qa：逐格與影音同步（Netflix 要租約，暫停時前後各 3 次、播完 `license released`），YouTube 做 1 次；用低負載的機器量時間；決定 222 播放檢查 | #891 | 第 157 列合併（合併前） |
-| 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | ready（design，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
+| 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | In Progress（design-440，`../wt/Y-BROWSE-PAGEKEYS-design-440/`，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | In Progress（swe-437，`../wt/DEF-YT-AUTOPLAY-BROWSE-swe-437/`，cargo，一般，決定 186）：#895 已合併，#896 已 PASS（`merge:hold` 的條件已滿足、等合併）。從 `origin/Y-HOTKEYS` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #896。廣告各列有可派的時名額先給廣告。#896 已合併（6d83fac3），`merge:hold` 的條件已滿足 | #897 | #896 合併（合併前） |
 | 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | In Progress（swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | blocked：REQ-FML-020、021 已定。等第 166 列的模型驗過修正後的協定。py 第 2 順位 | — | 第 166 列 |
@@ -496,3 +496,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm：第 171 列 #909 改 ready（PR #900 已 PASS），從 `origin/UX-CSD-TITLEBAR` 開工。
 2026-12-26 pm（coordinator）：第 171 列 #909 派給 swe-439，基底 origin/UX-CSD-TITLEBAR。
 2026-12-26 pm（platform-merge）：第 160 列 #892 合併（60af0cac），等 qa。第 164 列 #893 改 ready，從 origin/main 開工。
+2026-12-26 pm（coordinator）：第 164 列 #893 派給 design-440。

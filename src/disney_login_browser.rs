@@ -306,10 +306,11 @@ fn launch_system(headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
 
 /// Remove the old temporary profile if it is there. Logs `removed old profile` (no path).
 fn remove_old_profile(c: &dyn Connector, log: &dyn Fn(&str)) {
-    if let Some(old) = c.old_profile() {
-        if old.is_dir() && std::fs::remove_dir_all(&old).is_ok() {
-            log("[disney] login browser removed old profile");
-        }
+    if let Some(old) = c.old_profile()
+        && old.is_dir()
+        && std::fs::remove_dir_all(&old).is_ok()
+    {
+        log("[disney] login browser removed old profile");
     }
 }
 

@@ -15,7 +15,7 @@
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
-use crate::browse_youtube::{badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
@@ -33,25 +33,19 @@ pub const MORE_FAILED: &str = "無法載入更多留言，按 F5 重試";
 /// (REQ-YT-104).
 const SKEL_RELATED: usize = 6;
 const SKEL_COMMENTS: usize = 3;
-const SKEL_BAR_H: f32 = 12.0;
-const SKEL_BAR_GAP: f32 = 10.0;
-
-/// A skeleton bar: a rounded gray box that pulses between two grays (1.2 s period). Asks for a
-/// repaint so the pulse moves; the window stops asking once the answer is drawn.
-fn skel(ui: &egui::Ui, p: &egui::Painter, r: Rect, radius: f32) {
-    let t = ui.input(|i| i.time);
-    let k = (0.5 + 0.5 * (t * std::f64::consts::TAU / 1.2).sin()) as f32;
-    let g = 44.0 + 18.0 * k;
-    p.rect_filled(r, radius, Color32::from_gray(g as u8));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+/// A skeleton box: the grey, the pulse and the redraw rhythm are the ones of the grid pages
+/// (`browse_youtube::skel`, `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` section 2).
+fn skel_box(ui: &egui::Ui, p: &egui::Painter, r: Rect, radius: f32) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(skel::FRAME_MS));
+    p.rect_filled(r, radius, skel::color(ui.input(|i| i.time)));
 }
 
-/// `n` text bars from `(x, y)` in a width `w`: full width, then shorter. Returns the y under them.
+/// `n` (at most 4) text bars from `(x, y)` in a width `w`, with the widths of `skel::BARS`.
+/// Returns the y under them, after the last gap.
 fn skel_lines(ui: &egui::Ui, p: &egui::Painter, x: f32, mut y: f32, w: f32, n: usize) -> f32 {
-    for i in 0..n {
-        let f = if i + 1 == n && n > 1 { 0.6 } else { 1.0 - 0.06 * (i % 2) as f32 };
-        skel(ui, p, Rect::from_min_size(Pos2::new(x, y), Vec2::new(w * f, SKEL_BAR_H)), 4.0);
-        y += SKEL_BAR_H + SKEL_BAR_GAP;
+    for k in skel::BARS.iter().take(n) {
+        skel_box(ui, p, Rect::from_min_size(Pos2::new(x, y), Vec2::new((w * k).max(8.0), skel::BAR_H)), skel::BAR_RADIUS);
+        y += skel::BAR_H + skel::BAR_GAP;
     }
     y
 }
@@ -662,7 +656,7 @@ impl Watch {
             let mut has_box = true;
             match self.info {
                 Info::Loading => {
-                    iy = skel_lines(ui, &lp, ix, iy, inner_w, 3) - SKEL_BAR_GAP;
+                    iy = skel_lines(ui, &lp, ix, iy, inner_w, 3) - skel::BAR_GAP;
                 }
                 Info::Failed(f) => {
                     let (t, hint) = f.text();
@@ -784,7 +778,7 @@ impl Watch {
                         if top + step < right.top() || top > right.bottom() {
                             continue;
                         }
-                        skel(ui, &rp, Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H)), st::WATCH_REL_RADIUS);
+                        skel_box(ui, &rp, Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H)), st::WATCH_REL_RADIUS);
                         let tx = right.left() + st::WATCH_REL_W + 12.0;
                         skel_lines(ui, &rp, tx, top, (right.right() - tx).max(40.0), 3);
                     }
@@ -895,10 +889,8 @@ impl Watch {
                 // Idle with the page data not here yet: the first request is on its way.
                 if !matches!(self.info, Info::Failed(_)) {
                     for _ in 0..SKEL_COMMENTS {
-                        skel(ui, lp, Rect::from_min_size(Pos2::new(left.left() + 4.0, y), Vec2::new(120.0, SKEL_BAR_H)), 4.0);
-                        y += SKEL_BAR_H + SKEL_BAR_GAP;
-                        y = skel_lines(ui, lp, left.left() + 4.0, y, left.width() - 8.0, 2);
-                        y += st::WATCH_COMMENT_GAP - SKEL_BAR_GAP;
+                        y = skel_lines(ui, lp, left.left() + 4.0, y, left.width() - 8.0, 3);
+                        y += st::WATCH_COMMENT_GAP - skel::BAR_GAP;
                     }
                 }
                 return y;

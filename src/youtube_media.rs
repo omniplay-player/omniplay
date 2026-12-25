@@ -109,6 +109,9 @@ pub struct SabrConfig {
     pub max_height: u32,
     /// AV1 can be decoded here (`ffdec::av1_available`): f38 names it only then.
     pub av1: bool,
+    /// The size of the play window in logical pixels, in f18 and f19 from the first request.
+    /// `set_viewport` changes it later. None: not known.
+    pub viewport: Option<(i32, i32)>,
 }
 
 /// f38 and f72 of the requests: only the formats omniplay decodes (decision 215). Video avc1
@@ -176,7 +179,7 @@ impl SabrMedia {
             s: streams,
             kinds: HashMap::new(),
             active: VIDEO,
-            viewport: None,
+            viewport: cfg.viewport,
             bandwidth: None,
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers, video_id: cfg.video_id, ads: cfg.ads.clone(), max_height: cfg.max_height, av1: cfg.av1 });
@@ -1488,6 +1491,7 @@ pub(crate) mod tests {
             ads: Vec::new(),
             max_height: 1080,
             av1: true,
+            viewport: None,
         }
     }
 
@@ -2280,5 +2284,18 @@ pub(crate) mod tests {
         }
         let f72: Vec<u32> = nums(&top.iter().find(|(n, _)| *n == 72).unwrap().1).iter().map(|(n, _)| *n).collect();
         assert_eq!(f72, [2, 5]);
+    }
+
+    /// Y-ADS-REQ2: a viewport in the config is f18 and f19 of every request, the first included.
+    #[test]
+    fn config_viewport_is_in_the_first_request() {
+        let (url, seen) = serve(ad_fake(false));
+        let cfg = SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into(), AD2.into()], viewport: Some((1280, 720)), ..config(url) };
+        let m = SabrMedia::start(cfg).unwrap();
+        play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+        let seen = seen.lock().unwrap().clone();
+        let first = seen.first().expect("a request");
+        assert_eq!((first.abr.client_viewport_width, first.abr.client_viewport_height), (Some(1280), Some(720)));
+        m.close_all();
     }
 }

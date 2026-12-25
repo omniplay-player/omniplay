@@ -960,6 +960,10 @@ pub fn sabr_config(p: &Prepared) -> Result<SabrConfig, Error> {
         ads: p.ads.iter().map(|a| a.video_id.clone()).collect(),
         max_height: p.max_height,
         av1: crate::ffdec::av1_available(),
+        viewport: {
+            let [w, h] = crate::theme::window_size();
+            Some((w.round() as i32, h.round() as i32))
+        },
     })
 }
 

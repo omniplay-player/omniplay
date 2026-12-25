@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | ready（急件，根本修正，cargo，從 `origin/main` 開工）。只提供背景更新的函式，`browse_youtube.rs`、`youtube_play.rs` 的呼叫點在第 96 列恢復時接上 | #816 | — |
 | 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | 進行中（急件，design-385，cargo，基底 origin/main）。占第 96 列的名額，第 96 列在本列合併後接續 | #802 | — |
@@ -16,11 +17,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-379，py，基底 origin/TD-WATCHDOG-READY）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
 | 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
-| 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | 進行中（swe-381，cargo，基底 origin/main）。需 lead，review 風險高。第 105～108 列等本列 | #792 | — |
-| 105 | NF-LOGIN-BROWSER | swe | `omniplay login netflix` 的指令與 Netflix cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列。Netflix 實測要租約（qa） | 待開 | 第 104 列 |
-| 106 | Y-LOGIN-BROWSER | swe | `omniplay login youtube` 的指令與 YouTube cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
-| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
-| 108 | UX-ACCOUNT-HUB | design | browse 設定的帳號中心畫面（design 定） | blocked：等 sa 的 REQ 與第 104 列。和第 105～107 列同時做 | 待開 | 第 104 列 |
+| 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
+| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
+| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 要改時和第 105 列同檔，先問 lead | #818 | — |
+| 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | ready（design，從 `origin/main` 開工）。和第 105～107 列同時做 | #819 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
@@ -272,3 +272,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：#794 Y-FORMATS 合併（a38804f7）。第 98 列 #797、第 111 列 #799 ready。第 97 列 #782 改等 #806 合併（同改 `youtube_media.rs`）。v0.20.1 出版驗收 PASS（qa 347bef2f，CI arch artifact）。
 2026-12-25 pm：#800（25b45e6a）、#809（90442f70）合併。第 116 列 #805 ready（py）。py 名額空 2 個，ready 只有這 1 項，沒有其他 py 任務可以補。
 2026-12-25 pm（qa #804）：DEF-YT-CATALOG-AUTH 判 Done。4 個值都是未登入，照驗收第 4 點是 cookie 失效，交 lead 處理重新登入。
+2026-12-25 pm（lead，#796 合併 f127d46c，REQ-MSV-081～087 已定）：第 106 列 Y-LOGIN-BROWSER #816 急件，移到最前面（#804 判定 cookie 失效，這是根本修正）。第 105 列 #817、第 107 列 #818、第 108 列 #819 ready。cargo 名額空出來依序派 106 → 105 → 107，design 派 108。v0.20.2 不為 #809 單獨出。

@@ -52,7 +52,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | Done（6d970b87，PR #915）：只有文件，CI 的 TLC 驗過。反例交第 172 列 #912，租約交第 173 列 #913 | #905 | — |
 | 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | In Progress（swe-439，`../wt/DEF-WINDOW-FS-SIZE-swe-439/`，cargo，決定 186）：PR #900（#898）已 PASS，從 `origin/UX-CSD-TITLEBAR` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #900。廣告各列有可派的時名額先給廣告。2 個問題：XWayland 全螢幕中結束播放，選片畫面變成播放視窗大小；Netflix 離開全螢幕後記成全螢幕大小（#895 之後） | #909 | #900 合併（合併前） |
-| 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | ready（cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | 第 158 列合併（合併前） |
+| 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | 進行中（swe-443，cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | 進行中：swe-442（py），基底 `origin/main`。`c_return` 照 `return_trial`，播放還在執行時不歸還（REQ-FML-044） | #913 | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
@@ -508,3 +508,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（sa f313e400）：REQ-FML-011 補上限（持有鎖時不等外部條件，HeldMax = 1）。第 166 列 #908 照新版改，第 167 列 #914 確認持有鎖時沒有等待。
 2026-12-26 pm：第 166 列 #902、第 167 列 #911、第 169 列 #905 Done（只有文件或工具，CI 驗過）。第 165 列 #897 Merged（503ba7d0），等 qa。第 172 列 #912 問 lead 能否從 origin/Y-SCROLL-MOMENTUM 先開工。
 2026-12-26 pm（lead 准許）：第 172 列 #912 改 ready，從 origin/Y-SCROLL-MOMENTUM 開工，PR merge:hold 等 #907。
+2026-12-26 pm：第 172 列 #912 派給 swe-443，改進行中（基底 origin/Y-SCROLL-MOMENTUM 已確認）。

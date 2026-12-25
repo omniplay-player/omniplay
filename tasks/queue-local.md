@@ -32,7 +32,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
 | 116 | DOC-HOOKS-REFILL | py | `docs/workflow/hooks.md`（看門狗表 1 列） | 進行中（swe-391，py，基底 origin/main，含 #800 的 25b45e6a） | #805 | — |
 | 121 | DEF-PATROL-TEST | py | — | Closed（不用改：TD-PATROL-FOLLOWUP 的 4efd584b 已修好，swe-396 在 main 驗證 43 個測試通過） | #822 | — |
-| 128 | DEF-PATROL-PANE-GONE | py | `tools/patrol.py`、`tools/test_patrol.py` | ready（py，中優先，從 `origin/main` 開工） | #837 | — |
+| 128 | DEF-PATROL-PANE-GONE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-402，py，基底 origin/main） | #837 | — |
 | 122 | TD-FMT-CLEANUP | py | `build.rs`（只改格式） | 進行中（swe-397，py 名額，基底 origin/main） | #824 | — |
 | 123 | DOC-YT-LOGIN-USAGE | py | `docs/usage.md`（YouTube 登入段、Disney+ 登入段的設定檔位置） | blocked：等 #820（Y-LOGIN-BROWSER）與 #827（DSN-LOGIN-PROFILE）合併。範圍加 Disney+ 段的 `login-chrome`（lead `r827.md` 第 2 點） | #823 | #820、#827 合併 |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |

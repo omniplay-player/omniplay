@@ -6,7 +6,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main）。#675（home，同改 `tools/issue.py`）後合併的一方解衝突 | #745 | — |
+| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main） | #745 | — |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 暫停期間改排本機，lead `y-subs-lead.md` 第 2 節）。從 `origin/main` 開工。程式用 CI 的 windows job 驗收，實機等 win-lead 恢復。和第 77 列同檔，先派本列 | #625 | #685 已合併 |
+| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked：和第 76 列同檔。第 76 列派出後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186），或排在它之後。驗收方式同第 76 列 | #732 | 第 76 列 |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 暫停期間改排本機，lead `y-subs-lead.md` 第 2 節）。從 `origin/X1-WIN-NF-AUDIO` 開工；#643 作者合併 main 後，本列再 merge 一次新的 head。實機（REQ-XPL-034 (6)）是合併前的驗收，等 win-lead 恢復後用租約做 | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -44,7 +47,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 25 | X1-WIN-INSTALL-DOC | py | — | Merged（ac6d23ec） | #638 | #624 |
 | 26 | X1-WIN-DSN-FEAS（第 1 步） | py | — | 第 1 步 Merged（c43252d4）。第 2 步在 home 佇列第 10 列 | #627 | — |
 | 27 | X1-WIN-RELEASE-EXE | py | — | Merged（afaf612e） | #628 | #624 |
-| 28 | TD-LINUX-PKG | py | `tools/release.py`、`build.yml`、`docs/usage.md` | PR #648 review PASS，platform-merge 在 v0.19.0 promote 後合併 | #645 | #641 PASS |
+| 28 | TD-LINUX-PKG | py | `tools/release.py`、`tools/test_release.py`、`build.yml`、`docs/workflow/release.md` | 改寫中：lead `release-prs-205.md` 第 2 節（publish 不本機 build、等 CI 產物、新增 `attach`、刪 rc 流程程式）。platform 已退回 swe-294（#645），先合併 main | #645 | #641 PASS |
 | 29 | TD-CI-MERGE-FLOW | py | — | Closed（決定 193，被 merge queue 取代；PR #639 關閉） | #632 | — |
 | 30 | TD-CI-ARCH-BUILD | py | — | Merged（e5d672b3） | #633 | — |
 | 31 | TD-REREVIEW-WARN | py | — | Merged（a3f06b62） | #636 | #590 PASS |
@@ -59,7 +62,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 53 | Y-PLAY | swe | — | Merged（c0922a8b） | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | blocked：只差第 71 列 DEF-YT-SEEK-SABR PASS（#738 第 2 次審查中）。第 72 列 #742 PASS、合併中；第 73 列已合併。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」（pm 定案）。開工分支：#738、#742 都合併時 `origin/main`，否則從後 PASS 的分支開工再 merge 另 1 個（決定 186）。需 lead，review 風險高 | #737 | 第 71、72、73 列 |
-| 56 | Y-SUBS | swe | 待 lead 定（PO token 在 `src/youtube_play.rs`，和第 55 列同檔） | blocked：Y-PLAY 已合併（c0922a8b），等 lead 定主要檔案與開工順序（和第 55 列同檔時排在它之前或之後） | 待開 | lead 回覆 |
+| 56 | Y-SUBS | swe | 新 `src/youtube_subs.rs`、`src/lib.rs` 1 行、`src/youtube_play.rs`（只加 2 處）、`src/youtube_open.rs` | ready：從 `origin/Y-UI-WATCH-PLAY` 開工（#735 PASS，決定 186）。和第 55 列可以同時做（`youtube_play.rs` 機械式衝突第 5 種，後合併的一方合併 main） | #746 | Y-PLAY 已合併、#735 PASS |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 review PASS，交 platform-merge 合併（合併前本機 regress） | #703 | — |
@@ -177,3 +180,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：本機線第 16、18～20、47、48、50、52～54、58、60、63、68、69、73、74 列改 Merged（main 已合併）。第 56 列 Y-SUBS 等 lead 定主要檔案。本機線目前沒有 ready 項目，已請 lead 補任務。
 2026-12-25 pm（lead 決定 205）：新增第 75 列 TD-AUTOFLOW-WATCHDOG #745，排本機最前面。
 2026-12-25 pm：#707、#735、#742 PASS 交 platform-merge。#725 退回 swe-347 合併 main。
+2026-12-25 pm（lead `y-subs-lead.md` 第 2 節）：Y-SUBS 開 #746，ready。home 第 9、27、13 列改排本機第 76、77、78 列（X1-WIN-NF-SUBS 開 #747）。本機 ready：第 56、76、78 列，加上進行中的第 75 列。第 28 列 TD-LINUX-PKG 照 lead `release-prs-205.md` 改寫。

@@ -3740,3 +3740,17 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 3. 不跳過、不縮短廣告。廣告的分段收不到或解碼失敗時停止（REQ-YT-084）。
 4. Y-ADS-MIDROLL 在 OBS6 完成、2b 審查 PASS 後，從 2b 的分支開工（決定 186）。
 5. 任務內容：`wt/lead-build/y-ads-obs6.md`。
+
+**決定 217：home 的 Rust 建置上限（2026-12-25，使用者要求）**
+
+home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
+
+1. 同一時間最多 1 個 cargo build、test 或 clippy。4 個名額可以同時寫程式，建置要排隊。
+2. 每次建置設 `CARGO_BUILD_JOBS=8`，行程優先權設 BelowNormal。留 4 個執行緒給使用者與其他程式。
+3. 17:00～22:00（使用者使用的時段）：設 `CARGO_BUILD_JOBS=4`，只跑必要的建置。
+4. 下面任一種情況成立時，不開始排隊中的下一個建置：
+   - 可用記憶體低於 4 GB。
+   - 使用者在前景操作，CPU 持續超過 80%。
+5. 能交給 PR CI 的 clippy 與 test，都交給 CI。home 只做要實機的建置與驗收。
+6. 排隊的方式由 win-lead 定，先用 1 個鎖檔串起來。要改 `tools/` 時，開 py 任務，不由 coordinator 改。
+7. 規則寫進 `tasks/queue-home.md`（pm）。peer 在建置開始後會再量 1 次，超過時再調整。

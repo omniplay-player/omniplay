@@ -24,7 +24,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
+| 140 | TD-YT-LOAD-TIME | swe | — | Merged（c7bbd12c，PR #862）。qa 量測：main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse，寫 `docs/qa/TD-YT-LOAD-TIME.md` | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | — | Merged（8f5f11fc，PR #865）。design 文件 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` 是第 142 列的樣式依據 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 審查中（PR #866，design-417）。骨架樣式要照 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`（已合併） | #861 | — |
 | 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ-YT-110～112 已定。第 141 列已合併；等第 142 列 PASS 後從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工（決定 186），2 列都合併時用 `origin/main`。排在 Y-ADS 各列之後 | #863 | 第 141、142 列 PASS |
@@ -392,3 +392,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 0aec4ec7）：第 146 列 Y-ADS-OBS6 結束，判 Done（5 部都沒有實際的片中廣告）。第 145 列 #864 的做法交 lead。
 2026-12-25 pm（lead 決定 218）：第 145 列 #864 暫緩。2b 補 1 條規則在 #759 留言。
 2026-12-25 pm（sa c9884754）：REQ-YT-080 照決定 218 改好，第 86 列 2b 驗收照新版。REQ-YT-083 記 Y-ADS-MIDROLL blocked。
+2026-12-25 pm（platform-merge）：#862 TD-YT-LOAD-TIME 合併（c7bbd12c），交 qa 量測。

@@ -71,6 +71,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | 拆 3 部分：第 1 部分 PR #757 已合併（1b9a7762）；第 2a 部分第 85 列 #758；第 2b 部分第 86 列 #759。#737 等 2b 合併時關閉。需 lead，review 風險高 | #737 | 第 71、72、73 列已合併 |
 | 85 | Y-ADS-PLAY-2A | swe | — | Merged（c2033b7d，PR #765）。qa phase 觀察：服務在廣告期間一直回 backoff（#759 留言），等 lead 決定 | #758 | 第 55 列第 1 部分（#757 分支） |
+| 90 | TD-CLOSED-AGENTS-LOCAL | py | `tools/agent_close.py`、`tools/test_agent_close.py`、`.gitignore`、`handoff/closed-agents.md`（只從 repo 移除）、`AGENTS.md`、`docs/process/autoflow.md` 等提到它的文件 | ready：從 `origin/main` 開工。合併時 platform-merge 先備份 `handoff/closed-agents.md`，合併後放回 | #770 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | 進行中（swe-369，cargo，基底 origin/main，含 2a）。需 lead，review 風險高。合併後 qa 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
 | 56 | Y-SUBS | swe | — | Merged（a73218f3） | #746 | Y-PLAY 已合併、#735 PASS |
@@ -210,3 +211,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `td-merge-hold.md`）：新增第 88 列 TD-MERGE-HOLD #766。第 56、80、83、84、87 列與 Y-ADS-PLAY 第 1 部分已合併。#754、#764 加 `merge:hold`。
 2026-12-25 pm：2a（#765）已合併。qa phase 觀察碰到 backoff，第 86 列 2b 等 lead 決定。
 2026-12-25 pm（lead `def-yt-ads-sabr-ctx.md`）：新增第 89 列 DEF-YT-ADS-SABR-CTX #768，排在 2b 之前。2b 維持 blocked。
+2026-12-25 pm（lead `td-closed-agents-local.md`）：新增第 90 列 TD-CLOSED-AGENTS-LOCAL #770。

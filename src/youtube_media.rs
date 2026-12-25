@@ -52,6 +52,32 @@ pub const MAX_HELD: usize = PREFETCH + 1;
 const MAX_SEGMENT_BYTES: usize = 64 << 20;
 /// Responses in a row that bring nothing the tracks need: a transport error.
 const IDLE_RESPONSES: u32 = 5;
+/// One wait of a `backoff_time_ms` is kept between these (0 and tiny values would send
+/// requests at once, a huge value would wait for days).
+const BACKOFF_MIN: Duration = Duration::from_millis(100);
+const BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// Waits in a row for responses that have a back-off and no new data: past this total it is a
+/// transport error (the engine retries, then pauses).
+const BACKOFF_TOTAL_MAX: Duration = Duration::from_secs(60);
+
+/// The wait for a `backoff_time_ms` of the server, kept in [`BACKOFF_MIN`]..=[`BACKOFF_MAX`].
+fn clamp_backoff(ms: i32) -> Duration {
+    Duration::from_millis(ms.max(0) as u64).clamp(BACKOFF_MIN, BACKOFF_MAX)
+}
+
+/// Total wait after a response: new data resets it, a back-off response without data adds its
+/// wait. Returns the new total and whether it is past [`BACKOFF_TOTAL_MAX`].
+fn backoff_total_after(total: Duration, news: u32, backoff_ms: Option<i32>) -> (Duration, bool) {
+    match (news, backoff_ms) {
+        (0, Some(ms)) => {
+            let t = total + clamp_backoff(ms);
+            (t, t > BACKOFF_TOTAL_MAX)
+        }
+        (0, None) => (total, false),
+        _ => (Duration::ZERO, false),
+    }
+}
+
 /// The thread looks for a seek this often while a response is in progress.
 const POLL: Duration = Duration::from_millis(50);
 /// Network read timeout of a request.
@@ -103,6 +129,7 @@ impl SabrMedia {
             cookie: cfg.playback_cookie,
             backoff: None,
             idle: 0,
+            backoff_total: Duration::ZERO,
             requests: 0,
             policy_serial: 0,
             s: [s(cfg.video), s(cfg.audio)],
@@ -155,6 +182,7 @@ impl SegmentProvider for SabrTrack {
         st.epoch += 1;
         st.play_ms = target_us.unwrap_or(0).div_euclid(1000).max(0);
         st.idle = 0;
+        st.backoff_total = Duration::ZERO;
         st.backoff = None;
         st.s[self.k].begin();
         self.inner.cv.notify_all();
@@ -329,6 +357,8 @@ struct State {
     backoff: Option<Instant>,
     /// Responses in a row without anything new.
     idle: u32,
+    /// Waits of the back-off responses in a row without anything new.
+    backoff_total: Duration,
     requests: u64,
     /// Serial of the request whose `NextRequestPolicy` or `SabrRedirect` was applied last.
     policy_serial: u64,
@@ -526,7 +556,7 @@ impl Inner {
                 *kinds.entry(event_kind(&ev)).or_default() += 1;
                 match &ev {
                     Event::Media { data, .. } => media_bytes += data.len(),
-                    Event::NextRequestPolicy(p) if p.backoff_time_ms.is_some_and(|m| m > 0) => backoff_ms = p.backoff_time_ms,
+                    Event::NextRequestPolicy(p) if p.backoff_time_ms.is_some() => backoff_ms = p.backoff_time_ms,
                     _ => {}
                 }
                 if live {
@@ -544,6 +574,12 @@ impl Inner {
         eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, live {live}", req.serial);
         // A response that asks the client to wait (`backoff_time_ms`) is not a failure: the
         // server has nothing more to send yet (the buffer is full). It does not count as idle.
+        let (total, too_long) = backoff_total_after(st.backoff_total, news, backoff_ms);
+        st.backoff_total = total;
+        if too_long {
+            st.backoff_total = Duration::ZERO;
+            return Err(Stop::Transport(format!("the server asks to wait for more than {} s without sending data", BACKOFF_TOTAL_MAX.as_secs())));
+        }
         st.idle = if news > 0 { 0 } else if backoff_ms.is_some() { st.idle } else { st.idle + 1 };
         if st.idle >= IDLE_RESPONSES {
             st.idle = 0;
@@ -637,8 +673,8 @@ impl Inner {
                 if p.playback_cookie.is_some() {
                     st.cookie = p.playback_cookie;
                 }
-                if let Some(ms) = p.backoff_time_ms.filter(|m| *m > 0) {
-                    st.backoff = Some(Instant::now() + Duration::from_millis(ms as u64));
+                if let Some(ms) = p.backoff_time_ms {
+                    st.backoff = Some(Instant::now() + clamp_backoff(ms));
                 }
             }
             Event::SabrRedirect(r) if serial >= st.policy_serial => {
@@ -1195,6 +1231,34 @@ pub(crate) mod tests {
         assert!(st.err.is_none() && !st.err_pause, "a back-off response is not a failure: {:?}", st.err);
         drop(st);
         v.close();
+    }
+
+    #[test]
+    fn backoff_of_zero_is_raised_to_the_minimum() {
+        assert_eq!(clamp_backoff(0), BACKOFF_MIN);
+        assert_eq!(clamp_backoff(-5), BACKOFF_MIN);
+        assert_eq!(clamp_backoff(2500), Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn backoff_of_i32_max_is_cut_to_the_maximum() {
+        assert_eq!(clamp_backoff(i32::MAX), BACKOFF_MAX);
+    }
+
+    #[test]
+    fn backoff_responses_without_data_fail_past_60_s_and_data_resets() {
+        let mut total = Duration::ZERO;
+        // 10 s waits: 6 of them make 60 s (not past), the 7th is.
+        for i in 1..=6 {
+            let (t, over) = backoff_total_after(total, 0, Some(i32::MAX));
+            assert!(!over, "wait {i}");
+            total = t;
+        }
+        assert_eq!(total, Duration::from_secs(60));
+        assert!(backoff_total_after(total, 0, Some(i32::MAX)).1);
+        // New data: back to 0. A response without back-off and without data keeps the total.
+        assert_eq!(backoff_total_after(total, 1, Some(5000)), (Duration::ZERO, false));
+        assert_eq!(backoff_total_after(total, 0, None), (total, false));
     }
 
     /// No license: the clear path never asks for one.

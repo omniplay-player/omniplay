@@ -1161,6 +1161,11 @@ impl Stopper {
         self.0.interrupted.store(true, Ordering::SeqCst);
         self.0.wake();
     }
+
+    /// The network error that paused the downloads (read only; DEF-YT-SEEK-SABR).
+    pub fn net_error(&self) -> Option<String> {
+        self.0.net_error.lock().unwrap().clone()
+    }
 }
 
 /// 95th percentile of |e|; 0 for no values.

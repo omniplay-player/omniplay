@@ -227,20 +227,19 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
     // The header the service refused last: it is not sent again until it changes.
     let mut refused: Option<String> = None;
     loop {
-        if let Some(h) = read_header(cdp, &mut id, &session).map_err(BrowserFail::Other)? {
-            if refused.as_deref() != Some(h.as_str()) {
-                // A profile that logged in before keeps its cookie after the session ended:
-                // one `browse` request must say `loggedOut=false` before the file is written.
-                let ok = verify(&h);
-                step("verify", ok);
-                if ok {
-                    let n = save(dir, &h).map_err(BrowserFail::Other);
-                    step("save", n.is_ok());
-                    return n;
-                }
-                eprintln!("請在視窗內登入或切換帳號");
-                refused = Some(h);
+        let header = read_header(cdp, &mut id, &session).map_err(BrowserFail::Other)?;
+        if let Some(h) = header.filter(|h| refused.as_deref() != Some(h.as_str())) {
+            // A profile that logged in before keeps its cookie after the session ended:
+            // one `browse` request must say `loggedOut=false` before the file is written.
+            let ok = verify(&h);
+            step("verify", ok);
+            if ok {
+                let n = save(dir, &h).map_err(BrowserFail::Other);
+                step("save", n.is_ok());
+                return n;
             }
+            eprintln!("請在視窗內登入或切換帳號");
+            refused = Some(h);
         }
         if clock.now().saturating_sub(start) >= timeout {
             step("cookie", false);

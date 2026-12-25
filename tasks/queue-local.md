@@ -46,11 +46,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | review PASS（PR #896，`merge:hold` 等 #895）。合併要 regress，qa 驗逐格與影音同步（Netflix 要租約），用低負載的機器量時間。design-430，`../wt/Y-HOTKEYS-design-430/`，cargo，一般，lead `pm-891-early.md`，決定 186 的例外）：不等 PR #895 PASS，從 `origin/Y-WINDOWED-PLAY` 開工。#895 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #895」，#895 合併進 main 後才合併。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | blocked：REQ-PLAY-079 已定，第 161、143 列已合併。和第 160 列 #892（PR #901）同改 `browse_youtube.rs`：#901 PASS 後從 `origin/Y-HOME-CHIPS` 開工（決定 186），或 #901 合併後用 origin/main | #893 | PR #901 PASS |
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | blocked：等 PR #895、#896 合併（同改 `src/ui.rs`），之後從 origin/main 開工。選片視窗的 YouTube 播放清單播到底不接著播（REQ-YT-092） | #897 | #895、#896 合併 |
-| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | ready（py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
+| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | In Progress（swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | blocked：REQ-FML-020、021 已定。等第 166 列的模型驗過修正後的協定。py 第 2 順位 | — | 第 166 列 |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | ready（py，基底 origin/main）：REQ-FML-001～006、040～044 已定（23d460fc）。py 第 4 順位，排在第 166、170 列之後 | #905 | — |
-| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | ready（py，基底 origin/main）：REQ-FML-001、002（473d9e98）。workflow 規則：不用 secrets、不用 `pull_request_target`、`permissions: contents: read` | #903 | — |
+| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | In Progress（swe-435，`../wt/TD-CI-TLC-swe-435/`，py，基底 origin/main）：REQ-FML-001、002（473d9e98）。workflow 規則：不用 secrets、不用 `pull_request_target`、`permissions: contents: read` | #903 | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -484,3 +484,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（lead 決定 225，`formal-tla.md`，使用者要求）：新增第 166～170 列 FORMAL-WORKFLOW、TD-LOWLOAD-LOAD-FIRST、FORMAL-ADS、FORMAL-PLAYER、TD-CI-TLC（都是 py，不佔 cargo），等 sa 的 REQ。廣告實作仍是第 1 優先。
 2026-12-26 pm（sa 473d9e98）：第 166 列 FORMAL-WORKFLOW #902、第 170 列 TD-CI-TLC #903 改 ready（py）。第 168、169 列的 REQ（第 3、4 節）有 sa 預設，等 lead 確認。
 2026-12-26 pm：#885 合併（第 143 列），#863 重新開啟等 qa。第 158 列 Y-SCROLL-MOMENTUM 開 #904 改 ready。第 164 列 #893 等 PR #901 PASS。FORMAL REQ 定案（23d460fc）：第 169 列 FORMAL-PLAYER 開 #905 改 ready；第 168 列等 #874、#869 合併。
+2026-12-26 pm（coordinator）：第 166 列 #902 派給 swe-434，第 170 列 #903 派給 swe-435。py 2 個名額用滿，第 169 列 #905 排在後面。

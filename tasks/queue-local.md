@@ -14,6 +14,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 79 列、X1-WIN-LOGIN（#744，本機 swe-355）同檔。#681、#744 都合併後從 `origin/main` 開工；否則從後 PASS 的分支開工再 merge 另 1 個（決定 186） | #739 | 第 79 列、#744 |
 | 81 | X1-WIN-NF-AUDIO（合併 main） | swe | `src/platform/windows/mf*.rs`（解 `mfbrowse.rs` 衝突） | 進行中（swe-359，cargo，原分支 `X1-WIN-NF-AUDIO`）：合併 main，解 `mfbrowse.rs` 衝突，已 PASS 的內容不改。更新同一個 PR #643，重審走 `tools/rereview.py`。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
 | 82 | UX-DETAIL-DSN（CI 修正） | design | `src/browse_details.rs`、`src/disney_catalog.rs`、`src/catalog.rs`、`src/browse.rs`（假資料 extra 區塊）、`gen-disney.py` | ready（home 全部暫停期間改排本機（lead 判斷）；`src/browse.rs` 只給本機線）：在原分支 `UX-DETAIL-DSN` 修 CI linux 與 windows job 的失敗（#686 留言），執行 `issue.py pr` 更新同一個 PR #697。PASS 後照 `src/browse.rs` 鏈的順序合併 | #686 | — |
+| 83 | TD-LINUX-DESKTOP | py | `build.yml`（linux job）、新 `install.sh`、`docs/usage.md` Linux 安裝段落 | blocked：#648（第 28 列）合併後從 `origin/main` 開工（同改 `build.yml`，lead 決定 206） | #752 | 第 28 列 #648 合併 |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -190,3 +191,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 急）：home 全部暫停。只靠 CI 驗收的項目改排本機：第 76～78 列恢復（#625、#732、#747），新增第 79 列（#681 的修正）、第 80 列（#739）。實機驗收留在 home 恢復後。
 2026-12-25 pm（lead 判斷）：新增第 81 列（#643 合併 main）、第 82 列（#697 CI 修正）。第 76 列 #625 改等 #643 合併。本機 ready：第 78、79、81、82 列。
 2026-12-25 pm：第 79 列不用派（#681 head a3625e59 已修）。coordinator 空出 cargo 名額依序派第 81、82、78 列。
+2026-12-25 pm（lead 決定 206）：新增第 83 列 TD-LINUX-DESKTOP #752，等 #648 合併。

@@ -6,7 +6,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main） | #745 | — |
+| 84 | DEF-WATCHDOG-HERDR-SOCK | py | `tools/systemd/omniplay-watchdog.service`、`omniplay-watchdog-fail.service`、`docs/workflow/hooks.md` | ready（急，本機 py 最前面，lead）。從 `origin/main` 開工。合併後 platform-merge 做 daemon-reload 與失敗通知測試 | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
+| 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked（home 暫停期間改排本機）：和第 81 列 #643 同改 `mfbrowse.rs`，等 #643 合併後從 `origin/main` 開工（lead）。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | 第 81 列（#643 合併） |
 | 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
 | 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 已開。review PASS 後保留不合併：合併前要 win-lead 在 home 恢復後用租約實機驗收 REQ-XPL-034 (6)（決定 190 第 3 點，lead）。#643 有新的 head 時再 merge 1 次。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
@@ -66,7 +67,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 52 | Y-LOGIN | swe | — | Merged（4d248c11） | #698 | — |
 | 53 | Y-PLAY | swe | — | Merged（c0922a8b） | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
-| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | blocked：只差第 71 列 DEF-YT-SEEK-SABR PASS（#738）。第 72、73 列已合併。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」（pm 定案）。開工分支：#738 合併後 `origin/main`，否則從 `origin/DEF-YT-SEEK-SABR`（決定 186）。和 Y-SUBS 同改 `youtube_play.rs`，後合併的一方合併 main。需 lead，review 風險高 | #737 | 第 71、72、73 列 |
+| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | ready：第 71、72、73 列都已合併，從 `origin/main` 開工。實作照 REQ-YT-081 的文字，同 PR 補改 `docs/design/Y-ADS-PLAY.md`；控制列不寫「（廣告後開始）」（pm 定案）。和 Y-SUBS 同改 `youtube_play.rs`（機械式衝突第 5 種），後合併的一方合併 main。需 lead，review 風險高 | #737 | 第 71、72、73 列已合併 |
 | 56 | Y-SUBS | swe | 新 `src/youtube_subs.rs`、`src/lib.rs` 1 行、`src/youtube_play.rs`（只加 2 處）、`src/youtube_open.rs` | 進行中（swe-357，cargo，基底 origin/Y-UI-WATCH-PLAY）。和第 55 列可以同時做（`youtube_play.rs` 機械式衝突第 5 種，後合併的一方合併 main） | #746 | Y-PLAY 已合併、#735 PASS |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
@@ -82,7 +83,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 68 | TD-PR-QUEUE | py | — | Merged（6064d2d1） | #726 | — |
 | 69 | TD-RELEASE-CONTINUOUS | py | — | Merged（709dbab5） | #727 | — |
 | 70 | Y-UI-WATCH-PLAY | swe | — | Merged（6fae4156） | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
-| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | PR #738 第 2 次審查中（swe-351 照 lead 的根因修正後） | #733 | Y-JSC-EJS（FAIL 已修） |
+| 71 | DEF-YT-SEEK-SABR | swe | — | Merged（d883aa65） | #733 | Y-JSC-EJS（FAIL 已修） |
 | 72 | DEF-YT-AD-FORECAST | swe | — | Merged（1c61868a） | #734 | Y-JSC-EJS（FAIL 已修） |
 | 73 | Y-ADS-PLAY-DSN | design（只有文件） | — | Merged（5238be8c） | #736 | — |
 | 74 | TD-PR-QUEUE-RISK | py | — | Merged（10c5ba59） | #740 | TD-PR-QUEUE（PASS） |
@@ -194,3 +195,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 206）：新增第 83 列 TD-LINUX-DESKTOP #752，等 #648 合併。
 2026-12-25 pm（lead）：#754 PASS 後保留不合併，等 home 恢復後 win-lead 用租約實機驗收。
 2026-12-25 pm：第 61、62、65、66、70、72 列已合併。#648 PASS（lead），合併後第 83 列改 ready。Y-ADS-PLAY 只差 #738。
+2026-12-25 pm（lead 急）：新增第 84 列 DEF-WATCHDOG-HERDR-SOCK #755，排本機 py 最前面。第 75、71 列已合併；第 55 列 Y-ADS-PLAY 改 ready（從 origin/main）。

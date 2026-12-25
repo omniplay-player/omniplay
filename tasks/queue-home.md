@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 29 | X1-WIN-LOGIN | swe | `src/platform/windows.rs`（和第 26 列同檔）、`commands/login.rs`、`docs/usage.md` Windows 段落、`install.md` | 進行中（本機 swe-355，基底 origin/main d237ea3a，已含 #694）。PR 時 win-lead 實機驗收 | #744 | — |
+| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。實機驗收等 home 恢復 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。win-lead 實機驗收 3 | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
@@ -33,7 +33,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
 | 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | 程式部分移到 `tasks/queue-local.md` 第 77 列（home 全部暫停，lead 急）。實機驗收留在 home 恢復後 | #732 | 第 9 列 |
-| 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停，lead 急）。實機驗收留在 home 恢復後 | #739 | 第 20、29 列 |
+| 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停）。X1-WIN-LOGIN 已合併，只等 #681 | #739 | 第 20、29 列 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

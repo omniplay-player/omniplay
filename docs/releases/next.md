@@ -1,4 +1,4 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.21.0（pm，2026-12-25：0.20.2 之後有一組使用者看得到的新功能，出 MINOR）。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.21.1（pm，2026-12-25：v0.21.0 的 YouTube 播放全部失敗，保持 Draft，不發布）。
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
@@ -8,6 +8,12 @@
 - 內容：v0.20.2 之後合併進 main 的全部任務，見 `docs/changelog.md` 的 v0.21.0 段落。
 - PR #869（2b）不合併（決定 219）。有片頭廣告的影片維持「有廣告，不支援」，寫在已知問題。
 - 出版驗收：照 `docs/workflow/release.md`，Arch 版本機實播，Ubuntu 版容器檢查。
+
+## v0.21.1（pm，2026-12-25，計畫，lead 決定 222）
+
+- 版號：PATCH 0.21.1。v0.21.0 在 GitHub 保持 Draft，不發布。tag 與 Draft 都不刪。
+- 內容：v0.21.0 的全部內容，加 DEF-YT-REVERT-855（#880，revert #855）。changelog 出版時把 v0.21.0 段落改成 v0.21.1，Y-ADS-REQ3 的項目移除。
+- 出版條件：revert 合併後，qa 用 `yt-play aqz-KE-bpKQ 20` 確認可以播（有登入與未登入各 1 次，結束碼 0，有畫面）。
 
 ## 持續出版的規則（pm，2026-12-25，決定 203）
 

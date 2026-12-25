@@ -3696,3 +3696,15 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - 廣告中收到正片的分段時，先緩衝。
 
 8. 技術段落與任務：`wt/lead-build/y-ads-req2.md`（Y-ADS-OBS4、Y-ADS-REQ2）。
+
+**決定 214：f38 的編碼代號用「少宣告」的測試瀏覽器觀察（2026-12-25，Y-ADS-OBS4 的結果）**
+
+
+1. 觀察時，測試瀏覽器可以「少宣告」能力：用 CDP 的 `Page.addScriptToEvaluateOnNewDocument`，讓 `MediaSource.isTypeSupported` 與 `HTMLMediaElement.canPlayType` 對指定的類型回傳不支援。
+   - 只准許「少宣告」。不可以宣告瀏覽器沒有的能力。
+   - 只用在 9337 的測試瀏覽器。不用在使用者平常的 Chrome，也不用在 omniplay。
+   - 理由：這等於 1 個能力比較少的瀏覽器，不是偽造身分（決定 56）。目的是找出 omniplay 誠實宣告時的結果。
+2. f38 的填法等 OBS5 的結果再定，在新的任務 Y-ADS-REQ3 做。PR #849 不等它，照 r849 補 f18、f19 後合併。
+3. f72 在 Y-ADS-REQ3 一起處理。數值用 omniplay 自己的畫質上限（決定 207：顯示器高度與設定值的較小值）。
+
+4. 技術段落與任務：`wt/lead-build/y-ads-obs5.md`（Y-ADS-OBS5）。

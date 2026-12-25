@@ -105,7 +105,7 @@ def tilde(path):
     """Write a path under the home directory as ~/... (the log must not hold the full home path)."""
     home = str(Path.home()).rstrip("/\\")
     if home and path[:len(home)] == home and path[len(home):len(home) + 1] in ("", "/", "\\"):
-        return "~" + path[len(home):]
+        return "~" + path[len(home):].replace("\\", "/")
     return path
 
 

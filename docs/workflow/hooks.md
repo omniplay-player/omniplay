@@ -73,6 +73,42 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
+### 看門狗：`tools/patrol.py --act`（決定 205）
+
+`--act` 讓巡查在負責的角色閒置時 prompt 它。沒有 `--act` 時只印結果，並檢查心跳。
+
+| 條件 | prompt 誰 | 內容 |
+|---|---|---|
+| `pr_queue.py ready-to-merge` 有項目 | platform-merge | PR 編號與 head |
+| `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
+| 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
+| 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |
+| home 佇列有 `ready` | win-lead（`herdr --machine home`） | 派工 |
+| issue 有 `status:in-progress`，對應的 swe pane 閒置 10 分鐘以上 | 那個 swe pane | 接續 issue |
+| 90 分鐘內 main 沒有合併，open PR 也沒有更新，佇列有 `ready` | lead | 停滯告警 |
+| pane 畫面有 `/login` 或 `token revoked` | lead | 這個 pane 要使用者登入 |
+
+- 只 prompt `idle` 或 `done` 的 pane。`working` 與 `blocked` 不 prompt。
+- 同一個角色、同一件事，15 分鐘內只 prompt 1 次。紀錄在 `~/.cache/omniplay/watchdog/state.json`。
+- herdr 或 `gh` 失敗時，其他檢查照跑。stderr 印 1 行，結束碼 1。
+- 每次執行寫心跳 `~/.cache/omniplay/watchdog/heartbeat`。一般模式發現心跳超過 15 分鐘沒更新，印 `WATCHDOG-STALE`。
+- 看門狗不讀登入狀態，不存 pane 畫面，只比對 `/login` 與 `token revoked`。
+
+安裝（platform-merge 在合併後執行）：
+
+1. 執行 `mkdir -p ~/.config/systemd/user`。
+2. 對 `tools/systemd/` 的 3 個檔各執行 `ln -sf <主 tree 絕對路徑>/tools/systemd/<檔> ~/.config/systemd/user/<檔>`。
+3. 執行 `systemctl --user daemon-reload`。
+4. 執行 `systemctl --user enable --now omniplay-watchdog.timer`。
+5. 執行 `systemctl --user list-timers`，確認看得到 `omniplay-watchdog.timer`。
+6. 執行 `systemctl --user start omniplay-watchdog.service`，確認 `~/.cache/omniplay/watchdog/heartbeat` 的時間更新。
+
+失敗通知的測試：
+
+1. 在 `omniplay-watchdog.service` 把 `ExecStart` 換成 `/usr/bin/false`，執行 `systemctl --user daemon-reload`。
+2. 執行 `systemctl --user start omniplay-watchdog.service`。lead 應收到失敗通知。
+3. 把 `ExecStart` 改回原本的值，再執行 `systemctl --user daemon-reload`。
+
 ## 機制處理不了的事
 
 - 只有使用者能做的事：Netflix 登入、要靠人耳或人眼確認的驗收、效能目標的取捨。hooks 只能把這些事集中送到 coordinator。

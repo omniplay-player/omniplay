@@ -8,7 +8,11 @@
   agent:hold issues are not counted as Pending.
   HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
                             not checked on Windows (needs ps and /proc); says so on stderr
+  WATCHDOG-STALE <min>      the heartbeat of `patrol.py --act` is older than 15 min (timer not running)
   OK      nothing to do
+--act: also prompts the role that owns a waiting job (decision 205, docs/workflow/hooks.md). Only panes that
+are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
+~/.cache/omniplay/watchdog). Exit code 1 when herdr or gh failed.
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
@@ -21,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,6 +138,7 @@ def hung_tests():
 
 
 def main():
+    act = "--act" in sys.argv[1:]
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors=stream.errors)  # errors would reset to strict
     roles = load_roles()
@@ -150,7 +156,12 @@ def main():
     cl = subprocess.run([sys.executable, "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, **UTF8).stdout
     found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
     found += hung_tests()
+    stale = heartbeat_stale()
+    if stale:
+        found.append(stale)
     print("\n".join(found) or f"OK agents={len(mine)} working={len(busy)} swe={len(swe)}/{CAP} pending={len(pending)}")
+    if act:
+        sys.exit(run_act(roles, agents, swe))
 
 
 def lease_alerts(status):
@@ -158,6 +169,215 @@ def lease_alerts(status):
     the service name ("disney UNRELEASED: ..."), the trial slot's lines with "trial " ("trial BLOCKED:
     E123 ...", NF-LEASE-TRIAL; "disney trial BLOCKED: Quota ...", LEASE-2WAY)."""
     return [f"LEASE {l}" for l in status.splitlines() if "EXPIRED" in l or re.match(r"([a-z]+ ){0,2}(UNRELEASED|BLOCKED)", l)]
+
+
+# ---- watchdog: patrol.py --act (decision 205) ----
+STATE_DIR = Path(os.environ.get("NF_WATCHDOG_DIR") or Path.home() / ".cache/omniplay/watchdog")
+COOLDOWN = 15 * 60
+HEARTBEAT_MAX = 15 * 60
+SWE_IDLE = 10 * 60
+RELEASE_QUIET = 60 * 60
+STALL_AFTER = 90 * 60
+LOCAL_SLOTS = CAP
+LOGIN_RE = re.compile(r"/login|token revoked")
+REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
+
+
+def heartbeat_stale(now=None, d=None):
+    hb = (STATE_DIR if d is None else Path(d)) / "heartbeat"
+    now = time.time() if now is None else now
+    try:
+        age = now - hb.stat().st_mtime
+    except OSError:
+        return "WATCHDOG-STALE no heartbeat (timer not installed or never ran)"
+    return f"WATCHDOG-STALE {int(age // 60)} min" if age > HEARTBEAT_MAX else None
+
+
+def queue_ready(path):
+    """Number of rows of a queue file whose status column (the 5th) starts with `ready`."""
+    n = 0
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        c = [x.strip() for x in line.split("|")]
+        if len(c) > 6 and c[1].isdigit() and c[5].lower().startswith("ready"):
+            n += 1
+    return n
+
+
+def plan(f, now, state, status_of):
+    """The prompts to send: [(key, target, text)]. target = (machine, pane); machine "" = local.
+    f: facts (see gather). state: {"sent": {key: t}, "idle_since": {pane: t}}. status_of(target) -> herdr status."""
+    items = []
+    if f["merge"]:
+        items.append(("merge", f["roles"].get("platform-merge"), "可合併的 PR：" + "、".join(f"#{n}（head {h}）" for n, h in f["merge"])
+                      + "。請執行 tools/issue.py merge <PR>"))
+    if f["review"]:
+        items.append(("review", f["roles"].get("platform"), "待審的 PR：" + "、".join(f"#{n}" for n in f["review"])
+                      + "。請執行 tools/pr_queue.py list"))
+    if f["release_due"]:
+        items.append(("release", f["roles"].get("platform-merge"), "最新 v* tag 之後 main 有新合併，main 的 CI 通過，60 分鐘內沒有新合併。請照決定 203 出版"))
+    if f["local_ready"] and f["swe_count"] < LOCAL_SLOTS:
+        items.append(("dispatch-local", f["roles"].get("coordinator"),
+                      f"本機佇列有 {f['local_ready']} 項 ready，swe 與 design 只有 {f['swe_count']}/{LOCAL_SLOTS}。請派工"))
+    if f["home_ready"] and f["win_lead"]:
+        items.append(("dispatch-home", ("home", f["win_lead"]), f"home 佇列有 {f['home_ready']} 項 ready。請派工"))
+    for n, pane in f["inprog"]:
+        items.append((f"resume-{n}", (("", pane)), f"照 tasks/inflight.md 接續 issue #{n}"))
+    if f["stall"]:
+        items.append(("stall", f["roles"].get("lead"), "停滯告警：90 分鐘內 main 沒有合併，open PR 也沒有更新，佇列有 ready"))
+    for pane in f["login"]:
+        items.append((f"login-{pane}", f["roles"].get("lead"), f"pane {pane} 要使用者登入（畫面有 /login 或 token revoked）"))
+    out = []
+    for key, target, text in items:
+        if isinstance(target, str):
+            target = ("", target)
+        if not target or not target[1]:
+            continue
+        if key.startswith("resume-"):
+            since = state["idle_since"].get(target[1])
+            if since is None or now - since < SWE_IDLE:
+                continue
+        full = f"{target[0]}:{target[1]}:{key}"
+        if now - state["sent"].get(full, 0) < COOLDOWN:
+            continue
+        if status_of(target) not in ("idle", "done"):
+            continue
+        out.append((full, target, text))
+    return out
+
+
+def herdr_cmd(machine, *a):
+    return ["herdr", *(["--machine", machine] if machine else []), *a]
+
+
+def load_state(d=None):
+    try:
+        st = json.loads((Path(d or STATE_DIR) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {})}
+
+
+def save_state(st, now, d=None):
+    d = Path(d or STATE_DIR)
+    d.mkdir(parents=True, exist_ok=True)
+    st["sent"] = {k: v for k, v in st["sent"].items() if now - v < 24 * 3600}
+    (d / "state.json").write_text(json.dumps(st), encoding="utf-8")
+
+
+def track_idle(state, panes, now):
+    """panes: {pane: status}. Remember since when each swe pane is idle; forget the others."""
+    keep = {}
+    for pane, status in panes.items():
+        if status in ("idle", "done"):
+            keep[pane] = state["idle_since"].get(pane, now)
+    state["idle_since"] = keep
+
+
+def sh(cmd, timeout=60):
+    r = subprocess.run(cmd, capture_output=True, timeout=timeout, **UTF8)
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:3])} exit {r.returncode}")
+    return r.stdout
+
+
+def gather(roles, agents, swe, errors, now):
+    """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty."""
+    f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
+         "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+    pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
+    try:
+        f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        errors.append(f"ready-to-merge: {e}")
+    try:
+        f["review"] = [int(l.split()[0].lstrip("#")) for l in sh([*pq, "list"]).splitlines() if l.strip()]
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        errors.append(f"pr_queue list: {e}")
+    f["local_ready"] = queue_ready(ROOT / "tasks/queue-local.md")
+    f["home_ready"] = queue_ready(ROOT / "tasks/queue-home.md")
+    main_age = None
+    try:
+        c = json.loads(sh(["gh", "api", f"repos/{REPO}/commits/main", "-H", "Accept: application/vnd.github+json"]))
+        main_age = now - parse_time(c["commit"]["committer"]["date"])
+        sha = c["sha"]
+        tags = [t for t in sh(["git", "-C", str(ROOT), "tag", "--list", "v*", "--sort=-v:refname"]).split() if "-" not in t]
+        if tags and main_age >= RELEASE_QUIET:
+            ahead = json.loads(sh(["gh", "api", f"repos/{REPO}/compare/{tags[0]}...main"])).get("ahead_by", 0)
+            runs = json.loads(sh(["gh", "api", f"repos/{REPO}/commits/{sha}/check-runs"])).get("check_runs", [])
+            ok = bool(runs) and all(r.get("status") == "completed" and r.get("conclusion") in ("success", "skipped", "neutral") for r in runs)
+            f["release_due"] = ahead > 0 and ok
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        errors.append(f"main: {e}")
+    try:
+        prs = json.loads(sh(["gh", "pr", "list", "-R", REPO, "--state", "open", "--json", "updatedAt", "--limit", "100"]))
+        quiet = all(now - parse_time(p["updatedAt"]) > STALL_AFTER for p in prs)
+        f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(f["local_ready"] or f["home_ready"])
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        errors.append(f"open PRs: {e}")
+    try:
+        issues = json.loads(sh(["gh", "issue", "list", "-R", REPO, "--state", "open", "--label", "status:in-progress",
+                                "--json", "number,title", "--limit", "100"]))
+        for i in issues:
+            m = re.match(r"\[([^\]]+)\]", i["title"])
+            for a in swe:
+                if m and re.search(rf"[\\/]wt[\\/]{re.escape(m.group(1))}-(swe|design)-\d+([\\/]|$)", a.get("cwd") or ""):
+                    f["inprog"].append((i["number"], a["pane_id"]))
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        errors.append(f"in-progress issues: {e}")
+    try:
+        home = json.loads(sh(herdr_cmd("home", "agent", "list")))["result"]["agents"]
+        f["win_lead"] = next((a["pane_id"] for a in home if "win-lead" in (a.get("name") or "")), None)
+        f["home_status"] = {a["pane_id"]: a["agent_status"] for a in home}
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+        errors.append(f"home herdr: {e}")
+    for a in agents:
+        if a.get("workspace_id") != WS or not a.get("agent"):
+            continue
+        try:
+            scr = sh(["herdr", "pane", "read", a["pane_id"], "--source", "visible"], timeout=20)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"pane read {a['pane_id']}: {e}")
+            continue
+        if LOGIN_RE.search(scr):  # only the match is used; the screen is not kept
+            f["login"].append(a["pane_id"])
+    return f
+
+
+def parse_time(s):
+    import calendar
+    return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def run_act(roles, agents, swe, now=None):
+    now = time.time() if now is None else now
+    errors = []
+    state = load_state()
+    local = {a["pane_id"]: a["agent_status"] for a in agents if a.get("workspace_id") == WS and a.get("agent")}
+    track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
+    f = gather(roles, agents, swe, errors, now)
+    home = f.get("home_status") or {}
+    status_of = lambda t: (home if t[0] else local).get(t[1])
+    sent = 0
+    for full, target, text in plan(f, now, state, status_of):
+        try:
+            sh(herdr_cmd(target[0], "agent", "prompt", target[1], text), timeout=15)
+            state["sent"][full] = now
+            sent += 1
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"prompt {target[1]}: {e}")
+    for e in errors:
+        print(f"patrol --act: {e}", file=sys.stderr)
+    try:
+        save_state(state, now)
+        (STATE_DIR / "heartbeat").write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} prompts={sent} errors={len(errors)}\n", encoding="utf-8")
+    except OSError as e:
+        print(f"patrol --act: state: {e}", file=sys.stderr)
+        errors.append("state")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

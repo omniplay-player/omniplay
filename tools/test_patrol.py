@@ -262,5 +262,107 @@ class Windows(unittest.TestCase):
         self.assertFalse([c for c in calls if c[0] == "ps"])
 
 
+ROLES2 = dict(ROLES, **{"platform-merge": "w1A:pX3", "coordinator": "w1A:pCP"})
+NOW = 1_000_000.0
+
+
+def facts(**kw):
+    f = {"roles": ROLES2, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": 2,
+         "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+    f.update(kw)
+    return f
+
+
+def st(**kw):
+    return {"sent": {}, "idle_since": {}, **kw}
+
+
+def targets(f, state=None, status="idle", now=NOW):
+    got = patrol.plan(f, now, state or st(), lambda t: status)
+    return [(t, key[len(f"{t[0]}:{t[1]}:"):]) for key, t, _ in got]
+
+
+class Act(unittest.TestCase):
+    def test_each_row_prompts_its_role(self):
+        self.assertEqual(targets(facts(merge=[(5, "abc")])), [(("", "w1A:pX3"), "merge")])
+        self.assertEqual(targets(facts(review=[6])), [(("", "w1A:pC"), "review")])
+        self.assertEqual(targets(facts(release_due=True)), [(("", "w1A:pX3"), "release")])
+        self.assertEqual(targets(facts(local_ready=1, swe_count=1)), [(("", "w1A:pCP"), "dispatch-local")])
+        self.assertEqual(targets(facts(local_ready=1, swe_count=2)), [])
+        self.assertEqual(targets(facts(home_ready=1, win_lead="w9:p1")), [(("home", "w9:p1"), "dispatch-home")])
+        self.assertEqual(targets(facts(stall=True)), [(("", "w1A:p8"), "stall")])
+        self.assertEqual(targets(facts(login=["w1A:p3"])), [(("", "w1A:p8"), "login-w1A:p3")])
+
+    def test_text_names_the_prs(self):
+        got = patrol.plan(facts(merge=[(5, "abc123def")]), NOW, st(), lambda t: "idle")
+        self.assertIn("#5", got[0][2])
+        self.assertIn("abc123def", got[0][2])
+
+    def test_swe_idle_10_min(self):
+        f = facts(inprog=[(7, "w1A:pS")])
+        self.assertEqual(targets(f), [])
+        self.assertEqual(targets(f, st(idle_since={"w1A:pS": NOW - 599})), [])
+        self.assertEqual(targets(f, st(idle_since={"w1A:pS": NOW - 601})), [(("", "w1A:pS"), "resume-7")])
+        got = patrol.plan(f, NOW, st(idle_since={"w1A:pS": NOW - 601}), lambda t: "idle")
+        self.assertIn("issue #7", got[0][2])
+
+    def test_working_or_blocked_pane_gets_nothing(self):
+        for status in ("working", "blocked", None):
+            self.assertEqual(targets(facts(merge=[(5, "abc")], review=[6]), status=status), [])
+        self.assertEqual(len(targets(facts(merge=[(5, "abc")]), status="done")), 1)
+
+    def test_cooldown_15_min(self):
+        f = facts(merge=[(5, "abc")])
+        state = st(sent={":w1A:pX3:merge": NOW - 14 * 60})
+        self.assertEqual(targets(f, state), [])
+        state = st(sent={":w1A:pX3:merge": NOW - 16 * 60})
+        self.assertEqual(len(targets(f, state)), 1)
+
+    def test_queue_ready_counts_ready_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "q.md"
+            p.write_text("| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |\n|---|---|---|---|---|---|---|\n"
+                         "| 1 | A | swe | x | Merged（abc） | #1 | — |\n| 2 | B | swe | x | ready（急） | #2 | — |\n"
+                         "| 3 | C | py | x | ready | #3 | — |\n")
+            self.assertEqual(patrol.queue_ready(p), 2)
+            self.assertEqual(patrol.queue_ready(Path(d) / "none.md"), 0)
+
+    def test_heartbeat_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("WATCHDOG-STALE", patrol.heartbeat_stale(d=d))
+            hb = Path(d) / "heartbeat"
+            hb.write_text("x")
+            t = hb.stat().st_mtime
+            self.assertIsNone(patrol.heartbeat_stale(now=t + 14 * 60, d=d))
+            self.assertIn("WATCHDOG-STALE 16 min", patrol.heartbeat_stale(now=t + 16 * 60, d=d))
+
+    def test_run_act_with_fake_gh_and_herdr(self):
+        """End to end with fake gh and herdr: a ready PR prompts platform-merge, the second run is in cooldown."""
+        sent = []
+
+        def fake(cmd, timeout=60):
+            if cmd[0] == "herdr" and "prompt" in cmd:
+                sent.append((cmd[:-1], cmd[-1]))
+                return ""
+            if cmd[0] == "herdr" and "read" in cmd:
+                return "all good"
+            if cmd[0] == "herdr" and "agent" in cmd:
+                raise RuntimeError("no home")
+            if "ready-to-merge" in cmd:
+                return "5 abc123def\n"
+            if cmd[-1] == "list" and "pr_queue.py" in cmd[-2]:
+                return ""
+            raise RuntimeError("gh down")
+
+        agents = [ag("w1A:pX3", "idle"), ag("w1A:pC", "working")]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "sh", fake), \
+                mock.patch.object(patrol, "STATE_DIR", Path(d)), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(patrol.run_act(ROLES2, agents, [], now=NOW), 1)   # gh failed: exit 1, others still ran
+            self.assertEqual([c for c, _ in sent], [["herdr", "agent", "prompt", "w1A:pX3"]])
+            self.assertTrue((Path(d) / "heartbeat").exists())
+            patrol.run_act(ROLES2, agents, [], now=NOW + 60)
+            self.assertEqual(len(sent), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

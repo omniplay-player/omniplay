@@ -50,6 +50,29 @@ def lab(*names):
     return [{"name": n} for n in names]
 
 
+class ReadyToMerge(unittest.TestCase):
+    def test_four_kinds(self):
+        prs = [pr(1, comments=[verdict(H1)]),                                   # PASS, same head: listed
+               pr(2, comments=[verdict(H2)]),                                   # PASS for another head
+               pr(3, comments=[verdict(H1, "FAIL")]),                           # FAIL
+               pr(4, comments=[verdict(H1)], statusCheckRollup=[check(conclusion="FAILURE")]),  # CI failed
+               pr(5, comments=[verdict(H1, "FAIL"), verdict(H1)]),              # last verdict wins
+               pr(6, comments=[verdict(H1), verdict(H1, "FAIL")]),
+               pr(7, comments=[verdict(H1)], isDraft=True)]
+        self.assertEqual(pq.ready_to_merge(prs), [(1, "aaaaaaaaa"), (5, "aaaaaaaaa")])
+
+    def test_command_prints_number_and_head9(self):
+        pq_gh = pq.gh
+        pq.gh = lambda *a: json.dumps([pr(1, comments=[verdict(H1)]), pr(2)])
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(pq.main(["ready-to-merge"]), 0)
+        finally:
+            pq.gh = pq_gh
+        self.assertEqual(out.getvalue(), "1 aaaaaaaaa\n")
+
+
 class Waiting(unittest.TestCase):
     def nums(self, prs, **kw):
         with tempfile.TemporaryDirectory() as d:

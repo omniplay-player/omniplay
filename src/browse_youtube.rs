@@ -175,8 +175,6 @@ pub struct RealYt {
     cookie_file: PathBuf,
     helper: PathBuf,
     cur: Mutex<Option<(Option<String>, Arc<yc::Catalog>)>>,
-    /// The cookie text whose refresh failed: it is dead, so the mode is anonymous.
-    dead: Mutex<Option<String>>,
 }
 
 impl RealYt {
@@ -184,12 +182,12 @@ impl RealYt {
     /// A page without a `clientVersion` says 服務協定改變 and sends no request. The value is never
     /// taken from the environment (it is part of the identity, REQ-YT-020).
     pub fn production() -> RealYt {
-        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None), dead: Mutex::new(None) }
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None) }
     }
 
     /// For tests: the files are given.
     pub fn with(cookie_file: PathBuf, helper: PathBuf) -> RealYt {
-        RealYt { cookie_file, helper, cur: Mutex::new(None), dead: Mutex::new(None) }
+        RealYt { cookie_file, helper, cur: Mutex::new(None) }
     }
 
     fn cookie_text(&self) -> Option<String> {
@@ -197,8 +195,8 @@ impl RealYt {
     }
 
     fn catalog(&self) -> Res<Arc<yc::Catalog>> {
-        let dead = self.dead.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let cookie = self.cookie_text().filter(|c| dead.as_deref() != Some(c.as_str()));
+        // A cookie whose refresh failed is dead (shared with playback): the mode is anonymous.
+        let cookie = self.cookie_text().filter(|c| !crate::youtube_login::is_dead(c));
         let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, cat)) = cur.as_ref()
             && *c == cookie
@@ -217,11 +215,13 @@ impl YtSource for RealYt {
         let before = self.cookie_text();
         match crate::youtube_login::refresh_once() {
             Ok(_) => {
-                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                crate::youtube_login::clear_dead();
                 Ok(())
             }
             Err(_) => {
-                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = before;
+                if let Some(b) = before {
+                    crate::youtube_login::mark_dead(&b);
+                }
                 Err(Error::NotLoggedIn)
             }
         }

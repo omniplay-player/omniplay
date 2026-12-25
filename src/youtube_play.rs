@@ -267,7 +267,14 @@ pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
 
 /// [`load_cookies`] for playback: no file or no cookie is the anonymous mode (REQ-YT-095), an
 /// empty list. The helper then gets no cookie and the `player` request has no `Cookie` header.
+/// A cookie whose refresh failed (`youtube_login::is_dead`) is not sent either (REQ-YT-094/095).
 pub fn load_cookies_or_anon(path: &Path) -> Vec<Cookie> {
+    if let Ok(text) = std::fs::read_to_string(path)
+        && crate::youtube_login::is_dead(text.trim())
+    {
+        eprintln!("[youtube] play cookie=dead mode=anon");
+        return Vec::new();
+    }
     load_cookies(path).unwrap_or_default()
 }
 
@@ -824,11 +831,13 @@ pub struct Stats {
     cpn: String,
     reported_to: f64,
     reports: u32,
+    /// Where the playback begins (`start_at`). No report is sent before the position gets here.
+    start: f64,
 }
 
 impl Stats {
     pub fn new(tracking: Tracking) -> Stats {
-        Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0 }
+        Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0, start: 0.0 }
     }
 
     /// The playback begins at `pos` seconds (a resumed video): the first watch-time report
@@ -836,6 +845,7 @@ impl Stats {
     pub fn start_at(&mut self, pos: f64) {
         if self.reports == 0 {
             self.reported_to = pos.max(0.0);
+            self.start = self.reported_to;
         }
     }
 
@@ -863,6 +873,10 @@ impl Stats {
     /// `state` and the video length `len_s`. The final report (`Ended`) has `final=1`.
     pub fn watchtime_url(&mut self, cmt: f64, state: PlayState, len_s: f64) -> Option<String> {
         let base = self.tracking.watchtime_url.as_deref()?;
+        // A resumed playback still at 0 (the start seek is not done): no report of 0 to start.
+        if self.reports == 0 && cmt < self.start {
+            return None;
+        }
         let st = self.reported_to.min(cmt);
         self.reported_to = cmt;
         self.reports += 1;
@@ -1797,6 +1811,49 @@ mod tests {
         let mut z = Stats::new(t);
         z.start_at(0.0);
         assert!(z.watchtime_url(10.0, PlayState::Playing, 797.0).unwrap().contains("st=0.000"));
+    }
+
+    /// A resumed playback at position 0 (before the start seek) sends no watch-time report.
+    #[test]
+    fn a_resumed_playback_sends_nothing_before_its_start() {
+        let t = Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x".into()) };
+        let mut s = Stats::new(t);
+        s.start_at(120.0);
+        assert!(s.watchtime_url(0.0, PlayState::Paused, 797.0).is_none());
+        let u = s.watchtime_url(120.0, PlayState::Playing, 797.0).unwrap();
+        assert!(u.contains("st=120.000"), "{u}");
+    }
+
+    fn cookie_file(name: &str, text: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("yplay-dead-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("cookies");
+        std::fs::write(&f, text).unwrap();
+        f
+    }
+
+    #[test]
+    fn dead_cookie_is_not_used_for_playback() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let text = "SAPISID=a; __Secure-3PAPISID=b";
+        let f = cookie_file("dead", text);
+        crate::youtube_login::mark_dead(text);
+        let dead = load_cookies_or_anon(&f);
+        // A new cookie text (a new login) is used again.
+        std::fs::write(&f, "SAPISID=c; __Secure-3PAPISID=d").unwrap();
+        let fresh = load_cookies_or_anon(&f);
+        crate::youtube_login::clear_dead();
+        assert!(dead.is_empty());
+        assert_eq!(fresh.len(), 2);
+    }
+
+    #[test]
+    fn valid_cookie_and_no_file_for_playback() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::youtube_login::clear_dead();
+        let f = cookie_file("ok", "SAPISID=a; __Secure-3PAPISID=b");
+        assert_eq!(load_cookies_or_anon(&f).len(), 2);
+        assert!(load_cookies_or_anon(&f.with_file_name("none")).is_empty());
     }
 
     #[test]

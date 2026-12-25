@@ -2226,8 +2226,13 @@ impl Yt {
         s.focus = s.focus.min(n.saturating_sub(1));
         let rows = n.div_ceil(cols);
         // The next page is on its way: one more row, of skeletons (REQ-YT-102).
+        // An empty next page that is followed by another one keeps that row, so the page does not
+        // jump up between the two (REQ-YT-112 (b)).
         let end_h = if s.ended() { END_H } else { 0.0 };
-        let content_h = (rows + usize::from(s.more)) as f32 * row_h + end_h + st::BOTTOM_PAD;
+        // The end of the page is near: the next page (REQ-YT-062).
+        let ask = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && s.scroll.pos(0) + view_h + st::MORE_ROWS * row_h >= rows as f32 * row_h + st::BOTTOM_PAD;
+        let more_row = s.more || ask;
+        let content_h = (rows + usize::from(more_row)) as f32 * row_h + end_h + st::BOTTOM_PAD;
         s.scroll.place(0, body, content_h, now);
         if s.reveal {
             s.reveal = false;
@@ -2313,9 +2318,6 @@ impl Yt {
                 }
             }
         }
-        // The end of the page is near: the next page (REQ-YT-062).
-        let more = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && scroll + view_h + st::MORE_ROWS * row_h >= content_h;
-        let more_row = s.more;
         if more_row {
             let c = Self::skeleton_color(ctx);
             let y = body.top() - scroll + rows as f32 * row_h;
@@ -2332,7 +2334,7 @@ impl Yt {
             bp.text(Pos2::new(body.center().x, y), Align2::CENTER_CENTER, END_OF_LIST, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
         }
         self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}{}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, target, if more_row { " skeleton_row=1" } else { "" }, if end_h > 0.0 { " end=1" } else { "" }));
-        if more {
+        if ask {
             self.request(cur.clone(), true);
         }
         if let Some(i) = clicked {
@@ -3014,6 +3016,37 @@ mod tests {
             assert_eq!(asked, ["t0", "t1", "t2"], "{name}");
             assert!(end && log.contains("next=false stop=empty-pages"), "{name}: {log}");
         }
+    }
+
+    /// REQ-YT-112 (b): next pages without a card, at the end of the page: the skeleton row stays
+    /// and the page does not move until the list ends.
+    #[test]
+    fn empty_next_pages_do_not_move_the_page() {
+        let card = Pages::page(1, None).cards[0].clone();
+        let src = Arc::new(Pages { pages: vec![(0, Some("t1")), (0, Some("t2")), (6, None)], asked: Mutex::default() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        y.secs.get_mut(&Sec::Home).unwrap().cards = vec![card; 6];
+        let mut w = Win::new(y);
+        assert_eq!(src.asked.lock().unwrap().len(), 1, "asked for, the reply waits");
+        w.frame(16, vec![moved(700.0, 400.0)]);
+        for _ in 0..10 {
+            w.frame(16, vec![notch(-1.0)]);
+        }
+        w.run(0, 600);
+        let at = w.at(0);
+        assert!(at.0 > 0.0 && at.0 == at.1);
+        for n in 2..=3 {
+            w.y.poll();
+            w.frame(16, vec![]);
+            assert_eq!((w.at(0), src.asked.lock().unwrap().len()), (at, n), "an empty page");
+            assert!(w.y.layout_line.as_ref().unwrap().contains("skeleton_row=1"));
+        }
+        w.y.poll();
+        w.frame(16, vec![]);
+        assert_eq!(w.at(0), at, "the page with cards");
+        assert_eq!(w.y.cards_of(&Sec::Home).len(), 12);
     }
 
     /// No 沒有更多影片 while a next page is there or on its way, nor under the playlists.

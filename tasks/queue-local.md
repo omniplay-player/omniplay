@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 138 | Y-ANON-OBS | qa | — | ready（qa，lead 開 CDP 9338 全新的未登入設定檔）。記錄：第 1 次開首頁是提示（`feedNudgeRenderer`）還是有影片；搜尋並播 1 部 30 s 後回首頁重新載入，有沒有影片、幾部；首頁的 `browse` 請求是不是只有 `FEwhat_to_watch`。記錄規則照決定 204。結果寫 `docs/qa/Y-ANON-OBS.md`，在 #803 留言 | #803 | — |
+| 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | 已開工（swe-414，cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
 | 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行；有衝突時後合併的一方合併 main 後解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
@@ -347,3 +347,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 139 列 #856 派 swe-414（cargo）。
 2026-12-25 pm（platform-merge）：#853 TD-YT-REQ-UNIFY 合併（4aca5b66）。
 2026-12-25 pm：第 114 列 Y-ANON Redo 由 swe-406 用 `--resume` 接續。
+2026-12-25 pm（qa 1e81ed8b）：第 138 列 Y-ANON-OBS 完成，判 Done。結果交 lead。9338 已歸還。

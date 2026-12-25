@@ -14,6 +14,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect,
 };
+use egui_system_font_provider::SystemFontProvider;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -61,7 +62,8 @@ const SHADOW_OFFSET: f32 = 0.06;
 pub enum FontStatus {
     /// A CJK face was found. `bold` is `None` when only the regular face exists.
     Cjk { regular: PathBuf, bold: Option<PathBuf> },
-    /// No CJK font: egui's default fonts are used and CJK text shows as boxes.
+    /// No CJK font: egui's default fonts are used. CJK text shows in another system font, or as
+    /// boxes when there is none.
     Fallback,
 }
 
@@ -73,6 +75,8 @@ struct Face {
 
 /// Install the subtitle font families (`FAMILY`, `FAMILY_BOLD`) and add the CJK face as the
 /// last fallback of the proportional family, so other UI text can show CJK too.
+/// Characters that none of these fonts has (emoji, other scripts) use the installed system font
+/// that has them; it is looked up on first use (DEF-YT-TITLE-GLYPH).
 /// Without a CJK font, prints one warning line on stderr and uses egui's default fonts.
 pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     let mut defs = FontDefinitions::default();
@@ -95,11 +99,14 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
         add_fallbacks(&mut defs);
     }
     ctx.set_fonts(defs);
+    if !disabled {
+        ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
+    }
 
     match regular {
         Some(regular) => FontStatus::Cjk { regular, bold },
         None => {
-            eprintln!("warning: no CJK font found ({}); subtitles use the default font, CJK text shows as boxes", searched());
+            eprintln!("warning: no CJK font found ({}); subtitles use the default font, CJK text may show as boxes", searched());
             FontStatus::Fallback
         }
     }
@@ -486,6 +493,29 @@ mod tests {
             let id = FontId::new(20.0, family);
             for c in "繁简あア駅한국어♪♫✓✔▶".chars() {
                 assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} in {id:?}");
+            }
+        }
+    }
+
+    /// DEF-YT-TITLE-GLYPH: a title with U+1F4A5 has a glyph for each character.
+    /// Not checked where the system has no font with that character.
+    #[cfg(unix)]
+    #[test]
+    fn title_emoji_has_glyph() {
+        let out = Command::new("fc-list").args([":charset=1f4a5", "file"]).output();
+        if !out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty()) {
+            eprintln!("skipped: no system font has U+1F4A5");
+            return;
+        }
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        // No renderer takes the font atlas here.
+        out.textures_delta.clear();
+        for family in [FontFamily::Proportional, FontFamily::Name(FAMILY.into()), FontFamily::Name(FAMILY_BOLD.into())] {
+            let id = FontId::new(20.0, family);
+            for c in "Test Colors\u{1F4A5}Sample 4K - Video".chars() {
+                assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c:?} in {id:?}");
             }
         }
     }

@@ -8,7 +8,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 147 | DEF-WATCHDOG-REBOOT | py | `tools/patrol.py`、`tools/test_patrol.py` | 已開工（swe-419，py，高優先，基底 origin/main，lead `def-watchdog-reboot.md`） | #868 | — |
 | 137 | Y-ADS-REQ3 | swe | — | Merged（530a630b，PR #855）。qa 驗收（含第 132 列 #846 的 f18、f19） | #854 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 已開工（第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
+| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，lead 決定 218，`pm-ads-unlisted.md`）：PR #869（第 86 列）審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工（決定 186）。和第 114 列不同檔，可以同時做。不擋出版 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
 | 114 | Y-ANON | swe | `src/youtube_login.rs`（`refresh_once` 的判斷） | 已開工（第 2 次 Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead 技術段落在 #803 留言）：沒有 cookie 檔的判斷移到 `refresh_once`，只改 `youtube_login.rs`。第 135 列 #850 等本列 PASS | #803 | — |
@@ -397,3 +398,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 144 列狀態改成「已交 qa」，不再被算成 ready 的 cargo。審查中：#866、#867、#836。
 2026-12-25 pm（lead `def-watchdog-reboot.md`）：新增第 147 列 DEF-WATCHDOG-REBOOT #868（py，ready，高優先）。
 2026-12-25 pm：第 147 列 #868 派 swe-419（py）。
+2026-12-25 pm（lead `pm-ads-unlisted.md`）：PR #869（2b）沒有實作決定 218，新增第 148 列 Y-ADS-UNLISTED #871（cargo，高優先，#869 PASS 後從它的分支開工）。

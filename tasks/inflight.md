@@ -98,6 +98,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p12Y | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | — | 開發中（急，最優先；合併後 v0.20.1；基底 origin/main） | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
 | 本機 | w1A:p12Z | swe-376 | DEF-YT-HOME-EMPTY | #784 | — | 開發中（急；基底 origin/main） | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
 | 本機 | w1A:p120 | swe-377 | Y-FORMATS | #780 | — | 開發中（基底 origin/main；高風險） | 67b55780-ec9d-4702-ac2e-34d7c113390a |
+| 本機 | w1A:p131 | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | — | 做示意稿（決定 198 designer tab，登入 5 種方式；只有文件，不佔 cargo） | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

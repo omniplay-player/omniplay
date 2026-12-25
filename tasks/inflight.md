@@ -89,6 +89,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-366（`py`） | DOC-WIN-REFRESH | #739 | #762 | 已開 PR（head 8574b265），待 platform 審查；和 #752 同改 usage.md，後合併的一方合併 main | 8641fc1e-ab81-4928-8144-7f3965039933 |
 | 本機 | （已關） | swe-367（`py`） | TD-LINUX-DESKTOP | #752 | #763 | 已開 PR（head 9f782b34），待 platform 審查；和 #762 同改 usage.md，後合併的一方合併 main | 90e14e54-b421-40b5-8b06-c4d49cd08705 |
 | 本機 | （已關） | swe-368（`py`） | TD-MERGE-HOLD | #766 | #767 | 已開 PR（head 9ebd630f），待 platform 審查 | 008252ca-bba1-4309-950e-956845269da0 |
+| 本機 | w1A:p12J | swe-369 | DEF-YT-ADS-SABR-CTX | #768 | — | 開發中（基底 origin/main；高風險，PR 開了 lead 寫審查重點；合併後 qa 重跑 #759） | 8ee512bd-193f-4656-a5aa-d9b634c34c91 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 136 | Y-ADS-OBS5 | qa | — | ready（qa，高優先，決定 214）。CDP 9337 由 lead 開。`hSf_sSSortI` 做 2 輪：第 1 輪少宣告 `video/webm`、`vp9`/`vp09`、`opus`；第 2 輪再少宣告 `av01`。每輪記錄第 2 個請求的 f38 子欄位樹與 f72、每個回應的 media header、有沒有廣告與它的 itag、播放器有沒有播出廣告與正片。結果寫 `docs/qa/Y-ADS-OBS5.md`，在 #759 留言。之後 lead 寫 Y-ADS-REQ3 | #759 | — |
+| 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs`（只改傳視窗大小的參數） | 審查中（PR #849，已補 f18、f19 的接線）。f38 不在本 PR 加（決定 214），另開 Y-ADS-REQ3 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
@@ -334,3 +334,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `pm-obs5-810.md`，決定 214）：PR #849 不加 f38。新增第 136 列 Y-ADS-OBS5（qa，ready）。第 119 列 #810 改成 ready，和 #798 並行。py 沒有任務。
 2026-12-25 pm：第 119 列 #810 派 swe-412（cargo）。
 2026-12-25 pm（lead #850 留言）：第 135 列補 1 項：續播時位置未到開始位置前不送 watchtime。PR #851 照現在的範圍審查。
+2026-12-25 pm（qa 6b5d8c2d）：第 136 列 Y-ADS-OBS5 完成，判 Done。結果交 lead 寫 Y-ADS-REQ3 的技術段落。9337 已歸還。

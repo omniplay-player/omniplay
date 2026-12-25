@@ -17,7 +17,7 @@ const EAGAIN: i32 = -11;
 const AVERROR_EOF: i32 = -0x2046_4F45; // FFERRTAG('E','O','F',' ')
 
 #[cfg(not(windows))]
-pub struct H264 {
+pub struct VideoDec {
     ctx: *mut AVCodecContext,
     pkt: *mut AVPacket,
     frame: *mut AVFrame,
@@ -25,9 +25,9 @@ pub struct H264 {
 }
 
 #[cfg(not(windows))]
-impl H264 {
+impl VideoDec {
     /// `threads` = 0 lets libavcodec pick (one per core).
-    pub fn new(avcc: &[u8], threads: i32) -> Result<Self> {
+    pub fn new_h264(avcc: &[u8], threads: i32) -> Result<Self> {
         unsafe {
             let codec = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_H264);
             if codec.is_null() { bail!("no H.264 decoder"); }
@@ -54,8 +54,11 @@ impl H264 {
             (*ctx).extradata_size = avcc.len() as i32;
             (*ctx).thread_count = threads;
             let rc = avcodec_open2(ctx, codec, std::ptr::null_mut());
-            if rc < 0 { bail!("avcodec_open2 {rc}"); }
-            Ok(H264 { ctx, pkt: av_packet_alloc(), frame: av_frame_alloc(), buf: Vec::new() })
+            if rc < 0 {
+                avcodec_free_context(&mut { ctx });
+                bail!("avcodec_open2 {rc}");
+            }
+            Ok(VideoDec { ctx, pkt: av_packet_alloc(), frame: av_frame_alloc(), buf: Vec::new() })
         }
     }
 
@@ -126,7 +129,7 @@ pub fn av1_available() -> bool {
 }
 
 #[cfg(not(windows))]
-impl Drop for H264 {
+impl Drop for VideoDec {
     fn drop(&mut self) {
         unsafe {
             av_frame_free(&mut self.frame);
@@ -138,11 +141,11 @@ impl Drop for H264 {
 
 /// Windows: build only (PUB-REPO). No libav.
 #[cfg(windows)]
-pub struct H264;
+pub struct VideoDec;
 
 #[cfg(windows)]
-impl H264 {
-    pub fn new(_avcc: &[u8], _threads: i32) -> Result<Self> {
+impl VideoDec {
+    pub fn new_h264(_avcc: &[u8], _threads: i32) -> Result<Self> {
         bail!("此平台不支援")
     }
 

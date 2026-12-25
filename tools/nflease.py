@@ -611,7 +611,13 @@ def c_return(a):
         # The wrapper may be gone while its player still runs (same process: the start time matches).
         if not free or (pid and st is not None and start_time(pid) == st):
             die(f"the playback is still running (pid {pid or '?'}; {d.get('running') or 'starting'}); wait for it to end (or lead revokes it)")
-        update(lambda d: [d.pop(k, None) for k in ("holder", "unreleased", "running", "running_pid", "running_start")])
+
+        def give_back(d):
+            if d.get("holder") != h:  # revoked (and maybe granted to another pane) since the first check
+                die("you do not hold the lease any more; nothing changed")
+            for k in ("holder", "unreleased", "running", "running_pid", "running_start"):
+                d.pop(k, None)
+        update(give_back)
     print(f"returned {h['task']}")
     prompt(NOTIFY["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 

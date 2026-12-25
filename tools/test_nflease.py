@@ -649,6 +649,35 @@ class Trial(unittest.TestCase):
                     self.assertEqual(e.run("return"), (0, "returned QA-R\n", ""))
                 self.assertFalse({"holder", "running", "running_pid", "running_start"} & e.state().keys())
 
+    def test_07d_main_return_holder_changed(self):
+        """Review #916: lead revokes (and grants to another pane) while `return` runs: the new lease stays."""
+        import fcntl
+        for new in (None, {"task": "QA-NEW", "pane": B}):
+            with self.subTest(new=new):
+                e = self.env(f"t7d-{bool(new)}", trial=False, ub_minutes=None)
+                self.assertEqual(e.run("grant", "QA-R", A, admin=True)[0], 0)
+                f, sl = e.dir / "state/lease.json", e.dir / "state/state.lock"
+                with open(sl, "a") as lk:  # `return` passes its first checks, then waits here
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                    p = self.bg(e, ["return"], A)
+                    for _ in range(200):
+                        if any(os.path.realpath(x) == str(sl) for x in Path(f"/proc/{p.pid}/fd").iterdir()):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        p.kill()
+                        self.fail("return did not reach state.lock")
+                    st = e.state()
+                    holder = st.pop("holder")
+                    if new:
+                        st["holder"] = {**holder, **new}
+                    f.write_text(json.dumps(st))
+                    before, told = f.read_bytes(), e.messages()
+                out, _ = p.communicate(timeout=30)
+                self.assertEqual((p.returncode, out), (1, "LEASE FAIL you do not hold the lease any more; nothing changed\n"))
+                self.assertEqual(f.read_bytes(), before)
+                self.assertEqual(e.messages(), told)
+
     def test_08_pid_reuse(self):
         """(8) The trial wrapper died; the recorded pid now names another process: it gets no signal."""
         e = self.env("t8")

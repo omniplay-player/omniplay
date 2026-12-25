@@ -152,6 +152,8 @@ mod tests {
             headers: Vec::new(),
             video_id: None,
             ads: Vec::new(),
+            max_height: 1080,
+            av1: false,
         };
         let media = Arc::new(SabrMedia::start(cfg).unwrap());
         let hook = quality_hook(media.clone(), vec![sel(137, 1080), sel(136, 720), sel(18, 360)]);
@@ -171,7 +173,7 @@ mod tests {
         use crate::youtube_media::{SabrConfig, SabrMedia};
         use crate::youtube_sabr::FormatId;
         let fid = |i: i32| FormatId { itag: Some(i), last_modified: Some(7), xtags: None };
-        let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new() };
+        let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new(), max_height: 1080, av1: false };
         let media = Arc::new(SabrMedia::start(cfg).unwrap());
         let hook = quality_hook(media.clone(), vec![sel(137, 1080)]);
         let [w, h] = crate::theme::window_size();

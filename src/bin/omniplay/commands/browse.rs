@@ -726,8 +726,8 @@ impl NetflixLogin {
         }
         let live = match connect() {
             Ok(l) => Ok(l),
-            Err(e) if Self::not_logged_in(&e) => {
-                eprintln!("[browse] service=netflix login expired at the start");
+            Err(e) if Self::not_logged_in(&e) || Self::no_login_file(&e) => {
+                eprintln!("[browse] service=netflix not logged in at the start");
                 Err(CatalogError::NotLoggedIn(ServiceId::Netflix.name()))
             }
             Err(e) => return Err(e),
@@ -750,6 +750,12 @@ impl NetflixLogin {
         let site = msl::shared(site);
         let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
         Ok(Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) }))
+    }
+
+    /// `Cookies::load` found no login data file: not logged in, not a program error.
+    /// A file that exists but cannot be parsed stays an error.
+    fn no_login_file(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn not_logged_in(e: &anyhow::Error) -> bool {
@@ -1281,6 +1287,22 @@ mod tests {
     fn connect_on() -> Result<Arc<NetflixLive>> {
         ON_CALLS.fetch_add(1, Ordering::SeqCst);
         Err(msl::SiteError::NotLoggedIn("test".into()).into())
+    }
+
+    fn connect_no_file() -> Result<Arc<NetflixLive>> {
+        // Same shape as `Cookies::load` with no cookies.json.
+        Err(anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)).context("read cookies.json"))
+    }
+    fn connect_bad_json() -> Result<Arc<NetflixLive>> {
+        Err(serde_json::from_slice::<serde_json::Value>(b"{").unwrap_err().into())
+    }
+
+    /// DEF-NF-NO-LOGIN-EXIT: no cookies.json is "not logged in"; a broken file is still an error.
+    #[test]
+    fn missing_cookies_file_is_not_logged_in() {
+        let nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+        assert!(matches!(&*nf.live.lock().unwrap(), Some(Err(CatalogError::NotLoggedIn("netflix")))));
+        assert!(NetflixLogin::start_with(true, connect_bad_json).is_err());
     }
 
     /// Serializes the tests that call `NetflixLogin::reload` (it clears a global flag).

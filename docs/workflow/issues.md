@@ -22,6 +22,7 @@
 | `status:<狀態>` | `pending`、`in-progress`、`review`、`merged`、`done`、`redo` |
 | `agent:hold` | 先不派工。`tools/patrol.py` 不把這個任務算成 Pending |
 | `agent:urgent` | 急單，lead 先派。不加名額（#212、決定 168） |
+| `merge:hold` | review PASS 後先不合併。lead 加這個標籤。條件達成時（例如實機驗收完成），lead 拿掉。有標籤時，`pr_queue.py ready-to-merge` 不列出這個 PR，`issue.py merge` 停止並印出 `merge:hold`，結束碼 1 |
 | `agent:await-user` | 要使用者回答或驗收。coordinator 巡查時列出，轉給使用者。使用者回覆後，coordinator 移除這個 label |
 
 `agent:*` 參考 issue-herdr（Moirai）的同名 label。這裡沒有服務在看 label，只有 `tools/patrol.py` 與 lead 讀它。

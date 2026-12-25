@@ -15,6 +15,9 @@ use crate::youtube_play::{self, Config, UreqHttp};
 use anyhow::anyhow;
 use std::sync::Arc;
 
+/// The `ui::Config::subs_later` type.
+type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
+
 /// The bar title when the video has no title of its own.
 pub const BAR_TITLE: &str = "YouTube";
 
@@ -36,24 +39,25 @@ pub fn opener() -> Opener {
         // The error text is the message for the user (`youtube_play::Error` Display).
         let opened = youtube_play::open(&cfg, &key.id, http.clone()).map_err(|e| anyhow!("{e}"))?;
         let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
-        Ok(build(opened.source, None, Arc::new(move |s| obs.observe(s)), Box::new(move || fin.finish())))
+        let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
+        Ok(build(opened.source, None, Some(subs), Arc::new(move |s| obs.observe(s)), Box::new(move || fin.finish())))
     })
 }
 
 /// The `Opened` of one video. `finish` runs once when the source is dropped: the end of the
 /// playback, or a start that failed after the open.
-fn build(source: Source, title: Option<&str>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
+fn build(source: Source, title: Option<&str>, subs: Option<SubsLater>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
     let source = Source { license: Box::new(FinishOnDrop { inner: source.license, finish: Some(finish) }), ..source };
-    Opened { source, cfg: config(title), link: Link::observer(observe), audio_source: None }
+    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None }
 }
 
 /// The screen settings of the player, as `yt-play` (no episodes).
-fn config(title: Option<&str>) -> ui::Config {
+fn config(title: Option<&str>, subs_later: Option<SubsLater>) -> ui::Config {
     ui::Config {
         title: "omniplay browse youtube".into(),
         bar_title: ui::BarTitle::movie(title.filter(|t| !t.is_empty()).unwrap_or(BAR_TITLE)),
         subs: Vec::new(),
-        subs_later: None,
+        subs_later,
         sub_lang: String::new(),
         audio: Vec::new(),
         sub_bg_opacity: crate::subs_render::bg_opacity(None),
@@ -122,7 +126,7 @@ mod tests {
     fn finish_runs_once_when_the_source_is_dropped() {
         let n = Arc::new(AtomicU32::new(0));
         let c = n.clone();
-        let o = build(source(), None, Arc::new(|_| {}), Box::new(move || {
+        let o = build(source(), None, None, Arc::new(|_| {}), Box::new(move || {
             c.fetch_add(1, Ordering::SeqCst);
         }));
         assert_eq!(n.load(Ordering::SeqCst), 0, "not before the end");
@@ -133,8 +137,8 @@ mod tests {
 
     #[test]
     fn bar_title_is_the_title_or_youtube() {
-        assert_eq!(config(None).bar_title, ui::BarTitle::movie("YouTube"));
-        assert_eq!(config(Some("")).bar_title, ui::BarTitle::movie("YouTube"));
-        assert_eq!(config(Some("影片")).bar_title, ui::BarTitle::movie("影片"));
+        assert_eq!(config(None, None).bar_title, ui::BarTitle::movie("YouTube"));
+        assert_eq!(config(Some(""), None).bar_title, ui::BarTitle::movie("YouTube"));
+        assert_eq!(config(Some("影片"), None).bar_title, ui::BarTitle::movie("影片"));
     }
 }

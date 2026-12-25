@@ -202,6 +202,11 @@ impl Client {
         })
     }
 
+    /// Headers of a plain GET (the subtitle download): identity and cookie, as the `player` request.
+    pub fn page_headers(&self, url: &str) -> Vec<(String, String)> {
+        self.headers(url, false, now_s())
+    }
+
     fn context_kind(&self) -> &'static str {
         if self.context.is_object() { "object" } else { "other" }
     }
@@ -633,6 +638,8 @@ pub struct Prepared {
     pub length_s: f64,
     /// The pre-roll ads (see [`PlayerInfo::ads`]).
     pub ads: Vec<crate::youtube_ads::Ad>,
+    /// The caption tracks of the `player` response (Y-SUBS).
+    pub caption_tracks: Vec<crate::youtube_subs::Track>,
 }
 
 impl fmt::Debug for Prepared {
@@ -720,6 +727,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         ustreamer_config: info.ustreamer_config,
         length_s: info.length_s,
         ads: info.ads,
+        caption_tracks: crate::youtube_subs::parse_tracks(&resp),
     })
 }
 
@@ -910,6 +918,8 @@ pub struct Opened {
     pub run: Option<Arc<crate::youtube_ads::AdRun>>,
     /// The connection. [`SabrMedia::close_all`] ends it when the playback is over.
     pub media: Arc<SabrMedia>,
+    /// Caption tracks and the PO token for the subtitle menu (Y-SUBS).
+    pub captions: crate::youtube_subs::Captions,
 }
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
@@ -942,7 +952,8 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
         Arc::new(crate::youtube_ads::AdRun::new(p.ads.clone(), &random_cpn(), sender, cfg.log))
     });
     let reporter = StatsReporter::start(Stats::new(p.tracking.clone()), p.length_s, stats_http, p.client.clone(), cfg.log);
-    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, reporter, stages, run, media: Arc::new(media) })
+    let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, reporter, captions, stages, run, media: Arc::new(media) })
 }
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
@@ -1443,6 +1454,7 @@ mod tests {
             ustreamer_config: vec![9; 7],
             length_s: 60.0,
             ads: Vec::new(),
+            caption_tracks: Vec::new(),
         };
         let all = format!("{p:?} {client:?} {cookies:?}");
         for s in [FAKE_COOKIE, FAKE_SAPISID, FAKE_TOKEN, FAKE_VISITOR, "SECRETSIG"] {

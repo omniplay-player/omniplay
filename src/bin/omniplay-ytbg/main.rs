@@ -5,6 +5,10 @@
 //! - stdout: 1 JSON line `{"po_tokens":[{"content_binding":..., "po_token":...}, ...],
 //!   "ttl_s":..., "innertube_context":{...}, "user_agent":"...", "player_js_url":"/s/player/..."}`
 //!   or `{"error":"<kind>"}`. Nothing else is written to stdout.
+//! - `--client-info`: loads `www.youtube.com` once, no stdin, no cookie. Prints one line
+//!   `{"user_agent":"...","client_version":"..."}` (the page's `ytcfg`
+//!   `INNERTUBE_CONTEXT_CLIENT_VERSION`; no `client_version` when the page has none) or
+//!   `{"error":"<kind>"}` (Y-CLIENT-INFO, REQ-YT-020).
 //! - `--user-agent`: prints the engine's default User-Agent and exits. It reads no stdin, makes
 //!   no network request, reads no cookie and writes no file (REQ-YT-047).
 //!
@@ -23,7 +27,7 @@ use serde_json::{Value, json};
 use webkit2gtk::glib;
 use webkit2gtk::glib::prelude::ToVariant;
 use webkit2gtk::{
-    CookieManagerExt, LoadEvent, PermissionRequestExt, Settings, SettingsExt, WebContext, WebView, WebViewExt,
+    CookieManagerExt, LoadEvent, NetworkError, PermissionRequestExt, Settings, SettingsExt, WebContext, WebView, WebViewExt,
     WebsiteDataManager, WebsiteDataManagerExt,
 };
 
@@ -34,10 +38,20 @@ const SELF_LIMIT_S: u32 = 25;
 /// (research-free 2.3); the real value is measured in T3. Tokens are minted per playback anyway.
 const TTL_S: u64 = 21600;
 const MAX_INPUT: u64 = 1 << 20;
+/// After "Load request cancelled" the helper waits this long for the next load of the same view.
+const CANCEL_WAIT_S: u32 = 10;
 
 /// The page's WebPoClient object is a property of `window` named `PO_PREFIX` + 22 characters.
 /// Observed on the live page 2026-12-25; when YouTube renames it, change this constant.
 const PO_PREFIX: &str = "havuokmhhs-";
+
+/// Async function body: the page's `INNERTUBE_CONTEXT_CLIENT_VERSION` or an empty string.
+const CLIENT_VERSION_JS: &str = r#"
+try {
+  const v = window.ytcfg && typeof ytcfg.get === 'function' ? ytcfg.get('INNERTUBE_CONTEXT_CLIENT_VERSION') : '';
+  return typeof v === 'string' ? v : '';
+} catch (e) { return ''; }
+"#;
 
 /// JS function declaration: returns `{ wpc, candidates }`. Only names starting with `prefix` are
 /// read (other getters are not touched). `candidates` is the count of such names, never the names.
@@ -202,8 +216,176 @@ impl Done {
     }
 }
 
+/// What to do after a load event.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Keep waiting for the next event.
+    Wait,
+    /// The page is loaded.
+    Ready,
+    /// Stop with `load_failed`.
+    Fail,
+}
+
+/// Follows the loads of one view. A load that ends in "Load request cancelled" is not the end:
+/// when the page redirects itself, the new navigation cancels the old one. Then the helper waits
+/// for the next load to commit and finish (with a time limit). Any other error ends the run.
+#[derive(Default)]
+struct LoadTracker {
+    waiting: bool,
+    committed: bool,
+}
+
+impl LoadTracker {
+    fn failed(&mut self, cancelled: bool) -> Step {
+        if cancelled {
+            self.waiting = true;
+            self.committed = false;
+            Step::Wait
+        } else {
+            Step::Fail
+        }
+    }
+
+    fn committed(&mut self) {
+        if self.waiting {
+            self.committed = true;
+        }
+    }
+
+    /// A `Finished` before the next load commits belongs to the cancelled load.
+    fn finished(&mut self) -> Step {
+        if self.waiting && !self.committed {
+            return Step::Wait;
+        }
+        self.waiting = false;
+        Step::Ready
+    }
+
+    fn timeout(&self) -> Step {
+        if self.waiting { Step::Fail } else { Step::Wait }
+    }
+}
+
+/// Connects the load signals of `view`. `on_ready` runs once, when the page has loaded.
+fn watch_load(view: &WebView, done: &Rc<Done>, on_ready: impl Fn(&WebView) + 'static) {
+    let tracker = Rc::new(std::cell::RefCell::new(LoadTracker::default()));
+    let dead = Rc::new(Cell::new(false));
+    {
+        let (done, tracker, dead) = (done.clone(), tracker.clone(), dead.clone());
+        view.connect_load_failed(move |_, _, _, err| {
+            let cancelled = err.matches(NetworkError::Cancelled);
+            let was_waiting = tracker.borrow().waiting;
+            match tracker.borrow_mut().failed(cancelled) {
+                Step::Wait => {
+                    log(&format!("load cancelled; waiting up to {CANCEL_WAIT_S} s for the next load"));
+                    if !was_waiting {
+                        let (done, tracker, dead) = (done.clone(), tracker.clone(), dead.clone());
+                        glib::timeout_add_seconds_local(CANCEL_WAIT_S, move || {
+                            if !dead.get() && tracker.borrow().timeout() == Step::Fail {
+                                dead.set(true);
+                                log("no next load after cancel");
+                                done.error("load_failed");
+                            }
+                            glib::ControlFlow::Break
+                        });
+                    }
+                }
+                _ => {
+                    dead.set(true);
+                    log(&format!("load failed: {err}"));
+                    done.error("load_failed");
+                }
+            }
+            true
+        });
+    }
+    let started = Cell::new(false);
+    view.connect_load_changed(move |view, ev| {
+        if dead.get() {
+            return;
+        }
+        match ev {
+            LoadEvent::Committed => tracker.borrow_mut().committed(),
+            LoadEvent::Finished => {
+                let was_waiting = tracker.borrow().waiting;
+                if tracker.borrow_mut().finished() == Step::Ready && !started.replace(true) {
+                    if was_waiting {
+                        log("next load finished after cancel");
+                    }
+                    on_ready(view);
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// `--client-info`: load the page once and print the User-Agent and `clientVersion`.
+fn run_client_info() -> ! {
+    if gtk::init().is_err() {
+        log("error: gtk_init_failed");
+        println!("{}", json!({ "error": "gtk_init_failed" }));
+        std::process::exit(1);
+    }
+    let done = Rc::new(Done { written: Cell::new(false), ok: Cell::new(false) });
+    let data = WebsiteDataManager::new_ephemeral();
+    let context = WebContext::with_website_data_manager(&data);
+    let settings = Settings::new();
+    settings.set_enable_media(false);
+    settings.set_enable_mediasource(false);
+    settings.set_media_playback_requires_user_gesture(true);
+    let view = WebView::builder().web_context(&context).settings(&settings).build();
+    let user_agent = settings.user_agent().map(|u| u.to_string()).unwrap_or_default();
+    log(&format!("client-info: ephemeral={} user_agent len={}", data.is_ephemeral(), user_agent.len()));
+    view.connect_permission_request(|_, req| {
+        req.deny();
+        true
+    });
+    {
+        let done = done.clone();
+        watch_load(&view, &done.clone(), move |view| {
+            log("page loaded; reading ytcfg");
+            let (done, user_agent) = (done.clone(), user_agent.clone());
+            run_script(view, CLIENT_VERSION_JS, &[], move |res| match res {
+                Ok(v) => on_client_info(&done, &v.to_str(), &user_agent),
+                Err(e) => {
+                    log(&format!("script error: {e}"));
+                    done.error("js_error");
+                }
+            });
+        });
+    }
+    {
+        let done = done.clone();
+        glib::timeout_add_seconds_local(SELF_LIMIT_S, move || {
+            done.error("timeout");
+            glib::ControlFlow::Break
+        });
+    }
+    log(&format!("loading {DEFAULT_URL}"));
+    view.load_uri(DEFAULT_URL);
+    gtk::main();
+    drop(view);
+    std::process::exit(if done.ok.get() { 0 } else { 1 });
+}
+
+/// The reply of [`CLIENT_VERSION_JS`] is the value or an empty string. The value is logged as
+/// length and prefix only.
+fn on_client_info(done: &Done, version: &str, user_agent: &str) {
+    if user_agent.is_empty() {
+        return done.error("user_agent_unavailable");
+    }
+    let mut out = json!({ "user_agent": user_agent });
+    if !version.is_empty() {
+        out["client_version"] = json!(version);
+    }
+    log(&format!("client_info: client_version len={} prefix={:?}", version.len(), version.chars().take(3).collect::<String>()));
+    done.finish(out);
+}
+
 fn usage() -> ! {
-    eprintln!("usage: omniplay-ytbg [--url <start URL, for tests>] < input.json\n       omniplay-ytbg --user-agent");
+    eprintln!("usage: omniplay-ytbg [--url <start URL, for tests>] < input.json\n       omniplay-ytbg --user-agent\n       omniplay-ytbg --client-info");
     std::process::exit(2);
 }
 
@@ -234,6 +416,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--url" => url = args.next().unwrap_or_else(|| usage()),
+            "--client-info" if std::env::args().len() == 2 => run_client_info(),
             "--user-agent" if std::env::args().len() == 2 => print_user_agent(),
             _ => usage(),
         }
@@ -276,27 +459,11 @@ fn main() {
         true
     });
 
-    let failed = Rc::new(Cell::new(false));
     {
         let done = done.clone();
-        let failed = failed.clone();
-        view.connect_load_failed(move |_, _, _, err| {
-            failed.set(true);
-            log(&format!("load failed: {err}"));
-            done.error("load_failed");
-            true
-        });
-    }
-    {
-        let done = done.clone();
-        let failed = failed.clone();
         let bindings = Value::from(input.content_bindings.clone()).to_string();
         let user_agent = user_agent.clone();
-        let started = Cell::new(false);
-        view.connect_load_changed(move |view, ev| {
-            if ev != LoadEvent::Finished || failed.get() || started.replace(true) {
-                return;
-            }
+        watch_load(&view, &done.clone(), move |view| {
             log("page loaded; asking WebPoClient");
             let done = done.clone();
             let user_agent = user_agent.clone();
@@ -412,6 +579,34 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_tracker_cancel_then_finish_is_ready() {
+        let mut t = LoadTracker::default();
+        // A plain load.
+        assert_eq!(t.finished(), Step::Ready);
+        // Cancelled, the old load's Finished comes first, then the new load commits and finishes.
+        let mut t = LoadTracker::default();
+        assert_eq!(t.failed(true), Step::Wait);
+        assert_eq!(t.finished(), Step::Wait);
+        t.committed();
+        assert_eq!(t.finished(), Step::Ready);
+        assert_eq!(t.timeout(), Step::Wait, "nothing left to time out");
+    }
+
+    #[test]
+    fn load_tracker_cancel_then_timeout_or_other_error_fails() {
+        let mut t = LoadTracker::default();
+        assert_eq!(t.failed(true), Step::Wait);
+        assert_eq!(t.timeout(), Step::Fail);
+        // Another cancel while waiting keeps waiting and forgets the old commit.
+        t.committed();
+        assert_eq!(t.failed(true), Step::Wait);
+        assert_eq!(t.finished(), Step::Wait);
+        // Any other error, also after a cancel.
+        assert_eq!(t.failed(false), Step::Fail);
+        assert_eq!(LoadTracker::default().failed(false), Step::Fail);
+    }
 
     /// Loads about:blank (no network), runs `source` with `params`, returns the JS number result.
     fn run_blank(source: &str, params: &[(&str, &str)]) -> Result<i32, String> {

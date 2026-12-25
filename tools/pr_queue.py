@@ -91,11 +91,11 @@ def last_verdict(pr):
 
 
 def ready_to_merge(prs):
-    """PRs ready for platform-merge: open, not draft, last verdict PASS for the current head, CI of the head passed."""
+    """PRs ready for platform-merge: open, not draft, no merge:hold label, last verdict PASS for the current head, CI of the head passed."""
     out = []
     for pr in prs:
         verdict, head = last_verdict(pr)
-        if pr.get("isDraft") or verdict != "PASS" or head != pr.get("headRefOid") or ci_passed_at(pr) is None:
+        if "merge:hold" in label_names(pr) or pr.get("isDraft") or verdict != "PASS" or head != pr.get("headRefOid") or ci_passed_at(pr) is None:
             continue
         out.append((pr["number"], pr["headRefOid"][:9]))
     return sorted(out)

@@ -452,9 +452,58 @@ pub fn right_lists(d: &DetailsState) -> [&[String]; 3] {
 /// The right column lists this many of the cast (REQ-UX-080).
 pub const CAST_SHOWN: usize = 3;
 
-/// The cast line ends with 更多: there are more than `CAST_SHOWN` (REQ-UX-080).
+/// A line of the right column has 更多: there are more than `CAST_SHOWN` names in the cast
+/// (REQ-UX-080) or in a shown credit group (UX-DETAIL-DSN).
 pub fn cast_more(d: &DetailsState) -> bool {
-    right_lists(d)[0].len() > CAST_SHOWN
+    right_lists(d)[0].len() > CAST_SHOWN || credit_groups(d).iter().take(GROUPS_SHOWN).any(|g| g.names.len() > CAST_SHOWN)
+}
+
+/// The right column has at most this many credit groups (UX-DETAIL-DSN, lead decision 196).
+pub const GROUPS_SHOWN: usize = 2;
+
+/// The credit groups of the page (Disney+). Empty: the page uses the cast.
+fn credit_groups(d: &DetailsState) -> &[crate::catalog::CreditGroup] {
+    d.data.as_ref().map_or(&[], |x| &x.extra.credit_groups[..])
+}
+
+/// A line of names of the right column or of "關於": `head` with its colon, the names, and
+/// whether 更多 follows them.
+struct NameLine {
+    /// For the layout log: `head` without the colon.
+    label: String,
+    head: String,
+    names: Vec<Linked>,
+    kind: LinkKind,
+    more: bool,
+}
+
+impl NameLine {
+    fn new(label: &str, names: &[Linked], kind: LinkKind) -> NameLine {
+        NameLine { label: label.to_string(), head: format!("{label}："), names: names.to_vec(), kind, more: false }
+    }
+
+    /// The first `shown` names of a credit group, not links.
+    fn group(g: &crate::catalog::CreditGroup, shown: usize) -> NameLine {
+        let names = g.names.iter().take(shown).map(|n| Linked { name: n.clone(), id: None }).collect();
+        let label = g.heading.trim_end_matches([':', '：']).to_string();
+        NameLine { label, head: g.heading.clone(), names, kind: LinkKind::Person, more: g.names.len() > shown }
+    }
+}
+
+/// The lines of the right column as drawn: the credit groups, then the lines of `right_lines`.
+fn right_column(d: &DetailsState) -> Vec<NameLine> {
+    let sets = link_sets(d);
+    let mut out: Vec<NameLine> = credit_groups(d).iter().take(GROUPS_SHOWN).map(|g| NameLine::group(g, CAST_SHOWN)).collect();
+    for (label, _) in right_lines(d) {
+        // The names of the line as links (UX-DETAIL-LINKS, REQ-UX-087): the first `CAST_SHOWN`
+        // of the cast, all genres, all traits.
+        out.push(match label {
+            "演員" => NameLine { more: sets.cast.len() > CAST_SHOWN, ..NameLine::new(label, &sets.cast[..sets.cast.len().min(CAST_SHOWN)], LinkKind::Person) },
+            "類型" => NameLine::new(label, &sets.genres, LinkKind::Genre),
+            _ => NameLine::new(label, &sets.traits, LinkKind::Mood),
+        });
+    }
+    out
 }
 
 /// The names of the page with their ids (UX-DETAIL-LINKS, REQ-UX-087): the names of
@@ -677,8 +726,14 @@ impl Model {
         stops.extend(cast_more(d).then_some(Stop::More));
         stops.extend((cast_links..right_links).map(Stop::Link));
         stops.extend(season_menu(d).then_some(Stop::Season));
-        stops.extend((0..d.trailers.len()).map(Stop::Trailer));
-        stops.extend([Cards::Collection, Cards::Similar].into_iter().filter(|&c| card_count(d, c) > 0).map(Stop::Card));
+        let cards = [Cards::Collection, Cards::Similar].into_iter().filter(|&c| card_count(d, c) > 0).map(Stop::Card);
+        let trailers = (0..d.trailers.len()).map(Stop::Trailer);
+        // Reading order: Disney+ has the cards above the trailers (`similar_first`).
+        if similar_first(d) {
+            stops.extend(cards.chain(trailers));
+        } else {
+            stops.extend(trailers.chain(cards));
+        }
         stops.extend((right_links..all_links).map(Stop::Link));
         let from = match d.card_focus {
             Some((c, _)) => Stop::Card(c),
@@ -1332,14 +1387,13 @@ fn tail_rect(g: &egui::Galley, n: usize, font: f32) -> Option<Rect> {
     r
 }
 
-/// A line of names of the page, `label：a, b, c` (UX-DETAIL-LINKS, REQ-UX-087): the layout job,
-/// and for each name with an id its place in the text (character range) and its link. The
-/// label is grey, the names white, `, ` between them, as the right column always was.
-fn names_job(label: &str, names: &[Linked], kind: LinkKind, font: f32, label_color: Color32) -> (egui::text::LayoutJob, Vec<LinkSpot>) {
+/// A line of names of the page, `head` (the label with its colon) then `a, b, c`
+/// (UX-DETAIL-LINKS, REQ-UX-087): the layout job, and for each name with an id its place in the
+/// text (character range) and its link. The label is grey, the names white, `, ` between them, as the right column always was.
+fn names_job(head: &str, names: &[Linked], kind: LinkKind, font: f32, label_color: Color32) -> (egui::text::LayoutJob, Vec<LinkSpot>) {
     let mut job = egui::text::LayoutJob::default();
-    let head = format!("{label}：");
     let mut at = head.chars().count();
-    job.append(&head, 0.0, egui::TextFormat::simple(FontId::proportional(font), label_color));
+    job.append(head, 0.0, egui::TextFormat::simple(FontId::proportional(font), label_color));
     let mut spots = Vec::new();
     for (i, n) in names.iter().enumerate() {
         if i > 0 {
@@ -1841,22 +1895,14 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
     let rx = left + left_w + COL_GAP;
     let rw = (panel.right() - MARGIN - rx).max(80.0);
     let mut ry = body.top() + 16.0;
-    let right = right_lines(d);
-    let sets = link_sets(d);
+    let right = right_column(d);
     let mut more = "-".to_string();
     let mut link_parts = Vec::new();
-    for (label, values) in &right {
-        // The names of the line as links (UX-DETAIL-LINKS, REQ-UX-087): the first `CAST_SHOWN`
-        // of the cast, all genres, all traits.
-        let (names, kind) = match *label {
-            "演員" => (&sets.cast[..sets.cast.len().min(CAST_SHOWN)], LinkKind::Person),
-            "類型" => (&sets.genres[..], LinkKind::Genre),
-            _ => (&sets.traits[..], LinkKind::Mood),
-        };
-        let (mut job, spots) = names_job(label, names, kind, FONT_RIGHT, DIM);
-        debug_assert_eq!(values.chars().count(), names.iter().map(|n| n.name.chars().count()).sum::<usize>() + 2 * names.len().saturating_sub(1));
-        // 更多 after the first 3 of the cast (REQ-UX-080): white, italic, a link.
-        let link = *label == "演員" && cast_more(d);
+    let mut more_lines = 0usize;
+    for line in &right {
+        let (mut job, spots) = names_job(&line.head, &line.names, line.kind, FONT_RIGHT, DIM);
+        // 更多 after the first 3 names (REQ-UX-080): white, italic, a link.
+        let link = line.more;
         if link {
             job.append(", ", 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
             job.append("更多", 0.0, egui::TextFormat { font_id: FontId::proportional(FONT_RIGHT), color: Color32::WHITE, italics: true, ..Default::default() });
@@ -1868,24 +1914,29 @@ fn content(ui: &mut egui::Ui, panel: Rect, top: f32, pg: &Page, tex: &mut dyn Fn
         p.galley(origin, g.clone(), Color32::WHITE);
         place_links(ui, origin, &g, &spots, d, top, "right", drag, &mut hit, &mut rings, &mut link_parts);
         if let Some(r) = link.then(|| tail_rect(&g, 2, FONT_RIGHT)).flatten().map(|r| r.translate(origin.to_vec2())) {
-            let resp = ui.interact(r, egui::Id::unique("details-more"), Sense::click());
+            let first = more_lines == 0;
+            more_lines += 1;
+            let id = if first { egui::Id::unique("details-more") } else { egui::Id::unique(("details-more", more_lines)) };
+            let resp = ui.interact(r, id, Sense::click());
             if resp.clicked() {
                 hit = Some(Hit::More);
             }
             if resp.hovered() {
                 p.hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
             }
-            if d.more_focus {
+            if d.more_focus && first {
                 p.rect_stroke(r.expand(FOCUS_GAP), MORE_RING_RADIUS, Stroke::new(FOCUS_W, FOCUS), StrokeKind::Outside);
                 rings.push(FocusRing { element: "more", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(MORE_RING_RADIUS) });
             }
-            fit.more = Some((r.top() - top, r.bottom() - top));
-            more = format!("{}:{}", rect_text(r), if d.more_focus { "focus" } else if resp.hovered() { "hover" } else { "-" });
+            if first {
+                fit.more = Some((r.top() - top, r.bottom() - top));
+                more = format!("{}:{}", rect_text(r), if d.more_focus { "focus" } else if resp.hovered() { "hover" } else { "-" });
+            }
         }
         ry += g.size().y + RIGHT_LINE_GAP;
     }
     let info_bottom = left_bottom.max(ry - RIGHT_LINE_GAP);
-    names.push(format!("episode={} right={}", if pg.episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
+    names.push(format!("episode={} right={}", if pg.episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|l| l.label.as_str()).collect::<Vec<_>>().join(",") }));
     layout.extend(names);
     layout.push(format!("more={more}"));
     layout.push(format!("links_right={}", if link_parts.is_empty() { "-".to_string() } else { link_parts.join(";") }));
@@ -2075,6 +2126,44 @@ fn draw_season_menu(ui: &mut egui::Ui, r: Rect, d: &DetailsState) -> (Option<Hit
     (hit, ring)
 }
 
+/// 類似影片 is above "預告及更多資訊": the Disney+ order (UX-DETAIL-DSN).
+fn similar_first(d: &DetailsState) -> bool {
+    d.key.service == crate::service::ServiceId::Disney
+}
+
+/// The "預告及更多資訊" section from `y`; returns its height, 0 without trailers.
+#[allow(clippy::too_many_arguments)]
+fn trailer_section(
+    ui: &mut egui::Ui,
+    panel: Rect,
+    left: f32,
+    top: f32,
+    y: f32,
+    width: f32,
+    d: &DetailsState,
+    tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>,
+    drag: &mut EpDrag,
+    fit: &mut PageFit,
+    hit: &mut Option<Hit>,
+    rings: &mut Vec<FocusRing>,
+) -> f32 {
+    if d.trailers.is_empty() {
+        return 0.0;
+    }
+    let at = d.trailer_at.min(d.trailers.len() - 1);
+    let (rects, clicked) = draw_trailers(ui, panel, left, y, width, d, d.trailer_focus.then_some(at), tex);
+    let r = rects[at];
+    if d.trailer_focus {
+        rings.push(FocusRing { element: "trailer", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(RADIUS_STILL + FOCUS_GAP) });
+    }
+    drag.trailer = Some(r);
+    fit.trailer = Some((r.top() - top, r.bottom() - top));
+    if let Some(i) = clicked {
+        *hit = Some(Hit::Trailer(i));
+    }
+    trailer_section_h(d.trailers.len(), width)
+}
+
 /// The sections under the episodes (under the info area of a movie) from `y`, the content top
 /// at `top` (design 4.3). Returns the content bottom. A new section (similar titles, ...) goes
 /// here: it adds its height, in the same scroll range.
@@ -2094,19 +2183,10 @@ fn below(
     layout: &mut Vec<String>,
 ) -> f32 {
     let width = panel.right() - MARGIN - left;
-    if !d.trailers.is_empty() {
-        let at = d.trailer_at.min(d.trailers.len() - 1);
-        let (rects, clicked) = draw_trailers(ui, panel, left, y, width, d, d.trailer_focus.then_some(at), tex);
-        let r = rects[at];
-        if d.trailer_focus {
-            rings.push(FocusRing { element: "trailer", outer: r.expand(FOCUS_GAP + FOCUS_W), radius: Some(RADIUS_STILL + FOCUS_GAP) });
-        }
-        drag.trailer = Some(r);
-        fit.trailer = Some((r.top() - top, r.bottom() - top));
-        if let Some(i) = clicked {
-            *hit = Some(Hit::Trailer(i));
-        }
-        y += trailer_section_h(d.trailers.len(), width);
+    // Disney+ has 類似影片 above the trailers (UX-DETAIL-DSN, REQ-UX-094); Netflix below them.
+    let similar_first = similar_first(d);
+    if !similar_first {
+        y += trailer_section(ui, panel, left, top, y, width, d, tex, drag, fit, hit, rings);
     }
     // 選集 (UX-DETAIL-COLLECTION, REQ-UX-081): a movie's series, the cards of 類似影片.
     let (series, cards) = collection(d).map_or(("", &[][..]), |c| (c.name.as_str(), &c.cards[..]));
@@ -2133,6 +2213,9 @@ fn below(
     rings.extend(s.ring.map(|outer| FocusRing { element: Cards::Similar.name(), outer, radius: Some(RADIUS_CARD_FOCUS) }));
     layout.push(s.layout);
     y += s.height;
+    if similar_first {
+        y += trailer_section(ui, panel, left, top, y, width, d, tex, drag, fit, hit, rings);
+    }
     // 關於《片名》 (REQ-UX-080): the last section, the whole cast.
     y += draw_about(ui, panel, left, top, y, width, d, drag, hit, rings, fit, layout);
     y + PAGE_BOTTOM
@@ -2147,10 +2230,10 @@ fn below(
 fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width: f32, d: &DetailsState, drag: &mut EpDrag, hit: &mut Option<Hit>, rings: &mut Vec<FocusRing>, fit: &mut PageFit, layout: &mut Vec<String>) -> f32 {
     let sets = link_sets(d);
     let traits = if d.data.as_ref().is_some_and(|x| x.kind == Kind::Show) { "節目性質" } else { "電影性質" };
-    let lines: Vec<(&str, &[Linked], LinkKind)> = [("導演", &sets.directors[..], LinkKind::Person), ("編劇", &sets.writers[..], LinkKind::Person), ("演員", &sets.cast[..], LinkKind::Person), ("類型", &sets.genres[..], LinkKind::Genre), (traits, &sets.traits[..], LinkKind::Mood)]
-        .into_iter()
-        .filter(|(_, v, _)| !v.is_empty())
-        .collect();
+    // UX-DETAIL-DSN: every credit group first (Disney+, which has no 導演, 編劇 or 演員 list).
+    let mut lines: Vec<NameLine> = credit_groups(d).iter().map(|g| NameLine::group(g, g.names.len())).collect();
+    let lists = [("導演", &sets.directors[..], LinkKind::Person), ("編劇", &sets.writers[..], LinkKind::Person), ("演員", &sets.cast[..], LinkKind::Person), ("類型", &sets.genres[..], LinkKind::Genre), (traits, &sets.traits[..], LinkKind::Mood)];
+    lines.extend(lists.into_iter().filter(|(_, v, _)| !v.is_empty()).map(|(l, v, k)| NameLine::new(l, v, k)));
     let Some(x) = d.data.as_ref().filter(|_| !lines.is_empty()) else {
         layout.push("about=-".into());
         return 0.0;
@@ -2163,8 +2246,8 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     p.galley(Pos2::new(left, head + (ABOUT_HEADING_H - g.size().y) / 2.0), g, Color32::WHITE);
     let mut ly = head + ABOUT_HEADING_H + ABOUT_HEADING_GAP;
     let mut parts = Vec::new();
-    for (i, (label, names, kind)) in lines.iter().enumerate() {
-        let (mut job, spots) = names_job(label, names, *kind, ABOUT_FONT_LINE, ABOUT_LABEL);
+    for (i, line) in lines.iter().enumerate() {
+        let (mut job, spots) = names_job(&line.head, &line.names, line.kind, ABOUT_FONT_LINE, ABOUT_LABEL);
         job.wrap.max_width = width.max(80.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         let origin = Pos2::new(left, ly);
@@ -2175,7 +2258,7 @@ fn draw_about(ui: &mut egui::Ui, panel: Rect, left: f32, top: f32, y: f32, width
     let section = Rect::from_min_max(Pos2::new(left, head), Pos2::new(left + width, ly));
     fit.about = Some(head - top);
     layout.push(format!("about={}:cast={}", rect_text(section), sets.cast.len()));
-    layout.push(format!("about_lines={}", lines.iter().map(|(l, v, _)| format!("{l}:{}", v.len())).collect::<Vec<_>>().join(",")));
+    layout.push(format!("about_lines={}", lines.iter().map(|l| format!("{}:{}", l.label, l.names.len())).collect::<Vec<_>>().join(",")));
     layout.push(format!("links_about={}", if parts.is_empty() { "-".to_string() } else { parts.join(";") }));
     ly - y
 }
@@ -3429,6 +3512,59 @@ mod tests {
         assert_eq!(info_lines(&x), [vec![], vec![]]);
     }
 
+    /// UX-DETAIL-DSN (REQ-UX-092, 095): the Disney+ right column is one line for each of the
+    /// first 2 credit groups, then the genres; 更多 only after a group with more than 3 names; no
+    /// credits and no genres: no right column. No 我的清單.
+    #[test]
+    fn disney_credit_groups() {
+        let f = no_delay(FakeSource::load_disney(&fixtures()).unwrap().unwrap());
+        let (mut m, t) = ready(&f, ServiceId::Disney);
+        // Movie `n` of the Disney+ fake, from its home rows.
+        let open_on = |m: &mut Model, f: &FakeSource, n: u32, t: Instant| {
+            let id = format!("entity-00000000-0000-4000-8000-{n:012}");
+            let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|x| x.id == id).unwrap().clone();
+            m.open_details(ServiceId::Disney, item, t);
+            settle(m, f, t);
+        };
+        let lines = |m: &Model| right_column(m.details.as_ref().unwrap()).into_iter().map(|l| (l.head, l.names.len(), l.more)).collect::<Vec<_>>();
+        let line = |head: &str, n: usize, more: bool| (head.to_string(), n, more);
+        open_on(&mut m, &f, 1, t);
+        assert_eq!(lines(&m), [line("主演：", 3, true), line("導演：", 1, false), line("類型：", 2, false)]);
+        let d = m.details.as_ref().unwrap();
+        assert!(cast_more(d) && page_links(d).is_empty(), "the names are not links");
+        let key = d.key.clone();
+        assert!(m.list_button(&key).is_none());
+        // A third group: still 2 lines in the right column.
+        let x = m.details.as_mut().unwrap().data.as_mut().unwrap();
+        x.extra.credit_groups.push(crate::catalog::CreditGroup { heading: "製作：".into(), names: vec!["甲".into()] });
+        assert_eq!(lines(&m).len(), 3);
+        assert_eq!(credit_groups(m.details.as_ref().unwrap()).len(), 3);
+        m.back(t);
+        open_on(&mut m, &f, 2, t);
+        assert_eq!(lines(&m), [line("主演：", 2, false)]);
+        assert!(!cast_more(m.details.as_ref().unwrap()));
+        m.back(t);
+        open_on(&mut m, &f, 4, t);
+        assert!(lines(&m).is_empty());
+        assert_eq!(m.details.as_ref().unwrap().data.as_ref().unwrap().year, None);
+    }
+
+    /// UX-DETAIL-DSN (REQ-UX-094): on Disney+, 類似影片 is above the trailer section.
+    #[test]
+    fn disney_similar_above_trailers() {
+        let f = no_delay(FakeSource::load_disney(&fixtures()).unwrap().unwrap());
+        let (mut m, t) = ready(&f, ServiceId::Disney);
+        let id = "entity-00000000-0000-4000-8000-000000000003";
+        let item = m.home.rows.iter().flat_map(|r| &r.row.items).find(|x| x.id == id).unwrap().clone();
+        m.open_details(ServiceId::Disney, item, t);
+        settle(&mut m, &f, t);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut m, Vec::new(), t);
+        let texts = frame(&ctx, &mut m, Vec::new(), t);
+        let y = |s: &str| texts.iter().find(|(x, _)| x == s).map(|(_, r)| r.top()).unwrap_or_else(|| panic!("no {s}"));
+        assert!(y("類似影片") < y("預告及更多資訊"));
+    }
+
     /// REQ-UX-079: the row order, a button the service lacks leaves no space, the focus order.
     #[test]
     fn button_row() {
@@ -4471,7 +4607,7 @@ mod tests {
     #[test]
     fn names_line_spots() {
         let names = [linked("甲乙丙", Some(11)), linked("丁戊", None), linked("己庚辛壬", Some(13))];
-        let (job, spots) = names_job("演員", &names, LinkKind::Person, 15.0, DIM);
+        let (job, spots) = names_job("演員：", &names, LinkKind::Person, 15.0, DIM);
         assert_eq!(job.text, "演員：甲乙丙, 丁戊, 己庚辛壬");
         let chars: Vec<char> = job.text.chars().collect();
         let spans: Vec<(String, PageLink)> = spots.iter().map(|s| (chars[s.range.0..s.range.1].iter().collect(), s.link)).collect();

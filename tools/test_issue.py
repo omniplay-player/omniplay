@@ -435,6 +435,16 @@ class MergeCi(unittest.TestCase):
             self.assertIn(w, result[1])
         self.assertFalse(any(c[0] == "git" and "fetch" in c for c in self.calls), "no test merge after a refusal")
 
+    def test_merge_hold_label_is_refused(self):
+        old = self.fake
+        def held(cmd, cwd=None, check=True, inp=None):
+            if cmd[0] == "gh" and "headRefName,state,closingIssuesReferences" in " ".join(cmd):
+                return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": [],
+                                   "labels": [{"name": "merge:hold"}]})
+            return old(cmd, cwd, check, inp)
+        issue.run = held
+        self.assert_refused(self.merge([self.check("linux", "COMPLETED", "SUCCESS")]), "merge:hold")
+
     def test_pass_goes_on_to_test_merge(self):
         # A failing windows check does not count.
         self.assertEqual(self.merge([self.check("windows", "COMPLETED", "FAILURE"),

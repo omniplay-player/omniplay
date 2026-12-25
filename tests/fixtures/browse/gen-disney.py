@@ -67,6 +67,25 @@ home = {
     ]
 }
 
+# UX-DETAIL-DSN (REQ-UX-092, 094): the details page fields. Movie 1 and show 3 have all of them,
+# movie 2 has only 2 credit names (no 更多), movie 4 has no year.
+by_id = {t["id"]: t for t in titles}
+for n in (1, 3):
+    by_id[eid(n)].update({
+        "credits": [
+            {"heading": "主演：", "names": ["林測試", "陳範例", "王假名", "李虛構", "張樣本"]},
+            {"heading": "導演：", "names": ["趙示意"]},
+        ],
+        "genres": ["測試類型一", "測試類型二"],
+        "maturity_reason": "虛構的分級原因",
+        "similars": [eid(k) for k in (5, 6, 7, 8, 9, 10)],
+    })
+by_id[eid(3)]["kind_text"] = "2 季"
+# A trailer too, so the order of 類似影片 and the trailer section shows.
+by_id[eid(3)]["trailer"] = {"id": "fake-trailer-resource-0003", "content": "encrypted", "title": "預告"}
+by_id[eid(2)]["credits"] = [{"heading": "主演：", "names": ["林測試", "陳範例"]}]
+del by_id[eid(4)]["year"]
+
 for name, data in (("disney-titles.json", {"titles": titles}), ("disney-home.json", home)):
     with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)

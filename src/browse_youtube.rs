@@ -126,32 +126,31 @@ pub trait YtSource: Send + Sync {
 pub struct RealYt {
     cookie_file: PathBuf,
     helper: PathBuf,
-    client_version: Option<String>,
     cur: Mutex<Option<(String, Arc<yc::Catalog>)>>,
 }
 
 impl RealYt {
-    /// `clientVersion` has no source yet (Y-CLIENT-INFO): the pages say 服務協定改變 and send no
-    /// request. It is never taken from the environment (it is part of the identity, REQ-YT-020).
+    /// `clientVersion` and the User-Agent come from the helper's `--client-info` (Y-CLIENT-INFO).
+    /// A page without a `clientVersion` says 服務協定改變 and sends no request. The value is never
+    /// taken from the environment (it is part of the identity, REQ-YT-020).
     pub fn production() -> RealYt {
-        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), client_version: None, cur: Mutex::new(None) }
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None) }
     }
 
-    /// For tests: the files and the version are given.
-    pub fn with(cookie_file: PathBuf, helper: PathBuf, client_version: Option<String>) -> RealYt {
-        RealYt { cookie_file, helper, client_version, cur: Mutex::new(None) }
+    /// For tests: the files are given.
+    pub fn with(cookie_file: PathBuf, helper: PathBuf) -> RealYt {
+        RealYt { cookie_file, helper, cur: Mutex::new(None) }
     }
 
     fn catalog(&self) -> Res<Arc<yc::Catalog>> {
         let cookie = std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or(Error::NotLoggedIn)?;
-        let version = self.client_version.clone().ok_or_else(|| Error::ProtocolChanged("clientVersion".into()))?;
         let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, cat)) = cur.as_ref()
             && *c == cookie
         {
             return Ok(cat.clone());
         }
-        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), client_version: version, helper: self.helper.clone(), cookie: Some(cookie.clone()) };
+        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), helper: self.helper.clone(), cookie: Some(cookie.clone()) };
         let cat = Arc::new(yc::Catalog::new(cfg));
         *cur = Some((cookie, cat.clone()));
         Ok(cat)
@@ -1522,17 +1521,14 @@ mod tests {
     fn real_source_states() {
         let dir = tmp("real");
         let missing_helper = dir.join("no-such-helper");
-        let none = RealYt::with(dir.join("no-cookie"), missing_helper.clone(), Some("1".into()));
+        let none = RealYt::with(dir.join("no-cookie"), missing_helper.clone());
         assert_eq!(none.home().unwrap_err(), Error::NotLoggedIn);
         assert_eq!(none.playlists().unwrap_err(), Error::NotLoggedIn);
         assert_eq!(none.search("x").unwrap_err(), Error::NotLoggedIn);
         let cookie = dir.join("cookies.txt");
         std::fs::write(&cookie, "SID=x\n").unwrap();
-        let no_helper = RealYt::with(cookie.clone(), missing_helper, Some("1".into()));
+        let no_helper = RealYt::with(cookie.clone(), missing_helper);
         assert_eq!(no_helper.home().unwrap_err(), Error::NotInstalled);
-        // No `clientVersion` yet: the protocol is not known.
-        let no_version = RealYt::with(cookie, dir.join("h"), None);
-        assert_eq!(no_version.home().unwrap_err(), Error::ProtocolChanged("clientVersion".into()));
         assert_eq!(Fail::of(&Error::Http(500)), Fail::Network);
         let _ = std::fs::remove_dir_all(&dir);
     }

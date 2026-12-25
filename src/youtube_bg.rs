@@ -10,6 +10,10 @@
 //!   or `{"error":"<kind>"}`.
 //! - `--user-agent`: no stdin, no network. Prints the engine's default User-Agent as one line of
 //!   plain text and exits (REQ-YT-047). See [`user_agent`].
+//! - `--client-info`: no stdin, no cookie. Loads `www.youtube.com` once and prints one JSON
+//!   line `{"user_agent":"...","client_version":"..."}` (`client_version` from the page's
+//!   `ytcfg` `INNERTUBE_CONTEXT_CLIENT_VERSION`; absent when the page has none), or
+//!   `{"error":"<kind>"}` (Y-CLIENT-INFO, REQ-YT-020). See [`client_info`].
 //!
 //! The player never links WebKit: the engine lives only in the helper process.
 //! Logs carry cookie names and count, token length and `ttl_s`, never values.
@@ -241,6 +245,76 @@ pub fn user_agent_with(cfg: &Config) -> Result<String, Error> {
     Ok(ua.to_string())
 }
 
+/// What `--client-info` reads from the web page: the engine's User-Agent and the page's
+/// `clientVersion`. `client_version` is `None` when the page did not carry one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClientInfo {
+    pub user_agent: String,
+    pub client_version: Option<String>,
+}
+
+/// `Debug` shows lengths only.
+impl std::fmt::Debug for ClientInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ClientInfo {{ user_agent: <{} bytes>, client_version: {:?} }}",
+            self.user_agent.len(),
+            self.client_version.as_ref().map(String::len)
+        )
+    }
+}
+
+/// The page identity, from `omniplay-ytbg --client-info`. The helper loads the page once and
+/// reads no stdin and no cookie.
+pub fn client_info() -> Result<ClientInfo, Error> {
+    client_info_with(&Config::default())
+}
+
+/// [`client_info`] with an explicit helper. `cfg.args` gets `--client-info` added.
+pub fn client_info_with(cfg: &Config) -> Result<ClientInfo, Error> {
+    let mut c = Config { program: cfg.program.clone(), args: cfg.args.clone(), ..*cfg };
+    c.args.push("--client-info".into());
+    c.log_start();
+    let (line, success) = run_helper_status(&c, None)?;
+    let info = parse_client_info(&line)?;
+    if !success {
+        return Err(Error::BadOutput);
+    }
+    (c.log)(&format!(
+        "client_info user_agent len={} client_version len={:?} prefix={:?}",
+        info.user_agent.len(),
+        info.client_version.as_ref().map(String::len),
+        info.client_version.as_ref().map(|v| v.chars().take(3).collect::<String>())
+    ));
+    Ok(info)
+}
+
+/// Parses the `--client-info` line: only `user_agent` and `client_version`, or only `error`.
+pub fn parse_client_info(line: &str) -> Result<ClientInfo, Error> {
+    let v: Value = serde_json::from_str(line.trim()).map_err(|_| Error::BadOutput)?;
+    let obj = v.as_object().ok_or(Error::BadOutput)?;
+    if let Some(kind) = obj.get("error") {
+        let kind = kind.as_str().ok_or(Error::BadOutput)?;
+        if obj.len() != 1 {
+            return Err(Error::BadOutput);
+        }
+        return Err(Error::Helper(kind.to_string()));
+    }
+    if obj.keys().any(|k| k != "user_agent" && k != "client_version") {
+        return Err(Error::BadOutput);
+    }
+    let clean = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
+    let user_agent = obj.get("user_agent").and_then(Value::as_str).filter(|s| clean(s)).ok_or(Error::BadOutput)?;
+    let client_version = match obj.get("client_version") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) if clean(s) => Some(s.clone()),
+        Some(_) => return Err(Error::BadOutput),
+    };
+    Ok(ClientInfo { user_agent: user_agent.to_string(), client_version })
+}
+
 impl Config {
     fn log_start(&self) {
         (self.log)(&format!("start {} {}", self.program.display(), self.args.last().map(String::as_str).unwrap_or("")));
@@ -266,8 +340,13 @@ fn input_line(_cookies: &[Cookie], _ids: &[&str]) -> String {
 
 /// Starts the helper, writes `stdin_line` (none: closes stdin at once), and returns the first
 /// stdout line. The helper is stopped at the time limit.
-#[cfg(unix)]
 fn run_helper(cfg: &Config, stdin_line: Option<String>) -> Result<String, Error> {
+    run_helper_status(cfg, stdin_line).map(|(line, _)| line)
+}
+
+/// [`run_helper`] and whether the helper exited with code 0.
+#[cfg(unix)]
+fn run_helper_status(cfg: &Config, stdin_line: Option<String>) -> Result<(String, bool), Error> {
     let log = cfg.log;
     let start = Instant::now();
     let mut child = Command::new(&cfg.program)
@@ -315,12 +394,13 @@ fn run_helper(cfg: &Config, stdin_line: Option<String>) -> Result<String, Error>
         signal_group(&child, libc::SIGTERM);
     }
     log(&format!("helper ended after {} ms", start.elapsed().as_millis()));
-    line.ok_or(Error::Timeout)
+    let success = exited && child.try_wait().ok().flatten().is_some_and(|s| s.success());
+    line.map(|l| (l, success)).ok_or(Error::Timeout)
 }
 
 /// Windows: build only (PUB-REPO). The helper is not started.
 #[cfg(not(unix))]
-fn run_helper(_cfg: &Config, _stdin_line: Option<String>) -> Result<String, Error> {
+fn run_helper_status(_cfg: &Config, _stdin_line: Option<String>) -> Result<(String, bool), Error> {
     Err(Error::Spawn("此平台不支援".into()))
 }
 
@@ -706,6 +786,40 @@ mod tests {
         let c = Config { program: PathBuf::from("/nonexistent/omniplay-ytbg"), log: capture, ..Config::default() };
         assert!(matches!(user_agent_with(&c), Err(Error::Spawn(_))));
         let _ = std::fs::remove_dir_all(&rec);
+    }
+
+    #[test]
+    fn youtube_bg_client_info_mode() {
+        let sh = |script: &str| Config {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script.into(), "fake".into()],
+            timeout: TIMEOUT,
+            kill_grace: KILL_GRACE,
+            log: capture,
+        };
+        let rec = rec_dir("ci");
+        let script = format!(
+            "[ \"$1\" = --client-info ] || exit 9; printf '%s\\n' \"$@\" > '{rec}/argv'; echo '{{\"user_agent\":\"{FAKE_UA}\",\"client_version\":\"2.20260101.00.00\"}}'",
+            rec = rec.display()
+        );
+        let info = client_info_with(&sh(&script)).unwrap();
+        assert_eq!(info.user_agent, FAKE_UA);
+        assert_eq!(info.client_version.as_deref(), Some("2.20260101.00.00"));
+        let argv = std::fs::read_to_string(rec.join("argv")).unwrap();
+        assert_eq!(argv.trim(), "--client-info", "only the mode flag, no cookie or other argument");
+        assert!(!format!("{info:?}").contains("2.2026"), "Debug shows lengths only");
+        let _ = std::fs::remove_dir_all(&rec);
+        // No clientVersion: the info still comes back, with None.
+        let no_cv = format!("echo '{{\"user_agent\":\"{FAKE_UA}\"}}'");
+        assert_eq!(client_info_with(&sh(&no_cv)).unwrap().client_version, None);
+        // Parser rules.
+        for bad in ["", "[1]", "{}", r#"{"user_agent":""}"#, r#"{"user_agent":"u","x":1}"#, r#"{"user_agent":"u","client_version":3}"#, r#"{"user_agent":"u\n","client_version":"1"}"#] {
+            assert_eq!(parse_client_info(bad), Err(Error::BadOutput), "{bad}");
+        }
+        assert_eq!(parse_client_info(r#"{"error":"load_failed"}"#), Err(Error::Helper("load_failed".into())));
+        assert_eq!(parse_client_info(r#"{"user_agent":"u","client_version":""}"#).unwrap().client_version, None);
+        let c = Config { program: PathBuf::from("/nonexistent/omniplay-ytbg"), log: capture, ..Config::default() };
+        assert!(matches!(client_info_with(&c), Err(Error::Spawn(_))));
     }
 
     #[test]

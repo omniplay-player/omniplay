@@ -66,7 +66,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 13 | TD-HOOK-RMDIR | py | — | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | — | Merged（f3040676） | #602 | — |
 | 15 | TD-DSN-TOKEN-SELFWRITE | swe | — | Merged（68ba359d） | #607 | — |
-| 111 | TD-AV1-NITS | swe | `src/engine.rs`、`src/ffdec.rs`、用到 `ffdec::H264` 的檔（只改名稱） | ready（低優先，cargo，從 `origin/main` 開工，#794 已合併）。改到 `engine.rs`，合併前本機跑 regress | #799 | — |
+| 111 | TD-AV1-NITS | swe | `src/engine.rs`、`src/ffdec.rs`、用到 `ffdec::H264` 的檔（只改名稱） | 進行中（低優先，swe-390，cargo，基底 origin/main）。改到 `engine.rs`，合併前本機跑 regress | #799 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。

@@ -931,3 +931,6 @@
 | 2026-12-25 17:19 | nf-review | ~/Projects/netflix-linux-poc/netflix-linux-poc | 69514e80-8fc4-4f35-b6f1-8b3179082a35 | review done |
 | 2026-12-25 17:21 | swe-380 | ~/Projects/netflix-linux-poc/wt/DEF-FLAKY-DSN-WAIT-swe-380/netflix-linux-poc | 725403c2-eee8-4e45-a809-789b2d063813 | PR #795 open |
 | 2026-12-25 17:22 | swe-376 | ~/Projects/netflix-linux-poc/wt/DEF-YT-HOME-EMPTY-swe-376/netflix-linux-poc | f9e9c3e8-2787-4abd-8178-c7d9aae12674 | PR #790 open |
+| 2026-12-25 17:23 | nf-review-2 | ~/Projects/netflix-linux-poc/netflix-linux-poc | 0f362291-5ca5-4d74-b6fd-3be4dca1f19c | review done |
+| 2026-12-25 17:24 | nf-review-4 | ~/Projects/netflix-linux-poc/netflix-linux-poc | 15c7b575-ebf7-47cd-a068-9313458fde50 | review done |
+| 2026-12-25 17:24 | swe-377 | ~/Projects/netflix-linux-poc/wt/Y-FORMATS-swe-377/netflix-linux-poc | 67b55780-ec9d-4702-ac2e-34d7c113390a | PR #794 open |

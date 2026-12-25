@@ -35,6 +35,29 @@ const SELF_LIMIT_S: u32 = 25;
 const TTL_S: u64 = 21600;
 const MAX_INPUT: u64 = 1 << 20;
 
+/// The page's WebPoClient object is a property of `window` named `PO_PREFIX` + 22 characters.
+/// Observed on the live page 2026-12-25; when YouTube renames it, change this constant.
+const PO_PREFIX: &str = "havuokmhhs-";
+
+/// JS function declaration: returns `{ wpc, candidates }`. Only names starting with `prefix` are
+/// read (other getters are not touched). `candidates` is the count of such names, never the names.
+const FIND_WPC_JS: &str = r#"
+function findWpc(w, prefix) {
+  let candidates = 0;
+  let names = [];
+  try { names = Object.getOwnPropertyNames(w); } catch (e) { return { wpc: null, candidates }; }
+  for (const n of names) {
+    if (typeof n !== 'string' || !n.startsWith(prefix)) continue;
+    candidates++;
+    try {
+      const o = w[n];
+      if (o && o.bevasrs && typeof o.bevasrs.wpc === 'function') return { wpc: o.bevasrs.wpc, candidates };
+    } catch (e) {}
+  }
+  return { wpc: null, candidates };
+}
+"#;
+
 /// Runs in the page's main world. Reads `ytcfg` INNERTUBE_CONTEXT and calls the page's own
 /// WebPoClient (same object path as yt-dlp-getpot-wpc). `bindings` is passed as an argument
 /// (a JSON string, GVariant type `s`; WebKit rejects array types), not spliced into the source.
@@ -49,12 +72,14 @@ for (let i = 0; i < 10 && !ctx; i++) {
 }
 if (!ctx || typeof ctx !== 'object') return JSON.stringify({ error: 'ytcfg_unavailable' });
 let wpc = null;
+let candidates = 0;
 for (let i = 0; i < 10 && !wpc; i++) {
-  const o = top['havuokmhhs-0'];
-  wpc = o && o.bevasrs && typeof o.bevasrs.wpc === 'function' ? o.bevasrs.wpc : null;
+  const r = findWpc(top, prefix);
+  wpc = r.wpc;
+  candidates = r.candidates;
   if (!wpc) await sleep(1000);
 }
-if (!wpc) return JSON.stringify({ error: 'web_po_client_unavailable' });
+if (!wpc) return JSON.stringify({ error: 'web_po_client_unavailable', candidates });
 let client = null;
 for (let i = 0; i < 10 && !client; i++) {
   try {
@@ -273,8 +298,8 @@ fn main() {
             let user_agent = user_agent.clone();
             run_script(
                 view,
-                MINT_JS,
-                &bindings,
+                &format!("{FIND_WPC_JS}{MINT_JS}"),
+                &[("bindings", &bindings), ("prefix", PO_PREFIX)],
                 move |res| match res {
                     Ok(v) => on_result(&done, &v.to_str(), &user_agent),
                     Err(e) => {
@@ -343,11 +368,13 @@ fn main() {
     std::process::exit(if done.ok.get() { 0 } else { 1 });
 }
 
-/// Calls `source` as an async function body with 1 argument `bindings`. Every argument must be a
+/// Calls `source` as an async function body with string arguments. Every argument must be a
 /// string or number: WebKit rejects array GVariant types ("Invalid parameter bindings").
-fn run_script(view: &WebView, source: &str, bindings: &str, cb: impl FnOnce(Result<javascriptcore::Value, glib::Error>) + 'static) {
+fn run_script(view: &WebView, source: &str, params: &[(&str, &str)], cb: impl FnOnce(Result<javascriptcore::Value, glib::Error>) + 'static) {
     let args = glib::VariantDict::new(None);
-    args.insert_value("bindings", &bindings.to_variant());
+    for (k, v) in params {
+        args.insert_value(k, &v.to_variant());
+    }
     view.call_async_javascript_function(source, Some(&args.end()), None, None, None::<&gtk::gio::Cancellable>, cb);
 }
 
@@ -357,6 +384,9 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
         Err(_) => return done.error("js_bad_result"),
     };
     if let Some(kind) = v.get("error").and_then(Value::as_str) {
+        if let Some(n) = v.get("candidates").and_then(Value::as_u64) {
+            log(&format!("{kind}: candidates={n}"));
+        }
         return done.error(kind);
     }
     let tokens = v.get("po_tokens").and_then(Value::as_array);
@@ -376,23 +406,24 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
 mod tests {
     use super::*;
 
-    /// Needs WebKitGTK and a display (run under tools/headless.sh). No network: about:blank.
-    #[test]
-    #[ignore]
-    fn string_binding_reaches_js() {
+    /// Loads about:blank (no network), runs `source` with `params`, returns the JS number result.
+    fn run_blank(source: &str, params: &[(&str, &str)]) -> Result<i32, String> {
+        let source = source.to_string();
+        let params: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         gtk::init().unwrap();
         let data = WebsiteDataManager::new_ephemeral();
         let context = WebContext::with_website_data_manager(&data);
         let view = WebView::builder().web_context(&context).build();
-        let out = Rc::new(std::cell::RefCell::new(None));
+        let out = Rc::new(std::cell::RefCell::new(Err("timeout".to_string())));
         let o = out.clone();
         view.connect_load_changed(move |view, ev| {
             if ev != LoadEvent::Finished {
                 return;
             }
             let o = o.clone();
-            run_script(view, "return JSON.parse(bindings).length;", "[\"a\",\"b\",\"c\"]", move |r| {
-                *o.borrow_mut() = Some(r.map(|v| v.to_int32()).map_err(|e| e.to_string()));
+            let p: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            run_script(view, &source, &p, move |r| {
+                *o.borrow_mut() = r.map(|v| v.to_int32()).map_err(|e| e.to_string());
                 gtk::main_quit();
             });
         });
@@ -402,6 +433,34 @@ mod tests {
             glib::ControlFlow::Break
         });
         gtk::main();
-        assert_eq!(out.borrow().clone(), Some(Ok(3)));
+        out.replace(Ok(0))
+    }
+
+    /// Needs WebKitGTK and a display (run under tools/headless.sh). One test fn: GTK is
+    /// initialised once per process and must stay on one thread.
+    #[test]
+    #[ignore]
+    fn webkit_script_args_and_find_wpc() {
+        // A string binding (JSON) reaches the script; no "Invalid parameter bindings".
+        assert_eq!(run_blank("return JSON.parse(bindings).length;", &[("bindings", "[\"a\",\"b\",\"c\"]")]), Ok(3));
+
+        // findWpc stops at the first match (1 candidate seen, wpc() == 1) and ignores other-name.
+        let src = format!(
+            "{FIND_WPC_JS}
+            window['{PO_PREFIX}AAAAAAAAAAAAAAAAAAAAAA'] = {{ bevasrs: {{ wpc: () => 1 }} }};
+            window['{PO_PREFIX}0x'] = {{ nothing: 1 }};
+            window['other-name'] = {{ bevasrs: {{ wpc: () => 3 }} }};
+            const r = findWpc(window, prefix);
+            return r.candidates * 100 + (r.wpc ? r.wpc() : 0);"
+        );
+        assert_eq!(run_blank(&src, &[("prefix", PO_PREFIX)]), Ok(101));
+        // Only the object without bevasrs: not found, count still reported.
+        let src = format!(
+            "{FIND_WPC_JS}
+            window['{PO_PREFIX}0x'] = {{ nothing: 1 }};
+            const r = findWpc(window, prefix);
+            return r.candidates * 100 + (r.wpc ? 1 : 0);"
+        );
+        assert_eq!(run_blank(&src, &[("prefix", PO_PREFIX)]), Ok(100));
     }
 }

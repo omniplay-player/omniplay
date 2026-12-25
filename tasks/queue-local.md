@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | 已開工（swe-414，cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
 | 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。併入第 132 列的 Redo：f18、f19 在 `SabrConfig` 開播前設定（lead #854 留言）。qa 驗收時一起驗第 132 列。`youtube_play.rs` 和第 99 列同檔，有衝突時後合併的一方解 | #854 | — |
@@ -364,3 +365,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `y-scroll-parity.md`，使用者需求）：新增第 143 列 Y-SCROLL-PARITY（design），排在第 141、142 列之後。等 sa 的 REQ 再開 issue。
 2026-12-25 pm：補單檢查：cargo 名額已滿；py 沒有任務（lead 決定不補，`pm-obs5-810.md`）。第 141、142 列等 #859 開 PR。
 2026-12-25 pm：第 143 列 Y-SCROLL-PARITY 開 issue #863（REQ-YT-110～112，sa a57ba55c）。仍等第 141、142 列 PASS。
+2026-12-25 pm（lead `win-v0202-accept.md`）：新增第 144 列 WIN-V0202-ACCEPT（qa，本機經 ssh 用 winni，home 仍暫停）。

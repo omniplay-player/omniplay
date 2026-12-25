@@ -258,6 +258,14 @@ impl SegmentProvider for SabrTrack {
             s.cursor = Some(i);
             s.window_start = i;
             s.consumed = i;
+            // Fragments the server sent during an ad: used, not asked for again.
+            let mut c = i;
+            while let Some(a) = s.ahead.remove(&c) {
+                s.segs.insert(c, a);
+                c += 1;
+            }
+            s.ahead.clear();
+            s.cursor = Some(c);
             if jump {
                 st.epoch += 1;
                 st.backoff = None;
@@ -317,11 +325,14 @@ struct Stream {
     segs: BTreeMap<usize, Arc<[u8]>>,
     /// The fragment taken last (the engine may ask again after a reconnect).
     last: Option<(usize, Arc<[u8]>)>,
+    /// Fragments of the video that the server sent during an ad stage, before the track began
+    /// (`buffered-ahead`). `begin` keeps them; the first `segment` call of the window takes them.
+    ahead: BTreeMap<usize, Arc<[u8]>>,
 }
 
 impl Stream {
     fn new(format: FormatId) -> Self {
-        Stream { format, closed: false, want_init: false, init: None, index: None, era: 0, fresh: true, window_start: 0, cursor: None, consumed: 0, segs: BTreeMap::new(), last: None }
+        Stream { format, closed: false, want_init: false, init: None, index: None, era: 0, fresh: true, window_start: 0, cursor: None, consumed: 0, segs: BTreeMap::new(), last: None, ahead: BTreeMap::new() }
     }
 
     /// A new request of the track: the window and the segments held are dropped; the init
@@ -350,11 +361,16 @@ impl Stream {
 
     /// The segments received in this window, as one buffered range (None: none yet).
     fn buffered(&self) -> Option<BufferedRange> {
-        let (c, ix) = (self.cursor?, self.index.as_ref()?);
-        if c <= self.window_start {
-            return None;
-        }
-        let (first, last) = (self.window_start, c - 1);
+        let ix = self.index.as_ref()?;
+        let (first, last) = match self.cursor {
+            Some(c) if c > self.window_start => (self.window_start, c - 1),
+            Some(_) => return None,
+            // Not begun: the fragments held ahead, from the first one on without a gap.
+            None => {
+                let first = *self.ahead.keys().next()?;
+                (first, (first..).take_while(|n| self.ahead.contains_key(n)).last()?)
+            }
+        };
         let (a, _) = ix.bounds_us(first)?;
         let (_, b) = ix.bounds_us(last)?;
         let (start_ms, end_ms) = (a / 1000, b / 1000);
@@ -612,6 +628,9 @@ impl Inner {
     /// The request body (REQ-YT-010).
     fn build(&self, st: &State) -> (Vec<u8>, i64) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
+        // An ad stage: the request is the web client's. No video format is selected (the server
+        // picks the ad's), the audio is 140, and the position is 0 (decision 212).
+        let ad_stage = st.active >= 2;
         // The first request of a window: the server picks the fragment by the time, so the
         // time is inside the fragment the engine asked for (its edit list may move the target).
         let first = st.s.iter().find_map(|s| match (s.cursor, &s.index) {
@@ -619,6 +638,7 @@ impl Inner {
             _ => None,
         });
         let player_ms = match first {
+            _ if ad_stage => 0,
             Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
             // Later requests: the engine's clock now, not the last position it pushed. The engine
             // pushes only when it asks for the next fragment; while it waits for one the clock
@@ -635,8 +655,8 @@ impl Inner {
             initialization_format_ids: st.s.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
             buffered_ranges: st.s.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(self.ustreamer.clone()),
-            selected_audio_format_ids: ids(AUDIO),
-            selected_video_format_ids: ids(VIDEO),
+            selected_audio_format_ids: if ad_stage { vec![FormatId { itag: Some(AD_AUDIO_ITAG), last_modified: None, xtags: None }] } else { ids(AUDIO) },
+            selected_video_format_ids: if ad_stage { Vec::new() } else { ids(VIDEO) },
             streamer_context: Some({
                 let (sabr_contexts, unsent_sabr_contexts) = st.ctx.prepare();
                 StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
@@ -780,6 +800,9 @@ impl Inner {
                     if let Some(kind) = kind {
                         self.lock().kinds.insert((v.clone(), itag), kind);
                     }
+                    if self.ads.contains(v) && !supported_mime(mt) {
+                        return Err(unsupported(Some(itag), mt));
+                    }
                 }
                 eprintln!("[youtube_media] format {itag} init: {mime}");
             }
@@ -854,6 +877,7 @@ impl Inner {
     /// Where `route` put a segment, for the log: the track, or why it is dropped.
     fn placement(&self, st: &State, h: &MediaHeader, itag: Option<i32>, is_init: bool, stream: Option<usize>, pending: bool) -> String {
         match stream {
+            Some(k) if !is_init && st.s[k].cursor.is_none() && k < 2 && st.active >= 2 => "buffered-ahead".into(),
             Some(k) if !is_init && st.s[k].cursor.is_none() => "dropped: not-begun".into(),
             Some(k) => format!("track {}", track_name(k)),
             None if pending => "pending: kind from the init segment".into(),
@@ -906,10 +930,15 @@ impl Inner {
         if st.epoch != epoch {
             return Err(Stop::Superseded);
         }
+        let ad_stage = st.active >= 2;
         let s = &mut st.s[k];
         if init {
             if s.init.is_some() {
                 return Ok(0);
+            }
+            if data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+                let mime = if k.is_multiple_of(2) { "video/webm" } else { "audio/webm" };
+                return Err(unsupported(s.format.itag, mime));
             }
             let index = index_of(&data).map_err(|e| {
                 eprintln!("[youtube_media] {} init segment: {e:#}", track_name(k));
@@ -922,6 +951,14 @@ impl Inner {
             return Ok(1);
         }
         let Some(idx) = usize::try_from(num).ok().and_then(|n| n.checked_sub(1)) else { return Ok(0) };
+        if k < 2 && ad_stage && s.cursor.is_none() {
+            // The video's fragment during an ad stage: kept for the video stage. It is not
+            // news for the ad stage (the idle count goes on).
+            if s.ahead.len() < MAX_HELD {
+                s.ahead.insert(idx, data.into());
+            }
+            return Ok(0);
+        }
         if s.cursor != Some(idx) || s.segs.len() >= MAX_HELD || s.index.as_ref().is_none_or(|ix| idx >= ix.fragments.len()) {
             // Not the next one (or the track is full): the next request asks for it again.
             return Ok(0);
@@ -931,6 +968,26 @@ impl Inner {
         self.cv.notify_all();
         Ok(1)
     }
+}
+
+/// itag of the audio an ad stage selects (decision 212).
+const AD_AUDIO_ITAG: i32 = 140;
+
+/// The stop for a format the player does not decode (decision 54).
+fn unsupported(itag: Option<i32>, mime: &str) -> Stop {
+    eprintln!("[youtube_media] unsupported format itag={} mime={mime}", itag.unwrap_or(0));
+    Stop::Fatal("服務送來的格式不支援，已停止播放。".into())
+}
+
+/// An MP4 format with an `avc1`, `av01` or `mp4a` codec: the formats the player decodes.
+fn supported_mime(mime: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    if m.contains("webm") {
+        return false;
+    }
+    let Some(codecs) = m.split("codecs=").nth(1) else { return false };
+    let codecs = codecs.trim_matches(|c: char| c == '"' || c == ' ');
+    !codecs.is_empty() && codecs.split(',').all(|c| ["avc1", "av01", "mp4a"].iter().any(|p| c.trim().trim_matches('"').starts_with(p)))
 }
 
 /// The seek index from the sidx box of an init segment.
@@ -1762,6 +1819,66 @@ pub(crate) mod tests {
             let st = m.inner.lock();
             assert!(st.s[0].segs.is_empty() && st.s[1].segs.is_empty(), "no fragment of the video is kept");
         }
+        m.close_all();
+    }
+
+    /// Decision 212: an ad stage asks like the web client: no video format, audio 140, time 0.
+    #[test]
+    fn an_ad_stage_request_has_no_video_format_and_audio_140() {
+        let (m, _) = ad_media(ad_fake(false));
+        let body = |active: usize| {
+            let mut st = m.inner.lock();
+            st.active = active;
+            st.play_ms = 7000;
+            m.inner.build(&st)
+        };
+        let (b, ms) = body(2);
+        let req = sabr::decode_request(&b).unwrap();
+        assert!(req.selected_video_format_ids.is_empty());
+        assert_eq!(req.selected_audio_format_ids.iter().map(|f| f.itag).collect::<Vec<_>>(), [Some(140)]);
+        assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (0, Some(0)));
+        // The video stage selects its own formats.
+        let req = sabr::decode_request(&body(0).0).unwrap();
+        assert_eq!(req.selected_video_format_ids.len(), 1);
+        assert_eq!(req.selected_audio_format_ids[0].itag, Some(AUDIO_ITAG));
+        m.close_all();
+    }
+
+    /// The video's fragment that comes during an ad is kept and used when the video stage begins.
+    #[test]
+    fn a_video_fragment_in_an_ad_stage_is_kept_for_the_video_stage() {
+        let (m, _) = ad_media(ad_fake(true));
+        play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+        {
+            let st = m.inner.lock();
+            assert!(st.s[0].ahead.contains_key(&0) && st.s[1].ahead.contains_key(&0), "kept ahead");
+            assert!(st.s[0].segs.is_empty() && st.s[0].cursor.is_none(), "not a played fragment yet");
+        }
+        play_stage(&m.ads[1].0, &m.ads[1].1, [303, 304], 2);
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        assert_eq!(&*v.segment(0).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, 0)[..]);
+        assert_eq!(&*a.segment(0).unwrap().unwrap(), &seg_bytes(AUDIO_ITAG, 0)[..]);
+        assert!(m.inner.lock().s[0].ahead.is_empty());
+        m.close_all();
+    }
+
+    /// A WebM init segment, or a codec the player does not decode, stops the play (decision 54).
+    #[test]
+    fn a_webm_or_unknown_codec_format_stops_the_stage() {
+        assert!(supported_mime("video/mp4; codecs=\"av01.0.05M.08\""));
+        assert!(supported_mime("video/mp4; codecs=\"avc1.64001f\""));
+        assert!(supported_mime("audio/mp4; codecs=\"mp4a.40.2\""));
+        assert!(!supported_mime("video/webm; codecs=\"vp9\""));
+        assert!(!supported_mime("audio/webm; codecs=\"opus\""));
+        assert!(!supported_mime("video/mp4; codecs=\"vp09.00.40.08\""));
+        let (m, _) = ad_media(ad_fake(false));
+        let epoch = m.inner.lock().epoch;
+        let r = m.inner.finish_segment(2, true, 0, vec![0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0], epoch);
+        assert!(matches!(r, Err(Stop::Fatal(_))));
         m.close_all();
     }
 

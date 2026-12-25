@@ -168,3 +168,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：#724 PASS（head 3a6d2691）。第 70、71、72 列已經從這個 head 開工，pm 確認 3 個 worktree 都含它，作者不用再 merge。
 2026-12-25 pm：第 20 列 UX-MERGED-PAGES #667 和 main 衝突，platform-merge 退回作者（main 已合併 #684、#696、#706、#710、#712，都改 `src/browse.rs`）。
 2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR PR #738 FAIL，退回 swe-351，根因等 qa 的 log。Y-ADS-PLAY（第 55 列）照舊等本列 PASS。
+2026-12-25 pm（platform-to-merge-24）：#724 第 3 次審查 PASS（head 3a6d2691），合併後 qa 做 YT-FIRST。

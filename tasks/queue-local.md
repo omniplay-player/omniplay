@@ -64,9 +64,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
-| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | blocked：sa 的 REQ、第 58 列 Y-UI PASS、第 63 列 Y-CATALOG-NEXT PASS。開工分支：都已合併時 `origin/main`；否則 `origin/Y-UI` 再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`（lead），其他衝突先問 lead。`src/browse.rs` 鏈：開工分支要含當時鏈的最後（lead `r716.md` 第 2 節），派前再查 | 待開 | Y-UI、Y-CATALOG-NEXT |
-| 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 審查中（swe-342 已交 PR）。0.21.0 | #714 | Y-CATALOG（PASS） |
-| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#714（PR #718）與 DEF-YTBG-BINDINGS 都 PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS`（含 Y-PLAY-WIRE）建，再 merge `origin/Y-CATALOG-NEXT`（pm 排法，等 lead 確認）。0.21.0 | #717 | Y-CATALOG-NEXT PASS、DEF-YTBG-BINDINGS PASS |
+| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | ready：worktree 從 `origin/Y-UI`（含 `src/browse.rs` 鏈的最後）建，再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`；其他衝突先問 lead。REQ-YT-066～069。0.21.0 | #721 | #716、#718 PASS |
+| 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
+| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#720（DEF-YTBG-BINDINGS，第 2 輪修改中）PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS` 建，再 merge `origin/Y-CATALOG-NEXT`（#718 已 PASS；開工分支等 lead 確認）。加做 ETXTBSY 還原。0.21.0 | #717 | DEF-YTBG-BINDINGS PASS |
 | 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs` | PR #720：第 2 輪修法（`findWpc()`）加進同一個 PR，swe-344 `--resume` 修改中（急）。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
@@ -141,3 +141,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：示意稿 PR 只有文件，切線前可以合併（`docs/releases/next.md`）。示意稿的選擇結果檔一律隨 PR 進 `docs/design/confirmations/`。
 2026-12-25 pm：#716 PASS，#718 審查中。#718 PASS 後：Y-UI-WATCH（第 62 列，開工分支要含 `src/browse.rs` 鏈的最後，現在是 `origin/Y-UI`）與 Y-CLIENT-INFO（第 64 列，等 lead 確認開工分支）都可以派。
 2026-12-25 pm（lead `def-ytbg-bindings.md`）：第 65 列 DEF-YTBG-BINDINGS #719 急，本機 cargo 下一個先派它。Y-CLIENT-INFO 改成也等它 PASS（同改 `src/bin/omniplay-ytbg/main.rs`）。YT-OBS（T1～T6、第 82～85 項）lead 已交 qa。
+2026-12-25 pm：#718 PASS。Y-UI-WATCH #721 ready（design，本機 cargo）。Y-CLIENT-INFO 只剩等 #720 PASS 與 lead 確認開工分支。

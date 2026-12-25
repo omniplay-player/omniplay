@@ -65,7 +65,8 @@ Windows 版的中文字型（字幕與介面共用）：
    | 3 | `msyh.ttc` | 微軟雅黑 | 0 |
 
 2. 粗體用同一套字型的 `msjhbd.ttc` 或 `msyhbd.ttc`。`mingliu.ttc` 沒有粗體。
-3. 都沒有時，印 1 行 `warning: no CJK font found`，中文字顯示成方框。
+3. 都沒有時，印 1 行 `warning: no CJK font found`。中文字改用其他系統字型。系統沒有中文字型時，中文字顯示成方框。
+- 上面的字型沒有的字元（例如 emoji），改用系統有的字型顯示。Linux 也相同。
 - 程式不附字型檔，也不下載字型。
 
 建置：

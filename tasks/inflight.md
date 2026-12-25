@@ -138,7 +138,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
-| 本機 | w1A:p179 | design-429 | Y-WINDOWED-PLAY | #889 | — | 開工中（design，cargo，一般，基底 origin/main）；UX-CSD-TITLEBAR 等本列 | d2c13786-81c7-48aa-8ebd-faad11c60446 |
+| 本機 | w1A:p17S | swe-434 | FORMAL-WORKFLOW | #902 | — | 開工中（py，只有文件，基底 origin/main） | 08710d0b-5783-4e54-9f6f-c6bdd3cc080d |
+| 本機 | w1A:p17T | swe-435 | TD-CI-TLC | #903 | — | 開工中（py，只改 build.yml，基底 origin/main） | 151f9e8f-084d-49c1-8bb4-be9c1af99476 |
+| 本機 | w1A:p17V | design-436 | Y-SCROLL-MOMENTUM | #904 | — | 開工中（design，cargo，一般，基底 origin/main） | 48e9e0e8-ea0c-4090-a4bc-b4dad28ab706 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

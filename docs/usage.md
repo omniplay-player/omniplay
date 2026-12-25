@@ -75,6 +75,15 @@ Windows 版的中文字型（字幕與介面共用）：
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
 
+#### Windows 版的下載與自動更新
+
+- 在哪裡下載：0.20.0 起，正式版的 GitHub Release 附上 `omniplay-windows-<版號>.exe`、`omniplay-windows-<版號>.zip` 與 `SHA256SUMS`。候選版（rc）不附。
+- 怎麼更新：有新版時，選片畫面下方顯示「有新版 <版號>　按 U 下載更新」。在首頁按 `U`，程式下載新版並比對 SHA256。
+- 會看到什麼：下載時顯示「正在下載新版 <版號>…」。替換完成後顯示「已更新到 <版號>，請重新啟動 omniplay」。播放中不替換執行檔。
+- 失敗時：畫面顯示「更新失敗：下載的檔案沒有通過檢查，沒有更新。」，或「無法自動更新：請從 GitHub Release 下載新版 exe，關閉 omniplay 後手動取代。」。
+- `SHA256SUMS` 和 exe 來自同一個 release。比對只能發現下載損壞。有人竄改整個 release 時，比對發現不了。
+- 安裝步驟與 SmartScreen 警告見 `docs/platforms/windows/install.md`。
+
 ### 1.3 候選版與正式版
 
 決定 203 起不出候選版。`tools/release.py publish` 在 main 打 `vX.Y.Z` tag，等 CI 跑完，把 CI 產的 Linux tar.gz、Windows exe 與 zip、`SHA256SUMS` 附到 GitHub Release（見 `docs/workflow/release.md`）。release.py 不在本機安裝執行檔，也不更新 `~/.local/bin` 的連結。
@@ -948,6 +957,20 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
 - 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
 - 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
+
+#### 檢查新版（只有 Windows 版）
+
+Windows 版的設定畫面有「檢查新版」開關。Linux 版與 `--fake` 模式沒有這個開關，也不檢查新版。
+
+1. 在首頁按 `P`，再按 `S`，開啟設定畫面。
+2. 按 `U`，或用滑鼠點「開」或「關」的按鈕。按鈕顯示目前的狀態。
+3. 按 `Esc` 關閉設定畫面。
+
+- 預設是開。開的時候，`browse` 啟動後在背景查 GitHub 的最新正式版，每 24 小時最多 1 次。
+- 關的時候，程式不送這個請求。重新開啟後，下次啟動時才檢查。
+- 選擇存在 `settings.json` 的 `update_check`。
+- 檢查失敗時，畫面不顯示錯誤，終端機印 `[update] check failed`。
+- 有新版時的下載步驟見 1.2 節「Windows 版的下載與自動更新」。
 
 ### 4.10 登入失效與重新登入
 

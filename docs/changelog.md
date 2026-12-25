@@ -2,6 +2,80 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.20.0
+
+可以看 YouTube：選片畫面、播放頁與播放（免費帳號）。選片畫面加合併模式，可以把 Netflix 與 Disney+ 合在一起看。Windows 版有選片畫面、打包與自動更新，GitHub Release 從這一版起附 Windows 檔案。
+
+本版起持續出版（決定 203）：在 main 的 commit 直接打 tag，不出 rc。
+
+### YouTube
+
+- 登入與登出：`omniplay login youtube` 從標準輸入讀 Cookie 表頭，存成權限 0600 的檔。`omniplay logout youtube` 刪除這個檔（Y-LOGIN）。
+- 播放：命令 `omniplay yt-play <影片 id>`。格式選 `avc1` 加 AAC，高度不超過 1080。媒體用 SABR 連線取得，播放統計照實際的播放位置回報（Y-PLAY、Y-PLAY-SABR、Y-PLAY-WIRE、DEF-YTBG-BINDINGS）。
+- `n` 與 signature 在 rquickjs 沙箱執行整份播放器程式求解，結果依播放器版本快取（Y-JSC-EJS）。
+- 有廣告的影片：播放停止，畫面顯示訊息，不播正片。廣告的播放之後另做。
+- 選片畫面：YouTube 是獨立的分頁，不進合併清單。首頁推薦、搜尋結果、訂閱、播放清單用格狀頁（Y-CATALOG、Y-UI）。
+- 播放頁：章節、說明文字、推薦的其他影片、留言。留言預設收合，點開才載入，往下捲才載入下一頁（Y-CATALOG-NEXT、Y-UI-WATCH）。播放頁的播放鍵還沒有接上播放器，下一版接上（Y-UI-WATCH-PLAY）。
+
+### 選片畫面
+
+- 合併模式：首頁的「繼續觀看」合成 1 排，本機播放紀錄排前面，同類的排合併。「我的清單」與搜尋交錯排列，有「全部、Netflix、Disney+」篩選（UX-MERGED-HOME、UX-MERGED-LIST、TD-PLAY-HISTORY）。
+- 設定畫面：從「設定檔」選單開啟，可以切換合併或拆開，預設合併（UX-MERGED-MODE）。
+- 多服務的頁面（節目、電影等）在頁首加服務切換，一次顯示 1 個服務。切回來時保留已載入的內容與捲動位置（UX-NAV-SVC-SWITCH）。
+- Netflix 新頁面：「最新熱門」（UX-NAV-NEW）、「按照語言瀏覽」（UX-NAV-LANG）。
+- Disney+ 的「電影」「影集」改成格狀頁，上方有類型分頁（UX-NAV-DSN-GRID）。
+- 卡片與主打區疊上片名圖（UX-CARD-ART）。
+- 還沒上線的片有「提醒我」鈴鐺。主打區的鈴鐺照這部片的提醒狀態顯示（UX-REMIND、UX-REMIND-BILLBOARD）。
+- 展開卡片與詳細頁可以評分（讚），寫入服務（UX-RATING-NF）。
+
+### 播放
+
+- Netflix 有片頭時顯示「跳過片頭」，有前情提要時顯示「跳過前情提要」（UX-SKIP-NF、UX-SKIP-RECAP-NF、TD-NF-MANIFEST-LOG）。
+- Disney+ 分段格式的 `EXT-X-MAP` 超過 16 個的片可以播放（DEF-DSN-EXTXMAP-LIMIT）。
+- 播放引擎啟動失敗時，畫面的訊息照實際的原因寫，不一律寫成網路問題（DEF-PLAY-ERRMSG-CAUSE）。
+
+### 登入
+
+- 服務登入失效時，該服務的區塊上方顯示「登入已失效」列，附「重新登入」按鈕（UX-RELOGIN-VISIBLE）。
+- `omniplay login disney` 的密碼登入修正：網頁版可以登入的密碼不再回 `wrong email or password`（DEF-DSN-PASSWORD-LOGIN）。
+- Disney+ 本程序換新 token 時，browse 不再當成外部重新登入（TD-DSN-TOKEN-SELFWRITE）。重新登入的偵測修正競態（DEF-RELOGIN-POLL-RACE）。
+- Netflix 播完回首頁的更新請求逐個區段解析，不能辨識的區段略過，不再整個失敗（DEF-HOME-UPDATEPAGE-2）。
+
+### Windows
+
+- 選片畫面、字幕與音軌切換（X1-windows-ui）。
+- 打包成 zip，附 `demo` 資料夾。GitHub Release 附 `omniplay-windows-<版號>.exe`、zip 與 `SHA256SUMS`（X1-WIN-PKG、DEF-WIN-PKG-DEMO、X1-WIN-RELEASE-EXE）。安裝說明見 `docs/platforms/windows/install.md`（X1-WIN-INSTALL-DOC）。
+- 自動更新：檢查新版並更新 `omniplay.exe`（X1-WIN-AUTOUPDATE）。版號跟著出版走，自動更新的版本比較認得 `-dev`（DEF-VERSION-SOURCE）。
+- 雙擊執行時不開主控台視窗。沒有主控台時 log 寫到 `%LOCALAPPDATA%\omniplay\logs\omniplay.log`（DEF-WIN-CONSOLE）。
+- Netflix 的音軌清單顯示真的名稱，可以切換音軌（X1-WIN-NF-AUDIO）。
+- 跳轉時不重抓已緩衝的分段（DEF-WIN-SEEK-STALL）。
+- 播放器修正（TD-WIN-PLAYER-FOLLOWUP）：
+  - 播畢畫面上睡眠，不重取 license。
+  - 最小化時照樣處理按鍵。
+  - 播放視窗最小 640x360，放進螢幕的工作區。
+- 播放的自動驗收：未加密測試片的入口與音訊統計 log（TD-WIN-PLAY-VERIFY）。
+
+### 開發工具
+
+- CI 加 Arch Linux 容器的 release build（TD-CI-ARCH-BUILD）。dev profile 縮小 debug info（TD-DEV-PROFILE-SIZE）。
+- repo 改名為 `omniplay-player/omniplay`，工具與文件跟著改（TD-ORG-PATHS）。
+- 審查與合併的工具：platform-merge 角色、重審比對的警告、合併群組（TD-ROLES-PLATFORM-MERGE、TD-REREVIEW-WARN、TD-MERGE-GROUP、TD-AUTOFLOW-TOOLS、TD-AGENTCLOSE-FAILHEAD）。
+- hook：heredoc 改白名單形狀，`rm` 與 `rmdir` 的檢查修正（TD-HOOK-GUARD-FOLLOWUP、TD-HOOK-GUARD-HERESTR、TD-HOOK-RM-VAR-FIX、TD-HOOK-RMDIR）。
+
+### 已知問題
+
+- YouTube 跳轉後 17～35 秒，服務不再送資料，播放暫停（DEF-YT-SEEK-SABR，下一版修正）。不跳轉的播放正常。
+- YouTube 有廣告的影片不能播放（Y-ADS-PLAY）。
+- Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。本版改了跳轉時的抓取，但沒有確認修好。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Windows 版播放中讓電腦睡眠再喚醒後恢復播放（X1-WIN-SLEEP-TEST）。要使用者給時段才做。
+- Windows 版的本版修正（DEF-WIN-CONSOLE、X1-WIN-NF-AUDIO、DEF-WIN-SEEK-STALL、TD-WIN-PLAYER-FOLLOWUP、TD-WIN-PLAY-VERIFY）由 win-lead 在合併後實機驗收。
+
 ## v0.19.0
 
 Netflix 有節目、電影頁與通知鈴。Disney+ 的登入換新改走 MyDisney，從首頁播放不再失敗。Windows 版可以播放 Netflix。

@@ -927,3 +927,4 @@
 | 2026-12-25 17:14 | design-378 | ~/Projects/netflix-linux-poc/wt/UX-MOCKUP-LOGIN-design-378/netflix-linux-poc | f1169225-8aad-4d40-b7a9-26a1adf8c41b | PR #788 open |
 | 2026-12-25 17:14 | nf-review-3 | ~/Projects/netflix-linux-poc/netflix-linux-poc | d6e38c5a-4419-4db4-9f0d-c4d7f88e922d | review done |
 | 2026-12-25 17:17 | swe-376 | ~/Projects/netflix-linux-poc/wt/DEF-YT-HOME-EMPTY-swe-376/netflix-linux-poc | f9e9c3e8-2787-4abd-8178-c7d9aae12674 | PR #790 open |
+| 2026-12-25 17:18 | swe-377 | ~/Projects/netflix-linux-poc/wt/Y-FORMATS-swe-377/netflix-linux-poc | 67b55780-ec9d-4702-ac2e-34d7c113390a | PR #794 open |

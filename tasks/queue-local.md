@@ -7,12 +7,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
-| 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。qa 先查帳號狀態，結果寫在 issue。第 96 列等本列 PASS | #784 | — |
+| 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。根因是 `lockupViewModel`（lead 在 #784 留言）。第 96 列等本列 PASS | #784 | — |
+| 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | ready：coordinator 開 designer tab（決定 198，不佔 cargo 名額）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
-| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | ready（lead 決定 207，REQ-YT-090 定案 76be2535）：從 `origin/main` 開工。review 風險高 | #780 | — |
+| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | 進行中（swe-377，cargo，基底 origin/main）。review 風險高。第 97 列等本列合併 | #780 | — |
 | 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | blocked（lead 決定 207）：和第 101 列同改 `browse_youtube.rs`。#784 PASS 後從 `origin/DEF-YT-HOME-EMPTY` 開工（決定 186） | #781 | 第 101 列 PASS |
 | 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | blocked（lead 決定 207）：#780 合併後開工。design 加 swe 各 1 人，改不同檔，可以同時做 | #782 | 第 95 列合併 |
@@ -229,3 +230,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（使用者決定，lead 轉達）：home 暫停期間本機線以 Linux YouTube 為主，空出的名額先給 YouTube。表頭的順序（加 lead `yt-fill-local.md` 第 3 節）：第 94、93 列 → 2b 鏈（第 89、86 列）→ 第 95、96 列 → 其他 YouTube（第 92、97～99 列）→ 出版與工具（第 91、90 列）→ Windows 跨平台（第 76、77、78 列）。YouTube 的順序：#769 合併 → qa 重跑 3 部影片 → 2b（#759）。
 2026-12-25 pm（sa 06ec0ca2）：REQ-YT-090～094 已寫。開 #780（Y-FORMATS）、#781（DEF-YT-RELOGIN）、#782（Y-QUALITY-MENU），都等 lead。第 98、99 列等 qa 觀察。
 2026-12-25 pm（lead 決定 207）：新增第 100 列 DEF-RELEASE-YTBG #783、第 101 列 DEF-YT-HOME-EMPTY #784，排最前面。第 95 列 Y-FORMATS 改 ready；第 96 列等 #784 PASS；第 97 列等 #780 合併。
+2026-12-25 pm：新增第 102 列 UX-MOCKUP-LOGIN #786（lead `ux-mockup-login.md`）。第 95 列 Y-FORMATS 派 swe-377。

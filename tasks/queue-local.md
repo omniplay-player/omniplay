@@ -40,8 +40,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 156 | DEF-YT-TITLE-GLYPH | design | browse 字型設定所在的檔（PR 內文寫出） | In Progress（design-427，`../wt/DEF-YT-TITLE-GLYPH-design-427/`，cargo，一般優先，基底 origin/main，lead `yt-windowed-play.md` 第 2 節）：找出缺字碼位，補字型 fallback，不用服務專用字型 | #887 | — |
 | 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | ready（design，cargo，一般優先，基底 origin/main）：REQ-YT-120～122（460bb723）。使用者決定排在 v0.21.1 與廣告之後，廣告各列目前 hold 或在跑，名額空時可以派。只改 YouTube | #889 | — |
 | 158 | Y-SCROLL-MOMENTUM | design | `src/browse_scroll.rs`（參數與曲線，Netflix 與 YouTube 一起生效） | blocked：REQ-UX-099（1d031cc1）已定。等第 143 列 #863 合併。排在 v0.21.1 與廣告各列之後（lead `scroll-momentum.md`） | — | 第 143 列合併 |
-| 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | 已交 qa（一般優先，排在 qa 手上的驗收之後，lead `y-home-chips.md` 第 2 點）。9337（已登入）與 1 個全新未登入設定檔各看 1 次網頁版首頁，寫 `docs/qa/Y-HOME-CHIPS-OBS.md`。不記 token、continuation 的值與 cookie | — | — |
-| 160 | Y-HOME-CHIPS | design | `src/browse_youtube.rs`（sa REQ 後由 lead 定） | blocked：等第 159 列觀察、sa 的 REQ 與 designer 的版面。排在 v0.21.1、廣告各列與第 143 列 #863 之後（同改 `browse_youtube.rs`） | — | 第 159 列、sa REQ、第 143 列合併 |
+| 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
+| 160 | Y-HOME-CHIPS | design | `src/browse_youtube.rs`（sa REQ 後由 lead 定） | blocked：第 159 列觀察已完成，等 sa 的 REQ 與 designer 的版面。排在 v0.21.1、廣告各列與第 143 列 #863 之後（同改 `browse_youtube.rs`） | — | sa REQ、第 143 列合併 |
 | 162 | UX-CSD-TITLEBAR | design | （sa REQ 後由 lead 定；視窗狀態相關檔） | blocked：REQ-UX-100～102（1d031cc1）已定。排在第 157 列 Y-WINDOWED-PLAY 之後，或它 PASS 後從它的分支開工（決定 186）。範圍先限 browse 選片畫面 | — | 第 157 列 PASS |
 | 163 | Y-HOTKEYS | design（或 swe，REQ 後由 lead 定） | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | blocked：等 sa 的 REQ。排在廣告各列、第 161 列 #888 與第 157 列 #889 之後，或 #889 PASS 後從它的分支開工（決定 186）。播放器 3 個服務共用，Shift+N、Shift+P 只用在 YouTube | — | sa REQ、第 157 列 PASS |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | In Progress（swe-424，`../wt/TD-VERSION-RULE-swe-424/`，py，基底 origin/main，決定 220） | #873 | 決定 220 commit |
@@ -448,3 +448,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（sa 460bb723、1d031cc1）：第 157 列 Y-WINDOWED-PLAY 開 issue #889，改 ready。第 158 列 REQ-UX-099 已定，等 #863 合併。第 162 列 REQ-UX-100～102 已定，等第 157 列。
 2026-12-26 pm（coordinator）：第 161 列 #888 派給 swe-428。
 2026-12-26 pm（lead `y-hotkeys.md`，使用者需求）：新增第 163 列 Y-HOTKEYS（blocked，等 sa REQ，排在 Y-WINDOWED-PLAY 之後）。
+2026-12-26 pm（qa）：第 159 列 Y-HOME-CHIPS-OBS 判 Done，結果交 sa 寫 Y-HOME-CHIPS 的 REQ。

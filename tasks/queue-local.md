@@ -299,3 +299,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-patrol-pane-gone.md`）：新增第 128 列 DEF-PATROL-PANE-GONE #837（py，ready）。
 2026-12-25 pm：#820（a3401fda）、#813（c855f64e）、#827（9492d543）、TD-AV1-NITS（fce0b5ff）、#805（f9faedf1）、#824（6464954d）合併。cargo 補第 96 列 #781（`--resume` swe-383，補 3 項）。py 補第 123 列 #823。
 2026-12-25 pm（qa）：v0.20.2 出版驗收 PASS（Arch 實播、Ubuntu 容器檢查）。DEF-RELEASE-ARCH 判 Done。
+2026-12-25 pm（qa #780）：Y-FORMATS 判 Done。提高預設畫質上限與否交 lead。

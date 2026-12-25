@@ -6,13 +6,25 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
+| 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
+| 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
+| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（格式選擇）、engine 的 VP9 與 AV1 路徑（lead 定） | blocked：等 sa 的 REQ，之後 lead 寫技術段落（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
+| 96 | DEF-YT-RELOGIN | swe | YouTube 的未登入處理（照 `browse_relogin.rs`，lead 定） | blocked：等 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
+| 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
+| 97 | Y-QUALITY-MENU | design | `src/player_menu.rs` | blocked：等 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
+| 98 | Y-AUTOPLAY-NEXT | swe | lead 定 | blocked：等 qa 的網頁版觀察與 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | qa 觀察、sa REQ |
+| 99 | Y-RESUME | swe | lead 定 | blocked：等 qa 觀察網頁版的續播位置，沒有就不做；之後 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | qa 觀察、sa REQ |
+| 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
+| 90 | TD-CLOSED-AGENTS-LOCAL | py | `tools/agent_close.py`、`tools/test_agent_close.py`、`.gitignore`、`handoff/closed-agents.md`（只從 repo 移除）、`AGENTS.md`、`docs/process/autoflow.md` 等提到它的文件 | PR #771 review PASS，platform-merge 合併中（合併前備份 `handoff/closed-agents.md`）。review 的不擋項目由 coordinator、platform、lead 各自改自己的檔（#770 留言） | #770 | — |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
+| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，`merge:hold`（lead）：等 home 恢復後 win-lead 用租約實機驗收 REQ-XPL-034 (6)，只送 1 次 license 請求。被拒時退回前 4 項，回報 lead | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 88 | TD-MERGE-HOLD | py | — | Merged（b6b433ff） | #766 | — |
 | 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | — | Merged（70ecefbd） | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | — | Merged（35577f61） | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
 | 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
-| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
-| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，`merge:hold`（lead）：等 home 恢復後 win-lead 用租約實機驗收 REQ-XPL-034 (6)，只送 1 次 license 請求。被拒時退回前 4 項，回報 lead | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 79 | DOC-0200-USAGE（修正） | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | — |
 | 80 | DOC-WIN-REFRESH | py（文件） | — | Merged（7e202df9） | #739 | — |
 | 81 | X1-WIN-NF-AUDIO（合併 main） | swe | — | Merged（7029520c，PR #643）。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
@@ -71,11 +83,6 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 54 | Y-CATALOG | swe | — | Merged（e0d693e3） | #700 | Y-LOGIN |
 | 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | 拆 3 部分：第 1 部分 PR #757 已合併（1b9a7762）；第 2a 部分第 85 列 #758；第 2b 部分第 86 列 #759。#737 等 2b 合併時關閉。需 lead，review 風險高 | #737 | 第 71、72、73 列已合併 |
 | 85 | Y-ADS-PLAY-2A | swe | — | Merged（c2033b7d，PR #765）。qa phase 觀察：服務在廣告期間一直回 backoff（#759 留言），等 lead 決定 | #758 | 第 55 列第 1 部分（#757 分支） |
-| 91 | DEF-RELEASE-GH-R | py | `tools/release.py`、`tools/test_release.py`、`docs/workflow/release.md` | 進行中（急，swe-371，py，基底 origin/main）。v0.20.0 等本任務 | #772 | — |
-| 90 | TD-CLOSED-AGENTS-LOCAL | py | `tools/agent_close.py`、`tools/test_agent_close.py`、`.gitignore`、`handoff/closed-agents.md`（只從 repo 移除）、`AGENTS.md`、`docs/process/autoflow.md` 等提到它的文件 | 進行中（swe-370，py，基底 origin/main）。合併時 platform-merge 先備份 `handoff/closed-agents.md`，合併後放回 | #770 | — |
-| 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | 進行中（swe-372，cargo，基底 origin/main）。只改測試部分 | #774 | — |
-| 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | 進行中（swe-369，cargo，基底 origin/main，含 2a）。需 lead，review 風險高。合併後 qa 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
 | 56 | Y-SUBS | swe | — | Merged（a73218f3） | #746 | Y-PLAY 已合併、#735 PASS |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | — | Merged（cab2358e） | #715 | — |
@@ -84,7 +91,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 61 | Y-PLAY-WIRE | swe | — | Merged（67f4c454） | #709 | #707、#708 PASS |
 | 62 | Y-UI-WATCH | design | — | Merged（c75411cd） | #721 | #716、#718 PASS |
 | 63 | Y-CATALOG-NEXT | swe | — | Merged（47361a0a） | #714 | Y-CATALOG（PASS） |
-| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | PR #725 和 main 衝突，platform 退回 swe-347 合併 main | #717 | #718、#720 PASS |
+| 64 | Y-CLIENT-INFO | swe | — | Merged（162e759f，PR #725） | #717 | #718、#720 PASS |
 | 65 | DEF-YTBG-BINDINGS | swe | — | Merged（4e76054e） | #719 | Y-PLAY-WIRE（PASS） |
 | 66 | Y-JSC-EJS | swe | — | Merged（ad4902b4） | #722 | #720 第 3 輪 push |
 | 67 | Y-JSC-ISOLATE | swe | — | Done（9733aec1，qa 驗收 6 PASS，`docs/qa/Y-JSC-ISOLATE.md`） | #750 | YT-FIRST PASS、Y-JSC-EJS |
@@ -216,3 +223,5 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `td-closed-agents-local.md`）：新增第 90 列 TD-CLOSED-AGENTS-LOCAL #770。
 2026-12-25 pm（lead 急）：新增第 91 列 DEF-RELEASE-GH-R #772，本機 py 最前面，v0.20.0 等它。platform-merge 送「出版開始」到「出版完成」之間，pm 不在主 tree commit。
 2026-12-25 pm（lead `def-flaky-yt-tests.md`）：新增第 92 列 DEF-FLAKY-YT-TESTS #774。
+2026-12-25 pm（lead `yt-fill-local.md`）：新增第 93、94 列（ready）與第 95～99 列（等 REQ）。Y-CLIENT-INFO 已合併。
+2026-12-25 pm（使用者決定，lead 轉達）：home 暫停期間本機線以 Linux YouTube 為主，空出的名額先給 YouTube。表頭的順序（加 lead `yt-fill-local.md` 第 3 節）：第 94、93 列 → 2b 鏈（第 89、86 列）→ 第 95、96 列 → 其他 YouTube（第 92、97～99 列）→ 出版與工具（第 91、90 列）→ Windows 跨平台（第 76、77、78 列）。YouTube 的順序：#769 合併 → qa 重跑 3 部影片 → 2b（#759）。

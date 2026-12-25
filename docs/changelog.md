@@ -4,7 +4,7 @@
 
 ## v0.20.0
 
-可以看 YouTube：選片畫面、播放頁與播放（免費帳號）。選片畫面加合併模式，可以把 Netflix 與 Disney+ 合在一起看。Windows 版有選片畫面、打包與自動更新，GitHub Release 從這一版起附 Windows 檔案。
+可以看 YouTube：選片畫面、播放頁、播放與字幕（免費帳號）。選片畫面加合併模式，可以把 Netflix 與 Disney+ 合在一起看。Windows 版有選片畫面、打包、自動更新與 Netflix 登入。GitHub Release 從這一版起附 Windows 與 Linux 的檔案。
 
 本版起持續出版（決定 203）：在 main 的 commit 直接打 tag，不出 rc。
 
@@ -13,9 +13,13 @@
 - 登入與登出：`omniplay login youtube` 從標準輸入讀 Cookie 表頭，存成權限 0600 的檔。`omniplay logout youtube` 刪除這個檔（Y-LOGIN）。
 - 播放：命令 `omniplay yt-play <影片 id>`。格式選 `avc1` 加 AAC，高度不超過 1080。媒體用 SABR 連線取得，播放統計照實際的播放位置回報（Y-PLAY、Y-PLAY-SABR、Y-PLAY-WIRE、DEF-YTBG-BINDINGS）。
 - `n` 與 signature 在 rquickjs 沙箱執行整份播放器程式求解，結果依播放器版本快取（Y-JSC-EJS）。
-- 有廣告的影片：播放停止，畫面顯示訊息，不播正片。廣告的播放之後另做。
+- 求解程式在獨立的子行程執行。Linux 用 seccomp、landlock 與 rlimit 禁止這個子行程讀寫檔案、連網路、開新的行程（Y-JSC-ISOLATE）。
+- 字幕：有 PO token 時，字幕選單列出影片的字幕軌，自動產生的字幕標「（自動產生）」。沒有 PO token 時只有「關閉」（Y-SUBS）。
+- 用戶端資訊照網頁版送出（Y-CLIENT-INFO）。
+- 跳轉後服務不再送資料、播放暫停的問題修正（DEF-YT-SEEK-SABR）。
+- 廣告：只有預測、沒有實際廣告的影片照常播放（DEF-YT-AD-FORECAST）。有實際廣告的影片照舊停止，畫面顯示訊息，不播正片。片頭廣告的播放已有部分程式，預設不開啟（Y-ADS-PLAY）。
 - 選片畫面：YouTube 是獨立的分頁，不進合併清單。首頁推薦、搜尋結果、訂閱、播放清單用格狀頁（Y-CATALOG、Y-UI）。
-- 播放頁：章節、說明文字、推薦的其他影片、留言。留言預設收合，點開才載入，往下捲才載入下一頁（Y-CATALOG-NEXT、Y-UI-WATCH）。播放頁的播放鍵還沒有接上播放器，下一版接上（Y-UI-WATCH-PLAY）。
+- 播放頁：章節、說明文字、推薦的其他影片、留言。留言預設收合，點開才載入，往下捲才載入下一頁（Y-CATALOG-NEXT、Y-UI-WATCH）。播放頁的播放鍵接上播放器（Y-UI-WATCH-PLAY）。
 
 ### 選片畫面
 
@@ -27,10 +31,13 @@
 - 卡片與主打區疊上片名圖（UX-CARD-ART）。
 - 還沒上線的片有「提醒我」鈴鐺。主打區的鈴鐺照這部片的提醒狀態顯示（UX-REMIND、UX-REMIND-BILLBOARD）。
 - 展開卡片與詳細頁可以評分（讚），寫入服務（UX-RATING-NF）。
+- 合併模式的節目與電影頁：Netflix 的排與 Disney+ 的分頁交錯（UX-MERGED-PAGES）。
+- Disney+ 詳細頁的版面照 Netflix：左欄中繼資料與簡介、右欄與「關於」區塊、類似影片（UX-DETAIL-DSN）。
+- 視窗狀態記憶：一般、最大化、全螢幕，選片與播放畫面各自記住（UX-WINDOW-STATE）。
 
 ### 播放
 
-- Netflix 有片頭時顯示「跳過片頭」，有前情提要時顯示「跳過前情提要」（UX-SKIP-NF、UX-SKIP-RECAP-NF、TD-NF-MANIFEST-LOG）。
+- Netflix 有片頭時顯示「跳過片頭」，有前情提要時顯示「跳過前情提要」（UX-SKIP-NF、UX-SKIP-RECAP-NF、TD-NF-MANIFEST-LOG）。按鈕的顯示時機照網頁版的規則（UX-SKIP-WEB-RULES）。
 - Disney+ 分段格式的 `EXT-X-MAP` 超過 16 個的片可以播放（DEF-DSN-EXTXMAP-LIMIT）。
 - 播放引擎啟動失敗時，畫面的訊息照實際的原因寫，不一律寫成網路問題（DEF-PLAY-ERRMSG-CAUSE）。
 
@@ -40,6 +47,7 @@
 - `omniplay login disney` 的密碼登入修正：網頁版可以登入的密碼不再回 `wrong email or password`（DEF-DSN-PASSWORD-LOGIN）。
 - Disney+ 本程序換新 token 時，browse 不再當成外部重新登入（TD-DSN-TOKEN-SELFWRITE）。重新登入的偵測修正競態（DEF-RELOGIN-POLL-RACE）。
 - Netflix 播完回首頁的更新請求逐個區段解析，不能辨識的區段略過，不再整個失敗（DEF-HOME-UPDATEPAGE-2）。
+- 卡片展開、details 回覆晚到、搜尋時遇到登入失效，開重新登入畫面。按取消後顯示固定的中文訊息（DEF-CARD-RELOGIN、DEF-CARD-RELOGIN-LATE、DEF-SEARCH-RELOGIN-MSG）。
 
 ### Windows
 
@@ -54,6 +62,12 @@
   - 最小化時照樣處理按鍵。
   - 播放視窗最小 640x360，放進螢幕的工作區。
 - 播放的自動驗收：未加密測試片的入口與音訊統計 log（TD-WIN-PLAY-VERIFY）。
+- `omniplay login netflix`：隱藏輸入 cookie，存到 `%APPDATA%`。Disney+ 與 YouTube 的登入在 Windows 版照舊不支援（X1-WIN-LOGIN）。安裝與使用說明一起更新（DOC-WIN-REFRESH）。
+
+### Linux
+
+- GitHub Release 附 `omniplay-v0.20.0-x86_64-linux.tar.gz`。執行檔動態連結 Ubuntu 的 libav，其他發行版要自己 build（TD-LINUX-PKG）。
+- tar.gz 裡的 `install.sh` 安裝執行檔到 `~/.local/bin/omniplay`，並安裝桌面項目與圖示。不用 root（TD-LINUX-DESKTOP）。
 
 ### 開發工具
 
@@ -61,11 +75,13 @@
 - repo 改名為 `omniplay-player/omniplay`，工具與文件跟著改（TD-ORG-PATHS）。
 - 審查與合併的工具：platform-merge 角色、重審比對的警告、合併群組（TD-ROLES-PLATFORM-MERGE、TD-REREVIEW-WARN、TD-MERGE-GROUP、TD-AUTOFLOW-TOOLS、TD-AGENTCLOSE-FAILHEAD）。
 - hook：heredoc 改白名單形狀，`rm` 與 `rmdir` 的檢查修正（TD-HOOK-GUARD-FOLLOWUP、TD-HOOK-GUARD-HERESTR、TD-HOOK-RM-VAR-FIX、TD-HOOK-RMDIR）。
+- 待審佇列工具 `tools/pr_queue.py`，高風險路徑標記（TD-PR-QUEUE、TD-PR-QUEUE-RISK）。持續出版：`release.py publish` 等 CI 產物再附到 Release（TD-RELEASE-CONTINUOUS、TD-LINUX-PKG、DEF-RELEASE-GH-R）。
+- 看門狗：systemd user timer 每 5 分鐘提醒閒置的負責角色。`merge:hold` 標籤的 PR 不提醒合併（TD-AUTOFLOW-WATCHDOG、DEF-WATCHDOG-HERDR-SOCK、TD-MERGE-HOLD）。
+- CI 的 windows job 加 clippy（TD-CI-WIN-CLIPPY、DEF-MAIN-WIN-CLIPPY）。
 
 ### 已知問題
 
-- YouTube 跳轉後 17～35 秒，服務不再送資料，播放暫停（DEF-YT-SEEK-SABR，下一版修正）。不跳轉的播放正常。
-- YouTube 有廣告的影片不能播放（Y-ADS-PLAY）。
+- YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
 - Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
 - Windows 版連續跳轉後影格停滯約 10 秒（#575）。本版改了跳轉時的抓取，但沒有確認修好。
 
@@ -74,7 +90,7 @@
 本版沒有實測這些項目，不擋出版：
 
 - Windows 版播放中讓電腦睡眠再喚醒後恢復播放（X1-WIN-SLEEP-TEST）。要使用者給時段才做。
-- Windows 版的本版修正（DEF-WIN-CONSOLE、X1-WIN-NF-AUDIO、DEF-WIN-SEEK-STALL、TD-WIN-PLAYER-FOLLOWUP、TD-WIN-PLAY-VERIFY）由 win-lead 在合併後實機驗收。
+- Windows 版的本版修正（DEF-WIN-CONSOLE、X1-WIN-NF-AUDIO、X1-WIN-LOGIN、DEF-WIN-SEEK-STALL、TD-WIN-PLAYER-FOLLOWUP、TD-WIN-PLAY-VERIFY）由 win-lead 實機驗收。home 暫停中，恢復後做。
 
 ## v0.19.0
 

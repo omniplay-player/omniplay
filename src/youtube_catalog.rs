@@ -132,6 +132,8 @@ pub struct Continuation {
 pub struct CardPage {
     pub cards: Vec<Card>,
     pub next: Option<Continuation>,
+    /// The service answered with no card and says the watch history is off.
+    pub history_off: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -330,10 +332,23 @@ impl Catalog {
         if let Some(auth) = sapisid_hash(cookie) {
             req = req.set("Authorization", &auth);
         }
+        let path = kind.path();
         match req.send_string(&body.to_string()) {
-            Ok(r) => r.into_string().map_err(|_| Error::Network),
-            Err(ureq::Error::Status(code, _)) => Err(Error::Http(code)),
-            Err(_) => Err(Error::Network),
+            Ok(r) => {
+                (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
+                r.into_string().map_err(|e| {
+                    (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
+                    Error::Network
+                })
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                (self.log)(&format!("[youtube] http path={path} status={code}"));
+                Err(Error::Http(code))
+            }
+            Err(ureq::Error::Transport(t)) => {
+                (self.log)(&format!("[youtube] http path={path} transport failed kind={:?}", t.kind()));
+                Err(Error::Network)
+            }
         }
     }
 }
@@ -484,7 +499,49 @@ fn card(r: &Value) -> Res<Card> {
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    cards_of(&root, kind, video_only, log, last_token(&root))
+    log_shape(&root, log);
+    let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
+    page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
+    Ok(page)
+}
+
+/// Texts of the page that says the watch history is off (zh-TW).
+const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
+
+/// The `loggedOut` value: the first boolean of that key.
+fn logged_out(v: &Value) -> Option<bool> {
+    match v {
+        Value::Object(m) => m.get("loggedOut").and_then(Value::as_bool).or_else(|| m.values().find_map(logged_out)),
+        Value::Array(a) => a.iter().find_map(logged_out),
+        _ => None,
+    }
+}
+
+fn count_renderers(v: &Value, counts: &mut std::collections::BTreeMap<String, u32>) {
+    match v {
+        Value::Object(m) => {
+            for (k, c) in m {
+                if k.ends_with("Renderer") || k.ends_with("ViewModel") {
+                    *counts.entry(k.clone()).or_default() += 1;
+                }
+                count_renderers(c, counts);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|c| count_renderers(c, counts)),
+        _ => {}
+    }
+}
+
+/// The names of the renderers under `contents` (the 8 most frequent) and `loggedOut`. No text of
+/// the answer.
+fn log_shape(root: &Value, log: &Log) {
+    let mut counts = std::collections::BTreeMap::new();
+    count_renderers(root.get("contents").unwrap_or(&Value::Null), &mut counts);
+    let mut top: Vec<(String, u32)> = counts.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let names: Vec<String> = top.iter().take(8).map(|(k, n)| format!("{k}:{n}")).collect();
+    let lo = logged_out(root).map_or("none".to_string(), |b| b.to_string());
+    log(&format!("[youtube] reply renderers=[{}] loggedOut={lo}", names.join(",")));
 }
 
 /// Cards under `root`. One card with a missing field is dropped and counted in the log. When
@@ -525,7 +582,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped live={} shorts={} members={}", skipped.live, skipped.shorts, skipped.members));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next })
+    Ok(CardPage { cards, next, history_off: false })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -611,7 +668,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root) })
 }
@@ -754,7 +811,12 @@ mod tests {
                 let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
                 log.lock().unwrap().push(Seen { path, ua, body });
                 let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
-                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply);
+                // `status:<code>` as a reply: an empty answer with that status.
+                let (code, reply) = match reply.strip_prefix("status:").and_then(|c| c.parse::<u16>().ok()) {
+                    Some(c) => (c, String::new()),
+                    None => (200, reply),
+                };
+                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", reply.len(), reply);
             }
         });
         (base, seen)
@@ -1042,6 +1104,34 @@ mod tests {
         let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
         assert_eq!(Catalog::new(cfg).home().unwrap_err(), Error::NotLoggedIn);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// The 4 kinds of answer: cards, empty from the service, unreadable, HTTP error. The log
+    /// has the status, the renderer names and `loggedOut`, and no text of the answer.
+    #[cfg(unix)]
+    #[test]
+    fn four_kinds_of_answer_and_the_log() {
+        let _g = serial();
+        let dir = tmp("four");
+        let empty = r#"{"loggedOut":false,"contents":{"twoColumnBrowseResultsRenderer":{"x":{"richGridRenderer":{"contents":[{"adSlotRenderer":{}}]}}}}}"#.to_string();
+        let off = r#"{"contents":{"richGridRenderer":{"contents":[]}},"msg":"觀看紀錄已關閉"}"#.to_string();
+        let lockup = r#"{"contents":{"richGridRenderer":{"contents":[{"richItemRenderer":{"content":{"lockupViewModel":{"secret title":"SECRET"}}}}]}}}"#.to_string();
+        let (base, _) = server(vec![grid(vec![video("a")]), empty, off, lockup, "{not json".to_string(), "status:503".to_string()]);
+        let (c, lines) = catalog(&base, &dir);
+        assert_eq!(ids(&c.home().unwrap()), ["a"]);
+        let p = c.home().unwrap();
+        assert!(p.cards.is_empty() && !p.history_off);
+        let p = c.home().unwrap();
+        assert!(p.cards.is_empty() && p.history_off);
+        // Items of a renderer the catalog does not read: no card, not an error.
+        assert!(c.home().unwrap().cards.is_empty());
+        assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("response".into()));
+        assert_eq!(c.home().unwrap_err(), Error::Http(503));
+        let log = lines.lock().unwrap().join("\n");
+        assert!(log.contains("status=200") && log.contains("status=503"), "{log}");
+        assert!(log.contains("renderers=[") && log.contains("richGridRenderer:1") && log.contains("loggedOut=false"), "{log}");
+        assert!(log.contains("lockupViewModel:1") && log.contains("loggedOut=none"), "{log}");
+        assert!(!log.contains("SECRET") && !log.contains("secret title"), "{log}");
     }
 
     #[cfg(unix)]

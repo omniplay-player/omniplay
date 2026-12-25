@@ -40,6 +40,12 @@ pub const LOGIN_HINT: &str = "請執行：omniplay login youtube";
 pub const PROTOCOL_CHANGED: &str = "服務協定改變";
 /// A page with no card (REQ-YT-065 (4)).
 pub const NO_RESULT: &str = "沒有結果";
+/// A page the service answered with no video (not a failure).
+pub const EMPTY_FEED: &str = "這裡沒有影片";
+/// The watch history is off, so the service has nothing to recommend.
+pub const HISTORY_OFF: &str = "這裡沒有影片（觀看紀錄已關閉）";
+/// The line under an empty page.
+pub const EMPTY_HINT: &str = "可以用搜尋找影片";
 /// A network or HTTP error.
 pub const NETWORK_ERROR: &str = "無法連線 YouTube";
 /// The key hint under a failed page.
@@ -88,11 +94,13 @@ pub struct YtPlaylist {
 pub struct Page {
     pub cards: Vec<YtCard>,
     pub next: Option<Continuation>,
+    /// No card, and the service says the watch history is off.
+    pub history_off: bool,
 }
 
 impl From<yc::CardPage> for Page {
     fn from(p: yc::CardPage) -> Page {
-        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next }
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off }
     }
 }
 
@@ -176,8 +184,8 @@ impl YtSource for RealYt {
     }
     fn more(&self, next: &Continuation) -> Res<Page> {
         let cat = self.catalog()?;
-        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()) };
-        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None }))
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false }))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
         let w = self.catalog()?.watch(video_id)?;
@@ -245,7 +253,7 @@ impl FakeYt {
 
     fn page(&self, name: &str) -> Res<Page> {
         if self.gate()? {
-            return Ok(Page { cards: Vec::new(), next: None });
+            return Ok(Page { cards: Vec::new(), next: None, history_off: false });
         }
         let v = self.read(name)?;
         self.page_of(&v)
@@ -278,7 +286,7 @@ impl FakeYt {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
         let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
-        Ok(Page { cards, next })
+        Ok(Page { cards, next, history_off: false })
     }
 }
 
@@ -391,6 +399,8 @@ pub enum Fail {
     NotInstalled,
     Protocol,
     Network,
+    /// The service answered with an HTTP error status.
+    Http,
 }
 
 impl Fail {
@@ -399,7 +409,8 @@ impl Fail {
             Error::NotLoggedIn => Fail::NotLoggedIn,
             Error::NotInstalled => Fail::NotInstalled,
             Error::ProtocolChanged(_) => Fail::Protocol,
-            Error::Network | Error::Http(_) => Fail::Network,
+            Error::Network => Fail::Network,
+            Error::Http(_) => Fail::Http,
         }
     }
 
@@ -409,7 +420,7 @@ impl Fail {
             Fail::NotLoggedIn => (NOT_LOGGED_IN, LOGIN_HINT),
             Fail::NotInstalled => (yc::NOT_INSTALLED_MSG, ""),
             Fail::Protocol => (PROTOCOL_CHANGED, RETRY_HINT),
-            Fail::Network => (NETWORK_ERROR, RETRY_HINT),
+            Fail::Network | Fail::Http => (NETWORK_ERROR, RETRY_HINT),
         }
     }
 
@@ -419,6 +430,7 @@ impl Fail {
             Fail::NotInstalled => "not-installed",
             Fail::Protocol => "protocol-changed",
             Fail::Network => "network",
+            Fail::Http => "http",
         }
     }
 }
@@ -437,6 +449,7 @@ struct SecState {
     cards: Vec<YtCard>,
     lists: Vec<YtPlaylist>,
     next: Option<Continuation>,
+    history_off: bool,
     /// The next page is on its way.
     more: bool,
     /// The next page failed: it is asked for again with F5 only.
@@ -449,7 +462,7 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
     }
 
     fn len(&self, sec: &Sec) -> usize {
@@ -701,6 +714,7 @@ impl Yt {
                 Ok(Data::Page(p)) => {
                     s.load = Load::Ready;
                     s.next = p.next;
+                    s.history_off = p.history_off;
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = p.cards;
                 }
@@ -717,7 +731,10 @@ impl Yt {
                 Err(e) => {
                     let f = Fail::of(&e);
                     s.load = Load::Failed(f);
-                    line = format!("youtube reply page={} failed={}", r.sec.name(), f.name());
+                    line = match e {
+                        Error::Http(code) => format!("youtube reply page={} failed={} status={code}", r.sec.name(), f.name()),
+                        _ => format!("youtube reply page={} failed={}", r.sec.name(), f.name()),
+                    };
                 }
             }
             self.log(line);
@@ -1008,7 +1025,8 @@ impl Yt {
         match s.load {
             Load::Loading => Some((LOADING, "")),
             Load::Failed(f) => Some(f.text()),
-            Load::Ready if s.len(&self.cur) == 0 => Some((NO_RESULT, "")),
+            Load::Ready if s.len(&self.cur) == 0 && self.cur == Sec::Search => Some((NO_RESULT, "")),
+            Load::Ready if s.len(&self.cur) == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
     }
@@ -1110,7 +1128,7 @@ impl Yt {
         let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
         if let Some((text, hint)) = self.status() {
             let c = body.center();
-            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT { st::TEXT_DIM } else { Color32::WHITE };
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF { st::TEXT_DIM } else { Color32::WHITE };
             p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
             if !hint.is_empty() {
                 p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
@@ -1478,7 +1496,7 @@ mod tests {
             ("notinstalled", ("YouTube 元件沒有安裝", "")),
             ("protocol", (PROTOCOL_CHANGED, RETRY_HINT)),
             ("network", (NETWORK_ERROR, RETRY_HINT)),
-            ("empty", (NO_RESULT, "")),
+            ("empty", (EMPTY_FEED, EMPTY_HINT)),
         ] {
             let (y, _) = yt(Some(state));
             assert_eq!(y.status(), Some(want), "{state}");
@@ -1529,7 +1547,8 @@ mod tests {
         std::fs::write(&cookie, "SID=x\n").unwrap();
         let no_helper = RealYt::with(cookie.clone(), missing_helper);
         assert_eq!(no_helper.home().unwrap_err(), Error::NotInstalled);
-        assert_eq!(Fail::of(&Error::Http(500)), Fail::Network);
+        assert_eq!(Fail::of(&Error::Http(500)), Fail::Http);
+        assert_eq!(Fail::of(&Error::Network), Fail::Network);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

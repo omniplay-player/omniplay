@@ -140,6 +140,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p176 | swe-428 | DEF-YT-HOME-MORE | #888 | — | 開工中（cargo，高優先，基底 origin/main） | b9da7c79-faad-4fab-8dab-eef8f273a45a |
 | 本機 | w1A:p179 | design-429 | Y-WINDOWED-PLAY | #889 | — | 開工中（design，cargo，一般，基底 origin/main）；UX-CSD-TITLEBAR 等本列 | d2c13786-81c7-48aa-8ebd-faad11c60446 |
+| 本機 | w1A:p17A | design-427 | DEF-YT-TITLE-GLYPH | #887 | #890 | lead r890 第 3 點退回（主執行緒等字型清單），--resume 修正中（舊 head 9c8393d7） | de275ba6-7552-408f-8a84-ae05ad0c6d99 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

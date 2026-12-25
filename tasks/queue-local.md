@@ -73,7 +73,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | 進行中（swe-348，py，基底 origin/main，急） | #726 | — |
 | 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | 進行中（swe-349，py，基底 origin/main，急） | #727 | — |
 | 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | in progress（swe-350，基底 `origin/Y-UI-WATCH` a08de89a，已 merge `origin/Y-JSC-EJS` 3a6d2691） | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
-| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | ready（急，本機 cargo 排最前面）。開工分支 `origin/Y-JSC-EJS`（決定 186），Y-JSC-EJS 合併後改 `origin/main` | #733 | Y-JSC-EJS（FAIL 已修） |
+| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | in progress（swe-351，基底 `origin/Y-JSC-EJS`，急） | #733 | Y-JSC-EJS（FAIL 已修） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -156,3 +156,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 改 ready（#724 FAIL 已修，head 3a6d2691，coordinator 通知）。
 2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 派 swe-350（pm 確認 worktree 含 origin/Y-UI-WATCH 與 origin/Y-JSC-EJS）。
 2026-12-25 pm：新增第 71 列 DEF-YT-SEEK-SABR #733（lead `def-yt-seek-sabr.md`，急，YouTube 第 1 版最後 1 個問題），本機 cargo 排最前面。
+2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR #733 派 swe-351（pm 確認 worktree 含 origin/Y-JSC-EJS）。

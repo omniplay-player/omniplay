@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | PASS（PR #855 head 3ce0ee84），等 platform-merge 合併。合併後 qa 驗收（含第 132 列 #846） | #854 | — |
+| 137 | Y-ADS-REQ3 | swe | — | Merged（530a630b，PR #855）。qa 驗收（含第 132 列 #846 的 f18、f19） | #854 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 已開工（第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先）：lead 技術段落已在 #864 留言（暫定，決定 216）。等第 146 列 Y-ADS-OBS6 完成（lead 再定做法）與第 86 列 2b 審查 PASS，從 2b 的分支開工（決定 186） | #864 | 第 146 列完成、第 86 列 PASS |
 | 146 | Y-ADS-OBS6 | qa | — | 已交 qa（高優先，lead 決定 216）。用 9337 測試瀏覽器（少宣告照 OBS5 第 1 輪），找 1 部這次載入有片中廣告的影片（10 分鐘以上，`adPlacements` 有不在位置 0 的項目，最多試 5 部），記錄 `ad_break` 的時間點與 renderer、廣告前後的 SABR 請求（主機、路徑、f2、f3、f28）、media header、有沒有新的 `player` 請求或 SABR 網址、正片接著播的位置、控制訊息。結果寫 `docs/qa/Y-ADS-OBS6.md`，在 #759 留言 | #759 | — |
@@ -388,3 +388,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#865 Y-PROGRESSIVE-LOAD-GRID 合併（8f5f11fc）。第 142 列 PR #866 審查中，樣式照 GRID 的 design 文件。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目（watchdog 算到的 1 項是第 144 列 qa 的 WIN-V0202-ACCEPT，不佔 cargo）。審查或待合併：#855、#862、#866、#867、#836。第 135 列等 #867 PASS，第 143 列等 #866 PASS，第 145 列等 OBS6 與 2b PASS。lead 決定不補 py。
 2026-12-25 pm（home 恢復）：第 77 列移回 home 第 27 列。第 76、78 列的實機驗收交 win-lead。
+2026-12-25 pm（platform-merge）：#855 Y-ADS-REQ3 合併（530a630b），交 qa 驗收。v0.20.3 等 2b 合併與 qa 片頭廣告 PASS（含未登入）後出版，pm 屆時寫 changelog。

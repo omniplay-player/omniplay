@@ -984,6 +984,24 @@ pub mod youtube {
     /// A key press that moves the focus off screen scrolls by the card row.
     pub const BOTTOM_PAD: f32 = 32.0;
 
+    // --- 首頁的標籤列（Y-HOME-CHIPS，`docs/design/Y-HOME-CHIPS.md`） ---
+    /// The bar above the cards, a chip in it: height, corner radius, the space inside a chip and
+    /// between two, the text. The space above the chips; the rest is under them.
+    pub const CHIP_BAR_H: f32 = 60.0;
+    pub const CHIP_TOP: f32 = 8.0;
+    pub const CHIP_H: f32 = 36.0;
+    pub const CHIP_RADIUS: f32 = 10.0;
+    pub const CHIP_PAD_X: f32 = 14.0;
+    pub const CHIP_GAP: f32 = 10.0;
+    pub const FONT_CHIP: f32 = 15.0;
+    /// The buttons at both ends of the bar.
+    pub const CHIP_ARROW_W: f32 = 56.0;
+    pub const CHIP_BG: Color32 = Color32::from_gray(44);
+    pub const CHIP_HOVER: Color32 = Color32::from_gray(62);
+    /// The selected chip and its text.
+    pub const CHIP_SELECTED: Color32 = Color32::from_gray(235);
+    pub const CHIP_SELECTED_TEXT: Color32 = Color32::from_gray(15);
+
     // --- 播放頁（Y-UI-WATCH，`docs/design/Y-UI-WATCH.md` 第 3 節） ---
     /// The line with 返回 above the page.
     pub const WATCH_BACK_H: f32 = 48.0;

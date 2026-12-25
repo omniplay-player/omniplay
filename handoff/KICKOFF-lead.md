@@ -3631,3 +3631,20 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - TD-SABR-REQ-FIELDS（py，#807）：印出 SABR 請求的欄位樹，bytes 與字串只印長度。
    - Y-ADS-OBS2（qa）：在已登入的測試視窗記錄片頭廣告時的請求，回答格式 id、欄位 21／24、`player_time_ms`、網址 4 個問題。
 4. 2b（#759）等 Y-ADS-OBS2 的結果。技術段落：`wt/lead-build/y-ads-obs2.md`。
+
+**決定 211：Release 加 Arch 版的 tar.gz（2026-12-25，v0.20.1 出版驗收 FAIL）**
+
+1. 使用者的機器是 CachyOS。Release 只有 Ubuntu 版，對使用者就是不能用。這是產品的缺陷，不只是驗收環境的問題。
+2. 做法：Release 另附 Arch 版的 tar.gz，用 CI 現有的 arch job build。不靜態連結 libav，也不在 tar.gz 內附 libav。
+   - 理由：arch job 已經在 build，改動最小。
+   - 靜態連結或附 so 檔要處理 libav 的授權與 build 設定，改動大。
+3. 出版驗收：
+   - Arch 版：qa 在本機（CachyOS）實測。解開 tar.gz，`install.sh` 安裝到暫時的 HOME，實播 YouTube 15 秒。
+   - Ubuntu 版：在 podman 的 Ubuntu 容器內檢查 3 項：
+     - `ldd` 沒有 `not found`。
+     - `omniplay --version` 印出版號。
+     - `omniplay-ytbg` 存在。
+   - Ubuntu 版不實播。
+4. v0.20.1 本身：不重出。qa 改用 v0.20.1 版號 commit（83482e46）的 CI arch artifact 做實播驗收。結果通過就算 v0.20.1 的驗收通過，在 `docs/qa/v0.20.1.md` 寫明。
+
+5. 技術段落：`wt/lead-build/def-release-arch.md`。

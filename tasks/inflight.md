@@ -73,7 +73,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 已開 PR，待 platform 審查（根因推斷：只帶 backoff 的回應被算成閒置，5 次就暫停；加診斷 log、yt_play 牆鐘 deadline；未重現，qa 用 ES_jsbC0JRc t=20 跳 120 實測） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
-| 本機 | w1A:p0D | swe-354 | TD-PR-QUEUE-RISK | #740 | — | 開工中（py，不急；#728 未合併，基底 origin/TD-PR-QUEUE） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
+| 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

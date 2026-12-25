@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | ready（高優先，cargo，從 `origin/main` 開工）。`youtube_play.rs` 和第 95 列（審查中）、第 96 列（進行中）同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
 | 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-379，py，基底 origin/TD-WATCHDOG-READY）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
 | 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
@@ -19,9 +20,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-382，py，基底 origin/main）。#778、第 110 列都已合併（380d3152、c27177a9） | #789 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | lead 判斷 qa 重跑結果（#759）、第 98 列合併 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | 第 112 列合併與 qa 重跑、第 98 列合併 |
 | 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | 進行中（swe-377，cargo，基底 origin/main）。review 風險高。第 97 列等本列合併 | #780 | — |
-| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | ready（cargo）：#790 已合併（caabc9d9），從 `origin/main` 開工。lead 的 094 決定已留言在 #781 | #781 | — |
+| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | 進行中（swe-383，cargo，基底 origin/main） | #781 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | `src/disney_play.rs`（1 個測試） | 進行中（swe-380，cargo，基底 origin/main）。和第 92 列不同檔 | #787 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | blocked（lead 決定 207）：#780 合併後開工。design 加 swe 各 1 人，改不同檔，可以同時做 | #782 | 第 95 列合併 |
@@ -252,3 +253,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 109 列 TD-PATROL-FOLLOWUP #789 改成 ready（第 110 列已合併 c27177a9），派 swe-382（py）。v0.20.1 出版期間沒有 commit，出版完成後補。
 2026-12-25 pm：#790 合併（caabc9d9），第 96 列 DEF-YT-RELOGIN ready，從 `origin/main` 開工。第 99 列只剩等第 96 列 PASS。
 2026-12-25 pm（qa #759）：用 `OMNIPLAY_YT_ADS=1` 重跑 3 部：context 帶回後服務開始送分段，但分段沒有進軌，廣告階段失敗後程式沒有結束（結束碼 124）。第 86 列 2b 維持 blocked，等 lead 判斷。
+2026-12-25 pm（lead `def-yt-ads-route.md`）：新增第 112 列 DEF-YT-ADS-ROUTE #801（高優先），放在最前面。DEF-YT-ADS-SABR-CTX 判 Done（lead），驗收第 2 點的結束碼移到本列第 1 部分。第 86 列 2b 等本列合併與 qa 重跑。第 96 列派 swe-383。

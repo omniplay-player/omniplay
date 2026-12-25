@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | ready（急件，根本修正，cargo，從 `origin/main` 開工）。只提供背景更新的函式，`browse_youtube.rs`、`youtube_play.rs` 的呼叫點在第 96 列恢復時接上 | #816 | — |
+| 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | 進行中（急件，swe-392，cargo，基底 origin/main）。只提供背景更新的函式，呼叫點在第 96 列恢復時接上 | #816 | — |
 | 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | blocked（lead）：等 qa 用真實帳號重現與使用者回報。design-385 的名額已還，分支 DEF-YT-SEARCH-HIDDEN 保留 | #802 | qa 重現、使用者回報 |

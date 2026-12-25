@@ -3549,14 +3549,11 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 
 1. 現象：11:20～13:10 沒有合併。#707、#735、#742 都 PASS，但 platform-merge 在等「#707 PASS」的 prompt，platform 在等這 3 個判定。
 2. 根因：`tools/issue.py review` 的通知固定送 lead（第 260 行）。這是決定 192 以前的流程。決定 192 之後判定由 platform 處理，platform 收不到通知。之前靠 lead 轉達，lead 這次沒有轉。
-3. 不是 herdr 重啟造成的。重啟後各 session 照常收得到 prompt，但沒有人送 prompt。
-4. 修正（工具任務 TD-REVIEW-NOTIFY，`py`）：
+3. 觸發點：11:17～11:26 所有 claude session 經 `--resume` 重啟（peer 查 ps 的啟動時間，可能是切換 OAuth token）。重啟後各角色停在輸入提示，原本等待中的背景工作與監看都消失。流程全靠 prompt 推動，沒有定時檢查，所以沒有人發現，也沒有告警。
+4. 修正（使用者要求「一直 loop 開發」）：工具任務 TD-AUTOFLOW-WATCHDOG（`py`，技術段落 `wt/lead-build/td-autoflow-watchdog.md`）。
    - `issue.py review` 的通知改送 platform。lead 不收判定通知。
-   - `tools/pr_queue.py` 加 `ready-to-merge`：列出最新 head 是 PASS、CI 通過、還沒合併的 PR。
-5. 工具合併前：lead 收到判定通知時，直接轉給 platform（PASS 時也轉給 platform-merge）。
-6. 停滯檢查（autoflow 第 7 節第 4 點）：coordinator 收到常駐角色的 idle 事件時，檢查 3 件事。任何 1 件成立，就 prompt 負責的角色：
-   - `pr_queue.py ready-to-merge` 有項目 → platform-merge。
-   - `pr_queue.py list` 有項目，而且審查名額有空 → platform。
-   - 佇列有 `ready`，而且名額有空 → coordinator 自己派，home 交 win-lead。
-   - 不用定時輪詢，只在 idle 事件時檢查。
-7. herdr 或各 session 重啟後，coordinator 對每個常駐角色送 1 次「重啟接續」，各角色照第 7 節第 2 點讀狀態再接續。
+   - `pr_queue.py ready-to-merge`：列出最新 head 是 PASS、CI 通過、還沒合併的 PR。
+   - 看門狗 `tools/patrol.py --act`：systemd user timer 每 5 分鐘執行。條件成立而且負責的 pane 閒置時，prompt 那個角色：合併、審查、出版、派工、swe 接續、停滯告警、要登入的 pane。同一件事 15 分鐘內只 prompt 1 次。
+   - 存活檢查：service 失敗時 `OnFailure` 通知 lead。心跳超過 15 分鐘沒有更新時，`patrol.py` 印 `WATCHDOG-STALE`。
+5. 看門狗合併前：lead 收到判定通知時，直接轉給 platform（PASS 時也轉給 platform-merge）。coordinator 收到常駐角色的 idle 事件時，照看門狗的表手動檢查 1 次。
+6. 這是定時檢查，不是 agent 的輪詢。檢查用程式做，不用 agent 的 token。只在條件成立時才 prompt agent。

@@ -208,12 +208,10 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
    - `gh pr list`
    - 自己的 KICKOFF 檔
 3. lead 的 `wt/lead-build/restart-tabs.sh` 改由 coordinator 依 `tasks/inflight.md` 維護。
-4. 停滯檢查（決定 205）：coordinator 收到常駐角色的 idle 事件時，檢查下面 3 件事。任何 1 件成立，就 prompt 負責的角色。不用定時輪詢。
-   - `tools/pr_queue.py ready-to-merge` 有項目：prompt platform-merge。
-   - `tools/pr_queue.py list` 有項目，而且審查名額有空：prompt platform。
-   - 佇列有 `ready`，而且名額有空：coordinator 自己派，home 的交 win-lead。
-   - `ready-to-merge` 合併前，用 `gh pr list --state open` 加各 PR 最後的判定比對。
-5. herdr 或各 session 重啟後，coordinator 對每個常駐角色送 1 次「重啟接續」。各角色照第 2 點讀狀態，再接續工作。
+4. 看門狗（決定 205）：`tools/patrol.py --act` 由 systemd user timer 每 5 分鐘執行。條件成立而且負責的 pane 閒置時，prompt 那個角色。表與存活檢查見 `wt/lead-build/td-autoflow-watchdog.md` 第 3、4 節。
+   - 看門狗合併前：coordinator 收到常駐角色的 idle 事件時，照同一張表手動檢查 1 次。
+   - 看門狗通知 lead 的停滯告警，lead 處理不了時才通知使用者。
+5. session 重啟後：看門狗發現 swe 的 issue 是 `status:in-progress` 而 pane 閒置時，prompt 它接續。常駐角色由看門狗表上的條件叫醒。
 
 ## 8. 工具任務
 

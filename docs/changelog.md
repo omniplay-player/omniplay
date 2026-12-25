@@ -2,6 +2,66 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.22.0
+
+YouTube 的瀏覽與播放更接近網頁版：首頁有分類標籤列，播放器開在一般視窗，快捷鍵和網頁版相同。選片視窗不用系統標題列，捲動有慣性。
+
+### YouTube
+
+- 首頁的分類標籤列（Y-HOME-CHIPS）：推薦影片上方 1 列標籤，可以左右捲，預設「全部」。選標籤後，下方的卡片換成那個分類，載入時先畫骨架。離開首頁再回來，選擇照舊。
+- 視窗播放（Y-WINDOWED-PLAY）：點影片後，播放器開在一般視窗。用 `F`、雙擊或全螢幕按鈕切換全螢幕。`Esc` 只退出全螢幕。記住視窗的大小與位置（Wayland 只記大小）。
+- 播放快捷鍵和網頁版相同（Y-HOTKEYS）：`J`、`L` 跳 10 秒，`0`～`9` 跳到 0%～90%，`Home`、`End`，暫停時 `,`、`.` 逐格，`Shift`+`,`、`Shift`+`.` 調速度，`Shift`+`N`、`Shift`+`P` 下一部與上一部。
+- 觀看頁分區載入（Y-PROGRESSIVE-LOAD-WATCH）：標題與頻道先畫，說明、章節、推薦、留言各自先畫骨架。
+- 首頁捲到底照常續載（DEF-YT-HOME-MORE）。之前第 4 次續載後停止，最後一列下面是空白。
+- 續載不重送同一個 token（DEF-YT-CONT-REPEAT）。服務重複給舊的 token 時停止續載，不再一直加入同樣的卡片。
+- 「播放清單」頁列出帳號的清單（DEF-YT-PLAYLISTS-LOCKUP）。之前是 0 個。合輯與短片清單這版不列。沒有清單時顯示「沒有播放清單」。
+- 選片視窗播播放清單的影片，播完接著播下一部（DEF-YT-AUTOPLAY-BROWSE）。全螢幕中按 `Shift`+`N` 後取消或開始失敗時，回到選片畫面原本的視窗狀態。
+- 卡片標題的缺字不再顯示方框（DEF-YT-TITLE-GLYPH）。
+- browse 啟動時就在背景準備 YouTube 的輔助程序，第 1 次開 YouTube 比較快（TD-YT-YTBG-PREWARM）。
+- cookie 失效後，播放的請求也不帶 cookie。續播時，位置還沒到開始位置前不送觀看時間（TD-YT-PLAY-DEAD）。
+
+### 選片視窗
+
+- 不用系統標題列（UX-CSD-TITLEBAR）：標題列的功能併進上方的導覽列。拖曳空白處移動視窗，雙擊最大化與還原，右端有最小化、最大化、關閉按鈕。邊緣照常可以調整大小。選片畫面按 `F` 切換全螢幕。
+- 捲動（Y-SCROLL-PARITY、Y-SCROLL-MOMENTUM）：YouTube 各頁的捲動和 Netflix 的選片畫面相同。滾輪與觸控板放開後有慣性，到兩端柔和停下。
+- `Page Up`、`Page Down`、`Home`、`End`（Y-BROWSE-PAGEKEYS）：捲動 1 個畫面的高度，或到第 1 列與已載入的最後 1 列。3 個服務都可以用。
+- 離開全螢幕後的視窗大小記對了（DEF-WINDOW-FS-SIZE）。之前 XWayland 播放後選片視窗會變小，Netflix 全螢幕按 `Esc` 後記成全螢幕的大小。
+
+### Windows
+
+- 連續跳轉多次後播放中止（`0x80700016`）的修正（DEF-WIN-APPEND-QUOTA）。
+- 切音軌時播放結束、暫停中切音軌再跳轉時畫面停住的修正（TD-WIN-SWITCH-AUDIO）。
+- Netflix 的字幕清單（X1-WIN-NF-SUBS）：要求字幕時加上 `webvtt-lssdh-ios8`。
+
+### 廣告
+
+- 有實際片頭廣告的影片仍然不能播，會顯示提示（見「已知問題」）。
+- 開發用的廣告階段（`OMNIPLAY_YT_ADS=1`）：開播前取廣告的格式（Y-ADS-REQ4），收到服務的重取要求時重新取 `player`（Y-ADS-RELOAD）。廣告階段失敗時，畫面顯示「這部影片有廣告，播放器還不支援廣告」，不顯示網路的提示。這些只在設定 `OMNIPLAY_YT_ADS=1` 時生效，廣告還不能播。
+- `OMNIPLAY_YT_ABR` 可以分開開啟 SABR 請求的欄位，用來找出服務不送資料的原因（Y-ADS-REQ3B）。預設不送 f38，viewport 與 f72 只在設定時送。
+
+### 開發工具
+
+- TLA+ 規格：工作流（FORMAL-WORKFLOW）與播放器（FORMAL-PLAYER）。CI 用 TLC 檢查（TD-CI-TLC）。
+- `tools/lowload.sh` 先等負載低再拿鎖，等待時不拿著鎖（TD-LOWLOAD-LOAD-FIRST）。
+- `tools/nflease.py return` 在播放還在執行時不歸還租約（TD-NFLEASE-RETURN-CHECK）。
+- 修正 2 個不穩定的測試（TD-FLAKY-WATCH-FIRST-FRAME、TD-FLAKY-YPLAY-TMP）。
+- `docs/workflow/release.md` 加「版號」節（TD-VERSION-RULE）。
+
+### 已知問題
+
+- 有片頭廣告的 YouTube 影片還不能播，會顯示提示（Y-ADS-PLAY）。只有預測的影片照常播放。未登入時大多數影片有片頭廣告。
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Y-HOTKEYS、UX-CSD-TITLEBAR、Y-SCROLL-PARITY、Y-SCROLL-MOMENTUM、Y-BROWSE-PAGEKEYS、Y-PROGRESSIVE-LOAD-WATCH、TD-YT-YTBG-PREWARM 的 qa 驗收。
+- Windows 的 DEF-WIN-APPEND-QUOTA、TD-WIN-SWITCH-AUDIO、X1-WIN-NF-SUBS 的實機驗收。
+- 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
+
 ## v0.21.1
 
 YouTube 不登入也能用：沒有 cookie 時，首頁、搜尋、播放照常可以用。3 個服務都可以用專用的瀏覽器登入，設定裡有帳號中心。

@@ -179,6 +179,12 @@ impl SabrMedia {
         self.inner.cv.notify_all();
     }
 
+    /// The itag the video stream asks for now (tests).
+    #[cfg(test)]
+    pub(crate) fn video_itag(&self) -> Option<i32> {
+        self.inner.lock().s[VIDEO].format.itag
+    }
+
     /// Ends the connection: every track is closed, also the ones no engine took (the video's
     /// tracks when the user left during an ad). The providers of the tracks are removed.
     pub fn close_all(&self) {

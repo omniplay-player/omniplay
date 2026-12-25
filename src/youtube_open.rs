@@ -11,7 +11,8 @@ use crate::browse::{Opened, Opener};
 use crate::nfsource::{LicenseProvider, Source};
 use crate::playreport::{Link, Snapshot};
 use crate::ui;
-use crate::youtube_play::{self, Config, UreqHttp};
+use crate::youtube_media::SabrMedia;
+use crate::youtube_play::{self, Config, Selected, UreqHttp};
 use anyhow::anyhow;
 use std::sync::Arc;
 
@@ -40,15 +41,24 @@ pub fn opener() -> Opener {
         let opened = youtube_play::open(&cfg, &key.id, http.clone()).map_err(|e| anyhow!("{e}"))?;
         let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
         let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
-        Ok(build(opened.source, None, Some(subs), Arc::new(move |s| obs.observe(s)), Box::new(move || fin.finish())))
+        let quality = quality_hook(opened.media.clone(), opened.qualities.clone());
+        Ok(build(opened.source, None, Some(subs), Some(quality), Arc::new(move |s| obs.observe(s)), Box::new(move || fin.finish())))
     })
+}
+
+/// The quality menu of a video: the heights (high to low) with their itags, and the call that
+/// sets the format of the SABR connection (`youtube_play::set_quality`). `ui::Player::pick_quality`
+/// then loads the video track again from the position (Y-QUALITY-MENU, REQ-YT-091).
+fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityHook {
+    let choices = qualities.iter().map(|q| (q.height, q.itag)).collect();
+    ui::QualityHook { choices, set: Box::new(move |itag| youtube_play::set_quality(&media, &qualities, itag)) }
 }
 
 /// The `Opened` of one video. `finish` runs once when the source is dropped: the end of the
 /// playback, or a start that failed after the open.
-fn build(source: Source, title: Option<&str>, subs: Option<SubsLater>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
+fn build(source: Source, title: Option<&str>, subs: Option<SubsLater>, quality: Option<ui::QualityHook>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
     let source = Source { license: Box::new(FinishOnDrop { inner: source.license, finish: Some(finish) }), ..source };
-    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None }
+    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None, quality }
 }
 
 /// The screen settings of the player, as `yt-play` (no episodes).
@@ -117,6 +127,41 @@ mod tests {
         }
     }
 
+    fn sel(itag: u32, height: u32) -> Selected {
+        Selected { itag, mime_type: "video/mp4".into(), codec: "avc1.640028".into(), height, bitrate: 1, last_modified: Some(7), xtags: None }
+    }
+
+    /// Y-QUALITY-MENU: a pick through the hook sets the new itag on the video stream; the
+    /// automatic choice goes back to the first one; an itag that is not offered changes nothing.
+    #[test]
+    fn quality_hook_sets_the_itag_of_the_video_stream() {
+        use crate::youtube_media::{SabrConfig, SabrMedia};
+        use crate::youtube_sabr::FormatId;
+        let fid = |i: i32| FormatId { itag: Some(i), last_modified: Some(7), xtags: None };
+        let cfg = SabrConfig {
+            url: "http://127.0.0.1:9/".into(),
+            ustreamer_config: vec![1],
+            po_token: None,
+            playback_cookie: None,
+            client: Default::default(),
+            video: fid(137),
+            audio: fid(140),
+            headers: Vec::new(),
+            video_id: None,
+            ads: Vec::new(),
+        };
+        let media = Arc::new(SabrMedia::start(cfg).unwrap());
+        let hook = quality_hook(media.clone(), vec![sel(137, 1080), sel(136, 720), sel(18, 360)]);
+        assert_eq!(hook.choices, [(1080, 137), (720, 136), (360, 18)]);
+        assert!((hook.set)(Some(136)));
+        assert_eq!(media.video_itag(), Some(136));
+        assert!(!(hook.set)(Some(999)));
+        assert_eq!(media.video_itag(), Some(136));
+        assert!((hook.set)(None));
+        assert_eq!(media.video_itag(), Some(137));
+        media.close_all();
+    }
+
     fn source() -> Source {
         let t = crate::testcontent::sintel().source();
         Source { license: Box::new(Plain), ..t }
@@ -126,7 +171,7 @@ mod tests {
     fn finish_runs_once_when_the_source_is_dropped() {
         let n = Arc::new(AtomicU32::new(0));
         let c = n.clone();
-        let o = build(source(), None, None, Arc::new(|_| {}), Box::new(move || {
+        let o = build(source(), None, None, None, Arc::new(|_| {}), Box::new(move || {
             c.fetch_add(1, Ordering::SeqCst);
         }));
         assert_eq!(n.load(Ordering::SeqCst), 0, "not before the end");

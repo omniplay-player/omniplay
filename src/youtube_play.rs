@@ -944,15 +944,21 @@ impl Opened {
     /// restarts the video track at the position (`SabrMedia::set_quality`). The pick is for this
     /// video only. False when `itag` is not in the list.
     pub fn set_quality(&self, itag: Option<u32>) -> bool {
-        let Some(q) = (match itag {
-            Some(i) => self.qualities.iter().find(|q| q.itag == i),
-            None => self.qualities.first(),
-        }) else {
-            return false;
-        };
-        self.media.set_quality(format_id(q));
-        true
+        set_quality(&self.media, &self.qualities, itag)
     }
+}
+
+/// [`Opened::set_quality`] for the parts the player keeps (the browse window moves the rest of
+/// `Opened` into the engine).
+pub fn set_quality(media: &SabrMedia, qualities: &[Selected], itag: Option<u32>) -> bool {
+    let Some(q) = (match itag {
+        Some(i) => qualities.iter().find(|q| q.itag == i),
+        None => qualities.first(),
+    }) else {
+        return false;
+    };
+    media.set_quality(format_id(q));
+    true
 }
 
 /// One pre-roll ad as a stage of the playback: its own `Source`, played by its own engine

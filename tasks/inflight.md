@@ -82,8 +82,8 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | CI 修正已推（head a741e089，MERGEABLE），等 CI 與 platform 審查；PASS 後照 browse.rs 鏈順序合併 | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
 | 本機 | （已關） | swe-361 | X1-WIN-NF-SUBS | #747 | #754 | 已開 PR（head 5dcb76fc，msl.rs WINDOWS_PROFILES 加 webvtt-lssdh-ios8），高風險，待 lead 審查重點；實機 REQ-XPL-034 (6) 等 home 恢復；#643 若再更新要先 merge | ad2e2a26-62e1-415a-8405-3e2794300d08 |
 | 本機 | （已關） | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | #756 | 已開 PR（head ce36b6b6），待 platform 審查；合併後 platform-merge 做 daemon-reload 與失敗通知測試 | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
-| 本機 | w1A:p128 | swe-363 | Y-ADS-PLAY | #737 | #757 | review FAIL（PingSender 沒檢查 https），--resume 修正；改完合併進 Y-ADS-PLAY-2A 更新 #765 | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
-| 本機 | （已關） | swe-363 | Y-ADS-PLAY-2A | #758 | #765 | 已開 PR（head 897163dd，階段空檔 553 ms），待 lead 審查重點與 platform 審查；stage_gap 已由 lead 確認不開視窗不出聲；選片畫面廣告階段與播放中 ad_break 歸 2b（lead）；審查重點 r765.md；2b 等本 PR PASS | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | FAIL 已修（head 4ed90724，PingSender 檢查 https），待重審；已合併進 Y-ADS-PLAY-2A（#765 head 97cd051b） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | （已關） | swe-363 | Y-ADS-PLAY-2A | #758 | #765 | 已開 PR（head 97cd051b，含 #757 修正，階段空檔 553 ms），待 lead 審查重點與 platform 審查；stage_gap 已由 lead 確認不開視窗不出聲；選片畫面廣告階段與播放中 ad_break 歸 2b（lead）；審查重點 r765.md；2b 等本 PR PASS | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | （已關） | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | #761 | 已開 PR（head d1feba5d，只搬 monitors()），待 CI 與 platform 審查；合併後 windows job 失敗的 PR 由 platform-merge 合併 main | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
 | 本機 | （已關） | swe-365 | DEF-WIN-APPEND-QUOTA | #625 | #764 | r764 已修（head 0e5854c4，mfdash.rs 空隙 ≤1 s 的相鄰範圍先合併）；#761 合併後要再合併 main 重跑 CI；待 platform 審查 | 28de75f4-e3a8-4d68-ab47-8624de34f59d |
 | 本機 | （已關） | swe-366（`py`） | DOC-WIN-REFRESH | #739 | #762 | 已開 PR（head 8574b265），待 platform 審查；和 #752 同改 usage.md，後合併的一方合併 main | 8641fc1e-ab81-4928-8144-7f3965039933 |

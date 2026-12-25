@@ -50,7 +50,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decoder = None;
 
     let opts = eframe::NativeOptions {
-        viewport: omniplay::app_window::viewport("omniplay test-video"),
+        viewport: omniplay::app_window::viewport("omniplay test-video", None),
         ..Default::default()
     };
     let res = eframe::run_native(

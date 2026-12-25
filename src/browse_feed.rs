@@ -91,12 +91,16 @@ impl Model {
         // 最新熱門 (UX-NAV-NEW, REQ-UX-060 (4)): the rows after the page cache come when the page
         // is scrolled until its last row shows, as the web page does; the first 4 rows alone do not
         // ask. The other pages look one row ahead.
-        let layout = (kind == NavPage::New).then(|| crate::browse::home_layout(self));
+        // The merged pages (UX-MERGED-PAGES): the rows of the services are in turn, so the last
+        // row of the feed is found in the layout, and one row ahead of the view asks.
+        let merged = self.merged_pages();
+        let layout = (kind == NavPage::New || merged).then(|| crate::browse::home_layout(self));
+        let ahead = if merged { self.home.row_h } else { 0.0 };
         let mut asks = Vec::new();
         for (service, feed) in self.home.head.feeds.iter() {
             let end = self.home.rows.partition_point(|x| x.service <= *service);
             let in_view = match &layout {
-                Some(lay) => lay.iter().any(|&(l, y)| l == crate::browse::Line::Row(end.saturating_sub(1)) && y < self.home.scroll + self.home.view_h),
+                Some(lay) => lay.iter().any(|&(l, y)| l == crate::browse::Line::Row(end.saturating_sub(1)) && y < self.home.scroll + self.home.view_h + ahead),
                 None => top + rows_in_view + 1 >= end,
             };
             if feed.busy || !in_view {
@@ -135,7 +139,7 @@ impl Model {
                     .map(|mut row| {
                         row.rank = rank;
                         rank += 1;
-                        RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false }
+                        RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() }
                     })
                     .collect();
                 feed.rank = rank;

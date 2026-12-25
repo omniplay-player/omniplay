@@ -57,12 +57,15 @@ pub struct Switch {
     /// The services asked for (`Job::Page` sent), the shown one included.
     asked: BTreeSet<ServiceId>,
     stash: BTreeMap<ServiceId, Parked>,
+    /// The merged pages (UX-MERGED-PAGES): every service is in `sections` and `rows`, the stash
+    /// is empty and the switch is not drawn.
+    pub merged: bool,
 }
 
 impl Switch {
     /// The switch is drawn: 2 services or more.
     pub fn shown(&self) -> bool {
-        self.order.len() >= 2
+        self.order.len() >= 2 && !self.merged
     }
 }
 
@@ -85,6 +88,24 @@ impl HomeState {
             feed,
             grid: self.head.grids.remove(&service),
         }
+    }
+
+    /// Take one service out of a page that shows all of them (back from the merged pages).
+    fn park_part(&mut self, service: ServiceId) -> Parked {
+        let section = self.sections.iter().position(|s| s.service == service).map(|i| self.sections.remove(i));
+        let range = self.rows.partition_point(|x| x.service < service)..self.rows.partition_point(|x| x.service <= service);
+        let rows: Vec<RowState> = self.rows.drain(range.clone()).collect();
+        if self.focus >= range.end {
+            self.focus -= range.len();
+        } else if self.focus >= range.start {
+            self.focus = range.start;
+        }
+        self.focus = self.focus.min(self.rows.len().saturating_sub(1));
+        let mut feed = self.head.feeds.remove(&service);
+        if let Some(f) = feed.as_mut() {
+            f.menu = None;
+        }
+        Parked { section, rows, scroll: 0.0, top: 0, focus: 0, moved: false, billboard: self.head.billboards.remove(&service), feed, grid: self.head.grids.remove(&service) }
     }
 
     /// Show a parked service.
@@ -117,7 +138,7 @@ pub(crate) fn setup(state: &mut HomeState, services: &[ServiceId], selected: Ser
             stash.insert(s, Parked::fresh(state.sections.remove(i)));
         }
     }
-    state.switch = Some(Switch { order: services.to_vec(), selected, asked: BTreeSet::from([selected]), stash });
+    state.switch = Some(Switch { order: services.to_vec(), selected, asked: BTreeSet::from([selected]), stash, merged: false });
 }
 
 impl Model {
@@ -137,6 +158,69 @@ impl Model {
     /// The service a page opens with: the one chosen last on this page, else the first.
     pub(crate) fn switch_first(&self, kind: NavPage, services: &[ServiceId]) -> ServiceId {
         self.nav.chosen.get(&kind).copied().filter(|s| services.contains(s)).unwrap_or(services[0])
+    }
+
+    /// The merged pages follow the display mode (UX-MERGED-PAGES): in merged mode the parked
+    /// services come back into the page (the ones not asked for yet are asked for now) and the
+    /// switch is not drawn; in split mode all but the selected service are parked again. No
+    /// request for a service asked for before.
+    pub(crate) fn switch_sync(&mut self) {
+        let Some(kind) = self.nav.tab else { return };
+        let Some(sw) = self.home.switch.as_ref().filter(|s| s.order.len() >= 2) else { return };
+        let want = self.merged_pages();
+        if sw.merged == want {
+            return;
+        }
+        let now = Instant::now();
+        let Some(mut sw) = self.home.switch.take() else { return };
+        let mut ask = Vec::new();
+        if want {
+            let at = self.home.rows.get(self.home.focus).map(|r| (r.service, self.home.focus - self.rows_of(r.service).start));
+            for (service, p) in std::mem::take(&mut sw.stash) {
+                if let Some(mut sec) = p.section {
+                    if sw.asked.insert(service) {
+                        sec.since = now;
+                        ask.push(service);
+                    }
+                    self.home.sections.push(sec);
+                }
+                self.home.rows.extend(p.rows);
+                if let Some(b) = p.billboard {
+                    self.home.head.billboards.insert(service, b);
+                }
+                if let Some(f) = p.feed {
+                    self.home.head.feeds.insert(service, f);
+                }
+                if let Some(g) = p.grid {
+                    self.home.head.grids.insert(service, g);
+                }
+            }
+            self.home.sections.sort_by_key(|s| s.service);
+            self.home.rows.sort_by_key(|r| r.service);
+            if let Some((s, off)) = at {
+                self.home.focus = self.rows_of(s).start + off;
+            }
+            self.home.focus = self.home.focus.min(self.home.rows.len().saturating_sub(1));
+        } else {
+            if !self.home.sections.iter().any(|s| s.service == sw.selected)
+                && let Some(s) = self.home.sections.first()
+            {
+                sw.selected = s.service;
+            }
+            for s in sw.order.clone().into_iter().filter(|s| *s != sw.selected) {
+                if self.home.sections.iter().any(|x| x.service == s) {
+                    let p = self.home.park_part(s);
+                    sw.stash.insert(s, p);
+                }
+            }
+        }
+        sw.merged = want;
+        self.home.switch = Some(sw);
+        self.home.head.focus = None;
+        for service in ask {
+            self.send(Job::Page { service, kind }, false);
+        }
+        self.scroll_to(self.home.scroll);
     }
 
     /// Exchange the shown service with the parked `to`. False: nothing to do.
@@ -219,7 +303,7 @@ impl Model {
             .order
             .iter()
             .copied()
-            .filter(|s| if *s == sw.selected { !self.home.sections.iter().any(|x| x.service == *s) } else { sw.stash.get(s).is_none_or(|p| p.section.is_none()) })
+            .filter(|s| !self.home.sections.iter().any(|x| x.service == *s) && sw.stash.get(s).is_none_or(|p| p.section.is_none()))
             .collect();
         if gone.is_empty() {
             return;
@@ -231,6 +315,7 @@ impl Model {
         }
         if gone.contains(&sw.selected) {
             match sw.order.first().copied() {
+                Some(next) if sw.merged => sw.selected = next,
                 Some(next) => {
                     let inn = sw.stash.remove(&next).expect("every service of the order is parked or shown");
                     self.home.unpark(next, inn);
@@ -271,22 +356,31 @@ pub struct SwitchOut {
 /// Draw the switch: a pill with one segment for each service, the selected one filled.
 /// `left`: the x of the pill. `focus`: the item with the keyboard focus.
 pub fn draw(ui: &mut egui::Ui, bar: Rect, left: f32, items: &[ServiceId], selected: ServiceId, focus: Option<ServiceId>) -> SwitchOut {
+    let labels: Vec<&str> = items.iter().map(|s| s.label()).collect();
+    let (hit, rects) = draw_pill(ui, bar, left, &labels, items.iter().position(|s| *s == selected), focus.and_then(|f| items.iter().position(|s| *s == f)), "service-switch");
+    SwitchOut { hit: hit.map(|i| items[i]), rects }
+}
+
+/// The pill with one segment for each of `labels` (plain text): the switch of the services, and
+/// the filter of the merged lists (UX-MERGED-LIST, `merge::ListFilter`). Returns the item
+/// clicked and the rectangle of each item.
+pub fn draw_pill(ui: &mut egui::Ui, bar: Rect, left: f32, labels: &[&str], selected: Option<usize>, focus: Option<usize>, salt: &'static str) -> (Option<usize>, Vec<Rect>) {
     use crate::theme::home::{BAR_BG_HOVER, BAR_BG_SELECTED, BAR_TEXT, BAR_TEXT_SELECTED};
     let font = FontId::proportional(st::FONT);
-    let widths: Vec<f32> = items.iter().map(|s| ui.fonts_mut(|f| f.layout_no_wrap(s.label().to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * st::PAD_X).collect();
+    let widths: Vec<f32> = labels.iter().map(|s| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * st::PAD_X).collect();
     let total: f32 = widths.iter().sum::<f32>() + st::GAP * widths.len().saturating_sub(1) as f32 + 2.0 * st::INSET;
     let top = bar.top() + (bar.height() - st::H) / 2.0;
     let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(total, st::H));
     let p = ui.painter_at(bar.expand(4.0));
     p.rect_filled(pill, st::RADIUS, BAR_BG_HOVER);
-    let mut out = SwitchOut { hit: None, rects: Vec::new() };
+    let (mut hit, mut rects) = (None, Vec::new());
     let mut x = pill.left() + st::INSET;
-    for (i, &s) in items.iter().enumerate() {
+    for (i, s) in labels.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(x, pill.top() + st::INSET), Vec2::new(widths[i], st::H - 2.0 * st::INSET));
         x += widths[i] + st::GAP;
-        out.rects.push(r);
-        let resp = ui.interact(r, egui::Id::unique(("service-switch", i)), Sense::click());
-        let sel = s == selected;
+        rects.push(r);
+        let resp = ui.interact(r, egui::Id::unique((salt, i)), Sense::click());
+        let sel = selected == Some(i);
         let r_item = st::RADIUS - st::INSET;
         if sel {
             p.rect_filled(r, r_item, BAR_BG_SELECTED);
@@ -294,15 +388,15 @@ pub fn draw(ui: &mut egui::Ui, bar: Rect, left: f32, items: &[ServiceId], select
         } else if resp.hovered() {
             p.rect_filled(r, r_item, BAR_BG_SELECTED);
         }
-        p.text(r.center(), Align2::CENTER_CENTER, s.label(), font.clone(), if sel || resp.hovered() { BAR_TEXT_SELECTED } else { BAR_TEXT });
-        if focus == Some(s) {
+        p.text(r.center(), Align2::CENTER_CENTER, *s, font.clone(), if sel || resp.hovered() { BAR_TEXT_SELECTED } else { BAR_TEXT });
+        if focus == Some(i) {
             crate::browse_home::focus_ring(&p, r, r_item);
         }
         if resp.clicked() {
-            out.hit = Some(s);
+            hit = Some(i);
         }
     }
-    out
+    (hit, rects)
 }
 
 #[cfg(test)]

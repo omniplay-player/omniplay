@@ -140,8 +140,17 @@ def notify(role, text):
     pane = ROLES.get(role)
     if not pane:
         die(f"unknown role to notify: {role} (roles.json: {', '.join(ROLES)})")
-    subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=15)
+    try:
+        r = subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=15, **UTF8)
+        err = None if r.returncode == 0 else f"herdr exit {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = f"herdr: {e}"
+    if err:
+        # The review queue (tools/pr_queue.py) lists the PR from GitHub, so a lost notice is not a failure.
+        print(f"  NOTIFY FAILED {role} ({pane}): {err}", file=sys.stderr)
+        return False
     print(f"  notified {role} ({pane})")
+    return True
 
 
 def task_of(n):
@@ -245,6 +254,9 @@ def c_review(a):
     head = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefOid"))["headRefOid"]
     gh("pr", "comment", str(a.pr), "--body", f"【review】\n\n**Review：** {a.verdict}\n**Head：** {head}\n\n{body}")
     print(f"review {a.verdict} on PR #{a.pr} @ {head[:9]}")
+    claimed = [l["name"] for l in json.loads(gh("pr", "view", str(a.pr), "--json", "labels"))["labels"] if l["name"].startswith("review:")]
+    if claimed:   # tools/pr_queue.py claim label: the verdict frees the slot
+        gh("pr", "edit", str(a.pr), *[x for c in claimed for x in ("--remove-label", c)], check=False)
     notify("lead", f"PR #{a.pr} review {a.verdict}（head {head[:9]}）。見 gh pr view {a.pr} --comments")
 
 

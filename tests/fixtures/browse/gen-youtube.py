@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Generate the YouTube fake of `omniplay browse --fake tests/fixtures/browse` (Y-UI).
+
+Output (next to this file): youtube-home.json, youtube-more-*.json, youtube-subscriptions.json,
+youtube-playlists.json, youtube-playlist-*.json, youtube-search.json. Thumbnails are the 16:9
+backdrops of gen.py (no logo, no brand colour). Every name and text is made up.
+Some cards have no views or age, some no summary (the answer has them only sometimes).
+Run from anywhere: python3 -I tests/fixtures/browse/gen-youtube.py
+"""
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CHANNELS = ["山城手作", "夜市料理研究室", "Harbor Notes", "週末單車隊", "小島日記", "Quiet Lab"]
+TITLES = [
+    "在山城用柴火煮一鍋湯", "三十分鐘做完的夜市小吃", "Harbor Notes 港邊的一天", "週末單車環島第 3 天",
+    "小島日記：下雨的早晨", "Quiet Lab 安靜的實驗室導覽", "把舊書桌改成工作台的過程，從拆解到上漆全部記錄下來",
+    "清晨的菜市場散步", "手沖咖啡的 5 個常見錯誤", "老屋翻新：地板篇", "夜間單車路線規畫", "海邊露營的簡單晚餐",
+    "Quiet Lab 第 2 集", "傍晚的港口", "雨天的陶藝教室", "山路上的早餐店", "週末市集採買清單", "小島的燈塔",
+    "一個人的火鍋", "鐵道旁的小路",
+]
+
+
+def card(n, ch=None, views=True, summary=False, length=None):
+    i = n % len(TITLES)
+    c = {
+        "id": f"vid-{n:03d}",
+        "title": TITLES[i],
+        "channel": CHANNELS[(ch if ch is not None else n) % len(CHANNELS)],
+        "length": length if length is not None else 95 + n * 137 % 3600,
+        "thumbnail": f"backdrops/b{n % 3}.png",
+    }
+    if views and n % 4 != 3:
+        c["views"] = f"{(n * 7919) % 90 + 1} 萬次觀看"
+        c["published"] = f"{n % 11 + 1} 天前"
+    if summary:
+        c["summary"] = f"這是第 {n} 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+    return c
+
+
+def put(name, data):
+    with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+
+
+# Home: 2 pages (12 + 8 cards). One card has no thumbnail: it is dropped (REQ-YT-065 (5)).
+home = [card(n) for n in range(1, 13)]
+home.insert(5, {"id": "vid-bad", "title": "缺欄位的卡片", "channel": "-", "length": 60})
+put("youtube-home.json", {"cards": home, "next": "home2"})
+put("youtube-more-home2.json", {"cards": [card(n) for n in range(13, 21)]})
+put("youtube-subscriptions.json", {"cards": [card(n, ch=n % 3) for n in range(30, 40)]})
+put("youtube-playlists.json", {"playlists": [
+    {"id": "PLfake1", "title": "週末單車路線", "count": 8, "thumbnail": "backdrops/b0.png"},
+    {"id": "PLfake2", "title": "夜市料理", "count": 5, "thumbnail": "backdrops/b1.png"},
+    {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 12},
+    {"id": "PLfake4", "title": "Quiet Lab", "count": 3, "thumbnail": "backdrops/b2.png"},
+]})
+put("youtube-playlist-PLfake1.json", {"cards": [card(n, ch=3) for n in range(50, 58)]})
+put("youtube-playlist-PLfake2.json", {"cards": [card(n, ch=1) for n in range(60, 65)]})
+put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in range(70, 82)]})
+put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
+put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
+put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
+
+
+# The watch pages (Y-UI-WATCH): youtube-watch-<id>.json, youtube-watch-default.json and
+# youtube-comments-<token>.json. A video without its own file uses the default one.
+def related(first, n=10):
+    return {"cards": [card(k) for k in range(first, first + n)]}
+
+
+def comment(n, likes=True):
+    c = {
+        "author": f"@觀眾{n:02d}",
+        "text": f"這是第 {n} 則假留言。" + "內容長一點的留言會換行，用來檢查版面的高度計算。" * (n % 3),
+        "published": f"{n % 9 + 1} 天前",
+    }
+    if likes and n % 2 == 0:
+        c["likes"] = str(n * 3)
+    return c
+
+
+# vid-001: a 10 row description, 4 chapters, 2 pages of comments.
+put("youtube-watch-vid-001.json", {
+    "description": "\n".join(f"說明第 {i} 行：這是假影片的說明，只用來檢查版面。" for i in range(1, 11)),
+    "chapters": [
+        {"start": 0, "title": "開場"},
+        {"start": 130, "title": "準備材料"},
+        {"start": 420, "title": "開始動手"},
+        {"start": 1260, "title": "完成與心得"},
+    ],
+    "related": related(20),
+    "comments": "c1",
+})
+# vid-002: a 2 row description, no chapters, no comment section.
+put("youtube-watch-vid-002.json", {
+    "description": "短說明的第 1 行。\n短說明的第 2 行。",
+    "chapters": [],
+    "related": related(40, 6),
+})
+# The others: a 4 row description, no chapters, a comment section of one page.
+put("youtube-watch-default.json", {
+    "description": "這支影片沒有專屬的假資料。\n說明有 4 行。\n連結只顯示文字：https://example.com/a\n第 4 行。",
+    "chapters": [],
+    "related": related(60, 8),
+    "comments": "c3",
+})
+put("youtube-comments-c1.json", {"comments": [comment(n) for n in range(1, 9)], "next": "c2"})
+put("youtube-comments-c2.json", {"comments": [comment(n) for n in range(9, 14)]})
+put("youtube-comments-c3.json", {"comments": [comment(n) for n in range(20, 24)]})

@@ -34,6 +34,75 @@ pub fn append_interleaved<T>(shown: &mut Vec<T>, a_new: Vec<T>, b_new: Vec<T>) {
     shown.extend(interleave(a_new, b_new));
 }
 
+/// The cards of a merged list from the cards of Netflix (`a`) and Disney+ (`b`), by what showed
+/// before (`prev`, REQ-MSV-074: a slow service fills in, the shown cards keep their place).
+/// - Not `settled` (the list showed for a moment only) or nothing shown yet: the cards of both
+///   sides are interleaved as if they came together.
+/// - Else the cards of `prev` that are still there stay in place, and the new ones follow,
+///   interleaved (`append_interleaved`).
+pub fn settle<T: PartialEq>(prev: &[T], a: Vec<T>, b: Vec<T>, settled: bool) -> Vec<T> {
+    if !settled || prev.is_empty() {
+        return interleave(a, b);
+    }
+    let mut out: Vec<T> = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a, b);
+    for p in prev {
+        if let Some(i) = a.iter().position(|x| x == p) {
+            out.push(a.remove(i));
+        } else if let Some(i) = b.iter().position(|x| x == p) {
+            out.push(b.remove(i));
+        }
+    }
+    append_interleaved(&mut out, a, b);
+    out
+}
+
+/// The filter of the merged lists of 我的清單 and the search results (UX-MERGED-LIST,
+/// REQ-MSV-073, 074): all services, or the cards of one. It changes the view only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListFilter {
+    #[default]
+    All,
+    Netflix,
+    Disney,
+}
+
+impl ListFilter {
+    /// The items of the filter, in the order drawn.
+    pub const ALL: [ListFilter; 3] = [ListFilter::All, ListFilter::Netflix, ListFilter::Disney];
+
+    /// A card of `service` shows with this filter.
+    pub fn allows(self, service: crate::service::ServiceId) -> bool {
+        use crate::service::ServiceId;
+        matches!((self, service), (ListFilter::All, _) | (ListFilter::Netflix, ServiceId::Netflix) | (ListFilter::Disney, ServiceId::Disney))
+    }
+
+    /// For log lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            ListFilter::All => "all",
+            ListFilter::Netflix => "netflix",
+            ListFilter::Disney => "disney",
+        }
+    }
+
+    /// The plain text of the item (REQ-MSV-004: no logo, no brand colour).
+    pub fn label(self) -> &'static str {
+        use crate::service::ServiceId;
+        match self {
+            ListFilter::All => "全部",
+            ListFilter::Netflix => ServiceId::Netflix.label(),
+            ListFilter::Disney => ServiceId::Disney.label(),
+        }
+    }
+
+    /// The item next to `self` in the direction (`right`); the first and last item stay.
+    pub fn neighbour(self, right: bool) -> ListFilter {
+        let i = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[if right { (i + 1).min(2) } else { i.saturating_sub(1) }]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +136,25 @@ mod tests {
         assert_eq!(shown, [1, 2, 3, 10, 20, 11]);
         append_interleaved(&mut shown, vec![], vec![]);
         assert_eq!(shown.len(), 6);
+    }
+
+    #[test]
+    fn settle_fresh_interleaves_and_settled_appends() {
+        assert_eq!(settle(&[], vec!["n1", "n2"], vec!["d1", "d2"], true), ["n1", "d1", "n2", "d2"]);
+        assert_eq!(settle(&["n1", "n2"], vec!["n1", "n2"], vec!["d1", "d2"], false), ["n1", "d1", "n2", "d2"], "not settled: as if together");
+        assert_eq!(settle(&["n1", "n2"], vec!["n1", "n2"], vec!["d1", "d2"], true), ["n1", "n2", "d1", "d2"], "settled: shown cards stay");
+        assert_eq!(settle(&["n1", "gone", "n2"], vec!["n1", "n2"], vec![], true), ["n1", "n2"]);
+    }
+
+    #[test]
+    fn filter_items() {
+        use crate::service::ServiceId::{Disney, Netflix};
+        assert!(ListFilter::All.allows(Netflix) && ListFilter::All.allows(Disney));
+        assert!(ListFilter::Netflix.allows(Netflix) && !ListFilter::Netflix.allows(Disney));
+        assert!(ListFilter::Disney.allows(Disney) && !ListFilter::Disney.allows(Netflix));
+        assert_eq!(ListFilter::All.neighbour(false), ListFilter::All);
+        assert_eq!(ListFilter::All.neighbour(true), ListFilter::Netflix);
+        assert_eq!(ListFilter::Disney.neighbour(true), ListFilter::Disney);
+        assert_eq!(ListFilter::Disney.label(), "Disney+");
     }
 }

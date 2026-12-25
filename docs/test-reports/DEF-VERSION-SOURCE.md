@@ -3,7 +3,7 @@
 - **Issue／PR：** issue #691，PR #695（head `aa51fc21`）
 - **Review：** PASS（PR #695，head `aa51fc21`）
 - **合併 commit：** `75693495`（`tools/issue.py merge 695`）
-- **日期：** 2026-12-24
+- **日期：** 2026-12-25
 
 ## 改動檔案
 

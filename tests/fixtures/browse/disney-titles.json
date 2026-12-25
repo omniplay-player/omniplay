@@ -342,6 +342,108 @@
    "poster": "posters/p04.png",
    "backdrop": "backdrops/b2.png",
    "runtime_s": 6060
+  },
+  {
+   "id": "entity-00000000-0000-4000-8000-000000000013",
+   "kind": "movie",
+   "title": "海岸燈塔",
+   "synopsis": "虛構的測試電影「海岸燈塔」，第 2 個來源的假資料。",
+   "year": 2013,
+   "maturity": "普遍級",
+   "poster": "posters/p05.png",
+   "backdrop": "backdrops/b0.png",
+   "runtime_s": 6120
+  },
+  {
+   "id": "entity-00000000-0000-4000-8000-000000000014",
+   "kind": "movie",
+   "title": "深海旅程",
+   "synopsis": "虛構的測試電影「深海旅程」，第 2 個來源的假資料。",
+   "year": 2014,
+   "maturity": "普遍級",
+   "poster": "posters/p06.png",
+   "backdrop": "backdrops/b1.png",
+   "runtime_s": 6180
+  },
+  {
+   "id": "entity-00000000-0000-4000-8000-000000000015",
+   "kind": "show",
+   "title": "海邊的信",
+   "synopsis": "虛構的測試影集「海邊的信」，第 2 個來源的假資料。",
+   "year": 2015,
+   "maturity": "普遍級",
+   "poster": "posters/p07.png",
+   "backdrop": "backdrops/b2.png",
+   "seasons": [
+    {
+     "id": "season-fake-15-1",
+     "number": 1,
+     "short_name": "第 1 季",
+     "episodes": [
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002511",
+       "number": 1,
+       "title": "第 1 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002512",
+       "number": 2,
+       "title": "第 2 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002513",
+       "number": 3,
+       "title": "第 3 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002514",
+       "number": 4,
+       "title": "第 4 集",
+       "runtime_s": 1500
+      }
+     ]
+    },
+    {
+     "id": "season-fake-15-2",
+     "number": 2,
+     "short_name": "第 2 季",
+     "episodes": [
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002521",
+       "number": 1,
+       "title": "第 1 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002522",
+       "number": 2,
+       "title": "第 2 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002523",
+       "number": 3,
+       "title": "第 3 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002524",
+       "number": 4,
+       "title": "第 4 集",
+       "runtime_s": 1500
+      },
+      {
+       "id": "entity-00000000-0000-4000-8000-000000002525",
+       "number": 5,
+       "title": "第 5 集",
+       "runtime_s": 1500
+      }
+     ]
+    }
+   ]
   }
  ]
 }

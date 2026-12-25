@@ -521,6 +521,20 @@ pub fn segment_at(t: &Track, secs: f64) -> usize {
     t.segments.iter().take_while(|s| s.start <= secs).count().saturating_sub(1)
 }
 
+/// The end of the buffered range (`(start, end)` in seconds) that holds `now`, when one does.
+/// A range that starts after `now` does not: what is before it is still to be fetched.
+pub fn held_end(ranges: impl IntoIterator<Item = (f64, f64)>, now: f64) -> Option<f64> {
+    ranges.into_iter().find(|&(a, b)| a <= now && now < b).map(|(_, b)| b)
+}
+
+/// The segment to fetch: `next`, or the one that holds the end of what is buffered from the
+/// play position on (`held`) when that is further. After a seek into buffered media the
+/// segments up to there are not appended again: an append over the play position makes the
+/// video stall (DEF-WIN-SEEK-STALL).
+pub fn next_segment(next: usize, held: Option<f64>, at: impl Fn(f64) -> usize) -> usize {
+    held.map_or(next, |end| next.max(at(end)))
+}
+
 /// The position of a seek by `delta` s from `now`: in the film, not in its last second.
 pub fn seek_target(now: f64, delta: f64, duration: f64) -> f64 {
     (now + delta).clamp(0.0, (duration - 1.0).max(0.0))
@@ -540,6 +554,31 @@ mod tests {
         assert_eq!(seek_target(5.0, -10.0, 734.0), 0.0);
         assert_eq!(seek_target(100.0, 10.0, 734.0), 110.0);
         assert_eq!(seek_target(730.0, 10.0, 734.0), 733.0);
+    }
+
+    #[test]
+    fn buffered_range_that_holds_the_position() {
+        let ranges = [(0.0, 8.0), (20.0, 40.0)];
+        assert_eq!(held_end(ranges, 0.0), Some(8.0));
+        assert_eq!(held_end(ranges, 25.0), Some(40.0));
+        // In a gap, at the end of a range and before a range: nothing is held.
+        assert_eq!(held_end(ranges, 8.0), None);
+        assert_eq!(held_end(ranges, 19.9), None);
+        assert_eq!(held_end([], 1.0), None);
+    }
+
+    #[test]
+    fn no_fetch_of_buffered_segments_after_a_seek() {
+        let v = parse_mpd(MPD, MPD_URL, MAX_HEIGHT).unwrap().video;
+        let at = |t| segment_at(&v, t);
+        // A seek to 104 s with 84..130 s buffered: go on at 130 s, not at 104 s.
+        assert_eq!(next_segment(at(104.0), held_end([(84.0, 130.0)], 104.0), at), at(130.0));
+        // A seek out of the buffer: from the target.
+        assert_eq!(next_segment(at(104.0), held_end([(364.0, 390.0)], 104.0), at), at(104.0));
+        // Never back: the segments after the buffered end are queued already.
+        assert_eq!(next_segment(70, Some(130.0), at), 70);
+        // An end a little past a segment boundary (composition offset): the next segment.
+        assert_eq!(next_segment(0, Some(130.083), at), at(130.0));
     }
 
     /// The shape of the Tears of Steel MPD (shortened: 3 video, 1 audio representation).

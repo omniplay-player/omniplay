@@ -545,6 +545,11 @@ fn drive(
             if busy[i] || !player.wants(i) {
                 continue;
             }
+            let n = mfdash::next_segment(next[i], player.held_end(i), |t| tracks[i].at(t));
+            if n != next[i] {
+                eprintln!("[mfplay] track {i} buffered: segment {} to {n}", next[i]);
+                next[i] = n;
+            }
             if next[i] >= tracks[i].count() {
                 player.push(i, None);
                 continue;

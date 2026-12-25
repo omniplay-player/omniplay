@@ -1093,6 +1093,17 @@ impl Player {
         }
     }
 
+    /// The end of what track `i` has from the play position on ([`mfdash::held_end`]).
+    pub(super) fn held_end(&self, i: usize) -> Option<f64> {
+        let now = self.time();
+        let f = self.feeds[i].as_ref()?;
+        // SAFETY: queries on a live source buffer and its range object.
+        unsafe {
+            let r = f.sb.GetBuffered().ok()?;
+            mfdash::held_end((0..r.GetLength()).filter_map(|k| Some((r.GetStart(k).ok()?, r.GetEnd(k).ok()?))), now)
+        }
+    }
+
     /// Track `i` takes another segment: its queue is empty and less than AHEAD s are buffered.
     pub(super) fn wants(&self, i: usize) -> bool {
         let now = self.time();

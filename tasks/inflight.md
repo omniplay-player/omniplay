@@ -68,11 +68,12 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p0B | swe-346 | Y-JSC-EJS | #722 | #724 | 第 2 次 FAIL 修正中（只差 PR 內文的 dev 建置輸出） | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
-| 本機 | w1A:p0C | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 修正中（版號要和 Cargo.toml 比、push 失敗的恢復） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
+| 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 已修（head 5f651e2d：版號和 Cargo.toml、-dev 比；先 push main 再打 tag，失敗印 RELEASE STATE 與恢復指令；Windows 檔靠 tag 的 CI），待 platform 重審 | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
 | 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已開 PR，待 platform 審查（新 youtube_open.rs，opener 放 Options 不放 Services；播放結束後章節跟最後位置；bar_title 固定「YouTube」要另開任務；qa 實測未做） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
 | 本機 | （已關） | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 已開 PR，待 platform 審查（根因推斷：只帶 backoff 的回應被算成閒置，5 次就暫停；加診斷 log、yt_play 牆鐘 deadline；未重現，qa 用 ES_jsbC0JRc t=20 跳 120 實測） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
+| 本機 | w1A:p0D | swe-354 | TD-PR-QUEUE-RISK | #740 | — | 開工中（py，不急；#728 未合併，基底 origin/TD-PR-QUEUE） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

@@ -33,8 +33,6 @@ pub const NOT_INSTALLED_MSG: &str = "YouTube 元件沒有安裝";
 pub const ORIGIN: &str = "https://www.youtube.com";
 /// The `browseId` of the home recommendations (research 7.2).
 pub const BROWSE_HOME: &str = "FEwhat_to_watch";
-/// The trending page: the one `browse` of the home fallback (REQ-YT-095).
-pub const BROWSE_TRENDING: &str = "FEtrending";
 /// The `browseId` of the subscriptions (research 7.2).
 pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 /// The `browseId` that lists the account's playlists. Not confirmed: qa records the prefix and
@@ -58,6 +56,11 @@ pub struct Card {
     pub views: String,
     /// The upload time text as the service shows it. Empty when the answer has none.
     pub published: String,
+    /// The second the web page resumes at (`startTimeSeconds` of the card). None: no resume
+    /// (REQ-YT-093).
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100 (`startPercent`). None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -172,7 +175,7 @@ pub struct CardPage {
     /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
     pub logged_out: bool,
     /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
-    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` are then the trending page's, or empty.
+    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` is then empty.
     pub nudge: bool,
 }
 
@@ -277,7 +280,8 @@ impl Catalog {
     /// The home recommendations (REQ-YT-042).
     ///
     /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
-    /// card) the trending page is asked once; its cards, if any, go under the text of the page.
+    /// card) the page has `nudge` set and no other request is sent: the service answers the
+    /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
         let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
@@ -285,14 +289,8 @@ impl Catalog {
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
-        let fallback = if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" };
-        let trending = self.send(Kind::Browse, json!({ "browseId": BROWSE_TRENDING })).and_then(|b| cards_page(&b, Kind::Browse, false, &self.log)).ok();
-        (self.log)(&format!("youtube home fallback={fallback} trending_cards={}", trending.as_ref().map_or(0, |t| t.cards.len())));
+        (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
         page.nudge = true;
-        if let Some(t) = trending {
-            page.cards = t.cards;
-            page.next = t.next;
-        }
         Ok(page)
     }
 
@@ -651,7 +649,7 @@ fn card(r: &Value) -> Res<Card> {
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
     let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
     let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs: None, progress_pct: None })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -731,7 +729,13 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     let thumbnail = best.1.to_string();
     let views = lockup_part(r, 1, 0).unwrap_or_default();
     let published = lockup_part(r, 1, 1).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
+    let progress_pct = r
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .and_then(|o| o.iter().find_map(|v| v.pointer("/thumbnailOverlayProgressBarViewModel/startPercent")?.as_u64()))
+        .map(|p| p.min(100) as u8);
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -1230,7 +1234,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into() }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1503,36 +1507,30 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|l| l == "youtube mode=login"));
     }
 
-    /// The home fallback: a nudge only, no card, then the trending page once.
+    /// The home without a recommendation: a nudge only, or no card. The text is shown and no
+    /// other request is sent (no trending page).
     #[cfg(unix)]
     #[test]
-    fn anonymous_home_without_recommendation_asks_trending_once() {
+    fn anonymous_home_without_recommendation_sends_one_request() {
         let _g = serial();
         let nudge = json!({"contents": {"richGridRenderer": {"contents": [{"feedNudgeRenderer": {}}]}}}).to_string();
         let empty = json!({"contents": {"richGridRenderer": {"contents": []}}}).to_string();
-        for (name, home, trending, fallback, n) in [
-            ("nudge-cards", nudge.clone(), grid(vec![video("t1"), video("t2")]), "nudge", 2),
-            ("nudge-empty", nudge, empty.clone(), "nudge", 0),
-            ("empty-cards", empty.clone(), grid(vec![video("t1")]), "empty", 1),
-            ("empty-empty", empty.clone(), empty, "empty", 0),
-        ] {
+        for (name, home, fallback) in [("nudge", nudge, "nudge"), ("empty", empty, "empty")] {
             let dir = tmp(name);
-            let (base, seen) = server(vec![home, trending]);
+            let (base, seen) = server(vec![home]);
             let lines: Arc<Mutex<Vec<String>>> = Arc::default();
             let l = lines.clone();
             let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
             let page = c.home().unwrap();
-            assert!(page.nudge, "{name}");
-            assert_eq!(page.cards.len(), n, "{name}");
+            assert!(page.nudge && page.cards.is_empty(), "{name}");
             let s = seen.lock().unwrap();
-            assert_eq!(s.len(), 2, "{name}: home and trending, no other page");
+            assert_eq!(s.len(), 1, "{name}: the home only");
             assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
-            assert_eq!(s[1].body["browseId"], "FEtrending");
-            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback} trending_cards={n}")), "{name}");
+            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback}")), "{name}");
         }
     }
 
-    /// A logged in home with cards, and a failed trending page, do not change the answer.
+    /// A home with cards has no fallback.
     #[cfg(unix)]
     #[test]
     fn home_with_cards_has_no_fallback() {
@@ -1597,6 +1595,21 @@ mod tests {
         json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
     }
 
+    /// REQ-YT-093: the resume second and the progress bar of a lockup card.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_resume_and_progress() {
+        let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
+        l["rendererContext"] = json!({"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 430}}}}});
+        l["contentImage"]["thumbnailViewModel"]["overlays"].as_array_mut().unwrap().push(json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 54}}));
+        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (Some(430), Some(54), 797));
+        let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct), (None, None));
+    }
+
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is
     /// skipped and logged with its kind; items of no known renderer are an error.
     #[cfg(unix)]
@@ -1620,7 +1633,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into() }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));

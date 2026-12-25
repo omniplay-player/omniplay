@@ -3481,3 +3481,14 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 6. 失敗照舊：任何一步失敗就是「服務協定改變」，不改用其他用戶端，不跳過 `n`。
 7. REQ-YT-002 由 sa 改寫：不再要求「不執行整個 `base.js`」，改成「只在沙箱內執行，沙箱沒有系統權限」，驗收改成合成檔的頂層程式可以執行，但讀檔、網路、行程都失敗。
 8. 任務 Y-JSC-EJS（需 lead），技術段落 `wt/lead-build/y-jsc-ejs.md`。
+
+**決定 201：YouTube 求解程式的隔離分 2 步（2026-12-25，使用者決定）**
+
+1. 現在：維持程序內的 rquickjs 沙箱（決定 200），先讓 YT-FIRST 播出第 1 部影片。
+2. YT-FIRST 播出後：把求解程式移到獨立的子程序，任務 Y-JSC-ISOLATE。
+   - Linux：子程序用 seccomp 加 landlock，不可以讀檔、連網路、開行程。另加 rlimit 限制記憶體與 CPU 時間。
+   - Windows：先用 Job 限制資源。AppContainer 的權限隔離另排任務。
+   - 照 `omniplay-ytbg` 的模式：`base.js` 與每次呼叫的輸入經 stdin 傳入，結果經 stdout 傳回。
+   - `Solver` 的公開介面不變。
+3. 不做 WASM（QuickJS 編成 WASM）。原因：保護效果和子程序差不多，但速度、執行檔大小、工作量的代價都比較大。
+4. Y-JSC-ISOLATE 的技術段落由 lead 在 YT-FIRST 播出後寫，風險高，需 lead。

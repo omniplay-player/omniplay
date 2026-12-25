@@ -115,6 +115,35 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 2. platform 執行 `python3 -I tools/release.py hotfix X.Y.Z`，從正式版 `vX.Y.Z` 建立 `hotfix/vX.Y.(Z+1)`。
 3. platform 執行 `pick`，再照步驟 2 到 5 出 rc 與正式版。
 
+## 持續出版（決定 203）
+
+不切線、不出 rc。只有 platform-merge 執行。
+
+1. 確認 main 的最新 commit 的 CI 全部通過。
+2. 執行 `python3 -I tools/release.py publish X.Y.Z`。
+3. 工具檢查下列各項。任何一項不成立就停止，不改檔，不打 tag。
+   - 目前在 main，沒有未提交的修改，commit 是 main 的最新 commit。
+   - 這個 commit 的 check runs 全部成功。
+   - `X.Y.Z` 大於最新的 `v*` 正式 tag。
+   - `Cargo.toml` 的版號有 `-dev` 時（例如 `0.20.0-dev`），去掉 `-dev` 取核心版號。`X.Y.Z` 要大於或等於核心版號。例：可以出 `0.20.0`，不可以出 `0.19.1`。
+   - `Cargo.toml` 的版號沒有 `-dev` 時，`X.Y.Z` 要大於它。
+4. 工具把 `Cargo.toml` 的 version 改成 `X.Y.Z`（`Cargo.lock` 跟著更新）並 commit，打 `vX.Y.Z` tag，push main 與 tag。
+5. 工具編 release 版，把 Linux tar.gz 與 Windows 檔（CI 已有時）附到 GitHub Release，最後印出版號、tag、Release 網址。platform-merge 通知 lead。
+
+`cut`、`rc`、`promote` 保留，不再使用。
+
+### push 失敗時
+
+工具先 push main，再打 tag 並 push tag。失敗時印出 `RELEASE STATE` 與恢復指令。不要重跑 `publish`，它會因為版號已存在或 commit 不是最新而停止。
+
+1. main push 失敗：本機 main 多 1 個版號 commit，還沒有 tag。執行 `git push origin main`，再 `git tag -a vX.Y.Z -m vX.Y.Z <commit>`，再 `git push origin vX.Y.Z`。
+2. tag push 失敗：main 已 push。執行 `git push origin vX.Y.Z`。
+3. 之後用 `gh release create vX.Y.Z` 補附檔（Linux tar.gz）。
+
+### Windows 檔
+
+push 完成時新 commit 的 CI 還沒跑完，所以工具通常不附 Windows 檔，只印 WARN。build.yml 由 `v*` tag 觸發，tag 的 CI 跑完會自己產 Windows 檔。沒有產出時，等 CI 跑完，用 `gh release upload vX.Y.Z <檔>` 補附。
+
 ## 查詢
 
 | 想知道 | 指令 |

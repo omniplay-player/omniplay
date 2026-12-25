@@ -669,6 +669,121 @@ class Windows(unittest.TestCase):
             self.assertEqual(tree(t), before)
 
 
+class Publish(unittest.TestCase):
+    """publish X.Y.Z (decision 203) in a temporary repo; no remote, no GitHub (ci_state is mocked)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.repo = self.t / "repo"
+        self.repo.mkdir()
+        self.g("init", "-q", "-b", "main")
+        self.g("config", "user.email", "t@example.invalid")
+        self.g("config", "user.name", "t")
+        self.g("config", "commit.gpgsign", "false"), self.g("config", "tag.gpgsign", "false")
+        (self.repo / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.9.0"\n')
+        self.g("add", "."), self.g("commit", "-q", "-m", "base")
+        bindir = self.t / "bin"
+        bindir.mkdir()
+        (bindir / "cargo").write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "cargo").chmod(0o755)
+        self.env = mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}", "RELEASE_PUBLISH": "0"})
+        self.env.start()
+        self.r = load(self.t / "root")
+        self.r.ROOT = self.repo
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def g(self, *a):
+        return subprocess.run(["git", *a], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def go(self, v, ci=(True, "")):
+        with mock.patch.object(self.r, "ci_state", return_value=ci), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                self.r.cmd_publish([v])
+            except SystemExit:
+                return 1, out.getvalue()
+        return 0, out.getvalue()
+
+    def test_ci_red_stops(self):
+        rc, out = self.go("1.0.0", (False, "not green: build"))
+        self.assertEqual(rc, 1)
+        self.assertIn("CI of", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+        self.assertIn('"0.9.0"', (self.repo / "Cargo.toml").read_text())
+
+    def test_not_greater_stops(self):
+        self.g("tag", "v1.2.0")
+        for v in ("1.2.0", "1.1.9"):
+            rc, _ = self.go(v)
+            self.assertEqual(rc, 1)
+        self.assertEqual(self.g("tag", "-l"), "v1.2.0")
+
+    def test_publish(self):
+        self.g("tag", "v0.9.0")
+        rc, out = self.go("1.0.0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn('version = "1.0.0"', (self.repo / "Cargo.toml").read_text())
+        self.assertEqual(self.g("rev-list", "-n1", "v1.0.0"), self.g("rev-parse", "HEAD"))
+        self.assertEqual(self.g("log", "-1", "--format=%s"), "release.py: version 1.0.0")
+        self.assertIn("RELEASE PUBLISHED v1.0.0", out)
+
+    def set_toml(self, v):
+        (self.repo / "Cargo.toml").write_text(f'[package]\nname = "x"\nversion = "{v}"\n')
+        self.g("commit", "-q", "-am", "ver")
+
+    def test_below_cargo_toml_stops(self):
+        self.set_toml("1.5.0")
+        rc, out = self.go("1.4.0")
+        self.assertEqual(rc, 1)
+        self.assertIn("not greater than Cargo.toml", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, _ = self.go("1.5.0")
+        self.assertEqual(rc, 1)
+
+    def test_dev_version(self):
+        self.set_toml("0.20.0-dev")
+        rc, _ = self.go("0.19.1")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, out = self.go("0.20.0")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.g("tag", "-l"), "v0.20.0")
+
+    def push_fails(self, fail_on):
+        def pub(*refs):
+            if fail_on in refs:
+                raise SystemExit(1)
+        with mock.patch.object(self.r, "ci_state", return_value=(True, "")), \
+                mock.patch.object(self.r, "publish", side_effect=pub), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit):
+                self.r.cmd_publish(["1.0.0"])
+        self.assertIn("RELEASE STATE", out.getvalue())
+        return out.getvalue()
+
+    def test_main_push_failure_prints_recovery(self):
+        out = self.push_fails("main")
+        self.assertIn("git push origin main", out)
+        self.assertIn("git tag -a v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+
+    def test_tag_push_failure_prints_recovery(self):
+        out = self.push_fails("v1.0.0")
+        self.assertIn("git push origin v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "v1.0.0")
+
+    def test_not_tip_stops(self):
+        old = self.g("rev-parse", "HEAD")
+        (self.repo / "f").write_text("x")
+        self.g("add", "f"), self.g("commit", "-q", "-m", "more")
+        with mock.patch.object(self.r, "ci_state", return_value=(True, "")), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.r.cmd_publish(["1.0.0", old])
+        self.assertEqual(self.g("tag", "-l"), "")
+
+
 class Tilde(unittest.TestCase):
     @LINUX_ONLY
     def test_paths(self):

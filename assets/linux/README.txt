@@ -24,6 +24,7 @@ Release 有 2 個 Linux 的 tar.gz。依你的發行版選 1 個。
 四、系統需求
 - Google Chrome 的 Widevine CDM，播放加密內容時需要。路徑見 docs/usage.md。
 - 播放 YouTube 時，執行時要有 WebKitGTK 4.1（Ubuntu 套件 libwebkit2gtk-4.1-0，Arch 套件 webkit2gtk-4.1）。執行 ldd ./omniplay-ytbg 檢查。
+- 執行時需要 fontconfig（Ubuntu 套件 libfontconfig1，Arch 套件 fontconfig）。程式用它找系統字型。
 - 缺少 libav 時，先執行 ldd ./omniplay，看哪個 .so 找不到，再用套件管理員安裝。
 
 五、注意

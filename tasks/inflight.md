@@ -138,7 +138,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
-| 本機 | w1A:p18G | design-431 | UX-CSD-TITLEBAR | #898 | #900 | browse.rs 和 main 衝突（#910 已合併），--resume 合併 main（舊 head e5de8f98）；之後 #917 要合併新 head | 9576f64b-44a6-420b-86c0-77773d3db4ce |
 | 本機 | w1A:p18H | swe-443 | DEF-YT-CONT-REPEAT | #912 | — | 開工中（cargo，基底 origin/Y-SCROLL-MOMENTUM 2c5a0d38，lead 准許；PR 加 merge:hold 等 #907） | 8a0f94eb-c308-481d-b506-6cbbafbadb6c |
 | 本機 | w1A:p18J | design-440 | Y-BROWSE-PAGEKEYS | #893 | #918 | review PASS，和 main（#910）測試模組衝突，--resume 合併 main（舊 head 87ebd5c2） | bd4f53da-5048-4546-8ce7-8c0dba225858 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |

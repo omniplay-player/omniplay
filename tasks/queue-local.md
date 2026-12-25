@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 115 | DEF-YT-CATALOG-AUTH | swe | `src/youtube_catalog.rs`、`src/youtube_play.rs`（只加 1 行 log） | ready（急件，cargo，從 `origin/main` 開工）。cargo 名額空出來時先派本列。和第 113 列不同檔。`youtube_play.rs` 和第 112 列（進行中）、第 96 列（暫停）同檔，只加 log，開 PR 前先合併 main。第 99、114 列改 `youtube_catalog.rs`，排在本列之後 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | 進行中（急件，design-385，cargo，基底 origin/main）。占第 96 列的名額，第 96 列在本列合併後接續 | #802 | — |
 | 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
@@ -20,6 +21,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-382，py，基底 origin/main）。#778、第 110 列都已合併（380d3152、c27177a9） | #789 | — |
+| 116 | DOC-HOOKS-REFILL | py | `docs/workflow/hooks.md`（看門狗表 1 列） | blocked：等第 109 列（PR #800）合併，從 `origin/main` 開工 | #805 | 第 109 列合併 |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | 第 112 列合併與 qa 重跑、第 98 列合併 |
 | 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | 進行中（swe-377，cargo，基底 origin/main）。review 風險高。第 97 列等本列合併 | #780 | — |
@@ -259,3 +261,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-yt-search-hidden.md`，使用者回報）：新增第 113 列 DEF-YT-SEARCH-HIDDEN #802（design，急件），放在最前面。修好後出 v0.20.2。changelog v0.20.1 的已知問題加這項。
 2026-12-25 pm（lead）：第 113 列 #802 急件優先，暫停第 96 列 #781（同改 `browse_youtube.rs`），名額給 #802。第 112 列 #801 照常做。
 2026-12-25 pm（lead 決定 209，`y-anon.md`）：新增第 114 列 Y-ANON #803，排在第 96 列之後。#781 恢復時驗收照決定 209 第 3 點改。第 113 列派 design-385。
+2026-12-25 pm（lead `def-yt-catalog-auth.md`）：新增第 115 列 DEF-YT-CATALOG-AUTH #804（急件），放在最前面。PR #800 審查的不擋項目登錄第 116 列 DOC-HOOKS-REFILL #805（py，只改文件）。

@@ -72,6 +72,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 - 出版直接在 main 的 commit 打 `vX.Y.Z` tag。不切 release 分支，不出 rc（決定 203）。
 - 版號持續遞增。platform-merge 選 main 上 CI 全部通過的 commit，改 `Cargo.toml` 的 version 並 commit，再打 tag、push。
 - 版號計畫 `docs/releases/next.md` 與 `docs/changelog.md` 只由 pm 修改。
+- 版號由 pm 決定，規則見 `docs/workflow/release.md` 的「版號」。
 
 ## 派工內容範本（issue 內文）
 

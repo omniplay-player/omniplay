@@ -140,6 +140,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p18H | swe-443 | DEF-YT-CONT-REPEAT | #912 | — | 開工中（cargo，基底 origin/Y-SCROLL-MOMENTUM 2c5a0d38，lead 准許；PR 加 merge:hold 等 #907） | 8a0f94eb-c308-481d-b506-6cbbafbadb6c |
 | 本機 | w1A:p18J | design-440 | Y-BROWSE-PAGEKEYS | #893 | #918 | review PASS，和 main（#910）測試模組衝突，--resume 合併 main（舊 head 87ebd5c2） | bd4f53da-5048-4546-8ce7-8c0dba225858 |
+| 本機 | w1A:p18K | swe-439 | DEF-WINDOW-FS-SIZE | #909 | #917 | 和 main 衝突，--resume 合併 #900 新 head 6f335c8d 與 main（舊 head a0ddb783），merge:hold 等 #900 | 2cbbe160-fa5b-4453-afe1-54434c7507bb |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

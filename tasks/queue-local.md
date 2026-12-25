@@ -7,9 +7,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main） | #745 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | — | 移回 `tasks/queue-home.md` 第 9 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #625 | #685 已合併 |
-| 77 | TD-WIN-SWITCH-AUDIO | swe | — | 移回 `tasks/queue-home.md` 第 27 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #732 | 第 76 列 |
-| 78 | X1-WIN-NF-SUBS | swe | — | 移回 `tasks/queue-home.md` 第 13 列（home 恢復，Windows 任務歸 home，決定 195，lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：從 `origin/main` 開工。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | #685 已合併 |
+| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：從 `origin/X1-WIN-NF-AUDIO` 開工，可以和第 76 列同時派。#643 合併 main 後再 merge 新的 head。實機（REQ-XPL-034 (6)）是合併前的驗收，等 home 恢復。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 79 | DOC-0200-USAGE（修正） | py（文件） | `docs/usage.md`（只新增段落） | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：在原分支 `DOC-0200-USAGE` 修 #674 留言的 sttc 被動句，sttc lint 0，再執行 `issue.py pr` 更新同一個 PR #681 | #674 | — |
+| 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 79 列、X1-WIN-LOGIN（#744，本機 swe-355）同檔。#681、#744 都合併後從 `origin/main` 開工；否則從後 PASS 的分支開工再 merge 另 1 個（決定 186） | #739 | 第 79 列、#744 |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -183,3 +185,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `y-subs-lead.md` 第 2 節）：Y-SUBS 開 #746，ready。home 第 9、27、13 列改排本機第 76、77、78 列（X1-WIN-NF-SUBS 開 #747）。本機 ready：第 56、76、78 列，加上進行中的第 75 列。第 28 列 TD-LINUX-PKG 照 lead `release-prs-205.md` 改寫。
 2026-12-25 pm（lead）：home 恢復，第 76、77、78 列移回 queue-home 第 9、27、13 列，沒有在本機派出。
 2026-12-25 pm（lead `y-jsc-isolate.md`）：第 67 列 Y-JSC-ISOLATE 開 #750，ready。第 59 列 Y-PLAY-SABR 已合併。
+2026-12-25 pm（lead 急）：home 全部暫停。只靠 CI 驗收的項目改排本機：第 76～78 列恢復（#625、#732、#747），新增第 79 列（#681 的修正）、第 80 列（#739）。實機驗收留在 home 恢復後。

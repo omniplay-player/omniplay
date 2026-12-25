@@ -133,7 +133,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-410 | Y-RESUME | #798 | #851 | 進度條改中性色（head 032425f6），待 platform 重審 | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | 本機 | （已關） | swe-411 | TD-LOGIN-LASTOK-YT | #843 | #852 | 已開 PR，待 platform 審查 | d95c2a28-4a17-4645-b25c-53319d40ee7f |
 | 本機 | （已關） | swe-412 | TD-YT-REQ-UNIFY | #810 | #853 | 已開 PR，待 platform 審查；和 #851 同改 youtube_play.rs，後合併者先合併 main | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
-| 本機 | w1A:p164 | swe-413 | Y-ADS-REQ3 | #854 | #855 | lead 範圍補 1 項（SabrConfig.viewport）退回，--resume 修正中（舊 head 06d9ee50） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
+| 本機 | （已關） | swe-413 | Y-ADS-REQ3 | #854 | #855 | SabrConfig.viewport 已補（head 3ce0ee84），待 platform 重審；qa 待驗 f18、f19 從第 1 個請求起在 abr fields= 與驗收 5。PASS 後派 2b（#759，從 origin/Y-ADS-REQ3） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
 | 本機 | （已關） | swe-414 | DEF-NF-NO-LOGIN-EXIT | #856 | #857 | 已開 PR，待 platform 審查；測試用假 connect 函式（config_dir() 走全域路徑，無法指到暫時目錄） | 91406409-1a68-4be5-98f0-8b81bcb2e0ef |
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | 已開 PR，待 platform 審查（youtube 測試 240 個過）；量測（首頁 3 次、搜尋 1 次）沒做，tab 無法操作 headless 視窗，待 lead 或 qa 實測取 step=1～7；和 #858 同改 browse_youtube.rs、youtube_catalog.rs（只加 log 行與 1 個欄位），沒確認衝突 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | w1A:p166 | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | — | 開工中（design，cargo，origin/main）；#861 等下一個 cargo 名額 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |

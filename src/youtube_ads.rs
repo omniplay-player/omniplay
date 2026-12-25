@@ -431,13 +431,13 @@ impl PingSender {
         let (done_tx, done_rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("yt-ad-pings".into()).spawn(move || {
             for f in rx {
-                // Only `https` URLs of the `pings` lists are sent.
-                if !f.url.starts_with("https://") {
-                    log(&format!("ad ping {} host={} not sent (not https)", f.list, host_of(&f.url)));
+                let host = host_of(&f.url);
+                // Only `https` URLs are sent: no request, no cookie for anything else.
+                if !is_https(&f.url) {
+                    log(&format!("ad ping {} skipped: not https host={host}", f.list));
                     continue;
                 }
                 let headers = ping_headers(&client, &f.url);
-                let host = host_of(&f.url);
                 match http.request("GET", &f.url, &headers, None) {
                     Ok(_) => log(&format!("ad ping {} host={host}", f.list)),
                     Err(e) => log(&format!("ad ping {} host={host} failed: {e}", f.list)),
@@ -466,9 +466,13 @@ impl PingSender {
     }
 }
 
-/// Headers of one ping: the engine's User-Agent; the cookie only for `www.youtube.com`.
+fn is_https(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+}
+
+/// Headers of one ping: the engine's User-Agent; the cookie only for `https://www.youtube.com`.
 fn ping_headers(client: &Client, url: &str) -> Vec<(String, String)> {
-    if host_of(url) == "www.youtube.com" {
+    if is_https(url) && host_of(url) == "www.youtube.com" {
         client.request_headers(url)
     } else {
         vec![("User-Agent".to_string(), client.user_agent().to_string())]
@@ -815,18 +819,32 @@ mod tests {
     #[test]
     fn look_alike_hosts_and_http_get_no_cookie_or_no_request() {
         let c = client();
-        for url in ["https://www.youtube.com.example.com/a", "https://evilwww.youtube.com/a", "https://sub.www.youtube.com/a", "https://youtube.com/a", "https://www.youtube.com@evil.example/a"] {
+        for url in [
+            "https://www.youtube.com.example.com/a",
+            "https://evilwww.youtube.com/a",
+            "https://sub.www.youtube.com/a",
+            "https://youtube.com/a",
+            "https://www.youtube.com@evil.example/a",
+            "http://www.youtube.com/a",
+        ] {
             let h = ping_headers(&c, url);
             assert!(h.iter().all(|(k, _)| k != "Cookie" && k != "Authorization"), "{url}");
         }
         assert!(ping_headers(&c, "https://www.youtube.com/a").iter().any(|(k, _)| k == "Cookie"));
-        // `http` is not sent at all.
+        // `http` is not sent at all; the log names the list and the host, no query.
+        LOG.lock().unwrap().clear();
         let http = Arc::new(Rec(Mutex::new(Vec::new()), false));
         let s = PingSender::start(http.clone(), client(), capture);
-        s.send(vec![Fire { list: "startPings", url: "http://www.youtube.com/a".into() }, Fire { list: "startPings", url: "https://www.youtube.com/b".into() }]);
+        s.send(vec![
+            Fire { list: "startPings", url: "http://www.youtube.com/a?q=SECRETQ".into() },
+            Fire { list: "startPings", url: "https://www.youtube.com/b".into() },
+        ]);
         s.finish();
         let rec = http.0.lock().unwrap().clone();
         assert_eq!(rec.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["https://www.youtube.com/b"]);
+        let log = LOG.lock().unwrap().join("\n");
+        assert!(log.contains("ad ping startPings skipped: not https host=www.youtube.com"), "{log}");
+        assert!(!log.contains("SECRETQ"), "{log}");
     }
 
     #[test]

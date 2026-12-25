@@ -9,6 +9,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | 進行中（急件，swe-392，cargo，基底 origin/main）。只提供背景更新的函式，呼叫點在第 96 列恢復時接上 | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | ready（lead：現在恢復，下一個 cargo 名額）：用 `--resume` 接續 swe-383（本機 commit 65e235c8），先合併 main 再繼續。驗收照決定 209 第 3 點與新的 REQ-YT-094。接上第 106 列 #816 的背景更新函式：`loggedOut=true` 先呼叫 1 次，失敗才改用未登入模式 | #781 | — |
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | blocked（決定 209）：等第 96 列 #781 合併，從它的分支開工（同改 `browse_youtube.rs`）。sa 改 REQ-YT-065、094 並新增未登入模式的 REQ。順序：第 113 列 → 第 96 列 → 本列。Y-LOGIN-BROWSER 可以同時做 | #803 | 第 96 列合併 |
+| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 要改時和第 105 列同檔，先問 lead | #818 | — |
+| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | ready（cargo，從 `origin/main` 開工，worktree `../wt/NF-LOGIN-BROWSER-swe-393/` 保留，沒有改動）。順序在第 107 列之後。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
 | 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | blocked（lead）：等 qa 用真實帳號重現與使用者回報。design-385 的名額已還，分支 DEF-YT-SEARCH-HIDDEN 保留。再開工時從 main 接續（lead） | #802 | qa 重現、使用者回報 |
@@ -20,8 +22,6 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
-| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
-| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 要改時和第 105 列同檔，先問 lead | #818 | — |
 | 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | ready（design，從 `origin/main` 開工）。和第 105～107 列同時做 | #819 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
@@ -275,3 +275,5 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead，#796 合併 f127d46c，REQ-MSV-081～087 已定）：第 106 列 Y-LOGIN-BROWSER #816 急件，移到最前面（#804 判定 cookie 失效，這是根本修正）。第 105 列 #817、第 107 列 #818、第 108 列 #819 ready。cargo 名額空出來依序派 106 → 105 → 107，design 派 108。v0.20.2 不為 #809 單獨出。
 2026-12-25 pm（lead）：第 113 列 #802 改 blocked，等 qa 重現與使用者回報，名額已還。空出的 cargo 名額先派第 106 列 #816。第 96 列 #781 是否現在恢復，已問 lead。
 2026-12-25 pm（lead）：第 96 列 #781 現在恢復，不等 #802（#802 沒有改 `browse_youtube.rs` 的 commit）。順序：第 106 列 #816（已派 swe-392）→ 第 96 列 #781 → 第 114 列 #803，3 列移到最前面。
+2026-12-25 pm：第 105 列 #817 派 swe-393（coordinator 在 #781 恢復的通知前派出）。cargo 名額是 #816、#817。下一個 cargo 名額是第 96 列 #781，再來第 114 列 #803，第 107 列 #818 排在後面。
+2026-12-25 pm（coordinator #817）：swe-393 開工前停止，沒有 commit。第 105 列回到 ready。順序照 lead：第 106 列 → 第 96 列 → 第 114 列 → 第 107 列 → 第 105 列。第 114 列等第 96 列合併，期間的名額依序給第 107、105 列。

@@ -80,7 +80,7 @@ Windows 版的中文字型（字幕與介面共用）：
 - 怎麼更新：有新版時，選片畫面下方顯示「有新版 <版號>　按 U 下載更新」。在首頁按 `U`，程式下載新版並比對 SHA256。
 - 會看到什麼：下載時顯示「正在下載新版 <版號>…」。替換完成後顯示「已更新到 <版號>，請重新啟動 omniplay」。播放中不替換執行檔。
 - 失敗時：畫面顯示「更新失敗：下載的檔案沒有通過檢查，沒有更新。」，或「無法自動更新：請從 GitHub Release 下載新版 exe，關閉 omniplay 後手動取代。」。
-- `SHA256SUMS` 和 exe 來自同一個 release。比對只能發現下載損壞，不能發現 release 被竄改。
+- `SHA256SUMS` 和 exe 來自同一個 release。比對只能發現下載損壞。有人竄改整個 release 時，比對發現不了。
 - 安裝步驟與 SmartScreen 警告見 `docs/platforms/windows/install.md`。
 
 ### 1.3 候選版與正式版

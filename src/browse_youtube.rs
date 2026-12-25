@@ -4095,9 +4095,11 @@ mod tests {
             w.frame(10, vec![moved(700.0 - 20.0 * k as f32, y0)]);
         }
         w.frame(1, vec![button(600.0, y0, false)]);
-        let v = run(&mut w, 32);
+        // The stop is near (26 points), so the fling takes about 26 ms (REQ-UX-099): the press
+        // comes 21 ms after the release, while it still moves.
+        let v = run(&mut w, 16);
         assert!(rising(&v) && *v.last().unwrap() > at + 110.0 && strip(&w).0 < strip(&w).1, "{v:?}");
-        w.frame(16, vec![button(600.0, y0, true)]);
+        w.frame(5, vec![button(600.0, y0, true)]);
         w.frame(16, vec![button(600.0, y0, false)]);
         run(&mut w, 320);
         assert_eq!(strip(&w).0, strip(&w).1);

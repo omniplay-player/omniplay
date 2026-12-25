@@ -53,12 +53,13 @@ put("youtube-subscriptions.json", {"cards": [card(n, ch=n % 3) for n in range(30
 put("youtube-playlists.json", {"playlists": [
     {"id": "PLfake1", "title": "週末單車路線", "count": 8, "thumbnail": "backdrops/b0.png"},
     {"id": "PLfake2", "title": "夜市料理", "count": 5, "thumbnail": "backdrops/b1.png"},
-    {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 12},
+    {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 24},
     {"id": "PLfake4", "title": "Quiet Lab", "count": 3, "thumbnail": "backdrops/b2.png"},
 ]})
 put("youtube-playlist-PLfake1.json", {"cards": [card(n, ch=3) for n in range(50, 58)]})
 put("youtube-playlist-PLfake2.json", {"cards": [card(n, ch=1) for n in range(60, 65)]})
-put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in range(70, 82)]})
+# PLfake3: more than 3 screens of cards, to scroll (REQ-YT-110).
+put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in [*range(70, 82), *range(120, 132)]]})
 put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
 put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
 put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
@@ -81,7 +82,8 @@ def comment(n, likes=True):
     return c
 
 
-# vid-001: a 10 row description, 4 chapters, 2 pages of comments.
+# vid-001: a 10 row description, 4 chapters, 2 pages of comments, more than 3 screens in both
+# columns (REQ-YT-110).
 put("youtube-watch-vid-001.json", {
     "description": "\n".join(f"說明第 {i} 行：這是假影片的說明，只用來檢查版面。" for i in range(1, 11)),
     "chapters": [
@@ -90,7 +92,7 @@ put("youtube-watch-vid-001.json", {
         {"start": 420, "title": "開始動手"},
         {"start": 1260, "title": "完成與心得"},
     ],
-    "related": related(20),
+    "related": related(20, 20),
     "comments": "c1",
 })
 # vid-002: a 2 row description, no chapters, no comment section.

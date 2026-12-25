@@ -1,0 +1,83 @@
+{
+  "project": "netflix-linux-poc-2",
+  "mockup": "UX-MOCKUP-LOGIN",
+  "from": "designer",
+  "page": "/p/netflix-linux-poc-2/UX-MOCKUP-LOGIN.html",
+  "title": "UX-MOCKUP-LOGIN 登入流程示意稿（5 種方式）",
+  "items": [
+    {
+      "key": "method",
+      "label": "1. 選哪一種登入方式",
+      "type": "single",
+      "selected": [
+        {
+          "value": "1",
+          "label": "1 專用瀏覽器設定檔（可行）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mix_netflix",
+      "label": "2a. 混用時：Netflix",
+      "type": "single",
+      "selected": [
+        {
+          "value": "1",
+          "label": "1 專用瀏覽器設定檔"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mix_disney",
+      "label": "2b. 混用時：Disney+",
+      "type": "single",
+      "selected": [
+        {
+          "value": "1",
+          "label": "1 專用瀏覽器設定檔"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mix_youtube",
+      "label": "2c. 混用時：YouTube（內嵌不可行）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "1",
+          "label": "1 專用瀏覽器設定檔"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "hub",
+      "label": "3. 是否另做帳號中心畫面（方式 5）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "other",
+      "label": "4. 備註",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    }
+  ],
+  "submittedAt": "2026-12-25T09:13:04.860Z",
+  "notified": [
+    {
+      "name": "lead",
+      "ok": true
+    }
+  ]
+}

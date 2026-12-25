@@ -34,7 +34,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 140 | TD-YT-LOAD-TIME | swe | — | Done（qa 量測 `docs/qa/TD-YT-LOAD-TIME.md`，lead 判 Done）。後續第 153 列 TD-YT-YTBG-PREWARM | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | — | Merged（8f5f11fc，PR #865）。design 文件 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` 是第 142 列的樣式依據 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 審查中（PR #866，design-417）。骨架樣式要照 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`（已合併） | #861 | — |
-| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | ready（cargo，一般，lead `pm-863-early.md`，決定 186 的例外）：不等第 142 列 PASS，現在從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工。#866 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #866」，#866 合併進 main 後才合併。#866 沒合併時改從 origin/main 重建。排在第 154 列 revert 之後。和第 153 列 #879（PR #881）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #863 | 第 142 列合併（合併前） |
+| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | In Progress（design-425，`../wt/Y-SCROLL-PARITY-design-425/`，cargo，一般，lead `pm-863-early.md`，決定 186 的例外）：不等第 142 列 PASS，現在從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工。#866 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #866」，#866 合併進 main 後才合併。#866 沒合併時改從 origin/main 重建。排在第 154 列 revert 之後。和第 153 列 #879（PR #881）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #863 | 第 142 列合併（合併前） |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | In Progress（swe-424，`../wt/TD-VERSION-RULE-swe-424/`，py，基底 origin/main，決定 220） | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -422,3 +422,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（coordinator）：第 150 列 #873 派給 swe-424。第 152 列的狀態文字改掉「ready」，避免補單統計算進去。
 2026-12-25 pm（qa）：第 144 列 WIN-V0202-ACCEPT PASS，判 Done。
 2026-12-25 pm（lead `pm-863-early.md`）：第 143 列 Y-SCROLL-PARITY #863 改 ready，從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 先開工，PR `merge:hold` 等 #866。
+2026-12-25 pm（coordinator）：第 143 列 #863 派給 design-425，基底 origin/Y-PROGRESSIVE-LOAD-WATCH。

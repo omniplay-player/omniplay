@@ -28,7 +28,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | — | Merged（c381ca0e）。使用者選方式 1 加帳號中心（決定 208） | #786 | — |
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
 | 108 | UX-ACCOUNT-HUB | design | — | Merged（5a22a33e，PR #834） | #819 | — |
-| 127 | TD-LOGIN-LASTOK | swe | `src/login_lastok.rs`（新）、`src/lib.rs`、`src/browse_accounts.rs`、`commands/browse.rs` 的 `NetflixLogin::connect`、`src/disney_catalog.rs`、Netflix 與 Disney+ 登入指令的檔 | ready（cargo，低優先，基底 origin/main）。範圍改成 Netflix 與 Disney+（lead `pm-835-split.md`）。和 #842 同改 `commands/browse.rs` 的不同函式，lead 准許同時做 | #835 | — |
+| 127 | TD-LOGIN-LASTOK | swe | `src/login_lastok.rs`（新）、`src/lib.rs`、`src/browse_accounts.rs`、`commands/browse.rs` 的 `NetflixLogin::connect`、`src/disney_catalog.rs`、Netflix 與 Disney+ 登入指令的檔 | 已開工（swe-407，cargo，低優先，基底 origin/main，含 #834）。範圍是 Netflix 與 Disney+（lead `pm-835-split.md`）。和 #842 同改 `commands/browse.rs` 的不同函式，lead 准許同時做 | #835 | — |
 | 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`） | blocked（低優先）：等第 127 列 #835 合併與第 114 列 #803 PASS，從 `origin/Y-ANON` 開工 | #843 | 第 127 列合併、第 114 列 PASS |
 | 94 | Y-JSC-WORKER-LOG | swe | — | Merged（cf1729c2） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | — | Merged（380d3152） | #776 | — |
@@ -312,3 +312,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 125 列 #828 派 swe-405（cargo）。
 2026-12-25 pm：#821 DEF-YT-RELOGIN（da5633fa）、#834 UX-ACCOUNT-HUB（5a22a33e）、#838（45520291）、#839（7468ddca）合併。第 114 列 Y-ANON #803 改成 ready。第 99、127 列和它同檔，等它 PASS。py 沒有 ready 的項目。
 2026-12-25 pm：第 114 列 #803 派 swe-406。lead `pm-835-split.md`：第 127 列 #835 範圍改成 Netflix 與 Disney+，改成 ready；YouTube 部分另開第 131 列 TD-LOGIN-LASTOK-YT #843。#798 不並行。
+2026-12-25 pm：第 127 列 #835 派 swe-407（cargo）。

@@ -3846,3 +3846,12 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 4. CI 只在 linux job 跑 TLC，`tla2tools.jar` 固定版本並比對 sha256，每份限時 5 分鐘。
 5. 已查 `tools/lowload.sh`：它先拿 nfperf.lock 再等負載，所以 2026-12-25 的 regress 一直排隊。修法先在模型驗過再改。
 6. 任務內容：`wt/lead-build/formal-tla.md`。
+
+**決定 226：#874 的 Redo 改成 Y-ADS-RELOAD，出版不等（2026-12-26，#874 驗收 5 FAIL）**
+
+1. 依據：qa `docs/qa/Y-ADS-REQ4.md`。廣告階段的每個回應都是 part 46，media 0 bytes。2 種 ABR 設定相同，請求都沒有欄位 38。
+2. 推論：part 46 是服務要求用戶端重新取 `player`（`ReloadPlaybackParams`）。omniplay 沒有處理，所以失敗。
+3. 任務 Y-ADS-RELOAD：收到 part 46 時，帶 token 重送 `player`，換新的網址與 config 繼續，最多 2 次。只在 `OMNIPLAY_YT_ADS=1` 時啟用。同一個任務確認每則廣告的 `player` 請求，並把廣告階段的失敗訊息改成 `ADS_MSG`。
+4. 出版不等：廣告的路徑只在 `OMNIPLAY_YT_ADS=1` 時執行。沒有設定時，有廣告的影片照舊顯示 `ADS_MSG` 停止，決定 222 的播放檢查也都通過。這不是回歸，不用 revert。qa 的出版暫停解除。
+5. #869 照舊 `merge:hold`。重取後仍然失敗時，lead 安排網頁的觀察 OBS8。
+6. 任務內容：`wt/lead-build/y-ads-reload.md`。

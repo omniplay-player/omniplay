@@ -10,7 +10,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-379，py，基底 origin/TD-WATCHDOG-READY）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
 | 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。根因是 `lockupViewModel`（lead 在 #784 留言）。第 96 列等本列 PASS | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
-| 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | ready（REQ-MSV-080 定案 96f473e7）：從 `origin/main` 開工。需 lead，review 風險高。第 105～108 列等本列 | #792 | — |
+| 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | 進行中（swe-381，cargo，基底 origin/main）。需 lead，review 風險高。第 105～108 列等本列 | #792 | — |
 | 105 | NF-LOGIN-BROWSER | swe | `omniplay login netflix` 的指令與 Netflix cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列。Netflix 實測要租約（qa） | 待開 | 第 104 列 |
 | 106 | Y-LOGIN-BROWSER | swe | `omniplay login youtube` 的指令與 YouTube cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
 | 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |

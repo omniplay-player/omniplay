@@ -616,6 +616,9 @@ const MERGE_GAP: f64 = 1.0;
 /// when `clear_if_none` (a seek into media that is not buffered), else nothing (a stall: what
 /// is buffered ahead is still wanted).
 pub fn stale_spans(ranges: impl IntoIterator<Item = (f64, f64)>, t: f64, back: f64, duration: f64, clear_if_none: bool) -> Vec<(f64, f64)> {
+    if !(duration.is_finite() && duration > 0.0) {
+        return Vec::new();
+    }
     // Ranges with a gap of up to MERGE_GAP s are 1 (timestamps off by a few ms, audio priming).
     let mut sorted: Vec<(f64, f64)> = ranges.into_iter().collect();
     sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -669,6 +672,9 @@ mod tests {
         // A gap of 0.02 s is no gap: the media after it stays (also the other way round).
         assert!(stale_spans([(80.0, 120.0), (120.02, 140.0)], 100.0, 30.0, 600.0, false).is_empty());
         assert!(stale_spans([(120.02, 140.0), (80.0, 120.0)], 100.0, 30.0, 600.0, true).is_empty());
+        // No usable duration: nothing is removed.
+        assert!(stale_spans([(80.0, 140.0), (400.0, 420.0)], 100.0, 30.0, 0.0, true).is_empty());
+        assert!(stale_spans([(80.0, 140.0), (400.0, 420.0)], 100.0, 30.0, f64::NAN, true).is_empty());
         // A gap of 2 s is one.
         assert_eq!(stale_spans([(80.0, 120.0), (122.0, 140.0)], 100.0, 30.0, 600.0, false), vec![(120.0, 600.0)]);
     }

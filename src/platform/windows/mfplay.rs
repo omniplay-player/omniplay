@@ -624,11 +624,15 @@ fn buffered_end(sb: &IMFSourceBuffer, t: f64) -> f64 {
 /// ([`mfdash::stale_spans`]). One remove runs at a time: the first span goes now, the other at
 /// the next trim.
 fn remove_stale(sb: &IMFSourceBuffer, t: f64, back: f64, duration: f64, clear_if_none: bool) {
+    if !(duration.is_finite() && duration > 0.0) {
+        return;
+    }
     // SAFETY: queries and a remove on a live source buffer and its range object.
     unsafe {
         let Ok(r) = sb.GetBuffered() else { return };
         let ranges = (0..r.GetLength()).filter_map(|k| Some((r.GetStart(k).ok()?, r.GetEnd(k).ok()?)));
         if let Some(&(a, b)) = mfdash::stale_spans(ranges, t, back, duration, clear_if_none).first() {
+            eprintln!("[mfplay] remove {a:.1}-{b:.1} s (position {t:.1})");
             let _ = sb.Remove(a, b);
         }
     }
@@ -1221,9 +1225,8 @@ impl Player {
 
     /// Remove what was played more than `keep` s ago.
     pub(super) fn trim(&mut self, keep: f64) {
-        let end = self.time() - keep;
         // After the end of the stream a remove would open the source again.
-        if end <= 0.0 || self.eos {
+        if self.eos {
             return;
         }
         let now = self.time();

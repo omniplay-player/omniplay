@@ -14,6 +14,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
     Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Rect,
 };
+use eframe::egui::epaint::text::{FallbackRequest, FontProvider};
 use egui_system_font_provider::SystemFontProvider;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -76,7 +77,7 @@ struct Face {
 /// Install the subtitle font families (`FAMILY`, `FAMILY_BOLD`) and add the CJK face as the
 /// last fallback of the proportional family, so other UI text can show CJK too.
 /// Characters that none of these fonts has (emoji, other scripts) use the installed system font
-/// that has them; it is looked up on first use (DEF-YT-TITLE-GLYPH).
+/// that has them, once the system font list is read (`add_when_ready`, DEF-YT-TITLE-GLYPH).
 /// Without a CJK font, prints one warning line on stderr and uses egui's default fonts.
 pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     let mut defs = FontDefinitions::default();
@@ -100,7 +101,7 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
     }
     ctx.set_fonts(defs);
     if !disabled {
-        ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
+        add_when_ready(ctx, system_fonts);
     }
 
     match regular {
@@ -110,6 +111,24 @@ pub fn install_fonts(ctx: &egui::Context) -> FontStatus {
             FontStatus::Fallback
         }
     }
+}
+
+/// Run `load` in a thread, then add its fonts to `ctx`. Until then a character without a glyph
+/// shows as a box and nothing waits; egui lays the text out again when the fonts are added.
+fn add_when_ready(ctx: &egui::Context, load: impl FnOnce() -> Arc<dyn FontProvider> + Send + 'static) {
+    let ctx = ctx.clone();
+    let run = move || ctx.add_font_provider(load());
+    if let Err(e) = std::thread::Builder::new().name("system-fonts".into()).spawn(run) {
+        eprintln!("warning: no system font fallback ({e})");
+    }
+}
+
+/// The system fonts, with their list read. `SystemFontProvider` reads the list in a thread of
+/// its own and a lookup waits for it, so do 1 lookup here, not in the UI thread.
+fn system_fonts() -> Arc<dyn FontProvider> {
+    let fonts = SystemFontProvider::new();
+    fonts.font_for(&FallbackRequest { cluster: "\u{1F4A5}", family: &FontFamily::Proportional });
+    Arc::new(fonts)
 }
 
 /// Windows: the system CJK font has no Hangul and few symbols, so add the fonts of
@@ -411,6 +430,7 @@ fn place(video: Rect, cue: &Cue, size: egui::Vec2, placed: &[Rect]) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn cue(line: Option<f32>, position: Option<f32>, align: Option<&str>) -> Cue {
         Cue { start: 0.0, end: 1.0, lines: vec![], line, position, align: align.map(str::to_string) }
@@ -497,6 +517,30 @@ mod tests {
         }
     }
 
+    /// 1 pass that lays out `text`: the time it took and whether each character has a glyph.
+    fn lay_out(ctx: &egui::Context, text: &str) -> (Duration, bool) {
+        let id = FontId::proportional(20.0);
+        let t = Instant::now();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.label(egui::RichText::new(text).font(id.clone()));
+        });
+        // No renderer takes the font atlas here.
+        out.textures_delta.clear();
+        (t.elapsed(), text.chars().all(|c| ctx.fonts_mut(|f| f.has_glyph(&id, c))))
+    }
+
+    /// Passes until each character of `text` has a glyph, at most 30 s.
+    fn wait_for_glyphs(ctx: &egui::Context, text: &str) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(30) {
+            if lay_out(ctx, text).1 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
     /// DEF-YT-TITLE-GLYPH: a title with U+1F4A5 has a glyph for each character.
     /// Not checked where the system has no font with that character.
     #[cfg(unix)]
@@ -509,15 +553,40 @@ mod tests {
         }
         let ctx = egui::Context::default();
         install_fonts(&ctx);
-        let mut out = ctx.run_ui(Default::default(), |_| {});
-        // No renderer takes the font atlas here.
-        out.textures_delta.clear();
-        for family in [FontFamily::Proportional, FontFamily::Name(FAMILY.into()), FontFamily::Name(FAMILY_BOLD.into())] {
+        let title = "Test Colors\u{1F4A5}Sample 4K - Video";
+        assert!(wait_for_glyphs(&ctx, title));
+        for family in [FontFamily::Name(FAMILY.into()), FontFamily::Name(FAMILY_BOLD.into())] {
             let id = FontId::new(20.0, family);
-            for c in "Test Colors\u{1F4A5}Sample 4K - Video".chars() {
+            for c in title.chars() {
                 assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c:?} in {id:?}");
             }
         }
+    }
+
+    /// The layout does not wait for the font list, and the same text gets its glyph (and is
+    /// laid out again) when the list is there. The late font is `Hack`, with a character that the
+    /// proportional fonts of egui lack.
+    #[test]
+    fn layout_does_not_wait_for_system_fonts() {
+        const TEXT: &str = "a\u{256C}b";
+        let width = |ctx: &egui::Context| ctx.fonts_mut(|f| f.layout_no_wrap(TEXT.into(), FontId::proportional(20.0), Color32::WHITE).size().x);
+        let ctx = egui::Context::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        add_when_ready(&ctx, move || {
+            wait.recv().unwrap();
+            Arc::new(|_: &FallbackRequest<'_>| {
+                let data = FontData::clone(&FontDefinitions::default().font_data["Hack"]);
+                Some(egui::epaint::text::FontInsert::new("late", data, Vec::new()))
+            })
+        });
+        // The list is held back until `release`: a layout that waits for it would never return.
+        let (took, all) = lay_out(&ctx, TEXT);
+        assert!(!all, "the character has a glyph before the late font");
+        eprintln!("layout without the font list: {took:?}");
+        let before = width(&ctx);
+        release.send(()).unwrap();
+        assert!(wait_for_glyphs(&ctx, TEXT));
+        assert_ne!(width(&ctx), before, "the text was not laid out again");
     }
 
     #[cfg(unix)]

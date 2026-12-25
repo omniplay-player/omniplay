@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | ready（急，本機最前面，lead 決定 205）。從 `origin/main` 開工。#675（home，同改 `tools/issue.py`）後合併的一方解衝突 | #745 | — |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -174,3 +175,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-to-merge-26）：#742、#741、#743 PASS。#741 第 7 節第 1 點 pm 定案：「（廣告後開始）」只加在播放頁的標題（REQ-YT-070），控制列不寫。#735 衝突退回 swe-350。Y-ADS-PLAY 只差 #738。
 2026-12-25 pm（platform-to-merge-27）：#667 UX-MERGED-PAGES 重審 PASS；#738 第 2 次審查中。
 2026-12-25 pm：本機線第 16、18～20、47、48、50、52～54、58、60、63、68、69、73、74 列改 Merged（main 已合併）。第 56 列 Y-SUBS 等 lead 定主要檔案。本機線目前沒有 ready 項目，已請 lead 補任務。
+2026-12-25 pm（lead 決定 205）：新增第 75 列 TD-AUTOFLOW-WATCHDOG #745，排本機最前面。

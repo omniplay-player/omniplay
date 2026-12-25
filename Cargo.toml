@@ -92,3 +92,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.dev.package.rquickjs-sys]
+opt-level = 3

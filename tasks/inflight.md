@@ -69,7 +69,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 已修（head 5f651e2d：版號和 Cargo.toml、-dev 比；先 push main 再打 tag，失敗印 RELEASE STATE 與恢復指令；Windows 檔靠 tag 的 CI），待 platform 重審 | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
-| 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已開 PR，待 platform 審查（新 youtube_open.rs，opener 放 Options 不放 Services；播放結束後章節跟最後位置；bar_title 固定「YouTube」要另開任務；qa 實測未做） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
+| 本機 | w1A:p0R | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 合併 main 中（GitHub 一直判 dirty、CI 未跑；本機 merge-tree 無衝突） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
 | 本機 | w1A:p0P | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 修根因中（qa log：跳轉後請求的 player_time_ms 停在 120567 不跟 engine 前進，方向 2；審查未開；改 engine.rs 先問 lead） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |

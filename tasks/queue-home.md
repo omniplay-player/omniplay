@@ -29,7 +29,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 第 1 次 FAIL（sttc 1 筆被動句，#674 留言），退回 home 作者修。home 機器沒有 sttc lint 時，在 PR 內文寫明，請 platform 用本機重跑 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | 進行中（home swe，#673，基底 origin/main）。PASS 就合併（決定 203） | #673 | — |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | Merged（PR #683）。驗收 (1)～(5)、(7) 由 qa 做 | #680 | — |
-| 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | PR #697 已開（home design）。PASS 就照相依順序合併（`src/browse.rs` 鏈之後） | #686 | — |
+| 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | PR #697 CI 的 linux 與 windows job 失敗，platform 退回 home 作者（#686 留言，已在 #534 轉 win-lead）。修好後照相依順序合併（`src/browse.rs` 鏈之後） | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
 | 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | blocked：和第 9 列同檔，第 9 列派出後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（lead 回覆），或排在第 9 列之後 | #732 | 第 9 列 |
@@ -53,3 +53,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm：#694、#685、#630、#683 已合併（#575 保持開啟，#576 照預期關閉）。#643 合併時衝突，退回 home 作者合併 main（已在 #534 轉 win-lead）。第 9 列改從 `origin/main` 開工。
 2026-12-25 pm：第 5 列 Merged（#631）。第 29 列 X1-WIN-LOGIN 由 coordinator 派本機 swe-355。home ready：第 9、10、13、18 列（第 27 列等第 9 列派出）。
 2026-12-25 pm：win-lead 的 Claude Code 登入失效（OAuth token revoked，#534 coordinator 留言），home 暫停派工。恢復前 home 的 ready 列不動；能不能改排本機線（只靠 CI 驗、實機驗收等 win-lead）請 lead 判斷。
+2026-12-25 pm：#697 UX-DETAIL-DSN CI 失敗退回 home 作者（#686 留言，已在 #534 轉 win-lead；home 暫停中）。

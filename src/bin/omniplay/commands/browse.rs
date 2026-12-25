@@ -690,7 +690,15 @@ impl NetflixLogin {
 
     fn connect() -> Result<Arc<NetflixLive>> {
         let cookies = Cookies::load()?;
-        let site = msl::shared(Site::fetch(&cookies)?);
+        // Login expired: one background update with the dedicated profile, then the request again
+        // (REQ-MSV-084). A failure is the expired state (REQ-MSV-085).
+        let site = netflix::retry_after_refresh(
+            Site::fetch(&cookies),
+            Self::not_logged_in,
+            || netflix::background_refresh(&cookies),
+            || Site::fetch(&cookies),
+        )?;
+        let site = msl::shared(site);
         let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
         Ok(Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) }))
     }
@@ -701,6 +709,8 @@ impl NetflixLogin {
 
     /// Re-login: a new login from the login data file. A failure keeps no old login.
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        netflix::reset_refresh();
         let live = self.reconnect();
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
     }
@@ -1201,10 +1211,14 @@ mod tests {
         Err(msl::SiteError::NotLoggedIn("test".into()).into())
     }
 
+    /// Serializes the tests that call `NetflixLogin::reload` (it clears a global flag).
+    static RELOAD_LOCK: Mutex<()> = Mutex::new(());
+
     /// TD-MSV-LAZY: Netflix removed at the start, no connect. Added back: the first call
     /// connects once; "not logged in" is kept (re-login screen, M5) until a reload.
     #[test]
     fn netflix_removed_no_connect_until_used() {
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let n = || EXPIRED_CALLS.load(Ordering::SeqCst);
         let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
         assert_eq!(n(), 0);
@@ -1224,6 +1238,23 @@ mod tests {
         assert_eq!(n(), 1);
         nf.reload();
         assert_eq!(n(), 2);
+    }
+
+    /// REQ-MSV-084: the Netflix reload (a re-login) clears the once-per-expiry flag of the
+    /// background update; it is the Netflix one, not the Disney+ one.
+    #[test]
+    fn netflix_reload_resets_the_refresh_flag() {
+        // Own connect (no shared counter); `RELOAD_LOCK`: the flag is global, so the tests that
+        // call `reload` run one at a time.
+        fn connect_own() -> Result<Arc<NetflixLive>> {
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nf = NetflixLogin::start_with(false, connect_own).unwrap();
+        netflix::mark_refresh_tried();
+        assert!(netflix::refresh_tried());
+        nf.reload();
+        assert!(!netflix::refresh_tried());
     }
 
     /// A network failure at the first use stays not started: the next call connects again.

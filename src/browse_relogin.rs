@@ -72,6 +72,18 @@ const BROWSER_LOGIN_STEPS: &[&str] = &["1. 在終端機執行上面的指令。"
 /// The steps of `omniplay login disney --from-browser` (`docs/usage.md`, 從瀏覽器帶入登入).
 const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁版。", "2. 在終端機執行上面的指令。", "3. 貼上網頁版的 refresh token。步驟見 docs/usage.md。"];
 
+/// The steps of the dedicated-browser login `omniplay login netflix` (REQ-MSV-081).
+const NETFLIX_LOGIN_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
+
+/// The text of the expired-login bar after a failed background update (REQ-MSV-085).
+pub fn expired_lines(service: ServiceId) -> [String; 2] {
+    [format!("{} 登入已失效。背景更新失敗。", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
+}
+
+/// The buttons of that bar.
+pub const BAR_RELOGIN: &str = "重新登入";
+pub const BAR_LATER: &str = "稍後";
+
 /// The login methods of `service`, the one to use first at the top. Disney+: the browser-assisted
 /// login first, then `--from-browser` (REQ-MSV-041, lead decision 182). No password login.
 pub fn methods(service: ServiceId) -> Vec<Method> {
@@ -81,6 +93,8 @@ pub fn methods(service: ServiceId) -> Vec<Method> {
             Method { intro: "方法 1（建議）：用瀏覽器視窗登入", command: command.clone(), steps: BROWSER_LOGIN_STEPS, note: None },
             Method { intro: "方法 2：用網頁版的登入狀態", command: format!("{command} --from-browser"), steps: FROM_BROWSER_STEPS, note: None },
         ],
+        // Netflix: the dedicated browser only; no paste method (REQ-MSV-085, decision 208).
+        ServiceId::Netflix => vec![Method { intro: "在終端機執行下面的指令，在開出的瀏覽器視窗登入：", command, steps: NETFLIX_LOGIN_STEPS, note: None }],
         _ => vec![Method { intro: "在終端機執行下面的指令，照提示登入：", command, steps: &[], note: None }],
     }
 }
@@ -225,12 +239,22 @@ mod tests {
         assert_eq!((d[0].steps.len(), d[0].note, d[1].steps.len(), d[1].note), (3, None, 3, None));
         assert!(d[0].steps.iter().any(|s| s.contains("貼")));
         assert!(d.iter().all(|m| !m.intro.contains("密碼") && m.steps.iter().all(|s| !s.contains("密碼"))));
+        // REQ-MSV-085: Netflix lists the dedicated browser only, no paste method.
         let n = methods(ServiceId::Netflix);
         assert_eq!(n.len(), 1);
-        assert_eq!((n[0].command.as_str(), n[0].steps.len(), n[0].note), ("omniplay login netflix", 0, None));
-        // The Netflix panel keeps its size; the Disney+ one is taller and fits a small window.
-        assert_eq!(panel_h(ServiceId::Netflix), PANEL_H);
+        assert_eq!((n[0].command.as_str(), n[0].steps.len(), n[0].note), ("omniplay login netflix", 2, None));
+        assert!(n.iter().all(|m| !m.command.contains("--paste") && !m.steps.iter().any(|s| s.contains("貼"))));
+        assert!(panel_h(ServiceId::Netflix) >= PANEL_H);
         assert!(panel_h(ServiceId::Disney) > PANEL_H);
+    }
+
+    /// REQ-MSV-085: the bar text and the 2 buttons.
+    #[test]
+    fn expired_bar_text() {
+        let l = expired_lines(ServiceId::Netflix);
+        assert_eq!(l[0], "Netflix 登入已失效。背景更新失敗。");
+        assert_eq!(l[1], "要再登入一次，才能看訂閱與推薦。");
+        assert_eq!((BAR_RELOGIN, BAR_LATER), ("重新登入", "稍後"));
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

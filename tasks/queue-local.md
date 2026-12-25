@@ -51,7 +51,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | Done（6d970b87，PR #915）：只有文件，CI 的 TLC 驗過。反例交第 172 列 #912，租約交第 173 列 #913 | #905 | — |
 | 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
-| 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | 審查 PASS（PR #917）。#900 已合併（c9fe19db），`merge:hold` 的條件已滿足，等合併 | #909 | #900 合併（合併前） |
+| 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | Done（2e44c3a6，PR #917；qa PASS，`docs/qa/DEF-WINDOW-FS-SIZE.md`）：XWayland N1 與 Netflix `Esc` 後的 `player` 大小 2 個問題都修好 | #909 | #900 合併（合併前） |
 | 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） |#907 已合併（15a857e7），`merge:hold` 的條件已滿足；PR #919 審查中。進行中（swe-443，cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005）| #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | Done（afd9bfe7，PR #916）：只有工具，review 與 CI 驗過 | #913 | — |
 | 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | Done（qa 7d700020，`docs/qa/Y-PLAYLISTS-OBS.md`）：網頁版 `/feed/playlists` 有 19 個（`lockupViewModel`，含 `WL`、`LL`），omniplay `playlists=0`（`playlists_of` 只找 `gridPlaylistRenderer`、`playlistRenderer`）。解析缺陷已交 triage（DEF-YT-PLAYLISTS-LOCKUP，第 175 列），修好後補做 #897 驗收 6。9337 已歸還 | — | — |
@@ -528,3 +528,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm：第 177 列 #921 派給 swe-445，改進行中。
 2026-12-26 pm（main）：#907（第 158 列）、#900（第 162 列）、#918（第 164 列）合併，等 qa。第 171 列 #917、第 172 列 #919 的 hold 條件已滿足。
 2026-12-26 pm（lead）：新增第 178 列 TD-FLAKY-YPLAY-TMP #924（cargo，ready，只改測試）。
+2026-12-26 pm（qa）：第 171 列 DEF-WINDOW-FS-SIZE #909 Done。

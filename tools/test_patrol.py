@@ -401,5 +401,16 @@ class Act(unittest.TestCase):
             self.assertEqual(len(sent), 1)
 
 
+class LoginRe(unittest.TestCase):
+    def test_paths_and_urls_are_not_login(self):
+        for t in ("wt/lead-build/login-profile.md", "~/.config/omniplay/login", "https://example.com/login"):
+            self.assertIsNone(patrol.LOGIN_RE.search(f"see {t} now"), t)
+            self.assertIsNone(patrol.LOGIN_RE.search(t), t)
+
+    def test_login_prompts(self):
+        for t in ("Please run /login", "OAuth token revoked", "run `/login`.", "/login"):
+            self.assertTrue(patrol.LOGIN_RE.search(t), t)
+
+
 if __name__ == "__main__":
     unittest.main()

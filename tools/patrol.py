@@ -180,7 +180,9 @@ SWE_IDLE = 10 * 60
 RELEASE_QUIET = 60 * 60
 STALL_AFTER = 90 * 60
 LOCAL_SLOTS = CAP
-LOGIN_RE = re.compile(r"/login|token revoked")
+# Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
+LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
+LOGIN_TAIL = 15  # only the last lines of the screen are checked, not the scrollback
 REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 
 
@@ -357,7 +359,7 @@ def gather(roles, agents, swe, errors, now):
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             errors.append(f"pane read {a['pane_id']}: {e}")
             continue
-        if LOGIN_RE.search(scr):  # only the match is used; the screen is not kept
+        if LOGIN_RE.search("\n".join(scr.splitlines()[-LOGIN_TAIL:])):  # only the match is used; the screen is not kept
             f["login"].append(a["pane_id"])
     return f
 

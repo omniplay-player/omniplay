@@ -249,6 +249,16 @@ struct Worker {
     replies: Receiver<Reply>,
     stderr: Arc<Mutex<Vec<u8>>>,
     dead: Arc<AtomicBool>,
+    started: std::time::Instant,
+    exit_logged: bool,
+}
+
+/// One log line of the worker lifecycle: pid, exit code, run time. Never
+/// holds `base.js` text or a value of `n` or signature (REQ-YT-002).
+fn log_line(line: String) {
+    eprintln!("{line}");
+    #[cfg(test)]
+    tests::LOG.with(|l| l.borrow_mut().push(line));
 }
 
 impl Worker {
@@ -315,12 +325,15 @@ impl Worker {
                 }
             }
         });
+        log_line(format!("youtube_jsc: worker started, pid {}", child.id()));
         Ok(Worker {
             child,
             requests: Some(req_tx),
             replies: rep_rx,
             stderr: tail,
             dead: Arc::new(AtomicBool::new(false)),
+            started: std::time::Instant::now(),
+            exit_logged: false,
         })
     }
 
@@ -333,7 +346,19 @@ impl Worker {
         self.dead.store(true, Ordering::Relaxed);
         self.requests = None;
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        let status = self.child.wait().ok();
+        if !self.exit_logged {
+            self.exit_logged = true;
+            let code = match status.and_then(|s| s.code()) {
+                Some(c) => c.to_string(),
+                None => "none".to_string(),
+            };
+            log_line(format!(
+                "youtube_jsc: worker ended, pid {}, exit code {code}, ran {} ms",
+                self.child.id(),
+                self.started.elapsed().as_millis()
+            ));
+        }
     }
 
     /// The tail of the child's stderr: printable ASCII only, at most 200 bytes.
@@ -618,6 +643,25 @@ mod tests {
     use crate::youtube_jsc_worker::{SOLVER_CORE, SOLVER_LIB};
     use std::net::TcpListener;
     use std::time::Instant;
+
+    thread_local! {
+        pub(super) static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The log has one start line and one end line (pid, exit code, time) per
+    /// worker, and no `base.js` text.
+    #[test]
+    fn worker_start_and_end_are_logged_without_source_text() {
+        LOG.with(|l| l.borrow_mut().clear());
+        let src = "var SECRET_BASE_JS_MARK=1;";
+        let _ = Solver::build_with(src, None, PREP_LIMITS, &fake("exit", 500, 500));
+        let log = LOG.with(|l| l.borrow().clone());
+        let start: Vec<_> = log.iter().filter(|l| l.contains("worker started, pid ")).collect();
+        let end: Vec<_> = log.iter().filter(|l| l.contains("worker ended, pid ")).collect();
+        assert_eq!((start.len(), end.len()), (1, 1), "{log:?}");
+        assert!(end[0].contains("exit code 3") && end[0].contains(" ms"), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("SECRET_BASE_JS_MARK")), "{log:?}");
+    }
 
     /// The test program as the child process (`test_support::command`). Does
     /// nothing in a normal test run. With the variable set it is the worker

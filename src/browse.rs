@@ -6207,6 +6207,9 @@ struct PageTimer {
 struct App {
     /// Remembers the window state of the browse and player screens (REQ-UX-096). None in tests.
     winstate: Option<crate::window_state::Tracker>,
+    /// The start that runs is the next video of a player in fullscreen, which was kept
+    /// (`ui::Player::close_for_video`), until the new player opens. See `leave_kept_fs`.
+    kept_fs: bool,
     model: Model,
     loader: Loader,
     /// Catalog and opener of each service: a title plays with those of its service.
@@ -6423,6 +6426,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
+                kept_fs: false,
                 winstate: Some({
                     let t = crate::window_state::Tracker::new(&win, crate::settings::file());
                     t.register();
@@ -6966,6 +6970,7 @@ impl App {
             Mode::Waiting(req) => {
                 self.say(now, format!("play cancel id={} via={via} (not started)", req.log_id()));
                 self.loading_hide("cancel", now);
+                self.leave_kept_fs(via, now);
                 self.sync_starting();
                 return;
             }
@@ -6978,6 +6983,7 @@ impl App {
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.log_id()));
         self.loading_hide("cancel", now);
+        self.leave_kept_fs(via, now);
         if req.trailer {
             self.model.trailer_end("back");
         }
@@ -6990,8 +6996,22 @@ impl App {
         self.sync_starting();
     }
 
+    /// The next video did not start and the browse view comes back: it is not in the fullscreen
+    /// kept from the player, as after `transit_back`. `Tracker::switch` puts the remembered
+    /// state of the browse view back; this is for a run that remembers none
+    /// (`OMNIPLAY_WINDOW_SIZE`).
+    fn leave_kept_fs(&mut self, via: &str, now: Instant) {
+        let kept = std::mem::take(&mut self.kept_fs);
+        let restored = self.winstate.is_some() && !crate::window_state::env_size_set();
+        if kept && !restored && self.window_state().0 {
+            self.say(now, format!("fullscreen off via={via} (the next video did not start)"));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
         self.loading_hide("error", now);
+        self.leave_kept_fs("error", now);
         self.unattended = 0;
         if req.trailer {
             self.model.trailer_end("error");
@@ -7069,6 +7089,7 @@ impl App {
                         self.prefetch_postplay(&req);
                         self.prefetch_credits(&req);
                     }
+                    self.kept_fs = false;
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
                     self.transit_done(now);
                 }
@@ -7157,16 +7178,19 @@ impl App {
             self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
+        let fs = self.window_state().0;
         // `Shift`+`N`, `Shift`+`P` on a YouTube video (REQ-PLAY-075, `yt_step`).
         if let Some(next) = video_step(via).filter(|_| !failed)
             && self.model.nav.yt.as_mut().is_some_and(|y| y.step_video(next))
         {
+            self.kept_fs = fs;
             self.yt_logs(now);
             self.yt_take_play(now);
         }
         // A YouTube video of a playlist that played to its end: the next one starts at once
         // (REQ-YT-092). No count down. Esc and errors do not go on.
         if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
+            self.kept_fs = fs;
             self.say(now, "youtube playlist autoplay");
             self.yt_logs(now);
             self.yt_take_play(now);
@@ -10082,6 +10106,8 @@ impl eframe::App for App {
             self.restore = None;
         }
         if let Mode::Playing(p) = &mut self.mode {
+            // The playlist panel can come after the start (REQ-YT-092).
+            p.player.set_plays_on(p.req.id.service == ServiceId::YouTube && self.model.nav.yt.as_ref().is_some_and(|y| y.can_autoplay()));
             match p.player.update(ui, frame) {
                 ui::PlayerState::Running => {
                     if let Some(next) = p.player.take_video_step() {
@@ -10756,6 +10782,7 @@ mod tests {
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
             winstate: None,
+            kept_fs: false,
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
             profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
@@ -14633,6 +14660,39 @@ mod tests {
         app.yt_input(Instant::now());
         assert!(app.model.nav.yt.as_ref().unwrap().editing);
         assert!(app.model.home.head.focus.is_none());
+    }
+
+    /// The next video started from a player in fullscreen (`kept_fs`) is cancelled with `Esc`,
+    /// waiting or starting, or fails: the browse view leaves that fullscreen. A start from the
+    /// browse view in fullscreen leaves the window as it is.
+    #[test]
+    fn a_next_video_that_does_not_start_leaves_fullscreen() {
+        // The fullscreen commands of one frame of a window in fullscreen that runs `f`.
+        let sent = |app: &mut App, f: &mut dyn FnMut(&mut App)| {
+            let mut raw = egui::RawInput::default();
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(true);
+            let ctx = app.ctx.clone();
+            let mut out = ctx.run_ui(raw, |_| f(app));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].commands.iter().filter(|c| matches!(c, egui::ViewportCommand::Fullscreen(false))).count()
+        };
+        for (kept, want) in [(true, 1), (false, 0)] {
+            for waiting in [false, true] {
+                let (mut app, _tx) = start_app();
+                if waiting {
+                    app.mode = Mode::Waiting(play_req("7", "7"));
+                } else {
+                    app.start_play(play_req("7", "7"), Instant::now());
+                }
+                app.kept_fs = kept;
+                assert_eq!(sent(&mut app, &mut |a| a.cancel_start("Esc", Instant::now())), want, "Esc kept={kept} waiting={waiting}");
+                assert!(!app.kept_fs && matches!(app.mode, Mode::Browse));
+            }
+            let (mut app, _tx) = start_app();
+            app.kept_fs = kept;
+            assert_eq!(sent(&mut app, &mut |a| a.play_failed(play_req("7", "7"), "boom", Instant::now())), want, "error kept={kept}");
+            assert!(!app.kept_fs && app.model.notice.is_some());
+        }
     }
 
     #[test]

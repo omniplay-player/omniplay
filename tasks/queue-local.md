@@ -6,6 +6,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 129 | TD-SABR-REQ-FIELDS2 | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py` | ready | #840 | — |
+| 130 | Y-ADS-OBS3 | qa | — | blocked：第 129 列合併後交 qa。照 OBS2 的方法觀察 `hSf_sSSortI`、`awUH8xkJlAw` 各 1 次片頭廣告的載入：每個 `videoplayback` 請求的 f1 子欄位與數值、f16 每個 FormatId 的 itag、lmt、xtags 長度（不同組合有幾組）、回應的 media header；另記 `player` 回應中 251、250 各有幾個格式。結果寫 `docs/qa/Y-ADS-OBS3.md`，在 #759 留言 | #759 | 第 129 列合併 |
 | 124 | DEF-YT-SEARCH-IME | design | `src/browse_youtube.rs`、`src/browse.rs`（只改輸入與 IME 的處理）、`tools/headless.sh`（選用的輸入法） | 進行中（急件，design-385 用 `--resume` 接續分支 DEF-YT-SEARCH-HIDDEN，先合併 main，佔 1 個額外的 cargo 名額）。`browse_youtube.rs` 和第 96 列（PR #821）、第 114 列同檔，開 PR 前先合併 main | #825 | — |
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
@@ -36,7 +38,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 122 | TD-FMT-CLEANUP | py | — | Merged（6464954d） | #824 | — |
 | 123 | DOC-YT-LOGIN-USAGE | py | `docs/usage.md`（YouTube 登入段、Disney+ 登入段的設定檔位置） | 進行中（swe-403，py，基底 origin/main，含 #820、#827） | #823 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：qa 重跑（main a4cb21c4，#759 留言）服務只送正片的分段（VP9 278 丟棄、音訊 140 buffered-ahead），沒有廣告分段，7 個請求後結束碼 1；V9Z1TM9x560 是 `preroll is empty`。等 lead 判斷 2b 的範圍或另開修正 | #759 | lead 判斷 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工（`y-ads-obs3.md`）。qa 重跑（a4cb21c4）服務只送正片的分段，沒有廣告分段。等第 129、130 列與之後的修正任務合併，qa 重跑看到廣告的畫面後才開工 | #759 | 修正任務合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
 | 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
@@ -303,3 +305,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：#831 Y-ADS-REQ（856b8809）、#830 Y-QUALITY-MENU 的 swe 部分（a4cb21c4）合併。第 96 列改成審查中。cargo、py 都沒有 ready 的項目。
 2026-12-25 pm：lead 決定名額先空著，不另開任務（pm-idle-slots.md）。#821 PASS 後第 99 列 #798 改成 ready，從 `origin/DEF-YT-RELOGIN` 開工。
 2026-12-25 pm：qa 重跑 #759（a4cb21c4）沒有收到廣告分段，結束碼 1。第 86 列等 lead 判斷。
+2026-12-25 pm（lead `y-ads-obs3.md`）：2b 不開工。新增第 129 列 TD-SABR-REQ-FIELDS2 #840（py，ready）與第 130 列 Y-ADS-OBS3（qa，第 129 列合併後）。V9Z1TM9x560 沒有片頭廣告，不當樣本。

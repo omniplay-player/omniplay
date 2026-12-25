@@ -25,7 +25,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | — | Merged（c381ca0e）。使用者選方式 1 加帳號中心（決定 208） | #786 | — |
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
-| 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | ready（design，從 `origin/main` 開工）。和第 105～107 列同時做 | #819 | — |
+| 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | 進行中（design-400，基底 origin/main）。和第 105～107 列同時做 | #819 | — |
+| 127 | TD-LOGIN-LASTOK | swe | 3 個服務的請求成功處理、帳號中心的「上次確認」（檔案由 lead 定） | blocked（低優先）：等 #834（第 108 列）合併。lead 的技術段落已在 #835 留言（data 目錄的 `login_lastok.json`），合併後直接 ready | #835 | #834 合併 |
 | 94 | Y-JSC-WORKER-LOG | swe | — | Merged（cf1729c2） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | — | Merged（380d3152） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
@@ -39,7 +40,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
-| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | 進行中：swe-398 在同一個 PR 做 `begin(target_us)` 的 reopen（含 `ui.rs`，lead 決定）。design 部分還沒派，從 Y-QUALITY-MENU-swe 開工。遠端分支是 swe 自己 push 的，lead 這次接受，以後用 `issue.py pr` | #782 | — |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | 進行中：swe 部分 swe-398（同一個 PR 做 `begin(target_us)` 的 reopen，含 `ui.rs`）；design 部分 design-401（分支 Y-QUALITY-MENU-DSN，基底 Y-QUALITY-MENU-swe 3b104154，選單只呼叫 `set_quality`） | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | `src/youtube_play.rs`、`src/youtube_open.rs`、`src/browse_youtube_watch.rs` 的呼叫點 | 進行中（swe-389，cargo，基底 origin/main）。`youtube_play.rs` 只改播放結束的處理，開 PR 前先合併 main。第 86 列 2b 在本列合併後開工 | #797 | — |
 | 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | blocked：REQ-YT-093 定案（2b49365c）。等 #790 合併。和第 96 列同改 `browse_youtube.rs`、`youtube_play.rs`：#781 PASS 後從 `origin/DEF-YT-RELOGIN` 開工（決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | 第 96 列 PASS（#790 已合併） |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
@@ -293,3 +294,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 212，`y-ads-req.md`）：新增第 126 列 Y-ADS-REQ #829（高優先）。第 86 列 2b 前提改成第 126 列合併與 qa 重跑。
 2026-12-25 pm（lead）：第 126 列 #829 例外，可以和第 97 列 #782 同時改 `youtube_media.rs`，改成 ready，有名額就派。
 2026-12-25 pm：清理已結束的列：第 100、110、102、94、93、89、92、103、90 列改成 Merged 或 Done。第 86 列的狀態改寫成目前的前提。
+2026-12-25 pm（lead `pm-834-td.md`）：新增第 127 列 TD-LOGIN-LASTOK #835（低優先）。

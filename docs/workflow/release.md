@@ -65,6 +65,7 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 2. 執行 `python3 -I tools/release.py cut X.Y.0`。
 3. release.py 從 main 建立 `release/vX.Y.0` 與 worktree `../wt/release-vX.Y.0/netflix-linux-poc`，並 revert 排除的任務。
 4. 版號（DEF-VERSION-SOURCE）：`Cargo.toml` 的 `version` 跟著出版走。release.py 在 release 分支 commit `version = "X.Y.0"`，在 main commit 下一版 `X.(Y+1).0-dev`，兩處都用 `cargo update -w` 更新 `Cargo.lock`。main 的 commit 要由 platform-merge push。更新功能用 `X.Y.0-dev` 比 `X.Y.0` 舊的規則比對。
+   - 決定 203 起：出版在 main 只 commit 1 次，把 `version` 改成新版號 `X.Y.Z`，用 `cargo update -w` 更新 `Cargo.lock`，在這個 commit 打 tag。main 不改回 `-dev`。2 次出版之間，main 的版號就是上一次出版的版號（#727 第 8 點）。
 4. 切線後，這條線凍結。新任務照常合併到 main，屬於下一條線。pm 把 `**版本：**` 改成下一個 MINOR。
 
 ### 2. 出候選版（platform）

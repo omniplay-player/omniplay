@@ -9,7 +9,8 @@ whose branch has a PR (open or merged; lead decision 184, docs/process/autoflow.
 close after the PR is opened, reopen with --resume on FAIL; a FAIL review stays refused
 until the PR head differs from the reviewed head). --force skips the PR check (not the
 working check). Before closing, the session id is appended to handoff/closed-agents.md so
-the conversation can be resumed:
+the conversation can be resumed (the file is local state, git-ignored, not committed;
+paths under the home directory are written as ~/...):
   herdr agent start <name> --kind claude --pane <new pane> -- --resume <session id>
 The worktree is kept; a swe/design tab's target/ is removed (decision 185). Workspace: $NF_WORKSPACE (default w1A).
 """
@@ -94,10 +95,18 @@ def close(a, force):
         LOG.write_text("# 已關閉的 agent tab\n\n要接續時：`herdr agent start <名稱> --kind claude --pane <pane> -- --resume <session id>`。worktree 保留。\n\n"
                        "| 時間 | 名稱 | cwd | session id | 原因 |\n|---|---|---|---|---|\n", encoding="utf-8")
     with open(LOG, "a", encoding="utf-8") as f:
-        f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {a.get('cwd', '')} | {sid} | {why} |\n")
+        f.write(f"| {time.strftime('%Y-%m-%d %H:%M')} | {a['name']} | {tilde(a.get('cwd', ''))} | {sid} | {why} |\n")
     sh(HERDR, "tab", "close", a["tab_id"])
     print(f"CLOSED {a['name']} ({a['tab_id']}): {why}")
     drop_target(a)
+
+
+def tilde(path):
+    """Write a path under the home directory as ~/... (the log must not hold the full home path)."""
+    home = str(Path.home()).rstrip("/\\")
+    if home and path[:len(home)] == home and path[len(home):len(home) + 1] in ("", "/", "\\"):
+        return "~" + path[len(home):]
+    return path
 
 
 def drop_target(a):

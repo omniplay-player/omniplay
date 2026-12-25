@@ -6,7 +6,7 @@
 //! G7 `nfview play` uses the same screen.
 //! `Player` is the screen itself; `run` puts it in its own window. `nfview browse` (B3-PLAY)
 //! puts it in the browse window instead (`Player::new(.., embedded = true)`): there `Esc`
-//! (not in fullscreen) and `Q` go back to the browse page, and the end of play closes only
+//! (not in fullscreen, not for YouTube: `set_windowed`) and `Q` go back to the browse page, and the end of play closes only
 //! the player (`PlayerState::Closed`). The caller stops the engine in both cases.
 //! The control bar is in `player_bar.rs`, the audio and subtitle menus in `player_menu.rs`
 //! (TD-UI-PLAYER-SPLIT); both add methods to `Player`.
@@ -458,6 +458,9 @@ pub struct Player {
     net_seen: bool,
     /// In the browse window (B3-PLAY), not in a window of its own.
     embedded: bool,
+    /// A YouTube video (`set_windowed`, REQ-YT-121): while it plays, `Esc` only closes a menu or
+    /// leaves fullscreen, and `Backspace` goes back as `Q` does.
+    pub(crate) windowed: bool,
     /// Embedded player: closed, and how.
     pub(crate) closed: Option<&'static str>,
     /// Retry button on the E123 screen (`enable_retry`); None: no retry (`run`, test commands).
@@ -580,6 +583,7 @@ impl Player {
             ended_seen: false,
             net_seen: false,
             embedded,
+            windowed: false,
             closed: None,
             retry: None,
             retrying: false,
@@ -757,6 +761,17 @@ impl Player {
     /// ends it (`[ui] loading hide reason=<frame|error|cancel>`).
     pub fn set_loading(&mut self) {
         self.start_loading = true;
+    }
+
+    /// A YouTube video in the browse window (Y-WINDOWED-PLAY): see `windowed`.
+    pub fn set_windowed(&mut self) {
+        self.windowed = true;
+    }
+
+    /// The error screen shows. Not the network error: playback goes on there with the play key.
+    fn stopped_on_error(&self) -> bool {
+        let net = self.view.net_error();
+        self.view.error().is_some_and(|m| net.as_ref() != Some(&m))
     }
 
     /// End the loading screen, once (`set_loading`).
@@ -1365,7 +1380,9 @@ impl Player {
         let pass_start = Instant::now();
         let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A, Key::S, Key::H];
-        let hit: Vec<Key> = keys.into_iter().filter(|k| pressed(*k)).collect();
+        // A text field with the focus keeps `Backspace` (REQ-YT-121).
+        let backspace = (self.windowed && !self.ctx.text_edit_focused()).then_some(Key::Backspace);
+        let hit: Vec<Key> = keys.into_iter().chain(backspace).filter(|k| pressed(*k)).collect();
         if !hit.is_empty() {
             self.last_move = pass_start;
         }
@@ -1385,7 +1402,10 @@ impl Player {
                 Key::M => self.toggle_mute("M"),
                 Key::F => self.toggle_fullscreen("F"),
                 Key::Escape if self.fullscreen => self.toggle_fullscreen("Esc"),
+                // The loading screen and the error screen keep `Esc` = back: nothing plays there.
+                Key::Escape if self.windowed && !self.start_loading && !self.stopped_on_error() => {}
                 Key::Escape if self.embedded => self.close("Esc"),
+                Key::Backspace => self.close("Backspace"),
                 Key::Escape if e123 => self.leave_error("Esc"),
                 Key::Enter if e123 => self.press_retry("Enter"),
                 Key::C => self.toggle_subs("C"),
@@ -1780,10 +1800,7 @@ impl Player {
     /// REQ-UX-070), with no panel, speed menu, episode panel, countdown, prompt, error screen or
     /// post-play screen (`docs/design/UX-CONTEXT-MENU-PLAYER.md`).
     fn ctx_ok(&self) -> bool {
-        // The error screen (not the network error: playback goes on there with the play key).
-        let net = self.view.net_error();
-        let error = self.view.error().is_some_and(|m| net.as_ref() != Some(&m));
-        self.closed.is_none() && !self.retrying && !self.start_loading && self.post_play.is_none() && !error && self.menu.is_none() && !self.next.as_ref().is_some_and(|n| n.overlay_open())
+        self.closed.is_none() && !self.retrying && !self.start_loading && self.post_play.is_none() && !self.stopped_on_error() && self.menu.is_none() && !self.next.as_ref().is_some_and(|n| n.overlay_open())
     }
 
     /// The menu items, their text from the state now (REQ-UX-076).
@@ -3063,6 +3080,286 @@ impl<T: Clone> SubCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A movie of 100 s that plays; each tick goes on 0.1 s.
+    #[derive(Default)]
+    struct FakeMedia {
+        pos: f64,
+        error: Option<String>,
+    }
+
+    impl Media for FakeMedia {
+        fn tick(&mut self) -> crate::engine::Tick {
+            self.pos += 0.1;
+            crate::engine::Tick { frame: None, wait: Some(Duration::from_millis(100)) }
+        }
+        fn picture(&self) -> Option<(u32, u32)> {
+            Some((1280, 720))
+        }
+        fn display_size(&self) -> Option<(u32, u32)> {
+            Some((1280, 720))
+        }
+        fn set_waker(&self, _f: Box<dyn Fn() + Send + Sync>) {}
+        fn error(&self) -> Option<String> {
+            self.error.clone()
+        }
+        fn net_error(&self) -> Option<String> {
+            None
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+        fn pause(&mut self, _on: bool) {}
+        fn is_paused(&self) -> bool {
+            false
+        }
+        fn expired(&self) -> Option<(&'static str, f64)> {
+            None
+        }
+        fn fail_expired(&self) {}
+        fn set_volume(&self, _v: f32) {}
+        fn set_speed(&mut self, _speed: f64) {}
+        fn speed(&self) -> f64 {
+            1.0
+        }
+        fn has_audio(&self) -> bool {
+            true
+        }
+        fn position(&self) -> Option<f64> {
+            Some(self.pos)
+        }
+        fn buffered_end(&self) -> Option<f64> {
+            None
+        }
+        fn duration(&self) -> Option<f64> {
+            Some(100.0)
+        }
+        fn audio_tracks(&self) -> Vec<String> {
+            vec!["a".into()]
+        }
+        fn audio_track(&self) -> usize {
+            0
+        }
+        fn seek(&mut self, _t: f64) {}
+        fn set_audio_track(&mut self, _i: usize) {}
+        fn take_event(&mut self) -> Option<crate::engine::EventReport> {
+            None
+        }
+    }
+
+    /// The embedded player in a window that follows its fullscreen commands (REQ-YT-121).
+    struct Win {
+        ctx: egui::Context,
+        p: Player,
+        fullscreen: bool,
+        t: f64,
+        /// A focused text field next to the player.
+        text: Option<String>,
+        state: PlayerState,
+    }
+
+    const WIN: Vec2 = Vec2::new(1000.0, 700.0);
+
+    impl Win {
+        fn new(youtube: bool) -> Win {
+            Win::with(youtube, FakeMedia::default())
+        }
+
+        fn with(youtube: bool, media: FakeMedia) -> Win {
+            let ctx = egui::Context::default();
+            let cfg = Config {
+                title: String::new(),
+                bar_title: BarTitle::default(),
+                subs: Vec::new(),
+                subs_later: None,
+                sub_lang: String::new(),
+                audio: Vec::new(),
+                sub_bg_opacity: 0,
+                test_content: false,
+                exit_on_error: false,
+                episodes: None,
+                intro: None,
+                recap: None,
+            };
+            let mut p = Player::over(Box::new(media), cfg, ctx.clone());
+            p.layout_log = true;
+            if youtube {
+                p.set_windowed();
+            }
+            let mut w = Win { ctx, p, fullscreen: false, t: 0.0, text: None, state: PlayerState::Running };
+            w.frame(vec![Event::PointerMoved(Pos2::new(500.0, 300.0))]);
+            w
+        }
+
+        fn size(&self) -> Vec2 {
+            if self.fullscreen { Vec2::new(1920.0, 1080.0) } else { WIN }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.t += 0.05;
+            let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.t), events, ..Default::default() };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(self.fullscreen);
+            let (p, state, text) = (&mut self.p, &mut self.state, &mut self.text);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                *state = p.update_over(ui);
+                if let Some(t) = text {
+                    ui.put(Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(200.0, 30.0)), egui::TextEdit::singleline(t)).request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            for c in &out.viewport_output[&egui::ViewportId::ROOT].commands {
+                if let egui::ViewportCommand::Fullscreen(on) = c {
+                    self.fullscreen = *on;
+                }
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            self.frame(Vec::new());
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            let b = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![b(true)]);
+            self.frame(vec![b(false)]);
+        }
+
+        /// The center of a control in the last `[ui] layout` line.
+        fn control(&self, name: &str) -> Pos2 {
+            let l = &self.p.last_layout;
+            let r = l.split(' ').find_map(|w| w.strip_prefix(&format!("{name}="))).unwrap_or_else(|| panic!("no {name} in {l}"));
+            let n: Vec<f32> = r.split("..").flat_map(|p| p.split(',')).map(|v| v.parse().unwrap()).collect();
+            Pos2::new((n[0] + n[2]) / 2.0, (n[1] + n[3]) / 2.0)
+        }
+
+        fn playing(&self) -> bool {
+            self.state == PlayerState::Running
+        }
+    }
+
+    /// REQ-YT-121 (1), (2): `F`, the button and a double click go to fullscreen and back; `Esc`
+    /// only leaves fullscreen.
+    #[test]
+    fn youtube_fullscreen_and_esc() {
+        let mut w = Win::new(true);
+        for on in [true, false] {
+            w.key(Key::F);
+            assert_eq!(w.fullscreen, on, "F");
+        }
+        for on in [true, false] {
+            w.frame(Vec::new());
+            w.click(w.control("fullscreen"));
+            w.frame(Vec::new());
+            assert_eq!(w.fullscreen, on, "button");
+        }
+        for on in [true, false] {
+            let at = Pos2::new(500.0, 300.0);
+            w.click(at);
+            w.click(at);
+            w.frame(Vec::new());
+            assert_eq!(w.fullscreen, on, "double click");
+            // Not one more click of the same series.
+            w.t += 2.0;
+            std::thread::sleep(DOUBLE_CLICK);
+        }
+        w.key(Key::F);
+        w.key(Key::Escape);
+        assert!(!w.fullscreen && w.playing());
+        assert_eq!(w.size(), WIN);
+    }
+
+    /// REQ-YT-121 (3): in the window `Esc` does nothing, the play goes on.
+    #[test]
+    fn youtube_esc_in_the_window_does_nothing() {
+        let mut w = Win::new(true);
+        let mut pos = w.p.view.position();
+        for _ in 0..3 {
+            w.key(Key::Escape);
+            assert!(w.playing() && !w.fullscreen);
+            assert!(w.p.view.position() > pos);
+            pos = w.p.view.position();
+        }
+    }
+
+    /// REQ-YT-121 (4): `Esc` closes an open menu first, also in fullscreen.
+    #[test]
+    fn youtube_esc_closes_the_menu_first() {
+        for (open, full) in [(Key::A, false), (Key::S, false), (Key::A, true), (Key::S, true)] {
+            let mut w = Win::new(true);
+            if full {
+                w.key(Key::F);
+            }
+            w.key(open);
+            assert!(w.p.menu.is_some());
+            w.key(Key::Escape);
+            assert!(w.p.menu.is_none() && w.playing());
+            assert_eq!(w.fullscreen, full);
+        }
+    }
+
+    /// REQ-YT-121 (5): the back button, `Q` and `Backspace` end the play, in the window and in
+    /// fullscreen.
+    #[test]
+    fn youtube_back_ways() {
+        for full in [false, true] {
+            for (key, via) in [(None, "button"), (Some(Key::Q), "Q"), (Some(Key::Backspace), "Backspace")] {
+                let mut w = Win::new(true);
+                if full {
+                    w.key(Key::F);
+                }
+                w.frame(Vec::new());
+                match key {
+                    Some(k) => w.key(k),
+                    None => w.click(w.control("back")),
+                }
+                assert_eq!(w.state, PlayerState::Closed(via));
+                assert!(!w.fullscreen);
+            }
+        }
+    }
+
+    /// REQ-YT-121 (6b): a focused text field gets `Backspace`; the play goes on.
+    #[test]
+    fn youtube_backspace_in_a_text_field() {
+        let mut w = Win::new(true);
+        w.text = Some("ab".into());
+        w.frame(Vec::new());
+        w.frame(Vec::new());
+        w.key(Key::Backspace);
+        assert_eq!(w.text.as_deref(), Some("a"));
+        assert!(w.playing());
+    }
+
+    /// Nothing plays on the loading screen and on the error screen: `Esc` goes back there.
+    #[test]
+    fn youtube_esc_leaves_loading_and_error() {
+        let mut w = Win::new(true);
+        w.p.set_loading();
+        w.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(w.state, PlayerState::Closed("Esc"));
+        let mut w = Win::with(true, FakeMedia { error: Some("x".into()), ..Default::default() });
+        w.key(Key::Escape);
+        assert_eq!(w.state, PlayerState::Closed("Esc"));
+    }
+
+    /// REQ-YT-121 (7): Netflix and Disney+ as before: `Esc` ends the play, leaves fullscreen
+    /// before a menu, and `Backspace` does nothing.
+    #[test]
+    fn other_services_keep_esc() {
+        let mut w = Win::new(false);
+        w.key(Key::Backspace);
+        assert!(w.playing());
+        w.key(Key::F);
+        w.key(Key::A);
+        w.key(Key::Escape);
+        assert!(!w.fullscreen && w.p.menu.is_some() && w.playing());
+        w.key(Key::Escape);
+        assert!(w.p.menu.is_none() && w.playing());
+        w.key(Key::Escape);
+        assert_eq!(w.state, PlayerState::Closed("Esc"));
+    }
 
     /// DEF-PAUSE-EXPIRE 6.1 (e): after a reopen, a manifest or license failure shows the expiry
     /// message; E123 keeps its screen; before a reopen and after a frame the message stays.

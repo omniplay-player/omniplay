@@ -7048,6 +7048,9 @@ impl App {
                         player.carry_tracks(t);
                     }
                     player.set_skips(st.intro, st.recap);
+                    if req.id.service == ServiceId::YouTube {
+                        player.set_windowed();
+                    }
                     if req.trailer {
                         player.close_at_end();
                     } else {
@@ -7215,6 +7218,21 @@ impl App {
             return;
         };
         self.model.page_event(service, event);
+    }
+
+    /// The screen the window shows, for the window state memory. YouTube has its own rules
+    /// (REQ-YT-120 to 122), from its loading screen on.
+    fn window_screen(&self) -> crate::window_state::Which {
+        use crate::window_state::Which;
+        let req = match &self.mode {
+            Mode::Browse if self.flow.transit.is_none() => return Which::Browse,
+            Mode::Browse => return Which::Player,
+            Mode::Waiting(req) => req,
+            Mode::Starting(s) => &s.req,
+            Mode::Playing(p) => &p.req,
+            Mode::External(x) => &x.req,
+        };
+        if req.id.service == ServiceId::YouTube { Which::YouTube } else { Which::Player }
     }
 
     /// The window state for the transition logs: fullscreen, and focus.
@@ -9991,8 +10009,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        let on = self.window_screen();
         if let Some(w) = &mut self.winstate {
-            let on = if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() { crate::window_state::Which::Browse } else { crate::window_state::Which::Player };
             w.frame(&self.ctx, on, now);
         }
         let waited = self.direct_wait();
@@ -14560,6 +14578,32 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, "無法播放：test opener");
         assert_ne!(msg, NOT_WIRED);
+    }
+
+    /// REQ-YT-120: the window has the YouTube rules from the loading screen on, for each start;
+    /// after it the browse ones. Netflix has the player ones.
+    #[test]
+    fn youtube_play_has_its_own_window_screen() {
+        use crate::window_state::Which;
+        let mut app = yt_app();
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = Mutex::new(rx);
+        app.flow.yt_opener = Some(Arc::new(move |_: &TitleKey| {
+            let _ = rx.lock().unwrap().recv();
+            Err(anyhow!("test opener"))
+        }));
+        assert_eq!(app.window_screen(), Which::Browse);
+        yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+        assert!(matches!(app.mode, Mode::Starting(_)));
+        assert_eq!(app.window_screen(), Which::YouTube);
+        drop(tx);
+        poll_until_ended(&mut app);
+        assert_eq!(app.window_screen(), Which::Browse);
+        let key = TitleKey::new(ServiceId::YouTube, "vid-001");
+        app.mode = Mode::Waiting(PlayReq { id: key.clone(), title: key, trailer: false });
+        assert_eq!(app.window_screen(), Which::YouTube);
+        app.mode = Mode::Waiting(play_req("1", "1"));
+        assert_eq!(app.window_screen(), Which::Player);
     }
 
     /// A chapter starts the play at its start second; without an opener the window says

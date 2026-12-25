@@ -292,7 +292,8 @@ impl Player {
     }
 
     /// A key while the panel is open. True: the panel used it (REQ-PLAY-071: arrows, space
-    /// and enter only work the panel). Other keys (and `Esc` in fullscreen) go on as usual.
+    /// and enter only work the panel). Other keys (and `Esc` in fullscreen, except for YouTube:
+    /// REQ-YT-121) go on as usual.
     pub(crate) fn menu_key(&mut self, k: Key) -> bool {
         let Some(m) = &self.menu else { return false };
         let (kind, hi) = (m.kind, m.hi);
@@ -308,7 +309,7 @@ impl Player {
             Key::ArrowLeft => self.focus_column(MenuKind::Audio, "key"),
             Key::ArrowRight => self.focus_column(MenuKind::Subs, "key"),
             Key::Space | Key::Enter => self.menu_pick(kind, hi, "menu-key"),
-            Key::Escape if !self.fullscreen => self.close_menu("Esc"),
+            Key::Escape if !self.fullscreen || self.windowed => self.close_menu("Esc"),
             _ => return false,
         }
         true

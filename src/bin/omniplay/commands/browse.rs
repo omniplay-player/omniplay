@@ -137,6 +137,8 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(y) = omniplay::browse_youtube::FakeYt::load(&dir) {
                 eprintln!("[browse] fake catalog service=youtube");
                 youtube = Some(Arc::new(y));
+                // Y-WINDOWED-PLAY: every fake video plays Sintel, no YouTube request.
+                youtube_opener = Some(Arc::new(move |key: &TitleKey| fake_open(key, false, opacity)));
             }
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {

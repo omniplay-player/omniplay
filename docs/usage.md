@@ -662,7 +662,7 @@ omniplay browse [--fake <dir>]
 
 ### 4.2 `--fake <dir>`
 
-`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。Netflix 分區的每部片都播公開測試內容 Sintel。Disney+ 分區的每部片都播公開測試內容 Axinom cbcs（和 `test-hls cbcs` 相同）。這個模式不需要登入。
+`--fake <dir>` 從 `<dir>` 的 JSON 檔讀取假目錄，不連到服務。Netflix 分區的每部片都播公開測試內容 Sintel。Disney+ 分區的每部片都播公開測試內容 Axinom cbcs（和 `test-hls cbcs` 相同）。YouTube 頁的每部影片都播 Sintel。這個模式不需要登入。
 
 `<dir>` 有 `disney-home.json` 時，首頁多 1 個 Disney+ 分區，不看登入資料。Disney+ 的假片名在 `disney-titles.json`，由 `gen-disney.py` 產生。`<dir>` 沒有 `disney-home.json` 時，首頁只有 Netflix 分區。
 
@@ -2044,6 +2044,15 @@ OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
 
 播放畫面左上角有返回按鈕（往左的箭頭，滑鼠停留時出現「返回（Esc、Q）」），和控制列一起顯示與隱藏。按這個按鈕，播放器結束播放，回到詳細頁。全螢幕時，播放器先離開全螢幕。
 
+在 `omniplay browse` 中播放 YouTube 影片時，下列按鍵不同（REQ-YT-121）：
+
+| 按鍵 | 動作 |
+|---|---|
+| `Esc` | 選單或面板開著時，關閉它。全螢幕時，回到一般視窗。其他時候不做事，不結束播放。 |
+| `Q`、`Backspace` | 結束播放，回到開始播放前的 YouTube 頁 |
+
+返回按鈕的提示文字是「返回（Q）」。載入畫面與錯誤畫面的 `Esc` 照舊返回。
+
 在 `omniplay browse` 中播放影集時，另有下列按鍵（4.5 節）：
 
 | 按鍵 | 動作 |
@@ -2328,6 +2337,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
 | `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
 
+- YouTube 影片用 `window.player` 的大小與位置，開在一般視窗，不開在全螢幕。`state` 是 `maximized` 時開成最大化。YouTube 播放中切換全螢幕，不寫入檔案。還原的 log 在 `state=` 後面有 `service=youtube`（REQ-YT-120、122）。
 - 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
 - 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
 - 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。

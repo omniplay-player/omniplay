@@ -120,13 +120,16 @@ pub struct WindowState {
 pub enum Which {
     Browse,
     Player,
+    /// The player with a YouTube video (Y-WINDOWED-PLAY, REQ-YT-120 to 122). It uses the player
+    /// entry, but never opens in fullscreen and never records fullscreen.
+    YouTube,
 }
 
 impl Which {
     pub fn as_str(self) -> &'static str {
         match self {
             Which::Browse => "browse",
-            Which::Player => "player",
+            Which::Player | Which::YouTube => "player",
         }
     }
 }
@@ -135,7 +138,7 @@ impl WindowState {
     pub fn get(&self, w: Which) -> Option<&Screen> {
         match w {
             Which::Browse => Some(&self.browse),
-            Which::Player => self.player.as_ref(),
+            Which::Player | Which::YouTube => self.player.as_ref(),
         }
     }
 
@@ -143,8 +146,22 @@ impl WindowState {
         match w {
             Which::Browse => &mut self.browse,
             // A new player entry starts from the browse one.
-            Which::Player => self.player.get_or_insert(self.browse),
+            Which::Player | Which::YouTube => self.player.get_or_insert(self.browse),
         }
+    }
+
+    /// The screen to open `w` with. None: leave the window as it is. YouTube: a normal window in
+    /// the player's size (without a player entry: the browse size), or maximized when the player
+    /// entry is maximized (REQ-YT-120).
+    fn open_with(&self, w: Which) -> Option<Screen> {
+        if w != Which::YouTube {
+            return self.get(w).copied();
+        }
+        let state = match self.player {
+            Some(Screen { state: State::Maximized, .. }) => State::Maximized,
+            _ => State::Normal,
+        };
+        Some(Screen { state, ..self.player.unwrap_or(self.browse) })
     }
 
     /// Read from the `window` key. No key: Ok(None). Not valid: Err.
@@ -227,7 +244,8 @@ pub fn env_size_set() -> bool {
 
 /// The `window restore` line.
 pub fn log_restore(which: Which, s: &Screen, source: Source) {
-    eprintln!("[ui] window restore screen={} state={} size={}x{} pos={} source={}", which.as_str(), s.state.as_str(), s.w, s.h, s.pos_text(), source.as_str());
+    let service = if which == Which::YouTube { " service=youtube" } else { "" };
+    eprintln!("[ui] window restore screen={} state={}{service} size={}x{} pos={} source={}", which.as_str(), s.state.as_str(), s.w, s.h, s.pos_text(), source.as_str());
 }
 
 // ------------------------------------------------------------------ delayed write
@@ -467,6 +485,10 @@ pub struct Tracker {
     baseline: Option<Snapshot>,
     /// After a switch: the state to wait for, and since when.
     settling: Option<(Screen, Instant)>,
+    /// While settling: the size was asked for again (`missed_size`).
+    resized: bool,
+    /// YouTube: the window is in fullscreen, which is not recorded; `baseline` is from before it.
+    in_fullscreen: bool,
     monitors: Vec<Monitor>,
 }
 
@@ -480,6 +502,8 @@ impl Tracker {
             cur: Which::Browse,
             baseline: None,
             settling: None,
+            resized: false,
+            in_fullscreen: false,
             monitors: monitors(),
         }
     }
@@ -500,6 +524,20 @@ impl Tracker {
         if core.off || snap.minimized || which != self.cur {
             return false;
         }
+        if which == Which::YouTube && self.settling.is_none() {
+            if snap.fullscreen {
+                self.in_fullscreen = true;
+                return false;
+            }
+            if std::mem::take(&mut self.in_fullscreen)
+                && let Some(b) = self.baseline
+            {
+                // Back in the window: wait for its size from before (not a change by the user).
+                let (w, h) = b.inner.unwrap_or_default();
+                self.settling = Some((Screen { state: b.state(), w: w.round() as u32, h: h.round() as u32, x: None, y: None }, now));
+                self.resized = false;
+            }
+        }
         if let Some((want, since)) = self.settling {
             if !reached(&want, &snap) && now.saturating_duration_since(since) < SETTLE_MAX {
                 return false;
@@ -518,7 +556,10 @@ impl Tracker {
         self.baseline = Some(snap);
         let slot = core.ws.slot(which);
         let before = *slot;
-        slot.state = snap.state();
+        // YouTube: the fullscreen of the other services stays in the entry (REQ-YT-122).
+        if which != Which::YouTube || slot.state != State::Fullscreen {
+            slot.state = snap.state();
+        }
         if snap.state() == State::Normal {
             if let Some((w, h)) = snap.inner {
                 slot.w = (w.round() as i64).clamp(1, SIDE_MAX) as u32;
@@ -558,16 +599,34 @@ impl Tracker {
         self.cur = to;
         self.baseline = None;
         self.settling = None;
+        self.in_fullscreen = false;
         let core = lock(&self.core);
         if core.off {
             return None;
         }
-        let s = *core.ws.get(to)?;
+        let s = core.ws.open_with(to)?;
         drop(core);
         let s = place_screen(s, &self.monitors);
         log_restore(to, &s, Source::Settings);
-        self.settling = Some((s, now));
+        self.settle(s, now);
         Some(s)
+    }
+
+    fn settle(&mut self, want: Screen, now: Instant) {
+        self.settling = Some((want, now));
+        self.resized = false;
+    }
+
+    /// The window is back in the normal state after a switch, but not in the size asked for:
+    /// that size, once. winit on Wayland drops a size request while the window is still in
+    /// fullscreen or maximized, so the request of `apply` is lost then.
+    fn missed_size(&mut self, snap: &Snapshot) -> Option<(u32, u32)> {
+        let (want, _) = self.settling?;
+        if self.resized || snap.minimized || want.state != State::Normal || snap.state() != State::Normal || reached(&want, snap) {
+            return None;
+        }
+        self.resized = true;
+        Some((want.w, want.h))
     }
 
     /// One frame: switch when the screen changed, then observe and write.
@@ -586,10 +645,14 @@ impl Tracker {
                 fullscreen: v.fullscreen.unwrap_or(false),
                 maximized: v.maximized.unwrap_or(false),
                 minimized: v.minimized.unwrap_or(false),
-                inner: v.inner_rect.map(|r| (r.width(), r.height())),
+                // Wayland gives no window rectangles, only the size of the content.
+                inner: Some(v.inner_rect.unwrap_or(i.viewport_rect())).map(|r| (r.width(), r.height())),
                 outer: v.outer_rect.map(|r| (r.min.x, r.min.y)),
             }
         });
+        if let Some((w, h)) = self.missed_size(&snap) {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::InnerSize(eframe::egui::Vec2::new(w as f32, h as f32)));
+        }
         self.observe(which, snap, now);
         self.write_due(now);
         let left = lock(&self.core).debounce.remaining(now);
@@ -856,6 +919,145 @@ mod tests {
         // Back to browse: normal wanted? The browse entry is maximized.
         let back = t.switch(Which::Browse, t0).unwrap();
         assert_eq!(back.state, State::Maximized);
+    }
+
+    // ---- Y-WINDOWED-PLAY (REQ-YT-120 to 122) ----
+
+    /// A tracker with these entries, on the browse screen.
+    fn yt_tracker(name: &str, browse: State, player: Option<Screen>) -> (Tracker, PathBuf) {
+        let p = tmp(name);
+        let state = WindowState { browse: Screen { state: browse, ..Screen::default() }, player };
+        write(&p, &state).unwrap();
+        (Tracker::new(&Startup { state, source: Source::Settings, off: false }, p.clone()), p)
+    }
+
+    fn player(state: State, w: u32, h: u32) -> Option<Screen> {
+        Some(Screen { state, w, h, x: None, y: None })
+    }
+
+    fn full() -> Snapshot {
+        Snapshot { fullscreen: true, ..snap(1920.0, 1080.0) }
+    }
+
+    /// REQ-YT-120: normal, whatever the browse screen and the fullscreen of the other services
+    /// say; only a remembered maximized player opens maximized. The other services as before.
+    #[test]
+    fn youtube_opens_in_a_normal_window() {
+        let t0 = Instant::now();
+        for (browse, entry, want) in [
+            (State::Normal, player(State::Normal, 900, 600), (State::Normal, 900, 600)),
+            (State::Fullscreen, player(State::Normal, 900, 600), (State::Normal, 900, 600)),
+            (State::Maximized, player(State::Fullscreen, 900, 600), (State::Normal, 900, 600)),
+            (State::Normal, player(State::Maximized, 900, 600), (State::Maximized, 900, 600)),
+            (State::Fullscreen, None, (State::Normal, 1280, 720)),
+            (State::Maximized, None, (State::Normal, 1280, 720)),
+        ] {
+            let (mut t, _) = yt_tracker("yt-open", browse, entry);
+            let s = t.switch(Which::YouTube, t0).expect("a state for YouTube");
+            assert_eq!((s.state, s.w, s.h), want, "browse={browse:?} player={entry:?}");
+            assert_eq!(t.switch(Which::Browse, t0).unwrap().state, browse, "back");
+            assert_eq!(t.switch(Which::Player, t0), entry, "the other services");
+        }
+    }
+
+    /// REQ-YT-122 (1): a resize to 900x600 is written once, and is the size of the next play.
+    #[test]
+    fn youtube_resize_is_remembered() {
+        let t0 = Instant::now();
+        let (mut t, p) = yt_tracker("yt-size", State::Normal, None);
+        t.switch(Which::YouTube, t0);
+        t.observe(Which::YouTube, snap(1280.0, 720.0), t0);
+        assert_eq!(read(&p).0.player, None);
+        assert!(t.observe(Which::YouTube, snap(1000.0, 650.0), t0));
+        assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
+        assert!(!t.write_due(t0 + Duration::from_millis(999)));
+        assert!(t.write_due(t0 + WRITE_DELAY));
+        assert!(!t.write_due(t0 + WRITE_DELAY * 3));
+        let e = read(&p).0.player.unwrap();
+        assert_eq!((e.state, e.w, e.h), (State::Normal, 900, 600));
+        t.switch(Which::Browse, t0);
+        let s = t.switch(Which::YouTube, t0).unwrap();
+        assert_eq!((s.state, s.w, s.h), (State::Normal, 900, 600));
+    }
+
+    /// A resize while Netflix is remembered in fullscreen: the size changes, the state stays.
+    /// Without that, a maximized YouTube window is remembered.
+    #[test]
+    fn youtube_keeps_the_fullscreen_of_the_other_services() {
+        let t0 = Instant::now();
+        let max = Snapshot { maximized: true, ..snap(1920.0, 1040.0) };
+        for (entry, want) in [(State::Fullscreen, State::Fullscreen), (State::Normal, State::Maximized)] {
+            let (mut t, _) = yt_tracker("yt-keep", State::Normal, player(entry, 1000, 700));
+            t.switch(Which::YouTube, t0);
+            t.observe(Which::YouTube, snap(1000.0, 700.0), t0);
+            assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
+            t.observe(Which::YouTube, max, t0);
+            let e = t.state().player.unwrap();
+            assert_eq!((e.state, e.w, e.h), (want, 900, 600));
+        }
+    }
+
+    /// REQ-YT-122 (2): fullscreen on, off, and a close in fullscreen write nothing, also when the
+    /// window has its fullscreen size for a moment after the exit.
+    #[test]
+    fn youtube_fullscreen_is_not_recorded() {
+        let t0 = Instant::now();
+        for entry in [None, player(State::Normal, 1280, 720), player(State::Fullscreen, 1280, 720)] {
+            let (mut t, p) = yt_tracker("yt-fs", State::Normal, entry);
+            let before = std::fs::read(&p).unwrap();
+            t.switch(Which::YouTube, t0);
+            for s in [snap(1280.0, 720.0), full(), full(), snap(1920.0, 1080.0), snap(1280.0, 720.0), full()] {
+                assert!(!t.observe(Which::YouTube, s, t0), "{entry:?} {s:?}");
+            }
+            t.switch(Which::Browse, t0);
+            t.flush();
+            assert_eq!(t.state().player, entry);
+            assert_eq!(std::fs::read(&p).unwrap(), before);
+        }
+    }
+
+    /// After fullscreen a resize by the user is recorded again.
+    #[test]
+    fn youtube_resize_after_fullscreen_is_recorded() {
+        let t0 = Instant::now();
+        let (mut t, _) = yt_tracker("yt-after", State::Normal, None);
+        t.switch(Which::YouTube, t0);
+        for s in [snap(1280.0, 720.0), full(), snap(1280.0, 720.0)] {
+            t.observe(Which::YouTube, s, t0);
+        }
+        assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
+        assert_eq!(t.state().player.map(|e| (e.w, e.h)), Some((900, 600)));
+    }
+
+    /// Wayland: the viewport has no rectangles. The size comes from the content, no position.
+    #[test]
+    fn frame_records_the_size_without_window_rectangles() {
+        use eframe::egui;
+        let t0 = Instant::now();
+        let (mut t, _) = yt_tracker("yt-frame", State::Normal, None);
+        let ctx = egui::Context::default();
+        for w in [1280.0, 1280.0, 900.0, 900.0] {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(w, 600.0 + (w - 900.0) * 120.0 / 380.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| t.frame(ui.ctx(), Which::YouTube, t0));
+            out.textures_delta.clear();
+        }
+        let e = t.state().player.unwrap();
+        assert_eq!((e.state, e.w, e.h, e.x, e.y), (State::Normal, 900, 600, None, None));
+    }
+
+    /// From a browse window in fullscreen: the size request that was lost while the window was
+    /// still in fullscreen goes out again, once.
+    #[test]
+    fn size_is_asked_again_after_the_fullscreen_exit() {
+        let t0 = Instant::now();
+        let (mut t, _) = yt_tracker("yt-again", State::Fullscreen, player(State::Normal, 900, 600));
+        t.switch(Which::YouTube, t0);
+        assert_eq!(t.missed_size(&full()), None);
+        assert_eq!(t.missed_size(&snap(1280.0, 720.0)), Some((900, 600)));
+        assert_eq!(t.missed_size(&snap(1280.0, 720.0)), None);
+        t.switch(Which::Browse, t0);
+        t.switch(Which::YouTube, t0);
+        assert_eq!(t.missed_size(&snap(900.0, 600.0)), None);
     }
 
     #[test]

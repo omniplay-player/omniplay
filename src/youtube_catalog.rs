@@ -134,6 +134,8 @@ pub struct CardPage {
     pub next: Option<Continuation>,
     /// The service answered with no card and says the watch history is off.
     pub history_off: bool,
+    /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
+    pub logged_out: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -627,11 +629,11 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
     log_shape(&root, log);
+    let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
     if signed_out(&root) {
         log("[youtube] service=youtube logged_out=1");
-        return Err(Error::NotLoggedIn);
+        page.logged_out = true;
     }
-    let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
     Ok(page)
 }
@@ -740,7 +742,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -826,7 +828,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root) })
 }
@@ -885,9 +887,6 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
 
 fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    if signed_out(&root) {
-        return Err(Error::NotLoggedIn);
-    }
     let mut found = Vec::new();
     collect(&root, &["gridPlaylistRenderer", "playlistRenderer"], &mut found);
     found
@@ -1614,22 +1613,21 @@ mod tests {
         let (c, _) = catalog(&base, &dir);
         assert!(c.home().unwrap().cards.is_empty());
     }
-    /// REQ-YT-094: `loggedOut` true in the response context is `NotLoggedIn` for the pages
-    /// (the first boolean elsewhere in the answer does not count).
+
+    /// REQ-YT-094 (decision 209): `loggedOut` true in the response context keeps the cards and
+    /// sets `logged_out` (the first boolean elsewhere in the answer does not count).
     #[test]
     fn signed_out_signal() {
         let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}});
         assert!(signed_out(&out));
-        let (lines, log): (Arc<Mutex<Vec<String>>>, Log) = {
-            let l = Arc::new(Mutex::new(Vec::new()));
-            let l2 = l.clone();
-            (l, Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string())))
-        };
-        assert_eq!(cards_page(&out.to_string(), Kind::Browse, false, &log).unwrap_err(), Error::NotLoggedIn);
-        assert_eq!(playlists_of(&out.to_string()).unwrap_err(), Error::NotLoggedIn);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string()));
+        let page = cards_page(&out.to_string(), Kind::Browse, false, &log).unwrap();
+        assert!(page.logged_out);
         assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] service=youtube logged_out=1"));
         let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}});
         assert!(!signed_out(&inn) && !signed_out(&json!({"loggedOut": true})));
+        assert!(!cards_page(&inn.to_string(), Kind::Browse, false, &log).unwrap().logged_out);
     }
-
 }

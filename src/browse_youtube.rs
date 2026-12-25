@@ -36,6 +36,11 @@ pub type Res<T> = Result<T, Error>;
 pub const NOT_LOGGED_IN: &str = "尚未登入 YouTube";
 /// The command that logs in, under the text above.
 pub const LOGIN_HINT: &str = "請執行：omniplay login youtube";
+/// The notice above the page when the refresh of the login failed (REQ-YT-094). It does not
+/// cover the cards.
+pub const LOGIN_EXPIRED: &str = "登入已失效，可以重新登入";
+pub const RELOGIN_BUTTON: &str = "重新登入";
+const NOTICE_H: f32 = 40.0;
 /// The protocol changed (REQ-YT-065 (3)).
 pub const PROTOCOL_CHANGED: &str = "服務協定改變";
 /// A page with no card (REQ-YT-065 (4)).
@@ -96,11 +101,13 @@ pub struct Page {
     pub next: Option<Continuation>,
     /// No card, and the service says the watch history is off.
     pub history_off: bool,
+    /// The answer says `loggedOut` (REQ-YT-094). The cards are shown as they are.
+    pub logged_out: bool,
 }
 
 impl From<yc::CardPage> for Page {
     fn from(p: yc::CardPage) -> Page {
-        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off }
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out }
     }
 }
 
@@ -126,6 +133,14 @@ pub trait YtSource: Send + Sync {
     fn login_file(&self) -> Option<PathBuf> {
         None
     }
+    /// Refresh the login once, on the calling (worker) thread. Ok: ask the page again. Err: the
+    /// login is expired. The shared refresher of REQ-MSV-084 (`Refresher`, #816) is called here
+    /// when it is merged; until then the refresh fails.
+    fn refresh_login(&self) -> Res<()> {
+        Err(Error::NotLoggedIn)
+    }
+    /// Start the browser login (`omniplay login youtube`). Does not block.
+    fn start_login(&self) {}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -170,6 +185,12 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn start_login(&self) {
+        let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["login", "youtube"]).spawn());
+        if res.is_err() {
+            eprintln!("[youtube] relogin cannot start the login command");
+        }
+    }
     fn login_file(&self) -> Option<PathBuf> {
         Some(self.cookie_file.clone())
     }
@@ -191,8 +212,8 @@ impl YtSource for RealYt {
     }
     fn more(&self, next: &Continuation) -> Res<Page> {
         let cat = self.catalog()?;
-        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false };
-        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false }))
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false }))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
         let w = self.catalog()?.watch(video_id)?;
@@ -260,7 +281,7 @@ impl FakeYt {
 
     fn page(&self, name: &str) -> Res<Page> {
         if self.gate()? {
-            return Ok(Page { cards: Vec::new(), next: None, history_off: false });
+            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false });
         }
         let v = self.read(name)?;
         self.page_of(&v)
@@ -293,7 +314,7 @@ impl FakeYt {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
         let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
-        Ok(Page { cards, next, history_off: false })
+        Ok(Page { cards, next, history_off: false, logged_out: false })
     }
 }
 
@@ -591,13 +612,20 @@ pub struct Yt {
     /// a check of its modification time every 2 s (REQ-YT-094, REQ-MSV-040).
     login_file: Option<PathBuf>,
     login_watch: Option<crate::browse_relogin::Watch>,
+    /// The refresh ran once (the first `loggedOut`): the program tries it only once.
+    refresh_started: bool,
+    /// The refresh failed: the notice with the 重新登入 button is shown (REQ-YT-094).
+    pub login_notice: bool,
+    rtx: Sender<bool>,
+    rrx: Receiver<bool>,
 }
 
 impl Yt {
     pub fn new(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>) -> Yt {
         let (tx, rx) = channel();
         let login_file = source.login_file();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None }
+        let (rtx, rrx) = channel();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, rtx, rrx }
     }
 
 
@@ -713,6 +741,7 @@ impl Yt {
     pub fn poll(&mut self) -> bool {
         let mut changed = self.watch.as_mut().is_some_and(|w| w.poll());
         self.pump_watch();
+        let mut logged_out = false;
         while let Ok(r) = self.rx.try_recv() {
             let Some(s) = self.secs.get_mut(&r.sec).filter(|s| s.rev == r.rev) else {
                 self.log(format!("youtube reply dropped page={}", r.sec.name()));
@@ -732,6 +761,7 @@ impl Yt {
                     s.load = Load::Ready;
                     s.next = p.next;
                     s.history_off = p.history_off;
+                    logged_out |= p.logged_out;
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = p.cards;
                 }
@@ -756,8 +786,43 @@ impl Yt {
             }
             self.log(line);
         }
+        if logged_out && !self.refresh_started {
+            self.start_refresh();
+        }
+        while let Ok(ok) = self.rrx.try_recv() {
+            changed = true;
+            if ok {
+                self.log("relogin refresh ok service=youtube".into());
+                self.request(self.cur.clone(), false);
+            } else {
+                self.log("relogin refresh failed service=youtube".into());
+                self.login_notice = true;
+            }
+        }
         changed |= self.check_login();
         changed
+    }
+
+    /// The first `loggedOut`: refresh the login once on a worker thread (REQ-YT-094).
+    fn start_refresh(&mut self) {
+        self.refresh_started = true;
+        self.log("youtube logged_out=1 refresh start".into());
+        let (source, tx, wake) = (self.source.clone(), self.rtx.clone(), self.wake.clone());
+        let work = move || {
+            let _ = tx.send(source.refresh_login().is_ok());
+            wake();
+        };
+        if self.threads {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+    }
+
+    /// The 重新登入 button: the browser login, and the cookie file is checked for a change.
+    pub fn relogin_clicked(&mut self) {
+        self.log("relogin start service=youtube".into());
+        self.source.start_login();
     }
 
     /// Not-logged-in pages: check the cookie file; when it changed, ask these pages again.
@@ -765,7 +830,7 @@ impl Yt {
     fn check_login(&mut self) -> bool {
         let expired: Vec<Sec> = self.secs.iter().filter(|(_, s)| s.load == Load::Failed(Fail::NotLoggedIn)).map(|(k, _)| k.clone()).collect();
         let Some(file) = self.login_file.clone() else { return false };
-        if expired.is_empty() {
+        if expired.is_empty() && !self.login_notice {
             if self.login_watch.take().is_some() {
                 self.log("relogin watch stopped service=youtube".into());
             }
@@ -781,7 +846,12 @@ impl Yt {
             return false;
         }
         self.log("relogin reload service=youtube".into());
-        for sec in expired {
+        self.login_notice = false;
+        let mut secs = expired;
+        if !secs.contains(&self.cur) {
+            secs.push(self.cur.clone());
+        }
+        for sec in secs {
             self.request(sec, false);
         }
         true
@@ -1170,7 +1240,17 @@ impl Yt {
         } else {
             p.text(Pos2::new(main.left() + st::PAD, main.top() + st::HEAD_H / 2.0), Align2::LEFT_CENTER, self.heading(), FontId::proportional(st::FONT_HEAD), Color32::WHITE);
         }
-        let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
+        let mut body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
+        if self.login_notice {
+            let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), NOTICE_H));
+            p.rect_filled(strip, 0.0, st::SEARCH_BG);
+            p.text(Pos2::new(main.left() + st::PAD, strip.center().y), Align2::LEFT_CENTER, LOGIN_EXPIRED, FontId::proportional(st::FONT_HINT), Color32::WHITE);
+            let btn = Rect::from_center_size(Pos2::new(strip.right() - st::PAD - 50.0, strip.center().y), Vec2::new(100.0, NOTICE_H - 10.0));
+            if ui.put(btn, egui::Button::new(RELOGIN_BUTTON)).clicked() {
+                self.relogin_clicked();
+            }
+            body.min.y += NOTICE_H;
+        }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
             let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF { st::TEXT_DIM } else { Color32::WHITE };
@@ -1634,6 +1714,81 @@ mod tests {
         y.poll();
         assert!(y.logs.iter().any(|l| l == "relogin watch stopped service=youtube"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A source whose home answers `loggedOut` with cards. `refresh_ok`: the refresh result.
+    struct LoggedOut {
+        inner: FakeYt,
+        refresh_ok: bool,
+        homes: std::sync::atomic::AtomicUsize,
+        refreshes: std::sync::atomic::AtomicUsize,
+    }
+    impl YtSource for LoggedOut {
+        fn home(&self) -> Res<Page> {
+            self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.home().map(|mut p| {
+                p.logged_out = true;
+                p
+            })
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn login_file(&self) -> Option<PathBuf> {
+            Some(tmp("logged-out").join("cookies.txt"))
+        }
+        fn refresh_login(&self) -> Res<()> {
+            self.refreshes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.refresh_ok { Ok(()) } else { Err(Error::NotLoggedIn) }
+        }
+    }
+
+    fn logged_out_yt(refresh_ok: bool) -> (Yt, Arc<LoggedOut>) {
+        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, homes: 0.into(), refreshes: 0.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        (y, src)
+    }
+
+    /// REQ-YT-094 (decision 209): `loggedOut` and a failed refresh: the cards stay, the notice
+    /// shows, no login-expired page. The refresh runs once.
+    #[test]
+    fn logged_out_refresh_failed_shows_notice_with_cards() {
+        let (mut y, src) = logged_out_yt(false);
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert!(y.login_notice);
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        y.request(Sec::Home, false);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+    }
+
+    /// A good refresh: no notice, the page is asked for once more.
+    #[test]
+    fn logged_out_refresh_ok_rereads_once() {
+        let (mut y, src) = logged_out_yt(true);
+        y.poll();
+        y.poll();
+        assert!(!y.login_notice);
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
     }
 
     /// REQ-YT-065 (1) and (2) at the source: no cookie file is `NotLoggedIn` before any helper or

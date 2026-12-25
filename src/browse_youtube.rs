@@ -79,12 +79,16 @@ pub struct YtCard {
     pub published: Option<String>,
     /// The description summary of a search row.
     pub summary: Option<String>,
+    /// The second a card of the web page resumes at (REQ-YT-093). None: from 0.
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100. None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 impl From<yc::Card> for YtCard {
     fn from(c: yc::Card) -> YtCard {
         let some = |t: String| Some(t).filter(|t| !t.is_empty());
-        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None }
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct }
     }
 }
 
@@ -344,6 +348,8 @@ impl FakeYt {
                     views: text(c, "views"),
                     published: text(c, "published"),
                     summary: text(c, "summary"),
+                    resume_secs: c.get("resume").and_then(|n| n.as_u64()),
+                    progress_pct: c.get("progress").and_then(|n| n.as_u64()).map(|p| p.min(100) as u8),
                 })
             })
             .collect();
@@ -1307,6 +1313,16 @@ pub(crate) fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
     p.galley(r.min + Vec2::new(st::BADGE_PAD_X, st::BADGE_PAD_Y), g, Color32::WHITE);
 }
 
+/// The watched share on the lower edge of a card picture (REQ-YT-093).
+pub(crate) fn progress_bar(p: &egui::Painter, thumb: Rect, pct: Option<u8>) {
+    let Some(pct) = pct.filter(|p| *p > 0) else { return };
+    let h = st::PROGRESS_H;
+    let bar = Rect::from_min_size(Pos2::new(thumb.left(), thumb.bottom() - h), Vec2::new(thumb.width(), h));
+    p.rect_filled(bar, 0.0, st::PROGRESS_REST);
+    let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * f32::from(pct) / 100.0, h));
+    p.rect_filled(done, 0.0, st::PROGRESS_DONE);
+}
+
 /// The picture box: the texture, or a grey box while it loads.
 pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
     match tex {
@@ -1405,6 +1421,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
+                    progress_bar(&bp, thumb, c.progress_pct);
                     let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
                     let mut ty = y + 2.0;
                     ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
@@ -1430,6 +1447,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
+                    progress_bar(&bp, thumb, c.progress_pct);
                     let mut ty = y + mt.thumb_h + st::TEXT_TOP;
                     let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                     ty += h.max(st::TITLE_LINE_H) + 3.0;

@@ -58,6 +58,11 @@ pub struct Card {
     pub views: String,
     /// The upload time text as the service shows it. Empty when the answer has none.
     pub published: String,
+    /// The second the web page resumes at (`startTimeSeconds` of the card). None: no resume
+    /// (REQ-YT-093).
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100 (`startPercent`). None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -634,7 +639,7 @@ fn card(r: &Value) -> Res<Card> {
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
     let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
     let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs: None, progress_pct: None })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -714,7 +719,13 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     let thumbnail = best.1.to_string();
     let views = lockup_part(r, 1, 0).unwrap_or_default();
     let published = lockup_part(r, 1, 1).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
+    let progress_pct = r
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .and_then(|o| o.iter().find_map(|v| v.pointer("/thumbnailOverlayProgressBarViewModel/startPercent")?.as_u64()))
+        .map(|p| p.min(100) as u8);
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -1213,7 +1224,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into() }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1580,6 +1591,21 @@ mod tests {
         json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
     }
 
+    /// REQ-YT-093: the resume second and the progress bar of a lockup card.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_resume_and_progress() {
+        let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
+        l["rendererContext"] = json!({"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 430}}}}});
+        l["contentImage"]["thumbnailViewModel"]["overlays"].as_array_mut().unwrap().push(json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 54}}));
+        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (Some(430), Some(54), 797));
+        let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct), (None, None));
+    }
+
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is
     /// skipped and logged with its kind; items of no known renderer are an error.
     #[cfg(unix)]
@@ -1603,7 +1629,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into() }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));

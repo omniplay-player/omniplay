@@ -828,6 +828,14 @@ impl Stats {
         Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0 }
     }
 
+    /// The playback begins at `pos` seconds (a resumed video): the first watch-time report
+    /// starts there, not at 0.
+    pub fn start_at(&mut self, pos: f64) {
+        if self.reports == 0 {
+            self.reported_to = pos.max(0.0);
+        }
+    }
+
     /// The client playback nonce of this playback.
     pub fn cpn(&self) -> &str {
         &self.cpn
@@ -1096,6 +1104,10 @@ impl StatsReporter {
             PlayState::Playing
         };
         let mut out = Vec::new();
+        if st.last.is_none() {
+            // The first position is where the playback begins (0, or the resume second).
+            st.stats.start_at(pos);
+        }
         if !st.started {
             st.started = true;
             out.extend(st.stats.playback_url());
@@ -1763,6 +1775,19 @@ mod tests {
     }
 
     // ---- Y-PLAY-WIRE ----
+
+    /// REQ-YT-093: a playback that begins at 120 s reports `st=120`, not `st=0`.
+    #[test]
+    fn a_resumed_playback_reports_from_its_start() {
+        let t = Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x".into()) };
+        let mut s = Stats::new(t.clone());
+        s.start_at(120.0);
+        let u = s.watchtime_url(125.0, PlayState::Playing, 797.0).unwrap();
+        assert!(u.contains("st=120.000") && u.contains("et=125.000"), "{u}");
+        let mut z = Stats::new(t);
+        z.start_at(0.0);
+        assert!(z.watchtime_url(10.0, PlayState::Playing, 797.0).unwrap().contains("st=0.000"));
+    }
 
     #[test]
     fn player_response_gives_ustreamer_config_and_length() {

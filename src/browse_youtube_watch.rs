@@ -154,6 +154,13 @@ pub struct Watch {
     pub layout_line: Option<String>,
 }
 
+/// The second a card resumes at (REQ-YT-093). None: from 0, because the card has no position,
+/// the length is unknown, or the position is within 5 s of the end.
+pub fn resume_start(c: &YtCard) -> Option<u64> {
+    let s = c.resume_secs?;
+    (c.length_secs > 0 && s > 0 && s + 5 <= c.length_secs).then_some(s)
+}
+
 impl Watch {
     /// Open the watch page of `card`: asks for the page data at once, for no comment.
     pub fn open(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard) -> Watch {
@@ -205,6 +212,10 @@ impl Watch {
             layout_line: None,
         };
         w.logs.push(format!("youtube open video={}", w.card.video_id));
+        if let Some(s) = resume_start(&w.card) {
+            w.pos = s as f64;
+            w.logs.push(format!("youtube resume start={s}"));
+        }
         w.request_info();
         w
     }
@@ -362,7 +373,7 @@ impl Watch {
     pub fn next_in_playlist(&self) -> Option<Watch> {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
         let n = p.next_after(&self.card.video_id)?;
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None };
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let moved = PlaylistPos { current_index: p.current_index + 1, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
         w.logs.push(format!("youtube playlist next video={} index={}", w.card.video_id, p.current_index + 1));
@@ -955,12 +966,20 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {
+        open_card_in(card(id), state)
+    }
+
+    fn open_card(c: YtCard) -> (Watch, Arc<Spy>) {
+        open_card_in(c, None)
+    }
+
+    fn open_card_in(c: YtCard, state: Option<&str>) -> (Watch, Arc<Spy>) {
         let spy = Spy::new(state);
-        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, card(id));
+        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, c);
         w.poll();
         (w, spy)
     }
@@ -1065,6 +1084,20 @@ mod tests {
         assert_eq!(w.current_chapter(), Some(2));
         w.set_position(5000.0);
         assert_eq!(w.current_chapter(), Some(3));
+    }
+
+    #[test]
+    fn a_card_position_sets_the_start_and_the_end_zone_does_not() {
+        let at = |resume: Option<u64>| {
+            let c = YtCard { length_secs: 797, resume_secs: resume, ..card("vid-001") };
+            let (mut w, _) = open_card(c);
+            w.activate(Item::Player);
+            w.take_play()
+        };
+        assert_eq!(at(Some(430)), Some(("vid-001".to_string(), 430)));
+        assert_eq!(at(None), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(794)), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(792)), Some(("vid-001".to_string(), 792)));
     }
 
     #[test]

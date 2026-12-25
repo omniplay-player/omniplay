@@ -983,6 +983,9 @@ impl Player {
     /// (REQ-PLAY-014). After a network error the engine is paused, so this resumes, and the
     /// engine reconnects at the current position (REQ-PLAY-082).
     pub(crate) fn toggle_pause(&mut self, via: &str, since: Instant) {
+        if self.stopped_by_note() {
+            return;
+        }
         if self.view.ended() {
             self.seek_to(0.0, "replay");
             self.view.pause(false);
@@ -1005,7 +1008,15 @@ impl Player {
 
     /// Seek to `t` seconds (the engine clamps it to the movie). Keeps the pause state
     /// (REQ-PLAY-023). `seek done` is logged when the engine reports the seek complete.
+    /// `Config::stop_note` is set: the play is stopped (a mid-roll ad), nothing resumes it.
+    pub(crate) fn stopped_by_note(&self) -> bool {
+        self.stop_note.as_ref().is_some_and(|n| n.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+    }
+
     pub(crate) fn seek_to(&mut self, t: f64, via: &str) {
+        if self.stopped_by_note() {
+            return;
+        }
         // An ad cannot be skipped over (REQ-YT-081): every way to a seek ends here.
         if ad_blocks_seek(self.ad_stage) {
             eprintln!("[ui] t={:.3} seek blocked via={via} reason=ad", self.secs(Instant::now()));

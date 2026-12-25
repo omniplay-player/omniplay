@@ -644,6 +644,19 @@ pub fn ad_break_verdict(resp: &str) -> BreakVerdict {
     if real + unknown > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
 }
 
+/// The verdict of one `ad_break` request that is tried twice: `send` gives the response text, or
+/// the error. The first failure is tried again once; a second failure stops (REQ-YT-028: stop
+/// rather than skip an ad that was not checked). `log` gets the failures.
+pub fn ad_break_with_retry(mut send: impl FnMut() -> Result<String, String>, log: fn(&str)) -> BreakVerdict {
+    for attempt in 1..=2 {
+        match send() {
+            Ok(resp) => return ad_break_verdict(&resp),
+            Err(e) => log(&format!("ad break request failed (try {attempt} of 2): {e}")),
+        }
+    }
+    BreakVerdict::Stop
+}
+
 /// `POST` target of the mid-roll break request.
 pub const AD_BREAK_URL: &str = "https://www.youtube.com/youtubei/v1/player/ad_break?prettyPrint=false";
 
@@ -999,6 +1012,20 @@ mod tests {
             assert_eq!(ASKED.lock().unwrap().len(), 2, "the next break at 120 s");
         }
         assert!(MidrollWatch::new(Vec::new(), Arc::new(|_, _| BreakVerdict::PlayOn), |_| {}).is_none());
+    }
+
+    /// REQ-YT-028: a failed `ad_break` request is tried once more; 2 failures stop.
+    #[test]
+    fn a_failed_ad_break_request_is_tried_twice_then_stops() {
+        let tries = std::cell::Cell::new(0);
+        let v = ad_break_with_retry(|| { tries.set(tries.get() + 1); Err("500".into()) }, |_| {});
+        assert_eq!((v, tries.get()), (BreakVerdict::Stop, 2));
+        tries.set(0);
+        let v = ad_break_with_retry(|| { tries.set(tries.get() + 1); if tries.get() == 1 { Err("timeout".into()) } else { Ok("{}".into()) } }, |_| {});
+        assert_eq!((v, tries.get()), (BreakVerdict::PlayOn, 2), "the second try answers");
+        tries.set(0);
+        let v = ad_break_with_retry(|| { tries.set(tries.get() + 1); Ok("{}".into()) }, |_| {});
+        assert_eq!((v, tries.get()), (BreakVerdict::PlayOn, 1), "no retry after an answer");
     }
 
     #[test]

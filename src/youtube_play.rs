@@ -1014,18 +1014,12 @@ pub struct Opened {
 }
 
 /// The `ad_break` request at a mid-roll time (REQ-YT-083, decision 204 point 5), and what its
-/// answer says. A request that fails is logged and the play goes on: the answer is not known,
-/// and a failed request is not a reason to stop a video.
+/// answer says. A request that fails is tried once more; a second failure stops the play
+/// (REQ-YT-028: an ad that was not checked is not skipped).
 fn ad_break_check(http: &dyn Http, client: &Client, video_id: &str, cpn: &str, index: usize, position_ms: u64, log: fn(&str)) -> crate::youtube_ads::BreakVerdict {
     let body = crate::youtube_ads::ad_break_body(&client.context, video_id, index as u32, position_ms, cpn).to_string();
     let headers = client.headers(crate::youtube_ads::AD_BREAK_URL, true, now_s());
-    match http.request("POST", crate::youtube_ads::AD_BREAK_URL, &headers, Some(&body)) {
-        Ok(resp) => crate::youtube_ads::ad_break_verdict(&resp),
-        Err(e) => {
-            log(&format!("ad break {index} request failed: {e}"));
-            crate::youtube_ads::BreakVerdict::PlayOn
-        }
-    }
+    crate::youtube_ads::ad_break_with_retry(|| http.request("POST", crate::youtube_ads::AD_BREAK_URL, &headers, Some(&body)).map_err(|e| e.to_string()), log)
 }
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
@@ -1468,6 +1462,17 @@ mod tests {
         nulled["adPlacements"] = Value::Null;
         assert!(parse_player_with(&nulled.to_string(), 1080, |_| {}).is_ok());
         assert_eq!(parse_player_with(&with_slots(json!("x")), 1080, |_| {}).err(), Some(Error::Protocol("adSlots")));
+    }
+
+    /// REQ-YT-083 (3), REQ-YT-095: with no cookie file the `ad_break` request has no `Cookie`,
+    /// no `Authorization` and no `X-Goog-AuthUser`.
+    #[test]
+    fn a_logged_out_ad_break_request_has_no_cookie_or_authorization() {
+        let ctx = json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}});
+        let client = Client::new("UA", &[], &ctx).unwrap();
+        let h = client.headers(crate::youtube_ads::AD_BREAK_URL, true, 1);
+        assert!(h.iter().all(|(k, _)| !matches!(k.as_str(), "Cookie" | "Authorization" | "X-Goog-AuthUser")), "{h:?}");
+        assert!(h.iter().any(|(k, _)| k == "User-Agent"));
     }
 
     #[test]

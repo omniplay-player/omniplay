@@ -46,8 +46,9 @@ pub const PASSKEY_PAGE_HOST: &str = "www.disneyplus.com";
 pub const PASSKEY_PAGE_PATH: &str = "/identity/login/passkey";
 /// How long to wait for the `code` (REQ-DSN-030 (4)).
 pub const CODE_TIMEOUT: Duration = Duration::from_secs(300);
-/// How long the background try (`--headless=new`, no window) may take (REQ-MSV-084).
-pub const HEADLESS_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the no-window try of an interactive login may take. The background update of
+/// REQ-MSV-084 (DSN-LOGIN-REFRESH) keeps 30 s.
+pub const HEADLESS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The CDP methods this program sends (REQ-DSN-030 (3), (4)).
 pub const ALLOWED_METHODS: &[&str] = &["Target.setDiscoverTargets", "Target.createTarget", "Target.closeTarget", "Browser.close"];
 
@@ -306,10 +307,17 @@ fn launch_system(headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
 
 /// Remove the old temporary profile if it is there. Logs `removed old profile` (no path).
 fn remove_old_profile(c: &dyn Connector, log: &dyn Fn(&str)) {
-    if let Some(old) = c.old_profile()
-        && old.is_dir()
-        && std::fs::remove_dir_all(&old).is_ok()
-    {
+    // A relative path (no `HOME`) would point into the current directory: never remove it.
+    let Some(old) = c.old_profile().filter(|p| p.is_absolute()) else { return };
+    let Ok(meta) = old.symlink_metadata() else { return };
+    let removed = if meta.is_dir() {
+        std::fs::remove_dir_all(&old).is_ok()
+    } else if meta.file_type().is_symlink() {
+        std::fs::remove_file(&old).is_ok()
+    } else {
+        false
+    };
+    if removed {
         log("[disney] login browser removed old profile");
     }
 }
@@ -338,6 +346,7 @@ pub fn login_with(http: &dyn Http, c: &dyn Connector, p: &mut dyn Prompt, path: 
     // The web may be logged in already (the fixed profile): try without a window first.
     let mut early = None;
     if cdp.is_none() {
+        p.info("正在檢查網頁的登入狀態…");
         match attempt(c, None, true, &url, &pkce.state, timeout.min(HEADLESS_TIMEOUT), log) {
             Ok(Ok(code)) => {
                 log("[disney] login browser headless ok=1");
@@ -836,6 +845,36 @@ mod tests {
         assert_eq!(*s.calls.borrow(), [(None, true), (None, false)]);
         assert!(logs.contains(&"[disney] login browser headless ok=0".to_string()), "{logs:?}");
         assert!(s.profile.is_dir());
+    }
+
+    /// No `HOME`: the old profile path is relative. Nothing in the current directory is removed.
+    #[test]
+    fn relative_old_profile_is_not_removed() {
+        let mut s = seq("rel", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let rel = std::path::PathBuf::from(format!("omniplay-rel-old-{}", std::process::id()));
+        std::fs::create_dir_all(&rel).unwrap();
+        s.old = rel.clone();
+        let (res, logs) = run_seq(&s, "rel", Duration::from_secs(5));
+        let kept = rel.is_dir();
+        let _ = std::fs::remove_dir_all(&rel);
+        res.unwrap();
+        assert!(kept);
+        assert!(!logs.iter().any(|l| l.ends_with("removed old profile")), "{logs:?}");
+    }
+
+    /// The old profile as a symlink: only the link goes.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_old_profile_removes_only_the_link() {
+        let s = seq("sym", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let target = s.old.parent().unwrap().join("target-keep");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::remove_dir_all(&s.old).unwrap();
+        std::os::unix::fs::symlink(&target, &s.old).unwrap();
+        let (res, _) = run_seq(&s, "sym", Duration::from_secs(5));
+        res.unwrap();
+        assert!(s.old.symlink_metadata().is_err());
+        assert!(target.is_dir());
     }
 
     /// The old temporary profile is removed and logged once; the fixed one stays.

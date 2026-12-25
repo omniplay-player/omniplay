@@ -44,7 +44,8 @@ pub(super) struct AudioChoice {
 /// What a key session starts with.
 pub(super) struct Opened {
     pub media: Media,
-    pub pssh: Vec<u8>,
+    /// `None`: clear test content, no license request.
+    pub pssh: Option<Vec<u8>>,
     /// Video, the first audio track.
     pub inits: [Vec<u8>; 2],
     pub video: Arc<dyn Segments>,
@@ -96,7 +97,8 @@ impl Segments for DashTrack {
 
 /// The public PlayReady test content, SL2000. Requests only to the Microsoft test server.
 /// Test only: `NFVIEW_WIN_PLAY_FAIL=mpd|license|segment` makes that step fail without sending
-/// its request.
+/// its request. `NFVIEW_WIN_PLAY_CLEAR=1` takes the unencrypted test content
+/// ([`mfdash::CLEAR_MPD_URL`]) through the same player, without a license request.
 #[derive(Default)]
 pub(super) struct Test;
 
@@ -136,17 +138,25 @@ impl Content for Test {
     fn open(&mut self, _at: f64, _again: bool, step: &mut &'static str, _stopped: &dyn Fn() -> bool) -> Result<Option<Opened>> {
         *step = "讀取影片清單";
         let agent = mfdash::agent();
-        eprintln!("[mfplay] content={}", mfdash::MPD_URL);
+        let clear = std::env::var("NFVIEW_WIN_PLAY_CLEAR").is_ok_and(|v| v == "1");
+        let url = if clear { mfdash::CLEAR_MPD_URL } else { mfdash::MPD_URL };
+        eprintln!("[mfplay] content={url}");
         injected("mpd")?;
-        let mpd = String::from_utf8(mfdash::fetch(&agent, mfdash::MPD_URL).context("MPD")?).context("MPD text")?;
-        let m = mfdash::parse_mpd(&mpd, mfdash::MPD_URL, mfdash::MAX_HEIGHT)?;
+        let mpd = String::from_utf8(mfdash::fetch(&agent, url).context("MPD")?).context("MPD text")?;
+        let m = mfdash::parse_mpd(&mpd, url, mfdash::MAX_HEIGHT)?;
         let audio = m.audio.clone().ok_or_else(|| anyhow!("no audio track"))?;
         *step = "下載影片";
         let vinit = mfdash::fetch(&agent, &m.video.init).context("video init segment")?;
         let ainit = mfdash::fetch(&agent, &audio.init).context("audio init segment")?;
         let pssh = match mfdash::playready_pssh(&vinit) {
-            Some(p) => p,
-            None if !m.video.pro.is_empty() => mfdash::pssh_from_pro(&m.video.pro),
+            _ if clear => {
+                if mfdash::encryption_signal(&mpd, &[&vinit, &ainit]) {
+                    bail!("the clear test content has an encryption signal");
+                }
+                None
+            }
+            Some(p) => Some(p),
+            None if !m.video.pro.is_empty() => Some(mfdash::pssh_from_pro(&m.video.pro)),
             None => bail!("no PlayReady pssh in the init segment or the MPD"),
         };
         let media = Media { video: m.video.mime.clone(), audio: Some(audio.mime.clone()), width: m.video.width, height: m.video.height, duration: m.duration };
@@ -311,7 +321,7 @@ impl Netflix {
             })
             .collect();
         self.manifest = Some(manifest);
-        Ok(Opened { media, pssh, inits, video, audio, level: Level::Sl2000 })
+        Ok(Opened { media, pssh: Some(pssh), inits, video, audio, level: Level::Sl2000 })
     }
 }
 

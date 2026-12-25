@@ -75,6 +75,7 @@ use crate::browse_nav::{NavState, Tab};
 use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
+use crate::browse_settings as bset;
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
@@ -253,6 +254,8 @@ pub struct FakeSource {
     /// My list of each profile (index, 0 without profiles) after its first change (UX-MYLIST):
     /// the items of its `queue` row. In memory only, never written (REQ-CLI-063).
     lists: Mutex<HashMap<usize, Vec<TitleRef>>>,
+    /// Ids rated 讚 in the Netflix fake after a press (UX-RATING-NF). In memory only.
+    thumbs: Mutex<HashSet<String>>,
     /// The reminders set or taken off in this session, by title id (UX-REMIND). In memory only.
     reminders: Mutex<HashMap<String, bool>>,
     /// Ids whose `DetailModal` the Netflix fake gave (UX-HOVERCARD-NF): the cache of the real
@@ -333,7 +336,8 @@ fn ju32(v: &Value, k: &str) -> Option<u32> {
     ju64(v, k).and_then(|n| u32::try_from(n).ok())
 }
 
-/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP). Else None.
+/// A `[start, end]` pair of seconds with start < end (`intro_s`, UX-SKIP; `recap_s`,
+/// UX-SKIP-RECAP-NF). Else None.
 fn jrange(v: &Value, k: &str) -> Option<(u32, u32)> {
     let a = v.get(k)?.as_array()?;
     let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -398,6 +402,7 @@ pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
     match service {
         ServiceId::Netflix => format!("page-{}.json", kind.name()),
         ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
+        ServiceId::YouTube => format!("youtube-page-{}.json", kind.name()),
     }
 }
 
@@ -521,6 +526,7 @@ impl FakeSource {
                         bookmark_s: ju32(e, "bookmark_s"),
                         credits_offset_s: ju32(e, "credits_offset_s"),
                         intro_s: jrange(e, "intro_s"),
+                        recap_s: jrange(e, "recap_s"),
                         still: img(e, "still", 665, 375),
                         synopsis: e.get("synopsis").and_then(Value::as_str).map(str::to_string),
                         // REQ-UX-071: `"unreleased": true`, and its text `"availability_text"`.
@@ -544,6 +550,7 @@ impl FakeSource {
                 bookmark_s: ju32(t, "bookmark_s"),
                 credits_offset_s: ju32(t, "credits_offset_s"),
                 intro_s: jrange(t, "intro_s"),
+                recap_s: jrange(t, "recap_s"),
                 request_id: None,
                 track_id: None,
                 backdrop: img(t, "backdrop", 1920, 1080),
@@ -585,7 +592,19 @@ impl FakeSource {
                     })
                 },
             };
-            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None };
+            // UX-CARD-ART (REQ-UX-063, 064): the card's title logo, `title_logo` (no badge) and
+            // `title_logo_badged` (with the service badge). Netflix has none: its card picture
+            // has the title on it (lead decision 176 point 4), so it has no version choice.
+            let logo = (service != ServiceId::Netflix)
+                .then(|| {
+                    let versions: Vec<(Image, bool)> = [("title_logo_badged", true), ("title_logo", false)]
+                        .into_iter()
+                        .filter_map(|(k, badged)| img(t, k, FAKE_LOGO_W, FAKE_LOGO_H).map(|i| (i, badged)))
+                        .collect();
+                    crate::catalog::pick_unbadged(&versions).cloned()
+                })
+                .flatten();
+            let item = TitleRef { id: id.clone(), kind: card_kind, title, poster: img(t, "poster", 665, 375), runtime_s, bookmark_s: None, logo };
             order.push(id.clone());
             let content = t.get("content").and_then(Value::as_str).map(str::to_string);
             // `trailer` (one item, id only) or `trailers` (UX-TRAILER-LIST: a list with titles).
@@ -639,7 +658,7 @@ impl FakeSource {
         let latest = if service == ServiceId::Netflix && dir.join(FAKE_LATEST).exists() { Some(Self::home_rows(dir, FAKE_LATEST, &titles)?) } else { None };
         let lang = if service == ServiceId::Netflix && dir.join(FAKE_LANGUAGES).exists() { Some(Self::load_lang(dir, &titles)?) } else { None };
         let notifications = if service == ServiceId::Netflix { Self::fake_notifications(dir, &std::env::var("NFVIEW_FAKE_NOTIFICATIONS").unwrap_or_else(|_| FAKE_NOTIFICATIONS.to_string()))? } else { None };
-        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, lang, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
+        let mut src = FakeSource { titles, order, rows, profiles, pages, grids, billboard, delay: Duration::ZERO, fail: Vec::new(), t0: Instant::now(), generation: AtomicU64::new(0), service, cache_base: None, lists: Mutex::new(HashMap::new()), thumbs: Mutex::new(HashSet::new()), reminders: Mutex::new(HashMap::new()), modals: Mutex::new(HashSet::new()), persons, genres, feeds, latest, lang, page: FakePage::default(), notifications, loaded: Mutex::new(Instant::now()), updated: Mutex::new(HashMap::new()) };
         if dir.join("config.json").exists() {
             let c = read_json(dir, "config.json")?;
             if service == ServiceId::Netflix {
@@ -1337,6 +1356,27 @@ impl Source for FakeSource {
         Ok(crate::service::Reminder { on: add, in_list: None })
     }
 
+    /// The Netflix fake has a rating (UX-RATING-NF); the Disney+ fake has none.
+    fn thumb_supported(&self) -> bool {
+        self.service == ServiceId::Netflix
+    }
+
+    /// Rate `id` 讚 or take it back (UX-RATING-NF). In memory only. One line
+    /// `[fake] thumb id=<id> up=<bool>` per call. Failure window op: `thumb`.
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        if !self.thumb_supported() {
+            return Err(CatalogError::Api(crate::service::THUMB_UNSUPPORTED.into()));
+        }
+        self.gate("thumb")?;
+        if !self.titles.contains_key(id) {
+            return Err(CatalogError::Api(format!("no data for video {id}")));
+        }
+        let mut set = self.thumbs.lock().unwrap_or_else(|e| e.into_inner());
+        if up { set.insert(id.to_string()) } else { set.remove(id) };
+        eprintln!("[fake] thumb id={id} up={up}");
+        Ok(up)
+    }
+
     /// The `DetailModal` of the open card (UX-HOVERCARD-NF), Netflix fake only: one request
     /// (`[fake] detailmodal id=<id>`), once per title. The entity has the fields the card reads:
     /// `contentAdvisory.certificationValue`, `numSeasonsLabel`, `displayRuntimeSec`,
@@ -1365,7 +1405,8 @@ impl Source for FakeSource {
         if d.extra.quality.is_some() {
             e["playbackBadges"] = serde_json::json!(["HD"]);
         }
-        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), ..Default::default() }))
+        let thumb_rating = Some(if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) { "THUMBS_UP" } else { "THUMBS_UNRATED" }.to_string());
+        Ok(Some(crate::catalog::DetailModal { entity: e, traits: d.extra.genres.clone(), thumb_rating, ..Default::default() }))
     }
     /// The person page (UX-DETAIL-LINKS): the name and titles of `person-<id>.json`. Failure window
     /// op: `person`. No file: an error, as the real catalog for an id it does not know.
@@ -1499,6 +1540,9 @@ impl Source for FakeSource {
             let m = modal.get_or_insert_with(Default::default);
             m.trailer_id = trailer_id.clone();
             m.trailers = t.trailers.iter().map(|(x, _)| x.clone()).collect();
+        }
+        if self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            modal.get_or_insert_with(Default::default).thumb_rating = Some("THUMBS_UP".to_string());
         }
         Ok(crate::catalog::DetailMore { modal, trailer_id, similars: Ok(list) })
     }
@@ -1647,6 +1691,13 @@ impl Source for Injected {
         self.gate("list")?;
         self.inner.set_reminder(id, add)
     }
+    fn thumb_supported(&self) -> bool {
+        self.inner.thumb_supported()
+    }
+    fn set_thumb(&self, id: &str, up: bool) -> Res<bool> {
+        self.gate("thumb")?;
+        self.inner.set_thumb(id, up)
+    }
     fn detail_more(&self, id: &str) -> Res<crate::catalog::DetailMore> {
         self.gate("similars")?;
         self.inner.detail_more(id)
@@ -1700,6 +1751,9 @@ pub enum Job {
     /// Add `item` to my list (`add`) or remove it (UX-MYLIST, `Source::set_in_list`). Not in a
     /// lane, as `Current`: one per press of the button (the button waits for the reply).
     List { service: ServiceId, item: TitleRef, add: bool },
+    /// Rate `item` 讚 (`up`) or take the rating back (UX-RATING-NF, `Source::set_thumb`). Not in a
+    /// lane, as `List`.
+    Thumb { service: ServiceId, item: TitleRef, up: bool },
     /// Set the reminder of `item` (`add`) or take it off (UX-REMIND, `Source::set_reminder`). As
     /// `List`: not in a lane, one per press of the bell, in the slot of `List`.
     Remind { service: ServiceId, item: TitleRef, add: bool },
@@ -1749,6 +1803,7 @@ impl Job {
             Job::PageUpdate { .. } => 12 + NavPage::ALL.len(),
             Job::Person { .. } => 13 + NavPage::ALL.len(),
             Job::Genre { .. } => 14 + NavPage::ALL.len(),
+            Job::Thumb { .. } => 19 + NavPage::ALL.len(),
             Job::GenreMore { .. } => 15 + NavPage::ALL.len(),
             Job::PageMore { .. } => 16 + NavPage::ALL.len(),
             Job::GridSet { .. } => 17 + NavPage::ALL.len(),
@@ -1758,7 +1813,7 @@ impl Job {
 
     /// The tab of the home view whose state the reply changes (UX-NAV-BAR). None: a job of
     /// another page (details, search).
-    fn tab(&self) -> Option<Tab> {
+    pub(crate) fn tab(&self) -> Option<Tab> {
         match self {
             Job::Home(_) | Job::Row { .. } | Job::Relogin(_) | Job::PageUpdate { .. } => Some(None),
             Job::Page { kind, .. } | Job::PageRow { kind, .. } | Job::PageMore { kind, .. } | Job::GridSet { kind, .. } => Some(Some(*kind)),
@@ -1800,6 +1855,7 @@ impl Job {
             | Job::PageMore { service: s, .. }
             | Job::GridSet { service: s, .. }
             | Job::Current { service: s, .. }
+            | Job::Thumb { service: s, .. }
             | Job::Person { service: s, .. }
             | Job::Genre { service: s, .. }
             | Job::GenreMore { service: s, .. }
@@ -1818,14 +1874,14 @@ impl Job {
             Job::Search { .. } => Slot::Search,
             Job::Page { .. } | Job::PageRow { .. } | Job::PageMore { .. } | Job::GridSet { .. } => Slot::Nav,
             Job::Current { .. } | Job::CardDetails(_) => Slot::Card,
-            Job::List { .. } | Job::Remind { .. } => Slot::List,
+            Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } => Slot::List,
             Job::Person { .. } | Job::Genre { .. } | Job::GenreMore { .. } => Slot::Link,
         }
     }
 
     /// Runs at once, outside the lanes (`Loader::submit`).
     fn unqueued(&self) -> bool {
-        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Remind { .. } | Job::CardDetails(_))
+        matches!(self, Job::Current { .. } | Job::List { .. } | Job::Thumb { .. } | Job::Remind { .. } | Job::CardDetails(_))
     }
 }
 
@@ -1846,6 +1902,7 @@ pub enum Reply {
     /// The cards of a tab of a grid page (`Source::grid_set`).
     GridSet(Result<crate::disney_grid::GridSet, PageError>),
     /// The home of a service whose login expired (M5): its catalog cache, when there is one
+    Thumb(Res<bool>),
     /// not older than 7 days.
     Expired(Option<Cached>),
     Current(Res<Vec<(String, CurrentEp)>>),
@@ -1853,7 +1910,8 @@ pub enum Reply {
     List(Res<bool>),
     /// Whether the reminder is set after the change (UX-REMIND).
     Remind(Res<crate::service::Reminder>),
-    Similars(Res<crate::catalog::DetailMore>),
+    /// Boxed: `DetailMore` is the largest reply (clippy `large_enum_variant`).
+    Similars(Res<Box<crate::catalog::DetailMore>>),
     /// What the open card shows of its title (UX-HOVERCARD-NF): the `DetailModal` of Netflix,
     /// else the details.
     Card(Res<home::CardMeta>),
@@ -1895,8 +1953,9 @@ pub(crate) fn run_job(src: &dyn Source, job: &Job) -> Reply {
         Job::PageRow { row, from, .. } => Reply::Row(src.row_op(row, *from, HOME_ROWS, PER_ROW)),
         Job::Current { ids, .. } => Reply::Current(src.current(ids)),
         Job::List { item, add, .. } => Reply::List(src.set_in_list(&item.id, *add)),
+        Job::Thumb { item, up, .. } => Reply::Thumb(src.set_thumb(&item.id, *up)),
         Job::Remind { item, add, .. } => Reply::Remind(src.set_reminder(&item.id, *add)),
-        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id)),
+        Job::Similars(k) => Reply::Similars(src.detail_more(&k.id).map(Box::new)),
         Job::Person { id, .. } => Reply::Person(src.person(*id)),
         Job::Genre { id, .. } => Reply::Genre(src.genre(*id, HOME_ROWS, PER_ROW)),
         Job::GenreMore { more, .. } => Reply::Genre(src.genre_more(more, HOME_ROWS, PER_ROW)),
@@ -1914,6 +1973,7 @@ fn error_reply(job: &Job, e: CatalogError) -> Reply {
         Job::Home(_) | Job::Relogin(_) => Reply::Home(Err(e)),
         Job::Row { .. } => Reply::Row(Err(e)),
         Job::Details(_) => Reply::Details(Err(e)),
+        Job::Thumb { .. } => Reply::Thumb(Err(e)),
         Job::Seasons(_) => Reply::Seasons(Err(e)),
         Job::Episodes { .. } => Reply::Episodes(Err(e)),
         Job::Search { .. } => Reply::Search(Err(e)),
@@ -2236,6 +2296,16 @@ pub struct RowState {
     /// The view reached the last loaded card before the next page came: `end wait` is logged
     /// once per request (REQ-BRW-013).
     pub end_wait: bool,
+    /// The service of each card of a merged row (UX-MERGED-HOME). Empty: all cards come from
+    /// `service`.
+    pub svc: Vec<ServiceId>,
+}
+
+impl RowState {
+    /// The service of card `ci`.
+    pub fn service_at(&self, ci: usize) -> ServiceId {
+        self.svc.get(ci).copied().unwrap_or(self.service)
+    }
 }
 
 /// One home section: the rows of one service (M1).
@@ -2266,6 +2336,9 @@ pub enum ReloginFrom {
     /// A search reply said "not logged in". Cancel leaves the group failed; a good check
     /// searches that service again.
     Search,
+    /// The details read of an open card said "not logged in" (DEF-CARD-RELOGIN). Cancel closes
+    /// the card; a good check closes it too and it expands again (the failed read is cleared).
+    Card,
 }
 
 /// The re-login screen (M5, REQ-MSV-041～043).
@@ -2284,6 +2357,8 @@ pub struct Relogin {
 /// Status line of the re-login screen while it waits.
 pub const RELOGIN_WAIT: &str = "登入後會自動檢查（每 2 秒）。也可以按「重新檢查」。";
 pub const RELOGIN_CHECKING: &str = "檢查中…";
+/// Search group text after the re-login screen is cancelled (no raw error).
+pub const RELOGIN_SEARCH_CANCELLED: &str = "登入已失效，搜尋結果無法顯示";
 pub const RELOGIN_STILL: &str = "還沒有登入。請在終端機執行上面的指令，再按「重新檢查」。";
 
 pub struct HomeState {
@@ -2310,6 +2385,10 @@ pub struct HomeState {
     pub grid_h: f32,
     /// Billboard and the focus above the rows (UX-HOME, `browse_home`).
     pub head: Head,
+    /// The merged rows of the merged home (UX-MERGED-HOME, `browse_home::MixState`).
+    pub mix: crate::browse_home::MixState,
+    /// The service switch of a page of 2 services or more (UX-NAV-SVC-SWITCH, `browse_switch`).
+    pub switch: Option<crate::browse_switch::Switch>,
 }
 
 pub struct DetailsState {
@@ -2431,17 +2510,71 @@ pub struct SearchState {
     /// First visible line (`search_lines`).
     pub top: usize,
     pub cols: usize,
+    /// The results are one merged list (UX-MERGED-LIST, REQ-MSV-074): merged mode and 2
+    /// services or more. Set by `Model::search_sync`.
+    pub merged: bool,
+    /// The filter of the merged list (a copy of `Model::list_filter`).
+    pub filter: crate::merge::ListFilter,
+    /// The cards of the merged list before the filter, in the order shown: service and title id.
+    order: Vec<(ServiceId, String)>,
+    /// When the merged list first had a card. Within `MIX_GRACE` a service that comes later is
+    /// interleaved as if both came together; after it the shown cards stay in place.
+    since: Option<Instant>,
+    /// The keyboard focus is on this item of the filter (between the text field and the results).
+    pub filter_focus: Option<crate::merge::ListFilter>,
+    /// The last `merged list` line (a line only when it changes).
+    last_log: Option<(crate::merge::ListFilter, usize)>,
+}
+
+/// A group of the search results as drawn: one service (split), or the merged list.
+pub struct Shown<'a> {
+    /// The title of the group. None: the merged list, and the notes of its failed services.
+    pub title: Option<ServiceId>,
+    /// The service of a note (a failed search); the first service of the merged list.
+    pub service: ServiceId,
+    pub load: Load,
+    /// The cards, each with its service.
+    pub results: Vec<(ServiceId, &'a TitleRef)>,
 }
 
 impl SearchState {
     fn new() -> SearchState {
-        SearchState { text: String::new(), last_edit: None, sent: None, groups: Vec::new(), focus: None, top: 0, cols: 5 }
+        SearchState { text: String::new(), last_edit: None, sent: None, groups: Vec::new(), focus: None, top: 0, cols: 5, merged: false, filter: Default::default(), order: Vec::new(), since: None, filter_focus: None, last_log: None }
     }
 
-    /// Result `i` of group `g` with its service.
+    /// The groups as drawn. Split: one for each service. Merged: a note for each service of the
+    /// filter whose search failed (REQ-MSV-011), then the one list of the cards.
+    pub fn shown(&self) -> Vec<Shown<'_>> {
+        if !self.merged {
+            return self.groups.iter().map(|g| Shown { title: Some(g.service), service: g.service, load: g.load.clone(), results: g.results.iter().map(|t| (g.service, t)).collect() }).collect();
+        }
+        let allowed: Vec<&SearchGroup> = self.groups.iter().filter(|g| self.filter.allows(g.service)).collect();
+        let mut out: Vec<Shown> = allowed.iter().filter(|g| matches!(g.load, Load::Failed(_))).map(|g| Shown { title: None, service: g.service, load: g.load.clone(), results: Vec::new() }).collect();
+        let cards: Vec<(ServiceId, &TitleRef)> = self
+            .order
+            .iter()
+            .filter(|(s, _)| self.filter.allows(*s))
+            .filter_map(|(s, id)| Some((*s, self.groups.iter().find(|g| g.service == *s)?.results.iter().find(|t| t.id == *id)?)))
+            .collect();
+        let loading = allowed.iter().any(|g| g.load == Load::Loading);
+        let failed = allowed.iter().any(|g| matches!(g.load, Load::Failed(_)));
+        if !cards.is_empty() || loading || !failed {
+            let load = if cards.is_empty() && loading { Load::Loading } else { Load::Ready };
+            out.push(Shown { title: None, service: allowed.first().map_or(ServiceId::Netflix, |g| g.service), load, results: cards });
+        }
+        out
+    }
+
+    /// The filter is drawn: merged results.
+    pub fn filter_shown(&self) -> bool {
+        self.merged
+    }
+
+    /// Result `i` of group `g` (as drawn) with its service.
     pub fn result(&self, (g, i): (usize, usize)) -> Option<(ServiceId, TitleRef)> {
-        let grp = self.groups.get(g)?;
-        Some((grp.service, grp.results.get(i)?.clone()))
+        let shown = self.shown();
+        let (service, t) = shown.get(g)?.results.get(i)?;
+        Some((*service, (*t).clone()))
     }
 }
 
@@ -2491,14 +2624,26 @@ pub struct Model {
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
     /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
     reprofile: Vec<ServiceId>,
+    /// The open card closes (DEF-CARD-RELOGIN: its re-login screen ended). Taken by the app.
+    card_close: bool,
+    /// The card that is open now (set by `want_card_details`, kept by the app every frame): a
+    /// details reply of another card does not open the re-login screen (DEF-CARD-RELOGIN-LATE).
+    pub card_open: Option<TitleKey>,
     /// Services whose profile flow runs again (the app set it): the title picked at the re-login
     /// screen waits for the flow (`play_if_waiting`, `profile_settled`).
     profile_wait: Vec<ServiceId>,
     /// Services added back (M6) whose first home has not come yet: an expired one opens the
     /// re-login screen (REQ-MSV-052).
+    pub thumbs: home::Thumbs,
     added: Vec<ServiceId>,
     /// The top bar pages (UX-NAV-BAR, `browse_nav`).
     pub nav: NavState,
+    /// Merged or split display (UX-MERGED-MODE). A new model is split (the page before this
+    /// feature); the app sets the saved choice at the start.
+    pub view_mode: crate::browse_settings::ViewMode,
+    /// The filter of the merged lists of 我的清單 and the search results (UX-MERGED-LIST). Kept
+    /// for the run; not written to `settings.json`.
+    pub list_filter: crate::merge::ListFilter,
     /// The current episode of show cards (UX-CARD, lead decision 112), by title, until the home
     /// of the service loads again. Shared by the open cards and the "continue watching" row.
     pub cur: HashMap<TitleKey, Cur>,
@@ -2606,7 +2751,7 @@ impl Model {
         let mut m = Model {
             t0: now,
             stack: vec![PageKind::Home],
-            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default() },
+            home: HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: VIEW_H, vis_cols: 5, row_h: ROW_H, grid_h: GRID_H, head: Head::default(), switch: None, mix: Default::default() },
             details: None,
             search: SearchState::new(),
             gens: HashMap::new(),
@@ -2618,6 +2763,7 @@ impl Model {
             ui_layout: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
             play: None,
             notice: None,
+            thumbs: home::Thumbs::default(),
             play_only: crate::playguard::from_env(),
             play_first: None,
             next_failed: None,
@@ -2625,9 +2771,13 @@ impl Model {
             relogin: None,
             play_when_ready: None,
             reprofile: Vec::new(),
+            card_close: false,
+            card_open: None,
             profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
+            view_mode: crate::browse_settings::ViewMode::Split,
+            list_filter: Default::default(),
             cur: HashMap::new(),
             card_meta: HashMap::new(),
             lists: Lists::default(),
@@ -2645,6 +2795,11 @@ impl Model {
             m.send(Job::Home(s), true);
         }
         m
+    }
+
+    /// The open card closes (its re-login screen ended).
+    pub fn take_card_close(&mut self) -> bool {
+        std::mem::take(&mut self.card_close)
     }
 
     /// The services whose profile flow must run again (after a re-login).
@@ -2733,6 +2888,7 @@ impl Model {
     /// details page of the service goes too (its replies are dropped the same way).
     pub fn remove_service(&mut self, service: ServiceId, now: Instant) {
         self.nav_reset(now);
+        self.unmix();
         let Some(i) = self.home.sections.iter().position(|s| s.service == service) else { return };
         self.drop_rows(service);
         self.home.sections.remove(i);
@@ -2816,6 +2972,7 @@ impl Model {
     fn drop_list_replies(&mut self, service: ServiceId) {
         self.bump_key((Slot::List, Some(service)));
         self.lists.busy.retain(|k, _| k.service != service);
+        self.thumbs.busy.retain(|k, _| k.service != service);
         self.drop_reminders(service);
     }
 
@@ -2862,18 +3019,24 @@ impl Model {
         // Replies for the home or a page go to the state of their tab, shown or not (UX-NAV-BAR).
         match d.job.tab() {
             Some(tab) if tab != self.nav.tab => {
-                if self.with_tab(tab, |m| m.dispatch(d, now)).is_none() {
+                if self.with_tab(tab, |m| m.dispatch_page(d, now)).is_none() {
                     self.log(now, "drop reply of a page not loaded");
                 }
             }
-            _ => self.dispatch(d, now),
+            _ => self.dispatch_page(d, now),
         }
         self.sync_expired();
         self.after_relogin(now);
         self.billboard_play_check(now);
+        self.sync_mix();
     }
 
-    fn dispatch(&mut self, d: Done, now: Instant) {
+    pub(crate) fn dispatch(&mut self, d: Done, now: Instant) {
+        // A reply that changes rows works on the rows as the services gave them; the merged
+        // rows come back after it (`sync_mix`, UX-MERGED-HOME).
+        if matches!(d.job, Job::Home(_) | Job::Relogin(_) | Job::Row { .. } | Job::Page { .. } | Job::PageRow { .. } | Job::PageUpdate { .. } | Job::List { .. }) {
+            self.unmix();
+        }
         match (d.job, d.reply) {
             (Job::Home(service), Reply::Home(r)) => self.home_done(service, r, now),
             (Job::Home(service), Reply::Expired(c)) => self.expired_done(service, c, now),
@@ -2881,6 +3044,7 @@ impl Model {
             (Job::Row { service, index, from, .. }, Reply::Row(r)) => self.row_done(service, index, from, r, now),
             (Job::Details(_), Reply::Details(r)) => self.details_done(r, now),
             (Job::Seasons(_), Reply::Seasons(r)) => self.seasons_done(r, now),
+            (Job::Thumb { service, item, up }, Reply::Thumb(r)) => self.thumb_done(service, item, up, r, now),
             (Job::Episodes { season, from }, Reply::Episodes(r)) => self.episodes_done(season, from, r, now),
             (Job::Search { service, term }, Reply::Search(r)) => self.search_done(service, term, r, now),
             (Job::Page { service, kind }, Reply::Page(r)) => self.page_done(service, kind, r, now),
@@ -2897,7 +3061,8 @@ impl Model {
             (Job::PageUpdate { service, event }, Reply::PageUpdate(r)) => self.page_update_done(service, event, r, now),
             (Job::List { service, item, add }, Reply::List(r)) => self.list_done(service, item, add, r, now),
             (Job::Remind { service, item, add }, Reply::Remind(r)) => self.remind_done(service, item, add, r, now),
-            (Job::Similars(k), Reply::Similars(mut r)) => {
+            (Job::Similars(k), Reply::Similars(r)) => {
+                let mut r = r.map(|b| *b);
                 self.collection_done(&k, &mut r, now);
                 self.detail_more_done(k, r, now)
             }
@@ -2922,7 +3087,7 @@ impl Model {
             .into_iter()
             .map(|(_, row)| {
                 let n = row.items.len();
-                RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false }
+                RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() }
             })
             .collect();
         let n = new.len();
@@ -3046,6 +3211,9 @@ impl Model {
         if pos_s == 0 && !ended {
             return false;
         }
+        // The rows as Netflix gave them; the merged rows come back sorted again (REQ-MSV-071).
+        self.unmix();
+        self.home.mix.resort = true;
         let tid = req.title.id.clone();
         let episode = (req.id != req.title).then(|| self.details.as_ref().and_then(|d| d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id).cloned())).flatten();
         let home_item = self.home.rows.iter().filter(|r| r.service == service).flat_map(|r| &r.row.items).find(|t| t.id == tid).cloned();
@@ -3122,7 +3290,7 @@ impl Model {
             };
             focus_moved |= ri == focus && col != old.col;
             let n = row.items.len();
-            self.home.rows[ri] = RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col, left, asked: None, end_wait: false };
+            self.home.rows[ri] = RowState { service, next: (n < row.length).then_some(n as u32), row, loading: false, failed: false, col, left, asked: None, end_wait: false, svc: Vec::new() };
         }
         self.home_current(service, now);
         if focus_moved {
@@ -3318,7 +3486,7 @@ impl Model {
         if self.page() != PageKind::Home || self.relogin.is_some() {
             return;
         }
-        let focused = self.home.rows.get(self.home.focus).map(|r| r.service).filter(|s| self.expired(*s).is_some());
+        let focused = self.home.rows.get(self.home.focus).map(|r| r.service_at(r.col)).filter(|s| self.expired(*s).is_some());
         let first = self.home_tab().sections.iter().find(|s| s.expired.is_some()).map(|s| s.service);
         if let Some(s) = focused.or(first) {
             self.open_relogin(s, None, now);
@@ -3351,9 +3519,13 @@ impl Model {
                         self.back(now);
                     }
                 }
+                ReloginFrom::Card => self.card_close = true,
                 ReloginFrom::Search => {
                     if let Some(g) = self.search.groups.iter_mut().find(|g| g.service == r.service && g.load == Load::Loading) {
-                        g.load = Load::Failed(CatalogError::NotLoggedIn(r.service.name()).to_string());
+                        // Fixed text for the group; the raw error goes to the log only.
+                        let raw = CatalogError::NotLoggedIn(r.service.name()).to_string();
+                        g.load = Load::Failed(RELOGIN_SEARCH_CANCELLED.into());
+                        self.log(now, format!("relogin cancel search service={} error={raw}", r.service.name()));
                     }
                 }
             }
@@ -3380,6 +3552,12 @@ impl Model {
                 match closed.as_ref().map(|x| x.from) {
                     Some(ReloginFrom::Details) => return self.reload_details(service, now),
                     Some(ReloginFrom::Search) => return self.resend_search(service, now),
+                    // The card closes; the pointer is still on its tile, so it expands again and
+                    // asks for its details.
+                    Some(ReloginFrom::Card) => {
+                        self.card_close = true;
+                        return;
+                    }
                     _ => {}
                 }
                 let picked = closed.and_then(|x| x.title);
@@ -3534,6 +3712,7 @@ impl Model {
             return;
         }
         self.card_meta.insert(k.clone(), Meta::Pending);
+        self.card_open = Some(k.clone());
         self.log(now, format!("card details request service={} id={id}", service.name()));
         self.send(Job::CardDetails(k), false);
     }
@@ -3544,14 +3723,26 @@ impl Model {
             Ok(m) => {
                 let yn = |b: bool| if b { "yes" } else { "no" };
                 self.log(now, format!("card details ready service={service} id={} maturity={} seasons={} hd={} genres={}", k.id, yn(m.maturity.is_some()), yn(m.seasons.is_some()), yn(m.hd), m.genres.len()));
+                self.thumb_seen(&k, m.thumb);
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
-                // No screen from a background read: it opens when the user opens the details
-                // page of the card (DEF-RELOGIN-DETAIL).
-                self.log(now, format!("card details login expired service={service} id={} (no screen)", k.id));
+                self.log(now, format!("card details login expired service={service} id={}", k.id));
                 self.mark_expired(k.service, "card", now);
+                // The reply came late (the card is closed or another card is open): only the
+                // state changes; the next click on the service opens the screen (DEF-CARD-RELOGIN-LATE).
+                if self.card_open.as_ref() != Some(&k) {
+                    self.log(now, format!("card details login expired late service={service} id={}: no screen", k.id));
+                    self.card_meta.insert(k, Meta::Failed);
+                    return;
+                }
+                // The user opened the card: the re-login screen, as on the home (DEF-CARD-RELOGIN).
+                let title = self.home.rows[self.rows_of(k.service)].iter().flat_map(|r| r.row.items.iter()).find(|t| t.id == k.id).cloned();
+                let service = k.service;
                 self.card_meta.insert(k, Meta::Failed);
+                if self.page() == PageKind::Home {
+                    self.open_relogin_from(service, title, ReloginFrom::Card, now);
+                }
             }
             Err(e) => {
                 self.log(now, format!("card details failed service={service} id={} ({e})", k.id));
@@ -3815,11 +4006,21 @@ impl Model {
         if self.home.rows.is_empty() {
             return;
         }
+        self.fix_mixed(self.home.focus);
+        // The merged pages: the rows of 2 services are in turn on the screen (REQ-MSV-075).
+        let order = self.merged_pages().then(|| self.row_order());
         let h = &mut self.home;
         h.moved = true;
         h.head.focus = None;
         h.head.bar = None;
         match dir {
+            Dir::Up | Dir::Down if order.is_some() => {
+                let order = order.unwrap_or_default();
+                if let Some(p) = order.iter().position(|&r| r == h.focus) {
+                    let to = if dir == Dir::Up { p.saturating_sub(1) } else { (p + 1).min(order.len() - 1) };
+                    h.focus = order[to];
+                }
+            }
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
             Dir::Left => {
@@ -3851,6 +4052,54 @@ impl Model {
             rows: self.home.rows.iter().map(|r| r.left as f32).collect(),
             ep: self.details.as_ref().map(|d| (format!("{}:{}:{}", d.key.service.name(), d.key.id, d.season), d.ep_top as f32)),
         }
+    }
+
+    /// The home shows the services merged (UX-MERGED-MODE, REQ-MSV-070): the home tab or the
+    /// 我的清單 page (UX-MERGED-LIST), merged mode, two or more services. The other pages are
+    /// the same in both modes for now.
+    pub fn merged_home(&self) -> bool {
+        self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(self.nav.tab, None | Some(NavPage::My)) && self.home.sections.len() > 1
+    }
+
+    /// The 節目 and 電影 pages show the services merged (UX-MERGED-PAGES, REQ-MSV-075): merged
+    /// mode, two or more services on the page shown.
+    pub fn merged_pages(&self) -> bool {
+        self.merged_tab(self.nav.tab)
+    }
+
+    /// `merged_pages` for the page `tab`, whose state is `self.home` (`with_tab`).
+    pub(crate) fn merged_tab(&self, tab: Option<NavPage>) -> bool {
+        self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(tab, Some(NavPage::Shows | NavPage::Movies)) && (self.home.sections.len() > 1 || self.home.switch.as_ref().is_some_and(|s| s.order.len() >= 2))
+    }
+
+    /// The rows of `home.rows` in the order of the screen, top to bottom. The rows of a service
+    /// are together in `home.rows`; the merged pages show them in turn.
+    pub(crate) fn row_order(&self) -> Vec<usize> {
+        home_layout(self).into_iter().filter_map(|(l, _)| if let Line::Row(r) = l { Some(r) } else { None }).collect()
+    }
+
+    /// The first row of the screen (the row `Up` leaves for the billboard).
+    pub(crate) fn first_row(&self) -> usize {
+        if self.merged_pages() { self.row_order().first().copied().unwrap_or(0) } else { 0 }
+    }
+
+    /// Show `mode` (a layout change only: no request, no reload). The focus stays on its row;
+    /// the page is scrolled to keep it in view.
+    pub fn set_view_mode(&mut self, mode: crate::browse_settings::ViewMode) {
+        if mode != self.view_mode && (self.nav.parked.contains_key(&Some(NavPage::My)) || self.nav.tab == Some(NavPage::My)) {
+            // The 我的清單 page is built for one mode (a list of both services, or the service
+            // switch): it loads again at its next visit. No request now.
+            let now = Instant::now();
+            if self.nav.tab == Some(NavPage::My) {
+                self.show_home_tab(now);
+            }
+            self.nav.parked.remove(&Some(NavPage::My));
+        }
+        self.view_mode = mode;
+        self.switch_sync();
+        self.sync_mix();
+        self.scroll_to(self.home.scroll);
+        self.ensure_visible();
     }
 
     /// Scroll so the focused tile is fully visible. The page scrolls only when the focused row
@@ -4093,8 +4342,16 @@ impl Model {
     /// `end wait` line. The `request` line gets ` queued` when the `Loader` queues the job
     /// (`row_submitted`).
     pub fn maybe_more(&mut self, i: usize, now: Instant) {
+        if self.mixed_row(i) {
+            self.mixed_more(i, now);
+            return;
+        }
         let vc = self.home.vis_cols.max(1);
         let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
+        // A Disney+ tab of the merged pages: its next cards come from the grid (UX-MERGED-PAGES).
+        if self.home.rows[i].row.context == crate::browse_grid::GRID_TAB_CONTEXT {
+            return self.grid_tab_more(i, now);
+        }
         let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
         let len = r.row.items.len();
@@ -4137,6 +4394,7 @@ impl Model {
                 self.row_submitted(k, queued);
             }
         }
+        self.sync_mix();
     }
 
     /// The `Loader` took the row job of `key` (`Loader::submit`): its `request` line ends with
@@ -4174,6 +4432,7 @@ impl Model {
             return;
         }
         self.log(now, format!("loader drop stale rows={}", dropped.len()));
+        self.unmix();
         for (job, pgen) in dropped {
             let (Some(tab), Some((service, _, index))) = (job.tab(), job.row_key()) else { continue };
             if pgen != self.generation(Self::gen_key(&job)) {
@@ -4181,6 +4440,7 @@ impl Model {
                 continue;
             }
             self.with_tab(tab, |m| {
+                m.unmix();
                 if let Some((_, rs)) = m.service_row(service, index) {
                     rs.loading = false;
                     rs.end_wait = false;
@@ -4195,6 +4455,7 @@ impl Model {
         if self.page() != PageKind::Home || self.relogin.is_some() {
             return;
         }
+        self.fix_mixed(row);
         let Some(r) = self.home.rows.get_mut(row) else { return };
         if col >= r.row.items.len() {
             return;
@@ -4232,14 +4493,20 @@ impl Model {
     fn open_focused(&mut self, now: Instant) {
         match self.page() {
             PageKind::Home => {
+                self.fix_mixed(self.home.focus);
                 let h = &self.home;
-                if let Some((service, t)) = h.rows.get(h.focus).and_then(|r| Some((r.service, r.row.items.get(r.col)?.clone()))) {
+                if let Some((service, t)) = h.rows.get(h.focus).and_then(|r| Some((r.service_at(r.col), r.row.items.get(r.col)?.clone()))) {
                     // A title of an expired service: the re-login screen (REQ-MSV-041).
                     if self.expired(service).is_some() {
                         self.open_relogin(service, Some(t), now);
                     } else {
                         self.open_details(service, t, now);
                     }
+                }
+            }
+            PageKind::Search if self.search.filter_focus.is_some() => {
+                if let Some(f) = self.search.filter_focus {
+                    self.set_list_filter(f, now);
                 }
             }
             PageKind::Search => match self.search.focus {
@@ -4372,6 +4639,15 @@ impl Model {
             return d.data.as_ref()?.intro_s;
         }
         d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.intro_s
+    }
+
+    /// The recap of `req` (UX-SKIP-RECAP-NF, REQ-UX-037): as `play_intro`, `recap_s`.
+    pub fn play_recap(&self, req: &PlayReq) -> Option<(u32, u32)> {
+        let d = self.details.as_ref()?;
+        if req.id == req.title {
+            return d.data.as_ref()?.recap_s;
+        }
+        d.episodes.iter().find(|e| key(d.key.service, &e.id) == req.id)?.recap_s
     }
 
     /// The player closed with an episode to play (UX-NEXT): play it like a pick on this page.
@@ -4684,13 +4960,76 @@ impl Model {
         }
     }
 
+    /// The merged list of the search results follows the mode and the services (UX-MERGED-LIST,
+    /// REQ-MSV-074): the cards of both services in one order. A service that comes later fills
+    /// in after the shown cards (`merge::settle`). Runs at every `sync_mix`; cheap.
+    pub(crate) fn search_sync(&mut self) {
+        let merged = self.view_mode == crate::browse_settings::ViewMode::Merged && self.search.groups.len() > 1;
+        let s = &mut self.search;
+        if s.merged != merged {
+            s.merged = merged;
+            s.focus = None;
+            s.top = 0;
+            s.filter_focus = None;
+            s.order.clear();
+            s.since = None;
+            s.last_log = None;
+        }
+        s.filter = self.list_filter;
+        if !merged {
+            return;
+        }
+        let ids = |svc: ServiceId| -> Vec<(ServiceId, String)> { s.groups.iter().find(|g| g.service == svc).map_or_else(Vec::new, |g| g.results.iter().map(|t| (svc, t.id.clone())).collect()) };
+        let (a, b) = (ids(ServiceId::Netflix), ids(ServiceId::Disney));
+        // The user is on the results, or they showed a moment: the cards stay in place.
+        let settled = s.focus.is_some() || s.since.is_some_and(|t| t.elapsed() >= home::MIX_GRACE);
+        let order = crate::merge::settle(&s.order, a, b, settled);
+        if order != s.order {
+            s.order = order;
+        }
+        if s.since.is_none() && !s.order.is_empty() {
+            s.since = Some(Instant::now());
+        }
+        let items = s.order.iter().filter(|(svc, _)| s.filter.allows(*svc)).count();
+        let sig = (s.filter, items);
+        if items > 0 && s.last_log != Some(sig) {
+            s.last_log = Some(sig);
+            self.logs.push(format!("[ui] merged list page=search filter={} items={items}", sig.0.name()));
+        }
+    }
+
     /// Arrow keys on the search page. The results are a grid per group; up and down go on to
     /// the nearest row of the group above or below that has results (same column, or its
     /// last tile). Up from the first row of the first group goes to the text field.
     fn search_move(&mut self, dir: Dir, now: Instant) {
+        // The filter of the merged list, between the text field and the results.
+        if let Some(f) = self.search.filter_focus {
+            match dir {
+                Dir::Left | Dir::Right => {
+                    let n = f.neighbour(dir == Dir::Right);
+                    self.search.filter_focus = Some(n);
+                    self.log(now, format!("focus page=search filter={}", n.name()));
+                    return;
+                }
+                Dir::Up => {
+                    self.search.filter_focus = None;
+                    self.log(now, "focus page=search field");
+                    return;
+                }
+                Dir::Down => self.search.filter_focus = None,
+            }
+        } else if self.search.focus.is_none() && dir == Dir::Down && self.search.filter_shown() {
+            let f = self.list_filter;
+            self.search.filter_focus = Some(f);
+            self.log(now, format!("focus page=search filter={}", f.name()));
+            return;
+        }
+        let shown = self.search.shown();
+        let lens: Vec<usize> = shown.iter().map(|g| g.results.len()).collect();
+        let titles: Vec<&'static str> = shown.iter().map(|g| g.title.map_or("merged", |s| s.name())).collect();
+        drop(shown);
         let s = &mut self.search;
         let cols = s.cols.max(1);
-        let lens: Vec<usize> = s.groups.iter().map(|g| g.results.len()).collect();
         let with = |g: &usize| lens[*g] > 0;
         let next = match (s.focus, dir) {
             (None, Dir::Down) => match (0..lens.len()).find(with) {
@@ -4705,6 +5044,15 @@ impl Model {
             (Some((g, i)), Dir::Left) => Some((g, if i % cols > 0 { i - 1 } else { i })),
             (Some((g, i)), Dir::Right) => Some((g, if i % cols + 1 < cols && i + 1 < lens[g] { i + 1 } else { i })),
         };
+        if next.is_none() && dir == Dir::Up && s.focus.is_some() && s.filter_shown() {
+            // Up from the first row of the results: the filter.
+            s.focus = None;
+            s.top = 0;
+            s.filter_focus = Some(self.list_filter);
+            let f = self.list_filter;
+            self.log(now, format!("focus page=search filter={}", f.name()));
+            return;
+        }
         s.focus = next;
         match next {
             Some((g, i)) => {
@@ -4715,7 +5063,7 @@ impl Model {
                     // Show the group title with its first row.
                     s.top = if li > 0 && all[li - 1] == SLine::Title(g) { li - 1 } else { li };
                 }
-                let line = format!("focus page=search service={} row={} col={}", s.groups[g].service.name(), i / cols, i % cols);
+                let line = format!("focus page=search service={} row={} col={}", titles[g], i / cols, i % cols);
                 self.log(now, line);
             }
             None => {
@@ -4733,6 +5081,7 @@ impl Model {
         }
         self.bump_search();
         self.search = SearchState::new();
+        self.search_sync();
         self.stack.push(PageKind::Search);
         self.log(now, "page=search open");
     }
@@ -4884,6 +5233,12 @@ impl Model {
         self.search.focus = None;
         self.search.top = 0;
         self.search.groups = services.iter().map(|&service| SearchGroup { service, load: Load::Loading, results: Vec::new(), since: now }).collect();
+        // The merged list starts again; the filter stays (REQ-MSV-074).
+        self.search.order.clear();
+        self.search.since = None;
+        self.search.last_log = None;
+        self.search.filter_focus = None;
+        self.search_sync();
         // Length only: the term itself may be personal data.
         let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
         self.log(now, format!("search send term_len={} services={}", term.chars().count(), names.join(",")));
@@ -4971,35 +5326,74 @@ impl Line {
 /// its section; a section without rows has a status line.
 pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
+    let merged = m.merged_home();
     let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
-    for (si, sec) in h.sections.iter().enumerate() {
-        let range = m.rows_of(sec.service);
-        let mut lines = vec![Line::Title(si)];
-        // An expired section has the bar under its title, with or without rows; the bar also
-        // says what a status line would (UX-RELOGIN-VISIBLE).
-        if sec.expired.is_some() {
-            lines.push(Line::Expired(si));
-        }
-        // A grid page: the tab bar is under the title, also while the tab has no card.
-        if h.head.grids.contains_key(&sec.service) {
-            lines.push(Line::Tabs(si));
-        }
-        if range.is_empty() && sec.expired.is_none() {
-            lines.push(Line::Status(si));
-        }
-        lines.extend(range.map(Line::Row));
-        for l in lines {
-            all.push((l, y));
-            y += l.height(m);
-            // The language page (UX-NAV-LANG): room under its 2 buttons for an open card.
-            if grid && matches!(l, Line::Title(_)) {
-                y += crate::netflix_lang::head_gap(h.grid_h);
+    let mut seq: Vec<Line> = Vec::new();
+    if m.merged_pages() {
+        seq = merged_page_lines(m);
+    } else {
+        for (si, sec) in h.sections.iter().enumerate() {
+            let range = m.rows_of(sec.service);
+            // The merged home has no service section: a section with rows and a valid login has no
+            // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
+            // its status, error or "重新登入" bar must say which service it is.
+            let mixed_out = merged && range.is_empty() && m.mixed_service(sec.service);
+            let titled = (!merged || range.is_empty() || sec.expired.is_some()) && !(mixed_out && sec.expired.is_none());
+            if titled {
+                seq.push(Line::Title(si));
             }
+            // An expired section has the bar under its title, with or without rows; the bar also
+            // says what a status line would (UX-RELOGIN-VISIBLE).
+            if sec.expired.is_some() {
+                seq.push(Line::Expired(si));
+            }
+            // A grid page: the tab bar is under the title, also while the tab has no card.
+            if h.head.grids.contains_key(&sec.service) {
+                seq.push(Line::Tabs(si));
+            }
+            if range.is_empty() && sec.expired.is_none() && !mixed_out {
+                seq.push(Line::Status(si));
+            }
+            seq.extend(range.map(Line::Row));
+        }
+    }
+    for l in seq {
+        all.push((l, y));
+        y += l.height(m);
+        // The language page (UX-NAV-LANG): room under its 2 buttons for an open card.
+        if grid && matches!(l, Line::Title(_)) {
+            y += crate::netflix_lang::head_gap(h.grid_h);
         }
     }
     all
+}
+
+/// The lines of the 節目 and 電影 pages in merged mode (UX-MERGED-PAGES, REQ-MSV-075): the heading
+/// of the genre feed, then the rows of the services in turn (the first row of the first service
+/// first). A service with no rows has its title and status under the rows.
+fn merged_page_lines(m: &Model) -> Vec<Line> {
+    let h = &m.home;
+    let (mut head, mut tail, mut groups) = (Vec::new(), Vec::new(), Vec::new());
+    for (si, sec) in h.sections.iter().enumerate() {
+        let range = m.rows_of(sec.service);
+        let mut own = Vec::new();
+        // The heading of a genre feed (the page name and the 類型 button) is the heading of the page.
+        if h.head.feeds.contains_key(&sec.service) || range.is_empty() || sec.expired.is_some() {
+            own.push(Line::Title(si));
+        }
+        if sec.expired.is_some() {
+            own.push(Line::Expired(si));
+        }
+        if range.is_empty() && sec.expired.is_none() {
+            own.push(Line::Status(si));
+        }
+        if range.is_empty() { tail.extend(own) } else { head.extend(own) }
+        groups.push(range.collect::<Vec<usize>>());
+    }
+    let order = groups.into_iter().fold(Vec::new(), crate::merge::interleave);
+    head.into_iter().chain(order.into_iter().map(Line::Row)).chain(tail).collect()
 }
 
 /// Top of row `ri` in page points.
@@ -5044,8 +5438,11 @@ impl SLine {
 fn search_all(s: &SearchState) -> Vec<SLine> {
     let cols = s.cols.max(1);
     let mut all = Vec::new();
-    for (g, grp) in s.groups.iter().enumerate() {
-        all.push(SLine::Title(g));
+    for (g, grp) in s.shown().iter().enumerate() {
+        // The merged list has no group title: each card has its source (REQ-MSV-074).
+        if grp.title.is_some() {
+            all.push(SLine::Title(g));
+        }
         if grp.results.is_empty() {
             all.push(SLine::Status(g));
         }
@@ -5186,8 +5583,10 @@ pub struct Started {
     audio_langs: Vec<String>,
     /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
     tracks: Option<crate::player_next::NextTracks>,
-    /// The intro of the title (UX-SKIP), for `Player::set_intro`.
+    /// The intro of the title (UX-SKIP), for `Player::set_skips`.
     intro: Option<(u32, u32)>,
+    /// The recap of the title (UX-SKIP-RECAP-NF), for `Player::set_skips`.
+    recap: Option<(u32, u32)>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -5201,7 +5600,7 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// state of an earlier playback); finished here when no engine starts.
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
 /// `carry`: the next episode of a show starts with the choice of the episode before
-/// (REQ-PLAY-063, `carry_audio`). `intro`: `Started::intro` (UX-SKIP).
+/// (REQ-PLAY-063, `carry_audio`). `intro`, `recap`: `Started::intro`, `Started::recap` (UX-SKIP).
 #[allow(clippy::too_many_arguments)]
 fn start_work(
     opener: Opener,
@@ -5211,6 +5610,7 @@ fn start_work(
     episodes: Option<crate::player_next::Episodes>,
     carry: Option<crate::player_next::Carry>,
     intro: Option<(u32, u32)>,
+    recap: Option<(u32, u32)>,
     t0: Instant,
     log_id: String,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
@@ -5222,6 +5622,7 @@ fn start_work(
         opened.cfg.episodes = episodes;
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
+        let recap = recap.or(opened.cfg.recap);
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -5248,7 +5649,7 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap })
     }
 }
 
@@ -5680,6 +6081,8 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
+    yt_start: Option<(TitleKey, u32)>,
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
     /// a retry after E123 starts with it again.
     carry: Option<(TitleKey, crate::player_next::Carry)>,
@@ -5746,6 +6149,8 @@ struct PageTimer {
 }
 
 struct App {
+    /// Remembers the window state of the browse and player screens (REQ-UX-096). None in tests.
+    winstate: Option<crate::window_state::Tracker>,
     model: Model,
     loader: Loader,
     /// Catalog and opener of each service: a title plays with those of its service.
@@ -5795,6 +6200,10 @@ struct App {
     profile_worker: profile::Worker,
     /// Removed services and the remove and add screens (M6, `browse_services`).
     set: ServiceSet,
+    /// Windows self-update (X1-WIN-AUTOUPDATE): the check, the download, the replace.
+    upd: crate::update::Updater,
+    /// The settings screen (UX-MERGED-MODE), when open.
+    settings_ui: Option<bset::Screen>,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
     /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
@@ -5858,6 +6267,8 @@ pub struct Options {
     /// Play in a window of the platform instead of this window (`browse --fake` on Windows,
     /// X1-WIN-PLAY-TEST). None: the engine plays in this window.
     pub external: Option<external::Player>,
+    /// The catalog of the YouTube pages (Y-UI). None: no YouTube item in the top bar.
+    pub youtube: Option<Arc<dyn crate::browse_youtube::YtSource>>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -5873,9 +6284,17 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
         // Vulkan only, GL when Vulkan has no adapter: GL costs about 16 MiB PSS (TD-PSS-VULKAN).
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
+    // The window opens in the remembered state of the browse screen (REQ-UX-096).
+    let win = crate::window_state::Startup::load();
+    if let Some(s) = win.browse_screen() {
+        crate::window_state::log_restore(crate::window_state::Which::Browse, &s, win.source);
+    } else {
+        let [w, h] = crate::theme::window_size();
+        eprintln!("[ui] window restore screen=browse state=normal size={w}x{h} pos=- source=env");
+    }
     let native = eframe::NativeOptions {
         // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
-        viewport: crate::app_window::viewport(opts.title.clone()).with_min_inner_size([home::bar_min_width(), 0.0]),
+        viewport: crate::app_window::viewport(opts.title.clone(), win.browse_screen().as_ref()).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -5887,12 +6306,14 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
         Box::new(move |cc| {
             subs_render::install_fonts(&cc.egui_ctx);
             set_style(&cc.egui_ctx);
-            let opts = opts.take().expect("app created once");
+            let mut opts = opts.take().expect("app created once");
             let ctx = cc.egui_ctx.clone();
             let wake_ctx = ctx.clone();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
             let mut loader = Loader::new(sources(&services), wake.clone());
             loader.set_auth(opts.auth.clone());
+            let wake_for_update = wake.clone();
+            let wake_for_yt = wake.clone();
             let profile_worker = profile::Worker::new(sources(&services), wake);
             interrupt::set_ctx(ctx.clone());
             let now = Instant::now();
@@ -5903,6 +6324,15 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             }
             let enabled = set.enabled();
             let mut model = Model::held(&enabled, &enabled, now);
+            // The display mode (UX-MERGED-MODE, REQ-MSV-070): one log line, a warning for a bad value.
+            let (mode, source, warn) = bset::read(crate::settings::Settings::load(&crate::settings::file()));
+            if let Some(w) = warn {
+                eprintln!("{w}");
+            }
+            eprintln!("{}", bset::log_line(mode, source));
+            model.view_mode = mode;
+            // The YouTube pages (Y-UI): a page of the top bar, not a service of the home.
+            model.nav.yt = opts.youtube.take().map(|s| crate::browse_youtube::Yt::new(s, wake_for_yt));
             model.anim.enable(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"));
             // The top bar pages of each service (UX-NAV-BAR): no request.
             for (id, s) in &services {
@@ -5916,6 +6346,10 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                     model.reminders.supported.insert(*id);
                     model.home.head.remind.insert(*id);
                 }
+                // 讚 (UX-RATING-NF): no request.
+                if s.source.thumb_supported() {
+                    model.thumbs.supported.insert(*id);
+                }
             }
             // Only Disney+: its login data is replaced by `omniplay login disney` while the window
             // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
@@ -5926,6 +6360,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
+                winstate: Some({
+                    let t = crate::window_state::Tracker::new(&win, crate::settings::file());
+                    t.register();
+                    t
+                }),
                 // Each home loads once the profile of its service is set (P2).
                 model,
                 loader,
@@ -5954,6 +6393,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 profiles: Profiles::new(&enabled, crate::userenv::services_file()),
                 profile_worker,
                 set,
+                upd: crate::update::Updater::start(wake_for_update),
+                settings_ui: None,
                 flow: Flow { external: opts.external, ..Flow::default() },
                 hover: None,
                 card_rect: None,
@@ -6149,6 +6590,9 @@ impl App {
                 external::Event::Playing => {
                     x.playing = true;
                     let line = format!("playing id={} title={}", x.req.log_id(), x.req.title.id);
+                    if !x.req.trailer {
+                        crate::play_history::record_async(x.req.title.service, &x.req.title.id, &x.req.id.id);
+                    }
                     self.say(now, line);
                     self.art.free();
                     self.loading_hide("playing", now);
@@ -6245,12 +6689,15 @@ impl App {
         if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
             title.start_s = *s;
         }
+        if let Some((_, s)) = self.flow.yt_start.take_if(|(k, _)| *k == req.id) {
+            title.start_s = s;
+        }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
         let episodes = self.model.play_episodes(req, self.unattended);
         // Lead decision 166: no credits position (the GraphQL episode list has none): read it
         // while the episode plays (`App::prefetch_credits`).
         self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.t0, req.log_id().to_string());
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -6519,6 +6966,9 @@ impl App {
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.log_id(), req.title.id, self.attempt));
+                    if !req.trailer {
+                        crate::play_history::record_async(req.title.service, &req.title.id, &req.id.id);
+                    }
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
                     self.art.free();
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
@@ -6535,7 +6985,7 @@ impl App {
                     if let Some(t) = st.tracks {
                         player.carry_tracks(t);
                     }
-                    player.set_intro(st.intro);
+                    player.set_skips(st.intro, st.recap);
                     if req.trailer {
                         player.close_at_end();
                     } else {
@@ -6618,6 +7068,8 @@ impl App {
         if next.is_some() {
             self.model.after_play_next(now);
         } else {
+            // Back on the home: the merged "continue watching" row reads the play history again.
+            self.model.replay_sort();
             if let Some(s) = stopped.filter(|_| !failed) {
                 self.model.local_progress(&req, s.position_s.unwrap_or(0.0).max(0.0) as u32, s.ended);
             }
@@ -6884,6 +7336,10 @@ impl App {
         }
         // The login was replaced (re-login done, or another program wrote the file): list the
         // profiles again and switch back to the remembered one before the home loads again.
+        if self.model.take_card_close() {
+            self.close_card("relogin", now);
+        }
+        self.model.card_open = self.hover.as_ref().filter(|h| h.open.is_some()).map(|h| key(h.service, &h.item.id));
         let mut again = self.model.take_reprofile();
         for s in self.login_watch.poll() {
             // The re-login screen has its own check (`relogin_screen`).
@@ -6946,7 +7402,7 @@ impl App {
     /// The service of the focused home row, else the first section: the service that `Delete`
     /// removes.
     fn remove_target(&self) -> Option<ServiceId> {
-        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service);
+        let focused = self.model.home.rows.get(self.model.home.focus).map(|r| r.service_at(r.col));
         focused.or_else(|| self.model.home.sections.first().map(|s| s.service))
     }
 
@@ -6961,6 +7417,58 @@ impl App {
             None => self.set.open_add(),
         };
         self.apply_change(None, now);
+    }
+
+    /// Open the settings screen (from the profile menu, UX-MERGED-MODE).
+    fn open_settings(&mut self) {
+        if self.settings_ui.is_none() {
+            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services());
+            // Windows only (REQ-XPL-037): the 檢查新版 row.
+            sc.update_on = self.upd.active().then(|| self.upd.enabled());
+            self.settings_ui = Some(sc);
+        }
+    }
+
+    /// Apply a choice or a close of the settings screen: the display changes at once, the file is
+    /// written, a failed write only prints a warning (REQ-MSV-070).
+    fn settings_act(&mut self, a: Option<bset::Action>) {
+        match a {
+            Some(bset::Action::Close) => self.settings_ui = None,
+            Some(bset::Action::Choose(m)) => {
+                self.settings_ui = None;
+                self.model.set_view_mode(m);
+                eprintln!("{}", bset::log_line(m, "switch"));
+                if let Err(w) = bset::save(&crate::settings::file(), m) {
+                    eprintln!("{w}");
+                }
+            }
+            Some(bset::Action::ToggleUpdate) => {
+                let on = !self.upd.enabled();
+                if self.upd.set_enabled(on) {
+                    eprintln!("[update] switch on={on}");
+                    if let Some(sc) = self.settings_ui.as_mut() {
+                        sc.update_on = Some(on);
+                    }
+                } else {
+                    eprintln!("[update] switch not saved: settings.json cannot be written");
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Keys of the settings screen.
+    fn settings_input(&mut self) {
+        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update)];
+        let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
+            self.settings_act(a);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     /// Keys of the remove and add screens.
@@ -7177,6 +7685,11 @@ impl App {
     /// The input of this frame. Smooth scrolling (UX-SMOOTH-SCROLL): targets changed before
     /// (data, script clicks) jump; the ones the input changes move in `STEP`.
     fn scrolled_input(&mut self, now: Instant) {
+        // The YouTube pages take the keys and the wheel (they have no rows, no details page).
+        if self.yt_front() {
+            self.yt_input(now);
+            return;
+        }
         self.scroll.sync(&self.model.scroll_targets(), None, now);
         // The loading screen takes no drag (REQ-UX-070).
         if !self.starting_screen() {
@@ -7186,7 +7699,7 @@ impl App {
             // The transition takes the keys; the page takes none (REQ-UX-035).
             self.transit_input(now);
         } else {
-            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none();
+            let field_focused = self.model.page() == PageKind::Search && self.model.search.focus.is_none() && self.model.search.filter_focus.is_none();
             self.input(now, field_focused);
         }
         self.scroll.sync(&self.model.scroll_targets(), Some(crate::theme::scroll::STEP), now);
@@ -7206,6 +7719,7 @@ impl App {
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
             && !self.ctxmenu.is_open()
@@ -7533,8 +8047,12 @@ impl App {
         }
         // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
         // closes, whatever opened the screen (review F3 of #271).
-        if self.profiles.menu.is_some() || self.set.dialog.is_some() {
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() {
             self.model.menu_close("dialog", now);
+        }
+        if self.settings_ui.is_some() {
+            self.settings_input();
+            return;
         }
         if self.profiles.menu.is_some() {
             self.profile_input();
@@ -7589,6 +8107,9 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
+            if self.upd.active() {
+                keys.push(Key::U);
+            }
         }
         if !(page == PageKind::Search && field_focused) {
             keys.extend([Key::ArrowLeft, Key::ArrowRight, Key::Slash, Key::Q, Key::L]);
@@ -7642,6 +8163,8 @@ impl App {
                 Key::Enter if page == PageKind::Home && self.model.home.head.focus.is_some() => match self.model.home.head.focus {
                     Some(Focus::Nav(n)) => self.nav(n, "enter", now),
                     Some(Focus::Billboard(b)) => self.model.billboard_press(b, now),
+                    Some(Focus::Switch(s)) => self.model.switch_to(s, now),
+                    Some(Focus::Filter(f)) => self.model.set_list_filter(f, now),
                     None => {}
                 },
                 // Every service removed: Enter opens the add screen (REQ-MSV-053).
@@ -7657,6 +8180,7 @@ impl App {
                 Key::Slash if page == PageKind::Home => self.model.open_search(now),
                 Key::L if page == PageKind::Home => self.model.relogin_key(now),
                 Key::P => self.open_profiles(self.profile_target()),
+                Key::U => self.upd.request_download(),
                 Key::Delete => {
                     if let Some(s) = self.remove_target() {
                         self.open_set(Some(s), now);
@@ -7740,6 +8264,12 @@ impl App {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        // `S` opens the settings screen (not in the PIN box, not at the first choice).
+        if !self.profiles.pin_open() && self.profiles.menu.as_ref().is_some_and(|m| !m.first) && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::S)) {
+            self.profiles.close();
+            self.open_settings();
+            return;
+        }
         let mut keys = vec![
             (Key::ArrowUp, MenuKey::Up),
             (Key::ArrowDown, MenuKey::Down),
@@ -7771,6 +8301,167 @@ impl App {
         }
     }
 
+    // ---- the YouTube pages (Y-UI, `browse_youtube`) ----
+
+    /// The YouTube item of the top bar (click or `Enter`): the pages replace the home view; the
+    /// pages above the home view close. The home view keeps its state.
+    fn yt_enter(&mut self, now: Instant) {
+        if self.model.nav.yt.is_none() {
+            return;
+        }
+        self.model.go_home(now);
+        self.model.home.head.focus = None;
+        self.model.nav.youtube_on = true;
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.bar_focus = false;
+            y.enter();
+        }
+        self.yt_logs(now);
+    }
+
+    /// Another top bar item: the home view is shown again.
+    fn yt_leave(&mut self, now: Instant) {
+        if self.model.nav.youtube_on {
+            self.model.nav.youtube_on = false;
+            if let Some(y) = self.model.nav.yt.as_mut() {
+                y.leave();
+            }
+            self.yt_logs(now);
+            self.say(now, "youtube leave");
+        }
+    }
+
+    /// The watch page asked to play (the play button or a chapter): the play request of the
+    /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
+    /// supported and the page stays (`start_play`, `not_wired`).
+    fn yt_take_play(&mut self, now: Instant) {
+        let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
+        let key = TitleKey::new(ServiceId::YouTube, id);
+        self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
+        self.say(now, format!("youtube play start_s={start}"));
+        self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
+    }
+
+    /// The log lines of the YouTube pages.
+    fn yt_logs(&mut self, now: Instant) {
+        let lines: Vec<String> = self.model.nav.yt.as_mut().map(|y| std::mem::take(&mut y.logs)).unwrap_or_default();
+        for l in lines {
+            self.say(now, l);
+        }
+    }
+
+    /// The replies of the YouTube requests, each frame.
+    fn yt_poll(&mut self, now: Instant) {
+        if let Some(y) = self.model.nav.yt.as_mut()
+            && y.poll()
+        {
+            self.ctx.request_repaint();
+        }
+        self.yt_logs(now);
+        self.yt_take_play(now);
+    }
+
+    /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
+    fn yt_front(&self) -> bool {
+        self.model.nav.youtube_on
+            && matches!(self.mode, Mode::Browse)
+            && self.flow.transit.is_none()
+            && self.profiles.menu.is_none()
+            && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
+            && self.model.relogin.is_none()
+            && !self.ctxmenu.is_open()
+            && self.model.page() == PageKind::Home
+    }
+
+    /// The keys and the wheel of the YouTube pages. The top bar has the focus when
+    /// `Focus::Nav` is set: `←` `→` move in the bar, `↓` goes back to the pages.
+    fn yt_input(&mut self, now: Instant) {
+        let editing = self.model.nav.yt.as_ref().is_some_and(|y| y.editing);
+        let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        use crate::browse_youtube::Key as Yk;
+        let mut want = vec![(Key::ArrowUp, Yk::Up), (Key::ArrowDown, Yk::Down), (Key::Enter, Yk::Enter), (Key::Escape, Yk::Esc), (Key::F5, Yk::Retry)];
+        if !editing {
+            want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
+        }
+        let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
+        if !editing && take(Key::Q) {
+            eprintln!("[browse] t={:.3} quit via=Q youtube", self.secs(now));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let dy = self.ctx.input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0
+            && self.model.nav.menu.is_none()
+            && let Some(y) = self.model.nav.yt.as_mut()
+        {
+            y.wheel(dy);
+        }
+        for k in keys {
+            // The 瀏覽 menu of the bar takes the arrows, `Enter` and `Esc`.
+            if self.model.nav.menu.is_some() {
+                match k {
+                    Yk::Up => drop(self.model.head_key(Dir::Up, now)),
+                    Yk::Down => drop(self.model.head_key(Dir::Down, now)),
+                    Yk::Enter => {
+                        if let Some(n) = self.model.menu_pick(now) {
+                            self.nav(n, "menu-enter", now);
+                        }
+                    }
+                    _ => self.model.menu_close("key", now),
+                }
+                continue;
+            }
+            if let Some(Focus::Nav(n)) = self.model.home.head.focus {
+                match k {
+                    Yk::Left => drop(self.model.head_key(Dir::Left, now)),
+                    Yk::Right => drop(self.model.head_key(Dir::Right, now)),
+                    Yk::Enter => self.nav(n, "enter", now),
+                    Yk::Down | Yk::Esc => self.model.home.head.focus = None,
+                    Yk::Retry => {
+                        if let Some(y) = self.model.nav.yt.as_mut() {
+                            y.retry();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let out = self.model.nav.yt.as_mut().map(|y| y.key(k));
+            if out == Some(crate::browse_youtube::KeyOut::Bar) {
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.editing = false;
+                }
+                self.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+                self.say(now, "focus bar=youtube");
+            }
+        }
+        let bar = self.model.home.head.focus.is_some();
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.bar_focus = bar;
+        }
+        self.yt_logs(now);
+    }
+
+    /// Draw the YouTube pages in `area`.
+    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let bar = self.model.home.head.focus.is_some();
+        let Some(y) = self.model.nav.yt.as_mut() else { return };
+        y.bar_focus = bar;
+        let art = &mut self.art;
+        let mut tex = |ctx: &egui::Context, id: &str, url: &str| art.texture(ctx, &TitleKey::new(ServiceId::YouTube, id), &Image { url: url.to_string(), width: 320, height: 180 });
+        y.draw(ui, area, &mut tex);
+        if self.layout_log
+            && let Some(line) = y.layout_line.take()
+        {
+            self.layout("youtube", line);
+        }
+        if self.model.nav.yt.as_ref().is_some_and(|y| y.watch.as_ref().is_some_and(|w| w.wants_play())) {
+            // A click on the player box or a chapter: the next frame starts the player.
+            self.ctx.request_repaint();
+        }
+    }
+
     // ---- drawing ----
 
     /// The top bar (UX-HOME, REQ-UX-002, `browse_home::draw_bar`).
@@ -7792,12 +8483,13 @@ impl App {
             p => p,
         };
         let scrolled = match under {
+            PageKind::Home if self.model.nav.youtube_on => self.model.nav.yt.as_ref().is_some_and(|y| y.scrolled()),
             PageKind::Home => self.model.home.scroll > 0.0,
             PageKind::Search => self.model.search.top > 0,
             PageKind::Person => self.model.links.person().is_some_and(|p| p.top > 0),
             PageKind::Details => false,
         };
-        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open() };
+        let v = BarView { back, page: home::bar_page(&self.model.stack), profiles: self.profile_target().is_some(), focus, tab: self.model.nav.tab, layout: self.model.bar_layout(), menu: self.model.nav.menu, scrolled, reserve, notify_unread: self.model.notify_unread(), notify_open: self.model.notify_is_open(), youtube: self.model.nav.youtube_on };
         let (hit, items) = home::draw_bar(ui, r, &v);
         if self.layout_log {
             let f = |r: Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height());
@@ -7907,11 +8599,24 @@ impl App {
         match n {
             Nav::Browse => self.model.menu_toggle(now),
             Nav::Home => {
+                self.yt_leave(now);
                 self.model.show_home_tab(now);
                 self.model.go_home(now);
                 self.say(now, "page=home top");
             }
-            Nav::Page(kind) => self.model.open_page(kind, now),
+            Nav::Page(kind) => {
+                self.yt_leave(now);
+                self.model.open_page(kind, now)
+            }
+            Nav::YouTube => self.yt_enter(now),
+            // The search of the YouTube pages asks YouTube only (REQ-YT-063).
+            Nav::Search if self.model.nav.youtube_on => {
+                self.model.home.head.focus = None;
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.open_search();
+                }
+                self.yt_logs(now);
+            }
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
             Nav::Notify => self.model.notify_press(via, now),
             Nav::Search => self.model.nav_search(now),
@@ -7922,20 +8627,36 @@ impl App {
         }
     }
 
-    /// A tile: its picture, or without one the title on a grey box (REQ-UX-063: the picture has
-    /// the title on it, so no title text under it). `bar`: the progress bar. `home`: the corner
-    /// radius of a home card (REQ-STY-003), whose progress bar is inside the picture
-    /// (REQ-STY-004); None: a search tile, the bar under the picture. `focused`: the keyboard
-    /// focus ring (REQ-STY-010).
+    /// A tile: its picture, and its title by `home::card_title` (UX-CARD-ART, REQ-UX-063): none
+    /// on a Netflix picture (the picture has the title on it), the title's logo over the bottom
+    /// of the picture of another service, else the title as text on a band (on a grey box when
+    /// there is no picture). `bar`: the progress bar. `home`: the corner radius of a home card
+    /// (REQ-STY-003), whose progress bar is inside the picture (REQ-STY-004); None: a search tile,
+    /// the bar under the picture. `focused`: the keyboard focus ring (REQ-STY-010).
     #[allow(clippy::too_many_arguments)]
-    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> egui::Response {
+    fn tile(art: &mut Art, ui: &mut egui::Ui, clip: Rect, r: Rect, service: ServiceId, t: &TitleRef, bar: Option<f32>, focused: bool, home: Option<f32>, id: egui::Id) -> (egui::Response, home::CardTitle) {
         let p = ui.painter_at(clip);
         let radius = home.unwrap_or(RADIUS_TILE);
         let tex = t.poster.as_ref().and_then(|img| art.texture(ui.ctx(), &key(service, &t.id), img));
+        let kind = home::card_title(service, t.poster.is_some(), t.logo.is_some());
         match tex {
             Some(tex) => home::rounded_image(&p, tex, r, radius),
             None => {
                 p.rect_filled(r, radius, TILE_BG);
+            }
+        }
+        match kind {
+            home::CardTitle::None => {}
+            home::CardTitle::Logo => {
+                // Over the bottom of the picture, above the progress bar; the picture as it is.
+                if let Some(img) = t.logo.as_ref()
+                    && let Some(lt) = art.texture(ui.ctx(), &key(service, &t.id), img)
+                {
+                    let above = bar.map(|_| home::progress_rect(r).top()).filter(|_| home.is_some());
+                    p.with_clip_rect(r.intersect(clip)).image(lt, home::logo_rect(r, img.width as f32, img.height as f32, above), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+            }
+            home::CardTitle::Text => {
                 let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 26.0), r.max);
                 let r8 = radius.round() as u8;
                 p.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: r8, se: r8 }, TILE_BAND);
@@ -7955,7 +8676,7 @@ impl App {
         if focused {
             home::focus_ring(&p, r, radius);
         }
-        ui.interact(r.intersect(clip), id, Sense::click())
+        (ui.interact(r.intersect(clip), id, Sense::click()), kind)
     }
 
     /// `NFVIEW_UI_LAYOUT=1`: print `line` when it differs from the last line of its `kind`.
@@ -7986,6 +8707,7 @@ impl App {
                 episode_pending: h.item.kind == Kind::Show && matches!(model.cur.get(&key(h.service, &h.item.id)), Some(Cur::Pending)),
                 progress: prog.map(|(f, w, t)| (f, home::minutes_text(w, t))),
                 list: model.list_button(&key(h.service, &h.item.id)),
+                thumb: model.thumb_button(&key(h.service, &h.item.id)),
                 focus,
             }
         }
@@ -8132,8 +8854,9 @@ impl App {
     /// button (REQ-UX-051).
     fn card_tab(&mut self, back: bool, now: Instant) {
         let Some(h) = self.hover.as_ref() else { return };
-        let list = self.model.list_button(&key(h.service, &h.item.id)).is_some();
-        self.card_focus = home::card_tab(&home::card_buttons(list), self.card_focus, back);
+        let k = key(h.service, &h.item.id);
+        let (list, thumb) = (self.model.list_button(&k).is_some(), self.model.thumb_button(&k).is_some());
+        self.card_focus = home::card_tab(&home::card_buttons(list, thumb), self.card_focus, back);
         let line = format!("card focus id={} button={}", h.item.id, self.card_focus.map_or("-", |b| b.name()));
         self.model.log(now, line);
     }
@@ -8217,6 +8940,47 @@ impl App {
             }
             return;
         }
+        // The service switch of a page with 2 services or more: a strip at the top of the page
+        // area that does not scroll (UX-NAV-SVC-SWITCH). The page is under it.
+        let mut switch_hit = None;
+        let mut filter_hit = None;
+        let area = match self.model.switch_items() {
+            Some(items) => {
+                let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
+                let selected = self.model.switch_selected().unwrap_or(items[0]);
+                let focus = match self.model.home.head.focus {
+                    Some(Focus::Switch(s)) => Some(s),
+                    _ => None,
+                };
+                let edge = crate::theme::home::band_style(area.width()).left;
+                let out = crate::browse_switch::draw(ui, strip, area.left() + edge, &items, selected, focus);
+                switch_hit = out.hit;
+                if self.layout_log {
+                    let rects: Vec<String> = out.rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                    self.layout("switch", format!("[ui] layout switch items={} sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", items.len(), items.iter().position(|s| *s == selected).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rects.join(";")));
+                }
+                Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
+            }
+            // The merged 我的清單 page: the filter of the list in the same strip (UX-MERGED-LIST).
+            None if self.model.filter_shown() => {
+                let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
+                let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
+                let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
+                let focus = match self.model.home.head.focus {
+                    Some(Focus::Filter(f)) => at(f),
+                    _ => None,
+                };
+                let edge = crate::theme::home::band_style(area.width()).left;
+                let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, area.left() + edge, &labels, at(self.model.list_filter), focus, "list-filter");
+                filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+                if self.layout_log {
+                    let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                    self.layout("filter", format!("[ui] layout filter page=my sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+                }
+                Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
+            }
+            None => area,
+        };
         // The grid page (UX-NAV-LANG): its cards are rows of as many cards as the window shows.
         self.model.home.vis_cols = home::card_size(area.width()).1;
         self.model.lang_sync();
@@ -8234,6 +8998,8 @@ impl App {
         let row_h = h.row_h;
         let mut titles = Vec::new();
         let mut bars = Vec::new();
+        // Home cards in view by title kind (none, logo, text; UX-CARD-ART), for the layout log.
+        let mut card_titles = [0usize; 3];
         let mut expired_bars = Vec::new();
         let mut focus_ring = None;
         let mut row_tops = Vec::new();
@@ -8290,6 +9056,7 @@ impl App {
         let mut grid_move: Option<(ServiceId, f32)> = None;
         let mut grid_line: Option<String> = None;
         let empty = empty_text(self.model.nav.tab);
+        let merged = self.model.merged_home() || self.model.merged_pages();
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -8435,11 +9202,14 @@ impl App {
                 }
                 Line::Row(ri) => {
                     let rs = &h.rows[ri];
+                    let mixed_row = h.mix.is_mixed(ri);
                     // A line of grid cards (UX-NAV-DSN-GRID) has no title: the cards start at its top.
                     let grid_row = rs.row.context == crate::browse_grid::GRID_CONTEXT;
                     if !grid_row {
+                        // The merged home: the plain source name after the row name (REQ-MSV-072).
+                        let row_title = if merged && !mixed_row { format!("{}　{}", rs.row.name, rs.service.label()) } else { rs.row.name.clone() };
                         // The row title (REQ-STY-003): at L, centred in its line, `ROW_TITLE_GAP` above the cards.
-                        let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &rs.row.name, FontId::proportional(band.font_row), Color32::WHITE);
+                        let tr = p.text(Pos2::new(area.left() + edge, y + band.row_title_h / 2.0), Align2::LEFT_CENTER, &row_title, FontId::proportional(band.font_row), Color32::WHITE);
                         titles.push(format!("{ri}@{:.0},{:.0},{:.0}", tr.left(), tr.top(), tr.height()));
                         // The row count is test information: only with `NFVIEW_UI_LAYOUT=1` (REQ-UX-066).
                         if self.layout_log {
@@ -8471,9 +9241,11 @@ impl App {
                             break;
                         }
                         let r = Rect::from_min_size(Pos2::new(x, ty), tile);
-                        let focused = h.head.focus.is_none() && ri == h.focus && ci == rs.col;
+                        // One focus: not on a card while it is on a "重新登入" button.
+                        let focused = h.head.focus.is_none() && h.head.bar.is_none() && ri == h.focus && ci == rs.col;
                         let t = &rs.row.items[ci];
-                        let bar = self.model.card_progress(rs.service, t, cw, false).0.map(|w| w.0);
+                        let svc = rs.service_at(ci);
+                        let bar = self.model.card_progress(svc, t, cw, false).0.map(|w| w.0);
                         if let Some(f) = bar.filter(|_| self.layout_log && r.right() <= area.right()) {
                             let b = home::progress_rect(r);
                             bars.push(format!("{ri}:{ci}@{:.1},{:.1},{:.1},{:.1}:{:.1}:{f:.3}", b.left(), b.top(), b.width(), b.height(), b.width() * f.clamp(0.0, 1.0)));
@@ -8481,12 +9253,19 @@ impl App {
                         if focused {
                             focus_ring = Some(r);
                         }
-                        let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        let (resp, title_kind) = Self::tile(&mut self.art, ui, area, r, svc, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
+                        if r.right() <= area.right() && r.left() >= area.left() {
+                            card_titles[title_kind as usize] += 1;
+                        }
+                        // The source name on every card of a merged row, also a card cut by the page edge (the painter is clipped).
+                        if mixed_row {
+                            home::source_tag(&p, r, svc);
+                        }
                         if resp.clicked() {
                             clicked = Some((ri, ci));
                         }
                         // The right-click menu of the card (REQ-UX-074); not a click.
-                        let target = || CtxTarget::Card { service: rs.service, item: t.clone(), at: CardAt::Home(ri, ci) };
+                        let target = || CtxTarget::Card { service: svc, item: t.clone(), at: CardAt::Home(ri, ci) };
                         if ui.is_enabled()
                             && resp.secondary_clicked()
                             && let Some(p) = resp.interact_pointer_pos()
@@ -8497,12 +9276,16 @@ impl App {
                             self.ctx_focus = Some((target(), r.intersect(area)));
                         }
                         if hover_ok && resp.hovered() {
-                            under = Some(home::Hover { row: ri, col: ci, service: rs.service, item: t.clone(), cw, tile: r, since: now, open: None, full: false });
+                            under = Some(home::Hover { row: ri, col: ci, service: svc, item: t.clone(), cw, tile: r, since: now, open: None, full: false });
                         }
                         if let Some(n) = home::rank_of(&rs.row.context, ci) {
                             home::draw_rank(&p, r, n);
                         }
                         x += step;
+                    }
+                    // A Disney+ tab not read yet, empty or failed (UX-MERGED-PAGES): a grey line.
+                    if let Some(note) = self.model.tab_row_note(ri) {
+                        p.text(Pos2::new(area.left() + edge, ty + tile.y / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // A next page on its way shows nothing at the row end (REQ-BRW-013).
                     if x <= area.right() && rs.failed && !rs.loading {
@@ -8599,6 +9382,12 @@ impl App {
         if let Some((s, i)) = grid_hit {
             self.model.grid_select(s, i, now);
         }
+        if let Some(s) = switch_hit {
+            self.model.switch_to(s, now);
+        }
+        if let Some(f) = filter_hit {
+            self.model.set_list_filter(f, now);
+        }
         if let Some(s) = genre_toggle {
             self.model.feed_menu_toggle(s, now);
         }
@@ -8629,6 +9418,7 @@ impl App {
                 titles.join(",")
             );
             self.layout("home", line);
+            self.layout("card-title", format!("[ui] layout card-title none={} logo={} text={}", card_titles[0], card_titles[1], card_titles[2]));
             let c = |c: Color32| rgba(c);
             if !expired_bars.is_empty() {
                 self.layout("expired", format!("[ui] layout expired bars={} bg={} edge={}", expired_bars.join(";"), c(EXPIRED_BG), c(EXPIRED_EDGE)));
@@ -8702,12 +9492,30 @@ impl App {
             self.model.search_edit(text, now);
         }
         // Under the details page (a disabled `ui`), the field keeps the focus it had.
-        match self.model.search.focus {
-            None if ui.is_enabled() && !resp.has_focus() => resp.request_focus(),
-            Some(_) if ui.is_enabled() && resp.has_focus() => resp.surrender_focus(),
+        let on_field = self.model.search.focus.is_none() && self.model.search.filter_focus.is_none();
+        match (on_field, ui.is_enabled(), resp.has_focus()) {
+            (true, true, false) => resp.request_focus(),
+            (false, true, true) => resp.surrender_focus(),
             _ => {}
         }
-        let res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
+        let mut res = Rect::from_min_max(Pos2::new(area.left(), field.bottom() + 16.0), area.max);
+        // The filter of the merged list (UX-MERGED-LIST): a strip under the text field.
+        let mut filter_hit = None;
+        if self.model.search.filter_shown() && !self.model.search.groups.is_empty() {
+            let strip = Rect::from_min_size(res.min, Vec2::new(res.width(), crate::theme::switch::STRIP_H));
+            let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
+            let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
+            let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, res.left() + MARGIN, &labels, at(self.model.list_filter), self.model.search.filter_focus.and_then(at), "list-filter");
+            filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+            if self.layout_log {
+                let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
+                self.layout("filter", format!("[ui] layout filter page=search sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+            }
+            res = Rect::from_min_max(Pos2::new(res.left(), strip.bottom()), res.max);
+        }
+        if let Some(f) = filter_hit {
+            self.model.set_list_filter(f, now);
+        }
         let s = &mut self.model.search;
         s.cols = (((res.width() - 2.0 * MARGIN + GAP) / (TILE_W + GAP)) as usize).max(1);
         if s.groups.is_empty() {
@@ -8727,6 +9535,8 @@ impl App {
         }
         let (mut open, mut retry) = (None, false);
         let s = &self.model.search;
+        let shown = s.shown();
+        let merged = s.merged;
         let left = res.left() + MARGIN;
         for (line, y) in search_lines(s, y0) {
             if y > res.bottom() {
@@ -8736,10 +9546,10 @@ impl App {
             match line {
                 SLine::Title(g) => {
                     // Plain text in the normal text colour, like a home section (REQ-MSV-012, 062).
-                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, s.groups[g].service.label(), FontId::proportional(FONT_SEARCH_GROUP_TITLE), Color32::WHITE);
+                    p.text(Pos2::new(left, y + SECTION_H / 2.0), Align2::LEFT_CENTER, shown[g].service.label(), FontId::proportional(FONT_SEARCH_GROUP_TITLE), Color32::WHITE);
                 }
                 SLine::Status(g) => {
-                    let grp = &s.groups[g];
+                    let grp = &shown[g];
                     let cy = y + SEARCH_STATUS_H / 2.0 - 4.0;
                     match &grp.load {
                         Load::Loading => {
@@ -8760,16 +9570,20 @@ impl App {
                     }
                 }
                 SLine::Row(g, r) => {
-                    let grp = &s.groups[g];
-                    for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
+                    let grp = &shown[g];
+                    for (i, &(svc, item)) in grp.results.iter().enumerate().skip(r * s.cols).take(s.cols) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                         let focused = s.focus == Some((g, i));
-                        let resp = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
+                        let (resp, _) = Self::tile(&mut self.art, ui, res, t, svc, item, progress(item), focused, None, egui::Id::unique(("result", g, i)));
+                        // The source name on every card of the merged list (REQ-MSV-074).
+                        if merged {
+                            home::source_tag(&p, t, svc);
+                        }
                         if resp.clicked() {
                             open = Some((g, i));
                         }
                         // The right-click menu of the result (REQ-UX-074); not a click.
-                        let target = || CtxTarget::Card { service: grp.service, item: grp.results[i].clone(), at: CardAt::Search(g, i) };
+                        let target = || CtxTarget::Card { service: svc, item: item.clone(), at: CardAt::Search(g, i) };
                         if ui.is_enabled()
                             && resp.secondary_clicked()
                             && let Some(p) = resp.interact_pointer_pos()
@@ -8822,7 +9636,7 @@ impl App {
             for i in line * p.cols..((line + 1) * p.cols).min(p.items.len()) {
                 let t = Rect::from_min_size(Pos2::new(left + (i % p.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
                 let focused = p.focus == i;
-                let resp = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
+                let (resp, _) = Self::tile(&mut self.art, ui, res, t, service, &p.items[i], progress(&p.items[i]), focused, None, egui::Id::unique(("person-tile", i)));
                 if resp.clicked() {
                     open = Some(i);
                 }
@@ -8840,6 +9654,7 @@ impl App {
     /// A click on search result `f`: focus it and open its details.
     fn open_result(&mut self, f: (usize, usize), now: Instant) {
         self.model.search.focus = Some(f);
+        self.model.search.filter_focus = None;
         if let Some((service, t)) = self.model.search.result(f) {
             self.model.open_details(service, t, now);
         }
@@ -8855,6 +9670,7 @@ impl App {
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
+            && self.settings_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
     }
@@ -8937,11 +9753,18 @@ impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.check_interrupt(Instant::now());
         self.poll_external(Instant::now());
+        // A finished download is put in place on the browse screen, not while a play runs.
+        if self.upd.tick(!matches!(self.mode, Mode::Browse), &crate::update::Updater::replace_self) {
+            self.ctx.request_repaint();
+        }
     }
 
     /// The window closes (Ctrl-C, `Q`, or the window manager): no engine may be left running.
     fn on_exit(&mut self) {
         let now = Instant::now();
+        if let Some(w) = &mut self.winstate {
+            w.flush();
+        }
         self.cancel_start("exit", now);
         // Before `end_play`, which drops any mode but `Playing`.
         self.end_external("exit", now);
@@ -8983,6 +9806,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        if let Some(w) = &mut self.winstate {
+            let on = if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() { crate::window_state::Which::Browse } else { crate::window_state::Which::Player };
+            w.frame(&self.ctx, on, now);
+        }
         let waited = self.direct_wait();
         for d in self.loader.poll() {
             // A home or a page update that came: its events are read again (REQ-UX-089).
@@ -8997,6 +9824,7 @@ impl eframe::App for App {
             }
         }
         self.page_timers(now);
+        self.yt_poll(now);
         // The details of a direct play failed: their page shows the error (`billboard_play_check`).
         if waited && !self.direct_wait() {
             self.loading_hide("error", now);
@@ -9075,9 +9903,18 @@ impl eframe::App for App {
                 art.texture(ctx, &key, &Image { url: url.clone(), width: 320, height: 320 })
             };
             if let Some(c) = profile::draw(ui, full, &mut self.profiles, &mut avatar) {
-                profile::click(&mut self.profiles, c);
+                if c == profile::Click::Settings {
+                    self.profiles.close();
+                    self.open_settings();
+                } else {
+                    profile::click(&mut self.profiles, c);
+                }
             }
             self.sync_profiles(now);
+        } else if let Some(sc) = self.settings_ui {
+            // The settings screen (UX-MERGED-MODE), full screen like the profile menu.
+            let a = bset::draw(ui, full, &sc, self.model.view_mode);
+            self.settings_act(a);
         } else if self.set.dialog.is_some() {
             // The remove and add screens (M6), full screen like the profile menu.
             if let Some(c) = svcset::draw(ui, full, &self.set) {
@@ -9110,6 +9947,7 @@ impl eframe::App for App {
                             self.draw_search(ui, area, now);
                         }
                         PageKind::Person => self.draw_person(ui, area, now),
+                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area),
                         _ => self.draw_home(ui, area, now),
                     }
                 });
@@ -9242,6 +10080,18 @@ impl eframe::App for App {
                 self.model.notice = None;
             }
         }
+        // The update line (REQ-XPL-038): only on the browse screen, not in a transition.
+        if matches!(self.mode, Mode::Browse)
+            && !transit
+            && !starting
+            && let Some(line) = self.upd.line()
+        {
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("browse-update")));
+            let g = p.layout(line, FontId::proportional(FONT_NOTICE), Color32::WHITE, area.width() * 0.8);
+            let r = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 108.0), g.size() + Vec2::new(32.0, 20.0));
+            p.rect_filled(r, RADIUS_NOTICE, NOTICE_BG);
+            p.galley(r.min + Vec2::new(16.0, 10.0), g, Color32::WHITE);
+        }
         // Visible poster state changes (evidence for REQ-BRW-040).
         let (loading, shown) = (self.art.loading, self.art.shown);
         if loading > 0 && self.art.was_loading == 0 {
@@ -9292,7 +10142,7 @@ impl eframe::App for App {
 
 /// A press on the open card that leaves it open: 我的清單, and the direct plays (播放, the picture).
 fn keeps_card(b: home::CardHit) -> bool {
-    matches!(b, home::CardHit::MyList | home::CardHit::Play | home::CardHit::Picture)
+    matches!(b, home::CardHit::MyList | home::CardHit::Thumb | home::CardHit::Play | home::CardHit::Picture)
 }
 
 /// A key that closes the open 瀏覽 menu before it runs: all but the arrows, Enter and Esc.
@@ -9574,7 +10424,7 @@ mod tests {
     #[test]
     fn job_kinds_are_unique() {
         let (s, k) = (ServiceId::Netflix, NavPage::ALL[0]);
-        let item = TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let item = TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         let row = Row { rank: 0, id: RowId { generation: 0, list_id: String::new() }, context: String::new(), name: String::new(), length: 0, items: Vec::new() };
         let more = || crate::catalog::GenreMore { page_id: String::new(), after: String::new() };
         let key = || TitleKey::new(s, "1");
@@ -9648,6 +10498,7 @@ mod tests {
         let now = Instant::now();
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
+            winstate: None,
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
             profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
@@ -9675,6 +10526,8 @@ mod tests {
             watch: None,
             login_watch: profile::LoginWatch::default(),
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
+            upd: crate::update::Updater::inert(),
+            settings_ui: None,
             flow: Flow::default(),
             hover: None,
             card_rect: None,
@@ -12224,6 +13077,32 @@ mod tests {
         }
     }
 
+    /// UX-SKIP-RECAP-NF: the recap of `titles-ux-skip-recap.json` reaches the playing screen
+    /// (`play_recap`): the movie and episodes 1 and 2 have one (5-35 s), episode 3 and the
+    /// intro-only titles of `titles-ux-skip.json` have none; episode 1 also has an intro.
+    #[test]
+    fn skip_recap_from_fixture() {
+        let f = fake();
+        let hits = f.search("前情測試", 0).unwrap().items;
+        let ids: Vec<&str> = hits.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let (mut m, t) = ready_model(&f);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89611").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        assert_eq!(m.play_recap(&play_req("89611", "89611")), Some((5, 35)));
+        assert_eq!(m.play_intro(&play_req("89611", "89611")), None);
+        m.back(t);
+        m.open_details(ServiceId::Netflix, hits.iter().find(|h| h.id == "89612").unwrap().clone(), t);
+        settle(&mut m, &f, t);
+        let ep = |n: &str| play_req(n, "89612");
+        assert_eq!((m.play_recap(&ep("89612101")), m.play_intro(&ep("89612101"))), (Some((5, 35)), Some((10, 40))));
+        assert_eq!((m.play_recap(&ep("89612102")), m.play_intro(&ep("89612102"))), (Some((5, 35)), None));
+        assert_eq!((m.play_recap(&ep("89612103")), m.play_intro(&ep("89612103"))), (None, None));
+        for bad in [r#"{"recap_s": [35, 5]}"#, r#"{"recap_s": [5]}"#, r#"{"recap_s": "5-35"}"#, "{}"] {
+            assert_eq!(jrange(&serde_json::from_str(bad).unwrap(), "recap_s"), None, "{bad}");
+        }
+    }
+
     /// Lead decision 166: `read_credits` reads the credits position of the episode with one
     /// `details` call and fills the shared slot of the episode list; no value or a failure leaves
     /// it empty (no countdown) and does not panic; a long episode without it keeps the 90 % rule.
@@ -12240,7 +13119,7 @@ mod tests {
             fn details(&self, id: &str) -> Res<Details> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let c = self.1.clone()?;
-                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
+                Ok(Details { id: id.into(), kind: Kind::Show, title: String::new(), synopsis: String::new(), year: None, maturity: None, runtime_s: None, season_count: None, episode_count: None, bookmark_s: None, credits_offset_s: c, intro_s: None, recap_s: None, request_id: None, track_id: None, backdrop: None, current_episode: None, extra: Box::default() })
             }
             fn seasons(&self, _: &str) -> Res<Vec<Season>> {
                 Err(CatalogError::Network)
@@ -12824,6 +13703,238 @@ mod tests {
         }
     }
 
+    /// UX-MERGED-MODE (REQ-MSV-070): the merged home has no section title; the split home is the
+    /// page before. A switch changes only the layout: the focus row stays, and no job is sent.
+    #[test]
+    fn merged_home_has_no_section_titles() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut m, &srcs, t);
+        let titles = |m: &Model| home_layout(m).iter().filter(|(l, _)| matches!(l, Line::Title(_))).count();
+        assert_eq!(m.view_mode, crate::browse_settings::ViewMode::Split);
+        assert_eq!(titles(&m), 2);
+        let rows: Vec<Line> = home_layout(&m).into_iter().map(|(l, _)| l).filter(|l| matches!(l, Line::Row(_))).collect();
+        m.home.focus = 2;
+        m.out.clear();
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        assert!(m.merged_home());
+        assert_eq!(titles(&m), 0);
+        let merged_rows: Vec<Line> = home_layout(&m).into_iter().map(|(l, _)| l).filter(|l| matches!(l, Line::Row(_))).collect();
+        assert_eq!(merged_rows.len() + 3, rows.len(), "3 kinds of rows are merged (UX-MERGED-HOME)");
+        assert_eq!((m.home.focus, m.out.len()), (2, 0), "focus stays, no request");
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        assert_eq!((titles(&m), m.home.focus, m.out.len()), (2, 2, 0));
+        // One service: the same in both modes.
+        let mut one = Model::new(&[ServiceId::Netflix], t);
+        settle_all(&mut one, &srcs, t);
+        one.view_mode = crate::browse_settings::ViewMode::Merged;
+        assert!(!one.merged_home());
+        assert_eq!(titles(&one), 1);
+    }
+
+    // ---- UX-MERGED-HOME: merged rows (REQ-MSV-071, 072) ----
+
+    /// A temporary play history file name (the file is not there until a test records).
+    fn history_path(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-mix-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("play_history.json")
+    }
+
+    /// A merged home of both fakes with the history file `hist`.
+    fn merged_model(hist: &std::path::Path) -> (Model, Sources, Instant) {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.home.mix.history = Some(hist.to_path_buf());
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        settle_all(&mut m, &srcs, t);
+        (m, srcs, t)
+    }
+
+    /// The card ids of the first row of `service` with `context`, as the service gave them.
+    fn source_ids(m: &mut Model, service: ServiceId, context: &str) -> Vec<String> {
+        m.unmix();
+        let ids = m.home.rows.iter().find(|r| r.service == service && r.row.context == context).map(|r| r.row.items.iter().map(|t| t.id.clone()).collect()).unwrap_or_default();
+        m.sync_mix();
+        ids
+    }
+
+    fn merged_cards(m: &Model, name: &str) -> Vec<(ServiceId, String)> {
+        let r = m.home.rows.iter().find(|r| r.row.name == name).unwrap_or_else(|| panic!("no row {name}"));
+        r.row.items.iter().enumerate().map(|(i, t)| (r.service_at(i), t.id.clone())).collect()
+    }
+
+    /// REQ-MSV-071 (1), REQ-MSV-072 (1)～(3): the kinds of rows in the table are 1 row each, the
+    /// other rows stay; "continue watching" is the first row; no play history: 1:1.
+    #[test]
+    fn merged_home_mixes_the_table_rows() {
+        let (mut m, _, _) = merged_model(&history_path("table"));
+        let names: Vec<String> = m.home.rows.iter().map(|r| r.row.name.clone()).collect();
+        assert_eq!(names[0], "繼續觀看");
+        assert_eq!(names.iter().filter(|n| *n == "熱門").count(), 1);
+        assert!(!names.iter().any(|n| n == "熱門話題" || n == "精選推薦" || n == "新上架電影"), "{names:?}");
+        assert!(names.iter().any(|n| n == "動作與冒險") && names.iter().any(|n| n == "影集"), "other rows stay: {names:?}");
+        // The cards: 1:1, Netflix first, one side after the other runs out.
+        let (n, d) = (source_ids(&mut m, ServiceId::Netflix, "continueWatching"), source_ids(&mut m, ServiceId::Disney, "continueWatching"));
+        assert_eq!((d.len(), n.len() > 4), (4, true));
+        let cards = merged_cards(&m, "繼續觀看");
+        let want: Vec<(ServiceId, String)> = crate::merge::interleave(n.iter().map(|i| (ServiceId::Netflix, i.clone())).collect(), d.iter().map(|i| (ServiceId::Disney, i.clone())).collect());
+        assert_eq!(cards, want);
+        assert!(m.logs.iter().any(|l| *l == format!("[ui] merged row name=繼續觀看 netflix={} disney=4 local=0 cards={}", n.len(), n.len() + 4)), "{:?}", m.logs);
+        let (n, d) = (source_ids(&mut m, ServiceId::Netflix, "trendingNow"), source_ids(&mut m, ServiceId::Disney, "featured"));
+        let hot = merged_cards(&m, "熱門");
+        assert_eq!((hot[0].0, hot[1].0, hot[0].1.clone(), hot[1].1.clone()), (ServiceId::Netflix, ServiceId::Disney, n[0].clone(), d[0].clone()));
+        assert_eq!(hot.len(), n.len() + d.len());
+        // The Disney+ section has rows of its own left: no title, no status line.
+        let lines: Vec<Line> = home_layout(&m).into_iter().map(|(l, _)| l).collect();
+        assert!(!lines.iter().any(|l| matches!(l, Line::Title(_) | Line::Status(_))), "{lines:?}");
+    }
+
+    /// REQ-MSV-071 (2), (3): the play history puts its titles first, newest play first; a title
+    /// that is in no "continue watching" row adds no card.
+    #[test]
+    fn merged_continue_row_sorts_by_history() {
+        let hist = history_path("sort");
+        let (mut m, _, _) = merged_model(&hist);
+        let (n, d) = (source_ids(&mut m, ServiceId::Netflix, "continueWatching"), source_ids(&mut m, ServiceId::Disney, "continueWatching"));
+        let before = merged_cards(&m, "繼續觀看").len();
+        crate::play_history::record(&hist, ServiceId::Netflix, &n[2], &n[2], 100).unwrap();
+        crate::play_history::record(&hist, ServiceId::Disney, &d[1], &d[1], 200).unwrap();
+        crate::play_history::record(&hist, ServiceId::Netflix, "not-in-any-row", "x", 300).unwrap();
+        m.replay_sort();
+        m.sync_mix();
+        let cards = merged_cards(&m, "繼續觀看");
+        assert_eq!(cards.len(), before, "a title in no row adds no card");
+        assert_eq!(cards[0], (ServiceId::Disney, d[1].clone()));
+        assert_eq!(cards[1], (ServiceId::Netflix, n[2].clone()));
+        // The others follow 1:1.
+        assert_eq!(cards[2], (ServiceId::Netflix, n[0].clone()));
+        assert_eq!(cards[3], (ServiceId::Disney, d[0].clone()));
+        assert!(m.logs.iter().any(|l| l.starts_with("[ui] merged row name=繼續觀看") && l.contains(" local=2 ")), "{:?}", m.logs);
+    }
+
+    /// The merged rows are a view: the split home is the rows the services gave, no request
+    /// goes out and the focus stays on its row (REQ-MSV-072 (6)).
+    #[test]
+    fn merged_rows_go_back_to_the_split_home() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut split = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        settle_all(&mut split, &srcs, t);
+        let ids = |m: &Model| m.home.rows.iter().map(|r| (r.service, r.row.name.clone(), r.row.items.iter().map(|t| t.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let (mut m, _, _) = merged_model(&history_path("back"));
+        m.out.clear();
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        assert_eq!(ids(&m), ids(&split));
+        assert!(m.out.is_empty());
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        assert_eq!(m.home.rows[0].row.name, "繼續觀看");
+        assert!(m.out.is_empty());
+    }
+
+    /// REQ-MSV-071 (4), REQ-MSV-072 (4): Disney+ is slow. The merged rows have the Netflix cards
+    /// first; when Disney+ comes its cards go in, and the shown cards of "hot" stay in place. The
+    /// focus stays on its card.
+    #[test]
+    fn merged_rows_fill_in_a_slow_service() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.home.mix.history = Some(history_path("slow"));
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        let jobs = std::mem::take(&mut m.out);
+        let (disney, netflix): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(j, _)| j.service() == ServiceId::Disney);
+        for (job, pgen) in netflix {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        let cw = merged_cards(&m, "繼續觀看");
+        assert!(cw.iter().all(|c| c.0 == ServiceId::Netflix) && cw.len() > 4);
+        let hot = merged_cards(&m, "熱門");
+        assert!(hot.iter().all(|c| c.0 == ServiceId::Netflix));
+        // The Netflix cards have shown for a while: they stay in place.
+        for v in m.home.mix.since.values_mut() {
+            *v -= Duration::from_secs(5);
+        }
+        m.home.focus = 0;
+        m.home.rows[0].col = 2;
+        let focused = m.home.rows[0].row.items[2].id.clone();
+        for (job, pgen) in disney {
+            let reply = run_job(srcs[&job.service()].as_ref(), &job);
+            m.apply(Done { job, pgen, reply }, t);
+        }
+        settle_all(&mut m, &srcs, t);
+        let r = &m.home.rows[m.home.focus];
+        assert_eq!((r.row.name.as_str(), r.row.items[r.col].id.clone()), ("繼續觀看", focused), "the focus stays on its card");
+        assert!(merged_cards(&m, "繼續觀看").iter().any(|c| c.0 == ServiceId::Disney));
+        let hot2 = merged_cards(&m, "熱門");
+        assert_eq!(hot2[..hot.len()], hot[..], "the shown cards stay in place");
+        assert!(hot2.len() > hot.len() && hot2[hot.len()].0 == ServiceId::Disney);
+    }
+
+    /// MIX_GRACE (lead, #614): within the first second a service that comes later is interleaved
+    /// as if both came together, and the focus stays on its card. A key on the row fixes the
+    /// shown cards at once.
+    #[test]
+    fn merged_row_grace_keeps_focus_and_a_key_fixes_the_cards() {
+        let srcs = both();
+        let run = |key: bool| {
+            let t = Instant::now();
+            let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+            m.home.mix.history = Some(history_path("grace"));
+            m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+            let jobs = std::mem::take(&mut m.out);
+            let (disney, netflix): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(j, _)| j.service() == ServiceId::Disney);
+            for (job, pgen) in disney {
+                let reply = run_job(srcs[&job.service()].as_ref(), &job);
+                m.apply(Done { job, pgen, reply }, t);
+            }
+            let hi = m.home.rows.iter().position(|r| r.row.name == "熱門").unwrap();
+            let before = merged_cards(&m, "熱門");
+            m.home.focus = hi;
+            m.home.rows[hi].col = 2;
+            let focused = m.home.rows[hi].row.items[2].id.clone();
+            if key {
+                m.move_focus(Dir::Right, t);
+                m.home.rows[hi].col = 2;
+            }
+            for (job, pgen) in netflix {
+                let reply = run_job(srcs[&job.service()].as_ref(), &job);
+                m.apply(Done { job, pgen, reply }, t);
+            }
+            let hi = m.home.rows.iter().position(|r| r.row.name == "熱門").unwrap();
+            let r = &m.home.rows[hi];
+            (before, merged_cards(&m, "熱門"), r.row.items[r.col].id.clone() == focused)
+        };
+        // Within the grace: the cards are interleaved again, and the card with the focus is the same.
+        let (before, after, same) = run(false);
+        assert_eq!(after[0].0, ServiceId::Netflix);
+        assert_ne!(after[..before.len()], before[..]);
+        assert!(same, "the focus stays on its card");
+        // A key on the row: the shown cards stay in place, Netflix follows.
+        let (before, after, _) = run(true);
+        assert_eq!(after[..before.len()], before[..]);
+    }
+
+    /// REQ-MSV-072 (5): the right end of a merged row asks each service for the next page of its
+    /// own row. Nothing else is asked.
+    #[test]
+    fn merged_row_pages_each_service() {
+        let (mut m, _, t) = merged_model(&history_path("page"));
+        m.out.clear();
+        let ri = m.home.rows.iter().position(|r| r.row.name == "熱門").unwrap();
+        assert!(m.mixed_row(ri));
+        let len = m.home.rows[ri].row.items.len();
+        assert!(m.home.rows[ri].next.is_some(), "Netflix has more cards than the first page");
+        m.home.rows[ri].left = len.saturating_sub(m.home.vis_cols.max(1));
+        m.maybe_more(ri, t);
+        let services: Vec<ServiceId> = m.out.iter().map(|(j, _)| j.service()).collect();
+        assert!(!services.is_empty() && services.iter().all(|s| *s == ServiceId::Netflix), "{services:?}");
+        assert!(m.home.rows[ri].loading, "the merged row waits for the page");
+    }
+
     /// UX-HOME review nit 1: 設定檔 of the top bar opens the menu of the service `P` gives (the
     /// focused row's), not the one of the first row after `go_home`.
     #[test]
@@ -12893,10 +14004,10 @@ mod tests {
         let d = disney_fake();
         let h = d.home(HOME_ROWS, PER_ROW).unwrap();
         let got: Vec<(usize, &str)> = h.rows.iter().map(|r| (r.rank, r.name.as_str())).collect();
-        assert_eq!(got, [(1, "精選推薦"), (2, "新上架電影"), (5, "影集")]);
-        let first = &h.rows[0].items[0];
+        assert_eq!(got, [(0, "繼續觀看"), (1, "精選推薦"), (2, "新上架電影"), (5, "影集")]);
+        let first = &h.rows[1].items[0];
         assert_eq!((first.id.as_str(), first.title.as_str()), ("entity-00000000-0000-4000-8000-000000000001", "海風少年 1"));
-        let show = h.rows[2].items[0].clone();
+        let show = h.rows[3].items[0].clone();
         assert_eq!(show.kind, Kind::Show);
         assert_eq!(d.details(&show.id).unwrap().season_count, Some(2));
         let seasons = d.seasons(&show.id).unwrap();
@@ -12922,16 +14033,16 @@ mod tests {
         assert!(m.home.sections.iter().all(|s| s.load == Load::Ready));
         let (n, d) = (m.rows_of(ServiceId::Netflix), m.rows_of(ServiceId::Disney));
         assert_eq!((n.start, n.end, d.end), (0, fake().row_count(), m.home.rows.len()));
-        assert_eq!(d.len(), 3);
+        assert_eq!(d.len(), 4);
         let ranks: Vec<usize> = m.home.rows[d.clone()].iter().map(|r| r.row.rank).collect();
-        assert_eq!(ranks, [1, 2, 5], "ordered by rank, gaps kept");
+        assert_eq!(ranks, [0, 1, 2, 5], "ordered by rank, gaps kept");
         // REQ-MSV-003: not merged, one in each section.
         assert!(titles_of(&m, ServiceId::Netflix).iter().any(|x| x == "海風少年 1"));
         assert!(titles_of(&m, ServiceId::Disney).iter().any(|x| x == "海風少年 1"));
         let lines: Vec<&String> = m.logs.iter().filter(|l| l.contains("section=")).collect();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("section=netflix ready title=Netflix"));
-        assert!(lines[1].contains("section=disney ready title=Disney+ rows=3"));
+        assert!(lines[1].contains("section=disney ready title=Disney+ rows=4"));
         // The focus moves down from the last Netflix row into the Disney+ section.
         m.home.focus = n.end - 1;
         m.move_focus(Dir::Down, t);
@@ -12956,7 +14067,7 @@ mod tests {
         m.apply(Done { job: dn.0, pgen: dn.1, reply }, t);
         assert_eq!(m.home.sections[0].load, Load::Loading);
         assert_eq!(m.home.sections[1].load, Load::Ready);
-        assert_eq!(m.home.rows.len(), 3);
+        assert_eq!(m.home.rows.len(), 4);
         assert!(m.logs.iter().any(|l| l.contains("focus row=0 col=0")));
         // Layout: the loading Netflix section stays visible above.
         let lines: Vec<Line> = home_lines(&m, 0.0).into_iter().map(|(l, _)| l).collect();
@@ -12996,7 +14107,7 @@ mod tests {
         settle_all(&mut m, &srcs, t);
         assert!(matches!(m.home.sections[0].load, Load::Failed(_)));
         assert_eq!(m.home.sections[1].load, Load::Ready);
-        assert_eq!(m.rows_of(ServiceId::Disney), 0..3);
+        assert_eq!(m.rows_of(ServiceId::Disney), 0..4);
         assert!(!m.failed(), "Disney+ rows can be opened: Enter opens, not retries");
         assert!(m.logs.iter().any(|l| l.contains("section=netflix failed")));
         m.retry("script", t);
@@ -13049,20 +14160,20 @@ mod tests {
         let (dj, dg) = jobs[1].clone();
         let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &dj);
         m.apply(Done { job: dj, pgen: dg, reply }, t);
-        // Disney+ row 0 has 7 items; ask for more from 3 (a short first page).
-        m.home.rows[0].row.items.truncate(3);
-        m.home.rows[0].next = Some(3);
-        m.home.rows[0].left = 1;
-        m.maybe_more(0, t);
+        // Disney+ row 1 (after "繼續觀看") has 7 items; ask for more from 3 (a short first page).
+        m.home.rows[1].row.items.truncate(3);
+        m.home.rows[1].next = Some(3);
+        m.home.rows[1].left = 1;
+        m.maybe_more(1, t);
         let (rj, rg) = m.out.pop().unwrap();
-        assert!(matches!(&rj, Job::Row { service: ServiceId::Disney, index: 0, from: 3, .. }), "{rj:?}");
+        assert!(matches!(&rj, Job::Row { service: ServiceId::Disney, index: 1, from: 3, .. }), "{rj:?}");
         // Netflix arrives first.
         let (nj, ng) = jobs[0].clone();
         let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &nj);
         m.apply(Done { job: nj, pgen: ng, reply }, t);
         let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &rj);
         m.apply(Done { job: rj, pgen: rg, reply }, t);
-        let r = &m.home.rows[m.rows_of(ServiceId::Disney).start];
+        let r = &m.home.rows[m.rows_of(ServiceId::Disney).start + 1];
         assert_eq!((r.service, r.row.items.len(), r.loading), (ServiceId::Disney, 7, false));
         let n0 = &m.home.rows[0];
         assert_eq!(n0.service, ServiceId::Netflix);
@@ -13954,6 +15065,12 @@ mod tests {
             m.relogin_cancel(now);
             assert_eq!(m.page(), PageKind::Search);
             assert!(m.search.groups.iter().any(|g| g.service == service && matches!(g.load, Load::Failed(_))));
+            // The group text is the fixed string, the raw error is only in the log.
+            let raw = CatalogError::NotLoggedIn(service.name()).to_string();
+            let g = m.search.groups.iter().find(|g| g.service == service).unwrap();
+            assert_eq!(g.load, Load::Failed(RELOGIN_SEARCH_CANCELLED.into()));
+            assert!(!RELOGIN_SEARCH_CANCELLED.contains(&raw));
+            assert!(m.logs.iter().any(|l| l.contains(&raw)), "{:?}", m.logs);
         }
     }
 
@@ -14013,26 +15130,85 @@ mod tests {
         let _ = (row, col);
     }
 
-    /// AC 2: the card's background details read says "not logged in": no screen, the card has
-    /// no meta. The screen opens when the details page opens.
+    /// DEF-CARD-RELOGIN AC 1: the details read of an open card says "not logged in": the screen
+    /// opens at once, from the card, and the log says so. The card has no meta.
     #[test]
-    fn card_details_not_logged_in_no_screen() {
+    fn card_details_not_logged_in_opens_screen() {
         let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
         let (mut m, now) = ready_both(&srcs, &auth);
-        let (row, col, t) = show_of(&m, ServiceId::Netflix);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
         let k = key(ServiceId::Netflix, &t.id);
         m.want_card_details(ServiceId::Netflix, &t.id, now);
         settle_auth(&mut m, &srcs, &auth, now);
-        assert_eq!(m.relogin, None);
+        let r = m.relogin.as_ref().expect("the screen");
+        assert_eq!((r.service, r.from), (ServiceId::Netflix, ReloginFrom::Card));
         assert!(matches!(m.card_meta.get(&k), Some(Meta::Failed)));
         assert!(m.logs.iter().any(|l| l.contains("card details login expired")));
-        // The section is expired now (UX-RELOGIN-VISIBLE): a click on its title opens the
-        // screen at once, with the title to play after the login.
+        assert!(m.logs.iter().any(|l| l.contains(&format!("relogin open service=netflix id={} from=Card", t.id))));
         assert!(m.expired(ServiceId::Netflix).is_some());
-        m.click_home(row, col, now);
+        assert!(!m.take_card_close());
+    }
+
+    /// DEF-CARD-RELOGIN-LATE AC 1, 2: the reply comes after the card closed or moved to another
+    /// card: no screen, no card close; the service is expired, so a click opens the screen.
+    #[test]
+    fn card_details_late_reply_opens_no_screen() {
+        for other in [false, true] {
+            let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            let (_, _, t) = show_of(&m, ServiceId::Netflix);
+            m.want_card_details(ServiceId::Netflix, &t.id, now);
+            m.card_open = other.then(|| key(ServiceId::Netflix, "other"));
+            settle_auth(&mut m, &srcs, &auth, now);
+            assert_eq!(m.relogin, None, "other={other}");
+            assert!(!m.take_card_close());
+            assert!(m.expired(ServiceId::Netflix).is_some());
+            assert!(m.logs.iter().any(|l| l.contains("login expired late")));
+            // The next click on a title of the service opens the screen.
+            let h = m.home.focus;
+            m.click_home(h, 0, now);
+            let r = m.relogin.as_ref().expect("screen");
+            assert_eq!(r.from, ReloginFrom::Home);
+        }
+    }
+
+    /// DEF-CARD-RELOGIN AC 2: a good check closes the screen and the card (it expands again and
+    /// reads its details); no play starts and the page stays the home.
+    #[test]
+    fn card_relogin_ok_reexpands() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 1)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
+        let k = key(ServiceId::Netflix, &t.id);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
         settle_auth(&mut m, &srcs, &auth, now);
-        let r = m.relogin.as_ref().unwrap();
-        assert_eq!((r.from, r.title.as_ref().map(|t| t.id.clone())), (ReloginFrom::Home, Some(t.id.clone())));
+        assert!(m.relogin.is_some());
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert!(m.take_card_close(), "the card closes and opens again");
+        assert!(!m.card_meta.contains_key(&k), "the failed read is cleared");
+        assert!(m.play.is_none() && m.page() == PageKind::Home);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(matches!(m.card_meta.get(&k), Some(Meta::Ready(_))));
+    }
+
+    /// DEF-CARD-RELOGIN AC 2: cancel closes the screen and the card, on the home, with no raw
+    /// error text in the state.
+    #[test]
+    fn card_relogin_cancel_closes_card() {
+        let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
+        let (mut m, now) = ready_both(&srcs, &auth);
+        let (_, _, t) = show_of(&m, ServiceId::Netflix);
+        m.want_card_details(ServiceId::Netflix, &t.id, now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.relogin.is_some());
+        m.relogin_cancel(now);
+        assert_eq!(m.relogin, None);
+        assert!(m.take_card_close());
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.logs.iter().any(|l| l.contains("relogin cancel service=netflix")));
     }
 
     /// REQ-MSV-040: a cache not older than 7 days: the section lists the cached titles and is
@@ -14449,7 +15625,7 @@ mod tests {
         m.load_service(ds, t);
         settle_all(&mut m, &srcs, t);
         assert_eq!(m.home.sections[1].load, Load::Ready);
-        assert_eq!(m.rows_of(ds).len(), 3);
+        assert_eq!(m.rows_of(ds).len(), 4);
         // A search now goes to both again.
         m.open_search(t);
         m.search_edit("海風".into(), t);
@@ -14533,7 +15709,7 @@ mod tests {
         settle_auth(&mut m, &srcs, &auth, t);
         assert_eq!(m.expired(ds), None);
         assert!(m.relogin.is_none());
-        assert_eq!(m.rows_of(ds).len(), 3);
+        assert_eq!(m.rows_of(ds).len(), 4);
         // Expired: removed, added back, the re-login screen.
         d.on.store(true, Ordering::SeqCst);
         m.remove_service(ds, t);
@@ -14688,7 +15864,7 @@ mod tests {
         let fail: Vec<&String> = m.logs.iter().filter(|l| l.contains("card current failed")).collect();
         assert_eq!(fail.len(), 1);
         assert!(!fail[0].contains("卡片測試"), "{}", fail[0]);
-        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let show = TitleRef { id: "89303".into(), kind: Kind::Show, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         assert_eq!(m.card_progress(ServiceId::Netflix, &show, false, true), (None, None));
         m.want_current(ServiceId::Netflix, vec!["89303".into()], "card", t);
         assert!(m.out.is_empty());
@@ -15003,6 +16179,31 @@ mod tests {
         assert!(!app.starting_screen() && app.model.details.is_none() && app.model.page() == PageKind::Home);
         assert!(app.model.logs.iter().any(|l| l.contains(&format!("play direct cancel id={}", item.id))));
     }
+
+
+    /// UX-CARD-ART (REQ-UX-063, 064): the card title logo of the fake. Disney+: the version
+    /// without a badge when there are 2, the badged one as it is when it is the only one, none
+    /// when there is no file (text). Netflix: none, whatever the file has.
+    #[test]
+    fn card_logo_versions() {
+        let d = disney_fake();
+        let logo = |id: &str| d.titles.get(id).and_then(|t| t.item.logo.clone());
+        // As `load_disney`: the canonical fixture dir (Windows adds `\\?\`), then the file's path.
+        let base = fixtures().canonicalize().unwrap();
+        let id = |n: u32| format!("entity-00000000-0000-4000-8000-{n:012}");
+        assert_eq!(logo(&id(1)).unwrap().url, base.join("logos/l0.png").to_string_lossy());
+        assert_eq!(logo(&id(2)).unwrap().url, base.join("logos/l1.png").to_string_lossy(), "no badge wins");
+        let only = logo(&id(3)).unwrap();
+        assert_eq!(only.url, base.join("logos/l2.png").to_string_lossy());
+        // As downloaded: the picture file is used as it is; the drawing keeps its ratio (home tests).
+        assert!(std::fs::metadata(&only.url).unwrap().len() > 0);
+        assert_ne!(std::fs::read(base.join("logos/l2.png")).unwrap(), std::fs::read(base.join("logos/l0.png")).unwrap());
+        assert!(logo(&id(4)).is_none());
+        // Netflix: 81000 has a `title_logo` in its file; the card has none (no version program).
+        let n = fake();
+        assert!(n.titles.get("81000").is_some_and(|t| t.item.logo.is_none()));
+    }
+
     // ---- UX-RELOGIN-VISIBLE: the "登入已失效" bar ----
 
     fn deliver(m: &mut Model, job: Job, reply: Reply, now: Instant) {
@@ -15032,15 +16233,20 @@ mod tests {
             let before = svc_ids(&m, ds);
             let item = m.home.rows[m.rows_of(ds).start].row.items[0].clone();
             m.logs.clear();
-            let ok = |m: &mut Model, tag: &str| {
+            let ok = |m: &mut Model, tag: &str, screen: bool| {
                 assert_eq!(m.expired(ds), Some(Expired { fetched: None }), "{tag}");
                 assert_eq!(m.expired(ServiceId::Netflix), None, "{tag}");
-                assert!(m.relogin.is_none() && m.out.is_empty(), "{tag}: no screen, no request: {:?}", m.out);
+                // Only the details read of an open card opens the screen (DEF-CARD-RELOGIN).
+                assert!(m.relogin.is_some() == screen && m.out.is_empty(), "{tag}: screen only for the card, no request: {:?}", m.out);
                 assert_eq!(svc_ids(m, ds), before, "{tag}: the titles stay");
                 assert_eq!(expired_lines(m, ds), 1, "{tag}: {:?}", m.logs);
             };
             match part {
-                "card" => deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now),
+                "card" => {
+                    // The card of this title is the open card (a late reply opens no screen).
+                    m.card_open = Some(key(ds, &item.id));
+                    deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now);
+                }
                 "current" => deliver(&mut m, Job::Current { service: ds, ids: vec![item.id.clone()] }, Reply::Current(Err(nli())), now),
                 "row" => {
                     let row = m.home.rows[m.rows_of(ds).start].row.clone();
@@ -15049,10 +16255,11 @@ mod tests {
                 }
                 _ => deliver(&mut m, Job::List { service: ds, item: item.clone(), add: true }, Reply::List(Err(nli())), now),
             }
-            ok(&mut m, part);
+            ok(&mut m, part, part == "card");
             // A later request that says it again: no new line (REQ-MSV-040 (6)).
+            m.card_open = Some(key(ds, "other"));
             deliver(&mut m, Job::CardDetails(key(ds, "other")), Reply::Card(Err(nli())), now);
-            ok(&mut m, part);
+            ok(&mut m, part, true);
         }
     }
 
@@ -15113,6 +16320,7 @@ mod tests {
         m.home.focus = first;
         let item = m.home.rows[first].row.items[0].clone();
         deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(CatalogError::NotLoggedIn("disney"))), now);
+        m.relogin_cancel(now);
         assert!(m.head_key(Dir::Up, now));
         assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), first));
         // Down: back on the row.
@@ -15123,6 +16331,49 @@ mod tests {
         assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none(), r.from)), Some((ds, true, ReloginFrom::Home)));
         assert_eq!(m.home.head.bar, None);
         assert!(m.logs.iter().any(|l| l.contains("relogin open service=disney id=- from=Home")));
+    }
+
+    /// qa (a) of UX-RELOGIN-VISIBLE: Disney+ expired with no cache and Netflix with many rows. The
+    /// Disney+ bar is the last line of the page, after the Netflix rows, in the layout once they
+    /// are loaded. `Down` from the last Netflix row moves to its button and scrolls to it; `Enter`
+    /// opens the re-login screen; `Up` goes back to the row. The cards show no focus while the
+    /// button has it (`head.bar`).
+    #[test]
+    fn bar_after_many_rows_is_reached_with_the_keys() {
+        let ds = ServiceId::Disney;
+        let dir = m5_dir("barlast");
+        let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));
+        let now = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ds], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        m.home.view_h = 600.0;
+        let nf = m.rows_of(ServiceId::Netflix);
+        assert!(nf.len() >= 5, "many Netflix rows: {}", nf.len());
+        assert!(m.rows_of(ds).is_empty() && m.expired(ds) == Some(Expired { fetched: None }));
+        let si = m.home.sections.iter().position(|s| s.service == ds).unwrap();
+        let lay = home_layout(&m);
+        let (last_row_y, bar_y) = (lay.iter().rev().find(|(l, _)| matches!(l, Line::Row(_))).unwrap().1, lay.iter().find(|(l, _)| *l == Line::Expired(si)).expect("the bar in the layout").1);
+        assert!(bar_y > last_row_y);
+        // Down to the last Netflix row, one more Down: the button.
+        m.home.focus = 0;
+        for _ in 0..nf.len() {
+            assert!(m.home.head.bar.is_none());
+            if !m.head_key(Dir::Down, now) {
+                m.move_focus(Dir::Down, now);
+            }
+        }
+        assert_eq!((m.home.head.bar, m.home.focus), (Some(ds), nf.end - 1));
+        // The bar is in view.
+        let (s, v) = (m.home.scroll, m.home.view_h);
+        assert!(bar_y >= s && bar_y + EXPIRED_BAR_H <= s + v + 1.0, "bar {bar_y} in view {s}..{}", s + v);
+        // Down does nothing more; Up goes back to the row; Down again; Enter opens the screen.
+        assert!(m.head_key(Dir::Down, now));
+        assert_eq!(m.home.head.bar, Some(ds));
+        assert!(m.head_key(Dir::Up, now));
+        assert_eq!((m.home.head.bar, m.home.focus), (None, nf.end - 1));
+        assert!(m.head_key(Dir::Down, now));
+        m.enter(now);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ds, true)));
     }
 
     /// REQ-MSV-043 (i): from the bar, the re-login with a good login: the bar goes, no play starts.
@@ -15167,5 +16418,209 @@ mod tests {
         m.out.clear();
         m.apply(Done { job: Job::CardDetails(key(ds, "x")), pgen: 0, reply: Reply::Card(Err(CatalogError::Network)) }, now + Duration::from_secs(3600));
         assert!(m.out.is_empty());
+    }
+
+    // ---- UX-MERGED-LIST: the merged 我的清單 page and search results (REQ-MSV-073, 074) ----
+
+    use crate::merge::ListFilter;
+
+    fn json_ids(file: &str) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse").join(file)).unwrap()).unwrap();
+        v["rows"][0]["items"].as_array().unwrap().iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect()
+    }
+
+    fn my_cards(m: &Model) -> Vec<(ServiceId, String)> {
+        let r = m.home.rows.iter().find(|r| r.row.name == "我的清單").expect("merged row");
+        r.row.items.iter().enumerate().map(|(i, t)| (r.service_at(i), t.id.clone())).collect()
+    }
+
+    /// The merged 我的清單 page: both services asked at once, no switch, the cards 1:1.
+    fn my_page() -> (Model, Sources, Instant) {
+        let srcs = both();
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        for (s, src) in &srcs {
+            m.set_pages(*s, src.pages());
+        }
+        m.home.mix.history = Some(history_path("list"));
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        settle_all(&mut m, &srcs, t);
+        m.out.clear();
+        m.open_page(NavPage::My, t);
+        assert!(m.home.switch.is_none(), "no service switch in merged mode");
+        assert_eq!(m.out.len(), 2, "both services asked");
+        settle_all(&mut m, &srcs, t);
+        m.sync_mix();
+        (m, srcs, t)
+    }
+
+    /// REQ-MSV-073 (1)～(3): 1:1 list, the filter shows one service in its order, no request,
+    /// the filter stays on another page, one log line each time.
+    #[test]
+    fn merged_my_list_interleaves_and_filters() {
+        let (mut m, _, t) = my_page();
+        // The cards the services gave (the first page of each; the files have all of them).
+        m.unmix();
+        let ids = |m: &Model, s: ServiceId| m.home.rows.iter().find(|r| r.service == s).map(|r| r.row.items.iter().map(|t| t.id.clone()).collect::<Vec<_>>()).unwrap();
+        let (n, d) = (ids(&m, ServiceId::Netflix), ids(&m, ServiceId::Disney));
+        m.sync_mix();
+        assert!(json_ids("page-my.json").starts_with(&n) && json_ids("disney-page-my.json") == d);
+        let want = crate::merge::interleave(n.iter().map(|i| (ServiceId::Netflix, i.clone())).collect(), d.iter().map(|i| (ServiceId::Disney, i.clone())).collect());
+        assert_eq!(my_cards(&m), want);
+        assert!(m.filter_shown());
+        let line = format!("[ui] merged list page=my filter=all items={}", n.len() + d.len());
+        assert!(m.logs.contains(&line), "{:?}", m.logs);
+        m.out.clear();
+        m.set_list_filter(ListFilter::Disney, t);
+        assert_eq!(my_cards(&m), d.iter().map(|i| (ServiceId::Disney, i.clone())).collect::<Vec<_>>());
+        assert!(m.logs.contains(&format!("[ui] merged list page=my filter=disney items={}", d.len())), "{:?}", m.logs);
+        assert!(m.out.is_empty(), "no request");
+        // Another page and back: the filter stays.
+        m.open_page(NavPage::Shows, t);
+        m.open_page(NavPage::My, t);
+        m.sync_mix();
+        assert_eq!((m.list_filter, my_cards(&m).len()), (ListFilter::Disney, d.len()));
+        m.set_list_filter(ListFilter::Netflix, t);
+        assert_eq!(my_cards(&m), n.iter().map(|i| (ServiceId::Netflix, i.clone())).collect::<Vec<_>>());
+        m.set_list_filter(ListFilter::All, t);
+        assert_eq!(my_cards(&m), want);
+    }
+
+    /// REQ-MSV-073 (5): the filter by the keys: up to the filter, right, Enter.
+    #[test]
+    fn merged_my_list_filter_by_keys() {
+        let (mut m, _, t) = my_page();
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Filter(ListFilter::All)));
+        assert!(m.head_key(Dir::Right, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Filter(ListFilter::Netflix)));
+        m.set_list_filter(ListFilter::Netflix, t);
+        assert_eq!(m.list_filter, ListFilter::Netflix);
+        assert!(m.head_key(Dir::Down, t));
+        assert_eq!(m.home.head.focus, None);
+    }
+
+    /// REQ-MSV-073 (6), (7): one service: no filter. Split mode: the service switch.
+    #[test]
+    fn my_list_one_service_and_split() {
+        let srcs = both();
+        let t = Instant::now();
+        let mut one = Model::new(&[ServiceId::Netflix], t);
+        one.set_pages(ServiceId::Netflix, srcs[&ServiceId::Netflix].pages());
+        one.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        settle_all(&mut one, &srcs, t);
+        one.open_page(NavPage::My, t);
+        settle_all(&mut one, &srcs, t);
+        assert!(!one.filter_shown());
+        let (mut m, _, t) = my_page();
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        m.open_page(NavPage::My, t);
+        assert!(m.home.switch.is_some() && !m.filter_shown());
+    }
+
+    fn search_cards(m: &Model) -> Vec<(ServiceId, String)> {
+        m.search.shown().iter().flat_map(|g| g.results.iter().map(|(s, t)| (*s, t.id.clone()))).collect()
+    }
+
+    /// The merged search page with the results of both services for `term`.
+    fn merged_search(term: &str) -> (Model, Instant) {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        settle_all(&mut m, &both(), t);
+        m.open_search(t);
+        m.search.cols = 5;
+        m.search_edit(term.into(), t);
+        m.tick(t + DEBOUNCE);
+        let now = t + DEBOUNCE;
+        settle_all(&mut m, &both(), now);
+        m.search_sync();
+        (m, now)
+    }
+
+    /// REQ-MSV-074 (1)～(3): one list, 1:1; the filter keeps the service order and stays for
+    /// the next term; no request on a filter change.
+    #[test]
+    fn merged_search_interleaves_and_filters() {
+        let (mut m, t) = merged_search("海");
+        let (n, d) = (group_titles(&m, 0), group_titles(&m, 1));
+        assert!(n.len() >= 4 && d.len() >= 4, "{} {}", n.len(), d.len());
+        let shown = m.search.shown();
+        assert_eq!(shown.len(), 1, "one list, no group title");
+        assert!(shown[0].title.is_none());
+        let titles: Vec<String> = shown[0].results.iter().map(|(_, t)| t.title.clone()).collect();
+        assert_eq!((titles[0].clone(), titles[1].clone()), (n[0].clone(), d[0].clone()));
+        assert_eq!(titles.len(), n.len() + d.len());
+        drop(shown);
+        assert!(m.logs.iter().any(|l| *l == format!("[ui] merged list page=search filter=all items={}", n.len() + d.len())), "{:?}", m.logs);
+        m.out.clear();
+        m.set_list_filter(ListFilter::Netflix, t);
+        assert!(m.out.is_empty());
+        let only: Vec<String> = m.search.shown()[0].results.iter().map(|(_, t)| t.title.clone()).collect();
+        assert_eq!(only, n);
+        // Another term: the filter stays.
+        m.search_edit("海風".into(), t);
+        m.tick(t + DEBOUNCE * 2);
+        settle_all(&mut m, &both(), t + DEBOUNCE * 2);
+        m.search_sync();
+        assert_eq!(m.list_filter, ListFilter::Netflix);
+        assert!(search_cards(&m).iter().all(|c| c.0 == ServiceId::Netflix));
+    }
+
+    /// REQ-MSV-074 (4): a service that fails: the list has the other service's cards, the
+    /// failed one has its note. A slow service fills in after the shown cards.
+    #[test]
+    fn merged_search_failed_and_slow_service() {
+        let (mut m, t) = searched("海");
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        let srcs = both();
+        // Netflix answers first (more than 1 s before Disney+): its cards stay in place.
+        let (job, pgen) = m.out.remove(0);
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        let first = search_cards(&m);
+        assert!(!first.is_empty() && first.iter().all(|c| c.0 == ServiceId::Netflix));
+        m.search.since = Some(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        m.search_sync();
+        let (job, pgen) = m.out.remove(0);
+        let reply = run_job(srcs[&ServiceId::Disney].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        let all = search_cards(&m);
+        assert_eq!(&all[..first.len()], &first[..], "the shown cards keep their place");
+        assert!(all.len() > first.len());
+        // A failed Disney+ search: a note, and the Netflix cards.
+        let (mut m, t) = searched("海");
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        let (job, pgen) = m.out.remove(0);
+        let reply = run_job(srcs[&ServiceId::Netflix].as_ref(), &job);
+        m.apply(Done { job, pgen, reply }, t);
+        let (job, pgen) = m.out.remove(0);
+        m.apply(Done { job, pgen, reply: Reply::Search(Err(CatalogError::Network)) }, t);
+        let shown = m.search.shown();
+        assert_eq!(shown.len(), 2);
+        assert!(matches!(shown[0].load, Load::Failed(_)) && shown[0].service == ServiceId::Disney && shown[0].results.is_empty());
+        assert!(shown[1].results.iter().all(|(s, _)| *s == ServiceId::Netflix) && !shown[1].results.is_empty());
+    }
+
+    /// Keys of the search page: Down from the field to the filter, right, Enter, Down to the
+    /// results; Up from the first row to the filter.
+    #[test]
+    fn merged_search_filter_keys() {
+        let (mut m, t) = merged_search("海");
+        m.search_move(Dir::Down, t);
+        assert_eq!(m.search.filter_focus, Some(ListFilter::All));
+        m.search_move(Dir::Right, t);
+        m.enter(t);
+        assert_eq!(m.list_filter, ListFilter::Netflix);
+        m.search_move(Dir::Down, t);
+        assert_eq!((m.search.filter_focus, m.search.focus), (None, Some((0, 0))));
+        m.search_move(Dir::Up, t);
+        assert_eq!((m.search.filter_focus, m.search.focus), (Some(ListFilter::Netflix), None));
+        m.search_move(Dir::Up, t);
+        assert_eq!((m.search.filter_focus, m.search.focus), (None, None), "the field");
+        // Split mode: no filter, the groups as before.
+        m.set_view_mode(crate::browse_settings::ViewMode::Split);
+        m.search_sync();
+        assert!(!m.search.filter_shown() && m.search.shown().len() == 2);
     }
 }

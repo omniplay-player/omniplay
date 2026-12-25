@@ -120,9 +120,12 @@ pub struct Config {
     /// the next episode button and countdown. None: a movie, or not known (`play`, `test-*`).
     pub episodes: Option<crate::player_next::Episodes>,
     /// The intro `(start, end)` in seconds that the service itself gives (Netflix: the manifest's
-    /// `skip_credits`, UX-SKIP-NF). None: none known. `Player::set_intro` takes it; the browse
+    /// `skip_credits`, UX-SKIP-NF). None: none known. `Player::set_skips` takes it; the browse
     /// window prefers the catalog's own.
     pub intro: Option<(u32, u32)>,
+    /// The recap `(start, end)` in seconds (Netflix: the manifest's `recap`, UX-SKIP-RECAP-NF).
+    /// None: none known. `Player::set_skips` takes it with `intro`.
+    pub recap: Option<(u32, u32)>,
 }
 
 /// `Config::exit_on_error`: the error message stays this long, then the window closes.
@@ -184,7 +187,7 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: crate::app_window::viewport(cfg.title.clone()),
+        viewport: crate::app_window::viewport(cfg.title.clone(), None),
         wgpu_options,
         ..Default::default()
     };
@@ -395,7 +398,7 @@ pub struct Player {
     pub(crate) layout_log: bool,
     /// The loading screen of the start goes on until the first frame (`set_loading`,
     /// REQ-UX-070).
-    start_loading: bool,
+    pub(crate) start_loading: bool,
     pub(crate) last_layout: String,
     /// `NFVIEW_UI_LAYOUT=1`: the last `[ui] layout video` line (DEF-SEEK-SHRINK).
     video_layout: String,
@@ -446,8 +449,10 @@ pub struct Player {
     /// The choice carried from the episode before (`carry_tracks`, REQ-PLAY-063), until the
     /// subtitle track is picked.
     carry: Option<crate::player_next::NextTracks>,
-    /// The "跳過片頭" button (`set_intro`, UX-SKIP).
+    /// The "跳過片頭" button (`set_skips`, UX-SKIP).
     pub(crate) skip: crate::player_skip::SkipState,
+    /// How the button was pressed (`Enter` or `click`), for the log of the later seek.
+    pub(crate) skip_via: &'static str,
     /// The right-click menu of the video (UX-CONTEXT-MENU-PLAYER, REQ-UX-076).
     pub(crate) ctxmenu: crate::context_menu::Host<()>,
     /// `close_at_end`: a trailer (UX-TRAILER-BTN) closes at its end, back to the details page.
@@ -542,6 +547,7 @@ impl Player {
             post_play: None,
             carry: None,
             skip: Default::default(),
+            skip_via: "",
             ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
             close_at_end: false,
         };
@@ -2207,7 +2213,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: crate::app_window::viewport(first.cfg.title.clone()),
+        viewport: crate::app_window::viewport(first.cfg.title.clone(), None),
         wgpu_options,
         ..Default::default()
     };
@@ -2225,9 +2231,9 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             let ai = rs.adapter.get_info();
             eprintln!("[ui] GPU: {} ({:?}, {:?})", ai.name, ai.device_type, ai.backend);
             subs_render::install_fonts(&cc.egui_ctx);
-            let intro = first.cfg.intro;
+            let (intro, recap) = (first.cfg.intro, first.cfg.recap);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
-            p.set_intro(intro);
+            p.set_skips(intro, recap);
             p.enable_retry(since);
             p.enable_reopen();
             p.report = first.report;
@@ -2366,9 +2372,9 @@ impl Retrying {
                     return;
                 }
                 eprintln!("[play] playing after retry (attempt {}) start_ms={ms}", self.attempt);
-                let intro = st.cfg.intro;
+                let (intro, recap) = (st.cfg.intro, st.cfg.recap);
                 let mut p = Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, false);
-                p.set_intro(intro);
+                p.set_skips(intro, recap);
                 p.set_loading();
                 p.resume_script(script);
                 p.enable_retry(since);

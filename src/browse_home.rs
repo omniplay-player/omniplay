@@ -81,6 +81,8 @@ pub enum Nav {
     Profile,
     /// The 瀏覽 menu: the items that do not fit (UX-NAV-BAR2, `bar_layout`).
     Browse,
+    /// The YouTube pages (Y-UI, REQ-YT-060): plain text, after the pages of the services.
+    YouTube,
 }
 
 impl Nav {
@@ -106,6 +108,7 @@ impl Nav {
             Nav::Search => "搜尋 /",
             Nav::Profile => "設定檔 P",
             Nav::Browse => "瀏覽",
+            Nav::YouTube => "YouTube",
         }
     }
 
@@ -118,6 +121,7 @@ impl Nav {
             Nav::Search => "search",
             Nav::Profile => "profile",
             Nav::Browse => "browse",
+            Nav::YouTube => "youtube",
         }
     }
 
@@ -239,6 +243,10 @@ impl BbButton {
 pub enum Focus {
     Nav(Nav),
     Billboard(BbButton),
+    /// An item of the service switch of the page (UX-NAV-SVC-SWITCH, `browse_switch`).
+    Switch(ServiceId),
+    /// An item of the filter of the merged list of 我的清單 (UX-MERGED-LIST, `merge::ListFilter`).
+    Filter(crate::merge::ListFilter),
 }
 
 /// The billboard and the focus above the rows (part of `HomeState`).
@@ -355,19 +363,47 @@ impl Model {
         // The bar of an expired section (UX-RELOGIN-VISIBLE): Up from the first row of the
         // section goes to its button; from the button Down goes back, Up goes on above.
         if let Some(s) = self.home.head.bar {
+            // A section without rows (expired, no cache) has the bar as its only line: the focus
+            // stays on the last row of the section above, and Up goes back to it.
+            let alone = self.rows_of(s).is_empty();
             match dir {
-                Dir::Down => {
+                Dir::Down if !alone => {
                     self.home.head.bar = None;
                     self.ensure_visible();
                     self.log(now, format!("focus bar-relogin={} off", s.name()));
                     return true;
                 }
-                Dir::Left | Dir::Right => return true,
+                Dir::Up if alone => {
+                    self.home.head.bar = None;
+                    self.ensure_visible();
+                    self.log(now, format!("focus bar-relogin={} off", s.name()));
+                    return true;
+                }
                 Dir::Up => {
                     self.home.head.bar = None;
                     return false;
                 }
+                _ => return true,
             }
+        }
+        // Down from the last row of a section to the bar of the next section when it has no
+        // rows (expired, no cache): else the bar is below the last row and the keys never reach
+        // it (UX-RELOGIN-VISIBLE, qa (a)).
+        if dir == Dir::Down
+            && self.home.head.focus.is_none()
+            && let Some(rs) = self.home.rows.get(self.home.focus)
+            && self.rows_of(rs.service).end == self.home.focus + 1
+            && let Some(i) = self.home.sections.iter().position(|x| x.service == rs.service)
+            && let Some(next) = self.home.sections.get(i + 1)
+            && next.expired.is_some()
+            && self.rows_of(next.service).is_empty()
+        {
+            let s = next.service;
+            self.home.head.bar = Some(s);
+            // The bar is the last line of the page: scroll to the end.
+            self.scroll_to(f32::MAX);
+            self.log(now, format!("focus bar-relogin={}", s.name()));
+            return true;
         }
         if dir == Dir::Up
             && self.home.head.focus.is_none()
@@ -387,8 +423,10 @@ impl Model {
         let bb = !buttons.is_empty();
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
         let bar = self.bar_layout().shown;
+        // The service switch of the page, between the top bar and the billboard.
+        let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.list_filter)));
         let next = match (self.home.head.focus, dir) {
-            (None, Dir::Up) if self.home.focus == 0 => first(bb).or(Some(Focus::Nav(bar[0]))),
+            (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
             (Some(Focus::Nav(n)), Dir::Left | Dir::Right) => {
                 // An item that went into the menu (the window got narrower): from 瀏覽.
@@ -397,10 +435,16 @@ impl Model {
                 Some(Focus::Nav(bar[i]))
             }
             (Some(Focus::Nav(n)), Dir::Up) => Some(Focus::Nav(n)),
-            (Some(Focus::Nav(_)), Dir::Down) => first(bb),
+            (Some(Focus::Nav(_)), Dir::Down) => switch.or(first(bb)),
+            (Some(Focus::Switch(s)), Dir::Left | Dir::Right) => self.switch_neighbour(s, dir).map(Focus::Switch).or(switch),
+            (Some(Focus::Switch(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Switch(_)), Dir::Down) => first(bb),
+            (Some(Focus::Filter(f)), Dir::Left | Dir::Right) => Some(Focus::Filter(f.neighbour(dir == Dir::Right))),
+            (Some(Focus::Filter(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Filter(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Right) => buttons.last().map(|b| Focus::Billboard(*b)),
-            (Some(Focus::Billboard(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
+            (Some(Focus::Billboard(_)), Dir::Up) => switch.or(Some(Focus::Nav(bar[0]))),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
         self.home.head.focus = next;
@@ -413,6 +457,8 @@ impl Model {
         match next {
             Some(Focus::Nav(n)) => self.log(now, format!("focus bar={}", n.name())),
             Some(Focus::Billboard(b)) => self.log(now, format!("focus billboard={}", b.name())),
+            Some(Focus::Switch(s)) => self.log(now, format!("focus switch={}", s.name())),
+            Some(Focus::Filter(f)) => self.log(now, format!("focus filter={}", f.name())),
             None => self.log_focus(now),
         }
         true
@@ -452,6 +498,7 @@ impl Model {
         self.log(now, format!("card {} id={}", b.name(), item.id));
         match b {
             CardHit::MyList => self.list_press(service, &item, "card", now),
+            CardHit::Thumb => self.thumb_press(service, &item, "card", now),
             CardHit::Play | CardHit::Picture => self.open_then_play(service, item, true, "card", now),
             CardHit::Info | CardHit::Open => self.open_then_play(service, item, false, "card", now),
         }
@@ -548,6 +595,11 @@ impl Model {
     /// has notifications (UX-NOTIFY).
     pub fn bar_items(&self) -> Vec<Nav> {
         let mut items = Nav::items(&self.nav_pages());
+        // YouTube is a page of its own, never a section of the home (REQ-YT-060): before 搜尋.
+        if self.nav.yt.is_some() {
+            let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
+            items.insert(at, Nav::YouTube);
+        }
         if self.notify_shown() {
             let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
             items.insert(at, Nav::Notify);
@@ -623,6 +675,7 @@ impl Model {
     /// its first visible tile.
     pub fn row_page(&mut self, i: usize, right: bool, now: Instant) {
         let vis = self.home.vis_cols.max(1);
+        self.fix_mixed(i);
         let Some(r) = self.home.rows.get_mut(i) else { return };
         let Some(left) = page_left(r.left, vis, r.row.items.len(), right) else {
             // At the last loaded card: the arrow shows while the service has more (REQ-BRW-013).
@@ -665,6 +718,8 @@ pub struct BarView {
     /// The bell has a dot (a notification is not read), and its list is open (UX-NOTIFY).
     pub notify_unread: bool,
     pub notify_open: bool,
+    /// The YouTube pages are shown (`NavState::youtube_on`): the home view items are not.
+    pub youtube: bool,
 }
 
 /// A click in the top bar.
@@ -700,8 +755,9 @@ pub fn bar_page(stack: &[PageKind]) -> PageKind {
 /// The top bar item `n` is the page shown.
 fn nav_active(n: Nav, v: &BarView) -> bool {
     match (n, v.page) {
-        (Nav::Home, PageKind::Home) => v.tab.is_none(),
-        (Nav::Page(k), PageKind::Home) => v.tab == Some(k),
+        (Nav::YouTube, _) => v.youtube,
+        (Nav::Home, PageKind::Home) => v.tab.is_none() && !v.youtube,
+        (Nav::Page(k), PageKind::Home) => v.tab == Some(k) && !v.youtube,
         (Nav::Search, PageKind::Search) => true,
         // 瀏覽 while the page shown is in its menu.
         (Nav::Browse, _) => v.layout.menu.iter().any(|m| nav_active(*m, v)),
@@ -944,6 +1000,105 @@ pub fn draw_rank(p: &egui::Painter, tile: Rect, n: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// 讚 (UX-RATING-NF, REQ-UX-008)
+
+/// Text of the 讚 button while the title is not rated, and the text drawn in it.
+pub const THUMB_UP_TEXT: &str = "讚";
+/// Text of the 讚 button while the title is rated 讚.
+pub const THUMB_DONE_TEXT: &str = "已按讚";
+
+/// 讚 state of the browse window (`Model::thumbs`).
+#[derive(Default)]
+pub struct Thumbs {
+    /// The services whose `Source::thumb_supported` is true (set at the start).
+    pub supported: BTreeSet<ServiceId>,
+    /// Changes sent and not answered yet, with the time of the press.
+    pub busy: HashMap<TitleKey, Instant>,
+    /// Whether a title is rated 讚, as the last `DetailModal` or the last answer said. A title
+    /// that is not here is not rated.
+    pub up: HashMap<TitleKey, bool>,
+}
+
+/// The state of the 讚 button of a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThumbButton {
+    pub up: bool,
+    /// A change was sent: the button waits for the reply.
+    pub busy: bool,
+}
+
+impl ThumbButton {
+    /// The text of the button: 已按讚 while rated, else 讚.
+    pub fn label(self) -> &'static str {
+        if self.up { THUMB_DONE_TEXT } else { THUMB_UP_TEXT }
+    }
+}
+
+impl Model {
+    /// The 讚 button of `key`. None: the service has no rating (no button).
+    pub fn thumb_button(&self, key: &TitleKey) -> Option<ThumbButton> {
+        if !self.thumbs.supported.contains(&key.service) {
+            return None;
+        }
+        Some(ThumbButton { up: self.thumbs.up.get(key).copied().unwrap_or(false), busy: self.thumbs.busy.contains_key(key) })
+    }
+
+    /// Keep the rating a `DetailModal` or a card read (`rating`: `thumbRating`). Not while a change
+    /// of the title is in flight (its answer sets it). None: nothing.
+    pub(crate) fn thumb_seen(&mut self, key: &TitleKey, up: Option<bool>) {
+        if let Some(up) = up.filter(|_| !self.thumbs.busy.contains_key(key)) {
+            self.thumbs.up.insert(key.clone(), up);
+        }
+    }
+
+    /// A press of the 讚 button of `item` (`via`: `details` or `card`): rate it 讚, or take the
+    /// rating back when it is rated. One request; none while one for the title is in flight.
+    pub fn thumb_press(&mut self, service: ServiceId, item: &TitleRef, via: &str, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let Some(b) = self.thumb_button(&key) else {
+            self.log(now, format!("thumb press id={} via={via}: no rating", item.id));
+            return;
+        };
+        if b.busy {
+            self.log(now, format!("thumb press id={} via={via}: busy", item.id));
+            return;
+        }
+        let up = !b.up;
+        self.thumbs.busy.insert(key, now);
+        self.log(now, format!("thumb send id={} up={up} via={via}", item.id));
+        self.send(Job::Thumb { service, item: item.clone(), up }, false);
+    }
+
+    /// The 讚 button of the details page pressed (click).
+    pub(crate) fn details_thumb_press(&mut self, now: Instant) {
+        let Some((service, item)) = self.details.as_ref().map(|d| (d.key.service, d.item.clone())) else { return };
+        self.thumb_press(service, &item, "details", now);
+    }
+
+    /// The reply of a `Job::Thumb`: on success the button shows what the answer says, else one
+    /// line of error at the bottom and the button as before.
+    pub(crate) fn thumb_done(&mut self, service: ServiceId, item: TitleRef, up: bool, r: Res<bool>, now: Instant) {
+        let key = TitleKey::new(service, item.id.clone());
+        let ms = self.thumbs.busy.remove(&key).map_or(0, |t| now.saturating_duration_since(t).as_millis());
+        match r {
+            Ok(is_up) => {
+                self.log(now, format!("thumb done id={} up={up} rated={is_up} ms={ms}", item.id));
+                self.thumbs.up.insert(key, is_up);
+            }
+            Err(e) => {
+                self.log(now, format!("error thumb id={} up={up} ms={ms} ({e})", item.id));
+                if matches!(e, CatalogError::NotLoggedIn(_)) {
+                    self.mark_expired(service, "thumb", now);
+                    self.notice = Some(("讚沒有更新：登入已失效".to_string(), now));
+                } else {
+                    self.notice = Some((format!("讚沒有更新：{e}"), now));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // My list (UX-MYLIST, REQ-UX-007)
 
 /// Text of the 我的清單 button while the title is not in the list.
@@ -1136,7 +1291,7 @@ impl Model {
                 let row = Row { rank, id: RowId { generation, list_id: format!("mylist-{}", service.name()) }, context: LIST_CONTEXT.into(), name: NavPage::My.label().into(), length: 1, items: vec![item.clone()] };
                 let anchor = self.anchor();
                 let had = !self.home.rows.is_empty();
-                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false });
+                self.home.rows.insert(at, RowState { service, row, next: None, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() });
                 if had && self.home.focus >= at {
                     self.home.focus += 1;
                 }
@@ -1178,6 +1333,53 @@ pub fn progress_rect(tile: Rect) -> Rect {
     Rect::from_min_size(Pos2::new(tile.center().x - w / 2.0, tile.bottom() - PROGRESS_BOTTOM - PROGRESS_H), Vec2::new(w, PROGRESS_H))
 }
 
+/// What a home card shows for its title (UX-CARD-ART, REQ-UX-063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardTitle {
+    /// Nothing: the picture has the title on it (Netflix, lead decision 176 point 4).
+    None,
+    /// The title's own logo over the bottom of the picture.
+    Logo,
+    /// The title as text in the interface font: no logo (or no picture at all).
+    Text,
+}
+
+impl CardTitle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CardTitle::None => "none",
+            CardTitle::Logo => "logo",
+            CardTitle::Text => "text",
+        }
+    }
+}
+
+/// The title of a card (REQ-UX-063): Netflix with a picture shows none, any other service shows
+/// the logo over the picture, and the text where there is no logo. A card without a picture
+/// shows its logo or its text on the grey box. Never both a logo and text.
+pub fn card_title(service: ServiceId, has_picture: bool, has_logo: bool) -> CardTitle {
+    match (service == ServiceId::Netflix && has_picture, has_logo) {
+        (true, _) => CardTitle::None,
+        (false, true) => CardTitle::Logo,
+        (false, false) => CardTitle::Text,
+    }
+}
+
+/// Where the title logo of a card goes: over the bottom of picture `card`, left aligned, at most
+/// `LOGO_W` of the card wide and `LOGO_H` of it high, the aspect ratio `w:h` of the picture
+/// kept (nothing cropped). `above`: the bottom of the space is this y (the top of the progress
+/// bar); None: `LOGO_PAD` of the card height from the bottom.
+pub const LOGO_W: f32 = 0.6;
+pub const LOGO_H: f32 = 0.3;
+pub const LOGO_PAD: f32 = 0.06;
+pub fn logo_rect(card: Rect, w: f32, h: f32, above: Option<f32>) -> Rect {
+    let pad = card.height() * LOGO_PAD;
+    let bottom = above.map_or(card.bottom() - pad, |y| y - pad / 2.0);
+    let k = (card.width() * LOGO_W / w.max(1.0)).min(card.height() * LOGO_H / h.max(1.0));
+    let size = Vec2::new(w * k, h * k);
+    Rect::from_min_size(Pos2::new(card.left() + pad, bottom - size.y), size)
+}
+
 /// The progress bar `r` with `f` (0 to 1) watched: grey track, white watched part, square ends.
 pub fn draw_progress(p: &egui::Painter, r: Rect, f: f32) {
     p.rect_filled(r, 0.0, TRACK);
@@ -1195,6 +1397,8 @@ pub fn rounded_image(p: &egui::Painter, tex: egui::TextureId, r: Rect, radius: i
 pub enum CardHit {
     Play,
     MyList,
+    /// 讚 (UX-RATING-NF).
+    Thumb,
     Info,
     /// A click on the card outside the buttons and the picture: as a click on the tile (the
     /// details page).
@@ -1208,6 +1412,7 @@ impl CardHit {
         match self {
             CardHit::Play => "play",
             CardHit::MyList => "mylist",
+            CardHit::Thumb => "thumb",
             CardHit::Info => "info",
             CardHit::Open => "open",
             CardHit::Picture => "picture",
@@ -1328,6 +1533,8 @@ pub struct CardView {
     pub progress: Option<(f32, String)>,
     /// The 我的清單 button (UX-MYLIST). None: the service has no my list, no button.
     pub list: Option<ListButton>,
+    /// The 讚 button (UX-RATING-NF). None: the service has no rating, no button.
+    pub thumb: Option<ThumbButton>,
     /// The button with the keyboard focus (`Tab`, REQ-UX-051).
     pub focus: Option<CardHit>,
 }
@@ -1340,8 +1547,17 @@ impl CardView {
 }
 
 /// The buttons of the open card, in `Tab` order: 我的清單 only with `list` (UX-MYLIST).
-pub fn card_buttons(list: bool) -> Vec<CardHit> {
-    if list { vec![CardHit::Play, CardHit::MyList, CardHit::Info] } else { vec![CardHit::Play, CardHit::Info] }
+/// 讚 only with `thumb` (UX-RATING-NF), after 我的清單.
+pub fn card_buttons(list: bool, thumb: bool) -> Vec<CardHit> {
+    let mut v = vec![CardHit::Play];
+    if list {
+        v.push(CardHit::MyList);
+    }
+    if thumb {
+        v.push(CardHit::Thumb);
+    }
+    v.push(CardHit::Info);
+    v
 }
 
 /// `Tab` on the open card: the next button of `buttons` after `focus` (`back`: the one before),
@@ -1421,6 +1637,9 @@ pub struct CardMeta {
     /// The title has a quality mark ("高畫質").
     pub hd: bool,
     pub genres: Vec<String>,
+    /// The title is rated 讚 (`DetailModal::thumb_rating`). None: not read (the service has no
+    /// rating, or the answer has none).
+    pub thumb: Option<bool>,
 }
 
 impl CardMeta {
@@ -1433,6 +1652,7 @@ impl CardMeta {
             runtime_s: d.runtime_s,
             hd: d.extra.quality.is_some(),
             genres: d.extra.genres.clone(),
+            thumb: None,
         }
     }
 
@@ -1446,7 +1666,7 @@ impl CardMeta {
             Some("Movie") => Kind::Movie,
             _ => Kind::Unknown,
         };
-        CardMeta { kind, maturity: f.maturity, seasons: f.kind_text, runtime_s: f.runtime_s, hd: f.quality.is_some(), genres: m.traits.clone() }
+        CardMeta { kind, maturity: f.maturity, seasons: f.kind_text, runtime_s: f.runtime_s, hd: f.quality.is_some(), genres: m.traits.clone(), thumb: m.thumb_rating.as_deref().map(|r| r == crate::catalog::THUMB_UP) }
     }
 }
 
@@ -1567,11 +1787,11 @@ pub fn card_line_tops(pic_bottom: f32, episode_line: bool) -> (f32, f32, f32) {
 /// The buttons of the full card `whole` whose picture ends at `pic_bottom` (REQ-STY-005): play
 /// (34) then 我的清單 (38) from the left, `CARD_BTN_GAP` apart, centred on one line; 更多資訊 (38)
 /// at the right end.
-pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardHit, Rect)> {
+pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool, thumb: bool) -> Vec<(CardHit, Rect)> {
     let top = pic_bottom + CARD_PAD;
     let cy = top + CARD_BTN / 2.0;
     let mut x = whole.left() + CARD_PAD;
-    card_buttons(list)
+    card_buttons(list, thumb)
         .into_iter()
         .map(|b| {
             let r = match b {
@@ -1595,10 +1815,14 @@ pub fn card_button_rects(whole: Rect, pic_bottom: f32, list: bool) -> Vec<(CardH
 /// `full`: None, a card that shrinks: only drawn, no click and no hover. `Some(false)`, the card
 /// grows: it takes the press and the release (the same id all along), but no hover look; the
 /// caller judges the click by the `t` of the frame it is released in (`card_live`).
-fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Option<ListButton>, focused: bool, full: Option<bool>) -> bool {
+fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, (list, thumb): (Option<ListButton>, Option<ThumbButton>), focused: bool, full: Option<bool>) -> bool {
     let resp = full.is_some().then(|| ui.interact(r, id, Sense::click()));
     let full = full == Some(true);
     let resp = match (resp, list.filter(|_| hit == CardHit::MyList && full)) {
+        (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
+        (resp, _) => resp,
+    };
+    let resp = match (resp, thumb.filter(|_| hit == CardHit::Thumb && full)) {
         (Some(resp), Some(b)) => Some(resp.on_hover_text(b.label())),
         (resp, _) => resp,
     };
@@ -1616,7 +1840,11 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
         p.circle_stroke(c, rad - 1.0, Stroke::new(2.0, if hovered { Color32::WHITE } else { CARD_BTN_RING }));
         CARD_BTN_ICON
     };
-    let ink = if list.is_some_and(|b| b.busy) { CARD_BTN_RING } else { ink };
+    let busy = match hit {
+        CardHit::Thumb => thumb.is_some_and(|b| b.busy),
+        _ => list.is_some_and(|b| b.busy),
+    };
+    let ink = if busy { CARD_BTN_RING } else { ink };
     let s = Stroke::new(2.0, ink);
     // The icon in the button less its padding (38 − 2 × 8).
     let d = (CARD_BTN / 2.0 - CARD_BTN_PAD) * 0.7;
@@ -1628,6 +1856,15 @@ fn card_button(ui: &mut egui::Ui, r: Rect, hit: CardHit, id: egui::Id, list: Opt
         CardHit::MyList if list.is_some_and(|b| b.in_list) => {
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x - d * 0.25, c.y + d * 0.7)], s);
             p.line_segment([Pos2::new(c.x - d * 0.25, c.y + d * 0.7), Pos2::new(c.x + d, c.y - d * 0.7)], s);
+        }
+        CardHit::Thumb => {
+            // 讚 as text in the ring; a filled disc under it once rated (UX-RATING-NF).
+            let up = thumb.is_some_and(|b| b.up);
+            if up {
+                p.circle_filled(c, rad - 3.0, CARD_BTN_ICON);
+            }
+            let color = if up { CARD_BTN_BG } else { ink };
+            p.text(c, egui::Align2::CENTER_CENTER, THUMB_UP_TEXT, FontId::proportional(d * 1.5), color);
         }
         CardHit::MyList => {
             p.line_segment([Pos2::new(c.x - d, c.y), Pos2::new(c.x + d, c.y)], s);
@@ -1692,8 +1929,8 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
         let mut body = ui.new_child(egui::UiBuilder::new().max_rect(frame));
         body.set_clip_rect(frame.intersect(area));
         body.multiply_opacity(alpha);
-        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some()) {
-            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), v.list, full && v.focus == Some(b), live.then_some(full)) && full {
+        for (b, r) in card_button_rects(frame, pic.bottom(), v.list.is_some(), v.thumb.is_some()) {
+            if card_button(&mut body, r, b, egui::Id::unique(("home-card-btn", b.name(), live)), (v.list, v.thumb), full && v.focus == Some(b), live.then_some(full)) && full {
                 hit = Some(b);
             }
             if full {
@@ -1762,6 +1999,386 @@ pub fn draw_card(ctx: &egui::Context, area: Rect, h: &Hover, v: &CardView, t: f3
     (frame, alpha, hit, rects)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Merged rows of the merged home (UX-MERGED-HOME, REQ-MSV-071, 072; design: `docs/design/UX-MERGED-HOME.md`)
+//
+// `HomeState::rows` always holds, as before, the rows the services gave: the loaders, the replies
+// and the progress updates work on them. In the merged home the rows of one kind of both services
+// (`MERGED`) are taken out and 1 merged row takes the place of the first of them (`Model::mix`).
+// Before anything changes rows, the merged rows go back (`Model::unmix`); after it they are made
+// again from the rows (`Model::sync_mix`). No request is added.
+
+/// The merged rows: name, `context` of the Netflix row, `context` of the Disney+ row (REQ-MSV-072
+/// table, `docs/requirements/multi-service.md` 13.1). Rows are found by `context`, not by name.
+const MERGED: &[(&str, &str, &str)] = &[("繼續觀看", "continueWatching", "continueWatching"), ("熱門", "trendingNow", "featured"), ("新上架", "newRelease", "newMovies")];
+
+/// The merged list of the 我的清單 page (UX-MERGED-LIST, REQ-MSV-073): the first row of each
+/// service (`*`: any `context`; the page is the list).
+const MERGED_MY: &[(&str, &str, &str)] = &[("我的清單", "*", "*")];
+
+/// How long the cards of a merged row show before they stay in place for the cards that come later.
+pub(crate) const MIX_GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Font size of the plain source name on a card of a merged row.
+const FONT_SOURCE_TAG: f32 = 11.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// A row of the services as it was: its place among them.
+    Src(usize),
+    /// A merged row made from the rows `a` (Netflix) and `b` (Disney+).
+    Mixed { name: &'static str, a: Option<usize>, b: Option<usize> },
+}
+
+impl Slot {
+    /// The place of the first row this slot stands for.
+    fn first(self) -> usize {
+        match self {
+            Slot::Src(i) => i,
+            Slot::Mixed { a, b, .. } => a.or(b).unwrap_or(0),
+        }
+    }
+
+    fn has(self, o: usize) -> bool {
+        match self {
+            Slot::Src(i) => i == o,
+            Slot::Mixed { a, b, .. } => a == Some(o) || b == Some(o),
+        }
+    }
+}
+
+struct Mix {
+    /// What each row of `HomeState::rows` is.
+    slots: Vec<Slot>,
+    /// The rows of the services that went into merged rows, with their place.
+    parked: Vec<(usize, RowState)>,
+}
+
+/// What a merged row keeps when it goes back and comes again: its place, its cards (so the shown
+/// ones stay where they are) and the card of its column.
+struct Memo {
+    col: usize,
+    left: usize,
+    order: Vec<(ServiceId, String)>,
+    card: Option<(ServiceId, String)>,
+}
+
+#[derive(Default)]
+pub struct MixState {
+    cur: Option<Mix>,
+    memo: HashMap<&'static str, Memo>,
+    /// The play history is read again (a play ended): the "continue watching" row is sorted anew.
+    pub resort: bool,
+    /// The last `merged row` line of each row (a line only when it changes).
+    logged: HashMap<&'static str, (usize, usize, usize, usize)>,
+    /// When each merged row first showed. The cards that showed longer than `MIX_GRACE` stay in
+    /// place when more come (REQ-MSV-072); before that, the cards of a service that comes a
+    /// moment later are interleaved as if both came together (REQ-MSV-072 (1)).
+    pub since: HashMap<&'static str, Instant>,
+    /// Tests: the history file. None: `play_history::path()`.
+    pub history: Option<std::path::PathBuf>,
+    /// The last `merged list` line of the 我的清單 page (a line only when it changes).
+    list_logged: Option<(crate::merge::ListFilter, usize)>,
+}
+
+impl MixState {
+    /// Row `ri` of `HomeState::rows` is a merged row.
+    pub fn is_mixed(&self, ri: usize) -> bool {
+        self.cur.as_ref().is_some_and(|m| matches!(m.slots.get(ri), Some(Slot::Mixed { .. })))
+    }
+}
+
+/// The cards of a merged row, in order (pure; `prev`: the order shown before).
+/// - `a`: the cards of Netflix, `b`: of Disney+. Each service keeps its own order.
+/// - "Continue watching" (`cw`): the cards in the play history first, newest play first, then the
+///   others 1:1 (`merge::interleave`, REQ-MSV-071). A service that comes later puts its cards in
+///   by the same rule. Else the shown cards stay where they are and the new ones follow,
+///   interleaved (`merge::append_interleaved`, REQ-MSV-072).
+///
+/// Returns the cards and the number of cards at the front that the history sorted.
+fn merge_cards(cw: bool, a: Vec<(ServiceId, TitleRef)>, b: Vec<(ServiceId, TitleRef)>, prev: &[(ServiceId, String)], at: &dyn Fn(ServiceId, &str) -> Option<u64>, resort: bool) -> (Vec<(ServiceId, TitleRef)>, usize) {
+    let services: BTreeSet<ServiceId> = a.iter().chain(&b).map(|c| c.0).collect();
+    let stable = !prev.is_empty() && (!cw || (!resort && services.iter().all(|s| prev.iter().any(|p| p.0 == *s))));
+    let cards = if stable {
+        let mut pool: Vec<(ServiceId, TitleRef)> = a.into_iter().chain(b).collect();
+        let mut out = Vec::with_capacity(pool.len());
+        for (s, id) in prev {
+            if let Some(p) = pool.iter().position(|(ps, t)| ps == s && t.id == *id) {
+                out.push(pool.remove(p));
+            }
+        }
+        let (na, nb): (Vec<_>, Vec<_>) = pool.into_iter().partition(|c| c.0 == ServiceId::Netflix);
+        crate::merge::append_interleaved(&mut out, na, nb);
+        out
+    } else if cw {
+        let (mut seen, rest): (Vec<_>, Vec<_>) = a.into_iter().chain(b).partition(|c| at(c.0, &c.1.id).is_some());
+        // The sort is stable: the same time keeps Netflix first.
+        seen.sort_by_key(|c| std::cmp::Reverse(at(c.0, &c.1.id)));
+        let (ra, rb): (Vec<_>, Vec<_>) = rest.into_iter().partition(|c| c.0 == ServiceId::Netflix);
+        let mut out = seen;
+        out.extend(crate::merge::interleave(ra, rb));
+        out
+    } else {
+        crate::merge::interleave(a, b)
+    };
+    let local = if cw { cards.iter().take_while(|c| at(c.0, &c.1.id).is_some()).count() } else { 0 };
+    (cards, local)
+}
+
+impl Model {
+    /// Row `ri` is a merged row (UX-MERGED-HOME).
+    pub fn mixed_row(&self, ri: usize) -> bool {
+        self.home.mix.is_mixed(ri)
+    }
+
+    /// Rows of `service` went into merged rows: the section has no row of its own left.
+    pub(crate) fn mixed_service(&self, service: ServiceId) -> bool {
+        self.home.mix.cur.as_ref().is_some_and(|m| m.parked.iter().any(|(_, r)| r.service == service))
+    }
+
+    /// The user did something on row `ri` (keys, Enter, click, arrow): if it is a merged row, its
+    /// cards stay in place from now on, without the wait of `MIX_GRACE`.
+    pub(crate) fn fix_mixed(&mut self, ri: usize) {
+        let Some(Slot::Mixed { name, .. }) = self.home.mix.cur.as_ref().and_then(|m| m.slots.get(ri).copied()) else { return };
+        let old = Instant::now().checked_sub(MIX_GRACE).unwrap_or_else(Instant::now);
+        let since = self.home.mix.since.entry(name).or_insert(old);
+        *since = (*since).min(old);
+    }
+
+    /// A play ended: the "continue watching" row reads the play history again (REQ-MSV-071).
+    pub fn replay_sort(&mut self) {
+        self.home.mix.resort = true;
+        self.unmix();
+    }
+
+    /// What `mix` merges on the page shown, and the filter of its cards (all but on the 我的清單
+    /// page).
+    fn mix_table(&self) -> (&'static [(&'static str, &'static str, &'static str)], crate::merge::ListFilter) {
+        match self.nav.tab {
+            None => (MERGED, crate::merge::ListFilter::All),
+            Some(NavPage::My) => (MERGED_MY, self.list_filter),
+            Some(_) => (&[], crate::merge::ListFilter::All),
+        }
+    }
+
+    /// The filter of the merged list is drawn on the page shown: the merged 我的清單 page.
+    pub fn filter_shown(&self) -> bool {
+        self.page() == PageKind::Home && self.nav.tab == Some(NavPage::My) && self.merged_home() && !self.home.rows.is_empty()
+    }
+
+    /// Show only the cards of `filter` on the merged lists (REQ-MSV-073, 074). A view change:
+    /// no request. Kept for the run, shared by the 2 pages; never written to a file.
+    pub fn set_list_filter(&mut self, filter: crate::merge::ListFilter, now: Instant) {
+        if filter == self.list_filter {
+            return;
+        }
+        self.list_filter = filter;
+        self.log(now, format!("list filter={}", filter.name()));
+        if self.filter_shown() {
+            self.unmix();
+            // The cards come in the order of the services again, not by what showed before.
+            self.home.mix.memo.clear();
+            self.sync_mix();
+            self.home.focus = 0;
+            if let Some(r) = self.home.rows.get_mut(0) {
+                r.col = 0;
+                r.left = 0;
+            }
+            self.scroll_to(0.0);
+            self.home.head.focus = Some(Focus::Filter(filter));
+        }
+        if self.page() == PageKind::Search {
+            self.search.focus = None;
+            self.search.top = 0;
+            if self.search.filter_focus.is_some() {
+                self.search.filter_focus = Some(filter);
+            }
+        }
+        self.search_sync();
+    }
+
+    /// Make the merged rows when the merged home shows, take them back when it does not.
+    pub(crate) fn sync_mix(&mut self) {
+        self.search_sync();
+        let want = self.merged_home() && !self.home.rows.is_empty();
+        match (want, self.home.mix.cur.is_some()) {
+            (true, false) => self.mix(),
+            (false, true) => self.unmix(),
+            _ => {}
+        }
+    }
+
+    /// Put the rows of the services back in place of the merged rows. The focus and the first row
+    /// in view stay on the same rows.
+    pub(crate) fn unmix(&mut self) {
+        let Some(mix) = self.home.mix.cur.take() else { return };
+        if mix.slots.len() != self.home.rows.len() {
+            // The rows were replaced behind the merged rows (a new profile): nothing to give back.
+            return;
+        }
+        let anchor = self.anchor();
+        let (focus, top) = (self.home.focus, self.home.top);
+        let count = mix.slots.iter().filter(|s| matches!(s, Slot::Src(_))).count() + mix.parked.len();
+        let mut back: Vec<Option<RowState>> = (0..count).map(|_| None).collect();
+        for (slot, rs) in mix.slots.iter().zip(std::mem::take(&mut self.home.rows)) {
+            match *slot {
+                Slot::Src(o) => back[o] = Some(rs),
+                Slot::Mixed { name, .. } => {
+                    let card = rs.row.items.get(rs.col).map(|t| (rs.service_at(rs.col), t.id.clone()));
+                    let order = rs.row.items.iter().enumerate().map(|(i, t)| (rs.service_at(i), t.id.clone())).collect();
+                    self.home.mix.memo.insert(name, Memo { col: rs.col, left: rs.left, order, card });
+                }
+            }
+        }
+        for (o, rs) in mix.parked {
+            back[o] = Some(rs);
+        }
+        self.home.rows = back.into_iter().flatten().collect();
+        let last = self.home.rows.len().saturating_sub(1);
+        let to = |i: usize| mix.slots.get(i).map_or(i, |s| s.first()).min(last);
+        self.home.focus = to(focus);
+        self.home.top = to(top);
+        self.restore(anchor.map(|(r, off)| (to(r), off)));
+    }
+
+    /// Take the rows of `MERGED` out and put 1 merged row in place of the first of each kind
+    /// (the "continue watching" row at the top). The rows are kept for `unmix`.
+    fn mix(&mut self) {
+        if self.home.mix.cur.is_some() || self.home.rows.is_empty() {
+            return;
+        }
+        let anchor = self.anchor();
+        let (focus, top) = (self.home.focus, self.home.top);
+        let history = crate::play_history::load(&self.home.mix.history.clone().unwrap_or_else(crate::play_history::path));
+        let at = |s: ServiceId, id: &str| history.items.iter().find(|i| i.service == s.name() && i.title == id).map(|i| i.at);
+        let resort = std::mem::take(&mut self.home.mix.resort);
+        let vc = self.home.vis_cols.max(1);
+        let rows = std::mem::take(&mut self.home.rows);
+        // The first row of each service with the `context`; only that one is merged.
+        let find = |s: ServiceId, ctx: &str| rows.iter().position(|r| r.service == s && (ctx == "*" || r.row.context == ctx));
+        let (table, filter) = self.mix_table();
+        let mut built: Vec<(usize, Slot, RowState)> = Vec::new();
+        let mut lines = Vec::new();
+        let mut list_line = None;
+        for &(name, nf, ds) in table {
+            let (a, b) = (find(ServiceId::Netflix, nf), find(ServiceId::Disney, ds));
+            let Some(first) = a.or(b) else { continue };
+            // The filter of the list page leaves out the cards of the other service.
+            let shown = |o: Option<usize>| o.filter(|&o| filter.allows(rows[o].service));
+            let cards_of = |o: Option<usize>| shown(o).map_or_else(Vec::new, |o| rows[o].row.items.iter().enumerate().map(|(i, t)| (rows[o].service_at(i), t.clone())).collect::<Vec<_>>());
+            let memo = self.home.mix.memo.get(name);
+            let settled = self.home.mix.since.entry(name).or_insert_with(Instant::now).elapsed() >= MIX_GRACE;
+            let prev: &[(ServiceId, String)] = memo.filter(|_| settled).map_or(&[], |m| &m.order);
+            let (cards, local) = merge_cards(name == MERGED[0].0, cards_of(a), cards_of(b), prev, &at, resort);
+            let src = |o: Option<usize>| shown(o).map(|o| &rows[o]);
+            let length = src(a).map_or(0, |r| r.row.length) + src(b).map_or(0, |r| r.row.length);
+            let (n, d) = (cards.iter().filter(|c| c.0 == ServiceId::Netflix).count(), cards.iter().filter(|c| c.0 == ServiceId::Disney).count());
+            let any = |f: &dyn Fn(&RowState) -> bool| src(a).is_some_and(f) || src(b).is_some_and(f);
+            let col_at = memo.and_then(|m| m.card.as_ref()).and_then(|(s, id)| cards.iter().position(|c| c.0 == *s && c.1.id == *id));
+            let col = col_at.or(memo.map(|m| m.col)).unwrap_or(0).min(cards.len().saturating_sub(1));
+            let mut left = memo.map_or(0, |m| m.left).min(col);
+            if col >= left + vc {
+                left = col + 1 - vc;
+            }
+            let (svc, items): (Vec<ServiceId>, Vec<TitleRef>) = cards.into_iter().unzip();
+            let base = &rows[first];
+            let row = Row { rank: base.row.rank, id: RowId { generation: base.row.id.generation, list_id: format!("merged-{name}") }, context: base.row.context.clone(), name: name.to_string(), length: length.max(items.len()), items };
+            let next = (row.items.len() < row.length && any(&|r| r.next.is_some())).then_some(row.items.len() as u32);
+            let rs = RowState { service: base.service, row, next, loading: any(&|r| r.loading), failed: any(&|r| r.failed), col, left, asked: None, end_wait: false, svc };
+            lines.push((name, (n, d, local, rs.row.items.len())));
+            if self.nav.tab.is_some() {
+                list_line = Some((filter, rs.row.items.len()));
+            }
+            built.push((first, Slot::Mixed { name, a, b }, rs));
+        }
+        let mut display: Vec<(Slot, RowState)> = Vec::new();
+        let mut parked = Vec::new();
+        let slots: Vec<Slot> = built.iter().map(|b| b.1).collect();
+        let mut built: Vec<Option<(usize, Slot, RowState)>> = built.into_iter().map(Some).collect();
+        for (o, rs) in rows.into_iter().enumerate() {
+            match slots.iter().position(|s| s.has(o)) {
+                Some(k) => {
+                    parked.push((o, rs));
+                    if let Some((_, slot, mixed)) = built[k].take_if(|b| b.0 == o) {
+                        display.push((slot, mixed));
+                    }
+                }
+                None => display.push((Slot::Src(o), rs)),
+            }
+        }
+        // The "continue watching" row is the first row of the page when Netflix has one: the
+        // rows of Netflix are the first of the page, so the rows stay in order of service.
+        if let Some(i) = display.iter().position(|(s, _)| matches!(s, Slot::Mixed { name, a: Some(_), .. } if *name == MERGED[0].0)) {
+            let cw = display.remove(i);
+            display.insert(0, cw);
+        }
+        let (slots, rows): (Vec<Slot>, Vec<RowState>) = display.into_iter().unzip();
+        let last = slots.len().saturating_sub(1);
+        let to = |o: usize| slots.iter().position(|s| s.has(o)).unwrap_or(o).min(last);
+        let (focus, top, anchor) = (to(focus), to(top), anchor.map(|(r, off)| (to(r), off)));
+        self.home.rows = rows;
+        self.home.mix.cur = Some(Mix { slots, parked });
+        self.home.focus = focus;
+        self.home.top = top;
+        self.restore(anchor);
+        if let Some(sig) = list_line
+            && self.home.mix.list_logged.replace(sig) != Some(sig)
+        {
+            self.logs.push(format!("[ui] merged list page=my filter={} items={}", sig.0.name(), sig.1));
+        }
+        for (name, sig) in lines {
+            if self.home.mix.logged.insert(name, sig) != Some(sig) {
+                self.logs.push(format!("[ui] merged row name={name} netflix={} disney={} local={} cards={}", sig.0, sig.1, sig.2, sig.3));
+            }
+        }
+    }
+
+    /// The right end of merged row `i` came near (arrows, keys, drag): ask each service for the
+    /// next page of its own row, as when the rows are apart. The merged row grows when the
+    /// pages come (`apply`).
+    pub(crate) fn mixed_more(&mut self, i: usize, now: Instant) {
+        let vc = self.home.vis_cols.max(1);
+        let Some(Slot::Mixed { a, b, .. }) = self.home.mix.cur.as_ref().and_then(|m| m.slots.get(i).copied()) else { return };
+        let filter = self.mix_table().1;
+        let Some(r) = self.home.rows.get(i) else { return };
+        let retry = !r.failed;
+        if !crate::browse::prefetch(r.left, vc, r.row.items.len(), r.next.is_some(), r.loading || r.failed) {
+            return;
+        }
+        self.unmix();
+        for o in [a, b].into_iter().flatten() {
+            let Some(rs) = self.home.rows.get_mut(o) else { continue };
+            // The filter shows one service: no page is asked for the other.
+            if !filter.allows(rs.service) {
+                continue;
+            }
+            if retry {
+                rs.failed = false;
+            }
+            if rs.next.is_none() {
+                continue;
+            }
+            // The view of a merged row reaches its end: so does the source row.
+            rs.left = rs.row.items.len().saturating_sub(vc);
+            self.maybe_more(o, now);
+            if let Some(rs) = self.home.rows.get_mut(o) {
+                rs.left = 0;
+            }
+        }
+        self.sync_mix();
+    }
+}
+
+/// The plain source name on a card of a merged row: top left, in white on a dark chip. No logo, no
+/// brand colour (REQ-MSV-004).
+pub fn source_tag(p: &egui::Painter, tile: Rect, service: ServiceId) {
+    let g = p.layout_no_wrap(service.label().to_string(), FontId::proportional(FONT_SOURCE_TAG), Color32::WHITE);
+    let pad = Vec2::new(5.0, 2.0);
+    let r = Rect::from_min_size(tile.left_top() + Vec2::splat(6.0), g.size() + pad * 2.0);
+    p.rect_filled(r, 3.0, Color32::from_black_alpha(190));
+    p.galley(r.min + pad, g, Color32::WHITE);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1773,7 +2390,7 @@ mod tests {
         let tile = Rect::from_min_size(Pos2::new(282.0, 520.0), Vec2::new(234.0, 132.0));
         let (img, whole) = card_rects(tile, Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), 132.0);
         let (pic, frame, _) = card_frame(tile, img, whole, 0.6);
-        let play = card_button_rects(frame, pic.bottom(), true)[0].1;
+        let play = card_button_rects(frame, pic.bottom(), true, false)[0].1;
         // The play button, where it lies over the tile on the left, and the gap between 2 tiles.
         for p in [play.center(), Pos2::new(frame.left() + 2.0, play.center().y), Pos2::new(tile.left() - 4.0, tile.center().y)] {
             assert!(frame.contains(p), "{p:?} in {frame:?}");
@@ -1788,7 +2405,7 @@ mod tests {
         // The full card: its buttons and body; outside it, the page.
         let (pic, full, _) = card_frame(tile, img, whole, 1.0);
         assert_eq!(full, whole);
-        for (_, r) in card_button_rects(whole, pic.bottom(), true) {
+        for (_, r) in card_button_rects(whole, pic.bottom(), true, false) {
             assert_eq!(card_click(r.center(), whole, true), CardClick::Card);
         }
         assert_eq!(card_click(pic.center(), whole, true), CardClick::Card);
@@ -1822,7 +2439,7 @@ mod tests {
 
     /// A hover on a tile at `tile`, the card opened at `open` (DEF-DIALOG-SPEED tests).
     fn hover_at(tile: Rect, open: Option<Instant>) -> Hover {
-        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None };
+        let item = crate::catalog::TitleRef { id: "1".into(), kind: Kind::Movie, title: String::new(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
         Hover { row: 0, col: 1, service: ServiceId::Netflix, item, cw: false, tile, since: Instant::now(), open, full: false }
     }
 
@@ -1961,7 +2578,7 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
-        let view = |facts: CardLine| CardView { tex: None, title: "t".into(), facts, episode: Some("第 1 季第 3 集：集名".into()), episode_pending: false, progress: Some((0.4, "27 分鐘/64 分鐘".into())), list: None, focus: None };
+        let view = |facts: CardLine| CardView { tex: None, title: "t".into(), facts, episode: Some("第 1 季第 3 集：集名".into()), episode_pending: false, progress: Some((0.4, "27 分鐘/64 分鐘".into())), list: None, thumb: None, focus: None };
         let draw = |v: &CardView| {
             let ctx = egui::Context::default();
             let mut got = None;
@@ -2007,7 +2624,7 @@ mod tests {
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
         let draw = |facts: CardLine| {
-            let v = CardView { tex: None, title: "t".into(), facts, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+            let v = CardView { tex: None, title: "t".into(), facts, episode: None, episode_pending: false, progress: None, list: None, thumb: None, focus: None };
             let ctx = egui::Context::default();
             let mut got = None;
             let mut out = None;
@@ -2048,10 +2665,10 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let tile = Rect::from_min_size(Pos2::new(283.4, 486.0), Vec2::new(227.4, 127.9));
         let h = hover_at(tile, Some(Instant::now()));
-        let v = CardView { tex: None, title: "t".into(), facts: CardLine { kind: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, focus: None };
+        let v = CardView { tex: None, title: "t".into(), facts: CardLine { kind: "電影".into(), ..Default::default() }, episode: None, episode_pending: false, progress: None, list: None, thumb: None, focus: None };
         let (img, whole) = card_rects(tile, area, card_info_h(area.width()));
         let (pic, _, _) = card_frame(tile, img, whole, 0.9);
-        let buttons = card_button_rects(whole, img.bottom(), false);
+        let buttons = card_button_rects(whole, img.bottom(), false, false);
         let p = at(pic, &buttons);
         let button = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let ctx = egui::Context::default();
@@ -2113,6 +2730,7 @@ mod tests {
             episode_pending,
             progress: Some((0.3, minutes_text(600, 3540))),
             list: None,
+            thumb: None,
             focus: None,
         };
         let y = |v: &CardView| card_line_tops(500.0, v.episode_line()).2;
@@ -2350,6 +2968,7 @@ mod tests {
                 reserve: 0.0,
                 notify_unread: false,
                 notify_open: false,
+                youtube: false,
             };
             let mut items = Vec::new();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
@@ -2794,7 +3413,7 @@ mod tests {
     /// item without data is left out; without the details (being read, failed) the text of before.
     #[test]
     fn card_line_parts() {
-        let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect() };
+        let meta = |kind, maturity: Option<&str>, seasons: Option<&str>, runtime_s, genres: &[&str]| CardMeta { kind, maturity: maturity.map(str::to_string), seasons: seasons.map(str::to_string), runtime_s, hd: false, genres: genres.iter().map(|g| g.to_string()).collect(), thumb: None };
         let line = |kind, runtime_s, m: Option<&CardMeta>| card_line_text(&card_line(ServiceId::Netflix, kind, runtime_s, m));
         // Full data: kind, rating, seasons on line 1; the genres on line 2.
         let show = meta(Kind::Show, Some("13+"), Some("2 季"), None, &["劇情", "冒險"]);
@@ -2824,7 +3443,7 @@ mod tests {
     /// UX-KIND-LABEL-NF: a Netflix show says "節目", a Netflix movie "電影", a Disney+ show "影集".
     #[test]
     fn kind_word_per_service() {
-        let show = CardMeta { kind: Kind::Show, maturity: None, seasons: Some("2 季".into()), runtime_s: None, hd: false, genres: vec![] };
+        let show = CardMeta { kind: Kind::Show, maturity: None, seasons: Some("2 季".into()), runtime_s: None, hd: false, genres: vec![], thumb: None };
         assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Show, None, Some(&show))), "節目　2 季");
         assert_eq!(card_line_text(&card_line(ServiceId::Netflix, Kind::Movie, Some(5400), None)), "電影　1 小時 30 分鐘");
         assert_eq!(card_line_text(&card_line(ServiceId::Disney, Kind::Show, None, Some(&show))), "影集　2 季");
@@ -2870,13 +3489,70 @@ mod tests {
             let (_, whole) = card_rects(Rect::from_min_size(Pos2::new(l, 200.0), t), area, info);
             assert!((whole.left() - l).abs() < 1e-3);
             // Buttons: play 34, the others 38, 8 apart, one centre line.
-            let b = card_button_rects(whole, whole.top() + whole.width() * 9.0 / 16.0, true);
+            let b = card_button_rects(whole, whole.top() + whole.width() * 9.0 / 16.0, true, false);
             assert_eq!(b.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [CardHit::Play, CardHit::MyList, CardHit::Info]);
             assert_eq!((b[0].1.width(), b[1].1.width(), b[2].1.width()), (34.0, 38.0, 38.0));
             assert!((b[1].1.left() - b[0].1.right() - 8.0).abs() < 1e-3);
             assert!((b[0].1.center().y - b[2].1.center().y).abs() < 1e-3);
             assert!(whole.contains_rect(b[2].1));
         }
+    }
+
+    // ---- 讚 (UX-RATING-NF) ----
+
+    /// REQ-UX-008: press 讚 on a card, the button says 已按讚 after the reply; press again, it says 讚.
+    /// One request each; a press while one is in flight sends nothing; the fake keeps the state
+    /// (its card read says so); a failed press leaves the button and shows one line.
+    #[test]
+    fn thumb_press_and_back() {
+        let f = fake();
+        let (mut m, t) = ready(&f);
+        assert!(f.thumb_supported());
+        m.thumbs.supported.insert(ServiceId::Netflix);
+        let item = not_listed(&m);
+        let key = TitleKey::new(ServiceId::Netflix, item.id.clone());
+        let b = m.thumb_button(&key).unwrap();
+        assert_eq!((b, b.label()), (ThumbButton { up: false, busy: false }, "讚"));
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Thumb { up: true, .. }, _)]), "{:?}", m.out);
+        assert!(m.thumb_button(&key).unwrap().busy);
+        m.thumb_press(ServiceId::Netflix, &item, "card", t);
+        assert_eq!(m.out.len(), 1);
+        assert!(logged(&m, &format!("thumb press id={} via=card: busy", item.id)));
+        settle(&mut m, &f, t);
+        let b = m.thumb_button(&key).unwrap();
+        assert_eq!((b, b.label()), (ThumbButton { up: true, busy: false }, "已按讚"));
+        assert!(logged(&m, &format!("thumb done id={} up=true rated=true", item.id)));
+        assert!(f.card_modal(&item.id).unwrap().unwrap().thumb_rating.as_deref() == Some("THUMBS_UP"));
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        assert!(matches!(m.out.as_slice(), [(Job::Thumb { up: false, .. }, _)]));
+        settle(&mut m, &f, t);
+        assert_eq!(m.thumb_button(&key).unwrap().label(), "讚");
+        // A failure: the button as before, one line.
+        let mut bad = fake();
+        bad.fail = vec![crate::browse::FakeFail { op: "thumb".into(), from: std::time::Duration::ZERO, to: std::time::Duration::from_secs(3600) }];
+        m.card_press(ServiceId::Netflix, item.clone(), CardHit::Thumb, t);
+        settle(&mut m, &bad, t);
+        assert_eq!(m.thumb_button(&key).unwrap(), ThumbButton { up: false, busy: false });
+        assert!(m.notice.as_ref().is_some_and(|(s, _)| s.starts_with("讚沒有更新")), "{:?}", m.notice);
+        // The rating a read says is kept, not while a change is in flight.
+        m.thumb_seen(&key, Some(true));
+        assert!(m.thumb_button(&key).unwrap().up);
+        m.thumbs.busy.insert(key.clone(), t);
+        m.thumb_seen(&key, Some(false));
+        assert!(m.thumb_button(&key).unwrap().up);
+    }
+
+    /// UX-RATING-NF: no 讚 button for a service without a rating (Disney+).
+    #[test]
+    fn thumb_not_for_disney() {
+        let ds = FakeSource::load_disney(&fixtures()).unwrap().unwrap();
+        assert!(!ds.thumb_supported());
+        assert_eq!(ds.set_thumb("1", true), Err(crate::catalog::CatalogError::Api(crate::service::THUMB_UNSUPPORTED.into())));
+        let m = Model::new(&[ServiceId::Disney], Instant::now());
+        assert!(m.thumb_button(&TitleKey::new(ServiceId::Disney, String::from("1"))).is_none());
+        assert_eq!(card_buttons(true, true), [CardHit::Play, CardHit::MyList, CardHit::Thumb, CardHit::Info]);
+        assert_eq!(card_buttons(false, false), [CardHit::Play, CardHit::Info]);
     }
 
     // ---- my list (UX-MYLIST) ----
@@ -3030,7 +3706,7 @@ mod tests {
         m.list_press(ServiceId::Netflix, &item, "card", t);
         assert!(m.out.is_empty());
         assert!(logged(&m, "no my list"));
-        assert_eq!(card_buttons(false), [CardHit::Play, CardHit::Info]);
+        assert_eq!(card_buttons(false, false), [CardHit::Play, CardHit::Info]);
         // The real catalogs: the default methods, no request.
         let site = crate::msl::Site {
             esn: String::new(),
@@ -3066,7 +3742,7 @@ mod tests {
     /// REQ-UX-051: `Tab` order of the card buttons, both ways, round.
     #[test]
     fn card_tab_order() {
-        let all = card_buttons(true);
+        let all = card_buttons(true, false);
         assert_eq!(all, [CardHit::Play, CardHit::MyList, CardHit::Info]);
         let mut f = None;
         let mut seen = Vec::new();
@@ -3077,8 +3753,39 @@ mod tests {
         assert_eq!(seen, [CardHit::Play, CardHit::MyList, CardHit::Info, CardHit::Play]);
         assert_eq!(card_tab(&all, None, true), Some(CardHit::Info));
         assert_eq!(card_tab(&all, Some(CardHit::Play), true), Some(CardHit::Info));
-        assert_eq!(card_tab(&card_buttons(false), Some(CardHit::Play), false), Some(CardHit::Info));
+        assert_eq!(card_tab(&card_buttons(false, false), Some(CardHit::Play), false), Some(CardHit::Info));
         assert_eq!(card_tab(&[], None, false), None);
     }
 
+    /// UX-CARD-ART (REQ-UX-063): Netflix with a picture shows no title on the card; the other
+    /// services show the logo, else the text; no picture: logo or text. Never a logo and text.
+    #[test]
+    fn card_title_rules() {
+        use CardTitle::{Logo, None as No, Text};
+        assert_eq!(card_title(ServiceId::Netflix, true, false), No);
+        assert_eq!(card_title(ServiceId::Netflix, true, true), No, "Netflix ignores a logo");
+        assert_eq!(card_title(ServiceId::Netflix, false, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, true, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, true, false), Text);
+        assert_eq!(card_title(ServiceId::Disney, false, true), Logo);
+        assert_eq!(card_title(ServiceId::Disney, false, false), Text);
+    }
+
+    /// The logo keeps its aspect ratio, stays in the card, is left aligned in the lower part and
+    /// sits above the progress bar when there is one.
+    #[test]
+    fn logo_rect_in_card() {
+        let card = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(320.0, 180.0));
+        for (w, h) in [(600.0, 160.0), (200.0, 200.0), (100.0, 400.0)] {
+            let r = logo_rect(card, w, h, None);
+            assert!(card.contains_rect(r), "{r:?}");
+            assert!(((r.width() / r.height()) / (w / h) - 1.0).abs() < 1e-4, "{r:?}");
+            assert!(r.width() <= card.width() * LOGO_W + 0.01 && r.height() <= card.height() * LOGO_H + 0.01);
+            assert!((card.bottom() - r.bottom() - card.height() * LOGO_PAD).abs() < 0.01);
+            assert!(r.left() < card.center().x);
+        }
+        let bar = progress_rect(card);
+        let r = logo_rect(card, 600.0, 160.0, Some(bar.top()));
+        assert!(r.bottom() < bar.top() && card.contains_rect(r), "{r:?} {bar:?}");
+    }
 }

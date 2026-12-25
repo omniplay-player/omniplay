@@ -67,6 +67,15 @@ lead 保留的工作：
 3. Windows 專屬的後續任務（`X1-*`），win-lead 可以自己寫 issue 內文，再請 pm 登錄。技術上有疑問時問 lead。
 4. PR 照常用 `tools/issue.py pr <N> --notify platform`。
 
+### 3.3 UI 示意稿（決定 198，使用者要求，2026-12-25）
+
+1. UI 示意稿（mockup）的任務不派給一般的 swe 或 design。coordinator 在本機開 1 個專用的 designer tab（`design-N`，worktree 照 design 的規則）。
+2. designer 在 tab 內用 `/frontend-design:frontend-design` skill 做示意稿。
+3. 多個版本時，版本之間要有版面上的實質差異，不能只換配色。每版附 1 句取捨說明。
+4. 頁面有確認表單（skill `mockup-confirm`），用 `mockup-confirm open <稿.html>` 開啟。做完後 designer 直接用 `xdg-open` 開給使用者。
+5. 不用任何服務的商標、標誌、品牌配色與專用字型。
+6. 示意稿只有文件，不佔 cargo 名額。使用者送出表單後，designer 照常開 PR，結果交 sa 寫 REQ。
+
 ## 4. 審查與合併（platform）
 
 1. swe、design 開 PR 時用 `--notify platform`，不再通知 lead。
@@ -74,11 +83,27 @@ lead 保留的工作：
    - 和 main 有衝突：退回作者合併 main，不開審查。
    - CI 還沒過：等 CI，不開審查。
 3. CI 過、沒有衝突時，platform 開審查 tab（cwd 是主 tree）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
-4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再開審查。高風險的條件：改到登入與換新（`src/*auth*`、`src/*login*`）、CDM、license、MSL、播放的加密路徑、`tools/nflease.py`、`tools/hooks/`。
+4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再開審查。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
+   - 登入與換新：檔名含 `auth`、`login`。
+   - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
+   - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
+   - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
+   - 工具：`tools/nflease.py`、`tools/hooks/`。
+   - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
-6. 判定 PASS 且在目標任務行：platform 直接合併（`tools/issue.py merge`）。release 分支的修正照 pm 的計畫 pick。
+6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
 7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
+
+### 4.0 待審佇列與審查名額（決定 202）
+
+1. 待審佇列的正本是 GitHub。待審的 PR：開啟中、不是 draft、和 main 沒有衝突。
+   - 另外 2 個條件：head 的 CI 全部通過，這個 head 還沒有判定。
+   - 通知只是提醒。platform 沒收到通知也要審。
+2. `tools/pr_queue.py list` 列出待審的 PR，`watch` 有新項目時 prompt platform，`claim` 在 PR 加 `review:<名額>` 標籤防止重複審查。工具合併前，platform 每次收到 prompt 時先用 `gh pr list --state open` 自己比對。
+3. 審查名額 4 個：`review`、`review-2`、`review-3`、`review-4`。platform 是唯一的分派者，照佇列順序把下一個 PR 給空的名額。不依線別分配。
+4. 高風險 PR 沒有 `wt/lead-build/r<PR>.md` 時先請 lead 寫，佇列照常往下派其他 PR。
+5. 審查只讀 diff、看 PR 的 CI，不在本機跑 cargo。
 
 ### 4.1 合併 main 後的重審
 
@@ -115,7 +140,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
    - `cargo check`、`cargo clippy`。
    - 自己改的模組的單一測試（`cargo test <名稱>`，debug）。
    - 要執行程式看畫面時，才做 debug build（`tools/headless.sh`）。
-   - 不在本機跑完整的 `cargo test --release` 與 release build。PR 內文貼 CI 的 run 連結與各 job 結果，代替本機輸出。
+   - 不在本機跑完整的 `cargo test --release` 與 release build。PR 內文不用貼 CI 的連結與結果（決定 191 補充）：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡。內文沒有 CI 連結不算 FAIL。
 3. review 引用 CI 結果，不在本機重跑。
 4. platform 合併：
    - PR head 已含最新 main，且這個 head 的 CI 通過：直接合併。
@@ -132,6 +157,13 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
    - 不下載 CDM，不連任何串流服務，不放需要帳號的測試。
    - log 與 artifact 不可以有 cookie、token、ESN、license 資料。
 8. `cargo fmt --check` 暫不加：現在有 5323 處格式差異，一次格式化會讓所有開著的分支衝突。等 lead 另定時機。
+
+### 4.5 合併加速（決定 192）
+
+1. 不用 GitHub auto-merge 與 branch protection（理由見決定 192）。
+2. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審（#632 驗收 3）。其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。
+3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
+4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
 
 ## 5. tab 的生命週期
 
@@ -176,6 +208,10 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
    - `gh pr list`
    - 自己的 KICKOFF 檔
 3. lead 的 `wt/lead-build/restart-tabs.sh` 改由 coordinator 依 `tasks/inflight.md` 維護。
+4. 看門狗（決定 205）：`tools/patrol.py --act` 由 systemd user timer 每 5 分鐘執行。條件成立而且負責的 pane 閒置時，prompt 那個角色。表與存活檢查見 `wt/lead-build/td-autoflow-watchdog.md` 第 3、4 節。
+   - 看門狗合併前：coordinator 收到常駐角色的 idle 事件時，照同一張表手動檢查 1 次。
+   - 看門狗通知 lead 的停滯告警，lead 處理不了時才通知使用者。
+5. session 重啟後：看門狗發現 swe 的 issue 是 `status:in-progress` 而 pane 閒置時，prompt 它接續。常駐角色由看門狗表上的條件叫醒。
 
 ## 8. 工具任務
 
@@ -184,3 +220,25 @@ TD-AUTOFLOW-TOOLS（角色 `py`，lead 寫技術段落）：
 1. `tools/rereview.py <PR>`：算出舊 head 與新 head 的 range-diff，分成「只有 main」與「有作者改動」2 種，印出摘要。
 2. `tools/nflease.py grant --self`：只給本機的 qa。coordinator 可以代發 home 的票（`--machine home`）。程式檢查第 6.1 節的 2 個條件：沒有其他持有者、30 分鐘以內。發出時寫 log，通知 lead。
 3. `tools/issue.py pr` 的 `--notify` 預設改成 platform。
+
+## 9. 機器（決定 194，2026-12-24 使用者改成只用 home）
+
+使用者指示：遠端工作維持在 home。mxl 與 x1 先不用，不派工、不裝工具。登入資料與租約規則照舊。
+
+| 機器 | 做什麼 | 不做什麼 | 名額 | 誰派 |
+|---|---|---|---|---|
+| 本機（本機線） | 常駐角色；Linux 專屬的工作：Widevine CDM、Wayland、PipeWire、Linux 播放與驗收、Disney+ 播放修正、需要 Linux 帳號實測的項目 | — | cargo 2、py 另計 2 | coordinator |
+| home（home 線） | Windows 線全部；跨平台的工作：UI（design-N）、合併模式、資料解析、py 工具、文件、CI workflow | 不 build linux-gnu | 4，保持用滿 | win-lead |
+| winni（Windows，別人的電腦） | 只做 Windows 版驗收：安裝 CI 產出的 zip、`--fake`、租約下的實機播放 | 不裝 cargo、claude 或其他開發工具；可用記憶體少於 4 GB 時不執行 | — | win-lead |
+
+1. **mxl、x1：** 不使用。mxl 上 coordinator 先前裝的 rustup 與 clone 留著不動，不再派工、不再安裝。要恢復使用時由使用者決定，lead 再寫分工。
+2. **佇列：** `tasks/queue-local.md` 不用「機器」欄的 `mxl`。可以在 home 做的項目照決定 189 排進 `tasks/queue-home.md`。
+3. **winni 與 home 的時段：** 17:00～22:00 有人用，開視窗或播放前確認前景閒置 5 分鐘以上（第 6.1 節第 6 點）。winni 只在驗收時才用。
+4. **home 名額用滿：** queue-home 的 `ready` 少於 4 項時，pm 把跨平台的任務排進 queue-home（決定 195 起新任務直接分流）。跨平台是指不需要 Linux 的 CDM、Wayland、PipeWire，也不需要帳號的任務：UI（design-N，例如 UX-MERGED-*）、py、文件、CI workflow。win-lead 的名額一空就從 queue-home 補，不等通知。
+5. **home 播 Netflix 時：** 只停會和播放搶 GPU 或開視窗的工作（headless 截圖、其他播放、GPU 測試）。不開視窗的工作（編輯、`cargo check`、build、單元測試）照常跑，build 用低優先權（PowerShell `Start-Process -Priority BelowNormal` 或等同的做法）。不要整個 swe 都停。
+6. **2 條線並行（決定 195）：** 本機線與 home 線同時開工，各自用滿名額。
+   - 佇列：本機線用 `tasks/queue-local.md`，home 線用 `tasks/queue-home.md`。pm 依「需不需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）」分流新任務。需要的進本機線，其他進 home 線。
+   - 每條線的 `ready` 不少於名額數（本機 cargo 2 加 py 2，home 4）。
+   - 同一個檔案不給 2 條線同時改。pm 分流時在佇列的「主要檔案」欄寫出主要檔案（例如 `src/browse.rs`），有線在改的檔案，另一條線的任務排在後面，或改用決定 186 從前一個的分支開工。
+   - 一條線因為租約、審查或實機時段卡住時，另一條線照常跑，不互等。
+   - 本機線沒有 Linux 專屬的 `ready` 時，可以拿 home 線的跨平台任務，條件是主要檔案沒有 home 線在改。home 線保留 Windows 項目與 home 已經開工的任務。

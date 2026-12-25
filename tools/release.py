@@ -9,9 +9,15 @@ Usage (run from anywhere; operates on the main tree that contains this file):
   release.py pick X.Y.Z <sha>...         cherry-pick -x -m 1 main merges onto the line
   release.py revert X.Y.Z <sha>...       revert commits on the line (exclusion after cut)
   release.py rc X.Y.Z                    build + test on the line; PASS -> tag vX.Y.Z-rc.N, install, report
-  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged;
+  release.py promote X.Y.Z [--check]     final tag on the latest rc commit when every task is judged and CI built the
+                                         Windows exe and zip for that commit (attached with SHA256SUMS; rc has none);
                                          links ~/.local/bin/omniplay to it.
                                          Tasks: the X.Y.Z row of the version table in next.md (else the rc report)
+  release.py publish X.Y.Z [<commit>]    continuous release (decision 203): tag vX.Y.Z on main, no line, no rc.
+                                         <commit> (default main tip) must be the tip of main with all CI checks green;
+                                         X.Y.Z must be greater than every v* final tag. Sets Cargo.toml version,
+                                         commits it to main, tags, pushes main and the tag, attaches the Linux tarball
+                                         (and the Windows files when CI already has them). Run by platform-merge only.
   release.py abandon X.Y.Z <reason>      give up a line without a final (a newer line ships its tasks);
                                          recorded in docs/releases/abandoned.md, promote skips it
 
@@ -36,10 +42,13 @@ gtk-update-icon-cache or update-desktop-database exists. A build without these f
 """
 import os
 import re
+import hashlib
+import json
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -67,8 +76,8 @@ TASK = re.compile(r"Merge branch '([A-Za-z0-9][A-Za-z0-9_.-]*)'")
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
-def git(*a, cwd=ROOT, check=True):
-    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, **UTF8)
+def git(*a, cwd=None, check=True):
+    r = subprocess.run(["git", *a], cwd=cwd or ROOT, capture_output=True, **UTF8)
     if check and r.returncode != 0:
         die(f"git {' '.join(a)}: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -215,6 +224,37 @@ def changelog_section(tag):
     return m.group(1).strip() if m else None
 
 
+def set_version(tree, v, who="release.py"):
+    """Write `version = "<v>"` into Cargo.toml of `tree`, refresh Cargo.lock (cargo update -w) and commit
+    both. Does nothing when the tree has no Cargo.toml or already has the version. Return True when it committed."""
+    toml = tree / "Cargo.toml"
+    if not toml.is_file():
+        return False
+    text = toml.read_text(encoding="utf-8")
+    new, n = re.subn(r'(?m)^version = "[^"]*"', f'version = "{v}"', text, count=1)
+    if n == 0:
+        die(f"{tilde(toml)} has no version line")
+    if new == text:
+        return False
+    toml.write_text(new, encoding="utf-8")
+    r = subprocess.run(["cargo", "update", "-w", "--offline"], cwd=tree, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        git("checkout", "--", "Cargo.toml", cwd=tree)
+        die(f"cargo update -w failed in {tilde(tree)}: {tilde_text(r.stderr.strip())}")
+    files = ["Cargo.toml"] + (["Cargo.lock"] if (tree / "Cargo.lock").is_file() else [])
+    git("add", "--", *files, cwd=tree)
+    git("commit", "-q", "-m", f"{who}: version {v}", "--", *files, cwd=tree)
+    print(f"  version {v} committed in {tilde(tree)}")
+    return True
+
+
+def binary_version(binary):
+    """Version printed by `omniplay --version` ("omniplay X.Y.Z (<commit>)"), or None."""
+    r = subprocess.run([str(binary), "--version"], capture_output=True, **UTF8)
+    parts = r.stdout.split()
+    return parts[1] if r.returncode == 0 and len(parts) >= 2 else None
+
+
 def run(cmd, cwd, log):
     """Run cmd, append its output to log line by line; every line goes through tilde_text()
     (the log is committed to the public repo)."""
@@ -235,11 +275,13 @@ def publish(*refs):
     git("push", "-q", "origin", *refs)
 
 
-def gh_release(tag, notes, asset, prerelease):
+def gh_release(tag, notes, assets, prerelease):
     if not PUBLISH:
         print(f"  (RELEASE_PUBLISH=0: no GitHub Release for {tag})")
         return
-    cmd = ["gh", "release", "create", tag, str(asset), "--title", tag, "--notes", notes, "--verify-tag"]
+    if not isinstance(assets, (list, tuple)):
+        assets = [assets]
+    cmd = ["gh", "release", "create", tag, *map(str, assets), "--title", tag, "--notes", notes, "--verify-tag"]
     if prerelease:
         cmd.append("--prerelease")
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, **UTF8)
@@ -282,6 +324,11 @@ def cmd_cut(a):
         for sha in task_merges("main", task):
             git("revert", "--no-edit", "-m", "1", sha, cwd=p)
             print(f"  revert {task} {sha[:9]} (排除)")
+    set_version(p, v, "release")
+    x, y, _ = map(int, v.split("."))
+    if git("branch", "--show-current") != "main":
+        die("main tree is not on main; cannot commit the next -dev version")
+    set_version(ROOT, f"{x}.{y + 1}.0-dev", "release")
     print(f"RELEASE CUT v{v} at main {main[:9]}; worktree {tilde(p)}")
     print(f"  tasks: {' '.join(t for t in tasks_in(b, base) if t not in excluded) or '-'}")
 
@@ -334,6 +381,8 @@ def cmd_rc(a):
     if f"v{v}" in tags():
         die(f"v{v} is already final")
     p = worktree(v, b)
+    if not v.endswith(".0"):
+        set_version(p, v, "release")   # a fix version X.Y.Z (Z > 0): Cargo.toml follows the tag
     head = git("rev-parse", "HEAD", cwd=p)
     prev = rcs(v)
     if prev and git("rev-parse", f"{prev[-1]}^{{commit}}") == head:
@@ -354,6 +403,9 @@ def cmd_rc(a):
             f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
             f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n", encoding="utf-8")
         die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(fail)}")
+    got = binary_version(p / "target/release" / BIN) if (p / "Cargo.toml").is_file() else v
+    if got != v:
+        die(f"{BIN} --version prints {got!r}, tag {tag} needs {v!r}; no tag made (fix Cargo.toml version on {b})")
     dest = install(tag, p / "target/release")
     links = link(dest, "-rc")
     install_desktop(lambda rel: (p / rel).read_bytes())
@@ -484,6 +536,81 @@ def rc_dir(rc):
     die(f"rc {rc} is not installed in {tilde(INSTALL)}")
 
 
+def tag_triggered(commit):
+    """True when build.yml at `commit` runs on a push of v* tags (on: push: tags). A commit that
+    predates it never gets a CI artifact, and `gh workflow run --ref <tag>` cannot help."""
+    r = subprocess.run(["git", "show", f"{commit}:.github/workflows/build.yml"], cwd=ROOT, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        return False
+    lines = [l.split("#")[0].rstrip() for l in r.stdout.splitlines()]
+
+    def indent(l):
+        return len(l) - len(l.lstrip())
+
+    def block(name, start, end, base):
+        """Range of the lines under key `name` (indent >= base) inside lines[start:end]."""
+        for i in range(start, end):
+            if lines[i].strip().startswith(name + ":") and indent(lines[i]) >= base:
+                k = i + 1
+                while k < end and (not lines[k].strip() or indent(lines[k]) > indent(lines[i])):
+                    k += 1
+                return i, k
+        return None
+    top = block("on", 0, len(lines), 0)
+    if not top or indent(lines[top[0]]) != 0:
+        return False
+    push = block("push", top[0] + 1, top[1], 1)
+    if not push:
+        return False
+    body = "\n".join(lines[push[0] + 1:push[1]])
+    return re.search(r"^\s*tags:", body, re.M) is not None and re.search(r"""['"]?v\*['"]?""", body) is not None
+
+
+def windows_assets(v, commit, out):
+    """Fetch the Windows exe and zip built by CI for `commit`; write omniplay-windows-<v>.exe/.zip
+    and SHA256SUMS into `out`. Return (file paths, problems). Only downloads (X1-WIN-RELEASE-EXE).
+    A commit whose build.yml has no v* tag trigger gets no Windows files (TD-RELEASE-WIN-LEGACY)."""
+    if not tag_triggered(commit):
+        print(f"windows assets skipped: v{v} predates tag-triggered CI")
+        return [], []
+    fix = f"fix: gh workflow run build.yml --ref v{v}-rc.N (rc tag), wait for success, run promote again"
+    names = [f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
+    if not PUBLISH:
+        return [out / n for n in names] + [out / "SHA256SUMS"], []
+
+    def gh(*a):
+        return subprocess.run(["gh", *a], cwd=ROOT, capture_output=True, **UTF8)
+    r = gh("run", "list", "--commit", commit, "--workflow", "build.yml", "--status", "success",
+           "--json", "databaseId,headSha", "--limit", "10")
+    try:
+        runs = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        runs = None
+    if runs is None:
+        return [], [f"gh run list failed (exit {r.returncode}); {fix}"]
+    if not runs:
+        return [], [f"no successful build.yml run for commit {commit[:9]}; {fix}"]
+    bad = [x for x in runs if x.get("headSha") != commit]
+    if bad:
+        return [], [f"CI run {bad[0].get('databaseId')} is for {str(bad[0].get('headSha'))[:9]}, tag commit is {commit[:9]}"]
+    run_id = str(runs[0]["databaseId"])
+    dl = out / "dl"
+    dl.mkdir(parents=True, exist_ok=True)
+    r = gh("run", "download", run_id, "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-D", str(dl))
+    if r.returncode != 0:
+        return [], [f"artifact download from run {run_id} failed (expired after 7 days?); {fix}"]
+    exe = dl / "omniplay-windows" / "omniplay.exe"
+    zips = list((dl / "omniplay-windows-zip").glob("*.zip"))
+    if not exe.is_file() or len(zips) != 1:
+        return [], [f"run {run_id}: expected omniplay.exe and 1 zip in the artifacts; {fix}"]
+    files = [out / names[0], out / names[1]]
+    shutil.copy2(exe, files[0])
+    shutil.copy2(zips[0], files[1])
+    sums = out / "SHA256SUMS"
+    sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files), encoding="utf-8")
+    return files + [sums], []
+
+
 def tarball(tag, dest):
     out = dest.parent / f"omniplay-{tag}-x86_64-linux.tar.gz"
     with tarfile.open(out, "w:gz") as t:
@@ -543,28 +670,122 @@ def cmd_promote(a):
             waits.append(f"{t} qa report has no **版本：** {rc}")
     if not changelog_section(f"v{v}"):
         waits.append(f"docs/changelog.md has no ## v{v}")
-    if waits:
-        print(f"PROMOTE WAIT v{v} ({rc}):")
-        for w in waits:
-            print(f"  WAIT {w}")
-        sys.exit(2)
-    if check:
-        print(f"PROMOTE READY v{v} on {rc}")
-        return
     commit = git("rev-parse", f"{rc}^{{commit}}")
+    out = Path(tempfile.mkdtemp(prefix="omniplay-promote-"))
+    try:
+        win, problems = windows_assets(v, commit, out)
+        waits += problems
+        if waits:
+            print(f"PROMOTE WAIT v{v} ({rc}):")
+            for w in waits:
+                print(f"  WAIT {w}")
+            sys.exit(2)
+        if check:
+            print(f"PROMOTE READY v{v} on {rc}")
+            if not PUBLISH:
+                print(f"  (RELEASE_PUBLISH=0) would attach: {' '.join(f.name for f in win)}")
+            return
+        finish_promote(v, rc, commit, win)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def finish_promote(v, rc, commit, win):
     dest = rc_dir(rc)
     git("tag", "-a", f"v{v}", "-m", f"v{v}", commit)
     asset = tarball(f"v{v}", dest)
     links = link(dest, "")
     install_desktop(lambda rel: git_bytes(f"{commit}:{rel}"))
     publish(f"v{v}")
-    gh_release(f"v{v}", changelog_section(f"v{v}"), asset, False)
+    if not PUBLISH:
+        print(f"  (RELEASE_PUBLISH=0) would attach: {asset.name} {' '.join(f.name for f in win)}")
+    gh_release(f"v{v}", changelog_section(f"v{v}"), [asset, *win], False)
     print(f"RELEASE FINAL v{v} @ {commit[:9]} (same commit as {rc})" + (f"; links {' '.join(links)} -> {tilde(dest)}" if links else ""))
+
+
+def ci_state(commit):
+    """(ok, why) for the check runs of `commit`: at least 1, all completed, none failed."""
+    repo = os.environ.get("NF_REPO", "omniplay-player/omniplay")
+    r = subprocess.run(["gh", "api", "--paginate", "-R", repo, f"repos/{repo}/commits/{commit}/check-runs",
+                        "--jq", ".check_runs[] | [.name, .status, (.conclusion // \"\")] | @tsv"],
+                       cwd=ROOT, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        return False, f"gh api failed: {r.stderr.strip()}"
+    rows = [l.split("\t") for l in r.stdout.splitlines() if l.strip()]
+    if not rows:
+        return False, "no check runs"
+    bad = [f"{n} ({st}/{c or '-'})" for n, st, c in rows if st != "completed" or c not in ("success", "neutral", "skipped")]
+    return (not bad), ("not green: " + ", ".join(bad)) if bad else ""
+
+
+def cmd_publish(a):
+    v = ver(a[0])
+    tag = f"v{v}"
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        die("publish runs on the main tree with main checked out")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        die("main tree has uncommitted changes")
+    commit = git("rev-parse", "--verify", f"{a[1] if len(a) > 1 else 'HEAD'}^{{commit}}")
+    if commit != git("rev-parse", "HEAD"):
+        die(f"{commit[:9]} is not the tip of main (the version commit goes on the tip)")
+    if tag in tags():
+        die(f"{tag} already exists")
+    last = finals()
+    if last and vkey(tag) <= vkey(last[-1]):
+        die(f"{tag} is not greater than the latest tag {last[-1]}")
+    toml = ROOT / "Cargo.toml"
+    cur = re.search(r'(?m)^version = "([^"]*)"', toml.read_text(encoding="utf-8")) if toml.is_file() else None
+    if cur:
+        core = cur.group(1).removesuffix("-dev")
+        if not VER.match(core):
+            die(f"Cargo.toml version {cur.group(1)!r} is not X.Y.Z or X.Y.Z-dev")
+        # X.Y.Z-dev: X.Y.Z itself may ship (>=). A plain version: the new one must be greater.
+        if vkey("v" + v) < vkey("v" + core) or (vkey("v" + v) == vkey("v" + core) and core == cur.group(1)):
+            die(f"{v} is not greater than Cargo.toml version {cur.group(1)}" if core == cur.group(1)
+                else f"{v} is below Cargo.toml version {cur.group(1)}")
+    ok, why = ci_state(commit)
+    if not ok:
+        die(f"CI of {commit[:9]}: {why}")
+    set_version(ROOT, v, "release.py")
+    new = git("rev-parse", "HEAD")
+    try:
+        publish("main")
+    except SystemExit:
+        print(f"RELEASE STATE version commit {new[:9]} is on local main only, no tag yet. Recover:\n"
+              f"  git push origin main\n  git tag -a {tag} -m {tag} {new}\n  git push origin {tag}\n"
+              f"  then attach the files: gh release create {tag} ...")
+        raise
+    git("tag", "-a", tag, "-m", tag, new)
+    try:
+        publish(tag)
+    except SystemExit:
+        print(f"RELEASE STATE main is pushed, tag {tag} is local only. Recover: git push origin {tag}\n"
+              f"  then attach the files: gh release create {tag} ...")
+        raise
+    assets, url = [], "(RELEASE_PUBLISH=0: none)"
+    if PUBLISH:
+        if subprocess.run(["cargo", "build", "--release"], cwd=ROOT).returncode != 0:
+            die(f"cargo build --release failed; {tag} is tagged and pushed, attach the files by hand")
+        out = Path(tempfile.mkdtemp(prefix="omniplay-publish-"))
+        try:
+            dest = out / "bin"
+            dest.mkdir()
+            shutil.copy2(ROOT / "target/release" / BIN, dest / BIN)
+            assets = [tarball(tag, dest)]
+            win, problems = windows_assets(v, new, out)
+            for p in problems:
+                print(f"  WARN windows files not attached: {p}")
+            gh_release(tag, changelog_section(tag) or f"{tag}: continuous release from main @ {new[:9]}", assets + win, False)
+            repo = os.environ.get("NF_REPO", "omniplay-player/omniplay")
+            url = f"https://github.com/{repo}/releases/tag/{tag}"
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+    print(f"RELEASE PUBLISHED {tag} @ {new[:9]} (CI-checked base {commit[:9]}); release {url}")
 
 
 CMDS = {"status": cmd_status, "cut": cmd_cut, "hotfix": cmd_hotfix, "pick": cmd_pick,
         "revert": cmd_revert, "rc": cmd_rc, "promote": cmd_promote,
-        "abandon": cmd_abandon}
+        "abandon": cmd_abandon, "publish": cmd_publish}
 
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):

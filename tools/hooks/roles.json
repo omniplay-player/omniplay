@@ -5,5 +5,6 @@
   "sa": "w1A:pA",
   "triage": "w1A:pB",
   "platform": "w1A:pC",
+  "platform-merge": "w1A:pX3",
   "qa": "w1A:p8"
 }

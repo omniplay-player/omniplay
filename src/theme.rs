@@ -880,6 +880,135 @@ pub mod genre_menu {
     pub const PAD: f32 = 4.0;
 }
 
+/// The service switch of the 節目, 電影 and 我的清單 pages (UX-NAV-SVC-SWITCH,
+/// `docs/design/UX-NAV-SVC-SWITCH.md` section 2). Logical points.
+pub mod switch {
+    use eframe::egui::Color32;
+
+    /// The strip of the switch above the page: its height. The page starts under it.
+    pub const STRIP_H: f32 = 56.0;
+    /// The pill that holds the items: its height, corner radius, and the space round the items.
+    pub const H: f32 = 40.0;
+    pub const RADIUS: f32 = 20.0;
+    pub const INSET: f32 = 4.0;
+    /// An item: space left and right of its label, space between two items, label font.
+    pub const PAD_X: f32 = 22.0;
+    pub const GAP: f32 = 4.0;
+    pub const FONT: f32 = 16.0;
+    /// The line under the strip (the page edge): none, a plain colour for the separation.
+    pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+}
+
+/// The YouTube pages (Y-UI, `docs/design/Y-UI.md` 3, 4): the left list, the card grid, the search
+/// rows and the status text. Neutral greys only: no service colour, logo or font.
+pub mod youtube {
+    use eframe::egui::Color32;
+
+    // --- 顏色 ---
+    /// The left list panel.
+    pub const NAV_BG: Color32 = Color32::from_gray(20);
+    /// The open item of the left list, and the item under the mouse.
+    pub const NAV_SELECTED: Color32 = Color32::from_gray(56);
+    pub const NAV_HOVER: Color32 = Color32::from_gray(36);
+    /// Label of an item of the left list.
+    pub const NAV_TEXT: Color32 = Color32::from_gray(190);
+    /// Picture box while the thumbnail is not there.
+    pub const THUMB_BG: Color32 = Color32::from_gray(38);
+    /// The length and count badge on a thumbnail.
+    pub const BADGE_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
+    /// Channel, views and age lines, the summary, and the status text.
+    pub const TEXT_DIM: Color32 = Color32::from_gray(160);
+    /// The line under the heading of a page (none: the colour of the page).
+    pub const SEARCH_BG: Color32 = Color32::from_gray(30);
+
+    // --- 字級 ---
+    pub const FONT_NAV: f32 = 17.0;
+    pub const FONT_HEAD: f32 = 26.0;
+    pub const FONT_TITLE: f32 = 16.0;
+    pub const FONT_META: f32 = 14.0;
+    pub const FONT_BADGE: f32 = 13.0;
+    pub const FONT_STATUS: f32 = 22.0;
+    pub const FONT_HINT: f32 = 17.0;
+    pub const FONT_SEARCH: f32 = 18.0;
+
+    // --- 間距與尺寸 ---
+    /// The left list: width, item height, the space round the items, corner radius.
+    pub const NAV_W: f32 = 220.0;
+    pub const NAV_ITEM_H: f32 = 48.0;
+    pub const NAV_PAD: f32 = 12.0;
+    pub const NAV_RADIUS: f32 = 10.0;
+    /// The space at the left and the right of the page, between two cards, under a line of cards.
+    pub const PAD: f32 = 32.0;
+    pub const GAP: f32 = 20.0;
+    pub const ROW_GAP: f32 = 24.0;
+    /// The least card width: the column count is as many as fit.
+    pub const CARD_MIN_W: f32 = 260.0;
+    /// The heading line of a page, and of the search page (the field is in it).
+    pub const HEAD_H: f32 = 64.0;
+    /// Under the picture: 2 title lines, the channel line, the views and age line, and the gaps.
+    pub const TEXT_H: f32 = 104.0;
+    pub const TITLE_LINE_H: f32 = 21.0;
+    pub const META_LINE_H: f32 = 19.0;
+    pub const TEXT_TOP: f32 = 10.0;
+    /// The corner radius of a picture and its focus ring.
+    pub const RADIUS: f32 = 10.0;
+    /// A search row: the picture width (16:9), the space between the picture and the text, the
+    /// space under a row.
+    pub const SEARCH_THUMB_W: f32 = 280.0;
+    pub const SEARCH_GAP: f32 = 18.0;
+    pub const SEARCH_ROW_GAP: f32 = 20.0;
+    /// The search field: height, widest width.
+    pub const SEARCH_H: f32 = 42.0;
+    pub const SEARCH_MAX_W: f32 = 620.0;
+    /// The length badge: the space inside it, the space to the picture edge, corner radius.
+    pub const BADGE_PAD_X: f32 = 6.0;
+    pub const BADGE_PAD_Y: f32 = 2.0;
+    pub const BADGE_EDGE: f32 = 8.0;
+    pub const BADGE_RADIUS: f32 = 4.0;
+    /// The next page is asked for when the end of the page is less than this many card rows away.
+    pub const MORE_ROWS: f32 = 1.5;
+    /// One wheel notch scrolls this many points.
+    pub const WHEEL_STEP: f32 = 80.0;
+    /// A key press that moves the focus off screen scrolls by the card row.
+    pub const BOTTOM_PAD: f32 = 32.0;
+
+    // --- 播放頁（Y-UI-WATCH，`docs/design/Y-UI-WATCH.md` 第 3 節） ---
+    /// The line with 返回 above the page.
+    pub const WATCH_BACK_H: f32 = 48.0;
+    /// The right column (the recommended videos) and the space between the columns.
+    pub const WATCH_RIGHT_W: f32 = 380.0;
+    pub const WATCH_RIGHT_NARROW: f32 = 300.0;
+    pub const WATCH_COL_GAP: f32 = 32.0;
+    /// The player box is 16:9, at most this high.
+    pub const WATCH_PLAYER_MAX_H: f32 = 520.0;
+    /// ... and at most this part of the column height, so the title shows in a short window.
+    pub const WATCH_PLAYER_MAX_FRAC: f32 = 0.62;
+    /// The description and chapter box.
+    pub const WATCH_BOX_BG: Color32 = Color32::from_gray(28);
+    pub const WATCH_BOX_PAD: f32 = 16.0;
+    pub const WATCH_BOX_RADIUS: f32 = 12.0;
+    pub const WATCH_SECTION_GAP: f32 = 18.0;
+    pub const WATCH_TITLE_FONT: f32 = 22.0;
+    pub const WATCH_CHANNEL_FONT: f32 = 16.0;
+    pub const WATCH_TEXT_FONT: f32 = 15.0;
+    pub const WATCH_SMALL_FONT: f32 = 13.0;
+    /// The rows of the description before 更多.
+    pub const WATCH_DESC_ROWS: usize = 3;
+    pub const WATCH_CHAPTER_H: f32 = 36.0;
+    pub const WATCH_CHAPTER_TIME_W: f32 = 72.0;
+    pub const WATCH_COMMENTS_H: f32 = 48.0;
+    pub const WATCH_COMMENT_GAP: f32 = 18.0;
+    /// The next page of the comments is asked for when the end is less than this far away.
+    pub const WATCH_COMMENT_MORE: f32 = 200.0;
+    /// A related row: the picture, the space to the text, the space under the row.
+    pub const WATCH_REL_W: f32 = 168.0;
+    pub const WATCH_REL_H: f32 = 94.0;
+    pub const WATCH_REL_GAP: f32 = 12.0;
+    pub const WATCH_REL_RADIUS: f32 = 8.0;
+    /// `↓` on the open comments row scrolls by this much.
+    pub const WATCH_KEY_SCROLL: f32 = 120.0;
+}
+
 /// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after
 /// the heading (the first has the size of the 類型 button, `genre_menu`), and a grid of cards.
 pub mod lang_grid {
@@ -1543,6 +1672,8 @@ pub mod player_skip {
     // --- 尺寸與間距 ---
     /// Button size.
     pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Size of the recap button (UX-SKIP-RECAP-NF): the same height, wide enough for its label.
+    pub const SIZE_RECAP: egui::Vec2 = egui::Vec2::new(228.0, 40.0);
     /// Outline width.
     pub const STROKE: f32 = 2.0;
     /// Corner radius.

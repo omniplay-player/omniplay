@@ -1,9 +1,12 @@
 //! omniplay-ytbg: YouTube PO token helper (Y-BGPROTO, REQ-YT-021, 026, 027, lead decision 72 L2 option A).
 //!
 //! Loads the real YouTube page in WebKitGTK and asks the page's own `WebPoClient` for a PO token.
-//! - stdin: 1 JSON line `{"cookies":[...], "content_binding":"<video id>"}`.
-//! - stdout: 1 JSON line `{"po_token":..., "ttl_s":..., "innertube_context":{...}}`
+//! - stdin: 1 JSON line `{"cookies":[...], "content_bindings":["<video id>", ...]}`.
+//! - stdout: 1 JSON line `{"po_tokens":[{"content_binding":..., "po_token":...}, ...],
+//!   "ttl_s":..., "innertube_context":{...}, "user_agent":"...", "player_js_url":"/s/player/..."}`
 //!   or `{"error":"<kind>"}`. Nothing else is written to stdout.
+//! - `--user-agent`: prints the engine's default User-Agent and exits. It reads no stdin, makes
+//!   no network request, reads no cookie and writes no file (REQ-YT-047).
 //!
 //! Engine settings: media and MediaSource off, media needs a user gesture, ephemeral
 //! website data, the engine's own User-Agent (not changed), all permission requests denied.
@@ -32,9 +35,33 @@ const SELF_LIMIT_S: u32 = 25;
 const TTL_S: u64 = 21600;
 const MAX_INPUT: u64 = 1 << 20;
 
+/// The page's WebPoClient object is a property of `window` named `PO_PREFIX` + 22 characters.
+/// Observed on the live page 2026-12-25; when YouTube renames it, change this constant.
+const PO_PREFIX: &str = "havuokmhhs-";
+
+/// JS function declaration: returns `{ wpc, candidates }`. Only names starting with `prefix` are
+/// read (other getters are not touched). `candidates` is the count of such names, never the names.
+const FIND_WPC_JS: &str = r#"
+function findWpc(w, prefix) {
+  let candidates = 0;
+  let names = [];
+  try { names = Object.getOwnPropertyNames(w); } catch (e) { return { wpc: null, candidates }; }
+  for (const n of names) {
+    if (typeof n !== 'string' || !n.startsWith(prefix)) continue;
+    candidates++;
+    try {
+      const o = w[n];
+      if (o && o.bevasrs && typeof o.bevasrs.wpc === 'function') return { wpc: o.bevasrs.wpc, candidates };
+    } catch (e) {}
+  }
+  return { wpc: null, candidates };
+}
+"#;
+
 /// Runs in the page's main world. Reads `ytcfg` INNERTUBE_CONTEXT and calls the page's own
-/// WebPoClient (same object path as yt-dlp-getpot-wpc). `binding` is passed as an argument,
-/// not spliced into the source. Returns a JSON string.
+/// WebPoClient (same object path as yt-dlp-getpot-wpc). `bindings` is passed as an argument
+/// (a JSON string, GVariant type `s`; WebKit rejects array types), not spliced into the source.
+/// Returns a JSON string.
 const MINT_JS: &str = r#"
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const top = window.top;
@@ -45,24 +72,43 @@ for (let i = 0; i < 10 && !ctx; i++) {
 }
 if (!ctx || typeof ctx !== 'object') return JSON.stringify({ error: 'ytcfg_unavailable' });
 let wpc = null;
+let candidates = 0;
 for (let i = 0; i < 10 && !wpc; i++) {
-  const o = top['havuokmhhs-0'];
-  wpc = o && o.bevasrs && typeof o.bevasrs.wpc === 'function' ? o.bevasrs.wpc : null;
+  const r = findWpc(top, prefix);
+  wpc = r.wpc;
+  candidates = r.candidates;
   if (!wpc) await sleep(1000);
 }
-if (!wpc) return JSON.stringify({ error: 'web_po_client_unavailable' });
-for (let i = 0; i < 10; i++) {
+if (!wpc) return JSON.stringify({ error: 'web_po_client_unavailable', candidates });
+let client = null;
+for (let i = 0; i < 10 && !client; i++) {
   try {
-    const client = await wpc();
-    const token = await client.mws({ c: binding, mc: false, me: false });
-    if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed' });
-    return JSON.stringify({ po_token: token, innertube_context: ctx });
+    client = await wpc();
   } catch (e) {
-    if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed' });
+    if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed', stage: 'wpc' });
+    await sleep(1000);
   }
-  await sleep(1000);
 }
-return JSON.stringify({ error: 'web_po_client_not_ready' });
+if (!client) return JSON.stringify({ error: 'web_po_client_not_ready' });
+const tokens = [];
+const ids = JSON.parse(bindings);
+if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) return JSON.stringify({ error: 'bad_bindings' });
+for (const id of ids) {
+  let token = null;
+  for (let i = 0; i < 10 && token === null; i++) {
+    try {
+      token = await client.mws({ c: id, mc: false, me: false });
+    } catch (e) {
+      if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed', stage: 'mws' });
+      await sleep(1000);
+    }
+  }
+  if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed', stage: 'mws' });
+  tokens.push({ content_binding: id, po_token: token });
+}
+const js = top.ytcfg.get('PLAYER_JS_URL');
+if (typeof js !== 'string' || js === '') return JSON.stringify({ error: 'player_js_url_unavailable' });
+return JSON.stringify({ po_tokens: tokens, innertube_context: ctx, player_js_url: js });
 "#;
 
 struct CookieIn {
@@ -77,7 +123,7 @@ struct CookieIn {
 
 struct Input {
     cookies: Vec<CookieIn>,
-    content_binding: String,
+    content_bindings: Vec<String>,
 }
 
 fn log(line: &str) {
@@ -86,8 +132,15 @@ fn log(line: &str) {
 
 fn parse_input(line: &str) -> Option<Input> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
-    let binding = v.get("content_binding")?.as_str()?;
-    if binding.is_empty() || binding.len() > 256 || binding.chars().any(char::is_control) {
+    let mut bindings = Vec::new();
+    for b in v.get("content_bindings")?.as_array()? {
+        let b = b.as_str()?;
+        if b.is_empty() || b.len() > 256 || b.chars().any(char::is_control) {
+            return None;
+        }
+        bindings.push(b.to_string());
+    }
+    if bindings.is_empty() || bindings.len() > 32 {
         return None;
     }
     let mut cookies = Vec::new();
@@ -108,7 +161,7 @@ fn parse_input(line: &str) -> Option<Input> {
             },
         });
     }
-    Some(Input { cookies, content_binding: binding.to_string() })
+    Some(Input { cookies, content_bindings: bindings })
 }
 
 fn now_s() -> i64 {
@@ -150,8 +203,29 @@ impl Done {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: omniplay-ytbg [--url <start URL, for tests>] < input.json");
+    eprintln!("usage: omniplay-ytbg [--url <start URL, for tests>] < input.json\n       omniplay-ytbg --user-agent");
     std::process::exit(2);
+}
+
+/// `--user-agent`: the engine's default User-Agent on one line, then exit. Only a settings
+/// object is created: no view, no network, no stdin, no file.
+fn print_user_agent() -> ! {
+    // The settings type needs the GTK type system; this opens no window and no connection
+    // to the network.
+    if gtk::init().is_err() {
+        log("error: gtk_init_failed");
+        std::process::exit(1);
+    }
+    match Settings::new().user_agent() {
+        Some(ua) if !ua.is_empty() => {
+            println!("{ua}");
+            std::process::exit(0);
+        }
+        _ => {
+            log("error: user_agent_unavailable");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn main() {
@@ -160,6 +234,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--url" => url = args.next().unwrap_or_else(|| usage()),
+            "--user-agent" if std::env::args().len() == 2 => print_user_agent(),
             _ => usage(),
         }
     }
@@ -193,7 +268,8 @@ fn main() {
     settings.set_enable_mediasource(false);
     settings.set_media_playback_requires_user_gesture(true);
     let view = WebView::builder().web_context(&context).settings(&settings).build();
-    log(&format!("ephemeral={} user_agent=engine default", data.is_ephemeral()));
+    let user_agent = settings.user_agent().map(|u| u.to_string()).unwrap_or_default();
+    log(&format!("ephemeral={} user_agent=engine default len={}", data.is_ephemeral(), user_agent.len()));
 
     view.connect_permission_request(|_, req| {
         req.deny();
@@ -214,24 +290,22 @@ fn main() {
     {
         let done = done.clone();
         let failed = failed.clone();
-        let binding = input.content_binding.clone();
+        let bindings = Value::from(input.content_bindings.clone()).to_string();
+        let user_agent = user_agent.clone();
         let started = Cell::new(false);
         view.connect_load_changed(move |view, ev| {
             if ev != LoadEvent::Finished || failed.get() || started.replace(true) {
                 return;
             }
             log("page loaded; asking WebPoClient");
-            let args = glib::VariantDict::new(None);
-            args.insert_value("binding", &binding.to_variant());
             let done = done.clone();
-            view.call_async_javascript_function(
-                MINT_JS,
-                Some(&args.end()),
-                None,
-                None,
-                None::<&gtk::gio::Cancellable>,
+            let user_agent = user_agent.clone();
+            run_script(
+                view,
+                &format!("{FIND_WPC_JS}{MINT_JS}"),
+                &[("bindings", &bindings), ("prefix", PO_PREFIX)],
                 move |res| match res {
-                    Ok(v) => on_result(&done, &v.to_str()),
+                    Ok(v) => on_result(&done, &v.to_str(), &user_agent),
                     Err(e) => {
                         log(&format!("script error: {e}"));
                         done.error("js_error");
@@ -298,21 +372,102 @@ fn main() {
     std::process::exit(if done.ok.get() { 0 } else { 1 });
 }
 
-fn on_result(done: &Done, s: &str) {
+/// Calls `source` as an async function body with string arguments. Every argument must be a
+/// string or number: WebKit rejects array GVariant types ("Invalid parameter bindings").
+fn run_script(view: &WebView, source: &str, params: &[(&str, &str)], cb: impl FnOnce(Result<javascriptcore::Value, glib::Error>) + 'static) {
+    let args = glib::VariantDict::new(None);
+    for (k, v) in params {
+        args.insert_value(k, &v.to_variant());
+    }
+    view.call_async_javascript_function(source, Some(&args.end()), None, None, None::<&gtk::gio::Cancellable>, cb);
+}
+
+fn on_result(done: &Done, s: &str, user_agent: &str) {
     let v: Value = match serde_json::from_str(s) {
         Ok(v) => v,
         Err(_) => return done.error("js_bad_result"),
     };
     if let Some(kind) = v.get("error").and_then(Value::as_str) {
+        if let Some(stage) = v.get("stage").and_then(Value::as_str) {
+            log(&format!("{kind}: stage={stage}"));
+        }
+        if let Some(n) = v.get("candidates").and_then(Value::as_u64) {
+            log(&format!("{kind}: candidates={n}"));
+        }
         return done.error(kind);
     }
-    let token = v.get("po_token").and_then(Value::as_str).unwrap_or("");
+    let tokens = v.get("po_tokens").and_then(Value::as_array);
     let ctx = v.get("innertube_context").filter(|c| c.is_object());
-    match ctx {
-        Some(ctx) if !token.is_empty() => {
-            log(&format!("po_token len={} ttl_s={TTL_S}", token.len()));
-            done.finish(json!({ "po_token": token, "ttl_s": TTL_S, "innertube_context": ctx }));
+    let js = v.get("player_js_url").and_then(Value::as_str).unwrap_or("");
+    match (tokens, ctx) {
+        (Some(tokens), Some(ctx)) if !tokens.is_empty() && !user_agent.is_empty() && !js.is_empty() => {
+            let lens: Vec<usize> = tokens.iter().map(|t| t.get("po_token").and_then(Value::as_str).map_or(0, str::len)).collect();
+            log(&format!("po_tokens n={} lens={lens:?} ttl_s={TTL_S}", tokens.len()));
+            done.finish(json!({ "po_tokens": tokens, "ttl_s": TTL_S, "innertube_context": ctx, "user_agent": user_agent, "player_js_url": js }));
         }
         _ => done.error("js_bad_result"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loads about:blank (no network), runs `source` with `params`, returns the JS number result.
+    fn run_blank(source: &str, params: &[(&str, &str)]) -> Result<i32, String> {
+        let source = source.to_string();
+        let params: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        gtk::init().unwrap();
+        let data = WebsiteDataManager::new_ephemeral();
+        let context = WebContext::with_website_data_manager(&data);
+        let view = WebView::builder().web_context(&context).build();
+        let out = Rc::new(std::cell::RefCell::new(Err("timeout".to_string())));
+        let o = out.clone();
+        view.connect_load_changed(move |view, ev| {
+            if ev != LoadEvent::Finished {
+                return;
+            }
+            let o = o.clone();
+            let p: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            run_script(view, &source, &p, move |r| {
+                *o.borrow_mut() = r.map(|v| v.to_int32()).map_err(|e| e.to_string());
+                gtk::main_quit();
+            });
+        });
+        view.load_uri("about:blank");
+        glib::timeout_add_seconds_local(20, || {
+            gtk::main_quit();
+            glib::ControlFlow::Break
+        });
+        gtk::main();
+        out.replace(Ok(0))
+    }
+
+    /// Needs WebKitGTK and a display (run under tools/headless.sh). One test fn: GTK is
+    /// initialised once per process and must stay on one thread.
+    #[test]
+    #[ignore]
+    fn webkit_script_args_and_find_wpc() {
+        // A string binding (JSON) reaches the script; no "Invalid parameter bindings".
+        assert_eq!(run_blank("return JSON.parse(bindings).length;", &[("bindings", "[\"a\",\"b\",\"c\"]")]), Ok(3));
+
+        // findWpc stops at the first match (1 candidate seen, wpc() == 1) and ignores other-name.
+        let src = format!(
+            "{FIND_WPC_JS}
+            window['{PO_PREFIX}AAAAAAAAAAAAAAAAAAAAAA'] = {{ bevasrs: {{ wpc: () => 1 }} }};
+            window['{PO_PREFIX}0x'] = {{ nothing: 1 }};
+            window['other-name'] = {{ bevasrs: {{ wpc: () => 3 }} }};
+            const r = findWpc(window, prefix);
+            return r.candidates * 100 + (r.wpc ? r.wpc() : 0);"
+        );
+        assert_eq!(run_blank(&src, &[("prefix", PO_PREFIX)]), Ok(101));
+        // Only the object without bevasrs: not found, count still reported.
+        let src = format!(
+            "{FIND_WPC_JS}
+            window['{PO_PREFIX}0x'] = {{ nothing: 1 }};
+            const r = findWpc(window, prefix);
+            return r.candidates * 100 + (r.wpc ? 1 : 0);"
+        );
+        assert_eq!(run_blank(&src, &[("prefix", PO_PREFIX)]), Ok(100));
     }
 }

@@ -14,7 +14,8 @@
 //! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). Fake subtitle
 //! entries exist for the test content only; a Netflix title has none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
 //!
-//! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` (`mfcontent::Test`).
+//! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` and `NFVIEW_WIN_PLAY_CLEAR`
+//! (`mfcontent::Test`).
 //! `NFVIEW_WIN_PLAYER_SCRIPT` runs `NFVIEW_UI_SCRIPT` actions in the player.
 
 use super::mfcontent::{AudioChoice, Content, Login, Netflix, Opened, Segments, Test};
@@ -38,7 +39,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, SetWindowTextW, SWP_NOZORDER};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow, SetWindowTextW};
 use windows::core::PCWSTR;
 
 /// Played media kept in the source buffers, in seconds.
@@ -322,15 +323,11 @@ fn session(
     if stopped() {
         return Ok(Outcome::Ended("stop"));
     }
-    let mut player = Player::new(keys, media, &pssh, &req.title)?;
+    let mut player = Player::new(keys, media, pssh.as_deref(), &req.title)?;
     let hwnd = player.hwnd();
-    // SAFETY: position and focus of our new window.
-    unsafe {
-        if let Some((_, r)) = over {
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
-        }
-        let _ = SetForegroundWindow(hwnd);
-    }
+    player.place(over.map(|(_, r)| r));
+    // SAFETY: focus of our new window.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
     if keep.fullscreen {
         player.set_fullscreen(true);
     }
@@ -354,6 +351,7 @@ fn session(
     });
     // Stop and release first, then the CDM session (the drop of the player).
     content.end(slept);
+    let ended = player.ended();
     drop(player);
     eprintln!("[mfplay] session closed");
     match r {
@@ -362,7 +360,7 @@ fn session(
         Ok(None) => Ok(Outcome::Rebuild { at: last_at }),
         Err(e) if keep.playing_sent && nfsession::hardware_reset(&format!("{e:#}")) => {
             eprintln!("[mfplay] hardware context reset: {}", safe_error(&format!("{e:#}")));
-            Ok(Outcome::Rebuild { at: last_at })
+            Ok(nfsession::after_reset(ended, last_at))
         }
         Err(e) => Err(e),
     }
@@ -398,6 +396,7 @@ fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, du
         exit_on_error: false,
         episodes: None,
         intro: None,
+        recap: None,
     };
     let mut screen = ui::Player::over(Box::new(Remote(shared.clone())), cfg, overlay.ctx());
     screen.set_loading();
@@ -449,6 +448,9 @@ fn drive(
         if watch.slept(total, awake) && playing {
             eprintln!("[mfplay] the computer slept: t={last_at:.1}");
             *slept = true;
+        }
+        // At the end of the film nothing is left to play: a replay makes the new session.
+        if *slept && !player.ended() {
             return Ok(None);
         }
         match player.step()? {
@@ -578,7 +580,13 @@ fn drive(
                 if !player.wants(i) {
                     continue;
                 }
-                if n >= tracks[i].count() {
+                // After a seek into buffered media: skip what is held (DEF-WIN-SEEK-STALL).
+                let m = mfdash::next_segment(n, player.held_end(i), |t| tracks[i].at(t));
+                if m != n {
+                    eprintln!("[mfplay] track {i} buffered: segment {n} to {m}");
+                    next[i] = Some(m);
+                }
+                if m >= tracks[i].count() {
                     player.push(i, None);
                     continue;
                 }
@@ -623,6 +631,7 @@ fn drive(
             last = Instant::now();
             let (shown, dropped) = player.frames();
             eprintln!("[mfplay] position t={:.1} paused={} frames={shown} dropped={dropped} ui_frames={}", player.time(), player.is_paused(), view.overlay.presented());
+            eprintln!("{}", player.audio_stats().line(player.time()));
             player.trim(KEEP);
         }
     }

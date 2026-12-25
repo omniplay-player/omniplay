@@ -76,6 +76,28 @@ class Repo(unittest.TestCase):
         self.advance_main_and_merge()
         self.assertEqual(rr.remerge(self.head()), "-")
 
+    def test_clean_merge_has_no_warning(self):
+        self.advance_main_and_merge()
+        lines = rr.merge_lines(self.head())
+        self.assertFalse(any("WARNING" in l for l in lines))
+        self.assertEqual(lines[1:], ["    -"])
+
+    def test_conflict_resolution_warns(self):
+        self.g("checkout", "-q", "origin-main")
+        self.write("a.txt", "1\nmain\n3\n")
+        self.commit("main edits a")
+        self.g("checkout", "-q", "feat")
+        self.write("a.txt", "1\nfeat\n3\n")
+        self.commit("feat edits a")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "origin-main"], cwd=self.dir, capture_output=True)
+        self.write("a.txt", "1\nboth\n3\n")
+        self.commit("merge main")
+        lines = rr.merge_lines(self.head())
+        warns = [l for l in lines if "WARNING" in l]
+        self.assertEqual(len(warns), 1)
+        self.assertIn(self.head()[:9], warns[0])
+        self.assertTrue(any("both" in l for l in lines))
+
     def test_last_reviewed_head(self):
         sha = "a" * 40
         comments = [{"body": f"**Review：** FAIL\n**Head：** {'b' * 40}"}, {"body": "chat"},

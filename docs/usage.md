@@ -69,7 +69,8 @@ Windows 版的中文字型（字幕與介面共用）：
 
 建置：
 
-- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact，保留 7 天。Windows 版用這個 artifact（lead 決定 147）。
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
+- Arch job：在 `archlinux` 容器用 pacman 裝 libav，執行 `cargo build --release --locked --bins`，把 `target/release/omniplay` 上傳成 artifact `omniplay-arch`，保留 7 天。本機是 CachyOS，要用 CI 的執行檔時用這個 artifact，不用 Ubuntu runner 建的。push 到 `main`、PR、`v*` tag 與手動執行（`workflow_dispatch`）都會跑。這個 job 不擋合併（lead 決定 191）。
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
 
@@ -146,7 +147,7 @@ omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。�
 usage: omniplay [command]
   (no command) [--fake <dir>]  browse window, same as browse
   browse [--fake <dir>]  browse window: home, details, seasons, search (same as no command)
-  login <service> [--from-browser]  log in (services: netflix, disney; disney --from-browser: paste the web refresh token)
+  login <service> [--cdp <host:port> | --from-browser]  log in (services: netflix, disney; disney opens a browser window, --cdp: a running Chrome; --from-browser: paste the web refresh token)
   play <url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)
 
 開發用 (development):
@@ -159,6 +160,7 @@ usage: omniplay [command]
   test-subs [lang]  Sintel WebVTT: parse and print cues
   test-subs-render <file|lang> [--at secs] [--from secs]  draw subtitles in a window
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
+  yt-play <video id> [secs] [--max-height <px>]  YouTube: play a video in the window (helper, player request, SABR)
 ```
 
 - `omniplay` 不加指令時，開啟瀏覽視窗，和 `omniplay browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
@@ -243,45 +245,56 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 ### 2.1 Disney+
 
-`omniplay login disney` 不開瀏覽器。它在終端機問 email，再依服務的回應問密碼或 6 位數驗證碼。程式不從命令列參數或環境變數讀密碼。
+`omniplay login disney` 用瀏覽器輔助登入（第 1 種方法）。你在瀏覽器視窗登入，程式自己取得結果。程式不問密碼，也不問 email 驗證碼。網頁版的登入要通過 reCAPTCHA，由瀏覽器處理。
 
-密碼登入修好前，建議先用 `omniplay login disney --from-browser`。步驟見本節的「從瀏覽器帶入登入」。
+步驟：
 
-1. 在終端機執行 `omniplay login disney`。
-2. 在 `Email:` 提示後輸入帳號的 email，按 Enter。
-3. 出現 `輸入密碼前，請先關閉輸入法（切到英文）。` 與 `Password:` 時，先關閉輸入法，再用打字輸入密碼，按 Enter。畫面不顯示輸入的內容。
-4. 出現 `Disney+ sent a 6-digit code to your email.` 時，到信箱找服務寄來的 6 位數驗證碼。在 `Code:` 提示後輸入驗證碼，按 Enter。畫面不顯示輸入的內容。
-5. 確認最後一行以 `OK: logged in.` 開頭。
+1. 在終端機執行 `omniplay login disney`。程式啟動系統的 Chrome 或 Chromium（依序找 `google-chrome-stable`、`chromium`、`chromium-browser`），開出登入視窗。這個視窗用 omniplay 自己的設定檔目錄，在 `$XDG_CACHE_HOME/omniplay/login-chrome`。
+2. 在這個視窗登入 Disney+。
+3. 登入完成後，程式取得結果，關閉視窗，終端機最後一行以 `OK: logged in.` 開頭。
+
+用已經開著的 Chrome：先用 `--remote-debugging-port=9336` 啟動 Chrome，再執行 `omniplay login disney --cdp 127.0.0.1:9336`。程式只在這個 Chrome 開 1 個新分頁，登入完成後只關這個分頁，不結束 Chrome。
+
+程式怎麼讀結果：
+
+- 程式只監看自己開的分頁的網址。網址變成 `https://www.disneyplus.com/identity/login/passkey`，而且有 `code`，就取出 `code`。其他網址和其他分頁都不處理。
+- 程式不讀 cookie、storage、頁面內容。
+- 程式不印出 `code`、token 與轉址後的網址。
+- 程式不從命令列參數或環境變數接受網址或 token。
+
+貼網址的備援：
+
+- 找不到瀏覽器、連不上 `--cdp` 的位址，或 5 分鐘內沒有取得結果時，程式印出授權網址，stderr 有 1 行 `[disney] login browser fallback=<no-browser、cdp 或 timeout>`。
+- 在自己的瀏覽器開這個網址並登入。登入後，把網址列的網址貼回終端機，按 Enter。輸入時不顯示字元。
+- 網址的主機要是 `www.disneyplus.com`，要有 `code`，`state` 要和這次登入相同。否則程式不送請求，印出原因，結束碼不是 0。
+- Windows 版先不支援自己啟動瀏覽器，直接用貼網址。
+
+stderr 的紀錄：`[disney] login browser step=<open、code 或 token> ok=<0 或 1>`。
 
 結果：
 
 - 程式把登入資料存到 `~/.config/omniplay/disney/login.json`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/disney/login.json`。
 - 目錄權限是 700，檔案權限是 600。
-- 程式不印出 token、密碼與驗證碼。
 - 播放器在 token 到期前 60 秒自動換新 token，並覆寫登入資料檔。
 
-失敗時，程式在 stderr 印 1 行，結束碼是 1：
+失敗時，程式在 stderr 印原因，結束碼是 1：
 
 | 訊息 | 處理 |
 |---|---|
-| `需要在網頁版登入` | 服務要求人機驗證（例如 CAPTCHA）。程式不處理這個步驟，也不重試。用瀏覽器在網頁版登入。 |
-| `Disney+: wrong email or password` | 確認 email 與密碼，再執行 1 次。 |
-| `Disney+: wrong or expired code` | 再執行 1 次，輸入新的驗證碼。 |
-| `Disney+: no account for this email` | 確認 email。 |
+| `Disney+ token: HTTP <狀態>` | 登入資料沒有改變。再執行 `omniplay login disney` 1 次。 |
+| `Disney+: 登入結果不是帳號的 token，登入資料沒有改變。` | 確認在視窗登入的是帳號，再執行 1 次。 |
+| `Disney+: 網址的 state 和這次登入不同，沒有送出。` | 重新執行 `omniplay login disney`，用這次印出的網址。 |
 | `登入已失效。請執行 omniplay login disney 重新登入。` | 執行 `omniplay login disney`。 |
-| `輸入中有特殊按鍵或非英數字元（可能是輸入法），已停止，沒有送出。關閉輸入法後，用打字重新輸入。` | 關閉輸入法（例如執行 `fcitx5-remote -c`），再執行 1 次。 |
 
-- 密碼與驗證碼的輸入只接受英文字母、數字、空白與鍵盤上的符號（可列印的 ASCII）。可以用的按鍵：Enter 結束輸入，Backspace 刪掉最後 1 個字元，Ctrl-U 清除整行。
-- 輸入中有 Esc、Tab、方向鍵、其他控制字元或中文字時，程式停止登入，不送出密碼。程式讀到 Enter 才停止，所以後面的字元不會進入 shell。訊息不印輸入的字元、字元數或位置。
-- 按 Ctrl-C 取消登入。程式不送出密碼，印 `已取消，沒有送出。`，結束碼是 130。
-- 程式照原樣送出密碼，不去掉前後的空白。密碼前後有空白時，程式在 stderr 印 `密碼前後有空白，照原樣送出。`。
-- 登入失敗，要查原因時，設 `OMNIPLAY_DISNEY_DEBUG=1` 再登入 1 次：`OMNIPLAY_DISNEY_DEBUG=1 omniplay login disney`。程式對每個 API 請求在 stderr 印 1 行，開頭是 `[disney debug]`。這 1 行只有操作名稱、HTTP 狀態碼、錯誤碼、錯誤的欄位名稱、回應有沒有 token、token 的種類、token 有沒有更新、回應有沒有 `x-request-id`。`check` 那 1 行另外有 `operations=`，值是服務定義的操作名稱，例如 `operations=Login,OTP`。它不印 email、密碼、token、API 金鑰。可以把這幾行貼到 issue。
+按 Ctrl-C 取消登入，結束碼是 130。
+
+登入有問題時，第 2 種方法是 `--from-browser`（下一小節）。
 
 #### 從瀏覽器帶入登入（`--from-browser`）
 
 `omniplay login disney --from-browser` 用網頁版的登入狀態登入。使用者先在 Chrome 登入網頁版，再把網頁版的 MyDisney refresh token 貼到終端機。程式只接受 refresh token，不接受 cookie。程式不從命令列參數或環境變數讀 token。
 
-密碼登入修好前，建議先用 `--from-browser`。
+`--from-browser` 是第 2 種方法。第 1 種方法是 `omniplay login disney`（瀏覽器輔助登入，REQ-DSN-030）。終端機的密碼登入已經拿掉（lead 決定 182）。
 
 token 的位置：
 
@@ -327,7 +340,7 @@ token 的位置：
 - 程式去掉前後的空白與成對的引號（`"`）。從 Application 分頁複製的值可能有引號。
 - 輸入是空的時，程式不送請求，印 `Disney+: 沒有輸入 refresh token，沒有送出。`。
 - 輸入以 `{` 開頭時，程式不送請求，印 `Disney+: 只貼 refresh_token 的值，不要貼整個 JSON。沒有送出。`。
-- 程式用 refresh token 向 `https://login.disney.com/token` 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和密碼登入相同。
+- 程式用 refresh token 向 `https://login.disney.com/token` 換 1 次新的 token。成功時，程式才寫登入資料檔。檔案位置與權限和瀏覽器輔助登入相同。
 - 換新失敗時，登入資料檔不變。程式印 `Disney+: 換新 token 失敗，登入資料沒有改變`，後面接服務回應的 HTTP 狀態碼。結束碼是 1。
 - 狀態碼是 400 或 401 時，通常是貼上的 refresh token 已經失效，例如複製後網頁版又換新了 1 次 token。回到網頁版，重新整理 1 次，再從第 5 步複製 1 次，馬上貼上。
 - 新的 token 不是帳號的 token 時，表示瀏覽器還沒有登入。程式不存檔，印 `瀏覽器還沒有登入（token 不是帳號的）。在網頁版登入後，再複製 1 次 refresh_token。登入資料沒有改變。`。結束碼是 1。
@@ -342,6 +355,32 @@ token 的位置：
 - 換新回 4xx（429 除外）時，登入失效，要重新登入。429、5xx、網路錯誤時，登入資料保留。
 - 用舊版帶入的登入照舊換新。要改用新的換新方式，重新執行 1 次 `--from-browser`。
 - 測試換新時，設 `OMNIPLAY_DISNEY_TEST_EXPIRES_IN=<秒>`。程式收到的 access token 最多只算這麼多秒。只用在測試。
+
+### 2.2 YouTube
+
+`omniplay login youtube` 用瀏覽器的 cookie 登入（REQ-YT-025）。你把已登入的 YouTube 分頁送出的 `Cookie` 請求標頭貼給程式。
+
+步驟：
+
+1. 在瀏覽器登入 YouTube。
+2. 開發人員工具的 Network 頁，點任一個 `youtube.com` 的請求，複製 request header 的 `Cookie` 整行。
+3. 執行 `omniplay login youtube`，貼上，按 Enter。輸入時不顯示字元。
+
+結果：
+
+- 程式把 cookie 存到 `$XDG_CONFIG_HOME/omniplay/youtube/cookies`，沒設 `XDG_CONFIG_HOME` 時是 `~/.config/omniplay/youtube/cookies`。目錄權限是 700，檔案權限是 600。
+- 程式先寫暫存檔再 `rename`，寫入失敗時不留下半個檔案。
+- stderr 只印 cookie 的名稱與數量，不印值。
+- 輸入可以有開頭的 `Cookie:`，程式會去掉。
+
+檢查：輸入要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
+
+注意：
+
+- 程式不從命令列參數或環境變數接受 cookie。
+- cookie 的值不可截圖，也不可貼到終端機以外的地方。
+
+登出：`omniplay logout youtube` 刪除 cookie 檔。沒有檔案時也正常結束，結束碼是 0。
 
 ## 3. 播放
 
@@ -499,6 +538,49 @@ log 的紀錄（不寫網址、license、影片資訊的內容，也不寫到期
 ```
 NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
 ```
+
+### 3.5 YouTube：`omniplay yt-play`
+
+`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 播放 YouTube 影片（Y-PLAY、Y-PLAY-WIRE，REQ-YT-020、021、024、026、027、028）。`[秒數]` 是播放的時間上限，沒給就播到結束。
+
+前提：已執行 `omniplay login youtube`。
+
+步驟：
+
+1. 命令讀 cookie 檔。沒有 cookie 時，印 `還沒登入 YouTube，先執行 omniplay login youtube`，結束碼是 1，不送任何請求。
+2. 命令啟動輔助程序 `omniplay-ytbg` 1 次。輔助程序和 `omniplay` 放在同一個目錄。輔助程序只收到 cookie 與影片 id。找不到輔助程序時，印 `YouTube 元件沒有安裝`，結束碼是 1。
+3. 命令用輔助程序交回的 User-Agent 與 `INNERTUBE_CONTEXT`，送 `player` 請求。所有 YouTube 請求都用同一個 User-Agent。
+4. 命令選格式，在 stderr 印 1 行：
+
+```
+[yt-play] video itag=299 height=1080 codec=avc1.64002a audio itag=140 codec=mp4a.40.2
+```
+
+5. 命令開 SABR 連線，開播放視窗。影片走 libav 的不加密路徑，log 的 `[video]` 行有 `service=youtube path=clear`。分段只放在記憶體，不寫檔。沒有低解析度檔，`[engine]` log 有 `seek lowres=off reason=notrack`。
+6. 播放中，命令依播放器的實際位置與狀態送播放統計：開始時 1 次，之後每隔一段播放時間 1 次，暫停、繼續、跳轉與結束時馬上送 1 次。間隔是暫定值（第 1 次 10 秒，之後每 30 秒），待觀察網頁版後確認。
+
+格式的規則：
+
+- 影片只選 MP4 的 `avc1`，高度不超過 1080 的最高 1 個。`--max-height` 可以改上限。
+- 音訊只選 MP4 的 `mp4a.40.2`（AAC）。
+- 沒有這 2 種格式時，印 `這部影片沒有播放器支援的格式`，結束碼是 1。命令不改選 VP9、AV1 或 Opus。
+
+停止的情況，都印 1 行原因，結束碼是 1：
+
+| 情況 | 訊息 |
+|---|---|
+| `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
+| `adPlacements` 不是空的 | `這部影片有廣告，播放器還不支援廣告` |
+| 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
+| `base.js` 的 `n` 轉換失敗 | `服務協定改變` |
+
+有廣告的影片，命令不送 SABR 請求，也沒有略過廣告的路徑（REQ-YT-028）。
+
+檔案與 log：
+
+- `base.js` 存在 `$XDG_CACHE_HOME/omniplay/youtube/base-<版本>.js`，沒設 `XDG_CACHE_HOME` 時是 `~/.cache/omniplay/youtube/`。檔案不放進 repo。
+- log 印在 stderr，前綴是 `[youtube_play]`、`[youtube_bg]`。log 只有 cookie 的名稱與數量、token 的長度與 `ttl_s`。網址的簽章與查詢字串已遮蔽。
+- 輔助程序的 `--user-agent` 模式：`omniplay-ytbg --user-agent` 印引擎預設的 User-Agent 就結束。這個模式不連網路，不讀 stdin，不讀 cookie，不寫檔，不開視窗。它要有顯示（GTK 初始化）。
 
 ## 4. 瀏覽
 
@@ -662,16 +744,16 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 
 #### 跳過片頭
 
-在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭之間，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。
+在 `omniplay browse` 中播放電影或影集的一集時，播放位置在片頭開始之後、結束前 1.5 秒之前時，畫面右下出現「跳過片頭（Enter）」按鈕（REQ-UX-030）。進入這個範圍後，按鈕先顯示 6 秒；之後只在控制列顯示時顯示。
 
-- 點按鈕或按 Enter，播放器跳到片頭結束的位置。按鈕消失。
-- 不點時，播放到片頭結束的位置，按鈕消失。
+- 點按鈕或按 Enter，按鈕淡出，500 ms 後播放器跳到片頭結束的位置。淡出期間再按 Enter 不會再跳。
+- 不點時，播放到片頭結束前 1.5 秒，按鈕消失。離開範圍後再進入，6 秒重新計算。
 - 往回跳到片頭之間，按鈕再出現。
 - 選集面板、片尾的倒數、「還在觀看嗎？」或音軌與字幕面板開啟時，按鈕不顯示。這時 Enter 照這些畫面的動作。
 - 按鈕沒有顯示時，Enter 的動作和以前相同。
 - 片頭位置來自服務的資料。Netflix 與 Disney+ 目前沒有提供片頭位置，所以不顯示按鈕。用 `omniplay play` 與 `test-*` 指令播放時也不顯示。
 - 播放開始時，log 有 1 行 `[ui] skip intro: <開始>-<結束>s`。沒有片頭位置時是 `[ui] skip intro: (none)`。
-- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `end`（播到片頭結束）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，按鈕出現時 log 印 `[ui] t=<秒> skip intro show=<播放位置>`。按鈕消失時印 `[ui] t=<秒> skip intro hide=<播放位置> reason=<原因>`。原因是 `bar`（6 秒後控制列隱藏）、`end`（播到片頭結束前 1.5 秒）、`skip`（按了按鈕或 Enter）、`seek`（往回跳到片頭之前）或 `none`（沒有播放位置，例如播放錯誤）。
 - 跳轉的 log 是 `seek via=skip-intro-Enter` 或 `seek via=skip-intro-click`。
 
 假目錄的片頭位置寫在片名或單集的 `intro_s` 欄位，格式是 `[開始, 結束]`，單位是秒，例如 `"intro_s": [10, 40]`。開始要小於結束，否則程式當作沒有片頭位置。`--fake tests/fixtures/browse` 的測試片在 `titles-ux-skip.json`，在搜尋頁輸入「片頭測試」可以找到：
@@ -679,6 +761,15 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 「片頭測試電影」：片頭在第 10～40 秒。
 - 「片頭測試電影 沒有片頭」：沒有片頭位置。
 - 「片頭測試影集」：第 1 集的片頭在第 10～40 秒，第 2 集沒有片頭位置。
+
+#### 略過前情提要
+
+Netflix 影片的 manifest 有前情提要範圍時，播放位置在範圍內，右下出現「略過前情提要（Enter）」按鈕（REQ-UX-037）。規則和「跳過片頭」相同：點按鈕或按 `Enter` 跳到前情提要結束，離開範圍就消失。同一個位置同時在片頭和前情提要範圍內時，只顯示「跳過片頭」。Disney+、`test-*` 指令與沒有這筆資料的影片不顯示。
+
+- 資料來自 manifest 的 `timecodeAnnotations[]` 中第 1 筆 `type` 是 `recap` 的項目。log 有 `[nfmanifest] recap start=<秒> end=<秒>`，沒有時是 `recap none`。
+- 播放開始時 log 有 `[ui] skip recap: <開始>-<結束>s`，沒有時是 `[ui] skip recap: (none)`。
+- 設 `NFVIEW_UI_LAYOUT=1` 時印 `[ui] t=<秒> skip recap show=<位置>` 與 `[ui] t=<秒> skip recap hide=<位置> reason=<end、skip、seek 或 none>`。跳轉的 log 是 `seek via=skip-recap-Enter` 或 `seek via=skip-recap-click`。
+- 假目錄的前情提要寫在片名或單集的 `recap_s` 欄位，格式同 `intro_s`。`tests/fixtures/browse/titles-ux-skip-recap.json`，在搜尋頁輸入「前情測試」可以找到：「前情測試電影」前情提要在第 5～35 秒；「前情測試影集」第 1 集前情提要 5～35 秒、片頭 10～40 秒（重疊），第 2 集只有前情提要，第 3 集都沒有。
 
 ### 4.6 首頁分區
 
@@ -808,6 +899,75 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 
 - 舊的 `browse --fake` 測試腳本開始時會先遇到設定檔選單。在腳本開頭加 `key=enter`，選擇 #1。#1 的首頁和之前相同。
 
+### 4.9.1 設定畫面與顯示模式
+
+有 2 個以上的服務時，首頁可以用 2 種模式顯示。
+
+- 合併（預設）：首頁不分服務區。各排照順序列出，每排的標題後面有服務名稱。
+- 拆開：每個服務各有一區，和以前相同。
+
+切換步驟：
+
+1. 在首頁按「設定檔」（或按 `P`）。
+2. 按「設定（S）」按鈕，或按 `S`。
+3. 用 `←` 與 `→` 選「合併」或「拆開」，按 `Enter`。也可以用滑鼠點選項。
+4. 畫面馬上改變，不重新載入。`Esc` 關閉設定畫面，不改。
+
+- 選擇存在 `settings.json` 的 `view_mode`（`"merged"` 或 `"split"`），下次啟動沿用。其他欄位不變。
+- 值不合法時用合併，終端機印 1 行警告。
+- 只有 1 個服務時，設定畫面沒有這個選擇。
+- 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
+- 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
+
+### 4.9.2 合併模式的首頁
+
+合併模式的首頁把同類的排混成 1 排，不送新的請求。
+
+| 合併排 | Netflix 的排（`context`） | Disney+ 的排（`context`） |
+|---|---|---|
+| 繼續觀看 | `continueWatching` | `continueWatching` |
+| 熱門 | `trendingNow` | `featured` |
+| 新上架 | `newRelease` | `newMovies` |
+
+- 卡片 1:1 交錯，第 1 張是 Netflix。一邊用完後，接另一邊剩下的卡片。每張卡片左上角有服務名稱的純文字。
+- 「繼續觀看」是主打區之後的第 1 排。本機播放紀錄（`play_history.json`）中有的片排最前面，最近播的在前。其餘的片交錯。播放結束回到首頁時，這一排重新排序。
+- 其他排的順序和拆開模式相同，標題後面有服務名稱。
+- 一個服務有 2 排以上同一個 `context` 時，只有第 1 排合併。
+- 一個服務載入較慢時，合併排先只有另一個服務的卡片。載入後補進來，焦點留在原本的那張卡片。
+- 往右捲到最後時，程式向 2 個服務各要下一頁。新卡片接在最後，已顯示的卡片位置不變。
+- 切成拆開模式時，首頁和以前相同。
+- log：`[ui] merged row name=<排名> netflix=<張數> disney=<張數> local=<依紀錄排前面的張數> cards=<總張數>`。
+
+測試用的假資料：`browse --fake tests/fixtures/browse` 的 Disney+ 有「繼續觀看」排（4 張）。要試播放紀錄排序，在暫時的資料目錄放 `fake/play_history.json`，不要放進 `tests/fixtures`。
+
+### 4.9.3 合併模式的我的清單與搜尋
+
+合併模式、2 個服務都在時：
+
+- 「我的清單」頁是 1 排。Netflix 的我的片單與 Disney+ 的片單 1:1 交錯，第 1 張是 Netflix。卡片左上角有服務名稱。開頁時向 2 個服務各要 1 次。
+- 搜尋結果是 1 個結果格，2 個服務的結果 1:1 交錯。同一部片在 2 個服務都有時，各有 1 張卡片。
+- 一個服務搜尋失敗時，結果格上方有 1 行失敗提示，格內只有另一個服務的結果。
+- 一個服務較慢時，先顯示另一個服務的結果。慢的服務到了以後，已顯示的卡片位置不變，新卡片接在最後。
+- 2 頁上方都有篩選「全部｜Netflix｜Disney+」。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
+- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
+- 篩選用鍵盤操作：我的清單頁在第 1 排按 `↑`，搜尋頁在文字欄按 `↓`。`←` `→` 選項目，`Enter` 套用。也可以用滑鼠點。
+- 只有 1 個服務時沒有篩選。拆開模式的這 2 頁和以前相同（我的清單頁用服務切換，搜尋結果依服務分組）。
+- 切換模式時，我的清單頁的狀態丟掉，再開頁面時重新載入。切換當下不送請求。
+- log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
+
+測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
+
+### 4.9.4 合併模式的節目與電影頁
+
+設計見 `docs/design/UX-MERGED-PAGES.md`。
+
+- 沒有服務分區，沒有分頁列，沒有服務切換。
+- 排的順序：Netflix 第 1 排、Disney+ 第 1 個分頁、Netflix 第 2 排、Disney+ 第 2 個分頁……。一邊用完後，接另一邊剩下的排。
+- 每個 Disney+ 分頁是 1 排，排名稱是分頁名稱。每排的標題後面有服務名稱。
+- Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
+- 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
+- 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
+
 ### 4.10 登入失效與重新登入
 
 #### 目錄快取
@@ -839,10 +999,10 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 點選登入失效服務的片子、按「重新登入」或按 `L` 時，畫面顯示重新登入畫面。畫面上有：
 
 - 登入提示，例如 `請重新登入 Disney+`。
-- 要在終端機執行的指令：Netflix 是 `omniplay login netflix`，Disney+ 是 `omniplay login disney`。
+- 要在終端機執行的指令：Netflix 是 `omniplay login netflix`。Disney+ 有 2 種方法：第 1 種是 `omniplay login disney`（瀏覽器輔助登入：在開出的瀏覽器視窗登入，登入完成後程式自己取得結果。開不了瀏覽器或逾時時，改成把登入後的網址貼回終端機），第 2 種是 `omniplay login disney --from-browser`（貼上網頁版的 refresh token，步驟見 2.1 節）。
 - 「重新檢查（Enter）」與「取消（Esc）」按鈕。
 
-畫面沒有文字輸入欄位。帳號與密碼只在終端機輸入。
+畫面沒有文字輸入欄位。登入資料只在終端機或瀏覽器視窗輸入。
 
 重新登入的步驟：
 
@@ -1166,6 +1326,7 @@ Netflix 的主打片是季、集或預告時，規則如下：
 - 上半部是卡片的圖。下半部有 3 個按鈕：播放（34×34，白底）、我的清單、更多資訊（38×38，深色半透明的底）。按鈕之間的間距 8。按鈕下方是種類與長度，字級 16，淺灰色。服務不支援我的清單時，沒有我的清單按鈕。
 - 播放，或點卡片的圖：直接開始播放，不開詳細頁。和主打區的「播放」相同（4.1 節的直接播放）。卡片不收回。
 - 我的清單：片子不在清單中時，按鈕是「+」，按下加入。片子在清單中時，按鈕是勾，按下移除。滑鼠停在按鈕上時，顯示「加入我的清單」或「移除」。按下後卡片不收回。見 4.14 節。
+- 讚（UX-RATING-NF，只有 Netflix）：卡片與詳細頁各有 1 個圓形按鈕，字是「讚」，在我的清單按鈕之後。未評分時按下送出「讚」，按鈕變實心，滑鼠停上去顯示「已按讚」。再按 1 次取消。請求失敗時按鈕不變，畫面底部顯示「讚沒有更新：…」。詳細頁的讚只用滑鼠，`←` `→` 不會移到它。Disney+ 沒有這個按鈕。假資料（`browse --fake`）只在記憶體記住狀態。
 - 鍵盤：卡片完全展開時，按 `Tab` 把焦點移到下一個按鈕，按 `Shift`＋`Tab` 移到上一個按鈕。焦點所在的按鈕外面有 1 圈白色的框，粗 2。按 `Enter` 執行這個按鈕。
 - 更多資訊，或點圖下方的其他位置：開啟詳細頁。
 - 有進度的片子顯示進度條與「已看/總長」的分鐘數，例如「19 分鐘/59 分鐘」。影集另顯示季、集與集名，例如「第 2 季第 4 集：集名」。
@@ -2124,3 +2285,25 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
+
+## 視窗狀態記憶
+
+選片畫面與播放畫面各自記住視窗狀態，下次開啟時還原（REQ-UX-096 到 098）。狀態存在 `settings.json` 的 `window` 欄位，其他欄位不變：
+
+```json
+{"window": {"browse": {"state": "normal", "w": 1280, "h": 720, "x": 100, "y": 80},
+            "player": {"state": "fullscreen", "w": 1280, "h": 720}}}
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `window.browse`、`window.player` | 選片畫面與播放畫面各 1 組。`player` 在使用者第 1 次改播放畫面的視窗後才出現。沒有 `player` 時，播放畫面沿用開始前的狀態。 |
+| `state` | `normal`、`maximized` 或 `fullscreen`。最小化不記，保留最小化前的值。 |
+| `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
+| `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
+
+- 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
+- 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
+- 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。
+- 設了 `OMNIPLAY_WINDOW_SIZE` 時，用它的大小以一般狀態開啟，這次執行不寫入視窗狀態。
+- log：還原時印 `[ui] window restore screen=<browse 或 player> state=<...> size=<寬>x<高> pos=<x>,<y 或 -> source=<settings、default 或 env>`。寫入時印 `[ui] window save screen=... state=... size=... pos=...`。

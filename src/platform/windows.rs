@@ -8,6 +8,7 @@
 //!   without `HOME`.
 //! - CJK font: from `%WINDIR%\Fonts` (`cjk_font`); no fontconfig on Windows.
 //!   Characters it does not have: `fallback_fonts` (X1-WIN-UI-FAKE).
+//! - Output of the exe (GUI subsystem, DEF-WIN-CONSOLE): `console`, else the file `log_file`.
 //! - Path B (X1-windows-mfprobe, REQ-XPL-031): `mfdash` (portable: test content, MPD, log lines)
 //!   and `mfplay` (Windows only: Media Engine, MSE, EME, DirectComposition).
 //! - `browse --fake` playback (X1-WIN-PLAY-TEST): `mfbrowse` plays the test content with
@@ -19,6 +20,82 @@
 //!   a playback holds and how it ends) and `mfcontent` (Windows only).
 
 use super::Env;
+
+#[cfg(windows)]
+pub mod console {
+    //! The exe has the GUI subsystem, so Windows gives it no console (DEF-WIN-CONSOLE).
+    use std::ffi::c_void;
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::io::IntoRawHandle;
+
+    type Handle = *mut c_void;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const FILE_TYPE_UNKNOWN: u32 = 0;
+
+    // Declared here: the `windows` features of Cargo.toml do not have these.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(which: u32) -> Handle;
+        fn SetStdHandle(which: u32, handle: Handle) -> i32;
+        fn GetFileType(handle: Handle) -> u32;
+    }
+
+    /// The handle of `which` when it goes somewhere (a pipe or file of the caller).
+    fn usable(which: u32) -> Option<Handle> {
+        // SAFETY: both only read; a bad handle value gives FILE_TYPE_UNKNOWN.
+        let h = unsafe { GetStdHandle(which) };
+        let ok = !h.is_null() && h as isize != -1 && unsafe { GetFileType(h) } != FILE_TYPE_UNKNOWN;
+        ok.then_some(h)
+    }
+
+    /// `file` becomes the handle of `which` and stays open until the process ends.
+    fn set(which: u32, file: std::io::Result<File>) {
+        if let Ok(f) = file {
+            // SAFETY: the handle is owned by nothing else and is never closed.
+            unsafe { SetStdHandle(which, f.into_raw_handle()) };
+        }
+    }
+
+    /// Call before the first output. stdout and stderr that the caller redirected stay. The
+    /// others go to the console of the parent process. Without one (double click), stderr goes
+    /// to [`super::log_file`], written new at each start.
+    pub fn attach() {
+        let redirected = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|w| (w, usable(w)));
+        // SAFETY: no pointer arguments; it fails when the parent has no console.
+        let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0;
+        for (which, handle) in redirected {
+            match handle {
+                // `AttachConsole` may have replaced it.
+                // SAFETY: the handle the process started with.
+                Some(h) => unsafe {
+                    SetStdHandle(which, h);
+                },
+                None if attached => set(which, OpenOptions::new().read(true).write(true).open("CONOUT$")),
+                None if which == STD_ERROR_HANDLE => set(which, log()),
+                None => {}
+            }
+        }
+    }
+
+    /// The empty log file. Append mode: a second omniplay empties it too, and then both write
+    /// at its end, not over each other.
+    fn log() -> std::io::Result<File> {
+        // No panic without the variables: nothing could show it.
+        let get = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        if get("LOCALAPPDATA").or_else(|| get("USERPROFILE")).is_none() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let path = super::log_file(&get);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, b"")?;
+        OpenOptions::new().append(true).open(path)
+    }
+}
 
 #[cfg(windows)]
 pub mod mfbrowse;
@@ -34,6 +111,7 @@ pub mod mfoverlay;
 pub mod mfplay;
 pub mod nfprobe;
 pub mod nfsession;
+pub mod selfupdate;
 use std::path::{Path, PathBuf};
 
 fn var(get: Env, k: &str) -> Option<PathBuf> {
@@ -57,6 +135,11 @@ pub fn data_home(get: Env) -> PathBuf {
 
 pub fn cache_home(get: Env) -> PathBuf {
     data_home(get)
+}
+
+/// The log of a start without a console: `%LOCALAPPDATA%\omniplay\logs\omniplay.log`.
+pub fn log_file(get: Env) -> PathBuf {
+    data_home(get).join("omniplay").join("logs").join("omniplay.log")
 }
 
 /// The one error line for content that needs the Widevine CDM (REQ-XPL-030, decision 54).
@@ -227,6 +310,13 @@ mod tests {
     }
 
     #[test]
+    fn log_file_under_localappdata() {
+        let p = log_file(&env(WIN));
+        assert_eq!(p, PathBuf::from(r"C:\Users\u\AppData\Local").join("omniplay").join("logs").join("omniplay.log"));
+        no_unix_dirs(&p);
+    }
+
+    #[test]
     fn dirs_profile_fallback() {
         let e = env(&[("APPDATA", ""), ("USERPROFILE", r"C:\Users\u"), ("HOME", "/home/u")]);
         assert_eq!(config_home(&e), PathBuf::from(r"C:\Users\u").join("AppData").join("Roaming"));
@@ -355,4 +445,33 @@ mod tests {
             assert!(!supported(&args(a)), "{a:?}");
         }
     }
+}
+
+/// The monitors with their work area (`rcWork`, without the task bar) for the window state
+/// check (REQ-UX-098). The primary one has `MONITORINFOF_PRIMARY`. The values are in pixels of
+/// the monitor: at a scale above 100 % they are larger than logical pixels, so the check shows
+/// a window less often as off screen, never more often.
+#[cfg(windows)]
+pub fn monitors() -> Vec<crate::window_state::Monitor> {
+    use crate::window_state::{Monitor, Rect};
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the address of the Vec of `monitors`, alive during the call.
+        let out = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: `mi` has its size set.
+        if unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
+            let w = mi.rcWork;
+            out.push(Monitor { work: Rect { x: w.left, y: w.top, w: w.right - w.left, h: w.bottom - w.top }, primary: mi.dwFlags & 1 != 0 });
+        }
+        true.into()
+    }
+
+    let mut out: Vec<Monitor> = Vec::new();
+    // SAFETY: the callback runs inside this call only.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut Vec<Monitor> as isize)) };
+    out
 }

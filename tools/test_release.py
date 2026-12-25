@@ -324,7 +324,7 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT
 CARGO = ('#!/bin/sh\necho "cargo $*" >> "$CARGO_LOG"\n'
          'echo "   Compiling omniplay v0.5.0 ($PWD)"\necho "$HOME/.cargo/registry: fake warning" >&2\n'
          'echo "keep ${HOME}x/sibling"\n'
-         'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\n" > target/release/omniplay '
+         'if [ "$1" = build ]; then mkdir -p target/release && printf "#!/bin/sh\\necho omniplay ${FAKE_VERSION:-0.5.0} abc\\n" > target/release/omniplay '
          '&& chmod 755 target/release/omniplay; fi\n')
 
 
@@ -383,6 +383,51 @@ class Range(unittest.TestCase):
                 "report": (self.repo / "docs/releases/v0.5.0-rc.1.md").exists(),
                 "log": (self.repo / "docs/releases/v0.5.0-rc.1.log").exists(),
                 "cargo": self.cargo_log.exists()}
+
+    def add_cargo_toml(self, version):
+        (self.repo / "Cargo.toml").write_text(f'[package]\nname = "omniplay"\nversion = "{version}"\nedition = "2024"\n')
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-q", "-m", "add Cargo.toml")
+
+    def toml_version(self, rev):
+        return self.git("show", f"{rev}:Cargo.toml").split('version = "')[1].split('"')[0]
+
+    @LINUX_ONLY
+    def test_cut_sets_versions(self):
+        """DEF-VERSION-SOURCE AC 2: cut 0.5.0 -> release branch 0.5.0, main 0.6.0-dev."""
+        self.add_cargo_toml("0.5.0-dev")
+        r = self.release("cut", "0.5.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.toml_version("release/v0.5.0"), "0.5.0")
+        self.assertEqual(self.toml_version("main"), "0.6.0-dev")
+        self.assertIn("cargo update -w", self.cargo_log.read_text())
+
+    @LINUX_ONLY
+    def test_rc_fix_version_sets_version(self):
+        """AC 2: rc 0.5.1 commits version 0.5.1 on the release branch first; the tag follows."""
+        self.add_cargo_toml("0.5.0")
+        self.git("branch", "release/v0.5.1", "main")
+        env = self.env
+        self.env = {**env, "FAKE_VERSION": "0.5.1"}
+        r = self.release("rc", "0.5.1")
+        self.env = env
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.toml_version("release/v0.5.1"), "0.5.1")
+        self.assertEqual(self.git("tag", "-l", "v0.5.1-rc.1"), "v0.5.1-rc.1")
+
+    @LINUX_ONLY
+    def test_rc_version_mismatch_stops(self):
+        """AC 2: --version differs from the tag -> rc stops, no tag, no install."""
+        self.add_cargo_toml("0.5.0")
+        self.git("branch", "release/v0.5.0", "main")
+        env = self.env
+        self.env = {**env, "FAKE_VERSION": "0.1.0"}
+        r = self.release("rc", "0.5.0")
+        self.env = env
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("--version prints '0.1.0'", r.stdout)
+        self.assertEqual(self.git("tag", "-l", "v0.5.0-rc.*"), "")
+        self.assertFalse(self.root.exists())
 
     @LINUX_ONLY
     def test_stale_base_stops_before_build(self):
@@ -502,6 +547,110 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
+FAKE_GH = r"""#!/bin/sh
+# Fake gh (no network). GH_MODE: ok | none | other_sha | expired
+echo "$*" >> "$GH_LOG"
+case "$1 $2" in
+"run list")
+  case "$GH_MODE" in
+    none) echo '[]';;
+    other_sha) echo '[{"databaseId":7,"headSha":"ffffffffffffffffffffffffffffffffffffffff"}]';;
+    *) echo "[{\"databaseId\":7,\"headSha\":\"$GH_SHA\"}]";;
+  esac;;
+"run download")
+  [ "$GH_MODE" = expired ] && { echo "artifact expired" >&2; exit 1; }
+  while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; shift; done
+  mkdir -p "$d/omniplay-windows" "$d/omniplay-windows-zip"
+  printf 'EXE' > "$d/omniplay-windows/omniplay.exe"
+  printf 'ZIP' > "$d/omniplay-windows-zip/omniplay-windows-abcdef12.zip";;
+esac
+"""
+
+
+@LINUX_ONLY
+class WindowsAssets(unittest.TestCase):
+    """X1-WIN-RELEASE-EXE: promote fetches the CI exe and zip with a fake gh."""
+    WORKFLOW = "on:\n  push:\n    branches: [main]\n    tags: ['v*']\n  pull_request:\n"
+
+    def repo(self, workflow):
+        """Temp git repo with one commit holding build.yml; return the commit sha."""
+        d = self.t / "repo"
+        (d / ".github/workflows").mkdir(parents=True)
+        (d / ".github/workflows/build.yml").write_text(workflow)
+        for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
+            subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, check=True, capture_output=True, text=True).stdout.strip()
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.SHA = self.repo(self.WORKFLOW)
+        (self.t / "bin").mkdir()
+        (self.t / "bin/gh").write_text(FAKE_GH)
+        (self.t / "bin/gh").chmod(0o755)
+        self.env = {"PATH": f"{self.t / 'bin'}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(self.t / "gh.log"),
+                    "GH_SHA": self.SHA, "RELEASE_PUBLISH": "1"}
+
+    def fetch(self, mode, publish="1"):
+        env = {**self.env, "GH_MODE": mode, "RELEASE_PUBLISH": publish}
+        with mock.patch.dict(os.environ, env):
+            r = load(self.t / "root")
+            r.ROOT = self.t / "repo"
+            out = self.t / "out"
+            out.mkdir(exist_ok=True)
+            return r.windows_assets("0.5.0", self.SHA, out)
+
+    def log(self):
+        p = self.t / "gh.log"
+        return p.read_text() if p.exists() else ""
+
+    def test_artifact_found(self):
+        files, problems = self.fetch("ok")
+        self.assertEqual(problems, [])
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"])
+        sums = files[2].read_text().splitlines()
+        self.assertEqual(sums, [f"{hashlib.sha256(b'EXE').hexdigest()}  omniplay-windows-0.5.0.exe",
+                                f"{hashlib.sha256(b'ZIP').hexdigest()}  omniplay-windows-0.5.0.zip"])
+        self.assertIn(f"--commit {self.SHA} --workflow build.yml --status success", self.log())
+
+    def test_artifact_missing(self):
+        files, problems = self.fetch("none")
+        self.assertEqual(files, [])
+        self.assertIn("gh workflow run build.yml --ref", problems[0])
+
+    def test_head_sha_mismatch(self):
+        files, problems = self.fetch("other_sha")
+        self.assertEqual(files, [])
+        self.assertIn("tag commit", problems[0])
+        self.assertNotIn("run download", self.log())
+
+    def test_artifact_expired(self):
+        files, problems = self.fetch("expired")
+        self.assertEqual(files, [])
+        self.assertIn("expired", problems[0])
+        self.assertIn("gh workflow run build.yml --ref", problems[0])
+
+    def test_no_tag_trigger_skips(self):
+        for wf in ("on:\n  push:\n    branches: [main]\n  pull_request:\n",
+                   "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n"):
+            self.SHA = self.repo_again(wf)
+            with self.subTest(wf=wf):
+                (files, problems), out = quiet(self.fetch, "none")
+                self.assertEqual((files, problems), ([], []))
+                self.assertEqual(out, "windows assets skipped: v0.5.0 predates tag-triggered CI\n")
+                self.assertEqual(self.log(), "")
+
+    def repo_again(self, workflow):
+        shutil.rmtree(self.t / "repo")
+        return self.repo(workflow)
+
+    def test_publish_off_does_not_call_gh(self):
+        files, problems = self.fetch("ok", publish="0")
+        self.assertEqual(problems, [])
+        self.assertEqual([f.name for f in files], ["omniplay-windows-0.5.0.exe", "omniplay-windows-0.5.0.zip", "SHA256SUMS"])
+        self.assertEqual(self.log(), "")
+
+
 class Windows(unittest.TestCase):
     def test_every_command_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -518,6 +667,121 @@ class Windows(unittest.TestCase):
                                        env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
                     self.assertEqual((r.returncode, r.stdout), (1, "RELEASE FAIL 出版只在 Linux 做\n"), r.stderr)
             self.assertEqual(tree(t), before)
+
+
+class Publish(unittest.TestCase):
+    """publish X.Y.Z (decision 203) in a temporary repo; no remote, no GitHub (ci_state is mocked)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.repo = self.t / "repo"
+        self.repo.mkdir()
+        self.g("init", "-q", "-b", "main")
+        self.g("config", "user.email", "t@example.invalid")
+        self.g("config", "user.name", "t")
+        self.g("config", "commit.gpgsign", "false"), self.g("config", "tag.gpgsign", "false")
+        (self.repo / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.9.0"\n')
+        self.g("add", "."), self.g("commit", "-q", "-m", "base")
+        bindir = self.t / "bin"
+        bindir.mkdir()
+        (bindir / "cargo").write_text("#!/bin/sh\nexit 0\n")
+        (bindir / "cargo").chmod(0o755)
+        self.env = mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}", "RELEASE_PUBLISH": "0"})
+        self.env.start()
+        self.r = load(self.t / "root")
+        self.r.ROOT = self.repo
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def g(self, *a):
+        return subprocess.run(["git", *a], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def go(self, v, ci=(True, "")):
+        with mock.patch.object(self.r, "ci_state", return_value=ci), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                self.r.cmd_publish([v])
+            except SystemExit:
+                return 1, out.getvalue()
+        return 0, out.getvalue()
+
+    def test_ci_red_stops(self):
+        rc, out = self.go("1.0.0", (False, "not green: build"))
+        self.assertEqual(rc, 1)
+        self.assertIn("CI of", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+        self.assertIn('"0.9.0"', (self.repo / "Cargo.toml").read_text())
+
+    def test_not_greater_stops(self):
+        self.g("tag", "v1.2.0")
+        for v in ("1.2.0", "1.1.9"):
+            rc, _ = self.go(v)
+            self.assertEqual(rc, 1)
+        self.assertEqual(self.g("tag", "-l"), "v1.2.0")
+
+    def test_publish(self):
+        self.g("tag", "v0.9.0")
+        rc, out = self.go("1.0.0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn('version = "1.0.0"', (self.repo / "Cargo.toml").read_text())
+        self.assertEqual(self.g("rev-list", "-n1", "v1.0.0"), self.g("rev-parse", "HEAD"))
+        self.assertEqual(self.g("log", "-1", "--format=%s"), "release.py: version 1.0.0")
+        self.assertIn("RELEASE PUBLISHED v1.0.0", out)
+
+    def set_toml(self, v):
+        (self.repo / "Cargo.toml").write_text(f'[package]\nname = "x"\nversion = "{v}"\n')
+        self.g("commit", "-q", "-am", "ver")
+
+    def test_below_cargo_toml_stops(self):
+        self.set_toml("1.5.0")
+        rc, out = self.go("1.4.0")
+        self.assertEqual(rc, 1)
+        self.assertIn("not greater than Cargo.toml", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, _ = self.go("1.5.0")
+        self.assertEqual(rc, 1)
+
+    def test_dev_version(self):
+        self.set_toml("0.20.0-dev")
+        rc, _ = self.go("0.19.1")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, out = self.go("0.20.0")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.g("tag", "-l"), "v0.20.0")
+
+    def push_fails(self, fail_on):
+        def pub(*refs):
+            if fail_on in refs:
+                raise SystemExit(1)
+        with mock.patch.object(self.r, "ci_state", return_value=(True, "")), \
+                mock.patch.object(self.r, "publish", side_effect=pub), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit):
+                self.r.cmd_publish(["1.0.0"])
+        self.assertIn("RELEASE STATE", out.getvalue())
+        return out.getvalue()
+
+    def test_main_push_failure_prints_recovery(self):
+        out = self.push_fails("main")
+        self.assertIn("git push origin main", out)
+        self.assertIn("git tag -a v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+
+    def test_tag_push_failure_prints_recovery(self):
+        out = self.push_fails("v1.0.0")
+        self.assertIn("git push origin v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "v1.0.0")
+
+    def test_not_tip_stops(self):
+        old = self.g("rev-parse", "HEAD")
+        (self.repo / "f").write_text("x")
+        self.g("add", "f"), self.g("commit", "-q", "-m", "more")
+        with mock.patch.object(self.r, "ci_state", return_value=(True, "")), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.r.cmd_publish(["1.0.0", old])
+        self.assertEqual(self.g("tag", "-l"), "")
 
 
 class Tilde(unittest.TestCase):

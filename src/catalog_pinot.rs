@@ -780,11 +780,91 @@ pub(crate) fn parse_update_page(text: &str) -> Result<UpdateAnswer, PinotError> 
     }
     let node = v.pointer("/data/updatePinotPage").filter(|p| p.is_object()).ok_or(PinotError::Field("data.updatePinotPage"))?;
     if let Some(page) = node.get("modifiedPage").filter(|p| p.is_object()) {
-        let sections = parse_sections(&Value::Null, arg_field(page, "sections").ok_or(PinotError::Field("modifiedPage.sections"))?)?;
+        let (sections, _) = parse_update_sections(page);
         return Ok(UpdateAnswer::Modified { version: page.get("version").and_then(text_of), sections });
     }
     let kind = node.get("__typename").and_then(Value::as_str).unwrap_or_default();
     Ok(if kind.contains("NotFound") { UpdateAnswer::NotFound } else { UpdateAnswer::Unchanged })
+}
+
+/// Most lines of the shape log of an `UpdatePage` answer.
+const SHAPE_MAX_LINES: usize = 40;
+
+/// A key name for the shape log: itself if plain, else `?`.
+fn shape_key(k: &str) -> String {
+    let ok = !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if ok { k.to_string() } else { "?".to_string() }
+}
+
+fn shape_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// `key:type,...` of an object (no values), or the type of a non-object.
+fn shape_keys(v: &Value) -> String {
+    match v.as_object() {
+        Some(o) => o.iter().map(|(k, x)| format!("{}:{}", shape_key(k), shape_type(x))).collect::<Vec<_>>().join(","),
+        None => shape_type(v).to_string(),
+    }
+}
+
+/// Shape log lines of the `sections` of a `modifiedPage`: the element count, then one line per
+/// element with key names and value types. Never a value. At most `SHAPE_MAX_LINES` lines.
+fn sections_shape_lines(sections: Option<&Value>, items: &[&Value]) -> Vec<String> {
+    let mut out = vec![format!("[nfpage] modifiedPage.sections type={} elements={}", sections.map_or("missing", shape_type), items.len())];
+    for (i, e) in items.iter().enumerate() {
+        if out.len() >= SHAPE_MAX_LINES {
+            out.push(format!("[nfpage] more={}", items.len() - i));
+            break;
+        }
+        let node = e.get("node").filter(|n| n.is_object());
+        out.push(format!("[nfpage] [{i}] {{{}}} node{{{}}}", shape_keys(e), node.map(shape_keys).unwrap_or_default()));
+    }
+    out
+}
+
+/// The sections of an `UpdatePage` `modifiedPage`, one by one (DEF-HOME-UPDATEPAGE-2). A section
+/// that cannot be read or is of an unknown type is skipped and counted; the others stay. The
+/// `sections` may be a connection (`edges`) or a plain array. Prints `sections=<n> skipped=<m>`,
+/// and the shape (no values) when something is skipped or `sections` is not a connection.
+fn parse_update_sections(page: &Value) -> (Sections, usize) {
+    let raw = arg_field(page, "sections");
+    let is_conn = raw.is_some_and(|c| c.get("edges").is_some_and(Value::is_array));
+    let edges: Vec<&Value> = match raw {
+        Some(c) if is_conn => c["edges"].as_array().map(|a| a.iter().collect()).unwrap_or_default(),
+        Some(Value::Array(a)) => a.iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut sections = Vec::new();
+    let mut skipped = 0usize;
+    for edge in &edges {
+        let node = deref(&Value::Null, edge.get("node").unwrap_or(edge));
+        let kind = match node.get("__typename").and_then(Value::as_str) {
+            Some("PinotCarouselSection") => parse_row(&Value::Null, node).ok().map(SectionKind::Row),
+            Some("PinotSingleItemSection") => Some(SectionKind::Billboard(parse_billboard(&Value::Null, node))),
+            _ => None,
+        };
+        match kind {
+            Some(kind) => sections.push(Section { cursor: edge.get("cursor").and_then(Value::as_str).map(str::to_string), kind }),
+            None => skipped += 1,
+        }
+    }
+    eprintln!("[nfpage] sections={} skipped={skipped}", edges.len());
+    if skipped > 0 || !is_conn {
+        for l in sections_shape_lines(raw, &edges) {
+            eprintln!("{l}");
+        }
+    }
+    let info = raw.and_then(|c| c.get("pageInfo"));
+    let end_cursor = info.and_then(|p| p.get("endCursor")).and_then(Value::as_str).map(str::to_string).or_else(|| sections.last().and_then(|s| s.cursor.clone()));
+    (Sections { sections, end_cursor, has_next: info.and_then(|p| p.get("hasNextPage")).and_then(Value::as_bool).unwrap_or(false) }, skipped)
 }
 
 /// The sections of a `FetchMoreSections` answer (`data.page.sections`).
@@ -1171,6 +1251,28 @@ pub(crate) mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// DEF-HOME-UPDATEPAGE-2: an unknown section is skipped, the others are read.
+    #[test]
+    fn update_page_skips_unknown_section() {
+        let row = |id: &str, vid: u64| json!({"cursor": id, "node": {"__typename": "PinotCarouselSection", "id": id, "displayString": "x",
+            "entities": {"edges": [{"node": {"unifiedEntity": {"__typename": "Movie", "videoId": vid}}}], "pageInfo": {"hasNextPage": false}}}});
+        let text = json!({"data": {"updatePinotPage": {"modifiedPage": {"version": 9, "sections": {
+            "edges": [row("S1", 5), {"cursor": "C2", "node": {"__typename": "PinotMysterySection", "secret": "tok"}}, {"cursor": "C3"}, row("S2", 6)],
+            "pageInfo": {"hasNextPage": false}}}}}})
+        .to_string();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let (sections, skipped) = parse_update_sections(&v["data"]["updatePinotPage"]["modifiedPage"]);
+        assert_eq!(skipped, 2);
+        assert_eq!(rows(&sections).iter().map(|r| r.0.clone()).collect::<Vec<_>>(), vec!["S1", "S2"]);
+        assert!(matches!(parse_update_page(&text), Ok(UpdateAnswer::Modified { .. })));
+        let page = json!({"sections": {"edges": [{"cursor": "C2", "node": {"__typename": "Mystery", "secret": "tok"}}]}});
+        let lines = sections_shape_lines(arg_field(&page, "sections"), &page["sections"]["edges"].as_array().unwrap().iter().collect::<Vec<_>>());
+        let l = lines.join("\n");
+        assert!(l.contains("elements=1") && l.contains("__typename:string") && !l.contains("tok") && !l.contains("Mystery"), "{l}");
+        // `sections` missing: nothing is updated, no failure.
+        assert!(matches!(parse_update_page(r#"{"data": {"updatePinotPage": {"modifiedPage": {"version": 1}}}}"#), Ok(UpdateAnswer::Modified { .. })));
     }
 
     #[test]
@@ -1627,6 +1729,20 @@ pub(crate) mod tests {
         for n in ["x-netflix.nq.stack", "x-netflix.request.client.user.guid", "X-Netflix.osName"] {
             assert_eq!(get(n), None, "{n}");
         }
+    }
+
+    /// UX-CARD-ART (REQ-UX-063, lead decision 176 point 4): the card picture request of the home
+    /// is the web UI's: `SDP`, 342x192 and 665x375, `enableLockBadgeChecks` and
+    /// `fallbackStrategy` `STILL` (docs/qa/NF-OBS-BATCH1.md item 73). There is no version choice.
+    #[test]
+    fn card_picture_params_are_the_web_ui() {
+        let body: Value = serde_json::from_str(&fetch_more_body("page", "cursor", SECTION_COUNT, CAROUSEL_PAGE_SIZE)).unwrap();
+        let vars = &body["variables"];
+        let features = json!({"enableLockBadgeChecks": true, "fallbackStrategy": "STILL"});
+        assert_eq!(vars["imageParamsForStandardBoxart"], json!({"artworkType": "SDP", "dimension": {"height": 192, "width": 342}, "features": features}));
+        assert_eq!(vars["imageParamsForStandardBoxartHighRes"], json!({"artworkType": "SDP", "dimension": {"height": 375, "width": 665}, "features": features}));
+        // The title logo of the billboard stays LOGO_UNBRANDED_STACKED (the billboard is not changed).
+        assert_eq!(vars["imageParamsForBillboardLogo"]["artworkType"], "LOGO_UNBRANDED_STACKED");
     }
 
     /// UX-NAV-GENRE: the genres of a `GetGenreSubgenres` answer, in document order, each once.

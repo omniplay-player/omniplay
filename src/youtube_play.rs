@@ -439,15 +439,10 @@ pub struct PlayerInfo {
     pub ustreamer_config: Vec<u8>,
     /// `videoDetails.lengthSeconds`; 0 when the response has none.
     pub length_s: f64,
-    /// The pre-roll ads to play (Y-ADS-PLAY). Empty when the video has none, and always empty
-    /// unless `OMNIPLAY_YT_ADS=1` (until the control bar of the ads is merged).
+    /// The pre-roll ads to play (Y-ADS-PLAY). Empty when the video has none.
     pub ads: Vec<crate::youtube_ads::Ad>,
-}
-
-/// `OMNIPLAY_YT_ADS=1`: play the pre-roll ads (Y-ADS-PLAY 2a). Without it a video with a real ad
-/// stops as before (REQ-YT-028). The variable goes away with the control bar of the ads (2b).
-pub fn ads_enabled() -> bool {
-    crate::userenv::flag(crate::userenv::YT_ADS)
+    /// Positions (ms) of the mid-roll breaks (REQ-YT-083).
+    pub midroll_ms: Vec<u64>,
 }
 
 /// Bytes of a base64 text, URL-safe or standard alphabet, with or without padding.
@@ -505,13 +500,11 @@ pub fn count_ads(items: &[Value]) -> AdCounts {
 }
 
 /// [`parse_player`] that logs the ad counts (numbers only).
+///
+/// A break of playable pre-roll ads goes on and the ads play first (Y-ADS-PLAY). A video with
+/// an ad item that cannot be played as a pre-roll ad (REQ-YT-028) stops. A video whose ads are
+/// all mid-roll plays as it is (the break is read at its position, REQ-YT-083).
 pub fn parse_player_with(resp: &str, max_height: u32, log: fn(&str)) -> Result<PlayerInfo, Error> {
-    parse_player_ads(resp, max_height, log, ads_enabled())
-}
-
-/// [`parse_player_with`] with the ad switch given: `ads_on` lets a break of playable pre-roll
-/// ads through (Y-ADS-PLAY 2a); without it a real ad stops (REQ-YT-028).
-pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool) -> Result<PlayerInfo, Error> {
     let v: Value = serde_json::from_str(resp).map_err(|_| Error::Protocol("player response"))?;
     let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).ok_or(Error::Protocol("playabilityStatus.status"))?;
     if status == "LOGIN_REQUIRED" {
@@ -532,6 +525,7 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         return Err(Error::Playability { status: status.to_string(), reason: reason.to_string() });
     }
     let mut ads = Vec::new();
+    let mut midroll_ms = Vec::new();
     // `adPlacements` and `adSlots` are read the same way as `parse_placements` reads them.
     let mut items: Vec<Value> = Vec::new();
     for key in ["adPlacements", "adSlots"] {
@@ -545,17 +539,15 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         let c = count_ads(&items);
         log(&format!("ads forecast_only={} real={} unknown={}", c.forecast_only, c.real, c.unknown));
         if c.real + c.unknown > 0 {
-            // With the switch on, a break that is made of playable pre-roll ads goes on.
-            // An ad that cannot be read as a pre-roll ad stops, as without the switch.
+            // A break that is made of playable pre-roll ads goes on. An ad item that cannot be
+            // read as a pre-roll ad stops (an unknown ad is never skipped).
             let pl = crate::youtube_ads::parse_placements(&v);
-            let reason = pl.stop_reason();
-            if let Some(r) = &reason {
+            if let Some(r) = pl.stop_reason() {
                 log(&format!("ads stop: {r}"));
-            }
-            if !ads_on || reason.is_some() {
                 return Err(Error::Ads);
             }
             ads = pl.preroll;
+            midroll_ms = pl.midroll_ms;
         }
     }
     let sd = v.get("streamingData").filter(|s| s.is_object()).ok_or(Error::Protocol("streamingData"))?;
@@ -579,6 +571,7 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         ustreamer_config,
         length_s,
         ads,
+        midroll_ms,
         tracking: Tracking { playback_url: url_of("videostatsPlaybackUrl"), watchtime_url: url_of("videostatsWatchtimeUrl") },
     })
 }
@@ -697,6 +690,8 @@ pub struct Prepared {
     pub length_s: f64,
     /// The pre-roll ads (see [`PlayerInfo::ads`]).
     pub ads: Vec<crate::youtube_ads::Ad>,
+    /// The mid-roll times (see [`PlayerInfo::midroll_ms`]).
+    pub midroll_ms: Vec<u64>,
     /// The caption tracks of the `player` response (Y-SUBS).
     pub caption_tracks: Vec<crate::youtube_subs::Track>,
     /// The quality cap of this playback (the setting, or the default); sent in f38 and f72.
@@ -728,8 +723,6 @@ pub struct Config<'a> {
     pub cookies_file: PathBuf,
     pub cache_dir: PathBuf,
     pub max_height: Option<u32>,
-    /// Play the pre-roll ads (`OMNIPLAY_YT_ADS=1`, [`ads_enabled`]).
-    pub ads: bool,
     pub log: fn(&str),
 }
 
@@ -773,7 +766,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body))?;
     let lo = serde_json::from_str::<Value>(&resp).ok().and_then(|v| crate::youtube_catalog::logged_out(&v)).map_or("none".to_string(), |b| b.to_string());
     log(&format!("player response len={} loggedOut={lo}", resp.len()));
-    let info = parse_player_ads(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT), log, cfg.ads)?;
+    let info = parse_player_with(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT), log)?;
     let (v, a) = (&info.selection.video, &info.selection.audio);
     log(&format!("selected video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, a.itag, a.codec));
 
@@ -790,6 +783,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         ustreamer_config: info.ustreamer_config,
         length_s: info.length_s,
         ads: info.ads,
+        midroll_ms: info.midroll_ms,
         caption_tracks: crate::youtube_subs::parse_tracks(&resp),
         max_height: cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT),
     })
@@ -1011,10 +1005,27 @@ pub struct Opened {
     pub stages: Vec<AdStage>,
     /// The ad break (reports, skip, view). Some when `stages` is not empty.
     pub run: Option<Arc<crate::youtube_ads::AdRun>>,
+    /// The mid-roll watch (REQ-YT-083). None: the video has no mid-roll time.
+    pub midroll: Option<Arc<crate::youtube_ads::MidrollWatch>>,
     /// The connection. [`SabrMedia::close_all`] ends it when the playback is over.
     pub media: Arc<SabrMedia>,
     /// Caption tracks and the PO token for the subtitle menu (Y-SUBS).
     pub captions: crate::youtube_subs::Captions,
+}
+
+/// The `ad_break` request at a mid-roll time (REQ-YT-083, decision 204 point 5), and what its
+/// answer says. A request that fails is logged and the play goes on: the answer is not known,
+/// and a failed request is not a reason to stop a video.
+fn ad_break_check(http: &dyn Http, client: &Client, video_id: &str, cpn: &str, index: usize, position_ms: u64, log: fn(&str)) -> crate::youtube_ads::BreakVerdict {
+    let body = crate::youtube_ads::ad_break_body(&client.context, video_id, index as u32, position_ms, cpn).to_string();
+    let headers = client.headers(crate::youtube_ads::AD_BREAK_URL, true, now_s());
+    match http.request("POST", crate::youtube_ads::AD_BREAK_URL, &headers, Some(&body)) {
+        Ok(resp) => crate::youtube_ads::ad_break_verdict(&resp),
+        Err(e) => {
+            log(&format!("ad break {index} request failed: {e}"));
+            crate::youtube_ads::BreakVerdict::PlayOn
+        }
+    }
 }
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
@@ -1022,6 +1033,7 @@ pub struct Opened {
 /// thread of its own.
 pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>) -> Result<Opened, Error> {
     let p = prepare(cfg, video_id)?;
+    let cfg_log = cfg.log;
     let media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
     let audio = vec![AudioSource { lang: "und".into(), name: "audio".into(), track: media.audio.clone() }];
     let source = Source { name: "youtube".into(), video: media.video.clone(), video_alternates: Vec::new(), audio, pssh: Vec::new(), license: Box::new(NoLicense) };
@@ -1046,9 +1058,14 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
         let sender = crate::youtube_ads::PingSender::start(stats_http.clone(), p.client.clone(), cfg.log);
         Arc::new(crate::youtube_ads::AdRun::new(p.ads.clone(), &random_cpn(), sender, cfg.log))
     });
+    let midroll = {
+        let (http, client, id, cpn) = (stats_http.clone(), p.client.clone(), p.video_id.clone(), random_cpn());
+        let check = move |i: usize, ms: u64| ad_break_check(&*http, &client, &id, &cpn, i, ms, cfg_log);
+        crate::youtube_ads::MidrollWatch::new(p.midroll_ms.clone(), Arc::new(check), cfg.log).map(Arc::new)
+    };
     let reporter = StatsReporter::start(Stats::new(p.tracking.clone()), p.length_s, stats_http, p.client.clone(), cfg.log);
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
-    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, media: Arc::new(media) })
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, midroll, media: Arc::new(media) })
 }
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
@@ -1313,7 +1330,7 @@ mod tests {
 
     fn cfg<'a>(e: &Env, http: &'a Fake, mode: &str) -> Config<'a> {
         std::fs::create_dir_all(e.dir.join("rec")).unwrap();
-        Config { bg: bg_cfg(mode, &e.dir.join("rec")), http, cookies_file: e.cookies.clone(), cache_dir: e.cache.clone(), max_height: None, ads: false, log: capture }
+        Config { bg: bg_cfg(mode, &e.dir.join("rec")), http, cookies_file: e.cookies.clone(), cache_dir: e.cache.clone(), max_height: None, log: capture }
     }
 
     fn no_secret_in_log() {
@@ -1440,17 +1457,17 @@ mod tests {
         let unk = json!({"somethingNewRenderer": {}});
         let fc = json!({"adSlotRenderer": {"fulfillmentContent": {"clientForecastingAdRenderer": {}}}});
         assert_eq!(count_ads(std::slice::from_ref(&slot)), AdCounts { forecast_only: 0, real: 1, unknown: 0 });
-        assert_eq!(parse_player_ads(&with_slots(json!([slot])), 1080, |_| {}, false).err(), Some(Error::Ads));
-        assert_eq!(parse_player_ads(&with_slots(json!([unk])), 1080, |_| {}, true).err(), Some(Error::Ads));
+        assert_eq!(parse_player_with(&with_slots(json!([slot])), 1080, |_| {}).err(), Some(Error::Ads));
+        assert_eq!(parse_player_with(&with_slots(json!([unk])), 1080, |_| {}).err(), Some(Error::Ads));
         // A slot that is only a forecast (the real ad key wins in `count_ads`, so it stops).
-        assert_eq!(parse_player_ads(&with_slots(json!([fc])), 1080, |_| {}, true).err(), Some(Error::Ads));
-        assert!(parse_player_ads(&with_slots(json!([])), 1080, |_| {}, false).is_ok());
+        assert_eq!(parse_player_with(&with_slots(json!([fc])), 1080, |_| {}).err(), Some(Error::Ads));
+        assert!(parse_player_with(&with_slots(json!([])), 1080, |_| {}).is_ok());
         // `null` is no ads, not an error (switch off: a video without ads plays as before).
-        assert!(parse_player_ads(&with_slots(Value::Null), 1080, |_| {}, false).is_ok());
+        assert!(parse_player_with(&with_slots(Value::Null), 1080, |_| {}).is_ok());
         let mut nulled: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
         nulled["adPlacements"] = Value::Null;
-        assert!(parse_player_ads(&nulled.to_string(), 1080, |_| {}, false).is_ok());
-        assert_eq!(parse_player_ads(&with_slots(json!("x")), 1080, |_| {}, false).err(), Some(Error::Protocol("adSlots")));
+        assert!(parse_player_with(&nulled.to_string(), 1080, |_| {}).is_ok());
+        assert_eq!(parse_player_with(&with_slots(json!("x")), 1080, |_| {}).err(), Some(Error::Protocol("adSlots")));
     }
 
     #[test]
@@ -1634,6 +1651,7 @@ mod tests {
             ustreamer_config: vec![9; 7],
             length_s: 60.0,
             ads: Vec::new(),
+            midroll_ms: Vec::new(),
             caption_tracks: Vec::new(),
             max_height: 1080,
         };
@@ -1951,22 +1969,24 @@ mod tests {
         json!({"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": "AD_PLACEMENT_KIND_START"}}, "renderer": {"instreamVideoAdRenderer": r}}})
     }
 
-    /// Without the switch a pre-roll ad stops; with it the ads become stages. An ad that cannot
-    /// be read as a pre-roll ad stops in both cases.
+    /// The pre-roll ads become stages. An ad that cannot be read as a pre-roll ad stops. A video
+    /// with a mid-roll time and no pre-roll ad plays.
     #[test]
-    fn the_ad_switch_decides_between_stop_and_stages() {
+    fn pre_roll_ads_become_stages_and_a_mid_roll_only_video_plays() {
         let two = json!([ad_item("adAAAAAAAA1", None), ad_item("adBBBBBBBB2", Some(5000))]);
         let resp = player_json("OK", Some(two), good_formats());
-        assert_eq!(parse_player_ads(&resp, 1080, |_| {}, false).err(), Some(Error::Ads));
-        let info = parse_player_ads(&resp, 1080, |_| {}, true).unwrap();
+        let info = parse_player_with(&resp, 1080, |_| {}).unwrap();
         assert_eq!(info.ads.iter().map(|a| a.video_id.as_str()).collect::<Vec<_>>(), ["adAAAAAAAA1", "adBBBBBBBB2"]);
         let broken = player_json("OK", Some(json!([ad_item("adAAAAAAAA1", None), {"adPlacementRenderer": {"renderer": {"instreamVideoAdRenderer": {"externalVideoId": "adCCCCCCCC3"}}}}])), good_formats());
-        assert_eq!(parse_player_ads(&broken, 1080, |_| {}, true).err(), Some(Error::Ads));
+        assert_eq!(parse_player_with(&broken, 1080, |_| {}).err(), Some(Error::Ads));
         let slot_only = player_json("OK", Some(json!([{"adSlotRenderer": {}}])), good_formats());
-        assert_eq!(parse_player_ads(&slot_only, 1080, |_| {}, true).err(), Some(Error::Ads));
+        assert_eq!(parse_player_with(&slot_only, 1080, |_| {}).err(), Some(Error::Ads));
+        let mid = json!({"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": "AD_PLACEMENT_KIND_MILLISECONDS", "adTimeOffset": {"offsetStartMilliseconds": "120000"}}}}});
+        let mid_only = player_json("OK", Some(json!([mid])), good_formats());
+        assert!(parse_player_with(&mid_only, 1080, |_| {}).unwrap().ads.is_empty());
         // No ad: no stages, with or without the switch.
         let none = player_json("OK", None, good_formats());
-        assert!(parse_player_ads(&none, 1080, |_| {}, true).unwrap().ads.is_empty());
+        assert!(parse_player_with(&none, 1080, |_| {}).unwrap().ads.is_empty());
     }
 
     /// `open` with 2 ads: 2 stages in order, then the video; the ad reports go out in order, each
@@ -1984,7 +2004,7 @@ mod tests {
         let mut v: Value = serde_json::from_str(&player_json("OK", Some(items), formats)).unwrap();
         v["streamingData"]["serverAbrStreamingUrl"] = json!(url);
         let http = Arc::new(Fake::new(&v.to_string()));
-        let c = Config { ads: true, ..cfg(&e, &http, "ok") };
+        let c = cfg(&e, &http, "ok");
         let opened = open(&c, ID, http.clone()).unwrap();
         assert_eq!(opened.stages.iter().map(|s| (s.n, s.m, s.source.name.clone())).collect::<Vec<_>>(), [(1, 2, "youtube-ad1".to_string()), (2, 2, "youtube-ad2".to_string())]);
         assert_eq!(opened.source.name, "youtube");

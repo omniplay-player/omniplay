@@ -21,7 +21,8 @@
 //!   `[ui] t=<t> skip <intro|recap> hide=<pos> reason=<bar|end|skip|seek|none>`.
 
 use crate::player_bar::bar_rect;
-use crate::theme::player_skip::{ACCENT, BG, FONT, HOVER, MARGIN_BOTTOM, MARGIN_RIGHT, RADIUS, SIZE, SIZE_RECAP, STROKE, TEXT};
+use crate::theme::player_skip::{ACCENT, BG, COUNTDOWN_TEXT, FONT, HOVER, MARGIN_BOTTOM, MARGIN_RIGHT, RADIUS, SIZE, SIZE_AD, SIZE_RECAP, STROKE, TEXT};
+use crate::youtube_ads::SkipUi;
 use crate::ui::Player;
 use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind};
 use std::time::{Duration, Instant};
@@ -223,6 +224,14 @@ impl SkipState {
     }
 }
 
+/// The label of the ad skip button.
+pub const AD_SKIP_LABEL: &str = "略過廣告（Enter）";
+
+/// The text of the countdown before the skip time.
+pub fn ad_countdown_text(n: u64) -> String {
+    format!("{n} 秒後可略過")
+}
+
 /// `Enter` skips, and the button is drawn: it shows and no menu, panel, countdown or prompt
 /// (`overlay`) is open.
 pub fn enter_skips(shown: bool, overlay: bool) -> bool {
@@ -246,6 +255,9 @@ impl Player {
     /// Once per pass, before `keys`: seek when a fade ends, show or hide the button, and take
     /// `Enter` while it shows (and while it fades, so a second press does nothing).
     pub(crate) fn skip_pass(&mut self, now: Instant) {
+        if self.ad_stage.is_some() {
+            return self.ad_skip_pass(now);
+        }
         let pos = if self.view.error().is_some() { None } else { self.view.position() };
         if pos.is_some()
             && let Some((kind, end)) = self.skip.due(now)
@@ -293,9 +305,93 @@ impl Player {
         }
     }
 
+    /// The ad stage: log the ad, the skip time reached, and take `Enter` while the skip button
+    /// shows (Y-ADS-PLAY design, section 4). The intro and recap buttons do not exist in an ad.
+    fn ad_skip_pass(&mut self, now: Instant) {
+        let Some(v) = self.ad_view() else { return };
+        if self.ad_logged != Some(v.n) {
+            self.ad_logged = Some(v.n);
+            self.ad_skip_shown = false;
+            if self.layout_log {
+                eprintln!("[ui] t={:.3} ad show n={}/{} skippable={}", self.secs(now), v.n, v.m, v.skip != SkipUi::None);
+            }
+        }
+        let ready = v.skip == SkipUi::Ready;
+        if ready != self.ad_skip_shown {
+            self.ad_skip_shown = ready;
+            if ready && self.layout_log {
+                eprintln!("[ui] t={:.3} ad skip show={:.3}", self.secs(now), self.view.position().unwrap_or(0.0));
+            }
+        }
+        if enter_skips(ready, self.skip_overlay()) && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.last_move = now;
+            self.ad_skip("Enter");
+        }
+        // The label counts seconds, the countdown too.
+        self.ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// The skip button was pressed: `skipPings`, then the video (the caller drops the other ads).
+    fn ad_skip(&mut self, via: &str) {
+        let Some(run) = self.ad_run.clone() else { return };
+        if !run.skip() {
+            return;
+        }
+        if self.layout_log {
+            eprintln!("[ui] t={:.3} ad skip hide={:.3} reason=skip via={via}", self.secs(Instant::now()), self.view.position().unwrap_or(0.0));
+        }
+        self.end_ad_stage("skip");
+        self.ctx.request_repaint();
+    }
+
+    /// The ad skip widget, bottom right above the control bar. A countdown before the skip time
+    /// (not a button), the button after it; nothing for an ad with no skip time.
+    fn draw_ad_skip(&mut self, area: Rect) {
+        if self.skip_overlay() || self.stage_done {
+            return;
+        }
+        let Some(v) = self.ad_view() else { return };
+        let size = SIZE_AD;
+        let corner = Pos2::new(area.right() - MARGIN_RIGHT, bar_rect(area).top() - MARGIN_BOTTOM);
+        let r = Rect::from_min_size(corner - size, size);
+        let mut clicked = false;
+        let sense = if v.skip == SkipUi::Ready { Sense::click() } else { Sense::hover() };
+        if v.skip == SkipUi::None {
+            return;
+        }
+        {
+            egui::Area::new(Id::unique("skip-ad")).order(Order::Foreground).fixed_pos(r.min).show(&self.ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(size, sense);
+                let p = ui.painter();
+                let font = FontId::proportional(FONT);
+                match &v.skip {
+                    SkipUi::Countdown(n) => {
+                        p.rect_filled(r, RADIUS, BG);
+                        p.text(r.center(), Align2::CENTER_CENTER, ad_countdown_text(*n), font, COUNTDOWN_TEXT);
+                    }
+                    _ => {
+                        p.rect_filled(r, RADIUS, if resp.hovered() { HOVER } else { BG });
+                        p.rect_stroke(r, RADIUS, Stroke::new(STROKE, ACCENT), StrokeKind::Inside);
+                        p.text(r.center(), Align2::CENTER_CENTER, AD_SKIP_LABEL, font, TEXT);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        clicked = resp.clicked();
+                    }
+                }
+            });
+        }
+        if clicked {
+            self.ad_skip("click");
+        }
+    }
+
     /// The button over the video, bottom right above the control bar (after the control bar).
     /// Not drawn while a menu, the panel, the countdown or the prompt is open.
     pub(crate) fn draw_skip(&mut self, area: Rect) {
+        if self.ad_stage.is_some() {
+            return self.draw_ad_skip(area);
+        }
         let Some((kind, alpha)) = self.skip.drawn(Instant::now()) else { return };
         if !enter_skips(true, self.skip_overlay()) {
             return;
@@ -473,6 +569,12 @@ mod tests {
         c.0.press(c.t(0));
         assert_eq!(c.0.due(c.t(500)), Some((Recap, 35)));
         assert_eq!(c.at(600, 35.1, true), Some((Intro, Show)));
+    }
+
+    #[test]
+    fn ad_skip_texts() {
+        assert_eq!(ad_countdown_text(5), "5 秒後可略過");
+        assert_eq!(AD_SKIP_LABEL, "略過廣告（Enter）");
     }
 
     #[test]

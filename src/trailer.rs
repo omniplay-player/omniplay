@@ -212,7 +212,7 @@ pub fn netflix_open(msl: Arc<Msl>, trailer: &str, title: &str, opacity: u8) -> R
         eprintln!("[trailer] open failed: {}", crate::seek_index::redact_queries(&format!("{e:#}")));
         anyhow!("無法開始播放預告。請檢查網路後重新播放。")
     })?;
-    Ok(Opened { source, cfg: config(audio, opacity, false), link: no_reports(), audio_source: None, quality: None })
+    Ok(Opened { source, cfg: config(audio, opacity, false), link: no_reports(), audio_source: None, quality: None, ads: None })
 }
 
 /// The Disney+ trailer opener (UX-TRAILER-DSN, REQ-UX-086, lead decision 146): `trailer` is the
@@ -225,7 +225,7 @@ pub fn netflix_open(msl: Arc<Msl>, trailer: &str, title: &str, opacity: u8) -> R
 pub fn disney_open(account: &Arc<crate::disney_play::Account>, trailer: &str, opacity: u8, playlists: impl FnOnce(&str) -> Result<crate::hls::Title>) -> Result<Opened> {
     let o = crate::disney_play::open_trailer_with(account, trailer, playlists).map_err(disney_error)?;
     let audio = o.source.audio.iter().map(|a| a.name.clone()).collect();
-    Ok(Opened { source: o.source, cfg: config(audio, opacity, false), link: no_reports(), audio_source: None, quality: None })
+    Ok(Opened { source: o.source, cfg: config(audio, opacity, false), link: no_reports(), audio_source: None, quality: None, ads: None })
 }
 
 /// The message of a Disney+ trailer start error (`disney_open`).
@@ -479,7 +479,7 @@ pub fn fake_open(content: Option<&str>, opacity: u8) -> Result<Opened> {
         anyhow!("無法開始播放預告。請檢查網路後重新播放。")
     })?;
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
-    Ok(Opened { source, cfg: config(audio, opacity, true), link: no_reports(), audio_source: None, quality: None })
+    Ok(Opened { source, cfg: config(audio, opacity, true), link: no_reports(), audio_source: None, quality: None, ads: None })
 }
 
 /// The playback screen of a trailer: no subtitles, no episodes (no next episode, no list).
@@ -497,6 +497,7 @@ pub fn config(audio: Vec<String>, opacity: u8, test_content: bool) -> ui::Config
         episodes: None,
         intro: None,
         recap: None,
+        stop_note: None,
     }
 }
 

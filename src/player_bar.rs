@@ -5,9 +5,11 @@
 //! (REQ-UX-024). UX-SPEED: the playback speed button between the panel button and
 //! fullscreen (REQ-STY-008, REQ-UX-025).
 
+use crate::theme::player_skip::{AD_BADGE_PAD, AD_GAP, BG as AD_BADGE_BG, TEXT as AD_BADGE_TEXT};
 use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_BUFFERED, TRACK_PLAYED};
 use crate::player_menu::MenuKind;
 use crate::ui::{epoch, Player, SEEK_STEP};
+use crate::youtube_ads::{AdView, SkipUi};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 
@@ -88,7 +90,7 @@ impl Player {
     /// The bar does not hide now, whatever the mouse does: paused, ended, a menu (the panel,
     /// the speed menu or the right-click menu) is open or the progress bar is dragged.
     fn bar_stays(&self) -> bool {
-        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some() || self.ctxmenu.is_open(), self.drag.is_some())
+        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some() || self.ctxmenu.is_open(), self.drag.is_some(), self.ad_stage.is_some())
     }
 
     /// When to wake to hide the bar (see `hide_in`). None while the bar stays (TD-BAR-REDRAW):
@@ -130,8 +132,11 @@ impl Player {
 
         // Progress bar (REQ-PLAY-020): a click seeks there; a drag only moves the shown time
         // and seeks once on release.
-        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, st.track_hit)), Id::unique("seek-bar"), Sense::click_and_drag());
-        if let Some(d) = dur {
+        // An ad has no seek: the track only shows the progress (Y-ADS-PLAY design, section 2).
+        let ad = self.ad_view();
+        let seek_sense = if ad.is_some() { Sense::hover() } else { Sense::click_and_drag() };
+        let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, st.track_hit)), Id::unique("seek-bar"), seek_sense);
+        if let Some(d) = dur.filter(|_| ad.is_none()) {
             let at = |p: Pos2| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * d;
             match seek_input(&seek_resp) {
                 SeekInput::Release(p) => {
@@ -155,9 +160,11 @@ impl Player {
             let x = x_of(pos);
             painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), st.track_radius, TRACK_PLAYED);
             // Not in the `[ui] layout` line: it moves while playing (the line gives its size).
-            painter.circle_filled(Pos2::new(x, cy), st.knob / 2.0, KNOB);
+            if ad.is_none() {
+                painter.circle_filled(Pos2::new(x, cy), st.knob / 2.0, KNOB);
+            }
         }
-        if seek_resp.hovered() {
+        if seek_resp.hovered() && ad.is_none() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let left = dur.map_or("--:--".into(), |d| fmt_time(d - pos));
@@ -173,10 +180,10 @@ impl Player {
         };
         let muted = self.muted || self.volume == 0;
         let left_slots = [
-            Slot { name: "play", icon: play_icon, tip: play_tip, gap: st.gap },
-            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←）", gap: st.gap },
-            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→）", gap: st.gap },
-            Slot { name: "mute", icon: if muted { Icon::Muted } else { Icon::Speaker }, tip: if muted { "取消靜音（M）" } else { "靜音（M）" }, gap: st.gap },
+            Slot { name: "play", icon: play_icon, tip: play_tip, gap: st.gap, disabled: false },
+            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←）", gap: st.gap, disabled: ad.is_some() },
+            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→）", gap: st.gap, disabled: ad.is_some() },
+            Slot { name: "mute", icon: if muted { Icon::Muted } else { Icon::Speaker }, tip: if muted { "取消靜音（M）" } else { "靜音（M）" }, gap: st.gap, disabled: false },
         ];
         let mut x = row.left();
         let mut left_end = x;
@@ -217,19 +224,19 @@ impl Player {
         // right.
         let (has_next, has_episodes) = self.next_slots();
         let mut right_slots = vec![if self.fullscreen {
-            Slot { name: "fullscreen", icon: Icon::ExitFullscreen, tip: "離開全螢幕（F、Esc）", gap: st.gap }
+            Slot { name: "fullscreen", icon: Icon::ExitFullscreen, tip: "離開全螢幕（F、Esc）", gap: st.gap, disabled: false }
         } else {
-            Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap }
+            Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap, disabled: false }
         }];
         // Playback speed (UX-SPEED, REQ-UX-025); `S` opens its menu too.
-        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap });
+        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap, disabled: ad.is_some() });
         // One audio and subtitle panel (REQ-UX-024); `A` opens it too. A wider gap on its left.
-        right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel });
+        right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel, disabled: ad.is_some() });
         if has_episodes {
-            right_slots.push(Slot { name: "episodes", icon: Icon::Episodes, tip: "選集（E）", gap: st.gap });
+            right_slots.push(Slot { name: "episodes", icon: Icon::Episodes, tip: "選集（E）", gap: st.gap, disabled: false });
         }
         if has_next {
-            right_slots.push(Slot { name: "next", icon: Icon::Next, tip: "下一集（N）", gap: st.gap });
+            right_slots.push(Slot { name: "next", icon: Icon::Next, tip: "下一集（N）", gap: st.gap, disabled: false });
         }
         let mut x = row.right();
         let mut right_start = x;
@@ -273,7 +280,15 @@ impl Player {
 
         // Title and episode (REQ-UX-020) centred in the space left between the two sides.
         let mid = Rect::from_min_max(Pos2::new(left_end + st.gap, row.top()), Pos2::new(right_start - st.gap, row.bottom()));
-        if !self.bar_text.is_empty() && mid.width() > 24.0 {
+        if let Some(v) = &ad {
+            // The ad label takes the place of the title (design section 3).
+            if let Some(r) = draw_ad_label(ui, mid, st, v) {
+                rects.push(("ad_label", r));
+            }
+            if v.skip != SkipUi::None {
+                rects.push(("ad_skip", ad_skip_rect(bar)));
+            }
+        } else if !self.bar_text.is_empty() && mid.width() > 24.0 {
             let font = FontId::proportional(st.font_title);
             let size = painter.layout_no_wrap(self.bar_text.clone(), font, BAR_TEXT).size();
             let r = Rect::from_center_size(mid.center(), Vec2::new(size.x.min(mid.width()), size.y));
@@ -365,11 +380,20 @@ struct Slot {
     icon: Icon,
     tip: &'static str,
     gap: f32,
+    /// An ad: the button stays in its place, dimmed, and does nothing (Y-ADS-PLAY design, section 2).
+    disabled: bool,
 }
 
 /// A control bar button at `r`: the icon, a round fill under the mouse and while pressed
 /// (`docs/design/UX-STYLE-PLAYER.md` 5), the tooltip.
 fn icon_button(ui: &mut egui::Ui, r: Rect, s: Slot, st: &BarStyle) -> egui::Response {
+    if s.disabled {
+        let resp = ui.interact(r, Id::unique(("bar-button", s.name)), Sense::hover());
+        let mut p = ui.painter().clone();
+        p.multiply_opacity(DISABLED_OPACITY);
+        paint_icon(&p, r.center(), st, s.icon);
+        return resp;
+    }
     let resp = ui.interact(r, Id::unique(("bar-button", s.name)), Sense::click());
     let p = ui.painter();
     if resp.is_pointer_button_down_on() {
@@ -530,8 +554,84 @@ fn other_button(p: &egui::PointerState) -> bool {
 }
 
 /// The bar stays shown: paused, ended, a menu is open or the progress bar is dragged.
-fn bar_stays(paused: bool, ended: bool, menu: bool, drag: bool) -> bool {
-    paused || ended || menu || drag
+fn bar_stays(paused: bool, ended: bool, menu: bool, drag: bool, ad: bool) -> bool {
+    paused || ended || menu || drag || ad
+}
+
+/// The icon of a disabled button: 40 % (design `Y-ADS-PLAY.md`, section 2).
+const DISABLED_OPACITY: f32 = 0.4;
+
+/// The text parts of the ad label after the badge: "第 n 則，共 m 則", then the countdown
+/// "剩餘 n 秒" (not once the skip time is reached, nor when the length is unknown).
+pub(crate) fn ad_label_texts(v: &AdView) -> (String, Option<String>) {
+    let count = format!("第 {} 則，共 {} 則", v.n, v.m);
+    let left = match (&v.skip, v.remaining_s) {
+        (SkipUi::Ready, _) | (_, None) => None,
+        (_, Some(s)) => Some(format!("剩餘 {s} 秒")),
+    };
+    (count, left)
+}
+
+/// How many parts of the label fit in `avail` (badge, count, countdown), gaps included.
+/// 0: not even the badge fits with the margin of 24 (the whole label is left out).
+pub(crate) fn ad_label_fit(widths: [f32; 3], avail: f32, gap: f32) -> usize {
+    if avail < widths[0] + 24.0 {
+        return 0;
+    }
+    let mut used = widths[0];
+    let mut n = 1;
+    for w in &widths[1..] {
+        if *w <= 0.0 {
+            break;
+        }
+        if used + gap + *w > avail {
+            break;
+        }
+        used += gap + *w;
+        n += 1;
+    }
+    n
+}
+
+/// The ad skip widget rectangle, for the `[ui] layout` line (as `draw_ad_skip`).
+fn ad_skip_rect(bar: Rect) -> Rect {
+    use crate::theme::player_skip::{MARGIN_BOTTOM, MARGIN_RIGHT, SIZE_AD};
+    Rect::from_min_size(Pos2::new(bar.right() - MARGIN_RIGHT, bar.top() - MARGIN_BOTTOM) - SIZE_AD, SIZE_AD)
+}
+
+/// The ad label in `mid`, left aligned and centred vertically: the badge, "第 n 則，共 m 則",
+/// "剩餘 n 秒". The last parts go first when the room is short. Gives the rectangle it used.
+fn draw_ad_label(ui: &egui::Ui, mid: Rect, st: &BarStyle, v: &AdView) -> Option<Rect> {
+    let painter = ui.painter();
+    let font = FontId::proportional(st.font_title);
+    let (count, left) = ad_label_texts(v);
+    let badge = painter.layout_no_wrap("廣告".into(), egui::FontId::new(st.font_title, egui::FontFamily::Proportional), AD_BADGE_TEXT);
+    let count_g = painter.layout_no_wrap(count, font.clone(), BAR_TEXT);
+    let left_g = left.map(|t| painter.layout_no_wrap(t, font.clone(), BAR_TEXT));
+    let badge_w = badge.size().x + 2.0 * AD_BADGE_PAD.x;
+    let widths = [badge_w, count_g.size().x, left_g.as_ref().map_or(0.0, |g| g.size().x)];
+    let n = ad_label_fit(widths, mid.width(), AD_GAP);
+    if n == 0 {
+        return None;
+    }
+    let h = badge.size().y + 2.0 * AD_BADGE_PAD.y;
+    let top = mid.center().y - h / 2.0;
+    let b = Rect::from_min_size(Pos2::new(mid.left(), top), Vec2::new(badge_w, h));
+    painter.rect_filled(b, 4.0, AD_BADGE_BG);
+    painter.galley(Pos2::new(b.left() + AD_BADGE_PAD.x, top + AD_BADGE_PAD.y), badge, AD_BADGE_TEXT);
+    let mut x = b.right();
+    let mut end = x;
+    for (i, g) in [Some(count_g), left_g].into_iter().enumerate() {
+        let Some(g) = g else { break };
+        if i + 1 >= n {
+            break;
+        }
+        x += AD_GAP;
+        painter.galley(Pos2::new(x, mid.center().y - g.size().y / 2.0), g.clone(), BAR_TEXT);
+        x += g.size().x;
+        end = x;
+    }
+    Some(Rect::from_min_max(b.min, Pos2::new(end, b.bottom())))
 }
 
 /// Bar shown and free to hide: wait until `idle` reaches HIDE_AFTER, plus 5 ms so the check
@@ -607,16 +707,43 @@ mod tests {
         let idle = Duration::from_secs(1);
         // Paused, ended, menu open, progress bar dragged: no wake to hide (TD-BAR-REDRAW).
         for (paused, ended, menu, drag) in [(true, false, false, false), (false, true, false, false), (false, false, true, false), (false, false, false, true)] {
-            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag), idle), None);
+            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag, false), idle), None);
             // Long idle too: this was the 5 ms repaint loop.
-            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag), Duration::from_secs(10)), None);
+            assert_eq!(hide_in(true, bar_stays(paused, ended, menu, drag, false), Duration::from_secs(10)), None);
         }
+        // An ad: the bar stays whatever the mouse does (REQ-YT-081).
+        assert_eq!(hide_in(true, bar_stays(false, false, false, false, true), Duration::from_secs(10)), None);
         // Playing, idle 1 s: hide in 2 s (and 5 ms).
-        assert_eq!(hide_in(true, bar_stays(false, false, false, false), idle), Some(Duration::from_millis(2005)));
+        assert_eq!(hide_in(true, bar_stays(false, false, false, false, false), idle), Some(Duration::from_millis(2005)));
         // Past HIDE_AFTER but not yet hidden: check again in 5 ms.
         assert_eq!(hide_in(true, false, Duration::from_secs(4)), Some(Duration::from_millis(5)));
         // Bar hidden already: nothing to wait for.
         assert_eq!(hide_in(false, false, idle), None);
+    }
+
+    fn view(skip: SkipUi, remaining_s: Option<u64>) -> AdView {
+        AdView { n: 1, m: 2, remaining_s, skip }
+    }
+
+    #[test]
+    fn ad_label_texts_follow_the_skip_state() {
+        assert_eq!(ad_label_texts(&view(SkipUi::None, Some(12))), ("第 1 則，共 2 則".to_string(), Some("剩餘 12 秒".to_string())));
+        assert_eq!(ad_label_texts(&view(SkipUi::Countdown(3), Some(12))).1.as_deref(), Some("剩餘 12 秒"));
+        assert_eq!(ad_label_texts(&view(SkipUi::Ready, Some(12))).1, None, "the skip button replaces the countdown");
+        assert_eq!(ad_label_texts(&view(SkipUi::None, None)).1, None, "no length: no countdown");
+        let one = AdView { n: 1, m: 1, remaining_s: None, skip: SkipUi::None };
+        assert_eq!(ad_label_texts(&one).0, "第 1 則，共 1 則");
+    }
+
+    #[test]
+    fn ad_label_gives_way_from_the_back() {
+        let w = [50.0, 100.0, 80.0];
+        assert_eq!(ad_label_fit(w, 400.0, 12.0), 3);
+        assert_eq!(ad_label_fit(w, 200.0, 12.0), 2, "the countdown goes first");
+        assert_eq!(ad_label_fit(w, 100.0, 12.0), 1, "then the count");
+        assert_eq!(ad_label_fit(w, 74.0, 12.0), 1, "badge and 24 fit");
+        assert_eq!(ad_label_fit(w, 73.0, 12.0), 0, "less than the badge plus 24: no label");
+        assert_eq!(ad_label_fit([50.0, 100.0, 0.0], 400.0, 12.0), 2, "no countdown part");
     }
 
     #[test]

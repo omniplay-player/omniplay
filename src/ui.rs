@@ -147,6 +147,9 @@ pub struct Config {
     /// The recap `(start, end)` in seconds (Netflix: the manifest's `recap`, UX-SKIP-RECAP-NF).
     /// None: none known. `Player::set_skips` takes it with `intro`.
     pub recap: Option<(u32, u32)>,
+    /// A message from outside that stops the play: the player pauses and shows it as an error
+    /// (a mid-roll ad break the player does not play, REQ-YT-083). None: none.
+    pub stop_note: Option<Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 /// `Config::exit_on_error`: the error message stays this long, then the window closes.
@@ -474,9 +477,17 @@ pub struct Player {
     viewport_sent: Option<(i32, i32)>,
     /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
     /// seek is possible in it, and its end asks for the next stage (`PlayerState::NextStage`).
-    ad_stage: Option<(usize, usize)>,
+    pub(crate) ad_stage: Option<(usize, usize)>,
+    /// The ad break (`set_ad_run`): the bar reads the label and the skip time from it (Y-ADS-PLAY-2B).
+    pub(crate) ad_run: Option<Arc<crate::youtube_ads::AdRun>>,
+    /// `Config::stop_note`.
+    stop_note: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    /// The ad skip button last drawn, for the `[ui] ad skip` log lines.
+    pub(crate) ad_skip_shown: bool,
+    /// The ad number last logged (`[ui] ad show`).
+    pub(crate) ad_logged: Option<usize>,
     /// The ad stage ended, or was skipped: the caller starts the next stage.
-    stage_done: bool,
+    pub(crate) stage_done: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -536,6 +547,7 @@ impl Player {
             sub_lang: cfg.sub_lang,
             sub_bg_opacity: cfg.sub_bg_opacity,
             test_content: cfg.test_content,
+            stop_note: cfg.stop_note,
             sub_chosen: false,
             notice: None,
             loading_notice: None,
@@ -584,6 +596,9 @@ impl Player {
             reopen: Reopen::Off,
             reopening: false,
             ad_stage: None,
+            ad_run: None,
+            ad_skip_shown: false,
+            ad_logged: None,
             quality: None,
             viewport_sent: None,
             stage_done: false,
@@ -671,6 +686,17 @@ impl Player {
     /// `PlayerState::NextStage`.
     pub fn set_ad_stage(&mut self, n: usize, m: usize) {
         self.ad_stage = Some((n, m));
+    }
+
+    /// The ad break of this play: the bar shows the ad label and the skip button from it.
+    pub fn set_ad_run(&mut self, run: Option<Arc<crate::youtube_ads::AdRun>>) {
+        self.ad_run = run;
+    }
+
+    /// What the bar shows for the ad that plays now. None outside an ad stage.
+    pub(crate) fn ad_view(&self) -> Option<crate::youtube_ads::AdView> {
+        self.ad_stage?;
+        self.ad_run.as_ref()?.view()
     }
 
     /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
@@ -1384,6 +1410,8 @@ impl Player {
                 Key::Escape if self.embedded => self.close("Esc"),
                 Key::Escape if e123 => self.leave_error("Esc"),
                 Key::Enter if e123 => self.press_retry("Enter"),
+                // No track, subtitle or speed choice in an ad (Y-ADS-PLAY design, section 2).
+                Key::C | Key::A | Key::S if self.ad_stage.is_some() => {}
                 Key::C => self.toggle_subs("C"),
                 Key::A => self.toggle_panel("A"),
                 // Playback speed menu (UX-SPEED, REQ-UX-025, 051).
@@ -1931,6 +1959,17 @@ impl Player {
             // An error before the first frame: its message instead of the spinner.
             self.loading_hide("error");
         }
+        // A stop from outside (a mid-roll ad break): pause, show the text as an error screen.
+        if let Some(msg) = self.stop_note.as_ref().and_then(|n| n.lock().unwrap_or_else(|e| e.into_inner()).clone()) {
+            if !self.view.is_paused() {
+                self.view.pause(true);
+                eprintln!("[ui] t={:.3} stopped: {msg}", self.secs(now));
+            }
+            self.loading_hide("error");
+            self.draw_error(ui, &msg);
+            self.exit_after_error(now);
+            return;
+        }
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
             let msg = self.error_text(msg);
             if self.e123() {
@@ -2263,6 +2302,8 @@ pub struct Session {
     /// Pre-roll ad `n` of `m` (Y-ADS-PLAY): the player blocks seeks and ends with
     /// `PlayerState::NextStage`. None: the video, or any other title.
     pub ad_stage: Option<(usize, usize)>,
+    /// The ad break of an ad stage (`Player::set_ad_run`).
+    pub ad_run: Option<Arc<crate::youtube_ads::AdRun>>,
 }
 
 /// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
@@ -2354,7 +2395,10 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             p.set_skips(intro, recap);
             p.enable_retry(since);
             match first.ad_stage {
-                Some((n, m)) => p.set_ad_stage(n, m),
+                Some((n, m)) => {
+                    p.set_ad_stage(n, m);
+                    p.set_ad_run(first.ad_run.clone());
+                }
                 None => p.enable_reopen(),
             }
             p.report = first.report;
@@ -2515,7 +2559,10 @@ impl Retrying {
                 p.resume_script(script);
                 p.enable_retry(since);
                 match (self.reopen_start.take(), st.ad_stage) {
-                    (_, Some((n, m))) => p.set_ad_stage(n, m),
+                    (_, Some((n, m))) => {
+                        p.set_ad_stage(n, m);
+                        p.set_ad_run(st.ad_run.clone());
+                    }
                     (Some(t), None) => {
                         p.after_reopen(true);
                         p.carry_tracks(t);

@@ -114,6 +114,7 @@ pub fn run(args: &[String]) -> Result<()> {
         episodes: None,
         intro: None,
         recap: None,
+        stop_note: None,
     };
     let res = ui::run(view, cfg);
     // Stop the engine and wait until the CDM thread has dropped the Cdm (DEF-EXIT-SEGV).

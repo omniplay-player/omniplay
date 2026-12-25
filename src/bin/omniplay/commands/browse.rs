@@ -262,7 +262,7 @@ fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
     let source = content.source();
     let audio = source.audio.iter().map(|a| a.name.clone()).collect();
     let cfg = fake_config(format!("omniplay browse {id}"), audio, opacity);
-    Ok(Opened { source, cfg, link: playreport::Link::fake(), audio_source: None, quality: None })
+    Ok(Opened { source, cfg, link: playreport::Link::fake(), audio_source: None, quality: None, ads: None })
 }
 
 /// Real account: `netflix::open_title` with one `Msl` per login (`NetflixLogin`), made at the
@@ -275,7 +275,7 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
-        Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None, quality: None })
+        Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version), audio_source: None, quality: None, ads: None })
     })
 }
 

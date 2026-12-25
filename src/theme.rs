@@ -1674,6 +1674,14 @@ pub mod player_skip {
     pub const SIZE: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
     /// Size of the recap button (UX-SKIP-RECAP-NF): the same height, wide enough for its label.
     pub const SIZE_RECAP: egui::Vec2 = egui::Vec2::new(228.0, 40.0);
+    /// Size of the ad skip button and of its countdown (Y-ADS-PLAY, design section 4).
+    pub const SIZE_AD: egui::Vec2 = egui::Vec2::new(180.0, 40.0);
+    /// Label of the ad countdown: `BAR_TEXT` without alpha.
+    pub const COUNTDOWN_TEXT: Color32 = Color32::from_gray(179);
+    /// Padding of the ad badge on the control bar: left and right, top and bottom.
+    pub const AD_BADGE_PAD: egui::Vec2 = egui::Vec2::new(8.0, 2.0);
+    /// Gap between the parts of the ad label on the control bar.
+    pub const AD_GAP: f32 = 12.0;
     /// Outline width.
     pub const STROKE: f32 = 2.0;
     /// Corner radius.

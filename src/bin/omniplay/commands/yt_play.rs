@@ -3,8 +3,8 @@
 //! `youtube_play::open`: helper, `player` request, format choice, `n` transform, then the SABR
 //! connection (`youtube_media`) as the engine `Source`, in the playback window. Playback
 //! statistics follow the engine's real position and state (`StatsReporter`). A video with
-//! `adPlacements` stops before any SABR request (REQ-YT-028), unless `OMNIPLAY_YT_ADS=1`: then
-//! its pre-roll ads play first, each in an engine of its own (Y-ADS-PLAY). No cookie, token or full URL
+//! an ad item that cannot be played stops before any SABR request (REQ-YT-028); the pre-roll ads
+//! play first, each in an engine of its own (Y-ADS-PLAY). No cookie, token or full URL
 //! goes to the log. `[secs]` ends the playback after that many seconds. `--max-height` limits
 //! the video height (default 1080).
 //! Errors print one line on stderr and exit 1; a bad command line exits 2.
@@ -79,6 +79,8 @@ struct StageCtx {
     paused: Arc<Mutex<Option<String>>>,
     /// Counts the started stages: the watchdog of an older stage ends when it changes.
     generation: Arc<AtomicUsize>,
+    /// The mid-roll watch of the video stage (REQ-YT-083).
+    midroll: Option<Arc<omniplay::youtube_ads::MidrollWatch>>,
     /// An ad stage failed (transport): the whole play stops, no later stage starts.
     ad_failed: Arc<AtomicBool>,
     /// The engine that runs (or ran last) plays an ad.
@@ -87,7 +89,7 @@ struct StageCtx {
     t_end: Mutex<Option<Instant>>,
 }
 
-fn stage_config() -> ui::Config {
+fn stage_config(stop_note: Option<Arc<Mutex<Option<String>>>>) -> ui::Config {
     ui::Config {
         title: "omniplay yt-play".into(),
         bar_title: ui::BarTitle::movie("YouTube"),
@@ -101,28 +103,46 @@ fn stage_config() -> ui::Config {
         episodes: None,
         intro: None,
         recap: None,
+        stop_note,
     }
 }
 
 impl StageCtx {
+    /// The next stage. After a skip the ads that are left do not play (REQ-YT-081): the video is next.
+    fn next_queued(&self) -> std::result::Result<Stage, String> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match q.pop_front().ok_or("no stage left")? {
+                Stage::Ad(_) if self.run.as_ref().is_some_and(|r| r.phase() != Phase::Ad) => {}
+                s => return Ok(s),
+            }
+        }
+    }
+
     fn start_next(&self) -> std::result::Result<Session, String> {
         if self.ad_failed.load(Ordering::SeqCst) {
             return Err("an ad failed".into());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let stage = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front().ok_or("no stage left")?;
+        let stage = self.next_queued()?;
         let t0 = Instant::now();
-        let (source, link, limit_secs, ad_stage, name) = match stage {
+        let (source, link, limit_secs, ad_stage, name, ad_run) = match stage {
             Stage::Ad(a) => {
                 let run = self.run.clone().ok_or("ad stage without an ad run")?;
                 let link = Link::observer(Arc::new(move |s| run.observe(&s)));
                 self.in_ad.store(true, Ordering::SeqCst);
-                (a.source, link, f64::INFINITY, Some((a.n, a.m)), format!("ad {}/{}", a.n, a.m))
+                (a.source, link, f64::INFINITY, Some((a.n, a.m)), format!("ad {}/{}", a.n, a.m), self.run.clone())
             }
             Stage::Video(src) => {
                 let obs = self.reporter.clone();
+                let mid = self.midroll.clone();
                 self.in_ad.store(false, Ordering::SeqCst);
-                (src, Link::observer(Arc::new(move |s| obs.observe(s))), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string())
+                (src, Link::observer(Arc::new(move |s| {
+                    if let (Some(m), Some(p)) = (&mid, s.position_s) {
+                        m.observe(p);
+                    }
+                    obs.observe(s)
+                })), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string(), None)
             }
         };
         let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
@@ -156,7 +176,8 @@ impl StageCtx {
             });
         }
         let report = PlayReport::new(link, Title::default());
-        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage })
+        let note = if ad_stage.is_none() { self.midroll.as_ref().map(|m| m.note()) } else { None };
+        Ok(Session { engine, view, cfg: stage_config(note), report: Some(report), ad_stage, ad_run })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is
@@ -232,7 +253,6 @@ pub fn run(args: &[String]) -> Result<()> {
         cookies_file: youtube_login::cookies_file(),
         cache_dir: youtube_play::default_cache_dir(),
         max_height: a.max_height,
-        ads: youtube_play::ads_enabled(),
         log: youtube_play::log_stderr,
     };
     let opened = match youtube_play::open(&cfg, &a.id, http.clone()) {
@@ -246,12 +266,12 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[yt-play] video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, au.itag, au.codec);
     let reporter = opened.reporter.clone();
     let paused: Arc<Mutex<Option<String>>> = Arc::default();
-    // The stages in order: the pre-roll ads (`OMNIPLAY_YT_ADS=1` only), then the video. Each is
+    // The stages in order: the pre-roll ads, then the video. Each is
     // its own engine (Y-ADS-PLAY). The deadline `[secs]` counts from the start of the video.
     let video_source = opened.source;
     let mut queue: std::collections::VecDeque<Stage> = opened.stages.into_iter().map(Stage::Ad).collect();
     queue.push_back(Stage::Video(video_source));
-    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), generation: Arc::default(), ad_failed: Arc::default(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
+    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), midroll: opened.midroll.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), generation: Arc::default(), ad_failed: Arc::default(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
     let first = match stages.start_next() {
         Ok(s) => s,
         Err(e) => {
@@ -287,6 +307,10 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     opened.media.close_all();
     res?;
+    // A mid-roll ad the player does not play stops the play (REQ-YT-083).
+    if let Some(note) = opened.midroll.as_ref().and_then(|m| m.note().lock().unwrap_or_else(|e| e.into_inner()).clone()) {
+        bail!("{note}");
+    }
     let (e, p) = (last_error.lock().unwrap_or_else(|e| e.into_inner()).take(), paused.lock().unwrap_or_else(|e| e.into_inner()).take());
     run_result(e, p)
 }

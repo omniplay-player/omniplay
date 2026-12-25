@@ -5512,6 +5512,69 @@ pub struct Opened {
     /// YouTube: the video formats the user may pick and how to set one (`ui::Player::set_quality_hook`,
     /// Y-QUALITY-MENU). None: no quality menu.
     pub quality: Option<ui::QualityHook>,
+    /// YouTube: the ads that play before the video (Y-ADS-PLAY-2B). `source` is the first ad.
+    pub ads: Option<AdPlan>,
+}
+
+/// One stage of a YouTube play that starts with ads: an ad, or the video.
+pub struct PlanStage {
+    pub source: nfsource::Source,
+    /// `Some((n, m))`: ad `n` of `m`. None: the video.
+    pub ad: Option<(usize, usize)>,
+    pub cfg: ui::Config,
+    pub link: playreport::Link,
+    pub quality: Option<ui::QualityHook>,
+}
+
+/// The stages of a play with pre-roll ads: the first ad is `Opened::source`; `rest` is the other
+/// ads, then the video. Each stage is an engine of its own, the next one starts when the
+/// stage ends (`PlayerState::NextStage`) or the user skips the ad.
+pub struct AdPlan {
+    pub run: Arc<crate::youtube_ads::AdRun>,
+    pub first: (usize, usize),
+    pub rest: VecDeque<PlanStage>,
+}
+
+/// The ad stages of the play that runs.
+struct AdState {
+    run: Arc<crate::youtube_ads::AdRun>,
+    /// The stage that plays: ad `n` of `m`. None: the video.
+    cur: Option<(usize, usize)>,
+    rest: VecDeque<PlanStage>,
+    /// The transport of an ad stage failed: the whole play stops (REQ-YT-084).
+    failed: Arc<AtomicBool>,
+    /// False when the stage is over (the watch thread ends).
+    alive: Arc<AtomicBool>,
+    /// The title of the video stage (its start position).
+    title: Option<playreport::Title>,
+}
+
+impl Drop for AdState {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The message after an ad stage failed.
+const AD_FAILED_MSG: &str = "廣告播放失敗，已停止播放。";
+
+/// Watches an ad stage: the engine paused on a transport error would wait for ever, so the
+/// first error ends the stage and marks the play as failed (as `omniplay yt-play`).
+fn watch_ad(stopper: engine::Stopper, failed: Arc<AtomicBool>, alive: Arc<AtomicBool>) {
+    let r = std::thread::Builder::new().name("yt-ad-watch".into()).spawn(move || {
+        while alive.load(Ordering::SeqCst) {
+            if let Some(e) = stopper.net_error() {
+                eprintln!("[browse] ad stage failed: {e}: stop (REQ-YT-084)");
+                failed.store(true, Ordering::SeqCst);
+                stopper.stop();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("[browse] ad watch: none (no thread: {e})");
+    }
 }
 
 /// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
@@ -5623,6 +5686,8 @@ pub struct Started {
     intro: Option<(u32, u32)>,
     /// The recap of the title (UX-SKIP-RECAP-NF), for `Player::set_skips`.
     recap: Option<(u32, u32)>,
+    /// YouTube: the ad stages (`Opened::ads`). None: no ads in this play.
+    ads: Option<AdState>,
 }
 
 /// Log line with the browse time base, printed at once (worker threads).
@@ -5654,6 +5719,8 @@ fn start_work(
         let id = &log_id;
         let start_s = title.start_s;
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
+        let plan = opened.ads.take();
+        let video_title = title.clone();
         // YouTube has no details page: its opener names the video (`youtube_open`).
         if key.service != ServiceId::YouTube {
             opened.cfg.bar_title = bar;
@@ -5682,13 +5749,59 @@ fn start_work(
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
             crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
         })?;
-        if start_s > 0 {
+        // With ads the first stage is an ad: the start position belongs to the video stage.
+        let ads = plan.map(|p| {
+            let st = AdState { run: p.run, cur: Some(p.first), rest: p.rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: Some(video_title) };
+            watch_ad(engine.stopper(), st.failed.clone(), st.alive.clone());
+            st
+        });
+        if start_s > 0 && ads.is_none() {
             view.seek(f64::from(start_s));
             log_at(t0, format!("play start position id={id} start_s={start_s} (bookmark)"));
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap, quality: opened.quality })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap, quality: opened.quality, ads })
+    }
+}
+
+/// The work of the next stage of a play with ads (`Browse::next_stage`): the engine of `stage`,
+/// with its own report link. The video stage takes the title (start position) of the play.
+fn stage_work(stage: PlanStage, mut ads: AdState, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+    move |cancelled| {
+        let id = &log_id;
+        let PlanStage { source, ad, cfg, link, quality } = stage;
+        let title = if ad.is_none() { ads.title.take().unwrap_or_default() } else { playreport::Title::default() };
+        let start_s = title.start_s;
+        let report = PlayReport::new(link, title);
+        if cancelled.load(Ordering::SeqCst) {
+            report.end();
+            return Err("cancelled".into());
+        }
+        let no_audio = crate::userenv::flag(crate::userenv::NO_AUDIO);
+        let license = LicenseLog::default();
+        let mut content = source;
+        content.license = license.track(content.license, t0, id);
+        let audio_langs = content.audio.iter().map(|a| a.lang.clone()).collect();
+        let opts = engine::Options { limit_secs: f64::INFINITY, no_audio, inject_decode_err: Vec::new(), content };
+        let (engine, mut view) = Engine::start(opts).map_err(|e| {
+            report.end();
+            log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
+            crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
+        })?;
+        if ad.is_none() && start_s > 0 {
+            view.seek(f64::from(start_s));
+            log_at(t0, format!("play start position id={id} start_s={start_s} (bookmark)"));
+        }
+        report.clamp_start(view.duration());
+        // The video stage ends the ad state; an ad stage keeps it with its own watch.
+        let ads = ad.map(|n| {
+            ads.cur = Some(n);
+            ads.alive = Arc::new(AtomicBool::new(true));
+            watch_ad(engine.stopper(), ads.failed.clone(), ads.alive.clone());
+            ads
+        });
+        Ok(Started { engine, view, cfg, report, license, audio_langs, tracks: None, intro: None, recap: None, quality, ads })
     }
 }
 
@@ -6024,6 +6137,8 @@ struct Playing {
     license: LicenseLog,
     /// `Started::audio_langs`.
     audio_langs: Vec<String>,
+    /// `Started::ads`.
+    ads: Option<AdState>,
 }
 
 enum Mode {
@@ -6888,6 +7003,58 @@ impl App {
         }
     }
 
+    /// An ad stage is over (it ended, or the user skipped it; Y-ADS-PLAY-2B): finish its engine,
+    /// then start the next stage on a start worker (the next ad, or the video). After a skip
+    /// the other ads do not play. A failed ad stage ends the whole play (REQ-YT-084).
+    fn next_stage(&mut self, now: Instant) {
+        let (has_ads, failed) = match &self.mode {
+            Mode::Playing(p) => (p.ads.is_some(), p.ads.as_ref().is_some_and(|a| a.failed.load(Ordering::SeqCst))),
+            _ => return,
+        };
+        if !has_ads {
+            return self.end_play("ended");
+        }
+        if failed {
+            self.end_play("error");
+            self.model.notice = Some((AD_FAILED_MSG.to_string(), Instant::now()));
+            return;
+        }
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        let Playing { mut player, engine, req, report, license, ads, .. } = *p;
+        let Some(mut ads) = ads else { return };
+        ads.alive.store(false, Ordering::SeqCst);
+        // An ad that played to its end: `completePings`. A skipped one has sent `skipPings`.
+        if ads.run.phase() == crate::youtube_ads::Phase::Ad {
+            ads.run.stage_ended();
+        }
+        let skipped = ads.run.phase() != crate::youtube_ads::Phase::Ad;
+        let stage = loop {
+            match ads.rest.pop_front() {
+                Some(s) if s.ad.is_some() && skipped => {}
+                other => break other,
+            }
+        };
+        self.restore = player.take_fs_restore();
+        drop(player);
+        interrupt::set_stopper(None);
+        let (t0, id) = (self.t0, req.log_id().to_string());
+        let Some(stage) = stage else {
+            finish_engine(engine, &report, &license, t0, &id, "error");
+            return;
+        };
+        self.loading_show("play", now);
+        self.starting.store(true, Ordering::SeqCst);
+        set_style(&self.ctx);
+        eprintln!("[play] next stage after the ad");
+        self.say(now, format!("play next stage id={}", req.log_id()));
+        let fid = id.clone();
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &fid, "stage");
+        };
+        let work = retry_work((engine, report, license), finish, stage_work(stage, ads, t0, id));
+        self.spawn_start(req, now, work);
+    }
+
     /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.2): as `retry_play`, the old
     /// engine is finished first (its license released once, its progress reports ended), then
     /// the title starts again at the position of the expiry (whole seconds) with the same audio
@@ -6896,7 +7063,7 @@ impl App {
     fn reopen_play(&mut self, now: Instant) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         self.loading_show("play", now);
-        let Playing { mut player, engine, req, report, license, audio_langs } = *p;
+        let Playing { mut player, engine, req, report, license, audio_langs, .. } = *p;
         let start_s = reopen_start_s(player.reopen_at());
         let carry = player.carry(&audio_langs);
         self.restore = player.take_fs_restore();
@@ -7036,9 +7203,16 @@ impl App {
                         player.set_quality_hook(q);
                     }
                     player.enable_retry(since);
-                    match self.reopen.player_round() {
-                        None => player.enable_reopen(),
-                        Some(log) => player.after_reopen(log),
+                    match st.ads.as_ref().and_then(|a| a.cur.map(|c| (c, a.run.clone()))) {
+                        // An ad stage: no seek, no reopen; its end starts the next stage.
+                        Some(((n, m), run)) => {
+                            player.set_ad_stage(n, m);
+                            player.set_ad_run(Some(run));
+                        }
+                        None => match self.reopen.player_round() {
+                            None => player.enable_reopen(),
+                            Some(log) => player.after_reopen(log),
+                        },
                     }
                     player.set_report(st.report.clone());
                     if let Some(t) = st.tracks {
@@ -7051,7 +7225,7 @@ impl App {
                         self.prefetch_postplay(&req);
                         self.prefetch_credits(&req);
                     }
-                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs }));
+                    self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs, ads: st.ads }));
                     self.transit_done(now);
                 }
                 None => {
@@ -7073,9 +7247,18 @@ impl App {
     /// post-play screen): the program ends after the finish.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let Playing { mut player, engine, req, report, license, audio_langs } = *p;
+        let Playing { mut player, engine, req, report, license, audio_langs, ads } = *p;
+        // An ad stage that is left: its end pings (REQ-YT-082, 084). Its position is not the
+        // video's: nothing is saved from it.
+        let in_ad = ads.as_ref().is_some_and(|a| a.cur.is_some());
+        if let Some(a) = &ads {
+            a.alive.store(false, Ordering::SeqCst);
+            if a.run.phase() == crate::youtube_ads::Phase::Ad {
+                if a.failed.load(Ordering::SeqCst) { a.run.fail() } else { a.run.close() }
+            }
+        }
         // Where the play stopped, before the report ends (REQ-UX-089, local progress).
-        let stopped = report.last();
+        let stopped = if in_ad { None } else { report.last() };
         self.restore = player.take_fs_restore();
         // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
         // subtitle choice of this one (REQ-PLAY-063).
@@ -10036,8 +10219,7 @@ impl eframe::App for App {
                 }
                 ui::PlayerState::Retry => self.retry_play(now),
                 ui::PlayerState::Reopen => self.reopen_play(now),
-                // Ad stages are not started by the browse window (youtube_open); no stage ends here.
-                ui::PlayerState::NextStage => self.end_play("ended"),
+                ui::PlayerState::NextStage => self.next_stage(now),
             }
         }
         self.check_interrupt(now);

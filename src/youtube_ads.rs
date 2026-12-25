@@ -75,12 +75,14 @@ pub struct Placements {
 }
 
 impl Placements {
-    /// Why the break has no playable pre-roll ad: some items cannot be played (with their types),
-    /// or `preroll` is empty. None when the pre-roll ads can play.
+    /// Why the video does not play: some items cannot be played (with their types), or there is
+    /// no pre-roll ad and no mid-roll time to tell what the items are. None: the pre-roll ads
+    /// (maybe none) play, then the video; a mid-roll break is read at its time (REQ-YT-083).
     pub fn stop_reason(&self) -> Option<String> {
         if self.unplayable > 0 {
             Some(format!("{} ad item(s) cannot be played: {}", self.unplayable, self.unplayable_types.join(", ")))
-        } else if self.preroll.is_empty() {
+        } else if self.preroll.is_empty() && self.midroll_ms.is_empty() {
+            // An ad item that is no pre-roll ad and has no mid-roll time: not known, not skipped.
             Some("preroll is empty".to_string())
         } else {
             None
@@ -437,6 +439,12 @@ fn host_of(url: &str) -> String {
 
 /// Sends pings on a thread of its own. `GET`. The cookie goes only to `www.youtube.com`; other
 /// hosts get the User-Agent alone.
+///
+/// A redirect does not carry the cookie to another host: `ureq` 2.12.1 has
+/// `RedirectAuthHeaders::Never` as its default, and removes the `Cookie` and `Authorization`
+/// headers from the request that follows a redirect (`unit.rs` of `ureq`, checked by lead on
+/// Y-ADS-PLAY #759). The test `a_redirect_does_not_carry_the_cookie_to_another_host` stops a
+/// change of the `ureq` version or of its `redirect_auth_headers` setting that would break this.
 pub struct PingSender {
     tx: Mutex<Option<mpsc::Sender<Fire>>>,
     done: Mutex<Option<mpsc::Receiver<()>>>,
@@ -634,6 +642,64 @@ pub fn ad_break_verdict(resp: &str) -> BreakVerdict {
     }
     let AdCounts { real, unknown, .. } = count_ads(&items);
     if real + unknown > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
+}
+
+/// `POST` target of the mid-roll break request.
+pub const AD_BREAK_URL: &str = "https://www.youtube.com/youtubei/v1/player/ad_break?prettyPrint=false";
+
+/// Asks `ad_break` when the play position reaches a mid-roll time of the `player` response
+/// (REQ-YT-083, version 1). Only a real ad stops the play: [`MIDROLL_MSG`] goes to the note
+/// the player shows as an error (`ui::Config::stop_note`), and the video is not played on. A
+/// forecast keeps the play going. The answer comes on a thread of its own.
+pub struct MidrollWatch {
+    times_ms: Vec<u64>,
+    next: Mutex<usize>,
+    note: Arc<Mutex<Option<String>>>,
+    /// Break `i` at `ms`: the verdict. A request that failed is `PlayOn` (and logged by the checker).
+    check: Arc<dyn Fn(usize, u64) -> BreakVerdict + Send + Sync>,
+    log: fn(&str),
+}
+
+impl MidrollWatch {
+    /// None when the video has no mid-roll time.
+    pub fn new(mut times_ms: Vec<u64>, check: Arc<dyn Fn(usize, u64) -> BreakVerdict + Send + Sync>, log: fn(&str)) -> Option<MidrollWatch> {
+        times_ms.sort_unstable();
+        times_ms.dedup();
+        (!times_ms.is_empty()).then(|| MidrollWatch { times_ms, next: Mutex::new(0), note: Arc::default(), check, log })
+    }
+
+    /// The text to show when the play stops (`ui::Config::stop_note`).
+    pub fn note(&self) -> Arc<Mutex<Option<String>>> {
+        self.note.clone()
+    }
+
+    /// The break due at `pos_ms`: its index and time, once.
+    fn due(&self, pos_ms: u64) -> Option<(usize, u64)> {
+        let mut n = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let t = *self.times_ms.get(*n)?;
+        if pos_ms < t {
+            return None;
+        }
+        let i = *n;
+        *n += 1;
+        Some((i, t))
+    }
+
+    /// A snapshot of the video stage (seconds).
+    pub fn observe(&self, pos_s: f64) {
+        let Some((i, t)) = self.due((pos_s.max(0.0) * 1000.0) as u64) else { return };
+        let (check, note, log) = (self.check.clone(), self.note.clone(), self.log);
+        let r = std::thread::Builder::new().name("yt-ad-break".into()).spawn(move || {
+            let v = check(i, t);
+            log(&format!("ad break {i} at {t} ms: {}", if v == BreakVerdict::Stop { "ad: stop" } else { "play on" }));
+            if v == BreakVerdict::Stop {
+                *note.lock().unwrap_or_else(|e| e.into_inner()) = Some(MIDROLL_MSG.to_string());
+            }
+        });
+        if let Err(e) = r {
+            (self.log)(&format!("ad break {i}: no thread ({e})"));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -851,6 +917,88 @@ mod tests {
             assert!(!log.contains("?x=1") && !log.contains("FAKEcookieVALUE") && !log.contains("/adAAAA"), "{log}");
             assert_eq!(log.contains("failed"), fail);
         }
+    }
+
+    /// A fake server answers with a redirect to another host; the second request has no `Cookie`
+    /// (and no `Authorization`). The 2 hosts are `127.0.0.1` and `localhost`: 2 names, so 2 hosts
+    /// for `ureq`. See the comment of [`PingSender`].
+    #[test]
+    fn a_redirect_does_not_carry_the_cookie_to_another_host() {
+        use crate::youtube_play::{Http, UreqHttp};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let serve = |l: TcpListener, reply: Box<dyn Fn() -> String + Send>| {
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut head = String::new();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                s.write_all(reply().as_bytes()).unwrap();
+                head.to_ascii_lowercase()
+            })
+        };
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = second.local_addr().unwrap().port();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port1 = first.local_addr().unwrap().port();
+        let h2 = serve(second, Box::new(|| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()));
+        let h1 = serve(first, Box::new(move || format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{port2}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")));
+        let headers = vec![("Cookie".to_string(), "SID=FAKEcookieVALUE".to_string()), ("Authorization".to_string(), "SAPISIDHASH fake".to_string()), ("User-Agent".to_string(), "UA/1".to_string())];
+        UreqHttp::new().request("GET", &format!("http://127.0.0.1:{port1}/start"), &headers, None).unwrap();
+        let (first_head, second_head) = (h1.join().unwrap(), h2.join().unwrap());
+        assert!(first_head.contains("cookie: sid=fakecookievalue"), "the first request has the cookie: {first_head}");
+        assert!(second_head.starts_with("get /next "), "{second_head}");
+        assert!(!second_head.contains("cookie") && !second_head.contains("authorization"), "{second_head}");
+        assert!(second_head.contains("user-agent: ua/1"), "{second_head}");
+    }
+
+    fn wait_for(note: &Arc<Mutex<Option<String>>>) -> Option<String> {
+        for _ in 0..200 {
+            if let Some(m) = note.lock().unwrap().clone() {
+                return Some(m);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// REQ-YT-083: the break is asked once when the position reaches its time; a real ad
+    /// stops the play with the message, a forecast does not.
+    #[test]
+    fn a_mid_roll_break_is_asked_once_at_its_time_and_a_real_ad_stops() {
+        static ASKED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+        for (resp, stops) in [(r#"{"adSlots":[{"adSlotRenderer":{}}]}"#, true), (r#"{"playerAds":[{"x":{"clientForecastingAdRenderer":{}}}]}"#, false)] {
+            ASKED.lock().unwrap().clear();
+            let w = MidrollWatch::new(
+                vec![120_000, 60_000, 60_000],
+                Arc::new(move |i, ms| {
+                    ASKED.lock().unwrap().push((i, ms));
+                    ad_break_verdict(resp)
+                }),
+                |_| {},
+            )
+            .unwrap();
+            let note = w.note();
+            w.observe(59.9);
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(ASKED.lock().unwrap().is_empty(), "before the time: no request");
+            w.observe(60.0);
+            w.observe(61.0);
+            let m = wait_for(&note);
+            assert_eq!(m.as_deref(), stops.then_some(MIDROLL_MSG), "{resp}");
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(*ASKED.lock().unwrap(), [(0, 60_000)], "once, the duplicate time counts once");
+            w.observe(130.0);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(ASKED.lock().unwrap().len(), 2, "the next break at 120 s");
+        }
+        assert!(MidrollWatch::new(Vec::new(), Arc::new(|_, _| BreakVerdict::PlayOn), |_| {}).is_none());
     }
 
     #[test]

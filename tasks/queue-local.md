@@ -58,8 +58,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | Done（qa 7d700020，`docs/qa/Y-PLAYLISTS-OBS.md`）：網頁版 `/feed/playlists` 有 19 個（`lockupViewModel`，含 `WL`、`LL`），omniplay `playlists=0`（`playlists_of` 只找 `gridPlaylistRenderer`、`playlistRenderer`）。解析缺陷已交 triage（DEF-YT-PLAYLISTS-LOCKUP，第 175 列），修好後補做 #897 驗收 6。9337 已歸還 | — | — |
 | 175 | DEF-YT-PLAYLISTS-LOCKUP | swe | `src/youtube_catalog.rs`（`playlists_of`、`PlaylistInfo`、測試）、`src/browse_youtube.rs`（影片數的顯示、播放清單頁的空白文字） |#919 已合併（006e1ac5），`merge:hold` 的條件已滿足；PR #922。進行中（swe-444，cargo，lead 准許，決定 186 的例外）：從 `origin/DEF-YT-CONT-REPEAT` 開工，PR 加 `merge:hold` 等 #919 合併；#919 審查改到 `src/browse_youtube.rs` 時，作者合併新的 head 再送審。技術段落見 #920（`FL` 照列，`YS`、`RD`、課程不列，驗收清單數 14）。併進「沒有播放清單」文字。修好後補做 #897 驗收 6| #920 | 第 172 列合併（合併前） |
 | 176 | Y-PLAYLISTS-OBS2 | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-PLAYLISTS-OBS2.md`）：id 用 `contentId`（和 `watchEndpoint.playlistId` 相同；`YS` 是 `reelWatchEndpoint`，`contentId` 只有 2 個字元）；影片數在 `thumbnailBadgeViewModel.text`（`RD` 沒有）；`PLAYLIST` 18 個（`WL` 1、`LL` 1、`PL` 11、`RD` 3、`FL` 1、`YS` 1），課程 1 個。lead：`YS` 不列、`FL` 照列。9337 已歸還 | — | — |
-| 177 | TD-FLAKY-WATCH-FIRST-FRAME | swe | `src/browse_youtube_watch.rs`（只有 `mod tests`） | 進行中（swe-445，cargo，基底 origin/main，lead `td-flaky-watch-first-frame.md`）：第 1 格測試等載入執行緒送出請求（最多 2 s，每 10 ms）再檢查 `calls`；同檔同寫法的測試一起改；本機 20 次與 `taskset -c 0` 20 次都通過 | #921 | — |
-| 178 | TD-FLAKY-YPLAY-TMP | swe | `src/youtube_play.rs`（只有 `mod tests` 的 `tmp`） | 進行中（swe-446，cargo，基底 origin/main，lead `td-flaky-ads-env.md`）：`tmp(tag)` 的目錄名稱加 `AtomicUsize` 計數器，平行的測試不會互相刪掉；20 次都通過。#869 也改這個檔但沒有改 `tmp`，不用等 | #924 | — |
+| 177 | TD-FLAKY-WATCH-FIRST-FRAME | swe | `src/browse_youtube_watch.rs`（只有 `mod tests`） | Done（ee1fe915，PR #923）：只有測試，review 與 CI 驗過 | #921 | — |
+| 178 | TD-FLAKY-YPLAY-TMP | swe | `src/youtube_play.rs`（只有 `mod tests` 的 `tmp`） | Done（836ae19b，PR #926）：只有測試，review 與 CI 驗過 | #924 | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -536,3 +536,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（決定 226）：第 86 列 #869 的 hold 改成等第 179 列 #925 的 qa 看到廣告分段；第 168 列 FORMAL-ADS 只等 #869 合併。
 2026-12-26 pm：第 179 列 #925 派給 swe-447，改進行中。
 2026-12-26 pm（qa）：第 172 列 DEF-YT-CONT-REPEAT #912 Done。第 175 列 PR #922 的 hold 條件已滿足。
+2026-12-26 pm：第 177 列 #921、第 178 列 #924 Done（只有測試）。補單：cargo 與 py 都沒有可派的項目。

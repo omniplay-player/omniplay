@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | ready（急件，和 #790 同等優先，從 `origin/main` 開工）。`browse_youtube.rs` 和第 96 列（#781，進行中）同檔，已問 lead。cargo 名額空出來時先派本列 | #802 | — |
 | 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
 | 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-379，py，基底 origin/TD-WATCHDOG-READY）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
@@ -254,3 +255,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：#790 合併（caabc9d9），第 96 列 DEF-YT-RELOGIN ready，從 `origin/main` 開工。第 99 列只剩等第 96 列 PASS。
 2026-12-25 pm（qa #759）：用 `OMNIPLAY_YT_ADS=1` 重跑 3 部：context 帶回後服務開始送分段，但分段沒有進軌，廣告階段失敗後程式沒有結束（結束碼 124）。第 86 列 2b 維持 blocked，等 lead 判斷。
 2026-12-25 pm（lead `def-yt-ads-route.md`）：新增第 112 列 DEF-YT-ADS-ROUTE #801（高優先），放在最前面。DEF-YT-ADS-SABR-CTX 判 Done（lead），驗收第 2 點的結束碼移到本列第 1 部分。第 86 列 2b 等本列合併與 qa 重跑。第 96 列派 swe-383。
+2026-12-25 pm（lead `def-yt-search-hidden.md`，使用者回報）：新增第 113 列 DEF-YT-SEARCH-HIDDEN #802（design，急件），放在最前面。修好後出 v0.20.2。changelog v0.20.1 的已知問題加這項。

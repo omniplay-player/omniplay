@@ -26,6 +26,7 @@
 
 - YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
 - YouTube 播放清單有時回錯誤，原因還在查（DEF-YT-HOME-EMPTY 的後續）。
+- YouTube 分頁看不到搜尋欄位，上方列的右側空白。v0.20.0 起就有，下一版修正（DEF-YT-SEARCH-HIDDEN）。
 - Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
 - Windows 版連續跳轉後影格停滯約 10 秒（#575）。
 

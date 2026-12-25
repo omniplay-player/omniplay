@@ -47,7 +47,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | In Progress（design-440，`../wt/Y-BROWSE-PAGEKEYS-design-440/`，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | In Progress（swe-437，`../wt/DEF-YT-AUTOPLAY-BROWSE-swe-437/`，cargo，一般，決定 186）：#895 已合併，#896 已 PASS（`merge:hold` 的條件已滿足、等合併）。從 `origin/Y-HOTKEYS` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #896。廣告各列有可派的時名額先給廣告。#896 已合併（6d83fac3），`merge:hold` 的條件已滿足 | #897 | #896 合併（合併前） |
 | 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | 審查中（PR #908，swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
-| 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | ready（py，lead 准許，決定 186 的例外）：從 `origin/FORMAL-WORKFLOW` 開工，照 `docs/formal/` 驗過的修正協定改。PR 加 `merge:hold` 等 #908 合併。#908 審查中改了協定時，作者照新版再改 1 次 | #911 | 第 166 列合併（合併前） |
+| 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | 進行中：swe-441（py），基底 `origin/FORMAL-WORKFLOW`（lead 准許）。PR 加 `merge:hold` 等 #908 合併。#908 審查中改了協定時，作者照新版再改 1 次 | #911 | 第 166 列合併（合併前） |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | In Progress（swe-438，`../wt/FORMAL-PLAYER-swe-438/`，py，基底 origin/main）：REQ-FML-001～006、040～044 已定（23d460fc）。py 第 4 順位，排在第 166、170 列之後 | #905 | — |
 | 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
@@ -499,3 +499,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 164 列 #893 派給 design-440。
 2026-12-26 pm：補單：第 170 列 #903 合併（1e17c6f1），判 Done。第 166 列 #902 開 PR #908。py 空 1 個：第 167 列等 #908 驗過協定，已問 lead 能不能先從 origin/FORMAL-WORKFLOW 開工。
 2026-12-26 pm（lead 准許）：第 167 列 TD-LOWLOAD-LOAD-FIRST 開 #911，改 ready，從 `origin/FORMAL-WORKFLOW` 開工，PR `merge:hold` 等 #908。
+2026-12-26 pm：第 167 列 #911 派給 swe-441，改進行中（基底 origin/FORMAL-WORKFLOW 已確認）。

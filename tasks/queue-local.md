@@ -57,7 +57,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | PR #705 review PASS（head 6a4b2b07）。0.21.0，切線後合併，獨立 | #698 | — |
 | 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | PR #708 review PASS（head 57d2bdb6）。0.21.0，切線後排 #705 之後合併 | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | PR #711 review PASS（head 1ede4bb8）。0.21.0，切線後排 #705 之後合併 | #700 | Y-LOGIN |
-| 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
+| 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併，lead 確認 L4、L5 後寫技術段落（需 lead）。T2、T4、T6 已做（YT-OBS，0639ecdb） | 待開 | Y-PLAY |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
 | 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
 | 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | PR #716 review PASS（head b331b755）。0.21.0，切線後在 `src/browse.rs` 整條鏈與 #711 之後合併。實測等 Y-CLIENT-INFO 與 U2 | #715 | — |

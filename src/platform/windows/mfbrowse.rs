@@ -14,7 +14,8 @@
 //! and audio entries ([`mfmedia::fakes`]) exist for the test content only; a Netflix title has
 //! none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
 //!
-//! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` (`mfcontent::Test`).
+//! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` and `NFVIEW_WIN_PLAY_CLEAR`
+//! (`mfcontent::Test`).
 //! `NFVIEW_WIN_PLAYER_SCRIPT` runs `NFVIEW_UI_SCRIPT` actions in the player.
 
 use super::mfcontent::{Content, Login, Netflix, Opened, Segments, Test};
@@ -314,7 +315,7 @@ fn session(
     if stopped() {
         return Ok(Outcome::Ended("stop"));
     }
-    let mut player = Player::new(keys, media, &pssh, &req.title)?;
+    let mut player = Player::new(keys, media, pssh.as_deref(), &req.title)?;
     let hwnd = player.hwnd();
     player.place(over.map(|(_, r)| r));
     // SAFETY: focus of our new window.
@@ -594,6 +595,7 @@ fn drive(
             last = Instant::now();
             let (shown, dropped) = player.frames();
             eprintln!("[mfplay] position t={:.1} paused={} frames={shown} dropped={dropped} ui_frames={}", player.time(), player.is_paused(), view.overlay.presented());
+            eprintln!("{}", player.audio_stats().line(player.time()));
             player.trim(KEEP);
         }
     }

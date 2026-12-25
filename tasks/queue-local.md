@@ -64,9 +64,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | blocked（一般優先）：lead 技術段落與補的 1 項在 #850 留言。和第 114 列 Y-ANON 第 2 次 Redo 同改 `youtube_login.rs`，不併入（lead `pm-anon-redo2.md`）。第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186），已合併時用 `origin/main` | #850 | 第 114 列 PASS |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
-| 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
-| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，`merge:hold`（lead）：等 home 恢復後 win-lead 用租約實機驗收 REQ-XPL-034 (6)，只送 1 次 license 請求。被拒時退回前 4 項，回報 lead | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764 review PASS，`merge:hold`：home 恢復，win-lead 實機驗收（home 第 9 列）後 platform-merge 拿掉 hold | #625 | #643 已合併 |
+| 77 | TD-WIN-SWITCH-AUDIO | swe | — | 移回 `tasks/queue-home.md` 第 27 列（home 恢復，win-lead 派） | #732 | — |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，`merge:hold`：home 恢復，win-lead 用租約實機驗收（home 第 13 列）後 platform-merge 拿掉 hold | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 88 | TD-MERGE-HOLD | py | — | Merged（b6b433ff） | #766 | — |
 | 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | — | Merged（70ecefbd） | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | — | Merged（35577f61） | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
@@ -387,3 +387,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 86 列 2b #759 派 design-418（基底 origin/Y-ADS-REQ3）。
 2026-12-25 pm（platform-merge）：#865 Y-PROGRESSIVE-LOAD-GRID 合併（8f5f11fc）。第 142 列 PR #866 審查中，樣式照 GRID 的 design 文件。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目（watchdog 算到的 1 項是第 144 列 qa 的 WIN-V0202-ACCEPT，不佔 cargo）。審查或待合併：#855、#862、#866、#867、#836。第 135 列等 #867 PASS，第 143 列等 #866 PASS，第 145 列等 OBS6 與 2b PASS。lead 決定不補 py。
+2026-12-25 pm（home 恢復）：第 77 列移回 home 第 27 列。第 76、78 列的實機驗收交 win-lead。

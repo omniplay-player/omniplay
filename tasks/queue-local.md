@@ -12,7 +12,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 146 | Y-ADS-OBS6 | qa | — | 已交 qa（高優先，lead 決定 216）。用 9337 測試瀏覽器（少宣告照 OBS5 第 1 輪），找 1 部這次載入有片中廣告的影片（10 分鐘以上，`adPlacements` 有不在位置 0 的項目，最多試 5 部），記錄 `ad_break` 的時間點與 renderer、廣告前後的 SABR 請求（主機、路徑、f2、f3、f28）、media header、有沒有新的 `player` 請求或 SABR 網址、正片接著播的位置、控制訊息。結果寫 `docs/qa/Y-ADS-OBS6.md`，在 #759 留言 | #759 | — |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
-| 139 | DEF-NF-NO-LOGIN-EXIT | swe | — | Merged（c96be206，PR #857）。qa 驗收：暫時的 `HOME`、沒有登入資料、不改 `services.json`，browse 開得起來 | #856 | — |
+| 139 | DEF-NF-NO-LOGIN-EXIT | swe | — | Done（c96be206，PR #857，qa 7ae1de89） | #856 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | — | Redo 併進第 137 列 #854（lead，#854 留言）：f18、f19 改在 `SabrConfig` 開播前設定，yt-play 不經 `quality_hook`。本列不另開工，qa 驗 #854 時一起驗 | #846 | 第 137 列 |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
@@ -23,7 +23,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | — | Merged（Redo，7e56971b，PR #858）。等 qa 驗 Redo：沒有 cookie 檔不背景更新、不再送 `FEtrending`、播放後首頁是提示時重讀 1 次（REQ-YT-095 新版） | #803 | — |
+| 114 | Y-ANON | swe | `src/youtube_play.rs`（`parse_player_ads` 的背景更新） | Redo（第 2 次，qa FAIL 7ae1de89）：播放時 `youtube_play.rs` 的 `parse_player_ads` 在 `loggedOut=true` 仍跑 `refresh_once`，沒有 cookie 檔也開瀏覽器並建 `youtube/browser/`。首頁的 4 項都 PASS。做法等 lead（是否併入第 135 列 #850，同改 `youtube_play.rs`） | #803 | lead 決定做法 |
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 已開工（design-417，基底 origin/main）。和第 141 列同時做，骨架樣式照它的 design 文件。第 86 列 2b 還沒 ready（等 #855 新 head PASS），所以先派本列 | #861 | — |
@@ -378,3 +378,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#857 DEF-NF-NO-LOGIN-EXIT 合併（c96be206）。
 2026-12-25 pm：第 142 列 #861 派 design-417（第 86 列 2b 還沒 ready）。
 2026-12-25 pm（platform-merge）：#858 Y-ANON Redo 合併（7e56971b），交 qa 驗收後判 Done 或 Redo。
+2026-12-25 pm（qa 7ae1de89）：第 114 列 Y-ANON 第 2 次 Redo（播放端仍背景更新），做法交 lead。第 139 列 DEF-NF-NO-LOGIN-EXIT qa PASS，判 Done。

@@ -155,6 +155,11 @@ pub trait YtSource: Send + Sync {
     }
     /// Start the browser login (`omniplay login youtube`). Does not block.
     fn start_login(&self) {}
+    /// A cookie file with a cookie exists. Without it `loggedOut` is the anonymous mode, not an
+    /// expired login (REQ-YT-094): no refresh runs.
+    fn has_cookie(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -229,6 +234,9 @@ impl YtSource for RealYt {
     }
     fn login_file(&self) -> Option<PathBuf> {
         Some(self.cookie_file.clone())
+    }
+    fn has_cookie(&self) -> bool {
+        self.cookie_text().is_some()
     }
     fn home(&self) -> Res<Page> {
         self.catalog()?.home().map(Page::from)
@@ -857,7 +865,12 @@ impl Yt {
             self.log(line);
         }
         if logged_out && !self.refresh_started {
-            self.start_refresh();
+            if self.source.has_cookie() {
+                self.start_refresh();
+            } else {
+                self.refresh_started = true;
+                self.log("youtube logged_out=1 refresh skip=no-cookie".into());
+            }
         }
         // The home has nothing of its own: the focus goes to the search field, once for a reply
         // (`Esc` comes back to the home with the text and the trending cards).
@@ -998,10 +1011,16 @@ impl Yt {
         true
     }
 
-    /// The playing position, for the chapters of the watch page.
+    /// The playing position, for the chapters of the watch page. Called once when a play ends:
+    /// a home that is the nudge text is asked for once more, as the service recommends from the
+    /// visitor's play (Y-ANON-OBS). The home that has cards is not asked again.
     pub fn set_position(&mut self, secs: f64) {
         if let Some(w) = self.watch.as_mut() {
             w.set_position(secs);
+        }
+        if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
+            self.log("youtube home reload after=play".into());
+            self.request(Sec::Home, false);
         }
     }
 
@@ -2002,6 +2021,7 @@ mod tests {
     struct LoggedOut {
         inner: FakeYt,
         refresh_ok: bool,
+        cookie: bool,
         homes: std::sync::atomic::AtomicUsize,
         refreshes: std::sync::atomic::AtomicUsize,
     }
@@ -2031,6 +2051,9 @@ mod tests {
         fn login_file(&self) -> Option<PathBuf> {
             Some(tmp("logged-out").join("cookies.txt"))
         }
+        fn has_cookie(&self) -> bool {
+            self.cookie
+        }
         fn refresh_login(&self) -> Res<()> {
             self.refreshes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.refresh_ok { Ok(()) } else { Err(Error::NotLoggedIn) }
@@ -2038,7 +2061,11 @@ mod tests {
     }
 
     fn logged_out_yt(refresh_ok: bool) -> (Yt, Arc<LoggedOut>) {
-        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, homes: 0.into(), refreshes: 0.into() });
+        logged_out_yt_with(refresh_ok, true)
+    }
+
+    fn logged_out_yt_with(refresh_ok: bool, cookie: bool) -> (Yt, Arc<LoggedOut>) {
+        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, cookie, homes: 0.into(), refreshes: 0.into() });
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         y.enter();
         y.poll();
@@ -2059,6 +2086,76 @@ mod tests {
         y.poll();
         assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+    }
+
+    /// A source whose first home is the nudge text and whose later homes have cards.
+    struct Nudge {
+        inner: FakeYt,
+        homes: std::sync::atomic::AtomicUsize,
+    }
+    impl YtSource for Nudge {
+        fn home(&self) -> Res<Page> {
+            if self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: true, nudge: true })
+            } else {
+                self.inner.home()
+            }
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn has_cookie(&self) -> bool {
+            false
+        }
+    }
+
+    /// Y-ANON Redo 3: the home is the nudge text; a play ends: the home is asked once more and
+    /// has cards. A home with cards is not asked again at the next end of a play.
+    #[test]
+    fn nudge_home_is_reloaded_once_after_a_play() {
+        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert!(y.cards_of(&Sec::Home).is_empty());
+        assert_eq!(y.cur, Sec::Search, "the focus went to the search field");
+        y.set_position(12.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(y.cards_of(&Sec::Home).len() >= 3);
+        assert_eq!(y.logs.iter().filter(|l| *l == "youtube home reload after=play").count(), 1);
+        y.set_position(30.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2, "a home with cards is not asked again");
+    }
+
+    /// REQ-YT-094: no cookie file is not an expired login. `loggedOut` runs no refresh and shows
+    /// no notice; with a cookie file the refresh runs once.
+    #[test]
+    fn logged_out_without_a_cookie_file_runs_no_refresh() {
+        let (mut y, src) = logged_out_yt_with(false, false);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!y.login_notice);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert!(y.logs.iter().any(|l| l == "youtube logged_out=1 refresh skip=no-cookie"), "{:?}", y.logs);
+        let (mut y, src) = logged_out_yt_with(false, true);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(y.login_notice);
     }
 
     /// A good refresh: no notice, the page is asked for once more.

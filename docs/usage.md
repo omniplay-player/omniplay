@@ -219,7 +219,7 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 `omniplay play` 與 `omniplay browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `omniplay login netflix` 存入 cookie。
 
-`omniplay login <服務>` 的服務有 `netflix` 與 `disney`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
+`omniplay login <服務>` 的服務有 `netflix`、`disney` 與 `youtube`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
 `omniplay login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
 
@@ -245,7 +245,7 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 步驟：
 
-1. 在終端機執行 `omniplay login disney`。程式啟動系統的 Chrome 或 Chromium（依序找 `google-chrome-stable`、`chromium`、`chromium-browser`），開出登入視窗。這個視窗用 omniplay 自己的設定檔目錄，在 `$XDG_CACHE_HOME/omniplay/login-chrome`。
+1. 在終端機執行 `omniplay login disney`。程式啟動系統的 Chrome 或 Chromium（依序找 `google-chrome-stable`、`chromium`、`chromium-browser`），開出登入視窗。這個視窗用 omniplay 自己的設定檔目錄，在 `~/.config/omniplay/disney/browser/`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/disney/browser/`。登入後程式保留這個目錄。
 2. 在這個視窗登入 Disney+。
 3. 登入完成後，程式取得結果，關閉視窗，終端機最後一行以 `OK: logged in.` 開頭。
 
@@ -354,22 +354,36 @@ token 的位置：
 
 ### 2.2 YouTube
 
-`omniplay login youtube` 用瀏覽器的 cookie 登入（REQ-YT-025）。你把已登入的 YouTube 分頁送出的 `Cookie` 請求標頭貼給程式。
+`omniplay login youtube` 登入 YouTube（REQ-YT-025）。有 2 種方式：專用瀏覽器（預設）與 `--paste`。
 
-步驟：
+```
+omniplay login youtube            專用瀏覽器登入
+omniplay login youtube --paste    貼上瀏覽器的 Cookie 標頭（輸入不顯示）
+```
+
+方式 1：專用瀏覽器（預設）。
+
+1. 執行 `omniplay login youtube`。程式開 1 個專用瀏覽器視窗，stdout 印「omniplay 會開一個專用瀏覽器視窗。在視窗內登入。」。
+2. 在視窗內登入 YouTube。
+3. 登入完成後，程式取得 cookie，視窗自動關閉。
+- 專用瀏覽器的設定檔在 `~/.config/omniplay/youtube/browser/`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/youtube/browser/`。下次登入沿用這個設定檔，不用重新輸入帳號。
+- 5 分鐘內沒有登入時，程式關閉視窗，印出貼上方式的指令，結束碼不是 0。
+- 找不到瀏覽器時，stderr 印「找不到瀏覽器，改用貼上方式」，程式直接進入方式 2。
+
+方式 2：`--paste`（沒有瀏覽器時）。
 
 1. 在瀏覽器登入 YouTube。
 2. 開發人員工具的 Network 頁，點任一個 `youtube.com` 的請求，複製 request header 的 `Cookie` 整行。
-3. 執行 `omniplay login youtube`，貼上，按 Enter。輸入時不顯示字元。
+3. 執行 `omniplay login youtube --paste`，貼上，按 Enter。輸入時不顯示字元。
 
 結果：
 
 - 程式把 cookie 存到 `$XDG_CONFIG_HOME/omniplay/youtube/cookies`，沒設 `XDG_CONFIG_HOME` 時是 `~/.config/omniplay/youtube/cookies`。目錄權限是 700，檔案權限是 600。
 - 程式先寫暫存檔再 `rename`，寫入失敗時不留下半個檔案。
 - stderr 只印 cookie 的名稱與數量，不印值。
-- 輸入可以有開頭的 `Cookie:`，程式會去掉。
+- 貼上時，輸入可以有開頭的 `Cookie:`，程式會去掉。
 
-檢查：輸入要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
+檢查：cookie 要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
 
 注意：
 

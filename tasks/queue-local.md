@@ -17,7 +17,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | — | Merged（5624ef82，PR #844，regress diff=0） | #803 | — |
+| 114 | Y-ANON | swe | — | Redo（qa FAIL 0b07d7b1，`docs/qa/Y-ANON.md`）：(1) 沒有 cookie 時首頁 0 張卡片，服務只回提示，熱門頁回 400；(2) 沒有 cookie 檔時每次啟動仍跑背景登入更新，開無視窗瀏覽器約 30 s。搜尋、播放、「登入後可用」PASS。等 lead 決定 2 項的做法 | #803 | lead 決定做法 |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -340,3 +340,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 215，`y-ads-req3.md`）：新增第 137 列 Y-ADS-REQ3 #854（cargo，ready，高優先）。第 86 列 2b 等它的 qa 結果。
 2026-12-25 pm：第 137 列 #854 派 swe-413（cargo）。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 99 列 PR #851、第 119 列 PR #853 審查中。第 135 列 #850 等 #851 PASS。lead 先前決定不另補任務（`pm-idle-slots.md`、`pm-obs5-810.md`）。
+2026-12-25 pm（qa 0b07d7b1）：第 114 列 Y-ANON qa FAIL 2 項，判 Redo。做法交 lead。

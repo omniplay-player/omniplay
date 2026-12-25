@@ -76,7 +76,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
 | 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已修 windows_gate（head c1b2633f，browse.rs 2 行），等 CI 與 platform 重審；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已修（head d759bc01：paused-home 必要項、test_patrol 指定 utf-8），等 windows CI 與 platform 重審 | df054a75-ff43-4db3-b698-c35f99f15861 |
-| 本機 | w1A:p117 | swe-357 | Y-SUBS | #746 | #751 | platform 退回（--resume）：criss-cross，合併最新 origin/main | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
+| 本機 | w1A:p117 | swe-357 | Y-SUBS | #746 | #751 | 第 2 次退回：main 合併 DEF-YTBG-BINDINGS 後又 criss-cross，合併最新 origin/main（前 head 7da1af44） | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
 | 本機 | w1A:p116 | swe-358 | Y-JSC-ISOLATE | #750 | — | 開發中（基底 origin/Y-JSC-EJS；高風險，PR 開了 lead 寫審查重點） | 922b61ea-988f-48ef-b407-8367e5695653 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

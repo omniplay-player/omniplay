@@ -72,7 +72,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
 | 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | 進行中（swe-348，py，基底 origin/main，急） | #726 | — |
 | 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | 進行中（swe-349，py，基底 origin/main，急） | #727 | — |
-| 70 | Y-UI-WATCH-PLAY | design | 播放頁的檔（lead 定） | blocked：lead 的技術段落與開工分支（需 lead） | 待開 | Y-UI-WATCH（PASS） |
+| 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | blocked：#724（Y-JSC-EJS）的 FAIL 修好後 ready。開工分支：Y-UI-WATCH 與 Y-JSC-EJS 都合併時 `origin/main`，否則 `origin/Y-UI-WATCH` 再 merge `origin/Y-JSC-EJS`（含 `src/browse.rs` 鏈的最後一個分支） | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -151,3 +151,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（決定 201）：第 67 列 Y-JSC-ISOLATE（需 lead），YT-FIRST 播出後才排。Y-UI-WATCH PR #723 審查中。
 2026-12-25 pm：#720 PASS，#724 審查中。Y-CLIENT-INFO #717 ready（本機 cargo，worktree 從 origin/DEF-YTBG-BINDINGS 建，再 merge origin/Y-CATALOG-NEXT）。
 2026-12-25 pm（lead 決定 203（e37d2e5c）、202）：review PASS 就合併，不再等切線；本檔各列的「等切線」「等 0.20.0 切線」都改讀成「PASS 就照相依順序合併」。新增第 68 列 TD-PR-QUEUE #726、第 69 列 TD-RELEASE-CONTINUOUS #727（py，急，排最前面）、第 70 列 Y-UI-WATCH-PLAY（等 lead）。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY 收到 lead 技術段落（`wt/lead-build/y-ui-watch-play.md`），改派 swe，開 #730。#724 的 FAIL 修好後改 ready。

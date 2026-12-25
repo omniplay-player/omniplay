@@ -230,6 +230,14 @@ impl Catalog {
         cards_page(&body, Kind::Browse, false, &self.log)
     }
 
+    /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
+    /// when the answer has none. Nothing of the answer is kept or logged.
+    pub fn logged_out(&self) -> Res<Option<bool>> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| protocol("json"))?;
+        Ok(logged_out(&v))
+    }
+
     /// The videos of the subscribed channels (REQ-YT-044).
     pub fn subscriptions(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_SUBSCRIPTIONS }))?;

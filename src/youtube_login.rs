@@ -8,9 +8,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::disney_auth::{Prompt, TermPrompt};
+use crate::youtube_catalog::{Catalog, Config};
 use crate::login_browser::{self, Cdp, Guarded, GET_COOKIES, NO_BROWSER};
 
 /// File name in the YouTube directory.
@@ -207,13 +209,13 @@ fn read_header(cdp: &mut dyn Cdp, id: &mut u64, session: &str) -> Result<Option<
 
 /// Poll every 2 s until a login cookie shows up, then write the cookie file. `first`: wait
 /// before the first read. The browser is closed (`finish`) on every path.
-fn wait_login(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration) -> Result<Vec<String>, BrowserFail> {
-    let r = wait_inner(cdp, url, dir, clock, timeout, first);
+fn wait_login(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, verify: &dyn Fn(&str) -> bool) -> Result<Vec<String>, BrowserFail> {
+    let r = wait_inner(cdp, url, dir, clock, timeout, first, verify);
     cdp.finish();
     r
 }
 
-fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration) -> Result<Vec<String>, BrowserFail> {
+fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, verify: &dyn Fn(&str) -> bool) -> Result<Vec<String>, BrowserFail> {
     let mut id = 0;
     let start = clock.now();
     let session = open_session(cdp, &mut id, url).map_err(BrowserFail::Other);
@@ -222,11 +224,23 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
     if !first.is_zero() {
         clock.sleep(first);
     }
+    // The header the service refused last: it is not sent again until it changes.
+    let mut refused: Option<String> = None;
     loop {
         if let Some(h) = read_header(cdp, &mut id, &session).map_err(BrowserFail::Other)? {
-            let n = save(dir, &h).map_err(BrowserFail::Other);
-            step("save", n.is_ok());
-            return n;
+            if refused.as_deref() != Some(h.as_str()) {
+                // A profile that logged in before keeps its cookie after the session ended:
+                // one `browse` request must say `loggedOut=false` before the file is written.
+                let ok = verify(&h);
+                step("verify", ok);
+                if ok {
+                    let n = save(dir, &h).map_err(BrowserFail::Other);
+                    step("save", n.is_ok());
+                    return n;
+                }
+                eprintln!("請在視窗內登入或切換帳號");
+                refused = Some(h);
+            }
         }
         if clock.now().saturating_sub(start) >= timeout {
             step("cookie", false);
@@ -242,14 +256,14 @@ const PASTE_HINT: &str = "5 分鐘內沒有登入。改用貼上方式：從已�
 /// `omniplay login youtube` (REQ-MSV-081). `launch(headless)`: `Ok(None)` = no browser.
 /// No browser: the paste login. No login in `timeout`: the browser is closed, the paste command
 /// goes to stdout, `Err`.
-pub fn login_with(launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, paste: &mut dyn Prompt, dir: &Path, clock: &dyn Clock, timeout: Duration) -> Result<()> {
+pub fn login_with(launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, paste: &mut dyn Prompt, dir: &Path, clock: &dyn Clock, timeout: Duration, verify: &dyn Fn(&str) -> bool) -> Result<()> {
     let Some(mut cdp) = launch(false)? else {
         step("browser", false);
         eprintln!("{NO_BROWSER}，改用貼上方式");
         return paste_with(paste, dir);
     };
     println!("omniplay 會開一個專用瀏覽器視窗。請在視窗內登入。");
-    match wait_login(&mut cdp, LOGIN_URL, dir, clock, timeout, Duration::ZERO) {
+    match wait_login(&mut cdp, LOGIN_URL, dir, clock, timeout, Duration::ZERO, verify) {
         Ok(n) => {
             eprintln!("{}", summary(&n));
             Ok(())
@@ -265,7 +279,15 @@ pub fn login_with(launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, 
 /// `omniplay login youtube`.
 pub fn login() -> Result<()> {
     let mut launch = |headless: bool| launch_real(headless);
-    login_with(&mut launch, &mut TermPrompt, &youtube_dir(), &SysClock::new(), LOGIN_TIMEOUT)
+    login_with(&mut launch, &mut TermPrompt, &youtube_dir(), &SysClock::new(), LOGIN_TIMEOUT, &verify_real)
+}
+
+/// One home `browse` request with `header`: true when the answer says `loggedOut=false`.
+/// Any failure counts as not verified. Only the boolean is logged.
+fn verify_real(header: &str) -> bool {
+    let cfg = Config { cookie: Some(header.to_string()), ..Config::production() };
+    let quiet: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
+    Catalog::with_log(cfg, quiet).logged_out().ok().flatten() == Some(false)
 }
 
 fn launch_real(headless: bool) -> Result<Option<Box<dyn Cdp>>> {
@@ -288,13 +310,13 @@ pub struct Refresher {
 }
 
 impl Refresher {
-    pub fn refresh(&mut self, launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, dir: &Path, clock: &dyn Clock) -> Result<()> {
+    pub fn refresh(&mut self, launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, dir: &Path, clock: &dyn Clock, verify: &dyn Fn(&str) -> bool) -> Result<()> {
         if self.tried {
             bail!("YouTube: the background update was already tried");
         }
         self.tried = true;
         let Some(mut cdp) = launch(true)? else { bail!(NO_BROWSER) };
-        match wait_login(&mut cdp, HOME_URL, dir, clock, REFRESH_TIMEOUT, PAGE_LOAD) {
+        match wait_login(&mut cdp, HOME_URL, dir, clock, REFRESH_TIMEOUT, PAGE_LOAD, verify) {
             Ok(_) => Ok(()),
             Err(BrowserFail::Timeout) => bail!("YouTube: the background update found no login cookie"),
             Err(BrowserFail::Other(e)) => Err(e),
@@ -303,7 +325,7 @@ impl Refresher {
 
     /// `refresh` with the real browser and clock.
     pub fn refresh_real(&mut self) -> Result<()> {
-        self.refresh(&mut |h| launch_real(h), &youtube_dir(), &SysClock::new())
+        self.refresh(&mut |h| launch_real(h), &youtube_dir(), &SysClock::new(), &verify_real)
     }
 }
 
@@ -504,7 +526,7 @@ mod tests {
     fn login_cookie_at_6s_writes_same_file_as_paste_and_closes() {
         let r = Rig::new();
         let d = tmpdir("b1");
-        login_with(&mut r.launcher(Some(6), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT).unwrap();
+        login_with(&mut r.launcher(Some(6), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT, &|_| true).unwrap();
         let got = std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap();
         let d2 = tmpdir("b1p");
         save(&d2, "SID=fakesid; SAPISID=fakesapisid").unwrap();
@@ -520,7 +542,7 @@ mod tests {
     fn no_login_in_5_minutes_closes_and_fails() {
         let r = Rig::new();
         let d = tmpdir("b2");
-        let e = login_with(&mut r.launcher(None, true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT).unwrap_err();
+        let e = login_with(&mut r.launcher(None, true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT, &|_| true).unwrap_err();
         assert!(e.to_string().contains("timed out"));
         assert!(r.closed_at.get().unwrap() >= 300);
         assert!(!d.exists());
@@ -532,7 +554,7 @@ mod tests {
     fn no_browser_falls_back_to_paste() {
         let r = Rig::new();
         let d = tmpdir("b3");
-        login_with(&mut r.launcher(None, false), &mut Paste(Some(FAKE)), &d, &r.clock, LOGIN_TIMEOUT).unwrap();
+        login_with(&mut r.launcher(None, false), &mut Paste(Some(FAKE)), &d, &r.clock, LOGIN_TIMEOUT, &|_| true).unwrap();
         assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), FAKE);
         cleanup(&d);
     }
@@ -543,12 +565,12 @@ mod tests {
         let d = tmpdir("b4");
         save(&d, "SAPISID=old").unwrap();
         let mut f = Refresher::default();
-        f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock).unwrap();
+        f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).unwrap();
         assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SID=fakesid; SAPISID=fakesapisid");
         assert_eq!(*r.launches.borrow(), [true]);
         assert!(r.closed_at.get().is_some());
         // A second try starts no browser.
-        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock).is_err());
+        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
         assert_eq!(r.launches.borrow().len(), 1);
         cleanup(&d);
     }
@@ -559,10 +581,10 @@ mod tests {
         let d = tmpdir("b5");
         save(&d, "SAPISID=old").unwrap();
         let mut f = Refresher::default();
-        assert!(f.refresh(&mut r.launcher(None, true), &d, &r.clock).is_err());
+        assert!(f.refresh(&mut r.launcher(None, true), &d, &r.clock, &|_| true).is_err());
         assert!(r.clock.0.get() <= 40);
         assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SAPISID=old");
-        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock).is_err());
+        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
         assert_eq!(r.launches.borrow().len(), 1);
         cleanup(&d);
     }
@@ -581,12 +603,57 @@ mod tests {
         // The step lines carry only names and ok values.
         let r = Rig::new();
         let d = tmpdir("b7");
-        login_with(&mut r.launcher(Some(0), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT).unwrap();
+        login_with(&mut r.launcher(Some(0), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT, &|_| true).unwrap();
         let s = summary(&["SID".to_string(), "SAPISID".to_string()]);
         assert!(!s.contains("fakesid"));
         let e = format!("{:#}", save(&d, "SID=fakesid").unwrap_err());
         assert!(!e.contains("fakesid"));
         assert!(ALLOWED_METHODS.iter().all(|m| !m.starts_with("Network.")));
+        cleanup(&d);
+    }
+
+    #[test]
+    fn logged_out_cookie_is_not_written_and_login_keeps_waiting() {
+        let r = Rig::new();
+        let d = tmpdir("v1");
+        let calls = Cell::new(0);
+        let verify = |_: &str| {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let e = login_with(&mut r.launcher(Some(0), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT, &verify).unwrap_err();
+        assert!(e.to_string().contains("timed out"));
+        assert!(r.clock.0.get() >= 300);
+        assert!(!d.exists());
+        // The same refused header is not sent again.
+        assert_eq!(calls.get(), 1);
+        assert!(r.closed_at.get().is_some());
+        cleanup(&d);
+    }
+
+    #[test]
+    fn logged_out_refresh_fails_and_keeps_the_old_file() {
+        let r = Rig::new();
+        let d = tmpdir("v2");
+        save(&d, "SAPISID=old").unwrap();
+        let mut f = Refresher::default();
+        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| false).is_err());
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SAPISID=old");
+        cleanup(&d);
+    }
+
+    #[test]
+    fn verified_cookie_is_written() {
+        let r = Rig::new();
+        let d = tmpdir("v3");
+        let seen = RefCell::new(String::new());
+        let verify = |h: &str| {
+            *seen.borrow_mut() = h.to_string();
+            true
+        };
+        login_with(&mut r.launcher(Some(0), true), &mut Paste(None), &d, &r.clock, LOGIN_TIMEOUT, &verify).unwrap();
+        assert_eq!(*seen.borrow(), "SID=fakesid; SAPISID=fakesapisid");
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), *seen.borrow());
         cleanup(&d);
     }
 }

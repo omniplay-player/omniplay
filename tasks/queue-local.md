@@ -38,7 +38,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | Merged（37fecf65，PR #866）。等 qa 驗收 | #861 | — |
 | 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | Merged（1c8f4064，PR #885）。等 qa 驗收 REQ-YT-110～112 | #863 | 第 142 列合併（合併前） |
 | 156 | DEF-YT-TITLE-GLYPH | design | browse 字型設定所在的檔（PR 內文寫出） | Done（qa PASS，`docs/qa/DEF-YT-TITLE-GLYPH.md`）：缺的字是 emoji（💥），補 fallback 後沒有方框（v0.21.1 有）。RSS 多約 16.7 MiB | #887 | — |
-| 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | Merged（88d9d587，PR #895）。等 qa：用 `browse` 驗 REQ-YT-120～122，Netflix、Disney+ 的 `Esc` 照舊，review N1 的 XWayland 測試 | #889 | — |
+| 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | Done（qa：REQ-YT-120～122 PASS，`docs/qa/Y-WINDOWED-PLAY.md`）。review N1 在 XWayland FAIL，Netflix 離開全螢幕後記的大小和舊版不同，登錄第 171 列 DEF-WINDOW-FS-SIZE #909。真實影片的丟幀檢查 qa 之後補 | #889 | — |
 | 158 | Y-SCROLL-MOMENTUM | design | `src/browse_scroll.rs`（參數與曲線，Netflix 與 YouTube 一起生效） | In Progress（design-436，`../wt/Y-SCROLL-MOMENTUM-design-436/`，cargo，一般，基底 origin/main）：REQ-UX-099 已定，第 143 列已合併。和 #901、#893 都用 `browse_scroll.rs`，衝突時後合併的一方解。廣告各列有可派的時名額先給廣告 | #904 | — |
 | 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
 | 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | 審查中（PR #901，`merge:hold` 等 #885；#885 已合併，hold 的條件已滿足）。design-433，`../wt/Y-HOME-CHIPS-design-433/`，cargo，一般，決定 186）：第 161 列 #888 已合併；第 143 列 PR #885 已 PASS（head 263bfc9a），`merge:hold` 的條件已滿足、等合併。從 `origin/Y-SCROLL-PARITY` 開工，開工時把 origin/main 合併進來（含 #894）。#885 合併前本 PR 不合併 | #892 | 第 143 列合併（合併前） |
@@ -51,6 +51,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | In Progress（swe-438，`../wt/FORMAL-PLAYER-swe-438/`，py，基底 origin/main）：REQ-FML-001～006、040～044 已定（23d460fc）。py 第 4 順位，排在第 166、170 列之後 | #905 | — |
 | 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | 審查中（PR #906，swe-435，`../wt/TD-CI-TLC-swe-435/`，py，基底 origin/main）：REQ-FML-001、002（473d9e98）。workflow 規則：不用 secrets、不用 `pull_request_target`、`permissions: contents: read` | #903 | — |
+| 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | blocked：和第 162 列 #898（PR #900）同檔。#900 PASS 後從 `origin/UX-CSD-TITLEBAR` 開工（決定 186），或 #900 合併後用 origin/main。2 個問題：XWayland 全螢幕中結束播放，選片畫面變成播放視窗大小；Netflix 離開全螢幕後記成全螢幕大小（#895 之後） | #909 | PR #900 PASS |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -491,3 +492,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 165 列 #897 派給 swe-437，基底 origin/Y-HOTKEYS。
 2026-12-26 pm（platform-merge）：第 163 列 #891 合併（6d83fac3），等 qa。review 建議 1 已併進 #897，建議 2 不開任務，DEF-YT-PLAYLIST-NEXT 就是 #897。
 2026-12-26 pm（coordinator）：第 169 列 #905 派給 swe-438。
+2026-12-26 pm（qa）：第 157 列 #889 判 Done（REQ PASS）。視窗大小的 2 個問題登錄第 171 列 DEF-WINDOW-FS-SIZE #909。

@@ -270,6 +270,9 @@ pub enum PlayerState {
     /// as `Retry`, and the new start is at `Player::reopen_at` with the same audio and
     /// subtitles (`Player::carry`).
     Reopen,
+    /// The playback was an ad (`Player::set_ad_stage`) and it ended or was skipped: the caller
+    /// finishes its engine and starts the next stage (the next ad, or the video).
+    NextStage,
 }
 
 /// The error screen text (DEF-PAUSE-EXPIRE 3.3). `after`: the playback follows a reopen;
@@ -454,6 +457,11 @@ pub struct Player {
     reopen: Reopen,
     /// With `retrying`: the reopen after an expiry was asked for (`PlayerState::Reopen`).
     reopening: bool,
+    /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
+    /// seek is possible in it, and its end asks for the next stage (`PlayerState::NextStage`).
+    ad_stage: Option<(usize, usize)>,
+    /// The ad stage ended, or was skipped: the caller starts the next stage.
+    stage_done: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -560,6 +568,8 @@ impl Player {
             retrying: false,
             reopen: Reopen::Off,
             reopening: false,
+            ad_stage: None,
+            stage_done: false,
             closed_fs: false,
             report: None,
             seeks: 0,
@@ -614,6 +624,20 @@ impl Player {
     /// attempt began (the 10 s gap counts from it). The caller handles `PlayerState::Retry`.
     pub fn enable_retry(&mut self, since: Instant) {
         self.retry = Some(RetryGate::new(since));
+    }
+
+    /// This playback is ad `n` of `m` (Y-ADS-PLAY): no seek, and the end gives
+    /// `PlayerState::NextStage`.
+    pub fn set_ad_stage(&mut self, n: usize, m: usize) {
+        self.ad_stage = Some((n, m));
+    }
+
+    /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
+    pub fn end_ad_stage(&mut self, via: &str) {
+        if self.ad_stage.is_some() && !self.stage_done {
+            eprintln!("[ui] t={:.3} ad stage over via={via}", self.secs(Instant::now()));
+            self.stage_done = true;
+        }
     }
 
     /// An expired license opens the title again (`PlayerState::Reopen`, DEF-PAUSE-EXPIRE): the
@@ -915,6 +939,11 @@ impl Player {
     /// Seek to `t` seconds (the engine clamps it to the movie). Keeps the pause state
     /// (REQ-PLAY-023). `seek done` is logged when the engine reports the seek complete.
     pub(crate) fn seek_to(&mut self, t: f64, via: &str) {
+        // An ad cannot be skipped over (REQ-YT-081): every way to a seek ends here.
+        if ad_blocks_seek(self.ad_stage) {
+            eprintln!("[ui] t={:.3} seek blocked via={via} reason=ad", self.secs(Instant::now()));
+            return;
+        }
         let from = self.view.position().unwrap_or(0.0);
         self.view.seek(t);
         self.seeks += 1;
@@ -1513,6 +1542,12 @@ pub(crate) fn end_step(embedded: bool, ended: bool, has_next: Option<bool>) -> E
     }
 }
 
+/// An ad stage (`Player::set_ad_stage`) cannot be sought: drag, click, arrow keys, digits and the
+/// 10 s buttons all end in `Player::seek_to`, which asks this (REQ-YT-081).
+pub(crate) fn ad_blocks_seek(ad_stage: Option<(usize, usize)>) -> bool {
+    ad_stage.is_some()
+}
+
 /// A key on the post-play screen: close the player with this `via`. `Esc` and `Enter` (the
 /// only button) go back to the page before the play; `Q` ends the program (`QUIT`).
 pub(crate) fn post_play_key(k: Key) -> Option<&'static str> {
@@ -1540,6 +1575,12 @@ impl Player {
     /// engine (and its license) stays as while paused, until the player closes.
     fn watch_end(&mut self, now: Instant) {
         if self.post_play.is_some() || self.closed.is_some() {
+            return;
+        }
+        if self.ad_stage.is_some() {
+            if self.view.ended() {
+                self.end_ad_stage("ended");
+            }
             return;
         }
         // A trailer ends as the last episode does: back to the details page.
@@ -1652,15 +1693,16 @@ impl Player {
     }
 
     fn step(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) -> PlayerState {
-        if self.closed.is_none() && !self.retrying {
+        if self.closed.is_none() && !self.retrying && !self.stage_done {
             self.pass(ui, rs);
         }
-        if self.closed.is_some() || self.retrying {
+        if self.closed.is_some() || self.retrying || self.stage_done {
             // Closed before the first frame (`Esc`, the back button).
             self.loading_hide("cancel");
         }
         match self.closed {
             Some(via) => PlayerState::Closed(via),
+            None if self.stage_done => PlayerState::NextStage,
             None if self.retrying && self.reopening => PlayerState::Reopen,
             None if self.retrying => PlayerState::Retry,
             None => PlayerState::Running,
@@ -2169,6 +2211,9 @@ pub struct Session {
     /// Progress reports of this attempt (B4-WIRE): the player ticks them; `Retry::finish`
     /// finishes them.
     pub report: Option<PlayReport>,
+    /// Pre-roll ad `n` of `m` (Y-ADS-PLAY): the player blocks seeks and ends with
+    /// `PlayerState::NextStage`. None: the video, or any other title.
+    pub ad_stage: Option<(usize, usize)>,
 }
 
 /// Opens the title and starts a new engine (retry after E123). Err: the message for the user.
@@ -2192,6 +2237,9 @@ pub struct Retry {
     pub interrupted: fn() -> bool,
     /// A retry start failed: its message for the user (the exit status of the command).
     pub failed: Box<dyn Fn(&str)>,
+    /// The next stage after an ad (`PlayerState::NextStage`): start its engine, on a start worker
+    /// thread, the old engine finished before. Err: the message for the user. None: no stages.
+    pub next_stage: Option<Restart>,
 }
 
 /// While a retry starts, check Ctrl-C this often (the handler cannot wake the window).
@@ -2256,7 +2304,10 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.set_skips(intro, recap);
             p.enable_retry(since);
-            p.enable_reopen();
+            match first.ad_stage {
+                Some((n, m)) => p.set_ad_stage(n, m),
+                None => p.enable_reopen(),
+            }
             p.report = first.report;
             Ok(Box::new(Retrying {
                 stage: Stage::Playing(Box::new(p), first.engine),
@@ -2295,6 +2346,21 @@ impl Retrying {
         eprintln!("[play] retry after E123 (attempt {})", self.attempt);
         let (finish, restart) = (self.r.finish.clone(), self.r.restart.clone());
         let work = crate::browse::retry_work(engine, move |e| finish(e, "retry"), move |c| restart(c));
+        self.spawn(work, script, now);
+    }
+
+    /// The ad stage is over (Y-ADS-PLAY): its engine is finished first, then the next stage (the
+    /// next ad, or the video) starts. The loading screen shows between them.
+    fn next_stage(&mut self, now: Instant) {
+        let Some(next) = self.r.next_stage.clone() else { return };
+        let Stage::Playing(mut p, engine) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
+        let script = p.take_script();
+        drop(p);
+        (self.r.set_stopper)(None);
+        self.join_pending();
+        eprintln!("[play] next stage after the ad");
+        let finish = self.r.finish.clone();
+        let work = crate::browse::retry_work(engine, move |e| finish(e, "stage"), move |c| next(c));
         self.spawn(work, script, now);
     }
 
@@ -2399,13 +2465,14 @@ impl Retrying {
                 p.set_loading();
                 p.resume_script(script);
                 p.enable_retry(since);
-                match self.reopen_start.take() {
-                    Some(t) => {
+                match (self.reopen_start.take(), st.ad_stage) {
+                    (_, Some((n, m))) => p.set_ad_stage(n, m),
+                    (Some(t), None) => {
                         p.after_reopen(true);
                         p.carry_tracks(t);
                     }
-                    None if self.reopened => p.after_reopen(false),
-                    None => p.enable_reopen(),
+                    (None, None) if self.reopened => p.after_reopen(false),
+                    (None, None) => p.enable_reopen(),
                 }
                 p.report = st.report;
                 self.stage = Stage::Playing(Box::new(p), st.engine);
@@ -2476,6 +2543,7 @@ impl eframe::App for Retrying {
             match p.update(ui, frame) {
                 PlayerState::Retry => self.retry(now),
                 PlayerState::Reopen => self.reopen(now),
+                PlayerState::NextStage => self.next_stage(now),
                 _ => {}
             }
         }
@@ -2957,6 +3025,8 @@ mod tests {
     /// episode goes back to the details page; the standalone player keeps the last frame.
     #[test]
     fn end_of_title() {
+        assert!(ad_blocks_seek(Some((1, 2))) && ad_blocks_seek(Some((2, 2))), "no seek in an ad");
+        assert!(!ad_blocks_seek(None), "the video seeks as before");
         assert_eq!(end_step(true, false, None), EndStep::Stay, "not at the end");
         assert_eq!(end_step(true, true, None), EndStep::PostPlay, "movie");
         assert_eq!(end_step(true, true, Some(true)), EndStep::Stay, "episode with a next one");

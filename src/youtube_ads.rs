@@ -480,6 +480,101 @@ fn ping_headers(client: &Client, url: &str) -> Vec<(String, String)> {
 }
 
 // ---------------------------------------------------------------------------
+// The run of an ad break over several engines
+// ---------------------------------------------------------------------------
+
+struct RunState {
+    player: AdPlayer,
+    paused: bool,
+    ended: bool,
+}
+
+/// The ad break of one playback, shared by the engines of its stages: each ad is one stage with
+/// its own engine (Y-ADS-PLAY). The engine's snapshots feed it ([`AdRun::observe`]); the player
+/// loop calls [`AdRun::stage_ended`] when a stage's engine reached its end. Pings go out on the
+/// sender's thread.
+pub struct AdRun {
+    st: Mutex<RunState>,
+    sender: PingSender,
+    log: fn(&str),
+}
+
+impl AdRun {
+    pub fn new(ads: Vec<Ad>, cpn: &str, sender: PingSender, log: fn(&str)) -> AdRun {
+        AdRun { st: Mutex::new(RunState { player: AdPlayer::new(ads, cpn), paused: false, ended: false }), sender, log }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RunState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A snapshot of the playing stage: the real position (`position_s`) and the pause state.
+    /// Sends what is due. No position yet: nothing.
+    pub fn observe(&self, s: &crate::playreport::Snapshot) {
+        let Some(pos) = s.position_s else { return };
+        let mut st = self.lock();
+        if st.player.phase() != Phase::Ad {
+            return;
+        }
+        let mut fires = st.player.on_position((pos.max(0.0) * 1000.0) as u64);
+        if s.paused != st.paused {
+            st.paused = s.paused;
+            fires.extend(st.player.event(if s.paused { AdEvent::Pause } else { AdEvent::Resume }));
+        }
+        st.ended = s.ended;
+        drop(st);
+        self.sender.send(fires);
+    }
+
+    /// The engine of the stage reached its end: `completePings`. Returns true when another ad
+    /// follows, false when the video follows.
+    pub fn stage_ended(&self) -> bool {
+        let mut st = self.lock();
+        let fires = st.player.complete();
+        let more = st.player.phase() == Phase::Ad;
+        st.paused = false;
+        drop(st);
+        self.sender.send(fires);
+        more
+    }
+
+    /// The user pressed skip (only when the button is on screen): `skipPings`, then the video.
+    pub fn skip(&self) -> bool {
+        let mut st = self.lock();
+        let Some(fires) = st.player.skip() else { return false };
+        drop(st);
+        self.sender.send(fires);
+        true
+    }
+
+    /// A stage failed (REQ-YT-084): `errorPings`. The caller stops the whole play.
+    pub fn fail(&self) {
+        let fires = self.lock().player.fail();
+        self.sender.send(fires);
+    }
+
+    /// The user left during an ad: `closePings`.
+    pub fn close(&self) {
+        let fires = self.lock().player.close();
+        self.sender.send(fires);
+    }
+
+    pub fn view(&self) -> Option<AdView> {
+        self.lock().player.view()
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.lock().player.phase()
+    }
+
+    /// Sends the queue, then ends (at most 3 s).
+    pub fn finish(&self) {
+        (self.log)("ad run finish");
+        self.sender.finish();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Mid-roll (REQ-YT-083)
 // ---------------------------------------------------------------------------
 

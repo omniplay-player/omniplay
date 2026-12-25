@@ -9895,6 +9895,8 @@ impl eframe::App for App {
                 }
                 ui::PlayerState::Retry => self.retry_play(now),
                 ui::PlayerState::Reopen => self.reopen_play(now),
+                // Ad stages are not started by the browse window (youtube_open); no stage ends here.
+                ui::PlayerState::NextStage => self.end_play("ended"),
             }
         }
         self.check_interrupt(now);

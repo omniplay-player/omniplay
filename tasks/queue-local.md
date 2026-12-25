@@ -22,7 +22,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | 已開工（Redo，swe-406 用 `--resume` 接續，lead `y-anon-redo.md`、`y-anon-obs-lead.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求；播放後首頁是提示時重讀 1 次。範圍在 #803 pm 留言。和第 99、135 列同檔，有衝突時後合併的一方解 | #803 | — |
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
-| 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | ready（第 140 列 PR #862 已開，基底 origin/main，lead `pm-progressive-split.md`）。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解 | #860 | — |
+| 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | ready（第 140 列 PR #862 已開，基底 origin/main，lead `pm-progressive-split.md`）。和第 141 列同時做，骨架樣式照它的 design 文件 | #861 | — |
 | 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ 已寫（sa a57ba55c，REQ-YT-110～112）。和第 141、142 列同檔，排在它們之後，或它們 PASS 後從它們的分支開工（決定 186） | #863 | 第 141、142 列 PASS |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
@@ -367,3 +367,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 143 列 Y-SCROLL-PARITY 開 issue #863（REQ-YT-110～112，sa a57ba55c）。仍等第 141、142 列 PASS。
 2026-12-25 pm（lead `win-v0202-accept.md`）：新增第 144 列 WIN-V0202-ACCEPT（qa，本機經 ssh 用 winni，home 仍暫停）。
 2026-12-25 pm（lead `reply-862.md`）：#859 的量測改成合併後由 qa 做。PR #862 已開，第 141 列 #860、第 142 列 #861 改成 ready（design，可以同時做）。
+2026-12-25 pm：第 141 列 #860 派 design-416。

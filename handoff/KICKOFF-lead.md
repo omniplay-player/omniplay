@@ -3787,3 +3787,34 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 5. #871（Y-ADS-UNLISTED）加 `agent:hold`，等 OBS7 與新的修正。
 6. 出版條件（片頭廣告 PASS）目前達不到。
 7. 下一步是 Y-ADS-OBS7（qa，9337）。lead 依結果寫 Y-ADS-REQ4。任務內容：`wt/lead-build/y-ads-obs7.md`。
+
+**決定 220：版號由誰決定、怎麼加（2026-12-25，使用者要求寫清楚）**
+
+1. 版號由 pm 決定，寫在 `docs/releases/next.md`。不問使用者，也不問唯讀分頁（決定 203）。
+2. platform-merge 出版時照 `next.md` 的版號出。`next.md` 沒寫版號時，platform-merge 照第 3 點自己選，出版後通知 pm。
+3. 怎麼加：
+   - PATCH：上次出版後只有修正（DEF-*、TD-*）與文件。
+   - MINOR：有使用者看得到的新功能，例如新頁面、新的服務能力、新的登入方式。
+   - MAJOR：保留給 1.0，由 lead 決定。
+   - 有疑問時選 MINOR。
+4. 出版後，changelog 與 backlog 的版本欄照現行規則由 pm 補。
+5. 寫進 `docs/workflow/release.md`，`AGENTS.md` 的「出版」加 1 行指過去。照一般文件 PR 的流程，review PASS 就合併。任務內容：`wt/lead-build/td-version-rule.md`。
+
+**決定 221：廣告階段的 f16 改列廣告的音訊格式（2026-12-25，Y-ADS-OBS7 的結果）**
+
+1. 依據：OBS7 看到網頁用廣告的 `externalVideoId` 送 `/player`，回應有格式，沒有 SABR 網址。OBS3 看到網頁在廣告階段的 f16 有 20 個廣告的格式，沒有 f17。推論 f16 是廣告的音訊格式（4 則各 5 個），影片格式由服務選。
+2. 開播前，每則片頭廣告送 1 個 `player` 請求，取得它的格式。失敗時停止，不播正片。
+3. 廣告階段的 f16 列各則廣告的 140（`lmt`、`xtags` 用廣告回應的值）。不列 Opus（決定 215），不送 f17（決定 212）。
+4. 廣告的影片格式由服務選。omniplay 能解時接受，不能解時失敗。廣告階段收到正片的分段照舊只緩衝。
+5. `OMNIPLAY_YT_ADS` 保留，PR #869 照舊 `merge:hold`，等 qa 看到廣告的分段。
+6. 不再為了這件事換片觀察。任務內容：`wt/lead-build/y-ads-req4.md`（Y-ADS-REQ4）。
+
+**決定 222：revert #855，v0.21.0 保持 Draft，出 v0.21.1（2026-12-25，main 的 YouTube 播放全部失敗）**
+
+1. 依據：qa `regress-855.md`。#855（530a630b）之前的 f7d43ea6 可以播。之後每個回應的 media 都是 0 bytes，有 UMP kind 46。登入與未登入都一樣。
+2. 修法：整個 revert #855 的合併。lead 用 `git merge-tree` 模擬過，沒有衝突。任務 DEF-YT-REVERT-855（swe，最優先，只有 1 個 revert commit）。
+3. 推論：kind 46 是 `RELOAD_PLAYER_RESPONSE`。f38、f72 的宣告可能和 `player` 回應不一致。查證留到 Y-ADS-REQ3 的 Redo。
+4. v0.21.0 已公開約 17 秒，之後 platform-merge 改回 Draft。保持 Draft，tag 不刪。revert 合併、qa 確認可以播之後，出 v0.21.1。
+5. revert 先合併，之後才合併 #866、#872、#754、#764。#874 加 `agent:hold`，#869 照舊 `merge:hold`。
+6. 之後改 SABR 請求或回應的 PR 合併後，qa 立刻用 1 部沒有廣告的影片做 20 s 的播放檢查，有登入與未登入各 1 次。
+7. 任務內容：`wt/lead-build/def-yt-revert-855.md`。

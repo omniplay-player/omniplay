@@ -67,7 +67,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
 | 本機 | w1A:pZV | swe-346 | Y-JSC-EJS | #722 | #724 | review FAIL 修正中（Cargo.toml 缺 rquickjs-sys opt-level=3，dev 建置前處理超過 30 秒） | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
-| 本機 | w1A:pZS | swe-348 | TD-PR-QUEUE | #726 | — | 開工中（py，急，決定 202；基底 origin/main） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
+| 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | w1A:pZT | swe-349 | TD-RELEASE-CONTINUOUS | #727 | — | 開工中（py，急，決定 203；基底 origin/main） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

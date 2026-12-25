@@ -1033,12 +1033,15 @@ mod tests {
         assert!(m.logs.iter().any(|l| l.ends_with("detail trailer=no")));
         assert_eq!(m.trailer_id(), None);
         assert_eq!((f.trailer_content("90089401"), f.trailer_content("90089402"), f.trailer_content("89403")), (Some("clear"), Some("encrypted"), None));
-        // Disney+ fake: no trailer section (lead decision 125).
+        // Disney+ fake: no trailer section (lead decision 125), except the one series that
+        // carries a trailer so the order of 類似影片 and the trailer section can be seen
+        // (UX-DETAIL-DSN).
         let d = FakeSource::load_disney(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).unwrap().unwrap();
         let (_, home) = (0, d.home(20, 20).unwrap());
         for r in home.rows {
             for it in r.items {
-                assert_eq!(d.detail_more(&it.id).unwrap().trailer_id, None);
+                let want = it.id.ends_with("0003").then(|| "fake-trailer-resource-0003".to_string());
+                assert_eq!(d.detail_more(&it.id).unwrap().trailer_id, want, "{}", it.id);
             }
         }
     }

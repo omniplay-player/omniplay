@@ -7,7 +7,7 @@ var _fx_player={};
 var window=this;
 var Grow=function(){var k=[];for(;;)k.push(new Array(100000).fill(0))};
 var Qs=function(a){if(a==="loop")for(;;){}if(a==="alloc")Grow();return a.split("").reverse().join("")};
-var Nn=function(a){if(a==="loop")while(1){}if(a==="alloc")Grow();return a+"!"};
+var Nn=function(a){if(a==="loop")while(1){}if(a==="alloc")Grow();return a+"-"};
 var Uq=function(h){this.h=h;this.q={}};
 Uq.prototype.set=function(k,v){this.q[k]=v};
 Uq.prototype.get=function(k){return this.q[k]};

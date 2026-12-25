@@ -10,7 +10,38 @@
    "poster": "posters/p05.png",
    "title_logo": "logos/l0.png",
    "backdrop": "backdrops/b0.png",
-   "runtime_s": 5400
+   "runtime_s": 5400,
+   "credits": [
+    {
+     "heading": "主演：",
+     "names": [
+      "林測試",
+      "陳範例",
+      "王假名",
+      "李虛構",
+      "張樣本"
+     ]
+    },
+    {
+     "heading": "導演：",
+     "names": [
+      "趙示意"
+     ]
+    }
+   ],
+   "genres": [
+    "測試類型一",
+    "測試類型二"
+   ],
+   "maturity_reason": "虛構的分級原因",
+   "similars": [
+    "entity-00000000-0000-4000-8000-000000000005",
+    "entity-00000000-0000-4000-8000-000000000006",
+    "entity-00000000-0000-4000-8000-000000000007",
+    "entity-00000000-0000-4000-8000-000000000008",
+    "entity-00000000-0000-4000-8000-000000000009",
+    "entity-00000000-0000-4000-8000-000000000010"
+   ]
   },
   {
    "id": "entity-00000000-0000-4000-8000-000000000002",
@@ -23,7 +54,16 @@
    "title_logo": "logos/l1.png",
    "title_logo_badged": "logos/l2.png",
    "backdrop": "backdrops/b1.png",
-   "runtime_s": 5460
+   "runtime_s": 5460,
+   "credits": [
+    {
+     "heading": "主演：",
+     "names": [
+      "林測試",
+      "陳範例"
+     ]
+    }
+   ]
   },
   {
    "id": "entity-00000000-0000-4000-8000-000000000003",
@@ -104,14 +144,50 @@
       }
      ]
     }
-   ]
+   ],
+   "credits": [
+    {
+     "heading": "主演：",
+     "names": [
+      "林測試",
+      "陳範例",
+      "王假名",
+      "李虛構",
+      "張樣本"
+     ]
+    },
+    {
+     "heading": "導演：",
+     "names": [
+      "趙示意"
+     ]
+    }
+   ],
+   "genres": [
+    "測試類型一",
+    "測試類型二"
+   ],
+   "maturity_reason": "虛構的分級原因",
+   "similars": [
+    "entity-00000000-0000-4000-8000-000000000005",
+    "entity-00000000-0000-4000-8000-000000000006",
+    "entity-00000000-0000-4000-8000-000000000007",
+    "entity-00000000-0000-4000-8000-000000000008",
+    "entity-00000000-0000-4000-8000-000000000009",
+    "entity-00000000-0000-4000-8000-000000000010"
+   ],
+   "kind_text": "2 季",
+   "trailer": {
+    "id": "fake-trailer-resource-0003",
+    "content": "encrypted",
+    "title": "預告"
+   }
   },
   {
    "id": "entity-00000000-0000-4000-8000-000000000004",
    "kind": "movie",
    "title": "Silver Comet",
    "synopsis": "虛構的測試電影「Silver Comet」，第 2 個來源的假資料。",
-   "year": 2004,
    "maturity": "普遍級",
    "poster": "posters/p08.png",
    "backdrop": "backdrops/b0.png",

@@ -247,6 +247,35 @@ fn has_face(path: &Path, index: u32) -> bool {
     read.is_ok() && &h[..4] == b"ttcf" && u32::from_be_bytes([h[8], h[9], h[10], h[11]]) > index
 }
 
+/// The monitors with their work area (`rcWork`, without the task bar) for the window state
+/// check (REQ-UX-098). The primary one has `MONITORINFOF_PRIMARY`. The values are in pixels of
+/// the monitor: at a scale above 100 % they are larger than logical pixels, so the check shows
+/// a window less often as off screen, never more often.
+#[cfg(windows)]
+pub fn monitors() -> Vec<crate::window_state::Monitor> {
+    use crate::window_state::{Monitor, Rect};
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the address of the Vec of `monitors`, alive during the call.
+        let out = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: `mi` has its size set.
+        if unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
+            let w = mi.rcWork;
+            out.push(Monitor { work: Rect { x: w.left, y: w.top, w: w.right - w.left, h: w.bottom - w.top }, primary: mi.dwFlags & 1 != 0 });
+        }
+        true.into()
+    }
+
+    let mut out: Vec<Monitor> = Vec::new();
+    // SAFETY: the callback runs inside this call only.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut Vec<Monitor> as isize)) };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,33 +484,4 @@ mod tests {
             assert!(!supported(&args(a)), "{a:?}");
         }
     }
-}
-
-/// The monitors with their work area (`rcWork`, without the task bar) for the window state
-/// check (REQ-UX-098). The primary one has `MONITORINFOF_PRIMARY`. The values are in pixels of
-/// the monitor: at a scale above 100 % they are larger than logical pixels, so the check shows
-/// a window less often as off screen, never more often.
-#[cfg(windows)]
-pub fn monitors() -> Vec<crate::window_state::Monitor> {
-    use crate::window_state::{Monitor, Rect};
-    use windows::Win32::Foundation::{LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-    use windows::core::BOOL;
-
-    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
-        // SAFETY: `data` is the address of the Vec of `monitors`, alive during the call.
-        let out = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: `mi` has its size set.
-        if unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
-            let w = mi.rcWork;
-            out.push(Monitor { work: Rect { x: w.left, y: w.top, w: w.right - w.left, h: w.bottom - w.top }, primary: mi.dwFlags & 1 != 0 });
-        }
-        true.into()
-    }
-
-    let mut out: Vec<Monitor> = Vec::new();
-    // SAFETY: the callback runs inside this call only.
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut Vec<Monitor> as isize)) };
-    out
 }

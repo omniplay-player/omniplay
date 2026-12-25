@@ -696,12 +696,14 @@ impl Source for DisneyCatalog {
         let details_box = containers(&page).find(|c| str_at(c, "/type") == Some("details"));
         let synopsis = details_box.and_then(|c| description(c.get("visuals"))).or_else(|| description(Some(v))).unwrap_or_default();
         let runtime_s = ms_to_s(meta.pointer("/runtime/runtimeMs"));
+        let extra = details_extra(meta, details_box, show);
+        (self.log)(&details_fields(meta, runtime_s, &extra));
         Ok(Details {
             id: id.to_string(),
             kind: page_kind(&page),
             title: details_box.and_then(|c| str_at(c, "/visuals/title")).or_else(|| str_at(v, "/title")).unwrap_or_default().to_string(),
             synopsis,
-            year: meta.pointer("/releaseYearRange/startYear").and_then(Value::as_u64).and_then(|y| u16::try_from(y).ok()),
+            year: num_or_str(meta.pointer("/releaseYearRange/startYear")).and_then(|y| u16::try_from(y).ok()),
             // [不確定] the rating path (research T9 compares the page with the web client).
             maturity: str_at(meta, "/ratingInfo/rating/text").map(str::to_string),
             runtime_s,
@@ -717,9 +719,9 @@ impl Source for DisneyCatalog {
             backdrop: image(v, &["background", "hero", "tile"], "1.78", BACKDROP),
             // REQ-DSN-041 (1): the `resume` play action and the `focus` of the episodes.
             current_episode: if show { current_episode(&page, &seasons) } else { None },
-            // REQ-UX-078: no Disney+ field (UX-DETAIL-FILL). The trailer comes from the same
-            // page in `detail_more` (UX-TRAILER-DSN).
-            extra: Default::default(),
+            // REQ-UX-092 (UX-DETAIL-DSN). The trailer and the similar titles come from the
+            // same page in `detail_more`.
+            extra: Box::new(extra),
         })
     }
 
@@ -897,7 +899,9 @@ impl Source for DisneyCatalog {
     /// UX-TRAILER-DSN (REQ-UX-086, lead decision 146): the trailer of the page, from the
     /// `getPage` that `details` has just read (`kept_page`): no request. One log line
     /// `[disney] page actions types=<types>` (type names only). The item: `page_trailer`. No
-    /// similars, no `DetailModal` request (Disney+ has none). The page not kept: no trailer.
+    /// `DetailModal` request (Disney+ has none). The page not kept: no trailer.
+    /// UX-DETAIL-DSN (REQ-UX-094): the similar titles are the items of the page's
+    /// `standard_art` container (`page_similars`), no request; one log line with the count.
     fn detail_more(&self, id: &str) -> Res<catalog::DetailMore> {
         let page = kept_page(self, id);
         let trailer = match &page {
@@ -912,7 +916,11 @@ impl Source for DisneyCatalog {
         };
         let trailer_id = trailer.as_ref().map(|t| t.id.clone());
         let modal = trailer.map(|t| catalog::DetailModal { trailer_id: trailer_id.clone(), trailers: vec![t], ..Default::default() });
-        Ok(catalog::DetailMore { modal, trailer_id, similars: Ok(Vec::new()) })
+        let similars = page.as_ref().map(page_similars).unwrap_or_default();
+        if page.is_some() {
+            (self.log)(&format!("[disney] similars n={} (from the page, no request sent)", similars.len()));
+        }
+        Ok(catalog::DetailMore { modal, trailer_id, similars: Ok(similars) })
     }
 
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> Result<Home, PageError> {
@@ -1005,6 +1013,81 @@ pub fn page_trailer(page: &Value) -> Option<catalog::Trailer> {
     let title = str_at(a, "/visuals/displayText").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let image = image(page.get("visuals").unwrap_or(&Value::Null), &["background", "hero", "tile"], "1.78", BACKDROP);
     Some(catalog::Trailer { id: id.to_string(), title, runtime_s: None, image })
+}
+
+/// The cards of "類似影片" (REQ-UX-094): the items of the container with `style.name`
+/// `standard_art` (`docs/qa/NF-OBS-BATCH2.md`). No container or no items: empty.
+fn page_similars(page: &Value) -> Vec<catalog::Similar> {
+    let Some(set) = containers(page).find(|c| str_at(c, "/style/name") == Some("standard_art")) else { return Vec::new() };
+    let items = set.get("items").and_then(Value::as_array).into_iter().flatten();
+    items
+        .filter_map(|v| {
+            let item = title_ref(v)?;
+            let meta = v.pointer("/visuals/metastringParts").unwrap_or(&Value::Null);
+            let facts = catalog::TitleFacts {
+                year: num_or_str(meta.pointer("/releaseYearRange/startYear")).and_then(|y| u16::try_from(y).ok()),
+                maturity: str_at(meta, "/ratingInfo/rating/text").map(str::to_string),
+                runtime_s: item.runtime_s,
+                ..Default::default()
+            };
+            Some(catalog::Similar { synopsis: description(v.get("visuals")), item, facts })
+        })
+        .collect()
+}
+
+/// The details page fields of `metastringParts` and of the `details` container (UX-DETAIL-DSN,
+/// REQ-UX-092, `docs/design/UX-DETAIL-DSN.md`). A missing field is left out.
+fn details_extra(meta: &Value, details_box: Option<&Value>, show: bool) -> catalog::DetailsExtra {
+    // Text of an entry of a list: the string itself, else its first display field.
+    let text = |v: &Value| v.as_str().or_else(|| ["/displayText", "/text", "/tts", "/name"].iter().find_map(|p| str_at(v, p))).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let list = |p: &str| -> Vec<String> { meta.pointer(p).and_then(Value::as_array).into_iter().flatten().filter_map(text).collect() };
+    let seasons = num_or_str(meta.get("seasonsAvailable")).filter(|&n| show && n > 0);
+    let advisories = list("/ratingInfo/advisories");
+    let credit_groups = details_box
+        .and_then(|c| c.pointer("/visuals/credits"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let heading = str_at(g, "/heading")?.trim().to_string();
+            let names: Vec<String> = g.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(text).collect();
+            (!heading.is_empty() && !names.is_empty()).then_some(catalog::CreditGroup { heading, names })
+        })
+        .collect();
+    catalog::DetailsExtra {
+        kind_text: seasons.map(|n| format!("{n} 季")),
+        quality: resolution_mark(meta),
+        maturity_reason: (!advisories.is_empty()).then(|| advisories.join("、")),
+        genres: list("/genres/values"),
+        credit_groups,
+        ..Default::default()
+    }
+}
+
+/// The one resolution mark of `audioVisual.flags[]`: the `tts` of the `uhd` flag, else of the
+/// `hd` flag. A flag is found by any of its text values but `tts` (the key name is not
+/// recorded). Other flags are not shown.
+fn resolution_mark(meta: &Value) -> Option<String> {
+    let flags = meta.pointer("/audioVisual/flags").and_then(Value::as_array)?;
+    let is = |f: &Value, id: &str| f.as_object().is_some_and(|o| o.iter().any(|(k, v)| k != "tts" && v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(id))));
+    ["uhd", "hd"].iter().find_map(|id| flags.iter().find(|f| is(f, id))).and_then(|f| str_at(f, "/tts")).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The one log line of the details fields: presence and counts only, no value.
+fn details_fields(meta: &Value, runtime_s: Option<u32>, e: &catalog::DetailsExtra) -> String {
+    let has = |b: bool| if b { "yes" } else { "no" };
+    let count = |p: &str| meta.pointer(p).and_then(Value::as_array).map_or(0, Vec::len);
+    format!(
+        "[disney] details fields year={} runtime={} seasons={} quality={} advisories={} genres={} credit_groups={} credit_names={}",
+        has(num_or_str(meta.pointer("/releaseYearRange/startYear")).is_some()),
+        has(runtime_s.is_some()),
+        has(e.kind_text.is_some()),
+        has(e.quality.is_some()),
+        count("/ratingInfo/advisories"),
+        e.genres.len(),
+        e.credit_groups.len(),
+        e.credit_groups.iter().map(|g| g.names.len()).sum::<usize>(),
+    )
 }
 
 fn containers(page: &Value) -> impl Iterator<Item = &Value> {
@@ -1190,6 +1273,11 @@ fn name_of(set: &Value) -> String {
 
 pub(crate) fn str_at<'a>(v: &'a Value, ptr: &str) -> Option<&'a str> {
     v.pointer(ptr).and_then(Value::as_str)
+}
+
+/// A JSON number, or a string that parses as one (`"2025"`).
+fn num_or_str(v: Option<&Value>) -> Option<u32> {
+    num_or_str_u32(v).map(|(n, _)| n)
 }
 
 fn num_u32(v: Option<&Value>) -> Option<u32> {
@@ -1585,6 +1673,82 @@ mod tests {
         let m = Source::detail_more(&t.cat, &e(12)).unwrap();
         assert_eq!((m.trailer_id, t.count()), (None, 1));
         assert!(t.logs.lock().unwrap().iter().any(|l| l == "[disney] page actions: page not kept, no trailer (no request sent)"));
+    }
+
+    /// A copy of `name` (entity `n`) with `change` applied to `data.page`.
+    fn with_page(name: &str, n: u32, change: impl FnOnce(&mut Value)) -> T {
+        let body = patched(name, |v| change(v.pointer_mut("/data/page").unwrap()));
+        let end = format!("/getPage/entity-{U}{n}");
+        make(move |url| if url.split('?').next().unwrap().ends_with(&end) { Ok((200, body.clone())) } else { fixtures(url) }, Session::default(), Ok(TOKEN.into()))
+    }
+
+    fn credit(heading: &str, names: &[&str]) -> Value {
+        json!({ "heading": heading, "items": names.iter().map(|n| json!({ "displayText": n })).collect::<Vec<_>>() })
+    }
+
+    /// REQ-UX-092: year and season count as strings or numbers, the resolution mark, the
+    /// advisories, the genres and the credit groups; one log line with presence and counts.
+    #[test]
+    fn details_fields_read() {
+        let t = with_page("page_movie.json", 12, |p| {
+            let m = &mut p["visuals"]["metastringParts"];
+            m["releaseYearRange"]["startYear"] = json!("2025");
+            m["audioVisual"] = json!({ "flags": [{ "type": "hd", "tts": "HD mark" }, { "type": "other", "tts": "Other" }, { "type": "uhd", "tts": "UHD mark" }] });
+            m["ratingInfo"]["advisories"] = json!([{ "text": "Advisory A" }, "Advisory B"]);
+            m["genres"] = json!({ "values": ["Genre A", "Genre B"] });
+            p["containers"][0]["visuals"]["credits"] = json!([credit("導演：", &["Name D"]), credit("主演：", &["N1", "N2", "N3", "N4", "N5", "N6"])]);
+        });
+        let d = t.cat.details(&e(12)).unwrap();
+        assert_eq!((d.year, d.runtime_s), (Some(2025), Some(6000)));
+        let x = &d.extra;
+        assert_eq!((x.quality.as_deref(), x.maturity_reason.as_deref(), x.kind_text.as_deref()), (Some("UHD mark"), Some("Advisory A、Advisory B"), None));
+        assert_eq!(x.genres, ["Genre A", "Genre B"]);
+        assert_eq!(x.credit_groups.iter().map(|g| (g.heading.as_str(), g.names.len())).collect::<Vec<_>>(), [("導演：", 1), ("主演：", 6)]);
+        let logs = t.logs.lock().unwrap().clone();
+        let lines: Vec<&String> = logs.iter().filter(|l| l.starts_with("[disney] details fields")).collect();
+        assert_eq!(lines, ["[disney] details fields year=yes runtime=yes seasons=no quality=yes advisories=2 genres=2 credit_groups=2 credit_names=7"]);
+    }
+
+    /// REQ-UX-092: a show reads `seasonsAvailable`; `hd` alone is the mark; 0 advisories and
+    /// missing fields are left out, no panic.
+    #[test]
+    fn details_fields_missing_and_show() {
+        let t = with_page("page_series.json", 11, |p| {
+            let m = &mut p["visuals"]["metastringParts"];
+            m["seasonsAvailable"] = json!("2");
+            m["audioVisual"] = json!({ "flags": [{ "type": "hd", "tts": "HD mark" }] });
+            m["ratingInfo"]["advisories"] = json!([]);
+        });
+        let x = t.cat.details(&e(11)).unwrap().extra;
+        assert_eq!((x.kind_text.as_deref(), x.quality.as_deref(), x.maturity_reason), (Some("2 季"), Some("HD mark"), None));
+        assert!(x.genres.is_empty() && x.credit_groups.is_empty());
+        let t = with_page("page_movie.json", 12, |p| p["visuals"]["metastringParts"] = json!({}));
+        let d = t.cat.details(&e(12)).unwrap();
+        assert_eq!((d.year, d.maturity, *d.extra), (None, None, catalog::DetailsExtra::default()));
+    }
+
+    /// REQ-UX-094: the items of the `standard_art` container are the similar titles; no items:
+    /// no card. Neither sends a request.
+    #[test]
+    fn detail_more_similars_from_the_page() {
+        for n in [6u32, 0] {
+            let t = with_page("page_movie.json", 12, |p| {
+                let items: Vec<Value> = (0..n).map(|i| json!({ "id": format!("{U}{}", 20 + i), "visuals": { "title": format!("Fake Similar {i}"), "metastringParts": { "releaseYearRange": { "startYear": "2020" } } } })).collect();
+                p["containers"].as_array_mut().unwrap().push(json!({ "type": "set", "style": { "name": "standard_art" }, "items": items }));
+            });
+            t.cat.details(&e(12)).unwrap();
+            let cards = Source::detail_more(&t.cat, &e(12)).unwrap().similars.unwrap();
+            assert_eq!((cards.len(), t.count()), (n as usize, 1));
+            assert!(cards.first().is_none_or(|c| c.item.id == e(20) && c.facts.year == Some(2020)));
+            let line = format!("[disney] similars n={n} (from the page, no request sent)");
+            assert!(t.logs.lock().unwrap().contains(&line));
+        }
+    }
+
+    /// REQ-UX-095: no 我的清單 for Disney+, so no "+" and no list write.
+    #[test]
+    fn no_my_list() {
+        assert!(!t().cat.list_supported());
     }
 
     /// Type names only: anything but letters, digits and `_` is dropped from a type.
@@ -2561,9 +2725,9 @@ mod tests {
         assert_eq!(t.cat.switch_profile(PRF[1], secret(BAD_PIN)), Err(ProfileError::WrongPin));
         assert_eq!(std::fs::read(&t.path).unwrap(), file);
         assert_eq!(t.gql.bodies("switchProfile")[0]["variables"]["input"]["entryPin"], BAD_PIN);
+        assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #2: wrong PIN");
         t.cat.details(&e(12)).unwrap();
         assert_eq!(t.gets(), 1, "kept page");
-        assert_eq!(t.logs.lock().unwrap().last().unwrap(), "[disney] profile #2: wrong PIN");
         // Try again with the right PIN.
         assert_eq!(t.cat.switch_profile(PRF[1], secret(PIN)), Ok(()));
         assert_eq!(t.tokens().0, NEW_ACCESS);

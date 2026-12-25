@@ -10,15 +10,15 @@
 //! [`ui::Player`] in the UI layer ([`Overlay`]), with its keys, control bar, menus and
 //! subtitles. Keys of the browse window go to it too. `Q` and the end of the film are as on
 //! Linux: `Q` while playing goes back, the end shows the post-play screen, where `Q` ends the
-//! program. Fake subtitle
-//! and audio entries ([`mfmedia::fakes`]) exist for the test content only; a Netflix title has
-//! none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
+//! program. The audio menu has
+//! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). Fake subtitle
+//! entries exist for the test content only; a Netflix title has none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
 //!
 //! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` and `NFVIEW_WIN_PLAY_CLEAR`
 //! (`mfcontent::Test`).
 //! `NFVIEW_WIN_PLAYER_SCRIPT` runs `NFVIEW_UI_SCRIPT` actions in the player.
 
-use super::mfcontent::{Content, Login, Netflix, Opened, Segments, Test};
+use super::mfcontent::{AudioChoice, Content, Login, Netflix, Opened, Segments, Test};
 use super::mfdash;
 use super::mfmedia::{self, Fakes, Op, Remote, Shared, State};
 use super::mfoverlay::Overlay;
@@ -160,9 +160,10 @@ fn browse_window() -> Option<(HWND, RECT)> {
     }
 }
 
-/// The segment download of 1 track: a thread that answers each `(generation, index)`.
-fn worker(idx: usize, t: Arc<dyn Segments>, tx: Sender<(usize, u32, Result<Vec<u8>>)>) -> Sender<(u32, usize)> {
-    let (ask, rx) = channel::<(u32, usize)>();
+/// The segment download of 1 track: a thread that answers each `(generation, index)`; no index:
+/// the init segment.
+fn worker(idx: usize, t: Arc<dyn Segments>, tx: Sender<(usize, u32, Result<Vec<u8>>)>) -> Sender<(u32, Option<usize>)> {
+    let (ask, rx) = channel::<(u32, Option<usize>)>();
     std::thread::spawn(move || {
         while let Ok(mut ask) = rx.recv() {
             // After seeks only the newest request counts: the older ones are dropped unread.
@@ -170,7 +171,7 @@ fn worker(idx: usize, t: Arc<dyn Segments>, tx: Sender<(usize, u32, Result<Vec<u
                 ask = newer;
             }
             let (round, n) = ask;
-            let r = t.fetch(n).map_err(|e| anyhow!("track {idx}: {e:#}"));
+            let r = n.map_or_else(|| t.init(), |n| t.fetch(n)).map_err(|e| anyhow!("track {idx}: {e:#}"));
             if tx.send((idx, round, r)).is_err() {
                 return;
             }
@@ -262,6 +263,13 @@ struct Keep {
     /// The choices in the screen, which is made again for each key session.
     speed: Option<f64>,
     sub: Option<String>,
+    /// The name of the audio track the user chose.
+    audio: Option<String>,
+}
+
+/// The entry of the chosen audio track in a new list; the first (the default) without one.
+fn kept_audio(names: &[String], chosen: Option<&str>) -> usize {
+    chosen.and_then(|c| names.iter().position(|n| n == c)).unwrap_or(0)
 }
 
 /// Play until the user goes back, the film ends or a step fails. `Ok`: how it ended.
@@ -302,7 +310,7 @@ fn session(
     again: bool,
 ) -> Result<Outcome> {
     let stopped = || stop.load(Ordering::SeqCst);
-    let Some(Opened { media, pssh, inits, tracks, level }) = content.open(at, again, step, &stopped)? else {
+    let Some(Opened { media, pssh, inits, video, audio, level }) = content.open(at, again, step, &stopped)? else {
         return Ok(Outcome::Ended("stop"));
     };
     let duration = media.duration;
@@ -327,13 +335,19 @@ fn session(
     player.start_at(at);
     let [vinit, ainit] = inits;
     player.push(0, Some(vinit));
-    player.push(1, Some(ainit.clone()));
+    let names: Vec<String> = audio.iter().map(|a| a.name.clone()).collect();
+    let chosen = kept_audio(&names, keep.audio.as_deref());
+    // Another track than the first: its init segment comes from the download thread.
+    let ainit = (chosen == 0).then_some(ainit);
+    if let Some(init) = &ainit {
+        player.push(1, Some(init.clone()));
+    }
 
     let mut last_at = at;
     let mut slept = false;
     // The screen is made and dropped in here: the UI layer goes before the player.
-    let r = screen(content.fakes(), req, style, &mut player, duration, step, keep).and_then(|mut view| {
-        drive(content, req, &mut player, &mut view, &tracks, &ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
+    let r = screen(content.fakes(), req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
+        drive(content, req, &mut player, &mut view, &video, &audio, chosen, ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
     });
     // Stop and release first, then the CDM session (the drop of the player).
     content.end(slept);
@@ -359,16 +373,16 @@ struct View {
     overlay: Overlay,
     shared: Shared,
     _subs: FakeSubs,
-    fakes: Fakes,
 }
 
-fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep) -> Result<View> {
+#[allow(clippy::too_many_arguments)]
+fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep, tracks: Vec<String>, track: usize) -> Result<View> {
     let before = std::mem::replace(step, "建立畫面");
-    let tracks: Vec<String> = fakes.audio.iter().map(|n| n.to_string()).collect();
-    let shared: Shared = Rc::new(RefCell::new(State { duration, speed: keep.speed.unwrap_or(1.0), tracks, ..State::default() }));
+    let audio_count = tracks.len();
+    let shared: Shared = Rc::new(RefCell::new(State { duration, speed: keep.speed.unwrap_or(1.0), tracks, track, ..State::default() }));
     let overlay = Overlay::new(player)?;
     let (files, subs) = FakeSubs::write(fakes.subs, duration)?;
-    eprintln!("[mfplay] test tracks audio={} subs={}", fakes.audio.len(), subs.len());
+    eprintln!("[mfplay] tracks audio={audio_count} subs={}", subs.len());
     let cfg = ui::Config {
         title: req.title.clone(),
         bar_title: ui::BarTitle::movie(req.title.clone()),
@@ -388,7 +402,7 @@ fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, du
     screen.set_loading();
     screen.set_test_script(&std::env::var("NFVIEW_WIN_PLAYER_SCRIPT").unwrap_or_default());
     *step = before;
-    Ok(View { screen, overlay, shared, _subs: files, fakes })
+    Ok(View { screen, overlay, shared, _subs: files })
 }
 
 /// The loop of 1 key session. `Some`: how the playback ended. `None`: the computer slept.
@@ -398,8 +412,11 @@ fn drive(
     req: &ext::Start,
     player: &mut Player,
     view: &mut View,
-    tracks: &[Arc<dyn Segments>; 2],
-    ainit: &[u8],
+    video: &Arc<dyn Segments>,
+    audio: &[AudioChoice],
+    // The audio track that plays, and its init segment once it is here.
+    mut chosen: usize,
+    mut ainit: Option<Vec<u8>>,
     level: mfdash::Level,
     cmds: &Receiver<Command>,
     stop: &AtomicBool,
@@ -414,8 +431,10 @@ fn drive(
     let stopped = || stop.load(Ordering::SeqCst);
     let hwnd = player.hwnd();
     let (tx, got) = channel();
-    let ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx)];
-    let mut next = [tracks[0].at(at), tracks[1].at(at)];
+    let mut tracks = [video.clone(), audio[chosen].track.clone()];
+    let mut ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx.clone())];
+    // `None`: the init segment of the track comes first (it has no index before it).
+    let mut next = [Some(tracks[0].at(at)), ainit.is_some().then(|| tracks[1].at(at))];
     let (mut busy, mut round) = ([false; 2], [0u32; 2]);
     // A seek or an audio switch until the position moves again: what, since when, from where.
     let mut waiting: Option<(&'static str, Instant, f64)> = None;
@@ -496,13 +515,15 @@ fn drive(
                     seeks += 1;
                     // The queue was dropped, with it the init segment of a new audio stream
                     // that may not be in yet.
-                    if matches!(waiting, Some(("audio switch", ..))) {
-                        player.push(1, Some(ainit.to_vec()));
+                    if matches!(waiting, Some(("audio switch", ..)))
+                        && let Some(init) = &ainit
+                    {
+                        player.push(1, Some(init.clone()));
                     }
                     waiting = Some(("seek", Instant::now(), to));
                     for i in 0..2 {
                         round[i] += 1;
-                        next[i] = tracks[i].at(to);
+                        next[i] = next[i].map(|_| tracks[i].at(to));
                         busy[i] = false;
                     }
                 }
@@ -516,14 +537,18 @@ fn drive(
                     eprintln!("[mfplay] rate={rate}");
                 }
                 Op::Audio(k) => {
-                    // Only the test content has entries: both are its 1 audio stream.
-                    let Some(name) = view.fakes.audio.get(k) else { continue };
+                    let Some(a) = audio.get(k) else { continue };
                     let t = player.time();
-                    eprintln!("[mfplay] audio switch track={name} t={t:.1}");
+                    eprintln!("[mfplay] audio switch track={} t={t:.1}", a.name);
                     player.switch_audio()?;
-                    player.push(1, Some(ainit.to_vec()));
+                    chosen = k;
+                    keep.audio = Some(a.name.clone());
+                    // A download thread of its own: the old one may still be in a request.
+                    tracks[1] = a.track.clone();
+                    ask[1] = worker(1, tracks[1].clone(), tx.clone());
+                    ainit = None;
                     round[1] += 1;
-                    next[1] = tracks[1].at(t);
+                    next[1] = None;
                     busy[1] = false;
                     waiting = Some(("audio switch", Instant::now(), t));
                 }
@@ -538,25 +563,36 @@ fn drive(
             if r == round[i] {
                 busy[i] = false;
                 *step = "下載影片";
-                player.push(i, Some(data?));
+                let data = data?;
+                if next[i].is_none() {
+                    ainit = Some(data.clone());
+                    next[i] = Some(tracks[i].at(player.time()));
+                }
+                player.push(i, Some(data));
                 *step = "播放";
             }
         }
         for i in 0..2 {
-            if busy[i] || !player.wants(i) {
+            if busy[i] {
                 continue;
             }
-            let n = mfdash::next_segment(next[i], player.held_end(i), |t| tracks[i].at(t));
-            if n != next[i] {
-                eprintln!("[mfplay] track {i} buffered: segment {} to {n}", next[i]);
-                next[i] = n;
-            }
-            if next[i] >= tracks[i].count() {
-                player.push(i, None);
-                continue;
+            if let Some(n) = next[i] {
+                if !player.wants(i) {
+                    continue;
+                }
+                // After a seek into buffered media: skip what is held (DEF-WIN-SEEK-STALL).
+                let m = mfdash::next_segment(n, player.held_end(i), |t| tracks[i].at(t));
+                if m != n {
+                    eprintln!("[mfplay] track {i} buffered: segment {n} to {m}");
+                    next[i] = Some(m);
+                }
+                if m >= tracks[i].count() {
+                    player.push(i, None);
+                    continue;
+                }
             }
             let _ = ask[i].send((round[i], next[i]));
-            next[i] += 1;
+            next[i] = next[i].map(|n| n + 1);
             busy[i] = true;
         }
 
@@ -584,7 +620,7 @@ fn drive(
         }
         if playing {
             *last_at = player.time();
-            content.tick(Snapshot { position_s: Some(*last_at), paused: player.is_paused(), ended: player.ended(), audio_track: 0, seeks });
+            content.tick(Snapshot { position_s: Some(*last_at), paused: player.is_paused(), ended: player.ended(), audio_track: chosen, seeks });
         }
         if playing && title_at.elapsed() >= Duration::from_millis(500) {
             title_at = Instant::now();
@@ -598,5 +634,19 @@ fn drive(
             eprintln!("{}", player.audio_stats().line(player.time()));
             player.trim(KEEP);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rebuild of the key session goes on with the chosen track, by name.
+    #[test]
+    fn kept_audio_by_name() {
+        let names = ["English", "中文", "日本語"].map(String::from);
+        assert_eq!(kept_audio(&names, None), 0);
+        assert_eq!(kept_audio(&names, Some("日本語")), 2);
+        assert_eq!(kept_audio(&names, Some("gone")), 0);
     }
 }

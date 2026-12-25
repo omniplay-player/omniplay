@@ -70,40 +70,29 @@ Windows 版的中文字型（字幕與介面共用）：
 
 建置：
 
-- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy，並上傳 artifact `omniplay-linux-tar`，保留 7 天，內容是 `omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz`，根目錄只有 `omniplay` 與 `README.txt`（原稿在 `assets/linux/README.txt`）。執行檔動態連結 Ubuntu 的 libav，其他發行版要自己建置（1.2 節）。job 會解開 tar.gz，執行 `omniplay --version`，commit 不符時失敗。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
 - Arch job：在 `archlinux` 容器用 pacman 裝 libav，執行 `cargo build --release --locked --bins`，把 `target/release/omniplay` 上傳成 artifact `omniplay-arch`，保留 7 天。本機是 CachyOS，要用 CI 的執行檔時用這個 artifact，不用 Ubuntu runner 建的。push 到 `main`、PR、`v*` tag 與手動執行（`workflow_dispatch`）都會跑。這個 job 不擋合併（lead 決定 191）。
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
 
+#### Windows 版的下載與自動更新
+
+- 在哪裡下載：0.20.0 起，正式版的 GitHub Release 附上 `omniplay-windows-<版號>.exe`、`omniplay-windows-<版號>.zip` 與 `SHA256SUMS`。候選版（rc）不附。
+- 怎麼更新：有新版時，選片畫面下方顯示「有新版 <版號>　按 U 下載更新」。在首頁按 `U`，程式下載新版並比對 SHA256。
+- 會看到什麼：下載時顯示「正在下載新版 <版號>…」。替換完成後顯示「已更新到 <版號>，請重新啟動 omniplay」。播放中不替換執行檔。
+- 失敗時：畫面顯示「更新失敗：下載的檔案沒有通過檢查，沒有更新。」，或「無法自動更新：請從 GitHub Release 下載新版 exe，關閉 omniplay 後手動取代。」。
+- `SHA256SUMS` 和 exe 來自同一個 release。比對只能發現下載損壞。有人竄改整個 release 時，比對發現不了。
+- 安裝步驟與 SmartScreen 警告見 `docs/platforms/windows/install.md`。
+
 ### 1.3 候選版與正式版
 
-`tools/release.py rc` 出候選版時，把 `omniplay` 裝到 `~/.local/opt/omniplay/vX.Y.Z-rc.N/`。它也更新連結 `~/.local/bin/omniplay-rc`，指向最新的候選版。
+決定 203 起不出候選版。`tools/release.py publish` 在 main 打 `vX.Y.Z` tag，等 CI 跑完，把 CI 產的 Linux tar.gz、Windows exe 與 zip、`SHA256SUMS` 附到 GitHub Release（見 `docs/workflow/release.md`）。release.py 不在本機安裝執行檔，也不更新 `~/.local/bin` 的連結。
 
-正式版出版時，`tools/release.py promote` 更新連結 `~/.local/bin/omniplay`，指向正式版。
+release.py 不再安裝桌面項目與圖示（lead 決定 206）。要裝桌面項目時，用 tar.gz 裡的 `install.sh`（另開任務 TD-LINUX-DESKTOP）。
 
-rc 與 promote 也安裝桌面項目與圖示（REQ-CLI-066）。共 7 個檔：
-
-| 檔案 | 位置 |
-|---|---|
-| 桌面項目 | `$XDG_DATA_HOME/applications/omniplay.desktop` |
-| 圖示（6 個尺寸） | `$XDG_DATA_HOME/icons/hicolor/<N>x<N>/apps/omniplay.png`，N 是 16、32、48、64、128、256 |
-
-- 沒有設 `XDG_DATA_HOME` 時，位置是 `~/.local/share`。
-- 桌面項目的 `Exec` 是 `~/.local/bin/omniplay` 的絕對路徑。
-- 每次安裝都覆寫這 7 個檔，不改其他檔。
-- 有 `gtk-update-icon-cache` 或 `update-desktop-database` 時，release.py 執行它們。沒有時略過。
-
-omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找上面的桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
+omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
 
 圖示的原稿在 `docs/brand/orbit/blue/`。原稿改了以後，執行 `tools/brand_icons.sh` 重新產生 `assets/icons/` 的 PNG，再 commit。
-
-本文件的指令都寫成 `omniplay`。用候選版時，改用 `omniplay-rc`。
-
-注意：
-
-- 0.3.x 以前的版本裝在 `~/.local/opt/omniplay/` 以外的舊目錄。release.py 不搬、不刪這些版本。
-- 0.4.0 的舊指令已移除。安裝 0.5.0 以後的版本時，release.py 刪除 `~/.local/bin/` 中 0.4.0 留下的 4 個舊指令檔。同名但不是 release.py 產生的檔案不刪，release.py 印 1 行警告。
-- 一律用 `omniplay` 與 `omniplay-rc`。
 
 ### 1.4 程式使用的目錄
 
@@ -968,6 +957,20 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
 - 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
 - 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
+
+#### 檢查新版（只有 Windows 版）
+
+Windows 版的設定畫面有「檢查新版」開關。Linux 版與 `--fake` 模式沒有這個開關，也不檢查新版。
+
+1. 在首頁按 `P`，再按 `S`，開啟設定畫面。
+2. 按 `U`，或用滑鼠點「開」或「關」的按鈕。按鈕顯示目前的狀態。
+3. 按 `Esc` 關閉設定畫面。
+
+- 預設是開。開的時候，`browse` 啟動後在背景查 GitHub 的最新正式版，每 24 小時最多 1 次。
+- 關的時候，程式不送這個請求。重新開啟後，下次啟動時才檢查。
+- 選擇存在 `settings.json` 的 `update_check`。
+- 檢查失敗時，畫面不顯示錯誤，終端機印 `[update] check failed`。
+- 有新版時的下載步驟見 1.2 節「Windows 版的下載與自動更新」。
 
 ### 4.10 登入失效與重新登入
 

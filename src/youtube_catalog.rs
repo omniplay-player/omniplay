@@ -11,6 +11,9 @@
 //!   written to a log line or an error.
 //! - A bad answer is `Error::ProtocolChanged(<field>)`. The field name only, never a value.
 //!   There is no fallback to another client identity (lead decision 68, L5).
+//! - Watch page data (Y-CATALOG-NEXT, REQ-YT-071, 072): `watch` reads description, chapters,
+//!   related cards and the comment token from one `next` request. `comments` loads one page of
+//!   top level comments. Read only. Logs carry counts, never a comment text or an author.
 //! - YouTube has no profiles: `profiles` and `switch_profile` give `Unsupported`.
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -47,6 +50,46 @@ pub struct Card {
     pub channel: String,
     pub length_secs: u64,
     pub thumbnail: String,
+    /// The view count text as the service shows it. Empty when the answer has none.
+    pub views: String,
+    /// The upload time text as the service shows it. Empty when the answer has none.
+    pub published: String,
+}
+
+/// One chapter of a video (REQ-YT-071).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    pub title: String,
+    pub start_secs: u64,
+}
+
+/// The watch page data of one video (REQ-YT-071).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchInfo {
+    /// Plain text. A link keeps its text only.
+    pub description: String,
+    /// Empty when the video has no chapters.
+    pub chapters: Vec<Chapter>,
+    pub related: CardPage,
+    /// The token of the comment section. None: no comment section. Nothing is loaded here.
+    pub comments: Option<String>,
+}
+
+/// One top level comment (REQ-YT-072). Texts are as the service shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub text: String,
+    pub published: String,
+    /// Empty when nobody liked it.
+    pub likes: String,
+}
+
+/// One page of comments and the token of the next page. The last page has no token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentPage {
+    pub comments: Vec<Comment>,
+    pub next: Option<String>,
 }
 
 /// One playlist of the account (REQ-YT-045).
@@ -163,6 +206,10 @@ pub struct Catalog {
     ua: Mutex<Option<String>>,
     agent: ureq::Agent,
     log: Log,
+    /// The last `watch` answer, so `related` of the same video sends no second request.
+    last_watch: Mutex<Option<(String, WatchInfo)>>,
+    /// At most one comment request at a time.
+    comment_gate: Mutex<()>,
 }
 
 impl Catalog {
@@ -172,7 +219,7 @@ impl Catalog {
 
     pub fn with_log(cfg: Config, log: Log) -> Catalog {
         let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
-        Catalog { cfg, ua: Mutex::new(None), agent, log }
+        Catalog { cfg, ua: Mutex::new(None), agent, log, last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
     /// The home recommendations (REQ-YT-042).
@@ -206,9 +253,39 @@ impl Catalog {
     }
 
     /// The recommended videos of a video (REQ-YT-046).
+    /// The cards come from the last `watch` of the same video, or from a new `watch`.
     pub fn related(&self, video_id: &str) -> Res<CardPage> {
+        let cached = self.last_watch.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(id, _)| id == video_id).map(|(_, w)| w.related.clone());
+        match cached {
+            Some(page) => Ok(page),
+            None => self.watch(video_id).map(|w| w.related),
+        }
+    }
+
+    /// Description, chapters, related cards and the comment token of a video: one `next`
+    /// request (REQ-YT-071).
+    pub fn watch(&self, video_id: &str) -> Res<WatchInfo> {
         let body = self.send(Kind::Next, json!({ "videoId": video_id }))?;
-        cards_page(&body, Kind::Next, false, &self.log)
+        let info = watch_of(&body, &self.log)?;
+        (self.log)(&format!(
+            "[youtube] watch chapters={} related={} comments={}",
+            info.chapters.len(),
+            info.related.cards.len(),
+            if info.comments.is_some() { "有" } else { "無" }
+        ));
+        *self.last_watch.lock().unwrap_or_else(|e| e.into_inner()) = Some((video_id.to_string(), info.clone()));
+        Ok(info)
+    }
+
+    /// One page of top level comments. Replies are not loaded. The caller sends the first token
+    /// only when the user opens the comments and the next one at the end of the list
+    /// (REQ-YT-072).
+    pub fn comments(&self, token: &str) -> Res<CommentPage> {
+        let _gate = self.comment_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let body = self.send(Kind::Next, json!({ "continuation": token }))?;
+        let page = comments_of(&body)?;
+        (self.log)(&format!("[youtube] comments page n={} more={}", page.comments.len(), if page.next.is_some() { "有" } else { "無" }));
+        Ok(page)
     }
 
     /// The next page of `page`. None, and no request, when `page` has no token (REQ-YT-046).
@@ -261,13 +338,18 @@ impl Catalog {
 /// Run `helper --user-agent` and take its one line. None: no helper, a non-zero exit, a time
 /// out or no output.
 fn helper_user_agent(helper: &PathBuf) -> Option<String> {
-    let mut child = Command::new(helper)
-        .arg("--user-agent")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut tries = 0;
+    let mut child = loop {
+        match Command::new(helper).arg("--user-agent").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => break c,
+            // ETXTBSY: another thread forked while the file was still open for writing.
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    };
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -427,34 +509,196 @@ fn card(r: &Value) -> Res<Card> {
     let length = r.get("lengthText").and_then(text).ok_or_else(|| protocol("lengthText"))?;
     let length_secs = clock(&length).ok_or_else(|| protocol("lengthText"))?;
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
-    Ok(Card { video_id, title, channel, length_secs, thumbnail })
+    let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
+    let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    cards_of(&root, kind, video_only, log, last_token(&root))
+}
+
+/// Cards under `root`. One card with a missing field is dropped and counted in the log. When
+/// there are video items and none can be read, the first failed field is the error (REQ-YT-065).
+fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option<String>) -> Res<CardPage> {
     let keys: &[&str] = if video_only {
         &["videoRenderer"]
     } else {
         &["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer"]
     };
     let mut found = Vec::new();
-    collect(&root, keys, &mut found);
+    collect(root, keys, &mut found);
     let mut skipped = Skipped::default();
     let mut cards = Vec::new();
+    let mut dropped = 0u32;
+    let mut first_error: Option<Error> = None;
     for (_, r) in found {
         match classify(r) {
             Class::Live => skipped.live += 1,
             Class::Shorts => skipped.shorts += 1,
             Class::Members => skipped.members += 1,
-            Class::Video => cards.push(card(r)?),
+            Class::Video => match card(r) {
+                Ok(c) => cards.push(c),
+                Err(e) => {
+                    dropped += 1;
+                    first_error.get_or_insert(e);
+                }
+            },
+        }
+    }
+    if dropped > 0 {
+        log(&format!("[youtube] catalog dropped n={dropped}"));
+        if cards.is_empty() {
+            return Err(first_error.unwrap_or_else(|| protocol("card")));
         }
     }
     if skipped.live + skipped.shorts + skipped.members > 0 {
         log(&format!("[youtube] catalog skipped live={} shorts={} members={}", skipped.live, skipped.shorts, skipped.members));
     }
-    let next = last_token(&root).map(|token| Continuation { kind, token });
+    let next = token.map(|token| Continuation { kind, token });
     Ok(CardPage { cards, next })
+}
+
+fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    path.iter().try_fold(v, |v, k| v.get(*k))?.as_str()
+}
+
+/// Every object under `v` (document order) that has `key`, with the value of `key`.
+fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(x) = m.get(key) {
+                out.push(x);
+            }
+            m.values().for_each(|c| find_all(c, key, out));
+        }
+        Value::Array(a) => a.iter().for_each(|c| find_all(c, key, out)),
+        _ => {}
+    }
+}
+
+fn all<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
+    let mut out = Vec::new();
+    find_all(v, key, &mut out);
+    out
+}
+
+/// The description as plain text. Two shapes: the `videoSecondaryInfoRenderer` (runs, or
+/// `attributedDescription`) and the structured description panel. [不確定] Paths follow the
+/// public web client as read in yt-dlp's `YoutubeIE`; qa records the real answer.
+fn description_of(root: &Value) -> Option<String> {
+    if let Some(r) = all(root, "videoSecondaryInfoRenderer").into_iter().next() {
+        if let Some(s) = r.get("attributedDescription").and_then(|d| d.get("content")).and_then(Value::as_str) {
+            return Some(s.to_string());
+        }
+        // No description text in an existing renderer: an empty description.
+        return Some(r.get("description").and_then(text).unwrap_or_default());
+    }
+    all(root, "attributedDescriptionBodyText").into_iter().find_map(|b| b.get("content").and_then(Value::as_str)).map(str::to_string)
+}
+
+/// Chapters: the engagement panel list first, the player bar markers second. [不確定]
+fn chapters_of(root: &Value) -> Res<Vec<Chapter>> {
+    let bad = || protocol("chapters");
+    let mut items = all(root, "macroMarkersListItemRenderer");
+    if !items.is_empty() {
+        return items
+            .drain(..)
+            .map(|i| {
+                let title = i.get("title").and_then(text).ok_or_else(bad)?;
+                let start = i
+                    .get("onTap")
+                    .and_then(|t| t.get("watchEndpoint")?.get("startTimeSeconds")?.as_u64())
+                    .or_else(|| i.get("timeDescription").and_then(text).and_then(|t| clock(&t)))
+                    .ok_or_else(bad)?;
+                Ok(Chapter { title, start_secs: start })
+            })
+            .collect();
+    }
+    all(root, "chapterRenderer")
+        .into_iter()
+        .map(|c| {
+            let title = c.get("title").and_then(text).ok_or_else(bad)?;
+            let ms = c.get("timeRangeStartMillis").and_then(|m| m.as_u64().or_else(|| m.as_str()?.parse().ok())).ok_or_else(bad)?;
+            Ok(Chapter { title, start_secs: ms / 1000 })
+        })
+        .collect()
+}
+
+/// The token of the comment section: the `continuationItemRenderer` in the item section
+/// `comment-item-section`. [不確定]
+fn comment_token_of(root: &Value) -> Option<String> {
+    all(root, "itemSectionRenderer")
+        .into_iter()
+        .filter(|s| s.get("sectionIdentifier").and_then(Value::as_str) == Some("comment-item-section"))
+        .find_map(last_token)
+}
+
+fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
+    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    let description = description_of(&root).ok_or_else(|| protocol("description"))?;
+    let chapters = chapters_of(&root)?;
+    // The related list only: the comment token lives elsewhere in the same answer.
+    let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
+    let related = match secondary {
+        Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
+        None => CardPage { cards: Vec::new(), next: None },
+    };
+    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root) })
+}
+
+/// One page of comments. Two shapes: `commentThreadRenderer.comment.commentRenderer`, and
+/// `commentViewModel` with the `commentEntityPayload` in `frameworkUpdates`. [不確定]
+fn comments_of(body: &str) -> Res<CommentPage> {
+    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    let mut entities = std::collections::HashMap::new();
+    for m in all(&root, "mutations").into_iter().filter_map(Value::as_array).flatten() {
+        if let Some(p) = m.get("payload").and_then(|p| p.get("commentEntityPayload")) {
+            let key = p.get("key").and_then(Value::as_str).or_else(|| m.get("entityKey").and_then(Value::as_str)).unwrap_or("");
+            entities.insert(key.to_string(), p);
+        }
+    }
+    let mut comments = Vec::new();
+    let mut next = None;
+    let mut seen_items = false;
+    for items in all(&root, "continuationItems").into_iter().filter_map(Value::as_array) {
+        seen_items = true;
+        for item in items {
+            if let Some(t) = item.get("continuationItemRenderer") {
+                next = last_token(t).or(next);
+            } else if let Some(t) = item.get("commentThreadRenderer") {
+                comments.push(thread_comment(t, &entities)?);
+            }
+        }
+    }
+    if !seen_items {
+        return Err(protocol("continuationItems"));
+    }
+    Ok(CommentPage { comments, next })
+}
+
+fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value>) -> Res<Comment> {
+    if let Some(c) = t.get("comment").and_then(|c| c.get("commentRenderer")) {
+        let author = c.get("authorText").and_then(text).ok_or_else(|| protocol("comment.author"))?;
+        let body = c.get("contentText").and_then(text).ok_or_else(|| protocol("comment.text"))?;
+        let published = c.get("publishedTimeText").and_then(text).ok_or_else(|| protocol("comment.published"))?;
+        let likes = c.get("voteCount").and_then(text).unwrap_or_default();
+        return Ok(Comment { author, text: body, published, likes });
+    }
+    let key = t
+        .get("commentViewModel")
+        .and_then(|v| v.get("commentViewModel").or(Some(v)))
+        .and_then(|v| v.get("commentKey"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| protocol("comment"))?;
+    let e = entities.get(key).ok_or_else(|| protocol("commentEntityPayload"))?;
+    let author = str_at(e, &["author", "displayName"]).ok_or_else(|| protocol("comment.author"))?.to_string();
+    let body = str_at(e, &["properties", "content", "content"]).ok_or_else(|| protocol("comment.text"))?.to_string();
+    let published = str_at(e, &["properties", "publishedTime"]).ok_or_else(|| protocol("comment.published"))?.to_string();
+    let likes = str_at(e, &["toolbar", "likeCountNotliked"]).unwrap_or("").trim().to_string();
+    Ok(Comment { author, text: body, published, likes })
 }
 
 fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
@@ -591,6 +835,8 @@ mod tests {
             "ownerText": { "runs": [{ "text": "channel A" }] },
             "lengthText": { "simpleText": "1:02:03" },
             "thumbnail": thumbs(&[320, 720, 1280]),
+            "viewCountText": { "simpleText": "12 views" },
+            "publishedTimeText": { "simpleText": "1 day ago" },
         })
     }
 
@@ -627,7 +873,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into() }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into() }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -714,7 +960,7 @@ mod tests {
     fn related_and_continuation() {
         let dir = tmp("next");
         let compact = |id: &str| json!({"compactVideoRenderer": {"videoId": id, "title": {"simpleText": "t"}, "longBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "3:21"}, "thumbnail": thumbs(&[168, 336])}});
-        let first = json!({"contents": {"twoColumnWatchNextResults": {"secondaryResults": {"secondaryResults": {"results": [compact("r1"), compact("r2"), token("TOK1")]}}}}}).to_string();
+        let first = json!({"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [{"videoSecondaryInfoRenderer": {}}]}}, "secondaryResults": {"secondaryResults": {"results": [compact("r1"), compact("r2"), token("TOK1")]}}}}}).to_string();
         let second = json!({"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": [compact("r3")]}}]}).to_string();
         let (base, seen) = server(vec![first, second]);
         let (c, _) = catalog(&base, &dir);
@@ -737,7 +983,9 @@ mod tests {
     #[test]
     fn only_three_paths_one_helper_run_same_user_agent_no_cookie_in_log() {
         let dir = tmp("paths");
-        let (base, seen) = server(vec![grid(vec![video("a"), token("T")])]);
+        let g = grid(vec![video("a"), token("T")]);
+        let w = watch_old();
+        let (base, seen) = server(vec![g.clone(), g.clone(), g.clone(), g.clone(), g.clone(), w, g]);
         let (c, lines) = catalog(&base, &dir);
         let p = c.home().unwrap();
         c.subscriptions().unwrap();
@@ -799,6 +1047,186 @@ mod tests {
         let e = c.home().unwrap_err();
         assert_eq!(e, Error::ProtocolChanged("response".into()));
         assert!(e.to_string().contains("response"));
+    }
+
+    #[cfg(unix)]
+    fn compact(id: &str) -> Value {
+        json!({"compactVideoRenderer": {"videoId": id, "title": {"simpleText": "t"}, "longBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "3:21"}, "thumbnail": thumbs(&[168, 336])}})
+    }
+
+    /// The old shape: `videoSecondaryInfoRenderer` runs, chapters from the engagement panel,
+    /// comments in `comment-item-section`.
+    #[cfg(unix)]
+    fn watch_old() -> String {
+        let item = |t: &str, s: u64| json!({"macroMarkersListItemRenderer": {"title": {"simpleText": t}, "timeDescription": {"simpleText": "0:00"}, "onTap": {"watchEndpoint": {"startTimeSeconds": s}}}});
+        json!({
+            "contents": {"twoColumnWatchNextResults": {
+                "results": {"results": {"contents": [
+                    {"videoSecondaryInfoRenderer": {"description": {"runs": [{"text": "line one "}, {"text": "https://x.test/a", "navigationEndpoint": {}}, {"text": "\nline two"}]}}},
+                    {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [{"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "CTOK"}}}}]}},
+                ]}},
+                "secondaryResults": {"secondaryResults": {"results": [compact("r1"), compact("r2"), token("RTOK")]}},
+            }},
+            "engagementPanels": [{"engagementPanelSectionListRenderer": {"content": {"macroMarkersListRenderer": {"contents": [item("Intro", 0), item("Middle", 61), item("End", 3700)]}}}}],
+        })
+        .to_string()
+    }
+
+    /// The new shape: structured description, chapters from the player bar, no secondary list
+    /// token mix-up, comments with `commentViewModel` and `frameworkUpdates`.
+    #[cfg(unix)]
+    fn watch_new() -> String {
+        let ch = |t: &str, ms: &str| json!({"chapterRenderer": {"title": {"simpleText": t}, "timeRangeStartMillis": ms}});
+        json!({
+            "contents": {"twoColumnWatchNextResults": {
+                "results": {"results": {"contents": [
+                    {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [{"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "CTOK2"}}}}]}},
+                ]}},
+                "secondaryResults": {"secondaryResults": {"results": [compact("n1")]}},
+            }},
+            "engagementPanels": [{"engagementPanelSectionListRenderer": {"content": {"structuredDescriptionContentRenderer": {"items": [{"expandableVideoDescriptionBodyRenderer": {"attributedDescriptionBodyText": {"content": "new description"}}}]}}}}],
+            "playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [{"key": "DESCRIPTION_CHAPTERS", "value": {"chapters": [ch("A", "0"), ch("B", "30000"), ch("C", "95500")]}}]}}}}},
+        })
+        .to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_old_shape() {
+        let dir = tmp("watch-old");
+        let (base, seen) = server(vec![watch_old()]);
+        let (c, lines) = catalog(&base, &dir);
+        let w = c.watch("vid1").unwrap();
+        assert_eq!(w.description, "line one https://x.test/a\nline two");
+        assert_eq!(w.chapters, vec![
+            Chapter { title: "Intro".into(), start_secs: 0 },
+            Chapter { title: "Middle".into(), start_secs: 61 },
+            Chapter { title: "End".into(), start_secs: 3700 },
+        ]);
+        assert_eq!(w.related.cards.iter().map(|c| c.video_id.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
+        assert_eq!(w.related.next.as_ref().unwrap().token, "RTOK", "the comment token is not the related token");
+        assert_eq!(w.comments.as_deref(), Some("CTOK"));
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 1, "no comment request on watch");
+        assert_eq!(s[0].path, "/youtubei/v1/next");
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] watch chapters=3 related=2 comments=有"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_new_shape() {
+        let dir = tmp("watch-new");
+        let (base, _) = server(vec![watch_new()]);
+        let (c, _) = catalog(&base, &dir);
+        let w = c.watch("vid2").unwrap();
+        assert_eq!(w.description, "new description");
+        assert_eq!(w.chapters.iter().map(|c| (c.title.as_str(), c.start_secs)).collect::<Vec<_>>(), [("A", 0), ("B", 30), ("C", 95)]);
+        assert_eq!(w.related.cards.len(), 1);
+        assert_eq!(w.comments.as_deref(), Some("CTOK2"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_without_chapters_or_comments() {
+        let dir = tmp("watch-none");
+        let body = json!({"contents": {"twoColumnWatchNextResults": {
+            "results": {"results": {"contents": [{"videoSecondaryInfoRenderer": {}}]}},
+            "secondaryResults": {"secondaryResults": {"results": [compact("r1")]}},
+        }}}).to_string();
+        let (base, _) = server(vec![body]);
+        let (c, lines) = catalog(&base, &dir);
+        let w = c.watch("v").unwrap();
+        assert!(w.chapters.is_empty());
+        assert!(w.comments.is_none());
+        assert_eq!(w.description, "");
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] watch chapters=0 related=1 comments=無"));
+        // No description anywhere: the field is named.
+        let (base, _) = server(vec![json!({"contents": {}}).to_string()]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(c.watch("v").unwrap_err(), Error::ProtocolChanged("description".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_then_related_sends_one_request() {
+        let dir = tmp("watch-related");
+        let (base, seen) = server(vec![watch_old()]);
+        let (c, _) = catalog(&base, &dir);
+        let w = c.watch("vid1").unwrap();
+        assert_eq!(c.related("vid1").unwrap(), w.related);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        c.related("other").unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2, "another video needs its own request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn comments_old_shape_pages() {
+        let dir = tmp("comments-old");
+        let thread = |a: &str, t: &str| json!({"commentThreadRenderer": {"comment": {"commentRenderer": {
+            "authorText": {"simpleText": a}, "contentText": {"runs": [{"text": t}]}, "publishedTimeText": {"runs": [{"text": "2 days ago"}]}, "voteCount": {"simpleText": "5"}}},
+            "replies": {"commentRepliesRenderer": {"contents": [token("REPLYTOK")]}}}});
+        let first = json!({"onResponseReceivedEndpoints": [
+            {"reloadContinuationItemsCommand": {"continuationItems": [{"commentsHeaderRenderer": {}}]}},
+            {"reloadContinuationItemsCommand": {"continuationItems": [thread("Fake Name Q", "hello"), thread("Fake Name R", "world"), token("PAGE2")]}},
+        ]}).to_string();
+        let last = json!({"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": [thread("Fake Name S", "bye")]}}]}).to_string();
+        let (base, seen) = server(vec![first, last]);
+        let (c, lines) = catalog(&base, &dir);
+        let p = c.comments("CTOK").unwrap();
+        assert_eq!(p.comments[0], Comment { author: "Fake Name Q".into(), text: "hello".into(), published: "2 days ago".into(), likes: "5".into() });
+        assert_eq!(p.comments.len(), 2);
+        assert_eq!(p.next.as_deref(), Some("PAGE2"), "the reply token is not the next page");
+        let q = c.comments("PAGE2").unwrap();
+        assert_eq!(q.comments.len(), 1);
+        assert!(q.next.is_none());
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0].path, "/youtubei/v1/next");
+        assert_eq!(s[0].body["continuation"], "CTOK");
+        let l = lines.lock().unwrap();
+        assert!(l.iter().any(|x| x == "[youtube] comments page n=2 more=有"));
+        assert!(l.iter().any(|x| x == "[youtube] comments page n=1 more=無"));
+        assert_eq!(l.iter().filter(|x| x.contains("Fake Name") || x.contains("hello")).count(), 0, "no author or text in the log");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn comments_new_shape() {
+        let dir = tmp("comments-new");
+        let thread = |k: &str| json!({"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentKey": k}}}});
+        let payload = |k: &str, a: &str, t: &str| json!({"entityKey": k, "payload": {"commentEntityPayload": {"key": k,
+            "author": {"displayName": a}, "properties": {"content": {"content": t}, "publishedTime": "1 hour ago"}, "toolbar": {"likeCountNotliked": " "}}}});
+        let body = json!({
+            "onResponseReceivedEndpoints": [{"reloadContinuationItemsCommand": {"continuationItems": [thread("k2"), thread("k1")]}}],
+            "frameworkUpdates": {"entityBatchUpdate": {"mutations": [payload("k1", "Fake Name A", "first"), payload("k2", "Fake Name B", "second")]}},
+        }).to_string();
+        let (base, _) = server(vec![body]);
+        let (c, _) = catalog(&base, &dir);
+        let p = c.comments("T").unwrap();
+        assert_eq!(p.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["second", "first"], "thread order");
+        assert_eq!(p.comments[0].likes, "");
+        assert!(p.next.is_none());
+        let (base, _) = server(vec![json!({"x": 1}).to_string()]);
+        let (c, _) = catalog(&base, &dir);
+        assert_eq!(c.comments("T").unwrap_err(), Error::ProtocolChanged("continuationItems".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_bad_card_is_dropped_all_bad_is_an_error() {
+        let dir = tmp("drop");
+        let mut bad = video("bad");
+        bad.as_object_mut().unwrap().remove("lengthText");
+        let mut bare = video("ok2");
+        bare.as_object_mut().unwrap().remove("viewCountText");
+        bare.as_object_mut().unwrap().remove("publishedTimeText");
+        let (base, _) = server(vec![grid(vec![video("ok1"), bad.clone(), bare]), grid(vec![bad])]);
+        let (c, lines) = catalog(&base, &dir);
+        let p = c.home().unwrap();
+        assert_eq!(ids(&p), ["ok1", "ok2"]);
+        assert_eq!((p.cards[1].views.as_str(), p.cards[1].published.as_str()), ("", ""));
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] catalog dropped n=1"));
+        assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("lengthText".into()));
     }
 
     #[test]

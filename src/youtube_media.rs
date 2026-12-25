@@ -2058,11 +2058,15 @@ pub(crate) mod tests {
     #[test]
     fn an_ad_in_135_and_140_plays_before_the_video() {
         let fake = Fake { progs: vec![prog(AD1, [135, 140], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
-        let (url, _) = serve(fake);
+        let (url, seen) = serve(fake);
         let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
         m.set_ad_audio(vec![fid(140)]);
         play_stage(&m.ads[0].0, &m.ads[0].1, [135, 140], 3);
         assert_eq!(m.inner.lock().s[2].format.itag, Some(135));
+        // On the wire: f16 is the ad's audio, no f17.
+        let first = seen.lock().unwrap()[0].clone();
+        assert_eq!(first.audio_ids, [fid(140)]);
+        assert!(first.video_ids.is_empty());
         play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
         m.close_all();
     }

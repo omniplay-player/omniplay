@@ -69,7 +69,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | 已開 PR，待 platform 審查（release.py publish X.Y.Z；cut/rc/promote 保留；publish 未實跑；待 lead：出版後 Cargo.toml 要不要改回下一版 -dev） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
-| 本機 | w1A:pZ0 | swe-350 | Y-UI-WATCH-PLAY | #730 | — | 開工中（基底 origin/Y-UI-WATCH a08de89a，已 merge Y-JSC-EJS 3a6d2691 無衝突，HEAD 798a43cb） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
+| 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已開 PR，待 platform 審查（新 youtube_open.rs，opener 放 Options 不放 Services；播放結束後章節跟最後位置；bar_title 固定「YouTube」要另開任務；qa 實測未做） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
 | 本機 | w1A:p04 | swe-351 | DEF-YT-SEEK-SABR | #733 | — | 開工中（急；基底 origin/Y-JSC-EJS 3a6d2691） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

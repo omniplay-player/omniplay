@@ -14526,7 +14526,7 @@ mod tests {
         use crate::browse_youtube_watch::Watch;
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
-        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None };
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         let mut w = Watch::open(src, Arc::new(|| {}), false, card);
         w.poll();

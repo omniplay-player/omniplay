@@ -3855,3 +3855,11 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 4. 出版不等：廣告的路徑只在 `OMNIPLAY_YT_ADS=1` 時執行。沒有設定時，有廣告的影片照舊顯示 `ADS_MSG` 停止，決定 222 的播放檢查也都通過。這不是回歸，不用 revert。qa 的出版暫停解除。
 5. #869 照舊 `merge:hold`。重取後仍然失敗時，lead 安排網頁的觀察 OBS8。
 6. 任務內容：`wt/lead-build/y-ads-reload.md`。
+
+**決定 227：Y-ADS-RELOAD 驗收 6 FAIL，安排 Y-ADS-OBS8（2026-12-26）**
+
+1. 依據：qa `docs/qa/Y-ADS-RELOAD.md`。100 次都重取 1 次。重取後第 1 個請求收到 `sabr.media_serving_enforcement_id_error`（code 2）。廣告 0 bytes，畫面顯示 `ADS_MSG`，結束碼 1。`ad2` 都沒有送（項目沒有影片 id）。
+2. 判斷：part 46 的處理方向正確，重取後不再收到 part 46。重取後的請求缺少服務要的資料，或帶了重取前的舊狀態。不猜欄位，先看網頁。
+3. 任務 Y-ADS-OBS8（qa，9337）：比較網頁重取前後的 SABR 請求，以及網頁和 omniplay 的請求欄位。任務內容：`wt/lead-build/y-ads-obs8.md`。
+4. #925 由 pm 判 Redo。Y-ADS-RELOAD 的程式保留，不 revert。Redo 的內容由 lead 依 OBS8 的結果寫。
+5. 出版不等：只在 `OMNIPLAY_YT_ADS=1` 時有影響，決定 222 的檢查 PASS。#869 照舊 `merge:hold`。FORMAL-ADS 照舊排在後面。

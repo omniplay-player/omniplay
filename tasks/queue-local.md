@@ -73,7 +73,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | PR #725 和 main 衝突，platform 退回 swe-347 合併 main | #717 | #718、#720 PASS |
 | 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 review PASS（head 6c69c8b6）。0.21.0，切線後排 #713 之後合併。qa 等 #724 | #719 | Y-PLAY-WIRE（PASS） |
 | 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 review PASS（head 3a6d2691），platform-merge 合併中。第 70、71、72 列的 worktree 都已含 3a6d2691，不用再 merge | #722 | #720 第 3 輪 push |
-| 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新 `src/youtube_jsc_worker.rs`、新 `src/platform/linux_sandbox.rs`、新 `commands/jsc_worker.rs`、`src/lib.rs`、`src/platform/mod.rs`、`commands/mod.rs` 各 1 行、`Cargo.toml`（Linux 相依） | ready（lead 技術段落 `y-jsc-isolate.md`）：#724 合併前從 `origin/Y-JSC-EJS` 開工，合併後從 `origin/main`。需 lead，review 風險高（PR 開了 lead 寫審查重點）。0.21.0 | #750 | YT-FIRST PASS、Y-JSC-EJS |
+| 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新 `src/youtube_jsc_worker.rs`、新 `src/platform/linux_sandbox.rs`、新 `commands/jsc_worker.rs`、`src/lib.rs`、`src/platform/mod.rs`、`commands/mod.rs` 各 1 行、`Cargo.toml`（Linux 相依） | 進行中（swe-358，cargo，基底 origin/Y-JSC-EJS；#724 合併後 PR 前合併 main）。需 lead，review 風險高（PR 開了 lead 寫審查重點）。0.21.0 | #750 | YT-FIRST PASS、Y-JSC-EJS |
 | 68 | TD-PR-QUEUE | py | — | Merged（6064d2d1） | #726 | — |
 | 69 | TD-RELEASE-CONTINUOUS | py | — | Merged（709dbab5） | #727 | — |
 | 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | PR #735 合併 main 後 review PASS，交 platform-merge 合併 | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |

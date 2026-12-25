@@ -7,19 +7,19 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 29 | X1-WIN-LOGIN | swe | `src/platform/windows.rs`（和第 26 列同檔）、`commands/login.rs`、`docs/usage.md` Windows 段落、`install.md` | ready（急，home 最前面；home 名額滿時可以改排本機線）。從 `origin/main` 開工，不等 5 個 Windows PR 合併；#694 還沒合併時，PR 前先合併 main | #744 | — |
-| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | PR #694 review PASS（head 3877fbdf），platform-merge 合併中（第 1 個）。合併後 win-lead 實機驗收 3 | #692 | — |
+| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。win-lead 實機驗收 3 | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
-| 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | PR #685 review PASS（head b3b4ca8d，platform-to-merge-21），platform-merge 合併中（順序 #694 → #685 → #630 → #643）。不宣稱修好 #575：合併後 #575 保持開啟，被關閉時 pm 重新開啟 | #575 | — |
-| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | `src/platform/windows/mf*.rs`、`nfsession.rs` | PR #630 review PASS（第 1、2、4、5 項，head 8d9b4612），platform-merge 合併中。第 3 項另開 #732（第 27 列）。#630 的 `Closes #576` 關掉 #576 是預期的，第 3 項由 #732 追蹤 | #576 | — |
+| 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | Merged（PR #685）。#575 保持開啟（不宣稱修好） | #575 | — |
+| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | `src/platform/windows/mf*.rs`、`nfsession.rs` | Merged（PR #630，第 1、2、4、5 項）。#576 已由 `Closes` 關閉，第 3 項由第 27 列 #732 追蹤 | #576 | — |
 | 5 | TD-WIN-PLAY-VERIFY | swe | `src/platform/windows/mf*.rs` | PR #631 review PASS（platform-to-merge-22），platform-merge 合併中。合併後 win-lead 實機驗收 | #529 | — |
 | 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（lead 回覆，決定 186）：#685 已 PASS，從 `origin/DEF-WIN-SEEK-STALL` 開工。和第 27 列同檔（`mfbrowse.rs`），先派本列 | #625 | #685（PASS） |
+| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready：#685 已合併，從 `origin/main` 開工。和第 27 列同檔（`mfbrowse.rs`），先派本列 | #625 | #685（PASS） |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
-| 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 review PASS（head b71dcb09），platform-merge 合併中。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（lead 回覆，決定 186）：#643 已 PASS，從 `origin/X1-WIN-NF-AUDIO` 開工，不等合併。「實機測過清單數量」改成合併前的驗收。issue 內文由 win-lead 寫（REQ-XPL-034） | 待開（win-lead） | X1-WIN-NF-AUDIO（PASS） |
+| 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 合併時和 main 衝突（`mfbrowse.rs`，#685、#630 剛合併），platform-merge 退回 home 作者合併 main（#640 留言）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
+| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（lead 回覆，決定 186）：從 `origin/X1-WIN-NF-AUDIO` 開工。#643 作者合併 main 後，本列再 merge 一次新的 head。「實機測過清單數量」是合併前的驗收。issue 內文由 win-lead 寫（REQ-XPL-034） | 待開（win-lead） | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | `tools/release.py`、`build.yml` | PR #679 審查中 | #655 | #648 PASS |
@@ -28,7 +28,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 第 1 次 FAIL（sttc 1 筆被動句，#674 留言），退回 home 作者修。home 機器沒有 sttc lint 時，在 PR 內文寫明，請 platform 用本機重跑 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | 進行中（home swe，#673，基底 origin/main）。PASS 就合併（決定 203） | #673 | — |
-| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | PR #683 review PASS（platform-to-merge-22），platform-merge 合併中。驗收 (1)～(5)、(7) 合併後由 qa 做 | #680 | — |
+| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | Merged（PR #683）。驗收 (1)～(5)、(7) 由 qa 做 | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | PR #697 已開（home design）。PASS 就照相依順序合併（`src/browse.rs` 鏈之後） | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
@@ -50,3 +50,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm（platform-to-merge-21、lead 回覆 `lead-home-reply.md`）：#694、#643、#685、#630 review PASS，platform-merge 依序合併。home ready 改成 2 項（第 9、13 列），第 27 列 TD-WIN-SWITCH-AUDIO #732（#576 第 3 項）等第 9 列派出後開工。第 4 個名額 lead 不補：YouTube Windows 版等 Linux 版的跳轉修好（DEF-YT-SEEK-SABR）。#575 合併後保持開啟。
 2026-12-25 pm（platform-to-merge-22）：#631、#683 review PASS，platform-merge 合併中。#681 FAIL 退回 home 作者（已在 #534 轉 win-lead）。新增第 28 列 DOC-WIN-REFRESH #739（#681 作者列的範圍外過時內容，platform 要求另登錄）。
 2026-12-25 pm（lead `x1-win-login.md`）：新增第 29 列 X1-WIN-LOGIN #744，排 home 最前面（使用者要在 winni 測 Windows 版）。第 28 列 DOC-WIN-REFRESH 改排在第 29 列之後（同檔）。
+2026-12-25 pm：#694、#685、#630、#683 已合併（#575 保持開啟，#576 照預期關閉）。#643 合併時衝突，退回 home 作者合併 main（已在 #534 轉 win-lead）。第 9 列改從 `origin/main` 開工。

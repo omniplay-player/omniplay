@@ -80,6 +80,27 @@ pub enum SubSrc {
     File(PathBuf),
     /// HLS WebVTT segment URLs in order, merged in memory (`hls::subtitle_text`, D1-HLS).
     Segments(Vec<String>),
+    /// A download run when the track is picked, returning the WebVTT text (YouTube, Y-SUBS).
+    Text(SubText),
+}
+
+/// The deferred download of `SubSrc::Text`.
+#[derive(Clone)]
+pub struct SubText(Arc<dyn Fn() -> Result<String, String> + Send + Sync>);
+
+impl SubText {
+    pub fn new(f: impl Fn() -> Result<String, String> + Send + Sync + 'static) -> Self {
+        SubText(Arc::new(f))
+    }
+    pub fn get(&self) -> Result<String, String> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for SubText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubText")
+    }
 }
 
 /// One subtitle language in the subtitle menu.
@@ -2582,6 +2603,7 @@ fn load_sub(src: &SubSrc, lang: &str) -> Result<subs::Track> {
             .map_err(|e| anyhow!("{}", crate::seek_index::read_error(&e)))?,
         SubSrc::File(p) => read_sub_file(p)?,
         SubSrc::Segments(u) => crate::hls::subtitle_text(u)?,
+        SubSrc::Text(t) => t.get().map_err(|e| anyhow!("{e}"))?,
     };
     let mut track = subs::parse(&text)?;
     // Not for HLS: the merged document has no header and its times are already moved.

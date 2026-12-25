@@ -36,8 +36,9 @@ const TTL_S: u64 = 21600;
 const MAX_INPUT: u64 = 1 << 20;
 
 /// Runs in the page's main world. Reads `ytcfg` INNERTUBE_CONTEXT and calls the page's own
-/// WebPoClient (same object path as yt-dlp-getpot-wpc). `bindings` is passed as an argument,
-/// not spliced into the source. Returns a JSON string.
+/// WebPoClient (same object path as yt-dlp-getpot-wpc). `bindings` is passed as an argument
+/// (a JSON string, GVariant type `s`; WebKit rejects array types), not spliced into the source.
+/// Returns a JSON string.
 const MINT_JS: &str = r#"
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const top = window.top;
@@ -65,7 +66,9 @@ for (let i = 0; i < 10 && !client; i++) {
 }
 if (!client) return JSON.stringify({ error: 'web_po_client_not_ready' });
 const tokens = [];
-for (const id of bindings) {
+const ids = JSON.parse(bindings);
+if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) return JSON.stringify({ error: 'bad_bindings' });
+for (const id of ids) {
   try {
     const token = await client.mws({ c: id, mc: false, me: false });
     if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed' });
@@ -258,7 +261,7 @@ fn main() {
     {
         let done = done.clone();
         let failed = failed.clone();
-        let bindings = input.content_bindings.clone();
+        let bindings = Value::from(input.content_bindings.clone()).to_string();
         let user_agent = user_agent.clone();
         let started = Cell::new(false);
         view.connect_load_changed(move |view, ev| {
@@ -266,16 +269,12 @@ fn main() {
                 return;
             }
             log("page loaded; asking WebPoClient");
-            let args = glib::VariantDict::new(None);
-            args.insert_value("bindings", &bindings.to_variant());
             let done = done.clone();
             let user_agent = user_agent.clone();
-            view.call_async_javascript_function(
+            run_script(
+                view,
                 MINT_JS,
-                Some(&args.end()),
-                None,
-                None,
-                None::<&gtk::gio::Cancellable>,
+                &bindings,
                 move |res| match res {
                     Ok(v) => on_result(&done, &v.to_str(), &user_agent),
                     Err(e) => {
@@ -344,6 +343,14 @@ fn main() {
     std::process::exit(if done.ok.get() { 0 } else { 1 });
 }
 
+/// Calls `source` as an async function body with 1 argument `bindings`. Every argument must be a
+/// string or number: WebKit rejects array GVariant types ("Invalid parameter bindings").
+fn run_script(view: &WebView, source: &str, bindings: &str, cb: impl FnOnce(Result<javascriptcore::Value, glib::Error>) + 'static) {
+    let args = glib::VariantDict::new(None);
+    args.insert_value("bindings", &bindings.to_variant());
+    view.call_async_javascript_function(source, Some(&args.end()), None, None, None::<&gtk::gio::Cancellable>, cb);
+}
+
 fn on_result(done: &Done, s: &str, user_agent: &str) {
     let v: Value = match serde_json::from_str(s) {
         Ok(v) => v,
@@ -362,5 +369,39 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
             done.finish(json!({ "po_tokens": tokens, "ttl_s": TTL_S, "innertube_context": ctx, "user_agent": user_agent, "player_js_url": js }));
         }
         _ => done.error("js_bad_result"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs WebKitGTK and a display (run under tools/headless.sh). No network: about:blank.
+    #[test]
+    #[ignore]
+    fn string_binding_reaches_js() {
+        gtk::init().unwrap();
+        let data = WebsiteDataManager::new_ephemeral();
+        let context = WebContext::with_website_data_manager(&data);
+        let view = WebView::builder().web_context(&context).build();
+        let out = Rc::new(std::cell::RefCell::new(None));
+        let o = out.clone();
+        view.connect_load_changed(move |view, ev| {
+            if ev != LoadEvent::Finished {
+                return;
+            }
+            let o = o.clone();
+            run_script(view, "return JSON.parse(bindings).length;", "[\"a\",\"b\",\"c\"]", move |r| {
+                *o.borrow_mut() = Some(r.map(|v| v.to_int32()).map_err(|e| e.to_string()));
+                gtk::main_quit();
+            });
+        });
+        view.load_uri("about:blank");
+        glib::timeout_add_seconds_local(20, || {
+            gtk::main_quit();
+            glib::ControlFlow::Break
+        });
+        gtk::main();
+        assert_eq!(out.borrow().clone(), Some(Ok(3)));
     }
 }

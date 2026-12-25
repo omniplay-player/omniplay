@@ -290,7 +290,7 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
         user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
-    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None })
+    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None, speeds: &omniplay::atempo::SPEEDS })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and

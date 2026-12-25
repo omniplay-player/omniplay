@@ -156,7 +156,7 @@ impl StageCtx {
             });
         }
         let report = PlayReport::new(link, Title::default());
-        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage })
+        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is

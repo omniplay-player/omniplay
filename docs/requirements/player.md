@@ -141,6 +141,7 @@ REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，i
 | `Shift`+`N`、`Shift`+`P` | 只有 YouTube：下一部、上一部（Y-HOTKEYS） |
 | `A` | 開啟或關閉音軌與字幕面板 |
 | `S` | 開啟或關閉播放速度選單 |
+| `H` | 開啟或關閉畫質選單。有 2 個以上的畫質可選時才有效（REQ-YT-091，`docs/design/Y-QUALITY-MENU.md`） |
 
 ## 9. 錯誤訊息
 

@@ -2,12 +2,15 @@
 //! the engine's license provider (`NetflixLicense`), and `nfpoc probe`.
 
 use crate::cdm::{self, Cdm};
+use crate::login_browser::{self, Cdp, GET_COOKIES};
 use crate::msl::{self, Cookies, Msl, Site};
 use crate::nfsource;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::Duration;
 
 // Netflix Widevine service certificate (privacy mode), from plugin.video.netflix.
 const SERVICE_CERT: &str = concat!(
@@ -29,7 +32,300 @@ const SERVICE_CERT: &str = concat!(
 // Fixed pre-init PSSH (KID 0000000003d267490000000000000000) used before the manifest.
 const PREINIT_PSSH: &str = "AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARIQAAAAAAPSZ0kAAAAAAAAAAA==";
 
+// ---------------------------------------------------------------- the login
+
+/// Page of the dedicated login browser (REQ-MSV-081).
+pub const LOGIN_URL: &str = "https://www.netflix.com/login";
+/// Page the background update loads (REQ-MSV-084).
+const REFRESH_URL: &str = "https://www.netflix.com/browse";
+/// The only URL `Network.getCookies` is asked about.
+const COOKIE_URL: &str = "https://www.netflix.com/";
+/// Domain of the cookie check (`login_browser::Guarded`).
+const COOKIE_DOMAIN: &str = "netflix.com";
+/// Time between two cookie checks (REQ-MSV-081).
+pub const LOGIN_POLL: Duration = Duration::from_secs(2);
+/// How long the user has to log in (REQ-MSV-081).
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Time limit of the background update (REQ-MSV-084).
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+/// The page needs this long to renew its cookies before the background update reads them.
+const REFRESH_SETTLE: Duration = Duration::from_secs(3);
+/// The command of the paste login, named when the browser login does not finish.
+pub const PASTE_COMMAND: &str = "omniplay login netflix --paste";
+/// The CDP methods this program sends to the login browser.
+pub const LOGIN_METHODS: &[&str] = &["Target.createTarget", "Target.attachToTarget", "Target.closeTarget", "Browser.close"];
+
+/// Time source of the login poll. Tests give a fake that moves with the fake browser.
+pub trait Clock {
+    fn elapsed(&self) -> Duration;
+    fn pause(&mut self, d: Duration);
+}
+
+/// The wall clock.
+pub struct RealClock(std::time::Instant);
+
+impl RealClock {
+    pub fn new() -> RealClock {
+        RealClock(std::time::Instant::now())
+    }
+}
+
+impl Default for RealClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for RealClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn pause(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// Log line of a step. Names and `ok` only: never a cookie, a token or a URL query.
+fn step_line(what: &str, name: &str, ok: bool) -> String {
+    format!("[netflix] {what} step={name} ok={}", u8::from(ok))
+}
+
+/// The login cookies of a `Network.getCookies` answer: `NetflixId`, `SecureNetflixId` and the
+/// optional `nfvdid`. None until both session cookies are there (as `Cookies::load` needs).
+fn login_cookies(answer: &Value) -> Option<(String, String, Option<String>)> {
+    let list = answer.get("cookies")?.as_array()?;
+    let get = |name: &str| {
+        list.iter()
+            .filter(|c| c.get("name").and_then(Value::as_str) == Some(name))
+            .filter(|c| c.get("domain").and_then(Value::as_str).is_some_and(|d| d.trim_start_matches('.').ends_with(COOKIE_DOMAIN)))
+            .filter_map(|c| c.get("value").and_then(Value::as_str))
+            .find(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    Some((get("NetflixId")?, get("SecureNetflixId")?, get("nfvdid")))
+}
+
+/// The text of the cookie file (the same for the paste login and the browser login).
+fn cookie_file_text(netflix_id: &str, secure: &str, nfvdid: Option<&str>) -> String {
+    let mut v = json!({"NetflixId": netflix_id.trim(), "SecureNetflixId": secure.trim()});
+    if let Some(c) = nfvdid.map(str::trim).filter(|c| !c.is_empty()) {
+        v["nfvdid"] = json!(c);
+    }
+    v.to_string()
+}
+
+/// Write the cookie file. Returns true when the content changed.
+fn write_cookie_file(path: &PathBuf, text: &str) -> Result<bool> {
+    let same = std::fs::read_to_string(path).is_ok_and(|old| old == text);
+    if !same {
+        msl::write_private(path, text.as_bytes())?;
+    }
+    Ok(!same)
+}
+
+/// One CDP command and its answer. Events and answers of other commands are dropped.
+fn call(cdp: &mut dyn Cdp, clock: &dyn Clock, limit: Duration, next_id: &mut u64, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
+    *next_id += 1;
+    let id = *next_id;
+    let mut msg = json!({"id": id, "method": method, "params": params});
+    if let Some(s) = session {
+        msg["sessionId"] = json!(s);
+    }
+    cdp.send(&msg)?;
+    loop {
+        let left = limit.checked_sub(clock.elapsed()).ok_or_else(|| anyhow!("{method}: timeout"))?;
+        match cdp.recv(left.min(Duration::from_secs(1)))? {
+            Some(m) if m.get("id").and_then(Value::as_u64) == Some(id) => {
+                if m.get("error").is_some() {
+                    bail!("{method}: refused");
+                }
+                return Ok(m.get("result").cloned().unwrap_or(Value::Null));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A tab on `url` and a CDP session on it.
+struct Tab<'a> {
+    cdp: &'a mut dyn Cdp,
+    session: String,
+    ids: u64,
+}
+
+impl Tab<'_> {
+    fn open<'a>(cdp: &'a mut dyn Cdp, clock: &dyn Clock, limit: Duration, url: &str) -> Result<Tab<'a>> {
+        let mut ids = 0;
+        let t = call(cdp, clock, limit, &mut ids, "Target.createTarget", json!({"url": url}), None)?;
+        let target = t.get("targetId").and_then(Value::as_str).ok_or_else(|| anyhow!("no targetId"))?.to_string();
+        let s = call(cdp, clock, limit, &mut ids, "Target.attachToTarget", json!({"targetId": target, "flatten": true}), None)?;
+        let session = s.get("sessionId").and_then(Value::as_str).ok_or_else(|| anyhow!("no sessionId"))?.to_string();
+        Ok(Tab { cdp, session, ids })
+    }
+
+    /// The login cookies now (names only are tested; values go to the caller).
+    fn cookies(&mut self, clock: &dyn Clock, limit: Duration) -> Result<Option<(String, String, Option<String>)>> {
+        let a = call(self.cdp, clock, limit, &mut self.ids, GET_COOKIES, json!({"urls": [COOKIE_URL]}), Some(&self.session))?;
+        Ok(login_cookies(&a))
+    }
+}
+
+/// How the browser login ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BrowserLogin {
+    /// The login cookies are in the cookie file; the browser is closed.
+    Saved,
+    /// No login in `LOGIN_TIMEOUT`; the browser is closed.
+    Timeout,
+}
+
+/// REQ-MSV-081: open the login page, check the cookies every `LOGIN_POLL`, write the cookie file
+/// when both session cookies are there, then close the browser. `save` gets the file text.
+pub fn browser_login(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
+    let r = browser_login_inner(cdp, clock, save, log);
+    cdp.finish();
+    r
+}
+
+fn browser_login_inner(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<BrowserLogin> {
+    let mut tab = match Tab::open(cdp, clock, LOGIN_TIMEOUT, LOGIN_URL) {
+        Ok(t) => {
+            log(&step_line("login", "open", true));
+            t
+        }
+        Err(e) => {
+            log(&step_line("login", "open", false));
+            return Err(e);
+        }
+    };
+    loop {
+        if let Some((a, b, c)) = tab.cookies(clock, LOGIN_TIMEOUT)? {
+            let r = save(&cookie_file_text(&a, &b, c.as_deref()));
+            log(&step_line("login", "save", r.is_ok()));
+            r?;
+            return Ok(BrowserLogin::Saved);
+        }
+        if clock.elapsed() >= LOGIN_TIMEOUT {
+            log(&step_line("login", "wait", false));
+            return Ok(BrowserLogin::Timeout);
+        }
+        clock.pause(LOGIN_POLL);
+    }
+}
+
+/// REQ-MSV-084: load the service page in the headless browser, read the login cookies, write the
+/// cookie file when they changed. True: the cookie file has both session cookies now. At most
+/// `REFRESH_TIMEOUT`. The browser is closed.
+pub fn refresh_with(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> bool {
+    let r = (|| -> Result<bool> {
+        let mut tab = Tab::open(cdp, clock, REFRESH_TIMEOUT, REFRESH_URL)?;
+        log(&step_line("refresh", "open", true));
+        clock.pause(REFRESH_SETTLE);
+        let Some((a, b, c)) = tab.cookies(clock, REFRESH_TIMEOUT)? else { return Ok(false) };
+        let changed = save(&cookie_file_text(&a, &b, c.as_deref()))?;
+        log(&format!("[netflix] refresh step=save ok=1 changed={}", u8::from(changed)));
+        Ok(true)
+    })();
+    cdp.finish();
+    r.unwrap_or_else(|_| {
+        log(&step_line("refresh", "cookies", false));
+        false
+    })
+}
+
+/// Set after the first background update of this run; cleared by a re-login (REQ-MSV-084).
+static REFRESH_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A re-login happened: the next expiry may be updated in the background again.
+pub fn reset_refresh() {
+    REFRESH_TRIED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Run `refresh` unless an update was tried already (`tried`). The first call sets `tried`.
+pub fn once(tried: &std::sync::atomic::AtomicBool, refresh: impl FnOnce() -> bool) -> bool {
+    !tried.swap(true, std::sync::atomic::Ordering::SeqCst) && refresh()
+}
+
+/// The request `first` failed. When `expired` says so, try `refresh` once; when it worked, send
+/// the request again with `again` (REQ-MSV-084 (2)). Any other result stays.
+pub fn retry_after_refresh<T, E>(first: Result<T, E>, expired: impl Fn(&E) -> bool, refresh: impl FnOnce() -> bool, again: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    match first {
+        Err(e) if expired(&e) => {
+            if refresh() {
+                again()
+            } else {
+                Err(e)
+            }
+        }
+        r => r,
+    }
+}
+
+/// The background update with the dedicated profile and `--headless=new`, once per run
+/// (`REFRESH_TRIED`). On success the shared session cookies of `cookies` are the new ones.
+pub fn background_refresh(cookies: &Cookies) -> bool {
+    once(&REFRESH_TRIED, || {
+        let log = |l: &str| eprintln!("{l}");
+        let ok = (|| -> Result<bool> {
+            let bin = login_browser::find_browser()?;
+            let profile = login_browser::profile_dir("netflix");
+            let mut cdp = login_browser::Guarded::new(login_browser::launch(&bin, &profile, true)?, LOGIN_METHODS, Some(COOKIE_DOMAIN));
+            let path = msl::config_dir().join("cookies.json");
+            Ok(refresh_with(&mut cdp, &mut RealClock::new(), &|t| write_cookie_file(&path, t), &log))
+        })()
+        .unwrap_or_else(|_| {
+            log(&step_line("refresh", "launch", false));
+            false
+        });
+        match (ok, Cookies::load()) {
+            (true, Ok(c)) => {
+                cookies.set_session(Some(c.netflix_id()), Some(c.secure_netflix_id()));
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// `omniplay login netflix`: the dedicated browser (REQ-MSV-081). No browser: the paste login.
 pub fn login() -> Result<()> {
+    eprintln!("omniplay 會開一個專用瀏覽器視窗。請在視窗內登入。");
+    let log = |l: &str| eprintln!("{l}");
+    let open = || -> Result<Box<dyn Cdp>> {
+        let bin = login_browser::find_browser()?;
+        let c = login_browser::launch(&bin, &login_browser::profile_dir("netflix"), false)?;
+        Ok(Box::new(login_browser::Guarded::new(c, LOGIN_METHODS, Some(COOKIE_DOMAIN))))
+    };
+    let path = msl::config_dir().join("cookies.json");
+    login_with(open, login_paste, &mut RealClock::new(), &|t| write_cookie_file(&path, t), &log)?;
+    verify()
+}
+
+/// The flow of `login` with a given browser, paste login, clock and cookie file.
+pub fn login_with(open: impl FnOnce() -> Result<Box<dyn Cdp>>, paste: impl FnOnce() -> Result<()>, clock: &mut dyn Clock, save: &dyn Fn(&str) -> Result<bool>, log: &dyn Fn(&str)) -> Result<()> {
+    let mut cdp = match open() {
+        Ok(c) => c,
+        Err(e) => {
+            log("[netflix] login fallback=no-browser");
+            eprintln!("{} {e:#}", login_browser::NO_BROWSER);
+            return paste();
+        }
+    };
+    match browser_login(cdp.as_mut(), clock, save, log)? {
+        BrowserLogin::Saved => Ok(()),
+        BrowserLogin::Timeout => bail!("5 分鐘內沒有登入，瀏覽器已關閉。備用的指令：{PASTE_COMMAND}"),
+    }
+}
+
+/// Check the saved cookies against the website (no MSL yet).
+fn verify() -> Result<()> {
+    let site = Site::fetch(&Cookies::load()?)?;
+    eprintln!("OK: cookies accepted by netflix.com (ESN prefix {}).", site.esn.split('-').take(2).collect::<Vec<_>>().join("-"));
+    Ok(())
+}
+
+/// `omniplay login netflix --paste`: the values are pasted from the browser (REQ-CLI-052).
+pub fn login_paste() -> Result<()> {
     eprintln!("Paste cookie values from Chrome (DevTools > Application > Cookies > https://www.netflix.com).");
     let cookies = msl::config_dir().join("cookies.json");
     eprintln!("Input is hidden. Values are stored only in {} (mode 600).", cookies.display());
@@ -39,15 +335,8 @@ pub fn login() -> Result<()> {
     if a.trim().is_empty() || b.trim().is_empty() {
         bail!("NetflixId and SecureNetflixId are required");
     }
-    let mut v = json!({"NetflixId": a.trim(), "SecureNetflixId": b.trim()});
-    if !c.trim().is_empty() {
-        v["nfvdid"] = json!(c.trim());
-    }
-    msl::write_private(&cookies, v.to_string().as_bytes())?;
-    // Verify the cookies against the website (no MSL yet).
-    let site = Site::fetch(&Cookies::load()?)?;
-    eprintln!("OK: cookies accepted by netflix.com (ESN prefix {}).", site.esn.split('-').take(2).collect::<Vec<_>>().join("-"));
-    Ok(())
+    msl::write_private(&cookies, cookie_file_text(&a, &b, Some(&c)).as_bytes())?;
+    verify()
 }
 
 /// Title id from a number or a `/watch/<id>` URL.

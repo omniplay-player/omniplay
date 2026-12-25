@@ -107,35 +107,6 @@ message ClientAbrState {
   optional int32 enabled_track_types_bitfield = 40;
   optional bool drc_enabled = 46;
   optional string audio_track_id = 69;
-  optional MediaCapabilities media_capabilities = 38;
-  optional QualityLimits quality_limits = 72;
-}
-
-// f38. Only the fields omniplay fills (decision 215). Codec ids: video 2 avc1, 4 VP9, 8 AV1;
-// audio 1 AAC, 3 Opus (Y-ADS-OBS5).
-message MediaCapabilities {
-  repeated VideoFormatCapability video = 1;
-  repeated AudioFormatCapability audio = 2;
-}
-
-message VideoFormatCapability {
-  optional int32 codec = 1;
-  optional int32 max_height = 3;
-  optional int32 max_width = 4;
-  optional int32 max_fps = 11;
-  optional int32 f15 = 15;
-}
-
-message AudioFormatCapability {
-  optional int32 codec = 1;
-  optional int32 f2 = 2;
-  optional int32 f6 = 6;
-}
-
-// f72. The two heights the web client sends; the others stay unset.
-message QualityLimits {
-  optional int32 f2 = 2;
-  optional int32 f5 = 5;
 }
 
 // GV: StreamerContext.ClientInfo

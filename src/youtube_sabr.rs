@@ -369,54 +369,6 @@ pub struct ClientAbrState {
     pub drc_enabled: Option<bool>,
     #[prost(string, optional, tag = "69")]
     pub audio_track_id: Option<String>,
-    #[prost(message, optional, tag = "38")]
-    pub media_capabilities: Option<MediaCapabilities>,
-    #[prost(message, optional, tag = "72")]
-    pub quality_limits: Option<QualityLimits>,
-}
-
-/// f38 of `ClientAbrState`: the formats the client can decode (decision 215).
-#[derive(Clone, PartialEq, Message)]
-pub struct MediaCapabilities {
-    #[prost(message, repeated, tag = "1")]
-    pub video: Vec<VideoFormatCapability>,
-    #[prost(message, repeated, tag = "2")]
-    pub audio: Vec<AudioFormatCapability>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct VideoFormatCapability {
-    /// 2 avc1, 4 VP9, 8 AV1.
-    #[prost(int32, optional, tag = "1")]
-    pub codec: Option<i32>,
-    #[prost(int32, optional, tag = "3")]
-    pub max_height: Option<i32>,
-    #[prost(int32, optional, tag = "4")]
-    pub max_width: Option<i32>,
-    #[prost(int32, optional, tag = "11")]
-    pub max_fps: Option<i32>,
-    #[prost(int32, optional, tag = "15")]
-    pub f15: Option<i32>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub struct AudioFormatCapability {
-    /// 1 AAC, 3 Opus.
-    #[prost(int32, optional, tag = "1")]
-    pub codec: Option<i32>,
-    #[prost(int32, optional, tag = "2")]
-    pub f2: Option<i32>,
-    #[prost(int32, optional, tag = "6")]
-    pub f6: Option<i32>,
-}
-
-/// f72 of `ClientAbrState`.
-#[derive(Clone, PartialEq, Message)]
-pub struct QualityLimits {
-    #[prost(int32, optional, tag = "2")]
-    pub f2: Option<i32>,
-    #[prost(int32, optional, tag = "5")]
-    pub f5: Option<i32>,
 }
 
 /// GV `StreamerContext.ClientInfo`.

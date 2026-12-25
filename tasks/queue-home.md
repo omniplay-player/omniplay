@@ -62,3 +62,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm（lead 判斷）：第 12 列（#643 合併 main）、第 23 列（#697 CI 修正）改排本機第 81、82 列。第 21 列 #731 已 PASS 交 platform-merge。
 2026-12-25 pm：home 暫停期間不轉給 win-lead（#534 不再留言），等恢復再一次轉。#643（#640）、#697（#686）、#681（#674）的退回內容已在各 issue。home 的 PR 重送時 platform 照常審查。
 2026-12-25 pm（lead `r796.md` 第 4 點）：新增第 30 列 TD-LOGIN-BROWSER 的 Windows 實機驗收（Edge 登入）。home 恢復後才轉給 win-lead。
+2026-12-25 pm（platform-merge）：#576 被 #630 的 `Closes` 關閉後又重新開啟。第 3 項 `switch_audio` 已由第 27 列 TD-WIN-SWITCH-AUDIO #732 追蹤，#576 不保留，再次關閉並指向 #732。

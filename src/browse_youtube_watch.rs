@@ -17,7 +17,7 @@
 use crate::browse_home;
 use crate::browse_youtube::{badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
-use crate::youtube_catalog::{Chapter, Comment};
+use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ pub struct WatchData {
     pub related: Vec<YtCard>,
     /// The token of the first comment page. None: no comment section.
     pub comments: Option<String>,
+    /// The playlist panel (REQ-YT-092). None: the video was not opened from a playlist.
+    pub playlist: Option<PlaylistPos>,
 }
 
 /// One page of comments (REQ-YT-072).
@@ -107,6 +109,10 @@ pub struct Watch {
     rx: Receiver<Reply>,
     /// The card that was opened: title, channel, picture and length show before the answer.
     pub card: YtCard,
+    /// The playlist that the video was opened from (REQ-YT-092). None: home, search, related.
+    list: Option<String>,
+    /// Where the video is in `list`: the last answer's panel, or the one of the video before.
+    plist: Option<PlaylistPos>,
     pub info: Info,
     pub data: Option<WatchData>,
     info_rev: u64,
@@ -151,6 +157,12 @@ pub struct Watch {
 impl Watch {
     /// Open the watch page of `card`: asks for the page data at once, for no comment.
     pub fn open(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard) -> Watch {
+        Watch::open_in(source, wake, threads, card, None, None)
+    }
+
+    /// `open` of a video of the playlist `list`. `plist`: the panel of the video before, kept
+    /// until this video's own answer comes (REQ-YT-092).
+    pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>) -> Watch {
         let (tx, rx) = channel();
         let mut w = Watch {
             source,
@@ -159,6 +171,8 @@ impl Watch {
             tx,
             rx,
             card,
+            list,
+            plist,
             info: Info::Loading,
             data: None,
             info_rev: 0,
@@ -207,9 +221,9 @@ impl Watch {
         self.info_rev += 1;
         self.info = Info::Loading;
         self.logs.push("youtube watch request".into());
-        let (source, tx, wake, rev, id) = (self.source.clone(), self.tx.clone(), self.wake.clone(), self.info_rev, self.card.video_id.clone());
+        let (source, tx, wake, rev, id, list) = (self.source.clone(), self.tx.clone(), self.wake.clone(), self.info_rev, self.card.video_id.clone(), self.list.clone());
         self.run(move || {
-            let res = source.watch(&id);
+            let res = source.watch_in(&id, list.as_deref());
             let _ = tx.send(Reply::Info { rev, res });
             wake();
         });
@@ -244,6 +258,9 @@ impl Watch {
                     match res {
                         Ok(d) => {
                             self.logs.push(format!("youtube watch reply chapters={} related={} comments={}", d.chapters.len(), d.related.len(), d.comments.is_some()));
+                            if d.playlist.is_some() {
+                                self.plist = d.playlist.clone();
+                            }
                             self.data = Some(d);
                             self.info = Info::Ready;
                             self.ask_first_comments();
@@ -337,6 +354,21 @@ impl Watch {
         let s = self.pos.max(0.0) as u32;
         self.logs.push(format!("youtube play request start={s}"));
         self.play = Some((self.card.video_id.clone(), s));
+    }
+
+    /// The page of the next video of the playlist, to play at once when this one ended
+    /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
+    /// page keeps the playlist and the panel, with the index moved to the next video.
+    pub fn next_in_playlist(&self) -> Option<Watch> {
+        let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
+        let n = p.next_after(&self.card.video_id)?;
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None };
+        let moved = PlaylistPos { current_index: p.current_index + 1, ..p.clone() };
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
+        w.logs.push(format!("youtube playlist next video={} index={}", w.card.video_id, p.current_index + 1));
+        w.pos = 0.0;
+        w.play_now();
+        Some(w)
     }
 
     /// A play request waits for the window.
@@ -1233,7 +1265,7 @@ mod tests {
             Err(Error::Network)
         }
         fn watch(&self, _: &str) -> Res<WatchData> {
-            Ok(WatchData { description: String::new(), chapters: Vec::new(), related: Vec::new(), comments: Some("t".into()) })
+            Ok(WatchData { description: String::new(), chapters: Vec::new(), related: Vec::new(), comments: Some("t".into()), playlist: None })
         }
         fn comments(&self, _: &str) -> Res<CommentsData> {
             match &self.comments {

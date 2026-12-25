@@ -7125,6 +7125,13 @@ impl App {
             self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
+        // A YouTube video of a playlist that played to its end: the next one starts at once
+        // (REQ-YT-092). No count down. Esc and errors do not go on.
+        if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
+            self.say(now, "youtube playlist autoplay");
+            self.yt_logs(now);
+            self.yt_take_play(now);
+        }
         if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));

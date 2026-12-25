@@ -247,10 +247,16 @@ type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// Seconds since the first call (TD-YT-LOAD-TIME): the browse window calls it at start, so the
-/// value is the time from the start of browse. Only for log lines of the load steps.
+/// Seconds since the first call (REQ-YT-100). The browse window calls it at start, so the value
+/// is the time from the start of browse. Another caller (`yt-play`) gets the time of the first
+/// log line as the start.
 pub fn t_s() -> f64 {
     T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// One load-step line (REQ-YT-100): `youtube load page=<home|search> step=<name> t=<s>`.
+pub fn load_line(page: &str, step: &str) -> String {
+    format!("youtube load page={page} step={step} t={:.3}", t_s())
 }
 
 pub struct Catalog {
@@ -283,9 +289,9 @@ impl Catalog {
     /// card) the page has `nudge` set and no other request is sent: the service answers the
     /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
-        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let body = self.send_page(Some("home"), Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
         let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
-        (self.log)(&format!("[youtube] step=6 parsed cards={} t={:.3}", page.cards.len(), t_s()));
+        self.load(Some("home"), "parsed");
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
@@ -311,9 +317,9 @@ impl Catalog {
 
     /// Search: the term only, video cards only (REQ-YT-043).
     pub fn search(&self, term: &str) -> Res<CardPage> {
-        let body = self.send(Kind::Search, json!({ "query": term }))?;
+        let body = self.send_page(Some("search"), Kind::Search, json!({ "query": term }))?;
         let page = cards_page(&body, Kind::Search, true, &self.log)?;
-        (self.log)(&format!("[youtube] step=6 parsed cards={} t={:.3}", page.cards.len(), t_s()));
+        self.load(Some("search"), "parsed");
         Ok(page)
     }
 
@@ -400,26 +406,37 @@ impl Catalog {
         }
     }
 
-    fn client_info(&self) -> Res<ClientInfo> {
+    fn load(&self, page: Option<&str>, step: &str) {
+        if let Some(p) = page {
+            (self.log)(&load_line(p, step));
+        }
+    }
+
+    fn client_info(&self, page: Option<&str>) -> Res<ClientInfo> {
         let mut slot = self.info.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = slot.as_ref() {
             return Ok(info.clone());
         }
         let cfg = youtube_bg::Config { program: self.cfg.helper.clone(), ..youtube_bg::Config::default() };
-        (self.log)(&format!("[youtube] step=1 ytbg_start t={:.3}", t_s()));
+        self.load(page, "ytbg-start");
         let info = youtube_bg::client_info_with(&cfg).map_err(|e| {
             (self.log)(&format!("[youtube] helper failed: {e}"));
             Error::NotInstalled
         })?;
-        (self.log)(&format!("[youtube] step=2 client_info_back t={:.3}", t_s()));
-        // The browse path asks for no PO token: the step has no wait.
-        (self.log)(&format!("[youtube] step=3 po_token none t={:.3}", t_s()));
+        self.load(page, "client-info");
+        // The browse path asks for no PO token, so this step has no wait: same time as the line above.
+        self.load(page, "po-token");
         *slot = Some(info.clone());
         Ok(info)
     }
 
-    fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info()?;
+    fn send(&self, kind: Kind, body: Value) -> Res<String> {
+        self.send_page(None, kind, body)
+    }
+
+    /// `page`: `home` or `search` for the load-step lines (REQ-YT-100), else no such line.
+    fn send_page(&self, page: Option<&str>, kind: Kind, mut body: Value) -> Res<String> {
+        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info(page)?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref();
         // The first request already has the page's `visitorData` from the helper; a later answer
@@ -436,7 +453,7 @@ impl Catalog {
             req = req.set(k, v);
         }
         let path = kind.path();
-        (self.log)(&format!("[youtube] step=4 browse_sent path={path} t={:.3}", t_s()));
+        self.load(page, "request");
         match req.send_string(&body.to_string()) {
             Ok(r) => {
                 (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
@@ -444,7 +461,7 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
-                (self.log)(&format!("[youtube] step=5 browse_reply path={path} t={:.3}", t_s()));
+                self.load(page, "response");
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 self.remember_visitor(parsed.as_ref());
                 // A logged-in answer (`loggedOut` is not true): the last check time of the account
@@ -1459,6 +1476,46 @@ mod tests {
         assert_eq!(s[0].body["context"]["client"]["visitorData"], "FAKEvisitorFIRST");
         assert!(s[0].visitor_id);
         assert!(lines.lock().unwrap().iter().all(|l| !l.contains("FAKEvisitorFIRST")));
+    }
+
+    /// REQ-YT-100: the load-step lines of a home load, a second load, and a search.
+    #[cfg(unix)]
+    #[test]
+    fn load_step_lines_are_in_order_and_hold_no_secret() {
+        let _g = serial();
+        let dir = tmp("loadsteps");
+        let home = json!({"responseContext": {"visitorData": "FAKEvisitorLOAD"}, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let search = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}]}}}}}).to_string();
+        let (base, _seen) = server(vec![home.clone(), home.clone(), search, home]);
+        let (c, lines) = catalog(&base, &dir);
+        let steps = |lines: &Arc<Mutex<Vec<String>>>| -> Vec<(String, String, f64)> {
+            let mut v = Vec::new();
+            let all: Vec<String> = lines.lock().unwrap().drain(..).collect();
+            assert!(all.iter().all(|l| !l.contains("FAKEvisitorLOAD") && !l.contains(COOKIE)), "{all:?}");
+            for l in all.into_iter().filter(|l| l.starts_with("youtube load ")) {
+                let f: Vec<&str> = l.split(' ').collect();
+                assert_eq!(f.len(), 5, "{l}");
+                let t = f[4].strip_prefix("t=").unwrap();
+                assert_eq!(t.split('.').nth(1).map(str::len), Some(3), "{l}");
+                v.push((f[2].strip_prefix("page=").unwrap().to_string(), f[3].strip_prefix("step=").unwrap().to_string(), t.parse().unwrap()));
+            }
+            v
+        };
+        c.home().unwrap();
+        let first = steps(&lines);
+        let names: Vec<&str> = first.iter().map(|(_, n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ytbg-start", "client-info", "po-token", "request", "response", "parsed"], "{first:?}");
+        assert!(first.iter().all(|(p, _, _)| p == "home"));
+        assert!(first.windows(2).all(|w| w[0].2 <= w[1].2), "{first:?}");
+        // The seventh line, `first-card`, is the window's (browse_youtube tests).
+        c.home().unwrap();
+        let second: Vec<String> = steps(&lines).into_iter().map(|(_, n, _)| n).collect();
+        assert_eq!(second, ["request", "response", "parsed"]);
+        c.search("x").unwrap();
+        let s = steps(&lines);
+        assert!(s.iter().all(|(p, _, _)| p == "search") && s.len() == 3, "{s:?}");
+        c.subscriptions().unwrap();
+        assert!(steps(&lines).is_empty(), "other pages write no load line");
     }
 
     #[cfg(unix)]

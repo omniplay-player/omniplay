@@ -1,7 +1,8 @@
 # 播放器的形式化規格（FORMAL-PLAYER）
 
 - 規格：`docs/formal/player.tla`。
-- 模型設定：`docs/formal/player.cfg`。
+- 模型設定：`docs/formal/player.cfg`。它用修正後的續載。
+- 現在的續載：`docs/formal/player-current.cfg.txt`。預期違反 REQ-FML-040，CI 不跑它。
 - 需求：`docs/requirements/formal.md` 的 REQ-FML-001～006、REQ-FML-040～044。
 - 決定：lead 決定 225。
 
@@ -10,10 +11,11 @@
 | 模型設定 | 結果 |
 |---|---|
 | `player.cfg` | 全部性質通過 |
-| `SentCheck` 改成 `"previous"`（現在的 `src/browse_youtube.rs`） | 違反 REQ-FML-040。反例在第 6 節 |
-| `ReturnCheck` 改成 `FALSE`（現在的 `tools/nflease.py`） | 違反 REQ-FML-044。說明在第 6 節 |
+| `player-current.cfg.txt`（現在的 `src/browse_youtube.rs`，`SentCheck = "previous"`） | 違反 REQ-FML-040。反例在第 6.1 節。修正任務是 DEF-YT-CONT-REPEAT |
+| `ReturnCheck` 改成 `FALSE`（現在的 `tools/nflease.py`） | 違反 REQ-FML-044。說明在第 6.2 節。修正任務是 TD-NFLEASE-RETURN-CHECK |
 
-其他部分照現在的程式寫，性質都通過。
+其他部分照程式的狀態機寫，性質都通過。
+模型沒有寫視窗切換的中間過程，所以找不到 DEF-WINDOW-FS-SIZE（#909）的問題（第 4 節）。
 
 ## 2. 執行
 
@@ -25,11 +27,11 @@
 java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$(mktemp -d)" -config docs/formal/player.cfg docs/formal/player.tla
 ```
 
-重現第 6 節的第 1 個反例：
+重現第 6.1 節的反例（TLC 只讀副檔名是 `.cfg` 的檔，所以先複製）：
 
 ```bash
 d=$(mktemp -d)
-sed 's/SentCheck = "all"/SentCheck = "previous"/' docs/formal/player.cfg > "$d/current.cfg"
+cp docs/formal/player-current.cfg.txt "$d/current.cfg"
 java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg" docs/formal/player.tla
 ```
 
@@ -73,10 +75,10 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 
 | 項目 | 模型的寫法 |
 |---|---|
-| 時間 | 只有步驟，沒有秒數。視窗切換一步完成，不寫等待視窗管理器的 1.5 秒與寫檔前的 1 秒 |
+| 時間 | 只有步驟，沒有秒數。視窗切換一步完成，不寫等待視窗管理器的 1.5 秒與寫檔前的 1 秒。離開全螢幕途中記錯大小的問題（DEF-WINDOW-FS-SIZE，#909）在這段中間過程，這份規格找不到 |
 | 網路 | 請求只有「成功」與「失敗」。回應可以在 `F5` 之後才到 |
 | 服務的續載回應 | 每頁只寫「有卡片」或「沒有卡片」，token 是 3 個值中任 1 個或沒有。服務可以給重複的 token |
-| 標籤 | 第 1 個回應有標籤的 token。切換標籤（Y-HOME-CHIPS）還沒有合併，不在模型內 |
+| 標籤 | 第 1 個回應有標籤的 token。切換標籤（Y-HOME-CHIPS）不在模型內 |
 | 留言的續載 | 不在模型內。REQ-FML-040 只寫卡片 |
 | 位置 | 0～3 的整數，3 是片尾。「片尾前 5 秒以內」寫成「等於片尾」 |
 | 服務 | `netflix` 也代表 Disney+。1 次執行只播 1 個服務。另一個服務留下的視窗狀態，用任意的 `settings.json` 開始來代表 |
@@ -172,12 +174,15 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 
 - 每頁都有卡片時，`MAX_EMPTY_PAGES` 也不會停止續載。同樣的卡片會一直加到清單。
 - 真的服務有沒有這種回應，還沒有觀察到。
+- 修正任務是 DEF-YT-CONT-REPEAT：`SecState` 記住這次載入已經有回應的 token，再收到其中 1 個時停止。
+- 反例的 Rust 測試（REQ-FML-005）也在這個任務。合併後，刪除 `player-current.cfg.txt`，更新本節與第 1 節。
 
 ### 6.2 播放中歸還租約（REQ-FML-044）
 
 `ReturnCheck = FALSE` 是現在的 `c_return`。它不檢查播放是否還在執行。
 TLC 回報 `PlayOnlyWithLease` 違反，共 4 個狀態：初始、`Grant`、`StartApp`、`ReturnLease`。
 模型假設角色照規則做，播放結束後才歸還。FORMAL-WORKFLOW（#902）也記錄了這個差異。
+修正任務是 TD-NFLEASE-RETURN-CHECK：播放還在執行時，`c_return` 不歸還租約。
 
 ### 6.3 故意錯誤的設定
 

@@ -293,6 +293,17 @@ class Act(unittest.TestCase):
         self.assertEqual(targets(facts(stall=True)), [(("", "w1A:p8"), "stall")])
         self.assertEqual(targets(facts(login=["w1A:p3"])), [(("", "w1A:p8"), "login-w1A:p3")])
 
+    def test_refill_local_prompts_pm(self):
+        pm = (("", "w1A:p9"), "refill-local")
+        self.assertEqual(targets(facts(local_ready=0, swe_count=1)), [pm])
+        self.assertEqual(targets(facts(local_ready=1, swe_count=0)), [(("", "w1A:pCP"), "dispatch-local"), pm])
+        self.assertEqual(targets(facts(local_ready=1, swe_count=1)), [(("", "w1A:pCP"), "dispatch-local")])
+        self.assertEqual(targets(facts(local_ready=0, swe_count=2)), [])
+        f = facts(local_ready=0, swe_count=1)
+        self.assertEqual(targets(f, st(sent={":w1A:p9:refill-local": NOW - 14 * 60})), [])
+        self.assertEqual(targets(f, st(sent={":w1A:p9:refill-local": NOW - 16 * 60})), [pm])
+        self.assertEqual(targets(f, status="working"), [])
+
     def test_text_names_the_prs(self):
         got = patrol.plan(facts(merge=[(5, "abc123def")]), NOW, st(), lambda t: "idle")
         self.assertIn("#5", got[0][2])

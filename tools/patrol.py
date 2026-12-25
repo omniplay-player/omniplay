@@ -79,7 +79,7 @@ def evaluate(mine, lead, swe, pending, roles, ws=WS):
     busy = [a for a in mine if a["agent_status"] == "working"]
     lead_free = lead is not None and lead["agent_status"] in ("idle", "done")
     if lead_free and pending and len(swe) < CAP:
-        found.append(f"UNDERUSED swe {len(swe)}/{CAP} working, Pending/Redo={len(pending)}: lead should dispatch next tasks")
+        found.append(f"UNDERUSED swe {len(swe)}/{CAP} working, Pending/Redo={len(pending)}: coordinator should dispatch next tasks")
     if lead_free and pending and not busy:
         found.append(f"STALL lead {lead['agent_status']}, Pending/Redo={len(pending)} ({' '.join(pending[:6])}), nobody working")
     return found, busy
@@ -228,6 +228,10 @@ def plan(f, now, state, status_of):
     if f["local_ready"] and f["swe_count"] < LOCAL_SLOTS:
         items.append(("dispatch-local", f["roles"].get("coordinator"),
                       f"本機佇列有 {f['local_ready']} 項 ready，swe 與 design 只有 {f['swe_count']}/{LOCAL_SLOTS}。請派工"))
+    free = LOCAL_SLOTS - f["swe_count"]
+    if free > 0 and f["local_ready"] < free:
+        items.append(("refill-local", f["roles"].get("pm"),
+                      f"本機佇列 ready 只有 {f['local_ready']} 項，本機空 {free} 個名額。請補單"))
     if f["home_ready"] and f["win_lead"]:
         items.append(("dispatch-home", ("home", f["win_lead"]), f"home 佇列有 {f['home_ready']} 項 ready。請派工"))
     for n, pane in f["inprog"]:

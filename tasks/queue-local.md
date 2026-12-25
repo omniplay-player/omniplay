@@ -271,3 +271,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 211，`def-release-arch.md`）：v0.20.1 出版驗收 FAIL（libav 62）。新增第 120 列 DEF-RELEASE-ARCH #811（py，高優先），放在最前面。v0.20.1 不重出，qa 用 83482e46 的 CI arch artifact 實播驗收。首頁 cards=0 由 #804、#810、#803 處理。
 2026-12-25 pm：#794 Y-FORMATS 合併（a38804f7）。第 98 列 #797、第 111 列 #799 ready。第 97 列 #782 改等 #806 合併（同改 `youtube_media.rs`）。v0.20.1 出版驗收 PASS（qa 347bef2f，CI arch artifact）。
 2026-12-25 pm：#800（25b45e6a）、#809（90442f70）合併。第 116 列 #805 ready（py）。py 名額空 2 個，ready 只有這 1 項，沒有其他 py 任務可以補。
+2026-12-25 pm（qa #804）：DEF-YT-CATALOG-AUTH 判 Done。4 個值都是未登入，照驗收第 4 點是 cookie 失效，交 lead 處理重新登入。

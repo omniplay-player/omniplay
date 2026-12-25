@@ -18,7 +18,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
 | 114 | Y-ANON | swe | — | Merged（第 2 次 Redo，7e81a36a，PR #867）。qa：背景更新 PASS，首頁 3 項 PASS。播放與回首頁重新載入因 #855 之後的 YouTube 播放失敗（不是 #867 的問題）暫停，修好後 qa 再驗 | #803 | — |
-| 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | 已交 qa（lead 已交，不佔 cargo 名額）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`），home 恢復後 win-lead 不重做。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
+| 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | Done（qa PASS，`docs/qa/v0.20.2-windows.md`，2026-12-25 23:46～23:49）：SHA256 相同，`--version` 是 `0.20.2 (446d18c0)`，`browse --fake` 開得起來。lead 把可用記憶體條件放寬到 2 GB | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | — | Done（c96be206，PR #857，qa 7ae1de89） | #856 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
@@ -420,3 +420,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 222）：新增第 154 列 DEF-YT-REVERT-855 #880（cargo，最優先）。第 151 列 #874 加 `agent:hold`，第 137 列 #854 Redo（hold，等 lead 技術段落）。v0.21.0 保持 Draft，revert 合併、qa 確認可以播之後出 v0.21.1。
 2026-12-25 pm（coordinator）：第 154 列 #880 派給 swe-423。
 2026-12-25 pm（coordinator）：第 150 列 #873 派給 swe-424。第 152 列的狀態文字改掉「ready」，避免補單統計算進去。
+2026-12-25 pm（qa）：第 144 列 WIN-V0202-ACCEPT PASS，判 Done。

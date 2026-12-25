@@ -260,10 +260,10 @@ def release_url(tag):
     return f"https://github.com/{repo}/releases/tag/{tag}"
 
 
-def ci_state(commit):
+def check_runs(commit):
     """(ok, why) for the check runs of `commit`: at least 1, all completed, none failed."""
     repo = os.environ.get("NF_REPO", "omniplay-player/omniplay")
-    r = subprocess.run(["gh", "api", "--paginate", "-R", repo, f"repos/{repo}/commits/{commit}/check-runs",
+    r = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/commits/{commit}/check-runs",
                         "--jq", ".check_runs[] | [.name, .status, (.conclusion // \"\")] | @tsv"],
                        cwd=ROOT, capture_output=True, **UTF8)
     if r.returncode != 0:
@@ -273,6 +273,32 @@ def ci_state(commit):
         return False, "no check runs"
     bad = [f"{n} ({st}/{c or '-'})" for n, st, c in rows if st != "completed" or c not in ("success", "neutral", "skipped")]
     return (not bad), ("not green: " + ", ".join(bad)) if bad else ""
+
+
+DOC_DIRS = ("docs/", "tasks/", "handoff/")
+CI_LOOKBACK = 50
+
+
+def ci_state(commit):
+    """(ok, why): walk back from `commit` to the nearest commit whose check runs are all green.
+    Commits after it may change only docs/, tasks/ and handoff/ files. Otherwise `commit` itself needs green CI."""
+    revs = git("rev-list", f"--max-count={CI_LOOKBACK}", commit, check=False).split()
+    first = ""
+    for i, c in enumerate(revs):
+        ok, why = check_runs(c)
+        if i == 0:
+            first = why
+        if ok:
+            if i == 0:
+                return True, ""
+            files = git("diff", "--name-only", f"{c}..{commit}", check=False).splitlines()
+            code = [f for f in files if not f.startswith(DOC_DIRS)]
+            if code:
+                return False, f"HEAD not green ({first}); {c[:9]} is green but code changed after it: {', '.join(code[:5])}"
+            return True, f"CI-green base {c[:9]}; only docs/tasks/handoff changed after it"
+        if not why.startswith("not green") and not why.startswith("no check runs"):
+            return False, why   # gh failed: stop, do not guess
+    return False, first or "no commit with green CI"
 
 
 def cmd_status(_):

@@ -27,7 +27,7 @@
 
 - PASS，而且在目標任務行：直接合併（`tools/issue.py merge`）。release 分支的修正照 pm 的計畫 pick。
 - PASS，但不在目標任務行：請 pm 判定版本，不用 `--force`。
-- FAIL：把要修的項目寫成 issue 留言。用 `--resume` 開回作者的 tab，session id 在 `handoff/closed-agents.md`。
+- FAIL：把要修的項目寫成 issue 留言。用 `--resume` 開回作者的 tab，session id 在 `handoff/closed-agents.md`（本機檔，不 commit）。
 
 ### 合併 main 後的重審（第 4.1 節）
 

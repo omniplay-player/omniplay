@@ -291,6 +291,73 @@ class Windows(unittest.TestCase):
             self.assertEqual(tree(t), before)
 
 
+class CiState(unittest.TestCase):
+    """ci_state: no -R for gh api; docs-only commits after a green commit pass (DEF-RELEASE-GH-R)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        self.repo = self.t / "repo"
+        self.repo.mkdir()
+        self.g("init", "-q", "-b", "main")
+        self.g("config", "user.email", "t@example.invalid"), self.g("config", "user.name", "t")
+        self.g("config", "commit.gpgsign", "false")
+        self.r = load(self.t / "root")
+        self.r.ROOT = self.repo
+        self.green = set()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def g(self, *a):
+        return subprocess.run(["git", *a], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, path, green=False):
+        f = self.repo / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(path + str(len(self.green)) + os.urandom(4).hex())
+        self.g("add", "."), self.g("commit", "-q", "-m", path)
+        sha = self.g("rev-parse", "HEAD")
+        if green:
+            self.green.add(sha)
+        return sha
+
+    def state(self):
+        def fake(c):
+            return (True, "") if c in self.green else (False, "not green: build (in_progress/-)")
+        with mock.patch.object(self.r, "check_runs", side_effect=fake):
+            return self.r.ci_state(self.g("rev-parse", "HEAD"))
+
+    def test_gh_api_without_dash_r(self):
+        calls = []
+        def fake_run(cmd, **k):
+            calls.append(cmd)
+            bad = "-R" in cmd
+            return subprocess.CompletedProcess(cmd, 1 if bad else 0, "build\tcompleted\tsuccess\n",
+                                               "unknown shorthand flag 'R'" if bad else "")
+        with mock.patch.object(self.r.subprocess, "run", side_effect=fake_run):
+            ok, why = self.r.check_runs("abc")
+        self.assertTrue(ok, why)
+        self.assertNotIn("-R", calls[0])
+
+    def test_head_green(self):
+        self.commit("src/a.rs", green=True)
+        self.assertEqual(self.state(), (True, ""))
+
+    def test_docs_only_after_green_passes(self):
+        self.commit("src/a.rs", green=True)
+        self.commit("docs/x.md"), self.commit("tasks/y.md"), self.commit("handoff/z.md")
+        ok, why = self.state()
+        self.assertTrue(ok, why)
+
+    def test_code_after_green_fails(self):
+        self.commit("src/a.rs", green=True)
+        self.commit("docs/x.md")
+        self.commit("src/b.rs")
+        ok, why = self.state()
+        self.assertFalse(ok)
+        self.assertIn("src/b.rs", why)
+
+
 class Publish(unittest.TestCase):
     """publish X.Y.Z (decision 203) in a temporary repo; no remote, no GitHub (ci_state is mocked)."""
     def setUp(self):

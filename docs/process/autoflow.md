@@ -92,7 +92,7 @@ lead 保留的工作：
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
-7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
+7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`，各機器的本機檔，不 commit）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
 
 ### 4.0 待審佇列與審查名額（決定 202）

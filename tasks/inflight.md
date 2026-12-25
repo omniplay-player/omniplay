@@ -90,6 +90,17 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-367（`py`） | TD-LINUX-DESKTOP | #752 | #763 | 已開 PR（head 9f782b34），待 platform 審查；和 #762 同改 usage.md，後合併的一方合併 main | 90e14e54-b421-40b5-8b06-c4d49cd08705 |
 | 本機 | （已關） | swe-368（`py`） | TD-MERGE-HOLD | #766 | #767 | 已開 PR（head 9ebd630f），待 platform 審查 | 008252ca-bba1-4309-950e-956845269da0 |
 | 本機 | （已關） | swe-369 | DEF-YT-ADS-SABR-CTX | #768 | #769 | FAIL 已修（head 76792bc0，補 adSlots null 測試），待重審；merge:hold，合併前 qa 實測一般影片 | 8ee512bd-193f-4656-a5aa-d9b634c34c91 |
+| 本機 | （已關） | swe-370（`py`） | TD-CLOSED-AGENTS-LOCAL | #770 | #771 | windows 測試已修（head 36413248，agent_close.py 也改），待 CI 與 platform 重審；合併時先備份 closed-agents.md | 464f275f-f18a-4ccf-ae91-6768ec654c5a |
+| 本機 | （已關） | swe-371（`py`） | DEF-RELEASE-GH-R | #772 | #773 | 已開 PR（head d9f99307），待 platform 審查；v0.20.0 等它 | 138f5b24-2add-4c8c-bc42-216ccc756511 |
+| 本機 | （已關） | swe-372 | DEF-FLAKY-YT-TESTS | #774 | #775 | PR #775 review PASS（head 2ec8dc72），等 platform-merge | 00c39aa1-6bb2-45ec-9a34-85feed485d08 |
+| 本機 | （已關） | swe-373 | Y-JSC-WORKER-LOG | #777 | #779 | 已開 PR（head ca959505），待 platform 審查 | 6c3a31f8-c2f2-49c4-80d3-c1b444910594 |
+| 本機 | （已關） | swe-374（`py`） | TD-WATCHDOG-READY | #776 | #778 | 已開 PR（head d29cb666），待 platform 審查 | b0ff78e1-8d99-4a87-b606-d273ea883574 |
+| 本機 | w1A:p12Y | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | — | 開發中（急，最優先；合併後 v0.20.1；基底 origin/main） | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
+| 本機 | w1A:p135 | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | 擴大範圍（lead）：--resume 做驗收 6～10（lockupViewModel 解析等，見 #784） | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
+| 本機 | w1A:p120 | swe-377 | Y-FORMATS | #780 | — | 開發中（基底 origin/main；高風險） | 67b55780-ec9d-4702-ac2e-34d7c113390a |
+| 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
+| 本機 | w1A:p133 | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | — | 開發中（基底 origin/TD-WATCHDOG-READY；#778 合併後先合併 main） | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
+| 本機 | w1A:p134 | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | — | 開發中（基底 origin/main；只改 1 個測試） | 725403c2-eee8-4e45-a809-789b2d063813 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

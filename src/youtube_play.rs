@@ -481,23 +481,31 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         return Err(Error::Playability { status: status.to_string(), reason: reason.to_string() });
     }
     let mut ads = Vec::new();
-    match v.get("adPlacements") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(a)) if a.is_empty() => {}
-        Some(Value::Array(a)) => {
-            let c = count_ads(a);
-            log(&format!("ads forecast_only={} real={} unknown={}", c.forecast_only, c.real, c.unknown));
-            if c.real + c.unknown > 0 {
-                // With the switch on, a break that is made of playable pre-roll ads goes on.
-                // An ad that cannot be read as a pre-roll ad stops, as without the switch.
-                let pl = crate::youtube_ads::parse_placements(&v);
-                if !ads_on || pl.preroll.is_empty() || pl.unplayable > 0 {
-                    return Err(Error::Ads);
-                }
-                ads = pl.preroll;
-            }
+    // `adPlacements` and `adSlots` are read the same way as `parse_placements` reads them.
+    let mut items: Vec<Value> = Vec::new();
+    for key in ["adPlacements", "adSlots"] {
+        match v.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(a)) => items.extend(a.iter().cloned()),
+            Some(_) => return Err(Error::Protocol(if key == "adSlots" { "adSlots" } else { "adPlacements" })),
         }
-        Some(_) => return Err(Error::Protocol("adPlacements")),
+    }
+    if !items.is_empty() {
+        let c = count_ads(&items);
+        log(&format!("ads forecast_only={} real={} unknown={}", c.forecast_only, c.real, c.unknown));
+        if c.real + c.unknown > 0 {
+            // With the switch on, a break that is made of playable pre-roll ads goes on.
+            // An ad that cannot be read as a pre-roll ad stops, as without the switch.
+            let pl = crate::youtube_ads::parse_placements(&v);
+            let reason = pl.stop_reason();
+            if let Some(r) = &reason {
+                log(&format!("ads stop: {r}"));
+            }
+            if !ads_on || reason.is_some() {
+                return Err(Error::Ads);
+            }
+            ads = pl.preroll;
+        }
     }
     let sd = v.get("streamingData").filter(|s| s.is_object()).ok_or(Error::Protocol("streamingData"))?;
     let sabr_url = sd.get("serverAbrStreamingUrl").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::Protocol("streamingData.serverAbrStreamingUrl"))?;
@@ -1304,6 +1312,31 @@ mod tests {
         assert!(parse_player(&player_json("OK", Some(json!([])), good_formats()), 1080).is_ok());
         assert!(parse_player(&player_json("OK", None, good_formats()), 1080).is_ok());
         assert_eq!(parse_player(&player_json("OK", Some(json!("x")), good_formats()), 1080).err(), Some(Error::Protocol("adPlacements")));
+    }
+
+    /// DEF-YT-ADS-SABR-CTX: `adSlots` counts like `adPlacements` (the same items decide).
+    #[test]
+    fn ad_slots_are_counted_and_stop_like_ad_placements() {
+        let with_slots = |slots: Value| {
+            let mut v: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
+            v["adSlots"] = slots;
+            v.to_string()
+        };
+        let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}}});
+        let unk = json!({"somethingNewRenderer": {}});
+        let fc = json!({"adSlotRenderer": {"fulfillmentContent": {"clientForecastingAdRenderer": {}}}});
+        assert_eq!(count_ads(std::slice::from_ref(&slot)), AdCounts { forecast_only: 0, real: 1, unknown: 0 });
+        assert_eq!(parse_player_ads(&with_slots(json!([slot])), 1080, |_| {}, false).err(), Some(Error::Ads));
+        assert_eq!(parse_player_ads(&with_slots(json!([unk])), 1080, |_| {}, true).err(), Some(Error::Ads));
+        // A slot that is only a forecast (the real ad key wins in `count_ads`, so it stops).
+        assert_eq!(parse_player_ads(&with_slots(json!([fc])), 1080, |_| {}, true).err(), Some(Error::Ads));
+        assert!(parse_player_ads(&with_slots(json!([])), 1080, |_| {}, false).is_ok());
+        // `null` is no ads, not an error (switch off: a video without ads plays as before).
+        assert!(parse_player_ads(&with_slots(Value::Null), 1080, |_| {}, false).is_ok());
+        let mut nulled: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
+        nulled["adPlacements"] = Value::Null;
+        assert!(parse_player_ads(&nulled.to_string(), 1080, |_| {}, false).is_ok());
+        assert_eq!(parse_player_ads(&with_slots(json!("x")), 1080, |_| {}, false).err(), Some(Error::Protocol("adSlots")));
     }
 
     #[test]

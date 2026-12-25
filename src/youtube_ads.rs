@@ -70,6 +70,22 @@ pub struct Placements {
     pub midroll_ms: Vec<u64>,
     /// Items that are an ad but not a pre-roll ad this version can play.
     pub unplayable: usize,
+    /// What each unplayable item is (renderer type and why), for the log.
+    pub unplayable_types: Vec<String>,
+}
+
+impl Placements {
+    /// Why the break has no playable pre-roll ad: some items cannot be played (with their types),
+    /// or `preroll` is empty. None when the pre-roll ads can play.
+    pub fn stop_reason(&self) -> Option<String> {
+        if self.unplayable > 0 {
+            Some(format!("{} ad item(s) cannot be played: {}", self.unplayable, self.unplayable_types.join(", ")))
+        } else if self.preroll.is_empty() {
+            Some("preroll is empty".to_string())
+        } else {
+            None
+        }
+    }
 }
 
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -159,12 +175,16 @@ pub fn parse_placements(player: &Value) -> Placements {
         }
         if !preroll {
             p.unplayable += renderers.len();
+            p.unplayable_types.extend(renderers.iter().map(|_| "instreamVideoAdRenderer (not a pre-roll)".to_string()));
             continue;
         }
         for r in renderers {
             match parse_ad(r) {
                 Some(a) => p.preroll.push(a),
-                None => p.unplayable += 1,
+                None => {
+                    p.unplayable += 1;
+                    p.unplayable_types.push("instreamVideoAdRenderer (no externalVideoId or pings)".to_string());
+                }
             }
         }
     }
@@ -755,6 +775,18 @@ mod tests {
     }
 
     #[test]
+    fn the_stop_reason_is_an_empty_preroll_or_the_unplayable_types() {
+        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}));
+        assert_eq!(empty.stop_reason().as_deref(), Some("preroll is empty"));
+        // A renderer in a slot that is not a pre-roll, and one that lacks its pings.
+        let mid = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_AFTER_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {"externalVideoId": "x", "pings": {}}}}});
+        let broken = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {}}}});
+        let r = parse_placements(&json!({"adSlots": [mid, broken]})).stop_reason().unwrap();
+        assert!(r.starts_with("2 ad item(s) cannot be played:"), "{r}");
+        assert!(r.contains("not a pre-roll") && r.contains("no externalVideoId or pings"), "{r}");
+    }
+
+    #[test]
     fn a_failed_ad_sends_error_pings_and_ends_the_break() {
         let mut p = AdPlayer::new(two_ads(), "C");
         let f = p.fail();
@@ -783,9 +815,14 @@ mod tests {
         }
     }
 
+    // One log per test: `log` is a plain `fn`, so each test that reads its log owns a static.
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     fn capture(l: &str) {
         LOG.lock().unwrap().push(l.to_string());
+    }
+    static LOG_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn capture_hosts(l: &str) {
+        LOG_HOSTS.lock().unwrap().push(l.to_string());
     }
 
     fn client() -> Client {
@@ -832,9 +869,9 @@ mod tests {
         }
         assert!(ping_headers(&c, "https://www.youtube.com/a").iter().any(|(k, _)| k == "Cookie"));
         // `http` is not sent at all; the log names the list and the host, no query.
-        LOG.lock().unwrap().clear();
+        LOG_HOSTS.lock().unwrap().clear();
         let http = Arc::new(Rec(Mutex::new(Vec::new()), false));
-        let s = PingSender::start(http.clone(), client(), capture);
+        let s = PingSender::start(http.clone(), client(), capture_hosts);
         s.send(vec![
             Fire { list: "startPings", url: "http://www.youtube.com/a?q=SECRETQ".into() },
             Fire { list: "startPings", url: "https://www.youtube.com/b".into() },
@@ -842,7 +879,7 @@ mod tests {
         s.finish();
         let rec = http.0.lock().unwrap().clone();
         assert_eq!(rec.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["https://www.youtube.com/b"]);
-        let log = LOG.lock().unwrap().join("\n");
+        let log = LOG_HOSTS.lock().unwrap().join("\n");
         assert!(log.contains("ad ping startPings skipped: not https host=www.youtube.com"), "{log}");
         assert!(!log.contains("SECRETQ"), "{log}");
     }

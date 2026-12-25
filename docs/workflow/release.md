@@ -15,17 +15,27 @@
 
 只有 platform-merge 執行。
 
-1. 確認 main 的最新 commit 的 CI 全部通過。
+1. 確認 main 的 CI 狀態符合下面第 3 點的規則。
 2. 執行 `python3 -I tools/release.py publish X.Y.Z`。
 3. 工具檢查下列各項。任何一項不成立就停止，不改檔，不打 tag。
    - 目前在 main，沒有未提交的修改，commit 是 main 的最新 commit。
-   - 這個 commit 的 check runs 全部成功。
+   - CI 全部成功。工具從最新 commit 往前找（最多 50 個），找到最近 1 個 check runs 全部成功的 commit。這個 commit 到最新 commit 之間只改了 `docs/`、`tasks/`、`handoff/` 底下的檔時，算通過。改到其他檔時，最新 commit 本身的 CI 要全部成功。
    - `X.Y.Z` 大於最新的 `v*` 正式 tag。
    - `Cargo.toml` 的版號有 `-dev` 時（例如 `0.20.0-dev`），去掉 `-dev` 取核心版號。`X.Y.Z` 要大於或等於核心版號。例：可以出 `0.20.0`，不可以出 `0.19.1`。
    - `Cargo.toml` 的版號沒有 `-dev` 時，`X.Y.Z` 要大於它。
 4. 工具把 `Cargo.toml` 的 version 改成 `X.Y.Z`（`Cargo.lock` 跟著更新）並 commit，打 `vX.Y.Z` tag，push main 與 tag。
 5. 工具不在本機 build。它用 `gh run watch` 等版號 commit 的 `build.yml` 跑完，最多等 60 分鐘。
 6. CI 成功後，工具下載 CI 的產物，附到 GitHub Release，最後印出版號、tag、Release 網址。platform-merge 通知 lead。
+
+### 出版驗收
+
+出版完成後，qa 用 Release 的檔案做下面的檢查（lead 決定 207）。結果寫在 `docs/qa/` 的報告，報告寫明版本。
+
+1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-linux.tar.gz`，解開到暫時的目錄。
+2. 用解開的 `omniplay` 播 1 部 YouTube 影片 15 秒。指令加 `tools/headless.sh` 字首。
+3. 播放要有畫面與聲音，結束碼是 0。
+
+失敗時，qa 通知 lead 與 pm。pm 把修正排在本機佇列最前面。
 
 ### Release 的 4 個檔
 

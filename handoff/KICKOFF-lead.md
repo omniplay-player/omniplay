@@ -3569,3 +3569,34 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - CI 的 linux job 用暫時的 `HOME` 與 `XDG_DATA_HOME` 執行 2 次，檢查 7 個檔與 `desktop-file-validate`。
 3. #648 只改文件：`docs/usage.md` 第 1.3 節刪掉 rc、promote 的安裝說明，PR 留言寫明這項移除並引用本決定。
 4. sa 改 REQ-CLI-066：安裝者從 `tools/release.py` 改成 tar.gz 的 `install.sh`，驗收照第 2 點。
+
+**決定 207：YouTube 的畫質選擇與 2 個急件（2026-12-25，REQ-YT-090～094、v0.20.0 使用者回報）**
+
+1. Y-FORMATS 的編碼順序（改 sa 預設 1）：
+   - 現在的解碼器只有 H.264（`src/ffdec.rs`），容器只支援 MP4。VP9 只有 WebM，這次不做。
+   - 選「不超過上限的最高解析度」。同一個解析度有 H.264 時選 H.264（軟體解碼的 CPU 較低）。只有 AV1 的解析度（1440p、2160p）才選 AV1（MP4 `av01`，libav 的 `libdav1d`）。
+   - 不選 10 bit 與 HDR 的格式。
+2. 上限是「顯示器的實際高度」與「設定值」的較小值（同意 sa 預設 2）。設定值預設 1080。qa 量 1440p、2160p 的 CPU 與掉格。符合 REQ-PLAY-100、102（40%、1%）時，lead 再提高預設（sa 預設 3）。目前沒有硬體解碼，PSS 照記錄。
+3. 同意 sa 預設 4、5、6。
+4. 急件 DEF-RELEASE-YTBG：tar.gz 與 Arch artifact 沒有 `omniplay-ytbg`，正式版不能播 YouTube。CI 也沒有編譯 `ytbg` feature。修好後出 v0.20.1。出版驗收加 1 項：解開 tar.gz，用裡面的執行檔實際播 1 部 YouTube 影片。
+5. 急件 DEF-YT-HOME-EMPTY：browse 的 YouTube 首頁與訂閱 0 張卡片，播放清單 65 ms 就回 `failed=network`。先分辨「服務回空的」「解析失敗」「HTTP 錯誤」，log 只記狀態碼與 renderer 名稱。
+6. `handoff/closed-agents.md` 是各機器的本機檔，不 commit（#770）。
+
+**決定 208：3 個服務的登入一律改用專用瀏覽器設定檔，另做帳號中心（2026-12-25，使用者送出 UX-MOCKUP-LOGIN 表單）**
+
+1. 確認結果：`docs/design/confirmations/UX-MOCKUP-LOGIN-20261225-171304.json`（design-378 的 worktree，隨 designer 的 PR 進 main）。
+   - 方式 1（專用瀏覽器設定檔），Netflix、Disney+、YouTube 都用這個方式。
+   - 要另做帳號中心畫面（方式 5）。
+   - 沒有備註。
+2. 做法（技術段落 `wt/lead-build/login-profile.md`）：
+   - 共用模組 `src/login_browser.rs`。從 `disney_login_browser.rs` 抽出開瀏覽器與 CDP 的部分。
+   - 每個服務 1 個設定檔目錄：`~/.config/omniplay/<服務>/browser/`，權限 700。
+   - Linux 用 Chrome 或 Chromium，Windows 用 Edge。
+   - Netflix、YouTube 經 CDP 的 `Network.getCookies` 讀 cookie，只讀這個服務的網域，寫進現有的 cookie 檔。Disney+ 照舊用 PKCE 換 token。
+   - 過期時用同一個設定檔在背景開無視窗的瀏覽器更新。失敗才開登入失效畫面。
+3. 現有的貼上方式保留，當作沒有瀏覽器時的備用，不在畫面上提示。
+4. 硬界線不變：
+   - 帳密只在服務自己的登入頁輸入。
+   - User-Agent 是真的瀏覽器的值，omniplay 不改。
+   - cookie 與 token 不印出、不寫進 log。
+   - 開發與測試的 agent 不讀這些目錄。

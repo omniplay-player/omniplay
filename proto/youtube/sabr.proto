@@ -18,6 +18,8 @@
 //   protos/video_streaming/cuepoint_info.proto              (CuepointInfo)
 //   protos/video_streaming/cuepoint.proto                   (Cuepoint)
 //   protos/video_streaming/ump_part_id.proto                (UMP part ids, as comments)
+//   protos/video_streaming/sabr_context_update.proto        (SabrContextUpdate)
+//   protos/video_streaming/sabr_context_sending_policy.proto (SabrContextSendingPolicy)
 //
 // Changes from GV: only the messages and fields this task uses are kept.
 // Field numbers and types are unchanged. The nested StreamerContext.ClientInfo
@@ -122,6 +124,30 @@ message StreamerContext {
   optional ClientInfo client_info = 1;
   optional bytes po_token = 2;
   optional bytes playback_cookie = 3;
+  repeated SabrContext sabr_contexts = 5;
+  repeated int32 unsent_sabr_contexts = 6;
+}
+
+// StreamerContext.SabrContext in GV; top-level here.
+message SabrContext {
+  optional int32 type = 1;
+  optional bytes value = 2;
+}
+
+// Scope enum (1 PLAYBACK, 2 REQUEST, 3 WATCH_ENDPOINT, 4 CONTENT_ADS) and write policy
+// (1 OVERWRITE, 2 KEEP_EXISTING) are plain int32 here.
+message SabrContextUpdate {
+  optional int32 type = 1;
+  optional int32 scope = 2;
+  optional bytes value = 3;
+  optional bool send_by_default = 4;
+  optional int32 write_policy = 5;
+}
+
+message SabrContextSendingPolicy {
+  repeated int32 start_policy = 1;
+  repeated int32 stop_policy = 2;
+  repeated int32 discard_policy = 3;
 }
 
 message VideoPlaybackAbrRequest {

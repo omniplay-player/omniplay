@@ -84,6 +84,15 @@ impl Settings {
         self.root.insert(key.to_string(), Value::from(v));
     }
 
+    /// The raw value of `key` (the window state, `window_state.rs`).
+    pub fn value(&self, key: &str) -> Option<&Value> {
+        self.root.get(key)
+    }
+
+    pub fn set_value(&mut self, key: &str, v: Value) {
+        self.root.insert(key.to_string(), v);
+    }
+
     /// The field `key` exists (of any type).
     pub fn has(&self, key: &str) -> bool {
         self.root.contains_key(key)

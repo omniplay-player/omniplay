@@ -187,7 +187,7 @@ pub fn run(view: View, cfg: Config) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: crate::app_window::viewport(cfg.title.clone()),
+        viewport: crate::app_window::viewport(cfg.title.clone(), None),
         wgpu_options,
         ..Default::default()
     };
@@ -2210,7 +2210,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
         c.instance_descriptor.backends = crate::gpu_select::backends();
     }
     let opts = eframe::NativeOptions {
-        viewport: crate::app_window::viewport(first.cfg.title.clone()),
+        viewport: crate::app_window::viewport(first.cfg.title.clone(), None),
         wgpu_options,
         ..Default::default()
     };

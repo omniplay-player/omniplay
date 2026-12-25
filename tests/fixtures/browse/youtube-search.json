@@ -1,0 +1,98 @@
+{
+ "cards": [
+  {
+   "id": "vid-100",
+   "title": "在山城用柴火煮一鍋湯",
+   "channel": "小島日記",
+   "length": 2995,
+   "thumbnail": "backdrops/b1.png",
+   "views": "81 萬次觀看",
+   "published": "2 天前",
+   "summary": "這是第 100 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-101",
+   "title": "三十分鐘做完的夜市小吃",
+   "channel": "Quiet Lab",
+   "length": 3132,
+   "thumbnail": "backdrops/b2.png",
+   "views": "80 萬次觀看",
+   "published": "3 天前"
+  },
+  {
+   "id": "vid-102",
+   "title": "Harbor Notes 港邊的一天",
+   "channel": "山城手作",
+   "length": 3269,
+   "thumbnail": "backdrops/b0.png",
+   "views": "79 萬次觀看",
+   "published": "4 天前",
+   "summary": "這是第 102 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-103",
+   "title": "週末單車環島第 3 天",
+   "channel": "夜市料理研究室",
+   "length": 3406,
+   "thumbnail": "backdrops/b1.png",
+   "summary": "這是第 103 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-104",
+   "title": "小島日記：下雨的早晨",
+   "channel": "Harbor Notes",
+   "length": 3543,
+   "thumbnail": "backdrops/b2.png",
+   "views": "77 萬次觀看",
+   "published": "6 天前"
+  },
+  {
+   "id": "vid-105",
+   "title": "Quiet Lab 安靜的實驗室導覽",
+   "channel": "週末單車隊",
+   "length": 3680,
+   "thumbnail": "backdrops/b0.png",
+   "views": "76 萬次觀看",
+   "published": "7 天前",
+   "summary": "這是第 105 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-106",
+   "title": "把舊書桌改成工作台的過程，從拆解到上漆全部記錄下來",
+   "channel": "小島日記",
+   "length": 217,
+   "thumbnail": "backdrops/b1.png",
+   "views": "75 萬次觀看",
+   "published": "8 天前",
+   "summary": "這是第 106 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-107",
+   "title": "清晨的菜市場散步",
+   "channel": "Quiet Lab",
+   "length": 354,
+   "thumbnail": "backdrops/b2.png"
+  },
+  {
+   "id": "vid-108",
+   "title": "手沖咖啡的 5 個常見錯誤",
+   "channel": "山城手作",
+   "length": 491,
+   "thumbnail": "backdrops/b0.png",
+   "views": "73 萬次觀看",
+   "published": "10 天前",
+   "summary": "這是第 108 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  },
+  {
+   "id": "vid-109",
+   "title": "老屋翻新：地板篇",
+   "channel": "夜市料理研究室",
+   "length": 628,
+   "thumbnail": "backdrops/b1.png",
+   "views": "72 萬次觀看",
+   "published": "11 天前",
+   "summary": "這是第 109 部假影片的說明摘要，只用來檢查搜尋結果的版面。說明有兩行以上時會在第 2 行的結尾截斷，後面的字不會顯示出來。"
+  }
+ ],
+ "next": "search2"
+}

@@ -77,6 +77,19 @@
 - 前提（2026-12-24 未完成）：使用者在 mxl 裝 apt 套件、設好 gh（fine-grained token，之後 `gh auth setup-git`）。mxl 的 claude 已可用。py 任務只需要 gh。
 - 待開：swe-307（TD-CI-RELEASE-LINUX #655）、swe-308（TD-MERGE-QUEUE #666），worktree 已建在 mxl，基底 origin/TD-LINUX-PKG。
 
+- 決定 198（autoflow 第 3.3 節）：UI 示意稿任務（例如 UX-MOCKUP-YT）不派一般 design。開專用的 designer tab（`design-N`，worktree 照 design 規則），prompt 寫明：用 `/frontend-design:frontend-design` skill、多版本要有版面上的實質差異、每版 1 句取捨、mockup-confirm 表單、做完直接 `xdg-open`、不用服務品牌。不佔 cargo 名額。
+- YouTube 使用者動手清單（U1、U2）：`wt/lead-build/yt-user-U1-U2.md`，peer 轉交。使用者回「U1 完成」「U2 完成」時通知 lead。
+
+- DEF-CARD-RELOGIN-LATE #704 派工前（lead，`wt/lead-build/platform-696-note.md` 最後一段）：先 `git fetch`，再跑 `git merge-base --is-ancestor origin/DEF-CARD-RELOGIN origin/DEF-SEARCH-RELOGIN-MSG`。結束碼 0：基底 `origin/DEF-SEARCH-RELOGIN-MSG`。不是 0（含分支不存在）：基底 `origin/DEF-CARD-RELOGIN`。
+
+- Y-PLAY-WIRE（lead，`wt/lead-build/yt-next-steps.md` 第 1 節）：pm 登錄後派。基底 `origin/Y-PLAY`，建 worktree 後在 worktree 內 `git merge origin/Y-PLAY-SABR`（衝突只會在 `src/lib.rs` 的清單行），再開 tab。
+
+- Y-UI-WATCH（lead，`wt/lead-build/y-catalog-next-tech.md` 第 2 節，派前不用問 lead）：前提 Y-UI、Y-CATALOG-NEXT、Y-PLAY-WIRE 都 PASS。
+  - 3 個都已合併進 main：基底 `origin/main`。
+  - 有沒合併的：基底 `origin/Y-UI`，worktree 內依序 `git merge origin/Y-CATALOG-NEXT`、`git merge origin/Y-PLAY-WIRE`。衝突只在清單行：交 swe 照機械式處理（2 邊都保留）。有其他衝突：先問 lead，不要讓 swe 自己解。
+
+- `browse.rs` 的任務（lead r716，決定 192 第 4 點的缺口）：派 Y-UI-WATCH 等改 `browse.rs` 的任務時，開工分支要含當時 `browse.rs` 鏈的最後 1 個分支（2026-12-25 是 `origin/UX-WINDOW-STATE`）。派前用 `git merge-base --is-ancestor` 確認。
+
 ## 安全規則
 
 - 不索取、不轉述、不記錄登入資料、cookie、token、email、內容金鑰。

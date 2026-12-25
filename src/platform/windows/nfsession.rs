@@ -123,6 +123,16 @@ pub fn hardware_reset(error: &str) -> bool {
     RESET_CODES.iter().any(|c| error.contains(c))
 }
 
+/// What follows a hardware context reset at position `at`: a new session, or, at the end of
+/// the film (`ended`), the end of the playback: no new license for nothing to play.
+pub fn after_reset(ended: bool, at: f64) -> Outcome {
+    if ended {
+        Outcome::Ended("ended")
+    } else {
+        Outcome::Rebuild { at }
+    }
+}
+
 /// Finds a sleep of the computer: the time since start counts it, the awake time does not.
 pub struct SleepWatch {
     asleep_ms: u64,
@@ -307,6 +317,12 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(n, MAX_REBUILDS + 1);
         assert!(run_sessions(0.0, |_, _| Err(anyhow!("no"))).is_err());
+    }
+
+    #[test]
+    fn no_new_session_at_the_end_of_the_film() {
+        assert!(matches!(after_reset(true, 733.5), Outcome::Ended("ended")));
+        assert!(matches!(after_reset(false, 95.0), Outcome::Rebuild { at } if at == 95.0));
     }
 
     #[test]

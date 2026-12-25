@@ -8,7 +8,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
 | 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。根因是 `lockupViewModel`（lead 在 #784 留言）。第 96 列等本列 PASS | #784 | — |
-| 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | ready：coordinator 開 designer tab（決定 198，不佔 cargo 名額）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
+| 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |

@@ -45,6 +45,7 @@ pub const CODE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The CDP methods this program sends (REQ-DSN-030 (3), (4)).
 pub const ALLOWED_METHODS: &[&str] = &["Target.setDiscoverTargets", "Target.createTarget", "Target.closeTarget", "Browser.close"];
 /// Messages of this size or more are not read from the browser.
+#[cfg(unix)]
 const MAX_MESSAGE: usize = 16 << 20;
 
 // ---------------------------------------------------------------- PKCE and URLs

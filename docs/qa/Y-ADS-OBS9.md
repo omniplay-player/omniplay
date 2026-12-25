@@ -56,6 +56,40 @@
 
 長度 10 的值每次載入都不同，在頁面資料的長字串裡沒有找到。它的來源這次不能確認。
 
+## 第 2 輪（9338，未登入）
+
+- 瀏覽器：lead 開的 9338（全新設定檔，未登入），06:53～06:57。用完已歸還 lead。
+- 影片：`awUH8xkJlAw`、`hSf_sSSortI`、`ykSHce1y3xQ`、`xJZB4cPOQTw` 輪流載入，合計 20 次（上限）。
+- 20 次都沒有片頭廣告。問題 1～3 仍不能回答。
+
+### 第 1～4 項
+
+- 20 次的 S1 都用正片的 config。S1 的 config 等於 `videoPlaybackUstreamerConfig` 的 base64 解碼，20 次都相同。
+- S1 回應的 part 種類：19 次是 20、21、22、35、42、47、52、53、58（有正片的媒體），1 次沒有 part。20 次都沒有 part 57 與 part 67。
+- 20 次的頁面資料都沒有 `getAdBreakUrl`。第 1 輪（已登入）有 4 個。
+- PO token：S1 的子欄位 2 長度 20 次都是 10。
+
+### 載入開始到 S2 送出之間的請求
+
+S1 在 524～763 ms 送出。S2 在 779～7473 ms 送出。
+
+| 種類 | 路徑 | 出現的載入次數 |
+|---|---|---|
+| fetch | `www.youtube.com/api/stats/qoe` | 20 |
+| fetch | `*.googlevideo.com/videoplayback` | 20 |
+| fetch | `www.youtube.com/youtubei/v1/player` | 13 |
+| XHR | `googleads.g.doubleclick.net/pagead/id` | 9 |
+| XHR | `www.youtube.com/youtubei/v1/log_event` | 9 |
+| fetch | `www.youtube.com/youtubei/v1/att/log` | 9 |
+| fetch | `www.youtube.com/ptracking` | 9 |
+| XHR | `www.youtube.com/api/stats/playback` | 9 |
+| XHR | `www.youtube.com/api/stats/atr` | 9 |
+| XHR | `www.youtube.com/api/stats/watchtime` | 3 |
+| fetch | `www.gstatic.com` 與 `fonts.gstatic.com` 的圖示與動畫檔 | 1～5 |
+
+- 去掉查詢字串後前 8 碼是 `4fa8f0f1`（`getAdBreakUrl`）的請求：0 次。
+- S2 在 5 秒以後才送出的 9 次載入（`awUH8xkJlAw` 5 次、`hSf_sSSortI` 4 次），請求數是 20～23。S2 在 2 秒以內送出的 11 次，請求數是 3～13。
+
 ## 建議
 
 廣告的出現可能和帳號最近看過的廣告次數有關。重做時：

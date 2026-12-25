@@ -1076,6 +1076,8 @@ struct Reporting {
     started: bool,
     finished: bool,
     last: Option<(PlayState, u64)>,
+    /// The resume second the player seeks to after the first frame (None: the first position).
+    begin: Option<f64>,
 }
 
 /// How long `StatsReporter::finish` waits for the last requests.
@@ -1094,7 +1096,7 @@ impl StatsReporter {
         // No thread: the statistics are dropped, playback goes on.
         let (tx, done) = if spawned.is_ok() { (Some(tx), Some(done_rx)) } else { (None, None) };
         Arc::new(StatsReporter {
-            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None }),
+            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, begin: None }),
             tx: Mutex::new(tx),
             done: Mutex::new(done),
         })
@@ -1113,6 +1115,12 @@ impl StatsReporter {
         }
     }
 
+    /// The playback begins at `pos` seconds (a resumed video). The first snapshot is still at 0,
+    /// before the player seeks: no watch-time report is sent until the position gets to `pos`.
+    pub fn set_start(&self, pos: f64) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).begin = (pos > 0.0).then_some(pos);
+    }
+
     fn urls(&self, s: &Snapshot) -> Vec<String> {
         let Some(pos) = s.position_s else { return Vec::new() };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1129,7 +1137,8 @@ impl StatsReporter {
         let mut out = Vec::new();
         if st.last.is_none() {
             // The first position is where the playback begins (0, or the resume second).
-            st.stats.start_at(pos);
+            let begin = st.begin.unwrap_or(pos);
+            st.stats.start_at(begin);
         }
         if !st.started {
             st.started = true;
@@ -1832,11 +1841,32 @@ mod tests {
         f
     }
 
+    /// A reporter told to start at 120 s: the first snapshot is at 0; a state change there sends
+    /// nothing; after the seek the first report has `st=120`.
+    #[test]
+    fn reporter_resumed_at_120_sends_nothing_before_it() {
+        let e = env("resume");
+        let http = Arc::new(Fake::new(&player_json("OK", None, good_formats())));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let rep = StatsReporter::start(Stats::new(p.tracking.clone()), 600.0, http.clone(), p.client.clone(), capture);
+        rep.set_start(120.0);
+        rep.observe(snap(Some(0.0), false, false, 0));
+        rep.observe(snap(Some(0.0), true, false, 0));
+        rep.observe(snap(Some(0.0), false, false, 0));
+        rep.observe(snap(Some(120.0), true, false, 0));
+        rep.finish();
+        let watch: Vec<String> = stat_urls(&http).into_iter().filter(|u| u.contains("/watchtime?")).collect();
+        assert_eq!(watch.len(), 1, "{watch:?}");
+        assert_eq!(param(&watch[0], "st").as_deref(), Some("120.000"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
     #[test]
     fn dead_cookie_is_not_used_for_playback() {
         let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let text = "SAPISID=a; __Secure-3PAPISID=b";
-        let f = cookie_file("dead", text);
+        // The file ends with a newline; browse marks the trimmed text (`RealYt::cookie_text`).
+        let f = cookie_file("dead", &format!("{text}\n"));
         crate::youtube_login::mark_dead(text);
         let dead = load_cookies_or_anon(&f);
         // A new cookie text (a new login) is used again.
@@ -1845,6 +1875,7 @@ mod tests {
         crate::youtube_login::clear_dead();
         assert!(dead.is_empty());
         assert_eq!(fresh.len(), 2);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
     #[test]

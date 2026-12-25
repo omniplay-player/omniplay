@@ -141,7 +141,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p170 | swe-439 | DEF-WINDOW-FS-SIZE | #909 | — | 開工中（cargo，基底 origin/UX-CSD-TITLEBAR 3fe2ba6f＋合併 origin/main；PR 加 merge:hold 等 #900） | 2cbbe160-fa5b-4453-afe1-54434c7507bb |
 | 本機 | w1A:p181 | design-440 | Y-BROWSE-PAGEKEYS | #893 | — | 開工中（design，cargo，基底 origin/main） | bd4f53da-5048-4546-8ce7-8c0dba225858 |
 | 本機 | w1A:p184 | design-431 | UX-CSD-TITLEBAR | #898 | #900 | browse.rs 內容衝突，--resume 合併 main（merge:hold 已拿掉；舊 head 3fe2ba6f） | 9576f64b-44a6-420b-86c0-77773d3db4ce |
-| 本機 | w1A:p187 | swe-442 | TD-NFLEASE-RETURN-CHECK | #913 | — | 開工中（py，只改 tools/nflease.py，基底 origin/main） | b49433dd-da5b-4393-893d-b9edd0f6b4df |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

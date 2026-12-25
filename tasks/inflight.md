@@ -27,7 +27,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
-| 本機 | w1A:p11E | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | review FAIL（usage.md 1.3 節、決定 206 的 PR 留言），platform 退回（--resume）修正中 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | FAIL 已修（head c22de49e，usage.md 1.3 節；PR 內文寫明 release.py 不再裝桌面項目，改由 TD-LINUX-DESKTOP，決定 206），待 platform 重審 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review PASS，已交 platform-merge 合併 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已合併 | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |

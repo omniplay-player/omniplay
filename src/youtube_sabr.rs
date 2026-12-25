@@ -117,7 +117,7 @@ pub mod part {
     pub const FORMAT_INITIALIZATION_METADATA: u32 = 42;
     pub const SABR_REDIRECT: u32 = 43;
     pub const SABR_ERROR: u32 = 44;
-    /// GV `ump_part_id.proto:26`. Only logged ([`super::reload_log`]).
+    /// GV `ump_part_id.proto:26`: the client must ask for the `player` response again (decision 226).
     pub const RELOAD_PLAYER_RESPONSE: u32 = 46;
     /// GV `protos/video_streaming/ump_part_id.proto:37`.
     pub const SABR_CONTEXT_UPDATE: u32 = 57;
@@ -845,6 +845,16 @@ pub struct AdCuepoint {
     pub duration_ms: i64,
 }
 
+/// The token of a `RELOAD_PLAYER_RESPONSE` part. `Debug` shows its length only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReloadToken(pub String);
+
+impl fmt::Debug for ReloadToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
 /// A decoded UMP part.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -867,9 +877,9 @@ pub enum Event {
     CuepointList(Vec<AdCuepoint>),
     SabrContextUpdate(SabrContextUpdate),
     SabrContextSendingPolicy(SabrContextSendingPolicy),
-    /// `RELOAD_PLAYER_RESPONSE`: the log line with the fields of the part, no content. Nothing
-    /// is done with it (decision 223).
-    ReloadPlayerResponse(String),
+    /// `RELOAD_PLAYER_RESPONSE`: the log line with the fields of the part (no content), and the
+    /// token of field 1.1 for the new `player` request (decision 226). None: no usable token.
+    ReloadPlayerResponse { line: String, token: Option<ReloadToken> },
     /// A part type that this module does not decode. Only the type and the
     /// size are kept.
     Skipped {
@@ -979,7 +989,7 @@ impl ResponseReader {
             part::RELOAD_PLAYER_RESPONSE => {
                 let line = reload_log(&p.data);
                 eprintln!("{line}");
-                Event::ReloadPlayerResponse(line)
+                Event::ReloadPlayerResponse { line, token: reload_token(&p.data) }
             }
             kind => {
                 let name = if kind == part::SNACKBAR_MESSAGE { " SNACKBAR_MESSAGE" } else { "" };
@@ -1056,6 +1066,15 @@ fn reload_log(data: &[u8]) -> String {
         }
     }
     format!("sabr reload_player_response fields={} detail={}", nums.join(","), detail.join(","))
+}
+
+/// Field 1.1 (`ReloadPlaybackParams.token`) of a `RELOAD_PLAYER_RESPONSE` part.
+fn reload_token(data: &[u8]) -> Option<ReloadToken> {
+    fn field1(b: &[u8]) -> Option<&[u8]> {
+        wire_fields(b)?.into_iter().find(|(n, t, _)| (*n, *t) == (1, "bytes")).map(|(_, _, v)| v)
+    }
+    let token = std::str::from_utf8(field1(field1(data)?)?).ok()?;
+    (!token.is_empty()).then(|| ReloadToken(token.to_string()))
 }
 
 fn cuepoints(l: &CuepointList) -> Result<Vec<AdCuepoint>> {
@@ -1390,10 +1409,13 @@ mod tests {
         for chunk in [1, d.len()] {
             let ev = parse_in_chunks(&d, chunk).unwrap();
             let line = "sabr reload_player_response fields=1,1.1,2,3,4 detail=1:bytes:24,1.1:bytes:22,2:varint:2,3:bytes:14,4:fixed32:4";
-            assert_eq!(ev, [Event::ReloadPlayerResponse(line.into()), Event::Skipped { kind: 47, size: 1 }]);
+            assert_eq!(ev, [Event::ReloadPlayerResponse { line: line.into(), token: Some(ReloadToken("synthetic-reload-token".into())) }, Event::Skipped { kind: 47, size: 1 }]);
             assert!(!format!("{ev:?}").contains("synthetic"));
         }
         // An empty part and bytes that are no message are not an error either.
+        for no_token in [&b""[..], b"\x0a\x7fsecret", b"\x0a\x00", b"\x10\x01", b"\x0a\x02\x0a\x00"] {
+            assert_eq!(reload_token(no_token), None);
+        }
         assert_eq!(reload_log(&[]), "sabr reload_player_response fields= detail=");
         assert_eq!(reload_log(b"\x0a\x7fsecret"), "sabr reload_player_response fields=? (not a message, 8 bytes)");
     }

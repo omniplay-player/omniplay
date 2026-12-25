@@ -63,6 +63,16 @@ fn watch_ad_stage(poll: Duration, error: impl Fn() -> Option<String>, alive: imp
     }
 }
 
+/// The message of a failed stage: an ad stage shows `ADS_MSG`, never the network hint (decision
+/// 226). The real reason goes to the log.
+fn stage_error(is_ad: bool, text: String) -> String {
+    if !is_ad {
+        return text;
+    }
+    eprintln!("[yt-play] ad stage error: {text}");
+    youtube_play::ADS_MSG.into()
+}
+
 /// One stage of the playback: a pre-roll ad, or the video.
 enum Stage {
     Ad(AdStage),
@@ -107,7 +117,7 @@ fn stage_config() -> ui::Config {
 impl StageCtx {
     fn start_next(&self) -> std::result::Result<Session, String> {
         if self.ad_failed.load(Ordering::SeqCst) {
-            return Err("an ad failed".into());
+            return Err(youtube_play::ADS_MSG.into());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let stage = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front().ok_or("no stage left")?;
@@ -127,7 +137,7 @@ impl StageCtx {
         };
         let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
         let (engine, view) = Engine::start(Options { limit_secs, no_audio, inject_decode_err: Vec::new(), content: source })
-            .map_err(|e| omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。"))?;
+            .map_err(|e| stage_error(ad_stage.is_some(), omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")))?;
         let gap = self.t_end.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis());
         eprintln!("[yt-play] stage {name} engine started in {} ms, {} ms after the last stage's engine finished", t0.elapsed().as_millis(), gap.map_or("-".into(), |g| g.to_string()));
         if ad_stage.is_none()
@@ -150,7 +160,7 @@ impl StageCtx {
                     |e| {
                         eprintln!("[yt-play] stage {name} failed: {e}: stop (REQ-YT-084)");
                         failed.store(true, Ordering::SeqCst);
-                        at_deadline(Some(e), &paused, || stopper.stop());
+                        at_deadline(Some(youtube_play::ADS_MSG.into()), &paused, || stopper.stop());
                     },
                 );
             });
@@ -267,7 +277,7 @@ pub fn run(args: &[String]) -> Result<()> {
         print!("{report}");
         eprintln!("[yt-play] engine finished via={via}");
         st.stage_over(via, report.error.as_deref());
-        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone();
+        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone().map(|e| stage_error(st.in_ad.load(Ordering::SeqCst), e));
     });
     let next = stages.clone();
     let retry = Retry {
@@ -329,6 +339,13 @@ mod tests {
         assert!(stopped.get());
         let e = run_result(None, paused.lock().unwrap().take()).unwrap_err();
         assert!(format!("{e:#}").contains("網路中斷"), "{e:#}");
+    }
+
+    #[test]
+    fn a_failed_ad_stage_shows_the_ad_message_and_not_the_network_hint() {
+        let hint = "無法開始下載影片。請檢查網路後重新播放。";
+        assert_eq!(stage_error(true, hint.into()), youtube_play::ADS_MSG);
+        assert_eq!(stage_error(false, hint.into()), hint);
     }
 
     #[test]

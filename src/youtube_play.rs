@@ -11,6 +11,8 @@
 //! 5. `adPlacements` with a real or unknown ad item: stop before any SABR request (REQ-YT-028, until Y-ADS-PLAY).
 //!    With `OMNIPLAY_YT_ADS=1` and pre-roll ads: one more `player` request for each ad, for its
 //!    audio format (decision 221). A failure stops.
+//!    When the media server asks for a new `player` response (`RELOAD_PLAYER_RESPONSE`), the
+//!    `Reload` of the playback repeats steps 4 to 6 with its token (decision 226).
 //! 6. Pick the formats ([`select_formats`]) and transform `n` in `serverAbrStreamingUrl`.
 //!
 //! The SABR loop (media plane) is [`crate::youtube_media`]. [`open`] joins both into an engine
@@ -35,8 +37,8 @@ use crate::playreport::Snapshot;
 use crate::seek_index::url_for_log;
 use crate::youtube_bg::{self, Cookie};
 use crate::youtube_jsc::{self, Solver};
-use crate::youtube_media::{SabrConfig, SabrMedia};
-use crate::youtube_sabr::{ClientInfo, FormatId};
+use crate::youtube_media::{Reloaded, SabrConfig, SabrMedia};
+use crate::youtube_sabr::{ClientInfo, FormatId, ReloadToken};
 
 /// Text for `adPlacements` with a real or unknown ad (REQ-YT-028). A forecast only plays.
 pub const ADS_MSG: &str = "這部影片有廣告，播放器還不支援廣告";
@@ -553,6 +555,9 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
                 return Err(Error::Ads);
             }
             ads = pl.preroll;
+            for (i, names) in pl.without_video.iter().enumerate() {
+                log(&format!("ad{} player request not sent: the item has no video id ({names})", ads.len() + i + 1));
+            }
         }
     }
     let sd = v.get("streamingData").filter(|s| s.is_object()).ok_or(Error::Protocol("streamingData"))?;
@@ -698,6 +703,17 @@ pub struct Prepared {
     pub caption_tracks: Vec<crate::youtube_subs::Track>,
     /// The quality cap of this playback (the setting, or the default).
     pub max_height: u32,
+    /// For a new `player` request (decision 226). None without [`Config::ads`].
+    reload: Option<ReloadSeed>,
+}
+
+/// What the first `player` request was made of. No `Debug` on purpose: it holds the cookies and
+/// the PO token.
+struct ReloadSeed {
+    bg: youtube_bg::PoTokens,
+    cookies: Vec<Cookie>,
+    body: Value,
+    sts: Option<u32>,
 }
 
 impl fmt::Debug for Prepared {
@@ -764,9 +780,9 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let sts = Solver::signature_timestamp(&src);
     drop(src);
 
-    let body = player_body(&bg.innertube_context, video_id, &po_token, sts).to_string();
+    let body = player_body(&bg.innertube_context, video_id, &po_token, sts);
     let headers = client.headers(PLAYER_URL, true, now_s());
-    let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body))?;
+    let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body.to_string()))?;
     let lo = serde_json::from_str::<Value>(&resp).ok().and_then(|v| crate::youtube_catalog::logged_out(&v)).map_or("none".to_string(), |b| b.to_string());
     log(&format!("player response len={} loggedOut={lo}", resp.len()));
     let mut info = parse_player_ads(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT), log, cfg.ads)?;
@@ -777,7 +793,6 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         log(&format!("ads stop: {why}"));
         return Err(Error::Ads);
     }
-    drop(cookies);
     let (v, a) = (&info.selection.video, &info.selection.audio);
     log(&format!("selected video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, a.itag, a.codec));
 
@@ -796,21 +811,25 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         ads: info.ads,
         caption_tracks: crate::youtube_subs::parse_tracks(&resp),
         max_height: cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT),
+        reload: cfg.ads.then_some(ReloadSeed { bg, cookies, body, sts }),
     })
 }
 
-/// One `player` request for each pre-roll ad (`externalVideoId`), with the same client as the
+/// One `player` request for each pre-roll ad without a format yet (`externalVideoId`), with the same client as the
 /// video's (decision 221). Only the audio format is read from `streamingData.adaptiveFormats`.
 /// The PO token is bound to a video id, so the helper runs once more for the ads' ids. The text
 /// of an error is for the log: no URL, cookie or token.
 fn fetch_ad_formats(cfg: &Config, cookies: &[Cookie], client: &Client, context: &Value, sts: Option<u32>, ads: &mut [crate::youtube_ads::Ad]) -> Result<(), String> {
-    let ids: Vec<String> = ads.iter().map(|a| a.video_id.clone()).collect();
+    let ids: Vec<String> = ads.iter().filter(|a| a.audio.is_empty()).map(|a| a.video_id.clone()).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
     if !ids.iter().all(|id| valid_video_id(id)) {
         return Err("an ad has no usable video id".into());
     }
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let bg = youtube_bg::fetch_with(&cfg.bg, cookies, &ids).map_err(|e| format!("helper for the ads: {e}"))?;
-    for (i, ad) in ads.iter_mut().enumerate() {
+    for (i, ad) in ads.iter_mut().enumerate().filter(|(_, a)| a.audio.is_empty()) {
         let n = i + 1;
         let po_token = bg.token_for(&ad.video_id).ok_or_else(|| format!("ad{n}: no PO token"))?;
         let body = player_body(context, &ad.video_id, po_token, sts).to_string();
@@ -825,6 +844,74 @@ fn fetch_ad_formats(cfg: &Config, cookies: &[Cookie], client: &Client, context: 
         }
     }
     Ok(())
+}
+
+fn copy_bg(c: &youtube_bg::Config) -> youtube_bg::Config {
+    youtube_bg::Config { program: c.program.clone(), args: c.args.clone(), timeout: c.timeout, kill_grace: c.kill_grace, log: c.log }
+}
+
+/// Repeats the `player` request of a playback for `RELOAD_PLAYER_RESPONSE` (decision 226).
+struct Reload {
+    seed: ReloadSeed,
+    bg: youtube_bg::Config,
+    http: Arc<dyn Http + Send + Sync>,
+    cache_dir: PathBuf,
+    max_height: u32,
+    client: Client,
+    log: fn(&str),
+    /// The SABR URL used now (to log whether it changed) and the ads used now.
+    url: String,
+    ads: Vec<crate::youtube_ads::Ad>,
+    run: Option<Arc<crate::youtube_ads::AdRun>>,
+}
+
+impl Reload {
+    /// The first `player` request again with the token, then the same steps as [`prepare`].
+    /// Logs numbers and the status only: no token, URL or configuration.
+    fn run(&mut self, n: u32, token: &ReloadToken) -> Result<Reloaded, Error> {
+        let log = self.log;
+        log(&format!("reload n={n} token_len={}", token.0.len()));
+        let mut body = self.seed.body.clone();
+        body["playbackContext"]["reloadPlaybackContext"] = json!({ "reloadPlaybackParams": { "token": token.0 } });
+        let headers = self.client.headers(PLAYER_URL, true, now_s());
+        let resp = self.http.request("POST", PLAYER_URL, &headers, Some(&body.to_string()))?;
+        let v: Value = serde_json::from_str(&resp).map_err(|_| Error::Protocol("player response"))?;
+        let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("none");
+        let placements = v.get("adPlacements").and_then(Value::as_array).map_or(0, Vec::len);
+        log(&format!("reload n={n} playabilityStatus={status} adPlacements={placements}"));
+        let mut info = parse_player_ads(&resp, self.max_height, log, true)?;
+        for ad in &mut info.ads {
+            if let Some(old) = self.ads.iter().find(|o| o.video_id == ad.video_id) {
+                ad.audio = old.audio.clone();
+            }
+        }
+        // `fetch_ad_formats` reads `bg`, `http` and `log` only.
+        let cfg = Config { bg: copy_bg(&self.bg), http: &*self.http, cookies_file: PathBuf::new(), cache_dir: self.cache_dir.clone(), max_height: Some(self.max_height), ads: true, log };
+        let seed = &self.seed;
+        if let Err(why) = fetch_ad_formats(&cfg, &seed.cookies, &self.client, &seed.bg.innertube_context, seed.sts, &mut info.ads) {
+            log(&format!("ads stop: {why}"));
+            return Err(Error::Ads);
+        }
+        // From the cache; the solver of `prepare` (a child process) is not kept for this.
+        let src = load_base_js(&*self.http, &self.client, &seed.bg, &self.cache_dir, log)?;
+        let solver = Solver::from_base_js_cached(&src, &self.cache_dir)?;
+        let url = transform_n(&info.sabr_url, |x| solver.n(x))?;
+        log(&format!("reload n={n} url_changed={}", if url == self.url { "no" } else { "yes" }));
+        if let Some(run) = &self.run
+            && !run.replace(info.ads.clone())
+        {
+            log(&format!("ads stop: the new response has other ads ({}) than the ones that play ({})", info.ads.len(), self.ads.len()));
+            return Err(Error::Ads);
+        }
+        self.url = url.clone();
+        self.ads = info.ads;
+        Ok(Reloaded {
+            headers: self.client.headers(&url, false, now_s()),
+            url,
+            ustreamer_config: info.ustreamer_config,
+            ads: self.ads.iter().map(|a| (a.video_id.clone(), a.audio.clone())).collect(),
+        })
+    }
 }
 
 /// The AAC 140 format of an ad's `player` response.
@@ -1074,9 +1161,9 @@ pub struct Opened {
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
 /// before any SABR request (REQ-YT-028). `stats_http` sends the statistics requests on a
-/// thread of its own.
+/// thread of its own, and a repeated `player` request ([`Reload`]).
 pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>) -> Result<Opened, Error> {
-    let p = prepare(cfg, video_id)?;
+    let mut p = prepare(cfg, video_id)?;
     let media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
     // Before any track loads, so before the first request.
     media.set_ad_audio(p.ads.iter().flat_map(|a| a.audio.clone()).collect());
@@ -1103,6 +1190,10 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
         let sender = crate::youtube_ads::PingSender::start(stats_http.clone(), p.client.clone(), cfg.log);
         Arc::new(crate::youtube_ads::AdRun::new(p.ads.clone(), &random_cpn(), sender, cfg.log))
     });
+    if let Some(seed) = p.reload.take() {
+        let mut r = Reload { seed, bg: copy_bg(&cfg.bg), http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), run: run.clone() };
+        media.set_reloader(Box::new(move |n, token| r.run(n, token)));
+    }
     let reporter = StatsReporter::start(Stats::new(p.tracking.clone()), p.length_s, stats_http, p.client.clone(), cfg.log);
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
     Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, media: Arc::new(media) })
@@ -1251,13 +1342,15 @@ mod tests {
         player: String,
         /// Answer of the `player` request of an ad (any video id but [`ID`]). None: HTTP 500.
         ad_player: Option<String>,
+        /// Answers of the 2nd, 3rd, ... `player` request of [`ID`]; `player` when there is none.
+        reloaded: Mutex<std::collections::VecDeque<String>>,
         recs: Mutex<Vec<Rec>>,
         base_js_downloads: Mutex<u32>,
     }
 
     impl Fake {
         fn new(player: &str) -> Fake {
-            Fake { player: player.to_string(), ad_player: Some(ad_player_json()), recs: Mutex::new(Vec::new()), base_js_downloads: Mutex::new(0) }
+            Fake { player: player.to_string(), ad_player: Some(ad_player_json()), reloaded: Mutex::default(), recs: Mutex::new(Vec::new()), base_js_downloads: Mutex::new(0) }
         }
         fn recs(&self) -> Vec<Rec> {
             self.recs.lock().unwrap().clone()
@@ -1272,7 +1365,8 @@ mod tests {
                 Ok(BASE_JS.to_string())
             } else if url.contains("/youtubei/v1/player") {
                 let id = body.and_then(|b| serde_json::from_str::<Value>(b).ok()).and_then(|v| v["videoId"].as_str().map(str::to_string));
-                if id.as_deref() == Some(ID) { Ok(self.player.clone()) } else { self.ad_player.clone().ok_or_else(|| Error::Http("HTTP 500".into())) }
+                let again = body.is_some_and(|b| b.contains("reloadPlaybackContext"));
+                if id.as_deref() == Some(ID) { Ok(again.then(|| self.reloaded.lock().unwrap().pop_front()).flatten().unwrap_or_else(|| self.player.clone())) } else { self.ad_player.clone().ok_or_else(|| Error::Http("HTTP 500".into())) }
             } else if url.contains("/api/stats/") {
                 Ok(String::new())
             } else {
@@ -1337,6 +1431,124 @@ mod tests {
         opened.media.close_all();
         no_secret_in_log();
         let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    const RELOAD_TOKEN: &str = "FAKEreloadTOKEN-9c41";
+
+    /// The bodies of the `player` requests for the video itself.
+    fn video_players(http: &Fake) -> Vec<Value> {
+        let bodies = http.recs().into_iter().filter(|r| r.url.contains("/youtubei/v1/player")).map(|r| serde_json::from_str::<Value>(&r.body.unwrap()).unwrap());
+        bodies.filter(|b| b["videoId"] == ID).collect()
+    }
+
+    fn load_error(url: &str) -> String {
+        let e = crate::nfsource::provider_of(url).unwrap().load().unwrap_err();
+        crate::engine::start_error_text(&e, "network hint")
+    }
+
+    /// Decision 226: part 46 in an ad stage sends the `player` request again, the same body plus
+    /// the token of field 1.1; the stage goes on with the new URL, configuration and ads.
+    #[test]
+    fn part_46_sends_player_again_and_the_stage_goes_on_with_the_new_url() {
+        use crate::youtube_media::tests::{Fake as Sabr, Prog, serve};
+        let prog = |id: &str, itags: [i32; 2]| Prog { video_id: id.into(), itags, count: 3, fim: true, corrupt_init: false, silent: false };
+        let (old_url, old_seen) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
+        // The new response: ad 1 is another one, ad 2 the same.
+        let (new_url, new_seen) = serve(Sabr { progs: vec![prog("adCCCCCCCC3", [135, 140])], ..Sabr::default() });
+        let e = env("reload");
+        let fake = Fake::new(&two_ads_player(&old_url));
+        let mut second: Value = serde_json::from_str(&two_ads_player(&new_url).replace("adAAAAAAAA1", "adCCCCCCCC3")).unwrap();
+        second["playerConfig"]["mediaCommonConfig"]["mediaUstreamerRequestConfig"]["videoPlaybackUstreamerConfig"] = json!("CQkJ");
+        fake.reloaded.lock().unwrap().push_back(second.to_string());
+        let http = Arc::new(fake);
+        let mut c = ad_cfg(&e, &http);
+        // The helper gives a PO token for the new ad too.
+        let script = PathBuf::from(&c.bg.args[0]);
+        let third = std::fs::read_to_string(e.dir.join("ads.json")).unwrap().replace("adAAAAAAAA1", "adCCCCCCCC3");
+        let mut only: Value = serde_json::from_str(&third).unwrap();
+        only["po_tokens"].as_array_mut().unwrap().truncate(1);
+        std::fs::write(e.dir.join("third.json"), only.to_string()).unwrap();
+        let text = std::fs::read_to_string(&script).unwrap().replace("case $line in ", &format!("case $line in *adCCCCCCCC3*) cat '{}' ;; ", e.dir.join("third.json").display()));
+        std::fs::write(&script, text).unwrap();
+        c.bg.args = vec![script.to_string_lossy().into_owned()];
+        let opened = open(&c, ID, http.clone()).unwrap();
+        let load = |u: &str| crate::nfsource::provider_of(u).unwrap().load().unwrap();
+        load(&opened.stages[0].source.video.url);
+        load(&opened.stages[0].source.audio[0].track.url);
+
+        let players = video_players(&http);
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[1]["playbackContext"]["reloadPlaybackContext"], json!({"reloadPlaybackParams": {"token": RELOAD_TOKEN}}));
+        let mut same = players[1].clone();
+        same["playbackContext"].as_object_mut().unwrap().remove("reloadPlaybackContext");
+        assert_eq!(same, players[0], "only the token is new");
+        assert_eq!(old_seen.lock().unwrap().len(), 1, "the old URL is not used again");
+        let seen = new_seen.lock().unwrap().clone();
+        assert!(!seen.is_empty() && seen.iter().all(|r| r.ustreamer.as_deref() == Some(&[9, 9, 9][..]) && r.audio_ids.len() == 2));
+        {
+            let log = LOG.lock().unwrap();
+            assert!(log.iter().any(|l| l == &format!("reload n=1 token_len={}", RELOAD_TOKEN.len())));
+            assert!(log.iter().any(|l| l == "reload n=1 playabilityStatus=OK adPlacements=2"));
+            assert!(log.iter().any(|l| l == "reload n=1 url_changed=yes"));
+            assert!(!log.iter().any(|l| l.contains(RELOAD_TOKEN) || l.contains("CQkJ")));
+        }
+        opened.media.close_all();
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// The 3rd part 46 of a load ends the ad stage with `ADS_MSG`: 3 `player` requests in all, and
+    /// the video does not play.
+    #[test]
+    fn a_third_part_46_fails_the_ad_stage() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        let (url, seen) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
+        let e = env("reload3");
+        let http = Arc::new(Fake::new(&two_ads_player(&url)));
+        let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+        assert_eq!(load_error(&opened.stages[0].source.video.url), ADS_MSG);
+        assert_eq!(video_players(&http).len(), 3);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(load_error(&opened.source.video.url), ADS_MSG);
+        opened.media.close_all();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// New ads that do not fit the stages stop the play: no ad is left out.
+    #[test]
+    fn a_new_response_with_fewer_ads_stops() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        let (url, _) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
+        for (i, ads) in [None, Some(json!([ad_item("adAAAAAAAA1", None)]))].into_iter().enumerate() {
+            let e = env(&format!("reloadfew{i}"));
+            let fake = Fake::new(&two_ads_player(&url));
+            fake.reloaded.lock().unwrap().push_back(player_json("OK", ads, good_formats()));
+            let http = Arc::new(fake);
+            let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+            assert_eq!(load_error(&opened.stages[0].source.video.url), ADS_MSG, "case {i}");
+            assert_eq!(video_players(&http).len(), 2);
+            opened.media.close_all();
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+    }
+
+    /// Without `OMNIPLAY_YT_ADS` part 46 is only logged: 1 `player` request, the same transport
+    /// error as before. With it, the video stage reloads, and fails with a transport error.
+    #[test]
+    fn part_46_without_the_ad_switch_sends_no_new_player_request() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        for (ads, players, requests) in [(false, 1, 5), (true, 3, 3)] {
+            let (url, seen) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
+            let e = env(&format!("reloadoff{ads}"));
+            let mut v: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
+            v["streamingData"]["serverAbrStreamingUrl"] = json!(url);
+            let http = Arc::new(Fake::new(&v.to_string()));
+            let opened = open(&Config { ads, ..cfg(&e, &http, "ok") }, ID, http.clone()).unwrap();
+            assert_eq!(load_error(&opened.source.video.url), "network hint");
+            assert_eq!((video_players(&http).len(), seen.lock().unwrap().len()), (players, requests));
+            opened.media.close_all();
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
     }
 
     /// A failed `player` request of an ad, or one without AAC 140, stops: no SABR request, the
@@ -1789,6 +2001,7 @@ mod tests {
             ads: Vec::new(),
             caption_tracks: Vec::new(),
             max_height: 1080,
+            reload: None,
         };
         let all = format!("{p:?} {client:?} {cookies:?}");
         for s in [FAKE_COOKIE, FAKE_SAPISID, FAKE_TOKEN, FAKE_VISITOR, "SECRETSIG"] {

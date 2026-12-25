@@ -114,6 +114,13 @@ REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，i
 |---|---|---|---|
 | REQ-PLAY-070 | 播放器支援下表的快捷鍵。 | 執行 `nfview test-play`，每個按鍵按 3 次。每次結果和表中動作相同。左方向鍵與右方向鍵屬於跳轉，在 G6 驗收。 | G5 |
 | REQ-PLAY-071 | 選單開啟時，方向鍵與空白鍵只操作選單，不操作播放。 | 打開字幕選單，按上、下方向鍵與空白鍵。播放狀態、時間與音量不變。 | G5 |
+| REQ-PLAY-072 | 快捷鍵對齊 YouTube 網頁版的常用按鍵（使用者需求，lead `wt/lead-build/y-hotkeys.md`，Y-HOTKEYS）。播放器是 3 個服務共用的，下表標「Y-HOTKEYS」的按鍵，Netflix、Disney+、YouTube 一起生效，按鍵表只有 1 份。和 REQ-PLAY-070 衝突時，以 REQ-PLAY-070 為準。所以左、右方向鍵維持 10 秒，和 `J`、`L` 相同，不改成 5 秒。`0`～`9`：跳到片長的 0%～90%。`Home`：跳到開頭。`End`：跳到結尾，之後照各服務播完的規則（REQ-PLAY-014、REQ-YT-092）。跳轉照 REQ-PLAY-020～024 的上限。選單開啟時照 REQ-PLAY-071，按鍵只操作選單。文字輸入框有焦點時，按鍵是打字，不操作播放。按鍵說明（控制列按鈕的提示）與 `docs/usage.md` 第 6 節的快捷鍵表一起更新。 | 執行 `tools/headless.sh ./target/release/omniplay test-play 60`，設 `NFVIEW_UI_LAYOUT=1`，用 `NFVIEW_UI_SCRIPT` 送按鍵。(1) `J`、`L`、左方向鍵、右方向鍵各按 3 次：每次控制列時間減少或增加 10 秒，誤差小於 2 秒，`resume_ms` 符合條目格式的上限。(2) `0`、`5`、`9` 各按 1 次：控制列時間是片長的 0%、50%、90%，誤差小於 2 秒。(3) `Home`：時間是 0:00。`End`：結果和 REQ-PLAY-014 相同。(4) 開字幕選單，按 `5`：播放位置不變。(5) review 檢查：`docs/usage.md` 第 6 節的表和本文件的按鍵表相同。 | Y-HOTKEYS |
+| REQ-PLAY-073 | 逐格（lead `wt/lead-build/y-hotkeys.md` 第 2 點）。暫停時，`.` 往後 1 格，`,` 往前 1 格。播放中按下不做事。加密的內容照樣走 CDM 的 `DecryptAndDecodeFrame`，不改用別的解碼路徑（硬界線）。往前 1 格要從前面的關鍵格重新解碼，時間照跳轉的上限。做不到逐格時（例如服務送的串流不能解出單格），按鍵不做事，log 印 1 行 `[ui] frame step unavailable reason=<原因>`。逐格後保持暫停，聲音不出聲。log 印 `[ui] frame step dir=<next 或 prev> pts=<毫秒>`。 | 執行 `tools/headless.sh ./target/release/omniplay test-play 60`，設 `NFVIEW_UI_LAYOUT=1`，用 `NFVIEW_UI_SCRIPT` 送按鍵。(1) 暫停後按 `.` 5 次：每次 `pts` 增加 1 格的長度（Sintel 是 24 fps，約 41.7 ms，誤差 ≤ 1 ms），畫面更新，仍是暫停。(2) 按 `,` 5 次：每次 `pts` 減少 1 格，判定值符合條目格式的上限。(3) 播放中按 `.`：沒有 `frame step` 行，播放照常。(4) 逐格後每一行 `[audio] stats` 的 `frames=0`，或 `rms_out` ≤ -90 dBFS。(5) `cargo test` 用不能逐格的假解碼器：log 有 `frame step unavailable`，畫面與位置不變。(6) qa 用 Netflix 實測 1 次 (1)（租約內，加密內容）：`pts` 每次增加 1 格，log 沒有改用其他解碼路徑的紀錄。 | Y-HOTKEYS |
+| REQ-PLAY-074 | 播放速度的快捷鍵。`Shift`+`,`（`<`）減 1 級，`Shift`+`.`（`>`）加 1 級。級距照各服務的速度清單：Netflix 與 Disney+ 照 REQ-UX-025 的 0.5、0.75、1、1.25、1.5 倍。YouTube 照網頁版 0.25～2 倍，每級 0.25，共 8 級 [sa 預設，待 lead 確認]。到最小或最大時再按不變。改速度時，畫面中央顯示目前的倍數 1 秒 [sa 預設，待 lead 確認]。速度選單（`S`）的反白跟著改變。音高與同步照 REQ-UX-025。下一次播放回到 1 倍。 | 執行 `tools/headless.sh ./target/release/omniplay test-play 60`，設 `NFVIEW_UI_LAYOUT=1`，用 `NFVIEW_UI_SCRIPT` 送按鍵。(1) 從 1 倍按 `>` 2 次：1.25、1.5。再按 1 次：仍是 1.5。按 `<` 5 次：1.25、1、0.75、0.5、0.5。log 的播放速度每次和預期相同。(2) 每次改速度，畫面中央有倍數的文字，1 秒後消失。(3) `cargo test` 用 YouTube 的假播放：速度清單是 0.25～2 共 8 級，從 1 倍按 `>` 4 次是 2 倍。(4) 同步誤差小於 50 ms（REQ-UX-025）。 | Y-HOTKEYS |
+| REQ-PLAY-075 | YouTube 專用的按鍵（lead `wt/lead-build/y-hotkeys.md` 第 1 點）。`Shift`+`N`：下一部。在播放清單裡是清單的下一部（REQ-YT-092），不在清單裡是推薦清單的第 1 部（REQ-YT-046）。`Shift`+`P`：上一部，只在播放清單裡、而且不是第 1 部時有效，其他情況不做事。Netflix 與 Disney+ 按 `Shift`+`N`、`Shift`+`P` 不做事，下一集照現有的 `N`（REQ-UX-031、032）。子母畫面（`I`）不做。`Esc` 照 REQ-YT-121，YouTube 播放時只退出全螢幕或關選單。 | `cargo test` 用假的 YouTube 播放：(1) 不在清單裡按 `Shift`+`N`：開始播推薦清單的第 1 部。(2) 播放清單的第 2 部按 `Shift`+`N`：第 3 部。按 `Shift`+`P`：第 1 部。在第 1 部按 `Shift`+`P`：不變。(3) 不在清單裡按 `Shift`+`P`：不變。(4) 用 Netflix 的假資料按 `Shift`+`N`：沒有換集，播放照常。 | Y-HOTKEYS |
+| REQ-PLAY-076 | 廣告期間的按鍵照 REQ-YT-070、081（lead `wt/lead-build/y-hotkeys.md` 第 3 點）。不作用：跳轉（`J`、`L`、左右方向鍵）、`0`～`9`、`Home`、`End`、速度（`<`、`>`、`S`）、逐格、`Shift`+`N`、`Shift`+`P`。可以用：暫停（空白鍵、`K`）、音量（上下方向鍵、`M`）、全螢幕（`F`、`Esc` 退出）、略過（服務允許時，REQ-YT-081），與結束播放（`Q`、`Backspace`、「返回」，REQ-YT-121）[sa 預設，待 lead 確認]。 | `cargo test` 用 1 則廣告的假資料，廣告期間每個按鍵各按 1 次：不作用的按鍵，播放位置、速度與影片 id 都不變。可以用的按鍵照常作用。按 `Q`：回到開始播放前的頁。 | Y-HOTKEYS |
+| REQ-PLAY-077 | 選做，不擋 Done：(a) `+`、`-` 調字幕大小，級數與大小由 design 定。(b) `?` 顯示快捷鍵說明，內容和按鍵表相同，再按 `?` 或 `Esc` 關閉。版面由 design 寫在 `docs/design/Y-HOTKEYS.md`。 | 有做時：(a) 按 `+` 2 次，字幕變大 2 級，按 `-` 2 次回原大小。(b) 按 `?`：截圖有快捷鍵說明，項目和按鍵表相同。再按 `?`：關閉。 | Y-HOTKEYS |
+| REQ-PLAY-078 | 選片畫面的按鍵，YouTube 的頁和 Netflix 一致（lead `wt/lead-build/y-hotkeys.md`）：`/` 開啟搜尋（REQ-UX-002）。方向鍵移動焦點。`Enter` 開啟焦點的卡片：Netflix 開詳細頁，YouTube 開播放頁（REQ-YT-066）。`Esc` 回到上一層：YouTube 的播放頁回到開啟前的頁。 | 執行 `tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse`，HOME 與 XDG 變數用暫時的目錄，用 `NFVIEW_UI_SCRIPT` 切到 YouTube 分頁：(1) 按 `/`：焦點在搜尋框。(2) 用方向鍵移到第 2 張卡片按 `Enter`：開啟這部的播放頁。(3) 按 `Esc`：回到首頁，焦點在第 2 張卡片。Netflix 分頁重做 (1)～(3)，結果照現有的規則。 | Y-HOTKEYS |
 
 | 按鍵 | 動作 |
 |---|---|
@@ -122,9 +129,17 @@ REQ-PLAY-056 是需求變更，來源是使用者要求（coordinator 轉達，i
 | 上方向鍵、下方向鍵 | 音量加或減 10% |
 | `M` | 靜音或取消靜音 |
 | `F` | 全螢幕或視窗模式 |
-| `Esc` | 離開全螢幕；如果不是全螢幕，關閉選單 |
+| `Esc` | 離開全螢幕；如果不是全螢幕，關閉選單。選片畫面開始的播放照 REQ-BRW-024，YouTube 照 REQ-YT-121 |
 | `C` | 開啟或關閉字幕 |
 | `Q` | 結束播放器 |
+| `J`、`L` | 往後或往前跳 10 秒（Y-HOTKEYS） |
+| `0`～`9` | 跳到片長的 0%～90%（Y-HOTKEYS） |
+| `Home`、`End` | 跳到開頭、結尾（Y-HOTKEYS） |
+| `,`、`.` | 暫停時往前、往後 1 格（Y-HOTKEYS） |
+| `<`、`>`（`Shift`+`,`、`Shift`+`.`） | 播放速度減或加 1 級（Y-HOTKEYS） |
+| `Shift`+`N`、`Shift`+`P` | 只有 YouTube：下一部、上一部（Y-HOTKEYS） |
+| `A` | 開啟或關閉音軌與字幕面板 |
+| `S` | 開啟或關閉播放速度選單 |
 
 ## 9. 錯誤訊息
 

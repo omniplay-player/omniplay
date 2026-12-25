@@ -373,8 +373,16 @@ fn protocol(field: &str) -> Error {
 
 /// The renderers in document order. A renderer is not searched inside.
 fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Value)>) {
-    const NAMES: [&str; 6] =
-        ["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "gridPlaylistRenderer", "playlistRenderer"];
+    const NAMES: [&str; 8] = [
+        "videoRenderer",
+        "compactVideoRenderer",
+        "playlistVideoRenderer",
+        "gridVideoRenderer",
+        "gridPlaylistRenderer",
+        "playlistRenderer",
+        "lockupViewModel",
+        "shortsLockupViewModel",
+    ];
     match v {
         Value::Object(m) => {
             for (k, child) in m {
@@ -496,6 +504,85 @@ fn card(r: &Value) -> Res<Card> {
     Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
 }
 
+/// The number of grid items (`richItemRenderer`) that are not an ad slot.
+fn unread_items(v: &Value) -> u32 {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, c)| {
+                let item = k == "richItemRenderer" && c.get("content").and_then(Value::as_object).is_some_and(|o| !o.contains_key("adSlotRenderer"));
+                u32::from(item) + unread_items(c)
+            })
+            .sum(),
+        Value::Array(a) => a.iter().map(unread_items).sum(),
+        _ => 0,
+    }
+}
+
+enum LockupKind {
+    Video,
+    /// A playlist, a mix or another kind: the `contentType` name.
+    Other(String),
+}
+
+fn lockup_kind(r: &Value) -> LockupKind {
+    match r.get("contentType").and_then(Value::as_str) {
+        Some("LOCKUP_CONTENT_TYPE_VIDEO") => LockupKind::Video,
+        Some(k) => LockupKind::Other(k.to_string()),
+        None => LockupKind::Other("none".to_string()),
+    }
+}
+
+/// The badge texts of the thumbnail overlays of a lockup, with their styles.
+fn lockup_badges(r: &Value) -> Vec<(&str, &str)> {
+    r.pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|o| o.pointer("/thumbnailBottomOverlayViewModel/badges").and_then(Value::as_array).into_iter().flatten())
+        .filter_map(|b| {
+            let b = b.get("thumbnailBadgeViewModel")?;
+            Some((b.get("text").and_then(Value::as_str).unwrap_or(""), b.get("badgeStyle").and_then(Value::as_str).unwrap_or("")))
+        })
+        .collect()
+}
+
+/// A live video has a live badge and no length.
+fn classify_lockup(r: &Value) -> Class {
+    if lockup_badges(r).iter().any(|(_, st)| st.contains("LIVE")) { Class::Live } else { Class::Video }
+}
+
+/// The text of `metadataRows[row].metadataParts[part]`.
+fn lockup_part(r: &Value, row: usize, part: usize) -> Option<String> {
+    r.pointer(&format!("/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows/{row}/metadataParts/{part}/text/content"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// A video card of a `lockupViewModel` (the web page format of the home, subscriptions and
+/// related lists). The fields are the same five as `card`.
+fn card_of_lockup(r: &Value) -> Res<Card> {
+    let video_id = r.get("contentId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| protocol("videoId"))?;
+    let title = r
+        .pointer("/metadata/lockupMetadataViewModel/title/content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| protocol("title"))?;
+    let channel = lockup_part(r, 0, 0).ok_or_else(|| protocol("channel"))?;
+    let length_secs = lockup_badges(r).iter().find_map(|(t, _)| clock(t)).ok_or_else(|| protocol("lengthText"))?;
+    let sources = r.pointer("/contentImage/thumbnailViewModel/image/sources").and_then(Value::as_array).ok_or_else(|| protocol("thumbnail"))?;
+    let mut items: Vec<(u64, &str)> = Vec::new();
+    for t in sources {
+        items.push((t.get("width").and_then(Value::as_u64).unwrap_or(0), t.get("url").and_then(Value::as_str).ok_or_else(|| protocol("thumbnail"))?));
+    }
+    let best = items.iter().filter(|(w, _)| *w <= THUMB_MAX_WIDTH).max_by_key(|(w, _)| *w).or_else(|| items.iter().min_by_key(|(w, _)| *w)).ok_or_else(|| protocol("thumbnail"))?;
+    let thumbnail = best.1.to_string();
+    let views = lockup_part(r, 1, 0).unwrap_or_default();
+    let published = lockup_part(r, 1, 1).unwrap_or_default();
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+}
+
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
@@ -505,7 +592,8 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
     Ok(page)
 }
 
-/// Texts of the page that says the watch history is off (zh-TW).
+/// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
+/// every call (`send`), so the answer has these texts in zh-TW only.
 const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
 
 /// The `loggedOut` value: the first boolean of that key.
@@ -550,7 +638,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     let keys: &[&str] = if video_only {
         &["videoRenderer"]
     } else {
-        &["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer"]
+        &["videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "lockupViewModel", "shortsLockupViewModel"]
     };
     let mut found = Vec::new();
     collect(root, keys, &mut found);
@@ -558,12 +646,28 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     let mut cards = Vec::new();
     let mut dropped = 0u32;
     let mut first_error: Option<Error> = None;
-    for (_, r) in found {
-        match classify(r) {
+    if found.is_empty() && !video_only && unread_items(root) > 0 {
+        // Items, and no renderer that is known: the format changed (the log has the names).
+        return Err(protocol("renderer"));
+    }
+    let mut other_lockups: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for (name, r) in found {
+        let class = match name {
+            "shortsLockupViewModel" => Class::Shorts,
+            "lockupViewModel" => match lockup_kind(r) {
+                LockupKind::Video => classify_lockup(r),
+                LockupKind::Other(k) => {
+                    *other_lockups.entry(k).or_default() += 1;
+                    continue;
+                }
+            },
+            _ => classify(r),
+        };
+        match class {
             Class::Live => skipped.live += 1,
             Class::Shorts => skipped.shorts += 1,
             Class::Members => skipped.members += 1,
-            Class::Video => match card(r) {
+            Class::Video => match if name == "lockupViewModel" { card_of_lockup(r) } else { card(r) } {
                 Ok(c) => cards.push(c),
                 Err(e) => {
                     dropped += 1;
@@ -580,6 +684,10 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     }
     if skipped.live + skipped.shorts + skipped.members > 0 {
         log(&format!("[youtube] catalog skipped live={} shorts={} members={}", skipped.live, skipped.shorts, skipped.members));
+    }
+    if !other_lockups.is_empty() {
+        let kinds: Vec<String> = other_lockups.iter().map(|(k, n)| format!("{k}:{n}")).collect();
+        log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
     Ok(CardPage { cards, next, history_off: false })
@@ -1132,6 +1240,63 @@ mod tests {
         assert!(log.contains("renderers=[") && log.contains("richGridRenderer:1") && log.contains("loggedOut=false"), "{log}");
         assert!(log.contains("lockupViewModel:1") && log.contains("loggedOut=none"), "{log}");
         assert!(!log.contains("SECRET") && !log.contains("secret title"), "{log}");
+    }
+
+    fn lockup(id: &str, kind: &str, badge: &str) -> Value {
+        json!({"richItemRenderer": {"content": {"lockupViewModel": {
+            "contentId": id,
+            "contentType": kind,
+            "contentImage": {"thumbnailViewModel": {
+                "image": {"sources": [{"url": "https://img.test/small.jpg", "width": 336}, {"url": "https://img.test/big.jpg", "width": 1280}]},
+                "overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": badge, "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}]}}]
+            }},
+            "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": format!("title {id}")},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                    {"metadataParts": [{"text": {"content": "channel L"}}]},
+                    {"metadataParts": [{"text": {"content": "5 views"}}, {"text": {"content": "2 days ago"}}]}
+                ]}}
+            }}
+        }}}})
+    }
+
+    fn lockup_grid(items: Vec<Value>) -> String {
+        json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
+    }
+
+    /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is
+    /// skipped and logged with its kind; items of no known renderer are an error.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_view_model_cards_home_and_subscriptions() {
+        let _g = serial();
+        let dir = tmp("lockup");
+        let ok = |id: &str| lockup(id, "LOCKUP_CONTENT_TYPE_VIDEO", "12:34");
+        let mut live = lockup("lv", "LOCKUP_CONTENT_TYPE_VIDEO", "LIVE");
+        *live.pointer_mut("/richItemRenderer/content/lockupViewModel/contentImage/thumbnailViewModel/overlays/0/thumbnailBottomOverlayViewModel/badges/0/thumbnailBadgeViewModel/badgeStyle").unwrap() = json!("THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE");
+        let unknown = json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"futureRenderer": {}}}}]}}}).to_string();
+        let ads = json!({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"adSlotRenderer": {}}}}]}}}).to_string();
+        let (base, _) = server(vec![
+            lockup_grid(vec![ok("h1"), lockup("pl", "LOCKUP_CONTENT_TYPE_PLAYLIST", "9 videos"), live, json!({"richItemRenderer": {"content": {"adSlotRenderer": {}}}})]),
+            lockup_grid(vec![ok("s1"), ok("s2")]),
+            unknown,
+            ads,
+        ]);
+        let (c, lines) = catalog(&base, &dir);
+        let home = c.home().unwrap();
+        assert_eq!(ids(&home), ["h1"]);
+        assert_eq!(
+            home.cards[0],
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into() }
+        );
+        assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
+        assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));
+        // Only an ad slot: the service answered with no video.
+        assert!(c.home().unwrap().cards.is_empty());
+        let log = lines.lock().unwrap().join("\n");
+        assert!(log.contains("skipped lockup kinds=[LOCKUP_CONTENT_TYPE_PLAYLIST:1]"), "{log}");
+        assert!(log.contains("live=1"), "{log}");
+        assert!(log.contains("futureRenderer") || log.contains("richItemRenderer:1"), "{log}");
     }
 
     #[cfg(unix)]

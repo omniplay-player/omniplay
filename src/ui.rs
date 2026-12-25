@@ -768,9 +768,18 @@ impl Player {
     }
 
     /// The message of the error screen: after a reopen, an error before the first frame other
-    /// than E123 (the manifest or the license) is `EXPIRED_MESSAGE` (DEF-PAUSE-EXPIRE 3.3).
+    /// than E123 (the manifest or the license) is `EXPIRED_MESSAGE` (DEF-PAUSE-EXPIRE 3.3). An ad
+    /// that failed always shows `ADS_MSG` (decision 226).
     fn error_text(&self, msg: String) -> String {
+        if self.ad_stage.is_some() {
+            return crate::youtube_play::ADS_MSG.into();
+        }
         reopen_error_text(matches!(self.reopen, Reopen::After { .. }), self.video.video_rect(Rect::ZERO).is_some(), msg)
+    }
+
+    /// The message of a network error: no hint about the network for an ad (decision 226).
+    fn net_text(&self) -> &'static str {
+        if self.ad_stage.is_some() { crate::youtube_play::ADS_MSG } else { NET_MSG }
     }
 
     /// The start showed the loading screen (REQ-UX-070): until the first frame, draw the
@@ -1105,7 +1114,7 @@ impl Player {
         if net.is_some() != self.net_seen {
             self.net_seen = net.is_some();
             match net {
-                Some(e) => eprintln!("[ui] t={:.3} network error shown: {NET_MSG} ({e})", self.secs(now)),
+                Some(e) => eprintln!("[ui] t={:.3} network error shown: {} ({e})", self.secs(now), self.net_text()),
                 None => eprintln!("[ui] t={:.3} network error cleared", self.secs(now)),
             }
         }
@@ -2045,7 +2054,7 @@ impl Player {
         let speed_note = self.draw_speed_note(ui, area, now);
         if net.is_some() {
             // Paused by the engine; the play key resumes and reconnects (REQ-PLAY-082).
-            self.draw_error(ui, NET_MSG);
+            self.draw_error(ui, self.net_text());
         }
 
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
@@ -3479,7 +3488,9 @@ mod tests {
     #[test]
     fn hotkeys_during_an_ad() {
         let mut w = Win::new(true);
+        assert_eq!((w.p.net_text(), w.p.error_text("x".into())), (NET_MSG, "x".to_string()));
         w.p.set_ad_stage(1, 2);
+        assert_eq!((w.p.net_text(), w.p.error_text("x".into())), (crate::youtube_play::ADS_MSG, crate::youtube_play::ADS_MSG.to_string()));
         w.key(Key::K);
         assert!(w.p.view.is_paused());
         let at = w.pos();

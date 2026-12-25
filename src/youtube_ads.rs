@@ -76,6 +76,9 @@ pub struct Placements {
     pub unplayable: usize,
     /// What each unplayable item is (renderer type and why), for the log.
     pub unplayable_types: Vec<String>,
+    /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id, so no
+    /// `player` request for them. The renderer names of each, for the log.
+    pub without_video: Vec<String>,
 }
 
 impl Placements {
@@ -110,6 +113,20 @@ fn find_first<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let mut o = Vec::new();
     find_all(v, key, &mut o);
     o.into_iter().next()
+}
+
+/// The keys that end in `Renderer`, at any depth (names only, no value).
+fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str>) {
+    match v {
+        Value::Object(m) => m.iter().for_each(|(k, x)| {
+            if k.ends_with("Renderer") {
+                out.insert(k);
+            }
+            renderer_names(x, out);
+        }),
+        Value::Array(a) => a.iter().for_each(|x| renderer_names(x, out)),
+        _ => {}
+    }
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
@@ -170,6 +187,11 @@ pub fn parse_placements(player: &Value) -> Placements {
         let preroll = kind == Some("AD_PLACEMENT_KIND_START") || trigger == Some("SLOT_TRIGGER_EVENT_BEFORE_CONTENT");
         if renderers.is_empty() {
             // Forecast, mid-roll marker or a slot without an ad now.
+            if count_ads(std::slice::from_ref(it)).real > 0 {
+                let mut names = std::collections::BTreeSet::new();
+                renderer_names(it, &mut names);
+                p.without_video.push(names.into_iter().collect::<Vec<_>>().join("+"));
+            }
             if let Some(ms) = it.pointer("/adPlacementRenderer/config/adPlacementConfig/adTimeOffset/offsetStartMilliseconds").and_then(as_u64)
                 && kind != Some("AD_PLACEMENT_KIND_START")
             {
@@ -294,6 +316,23 @@ impl AdPlayer {
         let mut p = AdPlayer { ads, idx: 0, phase, started: false, quartiles: 0, progress_done: Vec::new(), last_pos_ms: 0, cpn: cpn.to_string() };
         p.reset_ad();
         p
+    }
+
+    /// The ads of a new `player` response (decision 226): the same count; the ads that are over and
+    /// one that already started keep their data. False: they do not fit, nothing changes.
+    pub fn replace(&mut self, new: Vec<Ad>) -> bool {
+        if self.phase != Phase::Ad {
+            return true;
+        }
+        let keep = self.idx + usize::from(self.started);
+        if new.len() != self.ads.len() || new.iter().zip(&self.ads).take(keep).any(|(n, o)| n.video_id != o.video_id) {
+            return false;
+        }
+        self.ads.splice(keep.., new.into_iter().skip(keep));
+        if !self.started {
+            self.reset_ad();
+        }
+        true
     }
 
     fn reset_ad(&mut self) {
@@ -532,6 +571,11 @@ impl AdRun {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// See [`AdPlayer::replace`].
+    pub fn replace(&self, ads: Vec<Ad>) -> bool {
+        self.lock().player.replace(ads)
+    }
+
     /// A snapshot of the playing stage: the real position (`position_s`) and the pause state.
     /// Sends what is due. No position yet: nothing.
     pub fn observe(&self, s: &crate::playreport::Snapshot) {
@@ -692,6 +736,34 @@ mod tests {
         let pl = parse_placements(&p);
         assert!(pl.preroll.is_empty());
         assert_eq!((pl.midroll_ms.clone(), pl.unplayable), (vec![120_000], 0));
+    }
+
+    #[test]
+    fn a_slot_without_a_video_is_named_for_the_log() {
+        let slot = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someLayoutRenderer": {"text": "secret"}}}}});
+        let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com"))], "adSlots": [slot]});
+        let pl = parse_placements(&p);
+        assert_eq!((pl.preroll.len(), pl.without_video), (1, vec!["adSlotRenderer+someLayoutRenderer".to_string()]));
+    }
+
+    #[test]
+    fn new_ads_replace_only_the_ones_that_did_not_start() {
+        let ids = |p: &AdPlayer| p.ads.iter().map(|a| a.video_id.clone()).collect::<Vec<_>>();
+        let (old, mut new) = (two_ads(), two_ads());
+        new[0].video_id = "adEEEEEEEE5".into();
+        new[0].skip_ms = None;
+        let mut p = AdPlayer::new(old.clone(), "c");
+        assert!(!p.replace(new[..1].to_vec()), "another count");
+        assert!(p.replace(new.clone()));
+        assert_eq!(ids(&p), ["adEEEEEEEE5", "adBBBBBBBB2"]);
+        // The skip time is the one of the new ad.
+        p.on_position(6000);
+        assert!(!p.can_skip());
+        assert!(!p.replace(old), "the ad that plays is another one");
+        assert_eq!(ids(&p), ["adEEEEEEEE5", "adBBBBBBBB2"]);
+        new[1].video_id = "adFFFFFFFF6".into();
+        assert!(p.replace(new));
+        assert_eq!(ids(&p), ["adEEEEEEEE5", "adFFFFFFFF6"]);
     }
 
     #[test]

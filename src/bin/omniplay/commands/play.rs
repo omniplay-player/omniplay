@@ -586,7 +586,7 @@ mod tests {
             let mut source = testcontent::sintel().source();
             source.audio[0].lang = "cmn-TW".into();
             let cfg = omniplay::trailer::config(Vec::new(), 0, true);
-            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source };
+            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source, quality: None };
             let mut lines = Vec::new();
             disney_parts(o, |l| lines.push(l));
             lines

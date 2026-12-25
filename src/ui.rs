@@ -351,6 +351,14 @@ pub struct ScriptState {
     items: std::collections::VecDeque<(Duration, String)>,
 }
 
+/// The quality choices of a video and the call that sets one (Y-QUALITY-MENU).
+pub struct QualityHook {
+    /// `(height, itag)`, high to low.
+    pub choices: Vec<(u32, u32)>,
+    /// Sets the format (`None`: automatic); false when the itag is not a choice.
+    pub set: Box<dyn Fn(Option<u32>) -> bool + Send>,
+}
+
 /// The playback screen of one `engine::View`.
 pub struct Player {
     pub(crate) view: Box<dyn Media>,
@@ -457,6 +465,8 @@ pub struct Player {
     reopen: Reopen,
     /// With `retrying`: the reopen after an expiry was asked for (`PlayerState::Reopen`).
     reopening: bool,
+    /// The video formats of the playing video and how to pick one (Y-QUALITY-MENU). None: no menu.
+    quality: Option<QualityHook>,
     /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
     /// seek is possible in it, and its end asks for the next stage (`PlayerState::NextStage`).
     ad_stage: Option<(usize, usize)>,
@@ -569,6 +579,7 @@ impl Player {
             reopen: Reopen::Off,
             reopening: false,
             ad_stage: None,
+            quality: None,
             stage_done: false,
             closed_fs: false,
             report: None,
@@ -624,6 +635,30 @@ impl Player {
     /// attempt began (the 10 s gap counts from it). The caller handles `PlayerState::Retry`.
     pub fn enable_retry(&mut self, since: Instant) {
         self.retry = Some(RetryGate::new(since));
+    }
+
+    /// The quality choices of this video (`youtube_play::Opened::qualities` and `set_quality`).
+    /// The menu lists `QualityHook::heights`, and a pick calls `Player::pick_quality`.
+    pub fn set_quality_hook(&mut self, hook: QualityHook) {
+        self.quality = Some(hook);
+    }
+
+    /// The heights of the quality menu (high to low) with their itags; empty when there is none.
+    pub fn quality_choices(&self) -> &[(u32, u32)] {
+        self.quality.as_ref().map_or(&[], |q| &q.choices)
+    }
+
+    /// The user picked a quality (`None`: automatic). The source asks for the format from now on
+    /// (`QualityHook::set`), then the engine loads the video track again from the position now
+    /// (`View::reload_video`): the sound goes on. False: no such choice, nothing changed.
+    pub fn pick_quality(&mut self, itag: Option<u32>) -> bool {
+        let Some(q) = &self.quality else { return false };
+        if !(q.set)(itag) {
+            return false;
+        }
+        eprintln!("[ui] t={:.3} quality pick itag={}", self.secs(Instant::now()), itag.map_or("auto".to_string(), |i| i.to_string()));
+        self.view.reload_video();
+        true
     }
 
     /// This playback is ad `n` of `m` (Y-ADS-PLAY): no seek, and the end gives

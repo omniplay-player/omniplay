@@ -5489,6 +5489,9 @@ pub struct Opened {
     /// Disney+: where the default audio language came from (`disney_play::default_audio`), for
     /// the `[disney] audio default` line. None: no such line (Netflix, trailers, test content).
     pub audio_source: Option<&'static str>,
+    /// YouTube: the video formats the user may pick and how to set one (`ui::Player::set_quality_hook`,
+    /// Y-QUALITY-MENU). None: no quality menu.
+    pub quality: Option<ui::QualityHook>,
 }
 
 /// Opens a title of its service for playback (`netflix::open_title`, `disney_play::open`, or the
@@ -5592,6 +5595,8 @@ pub struct Started {
     license: LicenseLog,
     /// Language codes of the engine's audio tracks, in its order (`Player::carry`).
     audio_langs: Vec<String>,
+    /// The quality menu of the video (`Opened::quality`).
+    quality: Option<ui::QualityHook>,
     /// The choice carried from the episode before (REQ-PLAY-063), for `Player::carry_tracks`.
     tracks: Option<crate::player_next::NextTracks>,
     /// The intro of the title (UX-SKIP), for `Player::set_skips`.
@@ -5663,7 +5668,7 @@ fn start_work(
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
-        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap })
+        Ok(Started { engine, view, cfg: opened.cfg, report, license, audio_langs, tracks, intro, recap, quality: opened.quality })
     }
 }
 
@@ -7001,6 +7006,9 @@ impl App {
                     // The player keeps the loading screen until its first frame (REQ-UX-070).
                     if self.loading.take().is_some() {
                         player.set_loading();
+                    }
+                    if let Some(q) = st.quality {
+                        player.set_quality_hook(q);
                     }
                     player.enable_retry(since);
                     match self.reopen.player_round() {

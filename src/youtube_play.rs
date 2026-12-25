@@ -322,6 +322,9 @@ pub struct Selected {
 pub struct Selection {
     pub video: Selected,
     pub audio: Selected,
+    /// The video formats the user may pick (REQ-YT-091): one per height up to the limit, highest
+    /// first, the same choice as `video` at each height. The first is `video`.
+    pub qualities: Vec<Selected>,
 }
 
 /// MP4 video up to `max_height` and MP4 `mp4a.40.2` audio (highest bitrate, the default language
@@ -346,6 +349,7 @@ fn is_sdr(f: &Value) -> bool {
 pub fn select_formats_with(adaptive: &[Value], max_height: u32, av1_ok: bool) -> Result<Selection, Error> {
     let mut video: Option<Selected> = None;
     let mut audio: Option<Selected> = None;
+    let mut qualities: Vec<Selected> = Vec::new();
     let rank = |s: &Selected| (s.height, s.codec.starts_with("avc1."), s.bitrate);
     for f in adaptive {
         let Some(s) = parse_format(f) else { continue };
@@ -355,6 +359,11 @@ pub fn select_formats_with(adaptive: &[Value], max_height: u32, av1_ok: bool) ->
         if v_ok {
             if s.height == 0 || s.height > max_height {
                 continue;
+            }
+            match qualities.iter_mut().find(|q| q.height == s.height) {
+                Some(q) if rank(&s) > rank(q) => *q = s.clone(),
+                Some(_) => {}
+                None => qualities.push(s.clone()),
             }
             if video.as_ref().is_none_or(|b| rank(&s) > rank(b)) {
                 video = Some(s);
@@ -373,7 +382,10 @@ pub fn select_formats_with(adaptive: &[Value], max_height: u32, av1_ok: bool) ->
         }
     }
     match (video, audio) {
-        (Some(video), Some(audio)) => Ok(Selection { video, audio }),
+        (Some(video), Some(audio)) => {
+            qualities.sort_by_key(|q| std::cmp::Reverse(q.height));
+            Ok(Selection { video, audio, qualities })
+        }
         _ => Err(Error::NoFormat),
     }
 }
@@ -926,6 +938,29 @@ pub fn sabr_config(p: &Prepared) -> Result<SabrConfig, Error> {
     })
 }
 
+impl Opened {
+    /// The user picked the format `itag` of [`Opened::qualities`] (None: back to the automatic
+    /// choice, the first one). The SABR connection asks for it from now on; the player then
+    /// restarts the video track at the position (`SabrMedia::set_quality`). The pick is for this
+    /// video only. False when `itag` is not in the list.
+    pub fn set_quality(&self, itag: Option<u32>) -> bool {
+        set_quality(&self.media, &self.qualities, itag)
+    }
+}
+
+/// [`Opened::set_quality`] for the parts the player keeps (the browse window moves the rest of
+/// `Opened` into the engine).
+pub fn set_quality(media: &SabrMedia, qualities: &[Selected], itag: Option<u32>) -> bool {
+    let Some(q) = (match itag {
+        Some(i) => qualities.iter().find(|q| q.itag == i),
+        None => qualities.first(),
+    }) else {
+        return false;
+    };
+    media.set_quality(format_id(q));
+    true
+}
+
 /// One pre-roll ad as a stage of the playback: its own `Source`, played by its own engine
 /// (Y-ADS-PLAY). `n` counts from 1.
 pub struct AdStage {
@@ -941,6 +976,8 @@ pub struct Opened {
     pub source: Source,
     pub video: Selected,
     pub audio: Selected,
+    /// The heights the quality menu lists, highest first (REQ-YT-091).
+    pub qualities: Vec<Selected>,
     pub reporter: Arc<StatsReporter>,
     pub stages: Vec<AdStage>,
     /// The ad break (reports, skip, view). Some when `stages` is not empty.
@@ -982,7 +1019,7 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
     });
     let reporter = StatsReporter::start(Stats::new(p.tracking.clone()), p.length_s, stats_http, p.client.clone(), cfg.log);
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
-    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, reporter, captions, stages, run, media: Arc::new(media) })
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, media: Arc::new(media) })
 }
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
@@ -1517,6 +1554,17 @@ mod tests {
             let ctx = json!({"client": {"clientName": name}});
             assert_eq!(Client::new("ua", &[], &ctx).err(), Some(Error::Protocol("INNERTUBE_CONTEXT.client.clientName")));
         }
+    }
+
+    #[test]
+    fn qualities_one_per_height_high_to_low() {
+        let f = [avc(137, 1080, 4), avc(298, 720, 3), avc(136, 720, 2), avc(18, 360, 1), aac(140, 1)];
+        let sel = select_formats_with(&f, 1080, true).unwrap();
+        assert_eq!(sel.qualities.iter().map(|q| (q.height, q.itag)).collect::<Vec<_>>(), [(1080, 137), (720, 298), (360, 18)]);
+        assert_eq!(sel.qualities[0], sel.video);
+        // The limit cuts the list.
+        let sel = select_formats_with(&f, 720, true).unwrap();
+        assert_eq!(sel.qualities.iter().map(|q| q.height).collect::<Vec<_>>(), [720, 360]);
     }
 
     #[test]

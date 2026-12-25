@@ -36,6 +36,9 @@ pub trait Media {
     fn seek(&mut self, t: f64);
     fn set_audio_track(&mut self, i: usize);
     fn take_event(&mut self) -> Option<EventReport>;
+    /// The video format of the source changed (YouTube quality menu): load the video track again
+    /// from the position now, the sound goes on. Only the engine does it.
+    fn reload_video(&mut self) {}
 }
 
 impl Media for View {
@@ -104,5 +107,8 @@ impl Media for View {
     }
     fn take_event(&mut self) -> Option<EventReport> {
         View::take_event(self)
+    }
+    fn reload_video(&mut self) {
+        View::reload_video(self)
     }
 }

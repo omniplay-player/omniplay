@@ -587,6 +587,10 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
     log_shape(&root, log);
+    if signed_out(&root) {
+        log("[youtube] service=youtube logged_out=1");
+        return Err(Error::NotLoggedIn);
+    }
     let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
     Ok(page)
@@ -595,6 +599,12 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
 /// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
 /// every call (`send`), so the answer has these texts in zh-TW only.
 const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
+
+/// The not-logged-in signal of an answer: `responseContext.mainAppWebResponseContext.loggedOut`
+/// is true (REQ-YT-094). Only the boolean is read.
+pub fn signed_out(root: &Value) -> bool {
+    root.pointer("/responseContext/mainAppWebResponseContext/loggedOut").and_then(Value::as_bool) == Some(true)
+}
 
 /// The `loggedOut` value: the first boolean of that key.
 fn logged_out(v: &Value) -> Option<bool> {
@@ -835,6 +845,9 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
 
 fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
+    if signed_out(&root) {
+        return Err(Error::NotLoggedIn);
+    }
     let mut found = Vec::new();
     collect(&root, &["gridPlaylistRenderer", "playlistRenderer"], &mut found);
     found
@@ -1525,4 +1538,22 @@ mod tests {
         assert!(sapisid_hash(COOKIE).unwrap().starts_with("SAPISIDHASH "));
         assert!(sapisid_hash("SID=1").is_none());
     }
+    /// REQ-YT-094: `loggedOut` true in the response context is `NotLoggedIn` for the pages
+    /// (the first boolean elsewhere in the answer does not count).
+    #[test]
+    fn signed_out_signal() {
+        let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}});
+        assert!(signed_out(&out));
+        let (lines, log): (Arc<Mutex<Vec<String>>>, Log) = {
+            let l = Arc::new(Mutex::new(Vec::new()));
+            let l2 = l.clone();
+            (l, Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string())))
+        };
+        assert_eq!(cards_page(&out.to_string(), Kind::Browse, false, &log).unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(playlists_of(&out.to_string()).unwrap_err(), Error::NotLoggedIn);
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] service=youtube logged_out=1"));
+        let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}});
+        assert!(!signed_out(&inn) && !signed_out(&json!({"loggedOut": true})));
+    }
+
 }

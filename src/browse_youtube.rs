@@ -122,6 +122,10 @@ pub trait YtSource: Send + Sync {
     fn comments(&self, _token: &str) -> Res<CommentsData> {
         Err(Error::NotInstalled)
     }
+    /// The file whose change means a new login (REQ-YT-094). None: no check.
+    fn login_file(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -166,6 +170,9 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn login_file(&self) -> Option<PathBuf> {
+        Some(self.cookie_file.clone())
+    }
     fn home(&self) -> Res<Page> {
         self.catalog()?.home().map(Page::from)
     }
@@ -291,6 +298,10 @@ impl FakeYt {
 }
 
 impl YtSource for FakeYt {
+    /// `youtube-cookies.txt` of the fake directory: touch it to log in again.
+    fn login_file(&self) -> Option<PathBuf> {
+        Some(self.dir.join("youtube-cookies.txt"))
+    }
     fn home(&self) -> Res<Page> {
         self.page(FAKE_HOME)
     }
@@ -576,13 +587,19 @@ pub struct Yt {
     /// A key moved the focus (no ring before it, as the home page, REQ-STY-010); a click clears it.
     pub keyed: bool,
     threads: bool,
+    /// The cookie file of `omniplay login youtube`. A page that failed with not-logged-in starts
+    /// a check of its modification time every 2 s (REQ-YT-094, REQ-MSV-040).
+    login_file: Option<PathBuf>,
+    login_watch: Option<crate::browse_relogin::Watch>,
 }
 
 impl Yt {
     pub fn new(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>) -> Yt {
         let (tx, rx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true }
+        let login_file = source.login_file();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None }
     }
+
 
     /// Tests: requests run on the calling thread (`poll` then has the reply at once).
     #[cfg(test)]
@@ -739,7 +756,35 @@ impl Yt {
             }
             self.log(line);
         }
+        changed |= self.check_login();
         changed
+    }
+
+    /// Not-logged-in pages: check the cookie file; when it changed, ask these pages again.
+    /// The check stops when no page is in that state. Log lines: service and signal only.
+    fn check_login(&mut self) -> bool {
+        let expired: Vec<Sec> = self.secs.iter().filter(|(_, s)| s.load == Load::Failed(Fail::NotLoggedIn)).map(|(k, _)| k.clone()).collect();
+        let Some(file) = self.login_file.clone() else { return false };
+        if expired.is_empty() {
+            if self.login_watch.take().is_some() {
+                self.log("relogin watch stopped service=youtube".into());
+            }
+            return false;
+        }
+        if self.login_watch.is_none() {
+            let wake = self.wake.clone();
+            self.login_watch = Some(crate::browse_relogin::Watch::start(crate::service::ServiceId::YouTube, file, crate::browse_relogin::CHECK_EVERY, wake));
+            self.log(format!("relogin watch service=youtube every_s={}", crate::browse_relogin::CHECK_EVERY.as_secs()));
+            return false;
+        }
+        if !self.login_watch.as_ref().is_some_and(|w| w.take_changed()) {
+            return false;
+        }
+        self.log("relogin reload service=youtube".into());
+        for sec in expired {
+            self.request(sec, false);
+        }
+        true
     }
 
     // ---- the watch page (Y-UI-WATCH) ----
@@ -1531,6 +1576,64 @@ mod tests {
         let d = std::env::temp_dir().join(format!("omniplay-ytui-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+
+    /// A source that is not logged in until `logged` is set; its login file is in a temp dir.
+    struct Relog {
+        inner: FakeYt,
+        file: PathBuf,
+        logged: std::sync::atomic::AtomicBool,
+    }
+    impl YtSource for Relog {
+        fn home(&self) -> Res<Page> {
+            if self.logged.load(std::sync::atomic::Ordering::SeqCst) { self.inner.home() } else { Err(Error::NotLoggedIn) }
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn login_file(&self) -> Option<PathBuf> {
+            Some(self.file.clone())
+        }
+    }
+
+    /// REQ-YT-094 (3): a not-logged-in page does not end the program; a new cookie file
+    /// (modification time) reloads the page within 3 s. Only a temp directory is touched.
+    #[test]
+    fn login_expired_reloads_on_cookie_change() {
+        let dir = tmp("relogin");
+        let file = dir.join("cookies.txt");
+        let src = Arc::new(Relog { inner: FakeYt::load(&fixtures()).unwrap(), file: file.clone(), logged: false.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Failed(Fail::NotLoggedIn)));
+        assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        src.logged.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(&file, "SID=x\n").unwrap();
+        let t = std::time::Instant::now();
+        while y.load_of(&Sec::Home) != Some(Load::Ready) && t.elapsed() < std::time::Duration::from_secs(3) {
+            y.poll();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready), "{:?}", y.logs);
+        assert!(y.logs.iter().any(|l| l == "relogin reload service=youtube"));
+        y.poll();
+        assert!(y.logs.iter().any(|l| l == "relogin watch stopped service=youtube"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// REQ-YT-065 (1) and (2) at the source: no cookie file is `NotLoggedIn` before any helper or

@@ -314,6 +314,12 @@ pub struct Refresher {
 
 impl Refresher {
     pub fn refresh(&mut self, launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, dir: &Path, clock: &dyn Clock, verify: &dyn Fn(&str) -> bool) -> Result<()> {
+        // No cookie file is the anonymous mode, not an expired login (REQ-YT-094): nothing to
+        // update, no browser. Only the path is looked at, and this call does not use the one try.
+        if !dir.join(COOKIES_FILE).exists() {
+            eprintln!("[login] youtube refresh skip=no-cookie");
+            bail!("YouTube: no cookie file, no background update");
+        }
         if self.tried {
             bail!("YouTube: the background update was already tried");
         }
@@ -583,6 +589,22 @@ mod tests {
         // A second try starts no browser.
         assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
         assert_eq!(r.launches.borrow().len(), 1);
+        cleanup(&d);
+    }
+
+    /// No cookie file: no browser starts, the call fails, no profile directory is made, and the
+    /// one try is not used: a cookie file that comes later can still be updated.
+    #[test]
+    fn refresh_without_a_cookie_file_starts_no_browser() {
+        let r = Rig::new();
+        let d = tmpdir("b4-nocookie");
+        let mut f = Refresher::default();
+        assert!(f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).is_err());
+        assert!(r.launches.borrow().is_empty());
+        assert!(!d.join("browser").exists());
+        save(&d, "SAPISID=old").unwrap();
+        f.refresh(&mut r.launcher(Some(0), true), &d, &r.clock, &|_| true).unwrap();
+        assert_eq!(*r.launches.borrow(), [true]);
         cleanup(&d);
     }
 

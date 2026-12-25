@@ -22,6 +22,7 @@
 //!   the error, not the login prompt of the home (M5). Decide this when the real page is there.
 
 use crate::browse::{HomeState, Job, Load, Model, Section};
+use crate::browse_home::{Focus, Nav};
 use crate::catalog::{CatalogError, Home};
 use crate::service::{NavPage, PageError, ServiceId};
 use std::collections::{BTreeMap, HashMap};
@@ -47,6 +48,9 @@ pub struct NavState {
     /// The width for the top bar items (`browse_home::bar_room`). None: not drawn yet, every
     /// item fits.
     pub(crate) bar_room: Option<f32>,
+    /// The window buttons are at the right end of the top bar (UX-CSD-TITLEBAR): the keyboard
+    /// focus goes on to them from 設定檔.
+    pub(crate) win_buttons: bool,
     /// The last logged split of the top bar (`Model::set_bar_room`).
     pub(crate) bar_line: String,
     /// The service each page with a service switch showed last (UX-NAV-SVC-SWITCH, REQ-UX-091
@@ -193,6 +197,15 @@ impl Model {
         } else {
             let tab = self.nav.tab.map_or("home", NavPage::name);
             self.log(now, format!("page={tab} esc stay"));
+        }
+    }
+
+    /// The window buttons of the top bar are shown or not (UX-CSD-TITLEBAR). A keyboard focus on
+    /// one that goes (fullscreen) moves to 設定檔: `Enter` must not press a button nobody sees.
+    pub(crate) fn set_win_buttons(&mut self, on: bool) {
+        self.nav.win_buttons = on;
+        if !on && matches!(self.home.head.focus, Some(Focus::Nav(Nav::Window(_)))) {
+            self.home.head.focus = Some(Focus::Nav(Nav::Profile));
         }
     }
 

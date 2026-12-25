@@ -1162,9 +1162,9 @@ echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_C
 - 鍵盤：焦點移到「瀏覽」，按 `Enter` 開啟選單。用上、下方向鍵選項目，按 `Enter` 開啟。按 `Esc` 關閉選單，頁面不變。
 - 視窗放寬到全部放得下時，選單關閉，「瀏覽」不顯示。
 - 選單開著時，方向鍵、`Enter`、`Esc` 以外的按鍵先關閉選單，再執行原本的動作。例如按 `/`，選單關閉，再開啟搜尋頁。開啟搜尋頁、設定檔選單、移除或加入服務的畫面時，選單也關閉。在搜尋頁的輸入框打字時，選單也關閉。
-- 視窗寬度的下限是 468 點：「瀏覽」、搜尋、設定檔，加上左右邊界，與「返回」、「加入服務」中較寬的一個。視窗不能縮到比下限窄。
+- 視窗寬度的下限是 616 點：「瀏覽」、搜尋、設定檔、3 個視窗按鈕，加上左右邊界，與「返回」、「加入服務」中較寬的一個。視窗不能縮到比下限窄。
 - 頂端列的分配改變時，log 記錄 `bar room=<點數> shown=<頂端列的項目> menu=<選單的項目>`。開啟選單時記錄 `menu=browse open items=<項目>`，關閉時記錄 `menu=browse close via=<原因>`。
-- 測試時，用 `NFVIEW_UI_SCRIPT` 的 `size=<寬>,<高>` 改變視窗大小。例如 `2:size=700,720`。寬度小於下限時，程式改用下限，stderr 印 `script: size width <寬> below the least width, 468`。
+- 測試時，用 `NFVIEW_UI_SCRIPT` 的 `size=<寬>,<高>` 改變視窗大小。例如 `2:size=700,720`。寬度小於下限時，程式改用下限，stderr 印 `script: size width <寬> below the least width, 616`。
 
 #### 頂端列的頁面
 
@@ -2352,6 +2352,26 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
+
+## 選片視窗的標題列
+
+選片視窗沒有系統標題列（REQ-UX-100 到 102）。標題列的功能在上方的導覽列：
+
+| 動作 | 結果 |
+|---|---|
+| 拖曳導覽列的空白處 | 移動視窗 |
+| 雙擊導覽列的空白處 | 最大化與還原切換 |
+| 點右端的 3 個按鈕 | 最小化、最大化（或還原）、關閉 |
+| 拖曳視窗的邊緣或角落 | 改變視窗大小。播放畫面也可以用 |
+| 按 `F` | 切換全螢幕與視窗。輸入框有焦點時是打字 |
+| 按 `Alt+F4` | 結束 omniplay |
+
+- 鍵盤的焦點從設定檔按 `→`，移到 3 個按鈕。按 `Enter` 執行。
+- 全螢幕時沒有 3 個按鈕，不能拖曳與雙擊。用 `F` 回到視窗，或用 `Alt+F4`、`Q` 結束。
+- 最大化時不能拖曳邊緣。
+- 視窗管理器仍然畫系統標題列時，程式不畫 3 個按鈕。這時用系統標題列操作。
+- `play` 與 `test-play` 的視窗照舊用系統標題列。
+- log：開啟時印 `[ui] window decorations=<client 或 server> platform=<wayland、x11 或 windows>`。設 `NFVIEW_UI_LAYOUT=1` 時，另外印 `[ui] window move start`、`[ui] window toggle maximize`、`[ui] window resize start edge=<邊緣>` 與 `[ui] layout window-buttons focus=<按鈕> items=<按鈕的矩形>`。
 
 ## 視窗狀態記憶
 

@@ -46,7 +46,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 162 | UX-CSD-TITLEBAR | design | `src/app_window.rs`、`src/window_state.rs`、`src/browse_nav.rs`、`src/platform/windows.rs`、`src/browse.rs`、`src/browse_home.rs`、`src/theme.rs`、`docs/usage.md`（lead 在 #898 同意，不改 `src/ui.rs`） | Merged（c9fe19db，PR #900）。等 qa：REQ-UX-100～102 選片畫面不用系統標題列 | #898 | 第 157 列合併（合併前） |
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | Merged（6d83fac3，PR #896）。等 qa：逐格與影音同步（Netflix 要租約，暫停時前後各 3 次、播完 `license released`），YouTube 做 1 次；用低負載的機器量時間；決定 222 播放檢查 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | Merged（fc911442，PR #918）。等 qa：REQ-PLAY-079 選片畫面的 Page Up、Page Down、Home、End | #893 | — |
-| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | Done（qa，`docs/qa/DEF-YT-AUTOPLAY-BROWSE.md`）：驗收 1～3、5 的單元測試由 review 與 CI 驗過；4、5 qa PASS；決定 222 播放檢查 PASS。驗收 6 記「不能驗證」（lead #897 留言：帳號播放清單頁 `playlists=0`，依驗收 1～5 判定）；`playlists=0` 由第 174 列觀察 | #897 | #896 合併（合併前） |
+| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | Done（qa，`docs/qa/DEF-YT-AUTOPLAY-BROWSE.md`）：驗收 1～3、5 的單元測試由 review 與 CI 驗過；4、5 qa PASS；決定 222 播放檢查 PASS。驗收 6 原記「不能驗證」，2026-12-26 由 #920 的 qa 補做 PASS（lead #897 留言：帳號播放清單頁 `playlists=0`，依驗收 1～5 判定）；`playlists=0` 由第 174 列觀察 | #897 | #896 合併（合併前） |
 | 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | Done（986abd1e，PR #908）：只有文件，驗收是 CI 的 TLC（`docs/formal/workflow.cfg`，含 REQ-FML-011 的 `HeldMax = 1`） | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | Done（15a1c254，PR #914）：只有工具，review 與 CI 驗過（#908 已先合併） | #911 | 第 166 列合併（合併前） |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 86 列 #869 合併（第 151 列 #874 已合併，Redo 改成第 179 列）。py 第 3 順位 | — | #874、#869 合併 |
@@ -56,7 +56,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | Done（006e1ac5，PR #919；qa PASS，`docs/qa/DEF-YT-CONT-REPEAT.md`）：決定 222 檢查登入與未登入 PASS，首頁續載 10 次 222 張沒有重複頁。驗收 1、2、4 由 CI 與審查確認 | #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | Done（afd9bfe7，PR #916）：只有工具，review 與 CI 驗過 | #913 | — |
 | 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | Done（qa 7d700020，`docs/qa/Y-PLAYLISTS-OBS.md`）：網頁版 `/feed/playlists` 有 19 個（`lockupViewModel`，含 `WL`、`LL`），omniplay `playlists=0`（`playlists_of` 只找 `gridPlaylistRenderer`、`playlistRenderer`）。解析缺陷已交 triage（DEF-YT-PLAYLISTS-LOCKUP，第 175 列），修好後補做 #897 驗收 6。9337 已歸還 | — | — |
-| 175 | DEF-YT-PLAYLISTS-LOCKUP | swe | `src/youtube_catalog.rs`（`playlists_of`、`PlaylistInfo`、測試）、`src/browse_youtube.rs`（影片數的顯示、播放清單頁的空白文字） |#919 已合併（006e1ac5），`merge:hold` 的條件已滿足；PR #922。進行中（swe-444，cargo，lead 准許，決定 186 的例外）：從 `origin/DEF-YT-CONT-REPEAT` 開工，PR 加 `merge:hold` 等 #919 合併；#919 審查改到 `src/browse_youtube.rs` 時，作者合併新的 head 再送審。技術段落見 #920（`FL` 照列，`YS`、`RD`、課程不列，驗收清單數 14）。併進「沒有播放清單」文字。修好後補做 #897 驗收 6| #920 | 第 172 列合併（合併前） |
+| 175 | DEF-YT-PLAYLISTS-LOCKUP | swe | `src/youtube_catalog.rs`（`playlists_of`、`PlaylistInfo`、測試）、`src/browse_youtube.rs`（影片數的顯示、播放清單頁的空白文字） | Done（27a9dcd4，PR #922；qa PASS，`docs/qa/DEF-YT-PLAYLISTS-LOCKUP.md`）：`playlists=14`，`PL` 清單播完接著播下一部；#897 驗收 6 也通過；決定 222 檢查 PASS。驗收 1～5 由 CI 與審查確認 | #920 | 第 172 列合併（合併前） |
 | 176 | Y-PLAYLISTS-OBS2 | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-PLAYLISTS-OBS2.md`）：id 用 `contentId`（和 `watchEndpoint.playlistId` 相同；`YS` 是 `reelWatchEndpoint`，`contentId` 只有 2 個字元）；影片數在 `thumbnailBadgeViewModel.text`（`RD` 沒有）；`PLAYLIST` 18 個（`WL` 1、`LL` 1、`PL` 11、`RD` 3、`FL` 1、`YS` 1），課程 1 個。lead：`YS` 不列、`FL` 照列。9337 已歸還 | — | — |
 | 177 | TD-FLAKY-WATCH-FIRST-FRAME | swe | `src/browse_youtube_watch.rs`（只有 `mod tests`） | Done（ee1fe915，PR #923）：只有測試，review 與 CI 驗過 | #921 | — |
 | 178 | TD-FLAKY-YPLAY-TMP | swe | `src/youtube_play.rs`（只有 `mod tests` 的 `tmp`） | Done（836ae19b，PR #926）：只有測試，review 與 CI 驗過 | #924 | — |
@@ -537,3 +537,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm：第 179 列 #925 派給 swe-447，改進行中。
 2026-12-26 pm（qa）：第 172 列 DEF-YT-CONT-REPEAT #912 Done。第 175 列 PR #922 的 hold 條件已滿足。
 2026-12-26 pm：第 177 列 #921、第 178 列 #924 Done（只有測試）。補單：cargo 與 py 都沒有可派的項目。
+2026-12-26 pm（qa）：第 175 列 DEF-YT-PLAYLISTS-LOCKUP #920 Done；#897 驗收 6 補做 PASS。

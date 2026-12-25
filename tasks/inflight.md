@@ -103,7 +103,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | #795 | 已開 PR（head 2ae78496），待 platform 審查 | 725403c2-eee8-4e45-a809-789b2d063813 |
 | 本機 | （已關） | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | #796 review PASS（head 259835df），待合併；Windows lockfile 實機等 home | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
 | 本機 | （已關） | swe-382 | TD-PATROL-FOLLOWUP | #789 | #800 | #800 review PASS（head 48bcdf01），待合併；hooks.md refill-local 說明由 pm 處理（#805） | 74b40f58-182a-4c58-9e02-af3d7e9d3336 |
-| 本機 | w1A:p145 | swe-383 | DEF-YT-RELOGIN | #781 | — | 恢復（pm／lead），--resume 接續，先合併 origin/main（暫停前 WIP 65e235c8） | 46b0bd64-182c-4b20-851e-1ad879519992 |
+| 本機 | （已關） | swe-383 | DEF-YT-RELOGIN | #781 | #821 | 第 1、3、4 點已修（head a3d544d4）；PR 先不審，#820 合併後 --resume 照 #781 最新 platform 留言補 3 項 | 46b0bd64-182c-4b20-851e-1ad879519992 |
 | 本機 | （已關） | design-385 | DEF-YT-SEARCH-HIDDEN | #802 | — | blocked（lead）：等 qa 真實帳號重現與使用者回報；分支保留（c084b126），之後 --resume | c713ae89-776a-48e4-937c-eb177f79ae6c |
 | 本機 | （已關） | swe-384 | DEF-YT-ADS-ROUTE | #801 | #806 | #806 review PASS，待合併；驗收 3 待 qa 用 OMNIPLAY_YT_ADS=1 重跑 3 部影片 | e6b181bf-7f79-424e-8467-2e8a2ba518d2 |
 | 本機 | （已關） | swe-387 | TD-SABR-REQ-FIELDS | #807 | #808 | 已開 PR，待 platform 審查；驗收 4 的 python3 -I -m unittest 在 repo 跑不起來（-I 不含目前目錄，test_nflease 同），改用其他指令驗證並寫在 PR | e1b5f25b-3922-4e76-aedc-e2ed93d45099 |
@@ -112,8 +112,17 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-389 | Y-AUTOPLAY-NEXT | #797 | #813 | 已開 PR，待 platform 審查；Scope 外的 browse.rs、browse_youtube.rs、youtube_catalog.rs、fixture 經 lead 接受（Scope 寫錯，見 #797）；欄位名稱與 qa 觀察相同 | 538d57d5-3d5c-4958-903f-c81821b7353e |
 | 本機 | （已關） | swe-390 | TD-AV1-NITS | #799 | #815 | 已開 PR，待 platform 審查（clippy --all-targets 無警告）；驗收 4 的本機 regress 未跑（依決定 191），合併前要有人跑 | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
 | 本機 | （已關） | swe-391 | DOC-HOOKS-REFILL | #805 | #814 | 已開 PR，待 platform 審查 | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
-| 本機 | w1A:p143 | swe-392 | Y-LOGIN-BROWSER | #816 | — | 開工中（急件，cargo，origin/main 含 f127d46c） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
-| 本機 | （已關） | swe-393 | NF-LOGIN-BROWSER | #817 | — | 派錯順序，開工前停止、無改動；回到待派（順序 #816 → #781 → #803 → #818 → #817） | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
+| 本機 | （已關） | swe-392 | Y-LOGIN-BROWSER | #816 | #820 | r820 2 項已修（head 46807e3a），待 platform 重審；Catalog::logged_out() 無單元測試（測試設施在 youtube_catalog.rs，超出 Scope） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
+| 本機 | （已關） | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | CI 失敗已修（head 4418f4cb；netflix_ 測試 6 個過），待 CI 與 platform 重審 | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
+| 本機 | （已關） | swe-394 | DSN-LOGIN-PROFILE | #818 | #827 | r827 2 項已修（head ddbe7f23；clippy 無警告、disney_login_browser 22 個過），待 platform 重審；DSN-LOGIN-REFRESH 另開（前提 #817，交 pm） | 3209482a-045c-42d5-87dc-af08fc92fb00 |
+| 本機 | （已關） | design-385 | DEF-YT-SEARCH-IME | #825 | #832 | 已開 PR（分支 DEF-YT-SEARCH-IME，head 1fb1c9c0）；無頭 fcitx5 pinyin／chewing 都能輸入搜尋，未重現使用者問題；是否合併等 lead 決定，建議請使用者開輸入法貼 log | c713ae89-776a-48e4-937c-eb177f79ae6c |
+| 本機 | （已關） | swe-396 | DEF-PATROL-TEST | #822 | — | pm 關閉 issue（不用改），tab 已關、無改動 | 36cca868-ba0c-4fc2-ab27-9ad159c0ebe4 |
+| 本機 | （已關） | swe-397 | TD-FMT-CLEANUP | #824 | #826 | 已開 PR，待 platform 審查 | 6708e430-315d-4957-a705-fff0f4c1f66a |
+| 本機 | （已關） | swe-399 | Y-ADS-REQ | #829 | #831 | 已開 PR，待 platform 審查（youtube_media 30 個過）；驗收 4 待 qa 用 OMNIPLAY_YT_ADS=1 重跑；和 #830 同改 youtube_media.rs，後合併者先合併 main | 1d4b071a-95f2-46f2-92f9-8386f4ee1af5 |
+| 本機 | （已關） | swe-398 | Y-QUALITY-MENU（swe 部分） | #782 | #830 | 接線已補（head 24c87aa8），待 platform 審查；多動 media.rs、trailer.rs、bin/omniplay/commands/*.rs（只加 quality: None 或讓 ui.rs 呼叫 reload_video） | 41d19eb1-faa4-4c6c-88b0-e8928c0f3816 |
+| 本機 | （已關） | design-400 | UX-ACCOUNT-HUB | #819 | #834 | r834 3 項已修（head f76fdcab），待 platform 重審；Netflix、Disney+ 只確認 reload 在成功時被呼叫（實作在 bin 的 browse.rs，lib 測試碰不到） | e433baa1-71d1-436b-894c-51000646b7cf |
+| 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已開 PR，待 platform 審查（依賴 #830）；選單畫面與換畫質實測留給 qa | 35c1bffd-540c-4906-845c-d90b1d04bcca |
+| 本機 | （已關） | swe-402 | DEF-PATROL-PANE-GONE | #837 | #838 | 已開 PR，待 platform 審查；驗收 4（合併後 1 小時內 watchdog 無新 Failed）合併後確認 | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

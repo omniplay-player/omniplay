@@ -3,8 +3,15 @@ use std::process::Command;
 
 /// `git` in the source directory: its trimmed output, or `None` (no git, not a repository).
 fn git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).current_dir(env!("CARGO_MANIFEST_DIR")).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// `OMNIPLAY_COMMIT` for `omniplay --version`: the first 8 characters of the built commit, else
@@ -15,10 +22,16 @@ fn git(args: &[&str]) -> Option<String> {
 fn commit() {
     let id = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=OMNIPLAY_COMMIT={id}");
-    let (Some(dir), Some(common)) = (git(&["rev-parse", "--absolute-git-dir"]), git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])) else {
+    let (Some(dir), Some(common)) = (
+        git(&["rev-parse", "--absolute-git-dir"]),
+        git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    ) else {
         return;
     };
-    let mut watch = vec![Path::new(&dir).join("HEAD"), Path::new(&common).join("packed-refs")];
+    let mut watch = vec![
+        Path::new(&dir).join("HEAD"),
+        Path::new(&common).join("packed-refs"),
+    ];
     if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
         watch.extend(Path::new(&common).join(r).parent().map(Path::to_path_buf));
     }
@@ -44,11 +57,19 @@ fn main() {
         .compile("nfcdm");
 
     // libavcodec binding: only the decode API we use.
-    let lib = pkg_config::Config::new().probe("libavcodec").expect("libavcodec");
-    pkg_config::Config::new().probe("libavutil").expect("libavutil");
-    pkg_config::Config::new().probe("libswresample").expect("libswresample");
+    let lib = pkg_config::Config::new()
+        .probe("libavcodec")
+        .expect("libavcodec");
+    pkg_config::Config::new()
+        .probe("libavutil")
+        .expect("libavutil");
+    pkg_config::Config::new()
+        .probe("libswresample")
+        .expect("libswresample");
     // libavfilter: only the `atempo` graph of `atempo.rs` (UX-SPEED).
-    pkg_config::Config::new().probe("libavfilter").expect("libavfilter");
+    pkg_config::Config::new()
+        .probe("libavfilter")
+        .expect("libavfilter");
     let mut b = bindgen::Builder::default()
         .header("ffi/av.h")
         .header_contents("avfilter.h", "#include <libavfilter/avfilter.h>\n#include <libavfilter/buffersrc.h>\n#include <libavfilter/buffersink.h>\n")

@@ -67,8 +67,8 @@ pub fn run(mode: &str, frames: usize, cdm_path: &str, storage: &std::path::Path)
 
     let (param_sets, _) = mp4::avcc_annexb(&vi.avcc);
     let mut ff = match mode {
-        "ffmpeg" => Some(ffdec::H264::new(&vi.avcc, 0)?),
-        "ffmpeg1" => Some(ffdec::H264::new(&vi.avcc, 1)?),
+        "ffmpeg" => Some(ffdec::VideoDec::new_h264(&vi.avcc, 0)?),
+        "ffmpeg1" => Some(ffdec::VideoDec::new_h264(&vi.avcc, 1)?),
         "cdm" => { c.init_video_h264(vi.width, vi.height, &[], false)?; None }
         _ => bail!("mode: cdm | ffmpeg | ffmpeg1"),
     };

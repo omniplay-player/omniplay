@@ -125,6 +125,11 @@ pub trait YtSource: Send + Sync {
     fn watch(&self, _video_id: &str) -> Res<WatchData> {
         Err(Error::NotInstalled)
     }
+    /// `watch` of a video opened from the playlist `playlist` (REQ-YT-092): the answer has the
+    /// playlist panel. A source without playlists answers as `watch`.
+    fn watch_in(&self, video_id: &str, _playlist: Option<&str>) -> Res<WatchData> {
+        self.watch(video_id)
+    }
     /// One page of comments (Y-UI-WATCH). Sent only after the user opened the comments.
     fn comments(&self, _token: &str) -> Res<CommentsData> {
         Err(Error::NotInstalled)
@@ -133,9 +138,8 @@ pub trait YtSource: Send + Sync {
     fn login_file(&self) -> Option<PathBuf> {
         None
     }
-    /// Refresh the login once, on the calling (worker) thread. Ok: ask the page again. Err: the
-    /// login is expired. The shared refresher of REQ-MSV-084 (`Refresher`, #816) is called here
-    /// when it is merged; until then the refresh fails.
+    /// Refresh the login once, on the calling (worker) thread (REQ-MSV-084). Ok: ask the page
+    /// again. Err: the login is expired. The program has 1 try (`youtube_login::refresh_once`).
     fn refresh_login(&self) -> Res<()> {
         Err(Error::NotLoggedIn)
     }
@@ -185,6 +189,9 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn refresh_login(&self) -> Res<()> {
+        crate::youtube_login::refresh_once().map_err(|_| Error::NotLoggedIn)
+    }
     fn start_login(&self) {
         let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["login", "youtube"]).spawn());
         if res.is_err() {
@@ -216,8 +223,11 @@ impl YtSource for RealYt {
         Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false }))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
-        let w = self.catalog()?.watch(video_id)?;
-        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments })
+        self.watch_in(video_id, None)
+    }
+    fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
+        let w = self.catalog()?.watch_in(video_id, playlist)?;
+        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments, playlist: w.playlist })
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         let c = self.catalog()?.comments(token)?;
@@ -361,6 +371,9 @@ impl YtSource for FakeYt {
         self.page(&format!("youtube-more-{}.json", next.token))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
+        self.watch_in(video_id, None)
+    }
+    fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
         self.gate()?;
         let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !safe(video_id) {
@@ -379,7 +392,13 @@ impl YtSource for FakeYt {
             None => Vec::new(),
         };
         let comments = Some(text("comments")).filter(|t| !t.is_empty());
-        Ok(WatchData { description: text("description"), chapters, related, comments })
+        // The playlist panel only for a video opened from a playlist, as the service answers.
+        let playlist = playlist.and_then(|_| v.get("playlist")).and_then(|p| {
+            let num = |k: &str| p.get(k).and_then(|n| n.as_u64()).map(|n| n as usize);
+            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new() })).collect();
+            Some(yc::PlaylistPos { current_index: num("index")?, total: num("total")?, infinite: p.get("infinite").and_then(|b| b.as_bool()).unwrap_or(false), items })
+        });
+        Ok(WatchData { description: text("description"), chapters, related, comments, playlist })
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         self.gate()?;
@@ -860,8 +879,8 @@ impl Yt {
     // ---- the watch page (Y-UI-WATCH) ----
 
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
-    fn open_watch(&mut self, card: YtCard) {
-        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+    fn open_watch(&mut self, card: YtCard, list: Option<String>) {
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None);
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.watch = Some(w);
@@ -898,7 +917,7 @@ impl Yt {
                 KeyOut::None
             }
             watch::Out::Open(c) => {
-                self.open_watch(c);
+                self.open_watch(c, None);
                 KeyOut::None
             }
         }
@@ -908,6 +927,19 @@ impl Yt {
     /// chapter of the watch page).
     pub fn take_play(&mut self) -> Option<(String, u32)> {
         self.watch.as_mut().and_then(|w| w.take_play())
+    }
+
+    /// A play ended by itself (REQ-YT-092): the watch page of the next video of the playlist
+    /// replaces this one and asks to play it at once, without a count down. False: not a
+    /// playlist, the last video, or no watch page: the page stays as it is.
+    pub fn autoplay_next(&mut self) -> bool {
+        let Some(mut w) = self.watch.as_ref().and_then(|w| w.next_in_playlist()) else { return false };
+        w.bar_focus = self.bar_focus;
+        w.keyed = self.keyed;
+        self.opened = Some(w.card.video_id.clone());
+        self.watch = Some(w);
+        self.pump_watch();
+        true
     }
 
     /// The playing position, for the chapters of the watch page.
@@ -1095,7 +1127,9 @@ impl Yt {
                 let id = c.video_id.clone();
                 let card = c.clone();
                 self.opened = Some(id);
-                self.open_watch(card);
+                // A video of a playlist page plays on in the list (REQ-YT-092).
+                let list = if let Sec::Playlist(l) = &cur { Some(l.clone()) } else { None };
+                self.open_watch(card, list);
             }
         }
     }
@@ -1464,6 +1498,13 @@ mod tests {
             self.note(format!("more:{}", next.token));
             self.inner.more(next)
         }
+        fn watch(&self, id: &str) -> Res<WatchData> {
+            self.watch_in(id, None)
+        }
+        fn watch_in(&self, id: &str, playlist: Option<&str>) -> Res<WatchData> {
+            self.note(format!("watch:{id}:{}", playlist.unwrap_or("-")));
+            self.inner.watch_in(id, playlist)
+        }
     }
 
     fn yt(state: Option<&str>) -> (Yt, Arc<Spy>) {
@@ -1587,6 +1628,70 @@ mod tests {
         // A page seen before is shown again without a request.
         y.pick_nav(0);
         assert_eq!(spy.calls().len(), 4);
+    }
+
+    /// Open the playlist `PLfake4` (3 videos) at card `i`, and let the watch page answer.
+    fn open_fake4(i: usize) -> (Yt, Arc<Spy>) {
+        let (mut y, spy) = yt(None);
+        y.show(Sec::Playlist("PLfake4".into()));
+        y.poll();
+        y.activate(i);
+        y.poll();
+        y.watch.as_mut().unwrap().poll();
+        (y, spy)
+    }
+
+    /// The end of a play (`Yt::autoplay_next`), then the page answers: the video that the page
+    /// asks to play, and whether it went on.
+    fn end_of_play(y: &mut Yt) -> Option<String> {
+        if !y.autoplay_next() {
+            return None;
+        }
+        let w = y.watch.as_mut().unwrap();
+        let id = w.take_play().map(|(id, start)| {
+            assert_eq!(start, 0);
+            id
+        });
+        w.poll();
+        id
+    }
+
+    /// REQ-YT-092 (1): from the first video, the next two follow one after the other, at once
+    /// and with no count down; the end of the third stops on its watch page.
+    #[test]
+    fn a_playlist_goes_on_to_the_next_video_until_the_last() {
+        let (mut y, spy) = open_fake4(0);
+        assert_eq!(spy.calls().last().unwrap(), "watch:vid-090:PLfake4");
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-091"));
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-092"));
+        assert_eq!(y.opened.as_deref(), Some("vid-092"));
+        assert_eq!(&spy.calls()[spy.calls().len() - 2..], ["watch:vid-091:PLfake4", "watch:vid-092:PLfake4"]);
+        // The last video ended: no new play, no new request, the watch page stays.
+        let n = spy.calls().len();
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-092");
+    }
+
+    /// REQ-YT-092 (3): from the second video (`currentIndex` 1) the third follows.
+    #[test]
+    fn a_playlist_started_at_the_second_video_plays_the_third() {
+        let (mut y, _) = open_fake4(1);
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-092"));
+        assert_eq!(end_of_play(&mut y), None);
+    }
+
+    /// REQ-YT-092 (4): a video from the home page, a search or the related column does not go on.
+    #[test]
+    fn a_video_outside_a_playlist_does_not_go_on() {
+        let (mut y, spy) = yt(None);
+        y.activate(0);
+        y.poll();
+        y.watch.as_mut().unwrap().poll();
+        assert!(spy.calls().last().unwrap().ends_with(":-"));
+        let n = spy.calls().len();
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
     }
 
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.

@@ -65,9 +65,42 @@ pub struct Chapter {
     pub start_secs: u64,
 }
 
+/// One video of the playlist panel of a watch answer (REQ-YT-092).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+}
+
+/// Where a video is in its playlist: `contents.twoColumnWatchNextResults.playlist.playlist`
+/// (REQ-YT-092). `items` is the part of the list that the answer has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistPos {
+    /// From 0.
+    pub current_index: usize,
+    pub total: usize,
+    pub infinite: bool,
+    pub items: Vec<PlaylistItem>,
+}
+
+impl PlaylistPos {
+    /// The video after `current`: only when `current_index + 1 < total` and the list has it.
+    /// A mix (`isInfinite`) has no end: it gives no next.
+    pub fn next_after(&self, current: &str) -> Option<&PlaylistItem> {
+        if self.infinite || self.current_index + 1 >= self.total {
+            return None;
+        }
+        let at = self.items.iter().position(|i| i.video_id == current)?;
+        self.items.get(at + 1)
+    }
+}
+
 /// The watch page data of one video (REQ-YT-071).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchInfo {
+    /// None: the answer has no playlist panel.
+    pub playlist: Option<PlaylistPos>,
     /// Plain text. A link keeps its text only.
     pub description: String,
     /// Empty when the video has no chapters.
@@ -232,6 +265,14 @@ impl Catalog {
         cards_page(&body, Kind::Browse, false, &self.log)
     }
 
+    /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
+    /// when the answer has none. Nothing of the answer is kept or logged.
+    pub fn logged_out(&self) -> Res<Option<bool>> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| protocol("json"))?;
+        Ok(logged_out(&v))
+    }
+
     /// The videos of the subscribed channels (REQ-YT-044).
     pub fn subscriptions(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_SUBSCRIPTIONS }))?;
@@ -269,7 +310,16 @@ impl Catalog {
     /// Description, chapters, related cards and the comment token of a video: one `next`
     /// request (REQ-YT-071).
     pub fn watch(&self, video_id: &str) -> Res<WatchInfo> {
-        let body = self.send(Kind::Next, json!({ "videoId": video_id }))?;
+        self.watch_in(video_id, None)
+    }
+
+    /// `watch` of a video opened from the playlist `playlist`: the request has its `playlistId`
+    /// and the answer has the playlist panel (REQ-YT-092).
+    pub fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchInfo> {
+        let body = match playlist {
+            Some(l) => self.send(Kind::Next, json!({ "videoId": video_id, "playlistId": l }))?,
+            None => self.send(Kind::Next, json!({ "videoId": video_id }))?,
+        };
         let info = watch_of(&body, &self.log)?;
         (self.log)(&format!(
             "[youtube] watch chapters={} related={} comments={}",
@@ -830,7 +880,28 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
         None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false },
     };
-    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root) })
+    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
+}
+
+/// The playlist panel of a `next` answer. None: no panel, or no `currentIndex` and `totalVideos`.
+fn playlist_of(root: &Value) -> Option<PlaylistPos> {
+    let p = root.get("contents")?.get("twoColumnWatchNextResults")?.get("playlist")?.get("playlist")?;
+    let num = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| n as usize);
+    let (current_index, total) = (num("currentIndex")?, num("totalVideos")?);
+    let items = p
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|c| c.get("playlistPanelVideoRenderer"))
+                .filter_map(|r| {
+                    let video_id = r.get("videoId").and_then(Value::as_str)?.to_string();
+                    Some(PlaylistItem { video_id, title: r.get("title").and_then(text).unwrap_or_default(), channel: r.get("shortBylineText").and_then(text).unwrap_or_default() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(PlaylistPos { current_index, total, infinite: p.get("isInfinite").and_then(Value::as_bool).unwrap_or(false), items })
 }
 
 /// One page of comments. Two shapes: `commentThreadRenderer.comment.commentRenderer`, and
@@ -1629,5 +1700,31 @@ mod tests {
         let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}});
         assert!(!signed_out(&inn) && !signed_out(&json!({"loggedOut": true})));
         assert!(!cards_page(&inn.to_string(), Kind::Browse, false, &log).unwrap().logged_out);
+    }
+
+    fn panel(index: u64, total: u64, infinite: bool, ids: &[&str]) -> Value {
+        let items: Vec<Value> = ids.iter().map(|i| json!({"playlistPanelVideoRenderer": {"videoId": i, "title": {"simpleText": format!("t-{i}")}, "shortBylineText": {"runs": [{"text": "ch"}]}}})).collect();
+        json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"currentIndex": index, "totalVideos": total, "isInfinite": infinite, "contents": items}}}}})
+    }
+
+    #[test]
+    fn playlist_panel_gives_the_next_video_until_the_last() {
+        let ids = ["a", "b", "c"];
+        let p = playlist_of(&panel(0, 3, false, &ids)).unwrap();
+        assert_eq!((p.current_index, p.total, p.infinite), (0, 3, false));
+        assert_eq!(p.next_after("a").map(|i| (i.video_id.as_str(), i.title.as_str(), i.channel.as_str())), Some(("b", "t-b", "ch")));
+        let p = playlist_of(&panel(1, 3, false, &ids)).unwrap();
+        assert_eq!(p.next_after("b").map(|i| i.video_id.as_str()), Some("c"));
+        let last = playlist_of(&panel(2, 3, false, &ids)).unwrap();
+        assert!(last.next_after("c").is_none(), "the last video has no next");
+        let mix = playlist_of(&panel(0, 3, true, &ids)).unwrap();
+        assert!(mix.next_after("a").is_none(), "a mix has no end and no next");
+    }
+
+    #[test]
+    fn no_playlist_panel_means_no_playlist() {
+        assert!(playlist_of(&json!({"contents": {"twoColumnWatchNextResults": {"results": {}}}})).is_none());
+        let no_index = json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"totalVideos": 3}}}}});
+        assert!(playlist_of(&no_index).is_none());
     }
 }

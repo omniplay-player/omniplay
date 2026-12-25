@@ -108,7 +108,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 - 加密路徑失敗就是失敗。不改用 libav，不另找不加密或較低保護的串流。服務插入的廣告（SSAI）照原樣播放。規則來源是 lead 決定 54。
 - 解碼後的畫面與解密後的音訊只留在本程序記憶體中。不寫檔，不經管線送到其他程序。
 - 不讀取、不印出各服務的登入狀態（cookie、token、MSL 金鑰、帳密）。位置見 `handoff/CREDENTIALS.md`，例如 `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`）。要用登入狀態時向 lead 申請。
-- swe、design 與 review 的 tab 做完就關（使用者要求）。swe、design 開 PR 後由 coordinator（home 由 win-lead）關。review 送出判定後由 platform 關。關 tab 一律用 `tools/agent_close.py <名稱>`。工具把 session id 記到 `handoff/closed-agents.md`，之後可以 `--resume` 接續，worktree 保留。`tools/agent_close.py --candidates` 列出可以關的 tab。
+- swe、design 與 review 的 tab 做完就關（使用者要求）。swe、design 開 PR 後由 coordinator（home 由 win-lead）關。review 送出判定後由 platform 關。關 tab 一律用 `tools/agent_close.py <名稱>`。工具把 session id 記到 `handoff/closed-agents.md`。這個檔是本機檔，不 commit，路徑寫 `~/`。之後可以用 `--resume` 接續，worktree 保留。`tools/agent_close.py --candidates` 列出可以關的 tab。
 - 要播 Netflix 時要有租約，同一時間只有 1 個。qa 與 win-lead 符合 `docs/process/autoflow.md` 第 6.1 節時自己領，例外（第 6.2 節）向 lead 申請。播放一律用 `tools/nflease.py run -- ...`，播完用 `tools/nflease.py return` 歸還。規則見 `handoff/NETFLIX-SESSION.md`。不要讀 `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`）的檔案，omniplay 會自己讀。
 - 開發測試只用公開測試內容（`src/testcontent.rs` 的 Sintel）。Netflix 實測只由 qa 執行，同一時間只播一部，播完確認 license 已釋放。未釋放的 license 會占住播放名額（E123）。
 - 介面不使用任何服務的商標、logo 與品牌配色。服務名稱的純文字只用在來源標示與登入提示。

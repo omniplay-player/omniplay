@@ -501,8 +501,13 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         return Err(Error::NotLoggedIn);
     }
     if status == "OK" && crate::youtube_catalog::signed_out(&v) {
-        // Playback goes on (the web page plays logged out too, REQ-YT-094); only the signal is logged.
+        // Playback goes on (the web page plays logged out too, REQ-YT-094); the signal is logged and the update runs in the background.
         log("service=youtube logged_out=1 status=OK");
+        // The same one-try refresher as the browse window; playback does not wait for it.
+        #[cfg(not(test))]
+        std::thread::spawn(|| {
+            let _ = crate::youtube_login::refresh_once();
+        });
     }
     if status != "OK" {
         let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");

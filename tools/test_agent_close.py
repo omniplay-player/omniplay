@@ -68,6 +68,14 @@ class Close(unittest.TestCase):
         self.assertIn("# 已關閉的 agent tab\n", log)
         self.assertIn("| swe-3 | /p/wt/TASK-X-swe-3/sub | sid-1 | PR #8 merged |\n", log)
 
+    def test_log_path_uses_tilde(self):
+        home = self.t / "home"  # Path.home() reads HOME on POSIX and USERPROFILE on Windows
+        cwd = str(home / "wt" / "TASK-X-swe-3" / "sub")
+        self.close("swe-3", cwd=cwd, HOME=str(home), USERPROFILE=str(home))
+        log = (self.t / "handoff/closed-agents.md").read_text(encoding="utf-8")
+        self.assertIn("| swe-3 | ~/wt/TASK-X-swe-3/sub | sid-1 |", log)
+        self.assertNotIn(str(home), log)
+
     def test_windows_worktree_path(self):
         for cwd in ("D:\\p\\wt\\TASK-X-swe-3", "D:\\p\\wt\\TASK-X-swe-3\\sub"):
             with self.subTest(cwd=cwd):

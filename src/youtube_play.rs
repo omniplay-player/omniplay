@@ -1331,6 +1331,11 @@ mod tests {
         // A slot that is only a forecast (the real ad key wins in `count_ads`, so it stops).
         assert_eq!(parse_player_ads(&with_slots(json!([fc])), 1080, |_| {}, true).err(), Some(Error::Ads));
         assert!(parse_player_ads(&with_slots(json!([])), 1080, |_| {}, false).is_ok());
+        // `null` is no ads, not an error (switch off: a video without ads plays as before).
+        assert!(parse_player_ads(&with_slots(Value::Null), 1080, |_| {}, false).is_ok());
+        let mut nulled: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
+        nulled["adPlacements"] = Value::Null;
+        assert!(parse_player_ads(&nulled.to_string(), 1080, |_| {}, false).is_ok());
         assert_eq!(parse_player_ads(&with_slots(json!("x")), 1080, |_| {}, false).err(), Some(Error::Protocol("adSlots")));
     }
 

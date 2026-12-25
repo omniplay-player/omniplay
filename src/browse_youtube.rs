@@ -1484,6 +1484,30 @@ mod tests {
         }
     }
 
+    /// DEF-YT-SEARCH-HIDDEN: an input method (fcitx5) commits the text as `Ime::Commit`, not as
+    /// `Text`; the field takes it, so `Enter` sends the term.
+    #[test]
+    fn search_field_takes_an_ime_commit() {
+        use egui::{Event, ImeEvent, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        let frame = |y: &mut Yt, events: Vec<Event>| {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        };
+        // The first frames give the field the focus.
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Preedit { text: "ce".into(), active_range_chars: None })]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Commit("測試".into()))]);
+        assert_eq!(y.query, "測試");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
+    }
+
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.
     #[test]
     fn search_asks_youtube_only() {

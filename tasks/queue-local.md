@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，PR #855，CI 4 項都過）。最優先（使用者決定，lead `y-ads-priority.md`）：platform 先審。併入第 132 列的 Redo（f18、f19 開播前設定）。PASS 後第 86 列從本列的分支開工；qa 同時驗收（含第 132 列）。`youtube_play.rs` 和其他列同檔，衝突時後合併的一方解 | #854 | — |
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 修改中（swe-413 補 viewport，PR #855，lead `reply-855-priority.md`）。最優先：新 head 送出後 platform 優先審。併入第 132 列的 Redo（f18、f19 開播前設定）。新 head PASS 後第 86 列從本列的分支開工；qa 同時驗收（含第 132 列） | #854 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked（第 2 優先，使用者決定）：第 137 列 #855 review PASS 後，從 `origin/Y-ADS-REQ3` 開工（決定 186），不等 qa。qa 沒收到廣告分段時 lead 再決定要不要暫停。廣告照原樣播放，略過按鈕只在服務允許時顯示，不封鎖、不自動跳過、不縮短（REQ-YT-022、決定 71）。合併時關閉 #737 | #759 | 第 137 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先，需 lead）：REQ-YT-083 第 2 版已定（sa bfbc2a6e）。等 lead 在 #864 寫技術段落（廣告影音怎麼送來是待觀察）。和第 86 列同檔，它 PASS 後從它的分支開工（決定 186） | #864 | lead 技術段落、第 86 列 PASS |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
@@ -372,3 +372,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#851 Y-RESUME 合併（15268fd3）。第 135 列 #850 改成 ready，基底 origin/main。
 2026-12-25 pm（使用者決定，lead `y-ads-priority.md`）：Y-ADS-PLAY 優先。第 137 列 #855 移到最前，platform 先審。第 86 列 2b 改成 #855 PASS 後從它的分支開工，不等 qa。新增第 145 列 Y-ADS-MIDROLL（等 sa）。第 141～143 列排在後面，#860 照常做完。2b 合併且 qa 片頭廣告 PASS（含未登入）後立刻出版。
 2026-12-25 pm（sa bfbc2a6e）：第 145 列 Y-ADS-MIDROLL 開 issue #864，等 lead 技術段落與第 86 列 PASS。
+2026-12-25 pm（lead `reply-855-priority.md`）：PR #855 等 swe-413 補 viewport 後再優先審。第 86 列 2b 在新 head PASS 後開工。

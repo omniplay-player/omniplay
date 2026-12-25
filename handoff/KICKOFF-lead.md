@@ -3523,3 +3523,24 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 7. 工具：`tools/release.py` 加 1 個子指令（py 任務 TD-RELEASE-CONTINUOUS，急）：檢查 main 的 CI、改版號、commit、打 tag、push、出產物。舊的 cut、rc、promote 保留，不再使用。工具合併前，lead 要出版時由 platform-merge 手動照第 3 點做。
 8. 出新版後，platform-merge 通知 lead，lead 轉告使用者版號與網址。
 9. 要改的文件：autoflow 與 `docs/workflow/release.md`（lead 改）、`AGENTS.md`（coordinator 改）、backlog 規則與 next.md（pm 改）。
+
+**決定 204：YouTube 廣告照 YT-OBS 的觀察結果（2026-12-25，`docs/qa/YT-OBS.md`）**
+
+1. L5 維持 A：免費帳號的廣告照原樣播放。T6 的 C4 成立（不載入 `ad_status.js` 與 `pagead/id`，廣告與正片照常播放，沒有 403），所以播放器不用載入這 2 個網址。
+2. 什麼算廣告：`adPlacements` 裡有 `instreamVideoAdRenderer`（或 `adSlotRenderer`）才算排定了廣告。只有 `clientForecastingAdRenderer` 的項目是預測，不算廣告。T1 的 11 部一般影片中，8 部有 `adPlacements`，只有 3 部有實際廣告。
+3. REQ-YT-028 的過渡規則立刻改成照第 2 點判斷：只有預測時照常播放，有實際廣告時才停止。任務 DEF-YT-AD-FORECAST（急，小）。
+4. 片頭廣告的取得：T2 判定 B。廣告的影音由同一條 SABR 送出，`MEDIA_HEADER` 的 `video_id` 是廣告的影片 id，廣告 id 和 `player` 回應的 `externalVideoId` 相同。網頁版沒有另外送 `player` 或 `ad_break` 請求。所以 L4 改成：
+   - 輔助程序每次播放仍是 1 次，只取正片的 PO token。不另外取廣告影片的 token。
+   - 片頭廣告的分段從同一條 SABR 收，照 `MEDIA_HEADER` 的 `video_id` 分出廣告與正片。
+5. 片中廣告：網頁版在 `adPlacements` 的時間位置送 `player/ad_break`。播放器照做。回應只有預測時照常播放。回應有實際廣告時，Y-ADS-PLAY 第 1 版先停止播放並提示，不跳過廣告（片中廣告第 2 版再做）。
+6. 統計（第 84、85 項）：
+   - `watchtime` 的時間：第 1 次在正片開始後，之後間隔 10 秒 2 次，再來每 40 秒 1 次。暫停、跳轉、結束時照舊立刻送。
+   - `watchtime` 與 `playback` 都帶 YouTube 的 cookie，和網頁版相同。
+7. 廣告回報：
+   - 照 `player` 回應裡這則廣告的 `pings` 清單，在實際發生的事件送：曝光、開始、四分位、`progressPings` 的時間點、完成、略過、暫停、繼續、靜音、取消靜音、關閉、錯誤。
+   - `activeView*` 這類可視度量測不送，因為要網頁腳本算的數值，播放器沒有。
+   - 送到 `www.youtube.com` 的帶 YouTube 的 cookie。其他主機不帶 cookie（播放器也沒有那些網域的 cookie）。
+   - 不送 `log_event`（決定 197）。
+8. 略過：照 `instreamVideoAdRenderer` 的略過時間顯示略過按鈕。按下時送 `skipPings`，回到正片。T5 觀察到同一時段的第 2 則廣告沒有播放，照這個行為做。
+9. 播放清單（第 82、83 項）：清單總覽 `browseId` 是 `FEplaylist_aggregation`，單一清單是 `VL` 加清單 id。交 sa 寫進 Y-CATALOG 的 REQ。
+10. Y-ADS-PLAY 的技術段落：`wt/lead-build/y-ads-play.md`。

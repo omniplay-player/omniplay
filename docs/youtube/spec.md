@@ -97,11 +97,9 @@ omniplay-ytbg（輔助程序，feature ytbg，WebKitGTK，取得 token 後結束
   - T2 證實廣告影音只能經瀏覽器取得。
   - T4 證實回報不能照送。
   - T6 證實服務停止給影音。
-- **L4（research-ads 第 8 節，廣告影片的 PO token）：**
-  - 輔助程序仍是每次播放 1 次。這 1 次就要取得正片與 `adPlacements` 中所有廣告影片的 token。輔助程序的 stdin 改成接受影片 id 清單。
-  - 片中廣告的 id 要等 `player/ad_break` 才知道時，在那則廣告前暫停正片，再啟動 1 次輔助程序。每個廣告時段最多 1 次。輔助程序執行時不解碼（REQ-YT-026）。
-  - 廣告影音拿不到時，整部影片停止，提示「這則廣告無法播放」。不跳到正片。
-- **Y-ADS-PLAY 合併前的過渡：** Y-PLAY 只播沒有排定廣告的影片。`adPlacements` 不是空的時候，停止播放。SABR 出現 SSAP 的 cue point 時，也停止。2 種情況都提示「這部影片有廣告，播放器還不支援廣告」，不播正片。
+  - 結果（決定 204）：3 項都不成立，L5 確定是 A。
+- **L4（決定 204 修改）：** 輔助程序每次播放 1 次，只取正片的 PO token。片頭廣告的影音由同一條 SABR 送出（YT-OBS T2 判定 B），照 `MEDIA_HEADER` 的 `video_id` 分出廣告與正片，不另外取廣告的 token。
+- **Y-ADS-PLAY 合併前的過渡：** Y-PLAY 只播沒有排定廣告的影片。`adPlacements` 有 `instreamVideoAdRenderer` 或 `adSlotRenderer` 時停止播放。只有 `clientForecastingAdRenderer` 時照常播放（決定 204）。SABR 出現 SSAP 的 cue point 時，也停止。2 種情況都提示「這部影片有廣告，播放器還不支援廣告」，不播正片。
 
 ## 7. 畫面
 

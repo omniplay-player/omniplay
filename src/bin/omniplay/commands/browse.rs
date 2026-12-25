@@ -376,6 +376,8 @@ impl DisneyLazy {
 
     /// Re-login (M5): make the catalog again at the next request (it reads the login data file).
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        omniplay::disney_login_browser::reset_refresh();
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -384,7 +386,10 @@ impl DisneyLazy {
         if let Some(c) = &*g {
             return Ok(c.clone());
         }
-        let c = Arc::new(disney_connect(&self.login).map_err(|e| {
+        // Login expired: one background update (no window), then the request again
+        // (REQ-MSV-084). A failure is the expired state (REQ-MSV-085).
+        let first = disney_connect(&self.login);
+        let c = Arc::new(omniplay::netflix::retry_after_refresh(first, disney_auth::is_login_expired, omniplay::disney_login_browser::background_refresh, || disney_connect(&self.login)).map_err(|e| {
             // Names and statuses only (the errors of `disney_auth` carry no token).
             eprintln!("[disney] catalog start failed: {e:#}");
             if disney_auth::is_login_expired(&e) { CatalogError::NotLoggedIn("disney") } else { CatalogError::Network }

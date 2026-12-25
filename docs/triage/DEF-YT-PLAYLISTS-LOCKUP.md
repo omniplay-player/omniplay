@@ -34,27 +34,32 @@ triage，2026-12-26。來源：qa `docs/qa/Y-PLAYLISTS-OBS.md`，qa 的 omniplay
 
 1. `playlists_of` 加讀 `lockupViewModel`。舊的 2 種 renderer 保留。
    - 只取 `contentType` 是 `LOCKUP_CONTENT_TYPE_PLAYLIST` 的項目。`LOCKUP_CONTENT_TYPE_COURSE` 與其他種類先略過，記到 log 的 `skipped kinds=[…]`，和 `cards_of` 的寫法相同。要不要列出課程，由 lead 決定。
-   - 欄位的路徑 [推論]，依網頁版的 `lockupViewModel` 一般格式，由 swe 用 qa 補記的路徑確認：
-     - id：`contentId`。
-     - 標題：`metadata.lockupMetadataViewModel.title.content`，和 `card_of_lockup` 相同。
-     - 影片數：`contentImage.collectionThumbnailViewModel.primaryThumbnail.thumbnailViewModel.overlays[]` 裡的徽章文字，取數字。
+   - 欄位的路徑（qa `docs/qa/Y-PLAYLISTS-OBS2.md` 已確認，標題除外）：
+     - id：`contentId`。19 個都有，和 `rendererContext.commandContext.onTap.innertubeCommand.watchEndpoint.playlistId` 的值相同。
+     - 標題：`metadata.lockupMetadataViewModel.title.content`，和 `card_of_lockup` 相同。qa 沒有記這個路徑 [推論]。讀不到時照第 2 點略過並記 log，第 1 次執行就看得出來。
+     - 影片數：`contentImage.collectionThumbnailViewModel.primaryThumbnail.thumbnailViewModel.overlays[].thumbnailOverlayBadgeViewModel.thumbnailBadges[].thumbnailBadgeViewModel.text`，取文字裡的數字。
+   - 影片數文字的格式：qa 的瀏覽器是英文介面，文字是「數字＋`videos`」或「數字＋`video`」。omniplay 送 `hl` = `zh-TW`，文字的單位會不同 [推論]。只取數字，不比對單位。數字可能有千分位逗號，現有的「只留數字」寫法已經處理。
+   - 合輯不用解析文字判斷：`RD` 的徽章 `icon` 是 `MIX`，文字沒有數字。課程的 `icon` 是 `GRADUATION_CAP`。
 2. 影片數改成可以沒有。
    - `PlaylistInfo.count` 改成 `Option<u64>`，或找不到時用 0 並在畫面不顯示數字。由 lead 選。
    - 缺 id 或標題的項目略過，記 `playlists dropped n=<個數>`。全部都讀不到時，才回傳格式錯誤，和 `cards_of` 的規則（REQ-YT-065）相同。
-3. `RD`（合輯）的處理由 lead 決定。
-   - 網頁版的清單頁有列出合輯。
-   - 用 `VL` 加 `RD` 的 id 送 `browse` 能不能讀出影片 [待觀察]。不能時先略過 `RD`，記到 log。
+3. 各種 id 的處理（lead 決定）：
+   - `WL`、`LL`、`PL`、`FL`：`contentType` 是 `LOCKUP_CONTENT_TYPE_PLAYLIST`，有影片數，照一般清單列出。
+   - `RD`（合輯，3 個）：沒有影片數。用 `VL` 加 `RD` 的 id 送 `browse` 能不能讀出影片 [待觀察]，qa 這次沒有做這 1 項。建議先略過，記到 log 的 `skipped`。
+   - `YS`（1 個）：`contentId` 只有 2 個字元，點選是 `reelWatchEndpoint`，也就是 Shorts 的播放。omniplay 不顯示 Shorts（REQ-YT-041），建議略過，記到 log 的 `skipped`。
+   - 課程（`PL` 字首，`LOCKUP_CONTENT_TYPE_COURSE`，1 個）：照第 1 點，先略過。
+   - 判斷順序：先看 `contentType`，再看 `reelWatchEndpoint` 與 `MIX` 圖示。不用 id 的字首判斷，字首是觀察用的分類。
 4. log：
    - `playlists_of` 呼叫 `log_shape`，印 `reply renderers=[…]`。
    - 找到 0 個清單，而且回應有 `richItemRenderer` 時，回傳 `protocol("renderer")`，不回傳空的清單。這和 `cards_of` 的 `unread_items` 規則相同。這樣格式再變時，畫面顯示格式錯誤，不顯示「這裡沒有影片」。
 5. 測試（`cargo test`，只用假回應）：
-   - 假回應有 4 個 `lockupViewModel`：`WL`、`PL`（有影片數）、`RD`（沒有影片數）、1 個 `LOCKUP_CONTENT_TYPE_COURSE`。
-   - `WL` 與 `PL` 讀出 id、標題、影片數。`RD` 與課程依第 1、3 點的決定。
+   - 假回應照 qa 記錄的結構，有 5 個 `lockupViewModel`：`WL`（沒有 `itemPlayback`）、`PL`（影片數文字是單數 `video`）、`RD`（`icon` 是 `MIX`，沒有數字）、`YS`（`reelWatchEndpoint`）、1 個 `LOCKUP_CONTENT_TYPE_COURSE`。
+   - `WL` 與 `PL` 讀出 id、標題、影片數。`RD`、`YS` 與課程依第 1、3 點的決定。
    - 不會因為 `RD` 沒有影片數而整頁失敗。
    - 只有 `richItemRenderer` 但沒有認得的 renderer 時，回傳格式錯誤。
    - 原本的 `gridPlaylistRenderer` 測試照常通過。
 
-## 要 qa 補記的項目（交 lead 決定要不要派）
+## 要 qa 補記的項目（第 1～4 點已完成，結果在 `docs/qa/Y-PLAYLISTS-OBS2.md`；第 5 點沒有做）
 
 用 9337 的 `/feed/playlists`，只記鍵名、路徑、型別、個數與 id 的字首。不記清單名稱、完整 id、cookie、token。
 

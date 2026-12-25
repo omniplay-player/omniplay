@@ -688,6 +688,8 @@ pub(super) struct Player {
     rx: Receiver<Ev>,
     feeds: [Option<Feed>; 2],
     pending: [VecDeque<Option<Vec<u8>>>; 2],
+    /// The audio switch of each source buffer (the video one stays idle).
+    switch: [mfmedia::Switch; 2],
     playing_since: Option<Instant>,
     size_done: bool,
     eos: bool,
@@ -792,6 +794,7 @@ impl Player {
             rx,
             feeds: [None, None],
             pending: [VecDeque::new(), VecDeque::new()],
+            switch: Default::default(),
             playing_since: None,
             size_done: false,
             eos: false,
@@ -941,8 +944,29 @@ impl Player {
         let now = unsafe { self.engine.GetCurrentTime() };
         for (i, f) in self.feeds.iter_mut().enumerate() {
             let Some(f) = f else { continue };
-            if unsafe { f.sb.GetUpdating() }.as_bool() {
-                continue;
+            let updating = unsafe { f.sb.GetUpdating() }.as_bool();
+            match self.switch[i].turn(updating, Instant::now()) {
+                mfmedia::Turn::Wait => continue,
+                mfmedia::Turn::Stuck => {
+                    let s = mfmedia::UPDATE_LIMIT.as_secs();
+                    eprintln!("[mfplay] audio switch: track {i} still updating after {s} s");
+                    bail!("audio switch: source buffer updating for {s} s");
+                }
+                mfmedia::Turn::Remove => {
+                    // SAFETY: a remove on a live source buffer that is not updating.
+                    unsafe { f.sb.Remove(0.0, self.media.duration) }.map_err(|e| hr("SourceBuffer::Remove", e))?;
+                    eprintln!("[mfplay] audio source buffer cleared");
+                    continue;
+                }
+                mfmedia::Turn::Init(d) => {
+                    if let Err(e) = unsafe { f.sb.Append(d) } {
+                        bail!("Append track {i} code={}", mfdash::hresult_code(e.code().0));
+                    }
+                    f.appended += 1;
+                    self.audio.appended(d);
+                    continue;
+                }
+                mfmedia::Turn::Media => {}
             }
             if f.appended > 0 && buffered_end(&f.sb, now) > now + AHEAD {
                 continue;
@@ -959,7 +983,7 @@ impl Player {
         }
         let n_tracks = if self.media.audio.is_some() { 2 } else { 1 };
         let all_done = self.feeds.iter().take(n_tracks).all(|f| f.as_ref().is_some_and(|f| f.done && f.queue.is_empty()));
-        if all_done && !self.eos && self.feeds.iter().flatten().all(|f| !unsafe { f.sb.GetUpdating() }.as_bool()) {
+        if all_done && !self.switch.iter().any(mfmedia::Switch::pending) && !self.eos && self.feeds.iter().flatten().all(|f| !unsafe { f.sb.GetUpdating() }.as_bool()) {
             // SAFETY: plain call on the live MSE.
             let _ = unsafe { self.mse.SetEndOfStream(MF_MSE_ERROR_NOERROR) };
             self.eos = true;
@@ -1105,25 +1129,25 @@ impl Player {
     }
 
     /// Take another audio stream of the same codec from the play position on: drop what is
-    /// queued and buffered of the old one; the caller then pushes the init segment and the
-    /// segments of the new one. Another codec is not supported: during playback the Media
-    /// Engine refuses a new source buffer (`AddSourceBuffer` 0x80700016, quota exceeded), so
-    /// that needs a new media source.
+    /// queued and buffered of the old one; the caller then gives the init segment of the new
+    /// one ([`Player::push_init`]) and pushes its segments. The remove waits for an update
+    /// under way ([`mfmedia::Switch`], in `append`). Another codec is not supported: during
+    /// playback the Media Engine refuses a new source buffer (`AddSourceBuffer` 0x80700016,
+    /// quota exceeded), so that needs a new media source.
     pub(super) fn switch_audio(&mut self) -> Result<()> {
         let Some(f) = self.feeds[1].as_mut() else { bail!("no audio source buffer") };
-        // SAFETY: calls on the live source buffer. Abort drops an append under way.
-        unsafe {
-            if f.sb.GetUpdating().as_bool() {
-                let _ = f.sb.Abort();
-            }
-            f.sb.Remove(0.0, self.media.duration).map_err(|e| hr("SourceBuffer::Remove", e))?;
-        }
         f.queue.clear();
         f.done = false;
         f.appended = 0;
+        self.switch[1].start();
         self.eos = false;
-        eprintln!("[mfplay] audio source buffer cleared");
         Ok(())
+    }
+
+    /// The init segment of a new stream of track `i`: it goes in before the queued segments,
+    /// and again after each seek.
+    pub(super) fn push_init(&mut self, i: usize, data: Vec<u8>) {
+        self.switch[i].set_init(data);
     }
 
     /// Queue 1 segment of track `i` (0 video, 1 audio); `None`: the track has no more.
@@ -1137,6 +1161,10 @@ impl Player {
 
     /// The end of what track `i` has from the play position on ([`mfdash::held_end`]).
     pub(super) fn held_end(&self, i: usize) -> Option<f64> {
+        // What the buffer has is of the old audio stream.
+        if self.switch[i].clearing() {
+            return None;
+        }
         let now = self.time();
         let f = self.feeds[i].as_ref()?;
         // SAFETY: queries on a live source buffer and its range object.
@@ -1206,15 +1234,21 @@ impl Player {
 
     /// Drop the queued segments and go to `t`; the caller then pushes the segments from `t` on.
     pub(super) fn seek(&mut self, t: f64) -> Result<()> {
-        for f in self.feeds.iter_mut().flatten() {
+        for (f, switch) in self.feeds.iter_mut().zip(&mut self.switch) {
+            let Some(f) = f else { continue };
+            f.queue.clear();
+            f.done = false;
+            switch.seek();
+            // The remove of an audio switch takes all: it is not aborted.
+            if switch.clearing() {
+                continue;
+            }
             // SAFETY: calls on the live source buffer. Abort drops an append under way.
             unsafe {
                 if f.sb.GetUpdating().as_bool() {
                     let _ = f.sb.Abort();
                 }
             }
-            f.queue.clear();
-            f.done = false;
             remove_stale(&f.sb, t, SEEK_BACK, self.media.duration, true);
         }
         self.eos = false;
@@ -1230,9 +1264,10 @@ impl Player {
             return;
         }
         let now = self.time();
-        for f in self.feeds.iter().flatten() {
+        for (f, switch) in self.feeds.iter().zip(&self.switch) {
+            let Some(f) = f else { continue };
             // SAFETY: a query on the live source buffer.
-            if !unsafe { f.sb.GetUpdating() }.as_bool() {
+            if !switch.clearing() && !unsafe { f.sb.GetUpdating() }.as_bool() {
                 remove_stale(&f.sb, now, keep, self.media.duration, false);
             }
         }

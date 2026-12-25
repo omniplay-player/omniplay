@@ -45,7 +45,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工（`y-ads-obs3.md`）。第 130 列 Y-ADS-OBS3 已完成，等 lead 依它寫的修正任務合併、qa 重跑看到廣告的畫面後才開工 | #759 | 修正任務合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
-| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | ready（cargo，一般優先，基底 origin/main）。lead 准許和第 99 列 #798 並行（`pm-obs5-810.md`）：本列改請求的 header，#798 改統計狀態與卡片解析，函式不同。後合併的一方合併 main 後解衝突，不是機械式衝突時退回作者 | #810 | — |
+| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | 已開工（swe-412，cargo，基底 origin/main）。lead 准許和第 99 列 #798 並行：後合併的一方合併 main 後解衝突，不是機械式衝突時退回作者 | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830）。design 部分 PR #836 審查中 | #782 | — |
@@ -332,3 +332,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 6687b80a）：第 134 列 Y-ADS-OBS4 完成，判 Done。結果交 lead 決定第 132 列 #846 的 f38。9337 已歸還。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 119 列 #810、第 135 列 #850 和第 99 列 #798（PR #851 退回 swe-410）同改 `youtube_play.rs`，等它 PASS。第 76、77 列等 #625。已問 lead。
 2026-12-25 pm（lead `pm-obs5-810.md`，決定 214）：PR #849 不加 f38。新增第 136 列 Y-ADS-OBS5（qa，ready）。第 119 列 #810 改成 ready，和 #798 並行。py 沒有任務。
+2026-12-25 pm：第 119 列 #810 派 swe-412（cargo）。

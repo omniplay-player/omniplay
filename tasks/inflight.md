@@ -69,5 +69,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | w1A:pZS | swe-348 | TD-PR-QUEUE | #726 | — | 開工中（py，急，決定 202；基底 origin/main） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | w1A:pZT | swe-349 | TD-RELEASE-CONTINUOUS | #727 | — | 開工中（py，急，決定 203；基底 origin/main） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
-| home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
-| home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |
+| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
+| home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
+| home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
+| home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |

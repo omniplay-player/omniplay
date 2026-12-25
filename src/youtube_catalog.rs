@@ -165,6 +165,16 @@ pub struct Continuation {
     pub token: String,
 }
 
+/// One filter chip above the cards of the home (REQ-YT-130).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// The text of the service, as it is.
+    pub text: String,
+    /// The token of `Catalog::chip`. None (the chip of the whole home): read the home again.
+    pub token: Option<String>,
+    pub selected: bool,
+}
+
 /// Cards in the order of the service and the token of the next page, when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardPage {
@@ -177,6 +187,8 @@ pub struct CardPage {
     /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
     /// the text 「這裡沒有推薦，可以先搜尋」. `cards` is then empty.
     pub nudge: bool,
+    /// The chips of the home, in the order of the service. Empty: no chip bar.
+    pub chips: Vec<Chip>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -296,7 +308,11 @@ impl Catalog {
     /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
         let body = self.send_page(Some("home"), Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
-        let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        let root = parse(&body)?;
+        let mut page = cards_page_of(&root, &body, Kind::Browse, false, &self.log)?;
+        page.chips = chips_of(&root);
+        let selected = page.chips.iter().position(|c| c.selected).map_or("none".to_string(), |i| i.to_string());
+        (self.log)(&format!("youtube chips n={} selected={selected}", page.chips.len()));
         self.load(Some("home"), "parsed");
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
@@ -304,6 +320,13 @@ impl Catalog {
         (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
         page.nudge = true;
         Ok(page)
+    }
+
+    /// The home cards of a chip (REQ-YT-130): `token` is its `Chip::token`. They replace the
+    /// cards of the home. The answer has no chip bar.
+    pub fn chip(&self, token: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "continuation": token }))?;
+        chip_page(&body, &self.log)
     }
 
     /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
@@ -800,16 +823,64 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
-    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    let token = grid_token(&root);
-    log_shape(&root, token.is_some(), log);
-    let mut page = cards_of(&root, kind, video_only, log, token)?;
-    if signed_out(&root) {
+    cards_page_of(&parse(body)?, body, kind, video_only, log)
+}
+
+fn parse(body: &str) -> Res<Value> {
+    serde_json::from_str(body).map_err(|_| protocol("response"))
+}
+
+/// `cards_page` of the parsed `body`.
+fn cards_page_of(root: &Value, body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
+    let token = grid_token(root);
+    log_shape(root, token.is_some(), log);
+    let page = cards_of(root, kind, video_only, log, token)?;
+    Ok(with_state(page, root, body, log))
+}
+
+/// `page` with the `loggedOut` and watch history signals of its answer.
+fn with_state(mut page: CardPage, root: &Value, body: &str, log: &Log) -> CardPage {
+    if signed_out(root) {
         log("[youtube] service=youtube logged_out=1");
         page.logged_out = true;
     }
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
-    Ok(page)
+    page
+}
+
+/// The chips of the home answer (REQ-YT-130), in order. One without a text is dropped. Empty: the
+/// answer has no chip bar (a new visitor), which is no error.
+fn chips_of(root: &Value) -> Vec<Chip> {
+    let bars = all(root, "feedFilterChipBarRenderer");
+    let list = bars.first().and_then(|b| b.get("contents")).and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let c = c.get("chipCloudChipRenderer")?;
+            Some(Chip {
+                text: text(c.get("text")?).filter(|t| !t.is_empty())?,
+                token: str_at(c, &["navigationEndpoint", "continuationCommand", "token"]).map(str::to_string),
+                selected: c.get("isSelected").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
+}
+
+/// The answer to a chip: the `continuationItems` of the `reloadContinuationItemsCommand` of the
+/// body slot. The next page is only the `continuationItemRenderer` that is the last item; without
+/// it the chip has no next page.
+fn chip_page(body: &str, log: &Log) -> Res<CardPage> {
+    let root = parse(body)?;
+    let reloads = all(&root, "reloadContinuationItemsCommand");
+    let items = reloads
+        .iter()
+        .find(|r| r.get("slot").and_then(Value::as_str) == Some("RELOAD_CONTINUATION_SLOT_BODY"))
+        .and_then(|r| r.get("continuationItems"))
+        .ok_or_else(|| protocol("reloadContinuationItemsCommand"))?;
+    let token = items.as_array().and_then(|a| a.last()).and_then(|i| i.get("continuationItemRenderer")).and_then(last_token);
+    log_shape(&root, token.is_some(), log);
+    let page = cards_of(items, Kind::Browse, false, log, token)?;
+    Ok(with_state(page, &root, body, log))
 }
 
 /// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
@@ -928,7 +999,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new() })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -1015,7 +1086,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, grid_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
 }
@@ -2150,5 +2221,62 @@ mod tests {
         assert!(playlist_of(&json!({"contents": {"twoColumnWatchNextResults": {"results": {}}}})).is_none());
         let no_index = json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"totalVideos": 3}}}}});
         assert!(playlist_of(&no_index).is_none());
+    }
+
+    /// A home answer with `n` chips (the first one selected, without a token) and one card.
+    #[cfg(unix)]
+    fn home_with_chips(n: usize) -> String {
+        let list: Vec<Value> = (0..n)
+            .map(|i| match i {
+                0 => json!({"chipCloudChipRenderer": {"text": {"runs": [{"text": "標籤文字0"}]}, "isSelected": true}}),
+                _ => json!({"chipCloudChipRenderer": {"text": {"simpleText": format!("標籤文字{i}")}, "navigationEndpoint": {"continuationCommand": {"token": format!("CHIP_{i}")}}}}),
+            })
+            .collect();
+        let mut v: Value = serde_json::from_str(&grid(vec![video("h1"), token("GRID_2")])).unwrap();
+        v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["richGridRenderer"]["header"] = json!({"feedFilterChipBarRenderer": {"contents": list}});
+        v.to_string()
+    }
+
+    /// The answer to a chip: 24 cards and `last`.
+    #[cfg(unix)]
+    fn chip_reply(last: Option<Value>) -> String {
+        let mut items: Vec<Value> = (0..24).map(|i| json!({"richItemRenderer": {"content": {"videoRenderer": video(&format!("c{i}"))}}})).collect();
+        items.extend(last);
+        json!({"onResponseReceivedActions": [{"reloadContinuationItemsCommand": {"targetId": "browse-feedFEwhat_to_watch", "slot": "RELOAD_CONTINUATION_SLOT_BODY", "continuationItems": items}}]}).to_string()
+    }
+
+    /// REQ-YT-130: the chips of the home, one `browse` with only the token for a chip, the next
+    /// page from the last item only, and no token or chip text in the log.
+    #[cfg(unix)]
+    #[test]
+    fn chips_of_the_home_and_the_cards_of_a_chip() {
+        let _g = serial();
+        let dir = tmp("chips");
+        // A section with a token of its own is not the next page of the chip.
+        let section = json!({"richSectionRenderer": {"content": {"richShelfRenderer": {"contents": [token("SHELF")]}}}});
+        let (base, seen) = server(vec![home_with_chips(18), chip_reply(Some(token("NEXT_OF_CHIP"))), chip_reply(Some(section)), chip_reply(None), "{}".into(), grid(vec![video("h1")])]);
+        let (c, lines) = catalog(&base, &dir);
+        let home = c.home().unwrap();
+        assert_eq!(home.chips.iter().map(|c| c.text.clone()).collect::<Vec<_>>(), (0..18).map(|i| format!("標籤文字{i}")).collect::<Vec<_>>());
+        assert_eq!(home.chips.iter().map(|c| c.selected).collect::<Vec<_>>(), (0..18).map(|i| i == 0).collect::<Vec<_>>());
+        assert_eq!((home.chips[0].token.as_deref(), home.chips[2].token.as_deref()), (None, Some("CHIP_2")));
+        assert_eq!(next_of(&home), Some("GRID_2"));
+        let page = c.chip(home.chips[2].token.as_deref().unwrap()).unwrap();
+        assert_eq!((page.cards.len(), next_of(&page), page.chips.len()), (24, Some("NEXT_OF_CHIP"), 0));
+        for _ in 0..2 {
+            let page = c.chip("CHIP_3").unwrap();
+            assert_eq!((page.cards.len(), next_of(&page)), (24, None));
+        }
+        assert_eq!(c.chip("CHIP_4").unwrap_err(), protocol("reloadContinuationItemsCommand"));
+        // No bar: no chips, no error.
+        assert_eq!(c.home().unwrap().chips, []);
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 6);
+        assert_eq!(s[1].path, "/youtubei/v1/browse");
+        assert_eq!(s[1].body["continuation"], "CHIP_2");
+        assert_eq!(s[1].body.as_object().unwrap().keys().collect::<Vec<_>>(), ["context", "continuation"]);
+        let log = lines.lock().unwrap().join("\n");
+        assert!(log.contains("youtube chips n=18 selected=0") && log.contains("youtube chips n=0 selected=none"), "{log}");
+        assert!(!log.contains("CHIP_") && !log.contains("NEXT_OF_CHIP") && !log.contains("標籤文字"), "{log}");
     }
 }

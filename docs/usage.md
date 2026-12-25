@@ -363,7 +363,7 @@ omniplay login youtube --paste    貼上瀏覽器的 Cookie 標頭（輸入不�
 
 方式 1：專用瀏覽器（預設）。
 
-1. 執行 `omniplay login youtube`。程式開 1 個專用瀏覽器視窗，stdout 印「omniplay 會開一個專用瀏覽器視窗。在視窗內登入。」。
+1. 執行 `omniplay login youtube`。程式開 1 個專用瀏覽器視窗，並在 stdout 印 1 行提示。
 2. 在視窗內登入 YouTube。
 3. 登入完成後，程式取得 cookie，視窗自動關閉。
 - 專用瀏覽器的設定檔在 `~/.config/omniplay/youtube/browser/`。有設 `XDG_CONFIG_HOME` 時，位置是 `$XDG_CONFIG_HOME/omniplay/youtube/browser/`。下次登入沿用這個設定檔，不用重新輸入帳號。

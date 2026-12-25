@@ -790,9 +790,21 @@ mod tests {
     #[cfg(unix)]
     fn helper_line(dir: &std::path::Path, code: i32, line: &str) -> PathBuf {
         let p = dir.join("fake-helper");
-        let script = format!("#!/bin/sh\necho x >> '{}'\n[ \"$1\" = --client-info ] || exit 9\necho '{line}'\nexit {code}\n", dir.join("runs").display());
+        let script = format!("#!/bin/sh\n[ \"$1\" = --noop ] && exit 0\necho x >> '{}'\n[ \"$1\" = --client-info ] || exit 9\necho '{line}'\nexit {code}\n", dir.join("runs").display());
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another thread may fork while the file is open for writing; that child keeps the
+        // write fd until its exec, and exec of this file fails with ETXTBSY meanwhile.
+        // Probe with `--noop` (exits before logging a run) until the file can be executed.
+        for _ in 0..200 {
+            match std::process::Command::new(&p).arg("--noop").status() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                r => {
+                    r.unwrap();
+                    break;
+                }
+            }
+        }
         p
     }
 
@@ -1153,7 +1165,7 @@ mod tests {
         }}}).to_string();
         let (base, _) = server(vec![body]);
         let (c, lines) = catalog(&base, &dir);
-        let w = c.watch("v").unwrap();
+        let w = c.watch("v").unwrap_or_else(|e| panic!("{e:?}; log: {:?}", lines.lock().unwrap()));
         assert!(w.chapters.is_empty());
         assert!(w.comments.is_none());
         assert_eq!(w.description, "");

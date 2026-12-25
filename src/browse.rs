@@ -2625,6 +2625,9 @@ pub struct Model {
     reprofile: Vec<ServiceId>,
     /// The open card closes (DEF-CARD-RELOGIN: its re-login screen ended). Taken by the app.
     card_close: bool,
+    /// The card that is open now (set by `want_card_details`, kept by the app every frame): a
+    /// details reply of another card does not open the re-login screen (DEF-CARD-RELOGIN-LATE).
+    pub card_open: Option<TitleKey>,
     /// Services whose profile flow runs again (the app set it): the title picked at the re-login
     /// screen waits for the flow (`play_if_waiting`, `profile_settled`).
     profile_wait: Vec<ServiceId>,
@@ -2768,6 +2771,7 @@ impl Model {
             play_when_ready: None,
             reprofile: Vec::new(),
             card_close: false,
+            card_open: None,
             profile_wait: Vec::new(),
             added: Vec::new(),
             nav: NavState::default(),
@@ -2792,11 +2796,12 @@ impl Model {
         m
     }
 
-    /// The services whose profile flow must run again (after a re-login).
+    /// The open card closes (its re-login screen ended).
     pub fn take_card_close(&mut self) -> bool {
         std::mem::take(&mut self.card_close)
     }
 
+    /// The services whose profile flow must run again (after a re-login).
     pub fn take_reprofile(&mut self) -> Vec<ServiceId> {
         std::mem::take(&mut self.reprofile)
     }
@@ -3706,6 +3711,7 @@ impl Model {
             return;
         }
         self.card_meta.insert(k.clone(), Meta::Pending);
+        self.card_open = Some(k.clone());
         self.log(now, format!("card details request service={} id={id}", service.name()));
         self.send(Job::CardDetails(k), false);
     }
@@ -3720,9 +3726,16 @@ impl Model {
                 self.card_meta.insert(k, Meta::Ready(m));
             }
             Err(CatalogError::NotLoggedIn(_)) => {
-                // The user opened the card: the re-login screen, as on the home (DEF-CARD-RELOGIN).
                 self.log(now, format!("card details login expired service={service} id={}", k.id));
                 self.mark_expired(k.service, "card", now);
+                // The reply came late (the card is closed or another card is open): only the
+                // state changes; the next click on the service opens the screen (DEF-CARD-RELOGIN-LATE).
+                if self.card_open.as_ref() != Some(&k) {
+                    self.log(now, format!("card details login expired late service={service} id={}: no screen", k.id));
+                    self.card_meta.insert(k, Meta::Failed);
+                    return;
+                }
+                // The user opened the card: the re-login screen, as on the home (DEF-CARD-RELOGIN).
                 let title = self.home.rows[self.rows_of(k.service)].iter().flat_map(|r| r.row.items.iter()).find(|t| t.id == k.id).cloned();
                 let service = k.service;
                 self.card_meta.insert(k, Meta::Failed);
@@ -7231,6 +7244,7 @@ impl App {
         if self.model.take_card_close() {
             self.close_card("relogin", now);
         }
+        self.model.card_open = self.hover.as_ref().filter(|h| h.open.is_some()).map(|h| key(h.service, &h.item.id));
         let mut again = self.model.take_reprofile();
         for s in self.login_watch.poll() {
             // The re-login screen has its own check (`relogin_screen`).
@@ -14846,6 +14860,29 @@ mod tests {
         assert!(!m.take_card_close());
     }
 
+    /// DEF-CARD-RELOGIN-LATE AC 1, 2: the reply comes after the card closed or moved to another
+    /// card: no screen, no card close; the service is expired, so a click opens the screen.
+    #[test]
+    fn card_details_late_reply_opens_no_screen() {
+        for other in [false, true] {
+            let (srcs, auth) = relogin_once(ServiceId::Netflix, &[("details", 2)]);
+            let (mut m, now) = ready_both(&srcs, &auth);
+            let (_, _, t) = show_of(&m, ServiceId::Netflix);
+            m.want_card_details(ServiceId::Netflix, &t.id, now);
+            m.card_open = other.then(|| key(ServiceId::Netflix, "other"));
+            settle_auth(&mut m, &srcs, &auth, now);
+            assert_eq!(m.relogin, None, "other={other}");
+            assert!(!m.take_card_close());
+            assert!(m.expired(ServiceId::Netflix).is_some());
+            assert!(m.logs.iter().any(|l| l.contains("login expired late")));
+            // The next click on a title of the service opens the screen.
+            let h = m.home.focus;
+            m.click_home(h, 0, now);
+            let r = m.relogin.as_ref().expect("screen");
+            assert_eq!(r.from, ReloginFrom::Home);
+        }
+    }
+
     /// DEF-CARD-RELOGIN AC 2: a good check closes the screen and the card (it expands again and
     /// reads its details); no play starts and the page stays the home.
     #[test]
@@ -15916,7 +15953,11 @@ mod tests {
                 assert_eq!(expired_lines(m, ds), 1, "{tag}: {:?}", m.logs);
             };
             match part {
-                "card" => deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now),
+                "card" => {
+                    // The card of this title is the open card (a late reply opens no screen).
+                    m.card_open = Some(key(ds, &item.id));
+                    deliver(&mut m, Job::CardDetails(key(ds, &item.id)), Reply::Card(Err(nli())), now);
+                }
                 "current" => deliver(&mut m, Job::Current { service: ds, ids: vec![item.id.clone()] }, Reply::Current(Err(nli())), now),
                 "row" => {
                     let row = m.home.rows[m.rows_of(ds).start].row.clone();
@@ -15927,6 +15968,7 @@ mod tests {
             }
             ok(&mut m, part, part == "card");
             // A later request that says it again: no new line (REQ-MSV-040 (6)).
+            m.card_open = Some(key(ds, "other"));
             deliver(&mut m, Job::CardDetails(key(ds, "other")), Reply::Card(Err(nli())), now);
             ok(&mut m, part, true);
         }

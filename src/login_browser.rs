@@ -329,7 +329,7 @@ pub fn find_browser() -> Result<PathBuf> {
 #[cfg(windows)]
 pub fn find_browser() -> Result<PathBuf> {
     let rel = Path::new("Microsoft").join("Edge").join("Application").join("msedge.exe");
-    ["ProgramFiles(x86)", "ProgramFiles"].iter().filter_map(|v| std::env::var_os(v)).map(|b| PathBuf::from(b).join(&rel)).find(|p| p.is_file()).ok_or_else(|| anyhow!(NO_BROWSER))
+    ["ProgramFiles(x86)", "ProgramFiles"].iter().filter_map(std::env::var_os).map(|b| PathBuf::from(b).join(&rel)).find(|p| p.is_file()).ok_or_else(|| anyhow!(NO_BROWSER))
 }
 
 /// The login profile directory of a service: `<config>/omniplay/<service>/browser`.
@@ -612,22 +612,14 @@ mod tests {
     }
 
     /// Make the profile look locked by a browser.
-    fn lock(d: &Path, unix_target: &str) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(unix_target, d.join("SingletonLock")).unwrap();
-        #[cfg(not(unix))]
-        {
-            let _ = unix_target;
-            // A held `lockfile`: keep it open (no delete share) in the test thread is not portable;
-            // an existing file that cannot be removed is the Windows case. Not tested here.
-        }
+    #[cfg(unix)]
+    fn lock(d: &Path, target: &str) {
+        std::os::unix::fs::symlink(target, d.join("SingletonLock")).unwrap();
     }
 
+    #[cfg(unix)]
     fn unlock(d: &Path) {
-        #[cfg(unix)]
         std::fs::remove_file(d.join("SingletonLock")).unwrap();
-        #[cfg(not(unix))]
-        let _ = d;
     }
 
     /// 5: a lock of a live browser makes `wait_unlocked` wait, then fail; removing it ends the wait.

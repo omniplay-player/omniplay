@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 129 | TD-SABR-REQ-FIELDS2 | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py` | ready | #840 | — |
+| 129 | TD-SABR-REQ-FIELDS2 | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py` | 已開工（swe-404，基底 origin/main） | #840 | — |
 | 130 | Y-ADS-OBS3 | qa | — | blocked：第 129 列合併後交 qa。照 OBS2 的方法觀察 `hSf_sSSortI`、`awUH8xkJlAw` 各 1 次片頭廣告的載入：每個 `videoplayback` 請求的 f1 子欄位與數值、f16 每個 FormatId 的 itag、lmt、xtags 長度（不同組合有幾組）、回應的 media header；另記 `player` 回應中 251、250 各有幾個格式。結果寫 `docs/qa/Y-ADS-OBS3.md`，在 #759 留言 | #759 | 第 129 列合併 |
 | 124 | DEF-YT-SEARCH-IME | design | `src/browse_youtube.rs`、`src/browse.rs`（只改輸入與 IME 的處理）、`tools/headless.sh`（選用的輸入法） | 進行中（急件，design-385 用 `--resume` 接續分支 DEF-YT-SEARCH-HIDDEN，先合併 main，佔 1 個額外的 cargo 名額）。`browse_youtube.rs` 和第 96 列（PR #821）、第 114 列同檔，開 PR 前先合併 main | #825 | — |
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
@@ -306,3 +306,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：lead 決定名額先空著，不另開任務（pm-idle-slots.md）。#821 PASS 後第 99 列 #798 改成 ready，從 `origin/DEF-YT-RELOGIN` 開工。
 2026-12-25 pm：qa 重跑 #759（a4cb21c4）沒有收到廣告分段，結束碼 1。第 86 列等 lead 判斷。
 2026-12-25 pm（lead `y-ads-obs3.md`）：2b 不開工。新增第 129 列 TD-SABR-REQ-FIELDS2 #840（py，ready）與第 130 列 Y-ADS-OBS3（qa，第 129 列合併後）。V9Z1TM9x560 沒有片頭廣告，不當樣本。
+2026-12-25 pm：第 129 列 #840 派 swe-404（py）。

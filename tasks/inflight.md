@@ -67,5 +67,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
 | 本機 | （已關） | swe-346 | Y-JSC-EJS | #722 | #724 | 已開 PR，待 platform 審查（lead 寫審查重點，已 prompt）；整份 base.js＋ejs 0.9.0 在 rquickjs 沙箱跑，真實 4c4e7363 n/sig 通過；dev 建置前處理約 31 秒超過 30 秒上限，release 未實測；待 lead 確認：載入歸前處理上限、快取用內文雜湊 | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
+| 本機 | w1A:pZS | swe-348 | TD-PR-QUEUE | #726 | — | 開工中（py，急，決定 202；基底 origin/main） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
+| 本機 | w1A:pZT | swe-349 | TD-RELEASE-CONTINUOUS | #727 | — | 開工中（py，急，決定 203；基底 origin/main） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
 | home | w3:pA | win-lead | X1-windows-play 試驗 | #534 | — | Netflix 租約到 12:20 | — |
 | home | — | swe | UX-CARD-ART 合併 main | #552 | #556 | 退回：合併 main 後 cargo test 編譯失敗（f8c6d880），已轉 win-lead 派 | — |

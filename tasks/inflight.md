@@ -95,13 +95,24 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-372 | DEF-FLAKY-YT-TESTS | #774 | #775 | PR #775 review PASS（head 2ec8dc72），等 platform-merge | 00c39aa1-6bb2-45ec-9a34-85feed485d08 |
 | 本機 | （已關） | swe-373 | Y-JSC-WORKER-LOG | #777 | #779 | 已開 PR（head ca959505），待 platform 審查 | 6c3a31f8-c2f2-49c4-80d3-c1b444910594 |
 | 本機 | （已關） | swe-374（`py`） | TD-WATCHDOG-READY | #776 | #778 | 已開 PR（head d29cb666），待 platform 審查 | b0ff78e1-8d99-4a87-b606-d273ea883574 |
-| 本機 | w1A:p12Y | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | — | 開發中（急，最優先；合併後 v0.20.1；基底 origin/main） | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
+| 本機 | （已關） | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | #785 | 已合併，v0.20.1 已出版 | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
 | 本機 | （已關） | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | windows dead_code 已修（lockup、lockup_grid 加 cfg(unix)，head 2b7a4ee5），等 CI 與 platform 重審 | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
 | 本機 | （已關） | swe-377 | Y-FORMATS | #780 | #794 | r794 的 3 項已修（head 7694e8fd），待 platform 審查 | 67b55780-ec9d-4702-ac2e-34d7c113390a |
 | 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
 | 本機 | （已關） | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | #793 | 已開 PR（head 7ac8a3aa），待 platform 審查；基底 TD-WATCHDOG-READY，#778 合併後先合併 main | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |
 | 本機 | （已關） | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | #795 | 已開 PR（head 2ae78496），待 platform 審查 | 725403c2-eee8-4e45-a809-789b2d063813 |
-| 本機 | （已關） | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | r796 2 項已修（head 64a167e1），等 CI 與 platform 重審；Windows lockfile 測試未實跑，實機等 home | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
+| 本機 | （已關） | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | #796 review PASS（head 259835df），待合併；Windows lockfile 實機等 home | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
+| 本機 | （已關） | swe-382 | TD-PATROL-FOLLOWUP | #789 | #800 | #800 review PASS（head 48bcdf01），待合併；hooks.md refill-local 說明由 pm 處理（#805） | 74b40f58-182a-4c58-9e02-af3d7e9d3336 |
+| 本機 | （已關） | swe-383 | DEF-YT-RELOGIN | #781 | — | 暫停（lead）：WIP 本機 commit 65e235c8 未 push，名額給 #802；#802 合併後 --resume、先合併 main | 46b0bd64-182c-4b20-851e-1ad879519992 |
+| 本機 | w1A:p13N | design-385 | DEF-YT-SEARCH-HIDDEN | #802 | — | 開工中（急件，cargo，origin/main） | c713ae89-776a-48e4-937c-eb177f79ae6c |
+| 本機 | （已關） | swe-384 | DEF-YT-ADS-ROUTE | #801 | #806 | #806 review PASS，待合併；驗收 3 待 qa 用 OMNIPLAY_YT_ADS=1 重跑 3 部影片 | e6b181bf-7f79-424e-8467-2e8a2ba518d2 |
+| 本機 | （已關） | swe-387 | TD-SABR-REQ-FIELDS | #807 | #808 | 已開 PR，待 platform 審查；驗收 4 的 python3 -I -m unittest 在 repo 跑不起來（-I 不含目前目錄，test_nflease 同），改用其他指令驗證並寫在 PR | e1b5f25b-3922-4e76-aedc-e2ed93d45099 |
+| 本機 | （已關） | swe-386 | DEF-YT-CATALOG-AUTH | #804 | #809 | 已開 PR，待 platform 審查（clippy 無警告、youtube_catalog 25 個過）；驗收 3、4 待 qa 用真實 cookie 跑 | c0ca6416-6928-40b3-977a-398b16e9d059 |
+| 本機 | （已關） | swe-388 | DEF-RELEASE-ARCH | #811 | #812 | 已開 PR，待 platform 審查（test_release 29 個過）；驗收 3 等 v0.20.2 出版確認 | a7d1edf3-ed8e-4f0e-84b2-672cdf3e0530 |
+| 本機 | （已關） | swe-389 | Y-AUTOPLAY-NEXT | #797 | #813 | 已開 PR，待 platform 審查；Scope 外的 browse.rs、browse_youtube.rs、youtube_catalog.rs、fixture 經 lead 接受（Scope 寫錯，見 #797）；欄位名稱與 qa 觀察相同 | 538d57d5-3d5c-4958-903f-c81821b7353e |
+| 本機 | （已關） | swe-390 | TD-AV1-NITS | #799 | #815 | 已開 PR，待 platform 審查（clippy --all-targets 無警告）；驗收 4 的本機 regress 未跑（依決定 191），合併前要有人跑 | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
+| 本機 | （已關） | swe-391 | DOC-HOOKS-REFILL | #805 | #814 | 已開 PR，待 platform 審查 | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
+| 本機 | w1A:p143 | swe-392 | Y-LOGIN-BROWSER | #816 | — | 開工中（急件，cargo，origin/main 含 f127d46c） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

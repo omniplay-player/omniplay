@@ -205,7 +205,11 @@ impl SegmentProvider for SabrTrack {
             if let (Some(init), Some(index)) = (&s.init, &s.index) {
                 return Ok((init.to_vec(), index.clone()));
             }
-            if let Some(e) = st.err.take() {
+            // Not `take`: the engine loads the video and the audio track at the same time, and
+            // each waits for its own result. A taken error leaves the other one waiting for ever
+            // (and `Engine::start` with it, DEF-YT-ADS-ROUTE). The next `load` or `segment`
+            // call clears it.
+            if let Some(e) = st.err.clone() {
                 return Err(anyhow!(e));
             }
             st = self.inner.wait(st);
@@ -487,6 +491,32 @@ impl From<ProtocolChanged> for Stop {
     }
 }
 
+/// Media headers of a response in the log: the first `HEADER_LOG_MAX` are printed, all are counted.
+const HEADER_LOG_MAX: u32 = 3;
+
+#[derive(Default)]
+struct HeaderLog {
+    count: u32,
+}
+
+impl HeaderLog {
+    /// The line of the next header, or None once `HEADER_LOG_MAX` lines were given.
+    fn next(&mut self, line: impl FnOnce() -> String) -> Option<String> {
+        self.count += 1;
+        (self.count <= HEADER_LOG_MAX).then(line)
+    }
+}
+
+fn header_line(class: String, itag: Option<i32>, placed: &str) -> String {
+    format!("[youtube_media] media header: video {class}, itag {}, {placed}", itag.map_or("-".into(), |i| i.to_string()))
+}
+
+/// The formats a request names (`selected_*_format_ids`), for the log.
+fn selected_text(st: &State) -> String {
+    let t = |k: usize| st.s[k].format.itag.map_or("-".to_string(), |i| i.to_string());
+    format!("selected video itag {} audio itag {}", t(VIDEO), t(AUDIO))
+}
+
 /// A segment being received.
 struct Open {
     /// Index in `State::s`. None: a format that is not selected, or an ad format whose kind is
@@ -630,6 +660,7 @@ impl Inner {
         // After a seek the response is still read to its end: its media is dropped, but its
         // cookie and redirect belong to the connection, not to the old window.
         let mut live = true;
+        let mut headers = HeaderLog::default();
         let (mut kinds, mut media_bytes, mut backoff_ms) = (std::collections::BTreeMap::<&'static str, u32>::new(), 0usize, None::<i32>);
         loop {
             {
@@ -652,7 +683,7 @@ impl Inner {
                     _ => {}
                 }
                 if live {
-                    news += self.apply(ev, req, &mut open)?;
+                    news += self.apply(ev, req, &mut open, &mut headers)?;
                 } else {
                     self.apply_policy(ev, req.serial);
                 }
@@ -663,7 +694,7 @@ impl Inner {
         if st.epoch != req.epoch {
             return Err(Stop::Superseded);
         }
-        eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, live {live}", req.serial);
+        eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, headers {}, live {live}", req.serial, headers.count);
         // A response that asks the client to wait (`backoff_time_ms`) is not a failure: the
         // server has nothing more to send yet (the buffer is full). It does not count as idle.
         let (total, too_long) = backoff_total_after(st.backoff_total, news, backoff_ms);
@@ -694,12 +725,12 @@ impl Inner {
             })
             .collect();
         let sent_ms = req.player_ms;
-        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], window_start {:?}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>());
+        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], {}, window_start {:?}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), selected_text(&st), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>());
     }
 
     /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
     /// segment or a fragment that a track needed, else 0.
-    fn apply(&self, ev: Event, req: &Req, open: &mut HashMap<u8, Open>) -> Result<u32, Stop> {
+    fn apply(&self, ev: Event, req: &Req, open: &mut HashMap<u8, Open>, headers: &mut HeaderLog) -> Result<u32, Stop> {
         let epoch = req.epoch;
         if self.lock().epoch != epoch {
             self.apply_policy(ev, req.serial);
@@ -711,6 +742,9 @@ impl Inner {
                 let is_init = h.is_initialization_segment.unwrap_or(false);
                 let mut st = self.lock();
                 let (stream, pending) = self.route(&mut st, &h, itag, is_init);
+                if let Some(line) = headers.next(|| header_line(self.video_class(h.video_id.as_deref()), itag, &self.placement(&st, &h, itag, is_init, stream, pending.is_some()))) {
+                    eprintln!("{line}");
+                }
                 drop(st);
                 let id = h.header_id.unwrap_or(0) as u8;
                 open.insert(id, Open { stream, pending, init: is_init, num: h.segment_num.unwrap_or(0), data: Vec::new() });
@@ -802,6 +836,29 @@ impl Inner {
             // The kind is not known: an init segment tells it; a media segment before it is not used.
             None if is_init => (None, Some((p, format))),
             None => (None, None),
+        }
+    }
+
+    /// The class of a `video_id` for the log (the id itself is not printed): `main`, `ad<N>` or
+    /// `unknown`. The same rule as `route`.
+    fn video_class(&self, video_id: Option<&str>) -> String {
+        if let Some(i) = video_id.and_then(|v| self.ads.iter().position(|a| a == v)) {
+            return format!("ad{}", i + 1);
+        }
+        match (video_id, &self.video_id) {
+            (Some(a), Some(b)) if a != b => "unknown".into(),
+            _ => "main".into(),
+        }
+    }
+
+    /// Where `route` put a segment, for the log: the track, or why it is dropped.
+    fn placement(&self, st: &State, h: &MediaHeader, itag: Option<i32>, is_init: bool, stream: Option<usize>, pending: bool) -> String {
+        match stream {
+            Some(k) if !is_init && st.s[k].cursor.is_none() => "dropped: not-begun".into(),
+            Some(k) => format!("track {}", track_name(k)),
+            None if pending => "pending: kind from the init segment".into(),
+            None if self.video_class(h.video_id.as_deref()) == "unknown" => "dropped: unknown-video".into(),
+            None => format!("dropped: unknown-format{}", if itag.is_none() { " (no itag)" } else { "" }),
         }
     }
 
@@ -1679,6 +1736,70 @@ pub(crate) mod tests {
         assert!(fatal_of(&e).is_none(), "{e:#}");
         assert!(seen.lock().unwrap().len() >= IDLE_RESPONSES as usize);
         assert!(m.inner.lock().s[0].segs.is_empty() && m.inner.lock().s[0].init.is_none());
+        m.close_all();
+    }
+
+    /// The server sends the video's own segments for every request of an ad stage (the video's
+    /// tracks have not begun). The engine loads the ad's video and audio at the same time:
+    /// both loads must end with the error, not only one (DEF-YT-ADS-ROUTE).
+    #[test]
+    fn a_server_that_keeps_sending_the_video_ends_both_loads_of_an_ad_stage() {
+        let fake = Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+        let (url, seen) = serve(fake);
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for t in [&m.ads[0].0, &m.ads[0].1] {
+            let (p, tx) = (provider_of(&t.url).unwrap(), tx.clone());
+            std::thread::spawn(move || drop(tx.send(p.load().map(|_| ()))));
+        }
+        for _ in 0..2 {
+            let r = rx.recv_timeout(Duration::from_secs(20)).expect("each load ends");
+            let e = r.unwrap_err();
+            assert!(fatal_of(&e).is_none() && format!("{e:#}").contains("no data the tracks need"), "{e:#}");
+        }
+        assert!(seen.lock().unwrap().len() >= IDLE_RESPONSES as usize);
+        {
+            let st = m.inner.lock();
+            assert!(st.s[0].segs.is_empty() && st.s[1].segs.is_empty(), "no fragment of the video is kept");
+        }
+        m.close_all();
+    }
+
+    #[test]
+    fn header_lines_name_the_class_the_itag_and_the_track_and_are_limited() {
+        let (url, _) = serve(Fake::default());
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
+        let inner = &m.inner;
+        assert_eq!(inner.video_class(Some(VID)), "main");
+        assert_eq!(inner.video_class(Some(AD1)), "ad1");
+        assert_eq!(inner.video_class(Some("other")), "unknown");
+        let h = |v: &str, itag: i32| sabr::MediaHeader { video_id: Some(v.into()), itag: Some(itag), format_id: Some(fid(itag)), ..Default::default() };
+        let place = |v: &str, itag: i32, init: bool| {
+            let hd = h(v, itag);
+            let mut st = inner.lock();
+            let (stream, pending) = inner.route(&mut st, &hd, Some(itag), init);
+            header_line(inner.video_class(Some(v)), Some(itag), &inner.placement(&st, &hd, Some(itag), init, stream, pending.is_some()))
+        };
+        // The video's own segment, its track has not begun.
+        assert_eq!(place(VID, VIDEO_ITAG, false), "[youtube_media] media header: video main, itag 137, dropped: not-begun");
+        assert_eq!(place("other", 5, false), "[youtube_media] media header: video unknown, itag 5, dropped: unknown-video");
+        assert_eq!(place(VID, 999, false), "[youtube_media] media header: video main, itag 999, dropped: unknown-format");
+        assert!(!place(VID, VIDEO_ITAG, false).contains(VID), "the id is not printed");
+        // An init segment of the video's format goes to its track.
+        assert!(place(VID, AUDIO_ITAG, true).ends_with("track audio"), "{}", place(VID, AUDIO_ITAG, true));
+        // At most 3 lines per response, the rest is counted.
+        let mut log = HeaderLog::default();
+        let lines: Vec<_> = (0..10).filter_map(|i| log.next(|| format!("line {i}"))).collect();
+        assert_eq!(lines, ["line 0", "line 1", "line 2"]);
+        assert_eq!(log.count, 10);
+        m.close_all();
+    }
+
+    #[test]
+    fn requests_log_the_selected_format_itags() {
+        let (url, _) = serve(Fake::default());
+        let m = SabrMedia::start(config(url)).unwrap();
+        assert_eq!(selected_text(&m.inner.lock()), format!("selected video itag {VIDEO_ITAG} audio itag {AUDIO_ITAG}"));
         m.close_all();
     }
 

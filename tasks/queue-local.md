@@ -6,27 +6,36 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | 進行中（急件，swe-392，cargo，基底 origin/main）。只提供背景更新的函式，呼叫點在第 96 列恢復時接上 | #816 | — |
+| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | ready（lead：現在恢復，下一個 cargo 名額）：用 `--resume` 接續 swe-383（本機 commit 65e235c8），先合併 main 再繼續。驗收照決定 209 第 3 點與新的 REQ-YT-094。接上第 106 列 #816 的背景更新函式：`loggedOut=true` 先呼叫 1 次，失敗才改用未登入模式 | #781 | — |
+| 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | blocked（決定 209）：等第 96 列 #781 合併，從它的分支開工（同改 `browse_youtube.rs`）。sa 改 REQ-YT-065、094 並新增未登入模式的 REQ。順序：第 113 列 → 第 96 列 → 本列。Y-LOGIN-BROWSER 可以同時做 | #803 | 第 96 列合併 |
+| 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
+| 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
+| 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | blocked（lead）：等 qa 用真實帳號重現與使用者回報。design-385 的名額已還，分支 DEF-YT-SEARCH-HIDDEN 保留。再開工時從 main 接續（lead） | #802 | qa 重現、使用者回報 |
+| 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
+| 117 | TD-SABR-REQ-FIELDS | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py`（新增） | 進行中（swe-387，py，基底 origin/main）。第 118 列的觀察工具 | #807 | — |
+| 118 | Y-ADS-OBS2 | qa | `docs/qa/Y-ADS-OBS2.md`（新增） | blocked：等第 117 列合併。lead 開 9337 的已登入測試視窗（`handoff/CREDENTIALS.md`）。2 部影片 `hSf_sSSortI`、`awUH8xkJlAw`，記錄廣告中的第 1～3 個與正片的第 1 個 SABR 請求，回答 lead `y-ads-obs2.md` 的 4 題。結果在 #759 留言 | #759 | 第 117 列合併 |
 | 100 | DEF-RELEASE-YTBG | py | `.github/workflows/build.yml`、`assets/linux/install.sh`、`assets/linux/README.txt`、`tools/release.py`（只在檢查附檔時） | 進行中（急，swe-375，py，基底 origin/main）。合併後 platform-merge 出 v0.20.1，qa 做出版驗收 | #783 | — |
 | 110 | DEF-PATROL-LOGIN-RE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-379，py，基底 origin/TD-WATCHDOG-READY）。第 109 列排在本列之後 | #791 | 第 93 列 PASS |
-| 101 | DEF-YT-HOME-EMPTY | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs` | 進行中（急，swe-376，cargo，基底 origin/main）。根因是 `lockupViewModel`（lead 在 #784 留言）。第 96 列等本列 PASS | #784 | — |
+| 101 | DEF-YT-HOME-EMPTY | swe | — | Merged（caabc9d9）。3 個不擋項目（Shorts 算略過、播放清單 network 的根因）等 qa 的真實帳號 log 後由 lead 合成 1 個後續任務 | #784 | — |
 | 102 | UX-MOCKUP-LOGIN | designer（只有文件） | `docs/design/UX-MOCKUP-LOGIN.html` | 進行中（design-378，designer，只有文件，基底 origin/main）。使用者送出表單後 lead 記決定、sa 寫 REQ | #786 | — |
-| 104 | TD-LOGIN-BROWSER | swe | 新 `src/login_browser.rs`（從 `src/disney_login_browser.rs` 抽出）、`src/disney_login_browser.rs` | 進行中（swe-381，cargo，基底 origin/main）。需 lead，review 風險高。第 105～108 列等本列 | #792 | — |
-| 105 | NF-LOGIN-BROWSER | swe | `omniplay login netflix` 的指令與 Netflix cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列。Netflix 實測要租約（qa） | 待開 | 第 104 列 |
-| 106 | Y-LOGIN-BROWSER | swe | `omniplay login youtube` 的指令與 YouTube cookie 檔的寫入（lead 定） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
-| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | blocked：等 sa 的 REQ 與第 104 列 | 待開 | 第 104 列 |
-| 108 | UX-ACCOUNT-HUB | design | browse 設定的帳號中心畫面（design 定） | blocked：等 sa 的 REQ 與第 104 列。和第 105～107 列同時做 | 待開 | 第 104 列 |
+| 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
+| 105 | NF-LOGIN-BROWSER | swe | Netflix 的登入（`src/netflix.rs` 的 `login`）、`src/browse_relogin.rs`、`commands/login.rs` 的 netflix 分支 | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 和第 107 列可能同檔，第 107 列要改時先問 lead。Netflix 實測要租約（qa） | #817 | — |
+| 107 | DSN-LOGIN-PROFILE | swe | `src/disney_login_browser.rs`（設定檔改 `~/.config/omniplay/disney/browser/`、背景 PKCE、第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`） | ready（cargo，從 `origin/main` 開工）。`browse_relogin.rs` 要改時和第 105 列同檔，先問 lead | #818 | — |
+| 108 | UX-ACCOUNT-HUB | design | `docs/design/UX-ACCOUNT-HUB.md`、`src/browse_settings.rs`、帳號中心的新檔 | ready（design，從 `origin/main` 開工）。和第 105～107 列同時做 | #819 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | `src/youtube_jsc.rs` | 進行中（swe-373，cargo，基底 origin/main） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
-| 109 | TD-PATROL-FOLLOWUP | py | `tools/patrol.py`、`tools/test_patrol.py` | blocked：和第 110 列同檔，排在它之後。第 110 列 PASS 後從 `origin/DEF-PATROL-LOGIN-RE` 開工，已合併時從 `origin/main`（決定 186） | #789 | 第 110 列 |
+| 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
+| 116 | DOC-HOOKS-REFILL | py | `docs/workflow/hooks.md`（看門狗表 1 列） | 進行中（swe-391，py，基底 origin/main，含 #800 的 25b45e6a） | #805 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | 第 89 列合併與 qa 結果、第 98 列合併 |
-| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（`select_formats`）、`src/ffdec.rs`、傳入 `max_height` 的呼叫端 | 進行中（swe-377，cargo，基底 origin/main）。review 風險高。第 97 列等本列合併 | #780 | — |
-| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | blocked（lead 決定 207）：和第 101 列同改 `browse_youtube.rs`。#784 PASS 後從 `origin/DEF-YT-HOME-EMPTY` 開工（決定 186） | #781 | 第 101 列 PASS |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | 第 118 列 Y-ADS-OBS2 的結果與 lead 決定、第 112 列合併、第 98 列合併 |
+| 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
+| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | `src/disney_play.rs`（1 個測試） | 進行中（swe-380，cargo，基底 origin/main）。和第 92 列不同檔 | #787 | — |
-| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | blocked（lead 決定 207）：#780 合併後開工。design 加 swe 各 1 人，改不同檔，可以同時做 | #782 | 第 95 列合併 |
-| 98 | Y-AUTOPLAY-NEXT | swe | `src/youtube_play.rs`、`src/youtube_open.rs`、`src/browse_youtube_watch.rs` 的呼叫點 | blocked：REQ-YT-092 定案（3bdd3402），lead 技術段落已寫。和第 95 列同改 `youtube_play.rs`：#780 PASS 後從 `origin/Y-FORMATS` 開工（決定 186）。和第 86 列同改 `youtube_open.rs`：本列先做，第 86 列在本列合併後開工 | #797 | 第 95 列 PASS |
-| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | blocked：REQ-YT-093 定案（2b49365c）。等 #790 合併。和第 96 列同改 `browse_youtube.rs`、`youtube_play.rs`：#781 PASS 後從 `origin/DEF-YT-RELOGIN` 開工（決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | #790 合併、第 96 列 PASS |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | blocked：#794 已合併。swe 的 `youtube_media.rs` 和第 112 列（PR #806）同檔，#806 合併後開工。design 的部分可以先做 | #782 | 第 112 列合併 |
+| 98 | Y-AUTOPLAY-NEXT | swe | `src/youtube_play.rs`、`src/youtube_open.rs`、`src/browse_youtube_watch.rs` 的呼叫點 | 進行中（swe-389，cargo，基底 origin/main）。`youtube_play.rs` 只改播放結束的處理，開 PR 前先合併 main。第 86 列 2b 在本列合併後開工 | #797 | — |
+| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | blocked：REQ-YT-093 定案（2b49365c）。等 #790 合併。和第 96 列同改 `browse_youtube.rs`、`youtube_play.rs`：#781 PASS 後從 `origin/DEF-YT-RELOGIN` 開工（決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | 第 96 列 PASS（#790 已合併） |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | `tools/agent_close.py`、`tools/test_agent_close.py`、`.gitignore`、`handoff/closed-agents.md`（只從 repo 移除）、`AGENTS.md`、`docs/process/autoflow.md` 等提到它的文件 | PR #771 review PASS，platform-merge 合併中（合併前備份 `handoff/closed-agents.md`）。review 的不擋項目由 coordinator、platform、lead 各自改自己的檔（#770 留言） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
@@ -57,7 +66,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 13 | TD-HOOK-RMDIR | py | — | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | — | Merged（f3040676） | #602 | — |
 | 15 | TD-DSN-TOKEN-SELFWRITE | swe | — | Merged（68ba359d） | #607 | — |
-| 111 | TD-AV1-NITS | swe | `src/engine.rs`、`src/ffdec.rs`、用到 `ffdec::H264` 的檔（只改名稱） | blocked（低優先）：等 #794（Y-FORMATS）合併。改到 `engine.rs`，合併前本機跑 regress | #799 | #794 合併 |
+| 111 | TD-AV1-NITS | swe | `src/engine.rs`、`src/ffdec.rs`、用到 `ffdec::H264` 的檔（只改名稱） | 進行中（低優先，swe-390，cargo，基底 origin/main）。改到 `engine.rs`，合併前本機跑 regress | #799 | — |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -249,3 +258,20 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `yt-fill-obs-lead.md`、`yt-094-093-lead.md`，sa 3bdd3402、2b49365c）：第 98 列開 #797，第 99 列開 #798。第 86 列 2b 改在第 98 列合併後開工（同改 `youtube_open.rs`）。#781 留言 lead 的 094 決定：`loggedOut=true` 且 `status` 是 `OK` 時照播，顯示登入失效列。
 2026-12-25 pm（lead `r796.md` 第 1 點）：第 107 列 DSN-LOGIN-PROFILE 範圍加 1 項：第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`。#796 不搬也不刪舊目錄。
 2026-12-25 pm（lead `td-av1-nits.md`）：新增第 111 列 TD-AV1-NITS #799（低優先，排在最後）。
+2026-12-25 pm：第 109 列 TD-PATROL-FOLLOWUP #789 改成 ready（第 110 列已合併 c27177a9），派 swe-382（py）。v0.20.1 出版期間沒有 commit，出版完成後補。
+2026-12-25 pm：#790 合併（caabc9d9），第 96 列 DEF-YT-RELOGIN ready，從 `origin/main` 開工。第 99 列只剩等第 96 列 PASS。
+2026-12-25 pm（qa #759）：用 `OMNIPLAY_YT_ADS=1` 重跑 3 部：context 帶回後服務開始送分段，但分段沒有進軌，廣告階段失敗後程式沒有結束（結束碼 124）。第 86 列 2b 維持 blocked，等 lead 判斷。
+2026-12-25 pm（lead `def-yt-ads-route.md`）：新增第 112 列 DEF-YT-ADS-ROUTE #801（高優先），放在最前面。DEF-YT-ADS-SABR-CTX 判 Done（lead），驗收第 2 點的結束碼移到本列第 1 部分。第 86 列 2b 等本列合併與 qa 重跑。第 96 列派 swe-383。
+2026-12-25 pm（lead `def-yt-search-hidden.md`，使用者回報）：新增第 113 列 DEF-YT-SEARCH-HIDDEN #802（design，急件），放在最前面。修好後出 v0.20.2。changelog v0.20.1 的已知問題加這項。
+2026-12-25 pm（lead）：第 113 列 #802 急件優先，暫停第 96 列 #781（同改 `browse_youtube.rs`），名額給 #802。第 112 列 #801 照常做。
+2026-12-25 pm（lead 決定 209，`y-anon.md`）：新增第 114 列 Y-ANON #803，排在第 96 列之後。#781 恢復時驗收照決定 209 第 3 點改。第 113 列派 design-385。
+2026-12-25 pm（lead `def-yt-catalog-auth.md`）：新增第 115 列 DEF-YT-CATALOG-AUTH #804（急件），放在最前面。PR #800 審查的不擋項目登錄第 116 列 DOC-HOOKS-REFILL #805（py，只改文件）。
+2026-12-25 pm（lead `y-ads-obs2.md`，#806 第 3 部分的結論不清楚）：新增第 117 列 TD-SABR-REQ-FIELDS #807（py）與第 118 列 Y-ADS-OBS2（qa，第 117 列合併後）。不照 `SsapPlaybackInfo` 直接實驗。第 86 列 2b 等觀察結果。v0.20.1 出版期間開的 issue，出版完成後才 commit。
+2026-12-25 pm（lead 選 a，PR #809）：新增第 119 列 TD-YT-REQ-UNIFY #810，排在第 114 列之後。
+2026-12-25 pm（lead 決定 211，`def-release-arch.md`）：v0.20.1 出版驗收 FAIL（libav 62）。新增第 120 列 DEF-RELEASE-ARCH #811（py，高優先），放在最前面。v0.20.1 不重出，qa 用 83482e46 的 CI arch artifact 實播驗收。首頁 cards=0 由 #804、#810、#803 處理。
+2026-12-25 pm：#794 Y-FORMATS 合併（a38804f7）。第 98 列 #797、第 111 列 #799 ready。第 97 列 #782 改等 #806 合併（同改 `youtube_media.rs`）。v0.20.1 出版驗收 PASS（qa 347bef2f，CI arch artifact）。
+2026-12-25 pm：#800（25b45e6a）、#809（90442f70）合併。第 116 列 #805 ready（py）。py 名額空 2 個，ready 只有這 1 項，沒有其他 py 任務可以補。
+2026-12-25 pm（qa #804）：DEF-YT-CATALOG-AUTH 判 Done。4 個值都是未登入，照驗收第 4 點是 cookie 失效，交 lead 處理重新登入。
+2026-12-25 pm（lead，#796 合併 f127d46c，REQ-MSV-081～087 已定）：第 106 列 Y-LOGIN-BROWSER #816 急件，移到最前面（#804 判定 cookie 失效，這是根本修正）。第 105 列 #817、第 107 列 #818、第 108 列 #819 ready。cargo 名額空出來依序派 106 → 105 → 107，design 派 108。v0.20.2 不為 #809 單獨出。
+2026-12-25 pm（lead）：第 113 列 #802 改 blocked，等 qa 重現與使用者回報，名額已還。空出的 cargo 名額先派第 106 列 #816。第 96 列 #781 是否現在恢復，已問 lead。
+2026-12-25 pm（lead）：第 96 列 #781 現在恢復，不等 #802（#802 沒有改 `browse_youtube.rs` 的 commit）。順序：第 106 列 #816（已派 swe-392）→ 第 96 列 #781 → 第 114 列 #803，3 列移到最前面。

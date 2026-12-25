@@ -6,8 +6,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 修改中（swe-413 補 viewport，PR #855，lead `reply-855-priority.md`）。最優先：新 head 送出後 platform 優先審。併入第 132 列的 Redo（f18、f19 開播前設定）。新 head PASS 後第 86 列從本列的分支開工；qa 同時驗收（含第 132 列） | #854 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked（第 2 優先，使用者決定）：第 137 列 #855 review PASS 後，從 `origin/Y-ADS-REQ3` 開工（決定 186），不等 qa。qa 沒收到廣告分段時 lead 再決定要不要暫停。廣告照原樣播放，略過按鈕只在服務允許時顯示，不封鎖、不自動跳過、不縮短（REQ-YT-022、決定 71）。合併時關閉 #737 | #759 | 第 137 列 PASS |
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | PASS（PR #855 head 3ce0ee84），等 platform-merge 合併。合併後 qa 驗收（含第 132 列 #846） | #854 | — |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | ready（第 2 優先，design，從 `origin/Y-ADS-REQ3` 3ce0ee84 開工，決定 186）。不等 qa；qa 沒收到廣告分段時 lead 再決定要不要暫停。廣告照原樣播放，略過按鈕只在服務允許時顯示，不封鎖、不自動跳過、不縮短（REQ-YT-022、決定 71）。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737 | #759 | — |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先）：lead 技術段落已在 #864 留言（暫定，決定 216）。等第 146 列 Y-ADS-OBS6 完成（lead 再定做法）與第 86 列 2b 審查 PASS，從 2b 的分支開工（決定 186） | #864 | 第 146 列完成、第 86 列 PASS |
 | 146 | Y-ADS-OBS6 | qa | — | 已交 qa（高優先，lead 決定 216）。用 9337 測試瀏覽器（少宣告照 OBS5 第 1 輪），找 1 部這次載入有片中廣告的影片（10 分鐘以上，`adPlacements` 有不在位置 0 的項目，最多試 5 部），記錄 `ad_break` 的時間點與 renderer、廣告前後的 SABR 請求（主機、路徑、f2、f3、f28）、media header、有沒有新的 `player` 請求或 SABR 網址、正片接著播的位置、控制訊息。結果寫 `docs/qa/Y-ADS-OBS6.md`，在 #759 留言 | #759 | — |
 | 114 | Y-ANON | swe | `src/youtube_login.rs`（`refresh_once` 的判斷） | 已開工（第 2 次 Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead 技術段落在 #803 留言）：沒有 cookie 檔的判斷移到 `refresh_once`，只改 `youtube_login.rs`。第 135 列 #850 等本列 PASS | #803 | — |
@@ -383,3 +383,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `pm-anon-redo2.md`）：第 114 列不併 #850。第 135 列 #850 改成等第 114 列 PASS。
 2026-12-25 pm：第 114 列 Y-ANON 第 2 次 Redo 由 swe-406 用 `--resume` 接續。
 2026-12-25 pm：第 97 列 #782 的 design 部分 PR #836 衝突，退回 design-401。
+2026-12-25 pm：PR #855 Y-ADS-REQ3 PASS（head 3ce0ee84）。第 86 列 2b 改成 ready，從 `origin/Y-ADS-REQ3` 開工，下一個名額先派。

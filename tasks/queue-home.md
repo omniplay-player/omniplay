@@ -19,7 +19,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | `src/platform/windows/mf*.rs` | PR #643 合併時和 main 衝突（`mfbrowse.rs`，#685、#630 剛合併），platform-merge 退回 home 作者合併 main（#640 留言）。合併後 win-lead 用租約實機測 REQ-XPL-035 (3) | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 恢復後移回，lead）：從 `origin/X1-WIN-NF-AUDIO` 開工；#643 作者合併 main 後，本列再 merge 一次新的 head。issue #747 已由 pm 開（REQ-XPL-034、決定 190）。實機（REQ-XPL-034 (6)）是合併前的驗收 | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 恢復後移回，lead）：從 `origin/X1-WIN-NF-AUDIO` 開工；#643 作者合併 main 後，本列再 merge 一次新的 head。issue #747 已由 pm 開（REQ-XPL-034、決定 190）。實機（REQ-XPL-034 (6)）是合併前的驗收。review 風險高（`msl.rs`），PR 開了 lead 寫審查重點 | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | — | Cancelled（lead `release-prs-205.md`：併進 #648；PR #679 與 #655 已關閉） | #655 | #648 PASS |
@@ -56,3 +56,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 2026-12-25 pm：#697 UX-DETAIL-DSN CI 失敗退回 home 作者（#686 留言，已在 #534 轉 win-lead；home 暫停中）。
 2026-12-25 pm：第 9、27、13 列改排本機（queue-local 第 76～78 列）。第 16、17 列 Cancelled，PR #679、#675 與 issue #655、#666 已關閉。
 2026-12-25 pm（lead）：home 恢復。第 9、27、13 列移回 home，win-lead 派。第 9 列先派，第 27 列等 #625 PASS 後從它的分支開工。第 13 列只改 `src/msl.rs`，和第 9 列不同檔。
+2026-12-25 pm（lead 確認）：排序照檔案定：第 9 列先派，第 27 列等 #625 PASS，第 13 列可以和第 9 列同時派。第 13 列 review 風險高。

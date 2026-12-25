@@ -41,9 +41,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | In Progress（design-429，`../wt/Y-WINDOWED-PLAY-design-429/`，cargo，一般優先，基底 origin/main）：REQ-YT-120～122（460bb723）。使用者決定排在 v0.21.1 與廣告之後，廣告各列目前 hold 或在跑，名額空時可以派。只改 YouTube | #889 | — |
 | 158 | Y-SCROLL-MOMENTUM | design | `src/browse_scroll.rs`（參數與曲線，Netflix 與 YouTube 一起生效） | blocked：REQ-UX-099（1d031cc1）已定。等第 143 列 #863 合併。排在 v0.21.1 與廣告各列之後（lead `scroll-momentum.md`） | — | 第 143 列合併 |
 | 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
-| 160 | Y-HOME-CHIPS | design | `src/browse_youtube.rs`（sa REQ 後由 lead 定） | blocked：REQ-YT-130～132（5d0b1b84）已寫，sa 的預設等 lead 確認；之後 designer 寫版面。排在 v0.21.1、廣告各列與第 143 列 #863 之後（同改 `browse_youtube.rs`） | — | lead 確認 REQ、第 143 列合併 |
+| 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | blocked：REQ-YT-130～132 已定（lead 確認）。等第 161 列 #888 與第 143 列 #863 合併後從 origin/main 開工（同檔）。排在廣告各列之後 | #892 | 第 161、143 列合併 |
 | 162 | UX-CSD-TITLEBAR | design | （sa REQ 後由 lead 定；視窗狀態相關檔） | blocked：REQ-UX-100～102（1d031cc1）已定。排在第 157 列 Y-WINDOWED-PLAY 之後，或它 PASS 後從它的分支開工（決定 186）。範圍先限 browse 選片畫面 | — | 第 157 列 PASS |
-| 163 | Y-HOTKEYS | design（或 swe，REQ 後由 lead 定） | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | blocked：REQ-PLAY-072～078（3445680e）已寫，sa 的預設等 lead 確認。排在廣告各列、第 161 列 #888 與第 157 列 #889 之後，或 #889 PASS 後從它的分支開工（決定 186）。播放器 3 個服務共用，Shift+N、Shift+P 只用在 YouTube | — | lead 確認 REQ、第 157 列 PASS |
+| 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | blocked：REQ-PLAY-072～078 已定（lead 確認）。等第 157 列 #889 PASS 後從 `origin/Y-WINDOWED-PLAY` 開工（決定 186），或 #889 合併後用 origin/main。排在廣告各列與第 161 列 #888 之後 | #891 | 第 157 列 PASS |
+| 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | blocked：等 sa 把 Page Up、Page Down、Home、End 寫進 REQ（lead `reply-hotkeys-chips.md`）。YouTube 各頁與 Netflix、Disney+ 的選片畫面一起生效，動畫用 `ScrollAnim`。排在第 163 列之後 | — | sa REQ |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | In Progress（swe-424，`../wt/TD-VERSION-RULE-swe-424/`，py，基底 origin/main，決定 220） | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -452,3 +453,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 157 列 #889 派給 design-429。
 2026-12-26 pm（sa 3445680e、5d0b1b84）：第 163 列 Y-HOTKEYS REQ-PLAY-072～078、第 160 列 Y-HOME-CHIPS REQ-YT-130～132 已寫，等 lead 確認 sa 的預設。
 2026-12-26 pm（使用者重申）：Y-ADS-PLAY 第 1 優先。表格最前依序是第 155 列 #884、第 151 列 #874、第 86 列 #869、第 148 列 #871、第 145 列 #864。第 161 列 DEF-YT-HOME-MORE 與其他 YouTube 項目在後，名額不夠時廣告先派。
+2026-12-26 pm（lead `reply-hotkeys-chips.md`）：第 163 列 Y-HOTKEYS 開 #891、第 160 列 Y-HOME-CHIPS 開 #892（都 blocked 在前提）。選片畫面的 Page Up、Page Down、Home、End 另開第 164 列 Y-BROWSE-PAGEKEYS（等 sa REQ），和播放畫面的按鍵分開，避免和 #888、#863 同檔。

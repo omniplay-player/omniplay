@@ -46,6 +46,7 @@
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{Dir, Job, Load, Model, PageKind, RowState, LIST_CONTEXT};
+use crate::app_window::{BUTTONS_W, WinButton};
 use crate::browse_nav::Tab;
 use crate::catalog::{Billboard, CatalogError, Kind, Row, RowId, TitleRef};
 use crate::service::{NavPage, Res, ServiceId, TitleKey};
@@ -83,6 +84,9 @@ pub enum Nav {
     Browse,
     /// The YouTube pages (Y-UI, REQ-YT-060): plain text, after the pages of the services.
     YouTube,
+    /// A window button (UX-CSD-TITLEBAR), right of 設定檔. Only the keyboard focus uses it: the
+    /// buttons are not in `BarLayout` (`app_window::draw_buttons`).
+    Window(WinButton),
 }
 
 impl Nav {
@@ -109,6 +113,7 @@ impl Nav {
             Nav::Profile => "設定檔 P",
             Nav::Browse => "瀏覽",
             Nav::YouTube => "YouTube",
+            Nav::Window(b) => b.label(false),
         }
     }
 
@@ -122,6 +127,7 @@ impl Nav {
             Nav::Profile => "profile",
             Nav::Browse => "browse",
             Nav::YouTube => "youtube",
+            Nav::Window(b) => b.name(),
         }
     }
 
@@ -164,21 +170,22 @@ fn item_rect(r: Rect, x: f32, w: f32) -> Rect {
     Rect::from_min_size(Pos2::new(x, r.center().y - BAR_ITEM_H / 2.0), Vec2::new(w, BAR_ITEM_H))
 }
 
-/// The add button in top bar `r`: at the right end, inside the padding.
-pub fn add_rect(r: Rect) -> Rect {
+/// The add button in top bar `r`: at the right end, inside the padding, left of the window
+/// buttons (`buttons_w` points, 0 without them).
+pub fn add_rect(r: Rect, buttons_w: f32) -> Rect {
     let w = ADD_W - BAR_GAP;
-    item_rect(r, r.right() - bar_pad(r.width()) - w, w)
+    item_rect(r, r.right() - bar_pad(r.width()) - buttons_w - w, w)
 }
 
 /// The narrowest window (review F1 of #271): 瀏覽, 搜尋 and 設定檔 with the ends, and the wider of
 /// the 返回 button and the add button (never both: 返回 is above the home page, the add button
-/// on it only). Band 1: the narrowest padding.
+/// on it only), and the window buttons (UX-CSD-TITLEBAR). Band 1: the narrowest padding.
 pub fn bar_min_width() -> f32 {
-    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * bar_pad(0.0) + back_w().max(ADD_W)
+    row_width(&[Nav::Browse, Nav::Search, Nav::Profile]) + 2.0 * bar_pad(0.0) + back_w().max(ADD_W) + BUTTONS_W
 }
 
 /// The width for the items of a top bar `width` wide: less the ends, the 返回 button when
-/// `back`, and `reserve` at the right (the add button of M6).
+/// `back`, and `reserve` at the right (the add button of M6, the window buttons).
 pub fn bar_room(width: f32, back: bool, reserve: f32) -> f32 {
     width - 2.0 * bar_pad(width) - if back { back_w() } else { 0.0 } - reserve
 }
@@ -422,7 +429,10 @@ impl Model {
         let buttons = self.home.head.buttons();
         let bb = !buttons.is_empty();
         let first = |bb: bool| if bb { Some(Focus::Billboard(buttons[0])) } else { None };
-        let bar = self.bar_layout().shown;
+        let mut bar = self.bar_layout().shown;
+        if self.nav.win_buttons {
+            bar.extend(WinButton::ALL.map(Nav::Window));
+        }
         // The service switch of the page, between the top bar and the billboard.
         let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.list_filter)));
         let next = match (self.home.head.focus, dir) {
@@ -713,7 +723,7 @@ pub struct BarView {
     pub menu: Option<usize>,
     /// The page under the bar is scrolled down: black background, else the shade (REQ-STY-002).
     pub scrolled: bool,
-    /// Room kept at the right end (the add button of M6).
+    /// Room kept at the right end (the add button of M6, the window buttons).
     pub reserve: f32,
     /// The bell has a dot (a notification is not read), and its list is open (UX-NOTIFY).
     pub notify_unread: bool,
@@ -2900,6 +2910,30 @@ mod tests {
         assert_eq!(m.home.head.focus, None);
     }
 
+    /// REQ-UX-101 (f): the keyboard goes from 設定檔 to the 3 window buttons, only while they are
+    /// there; close is never the first focus.
+    #[test]
+    fn keys_reach_the_window_buttons() {
+        let (mut m, t) = ready(&fake());
+        m.home.head.focus = Some(Focus::Nav(Nav::Profile));
+        assert!(m.head_key(Dir::Right, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Profile)), "a system title bar: no buttons");
+        m.nav.win_buttons = true;
+        for b in [WinButton::Minimize, WinButton::Maximize, WinButton::Close, WinButton::Close] {
+            assert!(m.head_key(Dir::Right, t));
+            assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Window(b))));
+        }
+        for n in [Nav::Window(WinButton::Maximize), Nav::Window(WinButton::Minimize), Nav::Profile] {
+            assert!(m.head_key(Dir::Left, t));
+            assert_eq!(m.home.head.focus, Some(Focus::Nav(n)));
+        }
+        let (mut m, t) = ready(&no_delay(FakeSource::load(&plain_dir("winkeys")).unwrap()));
+        m.nav.win_buttons = true;
+        assert_eq!(m.home.head.focus, None);
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)));
+    }
+
     /// The 8 items with every page (`fake_pages_from_files` in `browse_nav`).
     fn eight() -> Vec<Nav> {
         Nav::items(&NavPage::ALL)
@@ -3023,18 +3057,21 @@ mod tests {
     fn bar_min_width_fits() {
         let w = bar_min_width();
         // 瀏覽 64, 搜尋 75, 設定檔 91 with 2 gaps, L = 36 at both ends, the add button with its gap.
-        assert_eq!(w, 242.0 + 72.0 + 154.0);
+        // The window buttons: 3 of 40, 2 gaps, 16 before them.
+        assert_eq!(w, 242.0 + 72.0 + 154.0 + 148.0);
         let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 80.0));
         for (back, add) in [(true, false), (false, true), (false, false)] {
-            let room = bar_room(w, back, if add { ADD_W } else { 0.0 });
+            let room = bar_room(w, back, BUTTONS_W + if add { ADD_W } else { 0.0 });
             let l = bar_layout(&eight(), room);
             let used = row_width(&l.shown);
             assert!(used <= room, "back={back} add={add} used={used} room={room}");
             let left = bar.left() + bar_pad(w) + if back { back_w() } else { 0.0 };
             let right = left + used;
-            assert!(right <= bar.right() - bar_pad(w), "back={back}: {right}");
+            let buttons = crate::app_window::button_rect(bar, bar_pad(w), WinButton::Minimize);
+            assert!(right < buttons.left(), "back={back}: {right}");
             if add {
-                assert!(right < add_rect(bar).left(), "{right} {:?}", add_rect(bar));
+                let a = add_rect(bar, BUTTONS_W);
+                assert!(right < a.left() && a.right() < buttons.left(), "{right} {a:?}");
             }
             assert!(l.shown.ends_with(&[Nav::Search, Nav::Profile]));
         }

@@ -47,6 +47,9 @@ pub struct NavState {
     /// The width for the top bar items (`browse_home::bar_room`). None: not drawn yet, every
     /// item fits.
     pub(crate) bar_room: Option<f32>,
+    /// The window buttons are at the right end of the top bar (UX-CSD-TITLEBAR): the keyboard
+    /// focus goes on to them from 設定檔.
+    pub(crate) win_buttons: bool,
     /// The last logged split of the top bar (`Model::set_bar_room`).
     pub(crate) bar_line: String,
     /// The service each page with a service switch showed last (UX-NAV-SVC-SWITCH, REQ-UX-091

@@ -187,10 +187,14 @@ pub const NOT_SUPPORTED: &str = "此平台不支援";
 ///   Edge on Windows, REQ-XPL-033).
 /// - `browse` with the real account says Edge on Windows (`msl::Client::windows_edge`) and
 ///   has Netflix only.
+/// - `login netflix` and `login --help` run (X1-WIN-LOGIN); other `login` forms do not.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None | Some("--version" | "--help" | "-h" | "help" | "browse" | "mfprobe") => true,
         Some("test-poster") => false,
+        // `login netflix` and the help only: Disney+ and YouTube logins are not for Windows
+        // (X1-WIN-LOGIN). The cookie goes in a hidden prompt; the check asks as Edge on Windows.
+        Some("login") => matches!(args.get(1..), Some([s]) if matches!(s.as_str(), "netflix" | "--help" | "-h")),
         Some(c) => c.starts_with("test-") || c.starts_with('-'),
     }
 }
@@ -372,6 +376,9 @@ mod tests {
             &["test-hls", "cenc"],
             &["mfprobe"],
             &["mfprobe", "60", "--sl", "3000"],
+            &["login", "netflix"],
+            &["login", "--help"],
+            &["login", "-h"],
         ] {
             assert!(supported(&args(a)), "{a:?}");
         }
@@ -435,7 +442,10 @@ mod tests {
     #[test]
     fn service_commands_not_supported() {
         for a in [
-            &["login", "netflix"][..],
+            &["login", "disney"][..],
+            &["login", "youtube"],
+            &["login", "disney", "--from-browser"],
+            &["login"],
             &["play", "80000000"],
             &["play", "--fake", "80000000"],
             &["catalog", "home"],

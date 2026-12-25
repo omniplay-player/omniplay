@@ -4,12 +4,22 @@
 
 ## 目前的限制
 
-- Windows 版還不能播放加密內容，也不能登入（REQ-XPL-030）。
-- `omniplay.exe` 只執行 `--version`、`--help`、`browse --fake <資料夾>`、`test-<名稱>` 與 `mfprobe`。
-- 其他指令（`login`、`play`、沒有 `--fake` 的 `browse`）印「此平台不支援」，結束碼 1。
+- Windows 版還不能播放加密內容，只能登入 Netflix（REQ-XPL-030）。
+- `omniplay.exe` 只執行 `--version`、`--help`、`browse --fake <資料夾>`、`login netflix`、`test-<名稱>` 與 `mfprobe`。
+- 其他指令（`login disney`、`login youtube`、`play`、沒有 `--fake` 的 `browse`）印「此平台不支援」，結束碼 1。
 - 要 Widevine CDM 的內容不能播放，也不會改用其他路徑。
 - `nfpoc.exe` 的每個指令都印「此平台不支援」。
 - 完整的指令表在 `docs/usage.md` 的「Windows 版」段落。
+
+## 登入 Netflix
+
+1. 在 Edge 開 `https://www.netflix.com` 並登入。
+2. 按 F12，開「應用程式」分頁，選 Cookies 下的 `https://www.netflix.com`。
+3. 在終端機執行 `omniplay.exe login netflix`。
+4. 依提示貼上 `NetflixId`、`SecureNetflixId` 的值。`nfvdid` 可按 Enter 略過。輸入不會顯示。
+5. 看到 `OK: cookies accepted by netflix.com` 即完成，結束碼 0。
+
+登入資料存在 `%APPDATA%\omniplay\` 的 `cookies.json`。檔案靠使用者資料夾的預設權限保護。不要把它複製到其他地方。
 
 ## 取得檔案
 

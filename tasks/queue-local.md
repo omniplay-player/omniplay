@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 147 | DEF-WATCHDOG-REBOOT | py | `tools/patrol.py`、`tools/test_patrol.py` | ready（py，高優先，基底 origin/main，lead `def-watchdog-reboot.md`） | #868 | — |
 | 137 | Y-ADS-REQ3 | swe | — | Merged（530a630b，PR #855）。qa 驗收（含第 132 列 #846 的 f18、f19） | #854 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 已開工（第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
@@ -394,3 +395,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（sa c9884754）：REQ-YT-080 照決定 218 改好，第 86 列 2b 驗收照新版。REQ-YT-083 記 Y-ADS-MIDROLL blocked。
 2026-12-25 pm（platform-merge）：#862 TD-YT-LOAD-TIME 合併（c7bbd12c），交 qa 量測。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 144 列狀態改成「已交 qa」，不再被算成 ready 的 cargo。審查中：#866、#867、#836。
+2026-12-25 pm（lead `def-watchdog-reboot.md`）：新增第 147 列 DEF-WATCHDOG-REBOOT #868（py，ready，高優先）。

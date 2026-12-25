@@ -847,7 +847,28 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 這一版的合併只改首頁的服務分區。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+- 這一版的合併只改首頁。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+
+### 4.9.2 合併模式的首頁
+
+合併模式的首頁把同類的排混成 1 排，不送新的請求。
+
+| 合併排 | Netflix 的排（`context`） | Disney+ 的排（`context`） |
+|---|---|---|
+| 繼續觀看 | `continueWatching` | `continueWatching` |
+| 熱門 | `trendingNow` | `featured` |
+| 新上架 | `newRelease` | `newMovies` |
+
+- 卡片 1:1 交錯，第 1 張是 Netflix。一邊用完後，接另一邊剩下的卡片。每張卡片左上角有服務名稱的純文字。
+- 「繼續觀看」是主打區之後的第 1 排。本機播放紀錄（`play_history.json`）中有的片排最前面，最近播的在前。其餘的片交錯。播放結束回到首頁時，這一排重新排序。
+- 其他排的順序和拆開模式相同，標題後面有服務名稱。
+- 一個服務有 2 排以上同一個 `context` 時，只有第 1 排合併。
+- 一個服務載入較慢時，合併排先只有另一個服務的卡片。載入後補進來，焦點留在原本的那張卡片。
+- 往右捲到最後時，程式向 2 個服務各要下一頁。新卡片接在最後，已顯示的卡片位置不變。
+- 切成拆開模式時，首頁和以前相同。
+- log：`[ui] merged row name=<排名> netflix=<張數> disney=<張數> local=<依紀錄排前面的張數> cards=<總張數>`。
+
+測試用的假資料：`browse --fake tests/fixtures/browse` 的 Disney+ 有「繼續觀看」排（4 張）。要試播放紀錄排序，在暫時的資料目錄放 `fake/play_history.json`，不要放進 `tests/fixtures`。
 
 ### 4.10 登入失效與重新登入
 

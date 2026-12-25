@@ -729,6 +729,51 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.g("log", "-1", "--format=%s"), "release.py: version 1.0.0")
         self.assertIn("RELEASE PUBLISHED v1.0.0", out)
 
+    def set_toml(self, v):
+        (self.repo / "Cargo.toml").write_text(f'[package]\nname = "x"\nversion = "{v}"\n')
+        self.g("commit", "-q", "-am", "ver")
+
+    def test_below_cargo_toml_stops(self):
+        self.set_toml("1.5.0")
+        rc, out = self.go("1.4.0")
+        self.assertEqual(rc, 1)
+        self.assertIn("not greater than Cargo.toml", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, _ = self.go("1.5.0")
+        self.assertEqual(rc, 1)
+
+    def test_dev_version(self):
+        self.set_toml("0.20.0-dev")
+        rc, _ = self.go("0.19.1")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.g("tag", "-l"), "")
+        rc, out = self.go("0.20.0")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.g("tag", "-l"), "v0.20.0")
+
+    def push_fails(self, fail_on):
+        def pub(*refs):
+            if fail_on in refs:
+                raise SystemExit(1)
+        with mock.patch.object(self.r, "ci_state", return_value=(True, "")), \
+                mock.patch.object(self.r, "publish", side_effect=pub), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit):
+                self.r.cmd_publish(["1.0.0"])
+        self.assertIn("RELEASE STATE", out.getvalue())
+        return out.getvalue()
+
+    def test_main_push_failure_prints_recovery(self):
+        out = self.push_fails("main")
+        self.assertIn("git push origin main", out)
+        self.assertIn("git tag -a v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "")
+
+    def test_tag_push_failure_prints_recovery(self):
+        out = self.push_fails("v1.0.0")
+        self.assertIn("git push origin v1.0.0", out)
+        self.assertEqual(self.g("tag", "-l"), "v1.0.0")
+
     def test_not_tip_stops(self):
         old = self.g("rev-parse", "HEAD")
         (self.repo / "f").write_text("x")

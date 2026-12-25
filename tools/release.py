@@ -733,13 +733,35 @@ def cmd_publish(a):
     last = finals()
     if last and vkey(tag) <= vkey(last[-1]):
         die(f"{tag} is not greater than the latest tag {last[-1]}")
+    toml = ROOT / "Cargo.toml"
+    cur = re.search(r'(?m)^version = "([^"]*)"', toml.read_text(encoding="utf-8")) if toml.is_file() else None
+    if cur:
+        core = cur.group(1).removesuffix("-dev")
+        if not VER.match(core):
+            die(f"Cargo.toml version {cur.group(1)!r} is not X.Y.Z or X.Y.Z-dev")
+        # X.Y.Z-dev: X.Y.Z itself may ship (>=). A plain version: the new one must be greater.
+        if vkey("v" + v) < vkey("v" + core) or (vkey("v" + v) == vkey("v" + core) and core == cur.group(1)):
+            die(f"{v} is not greater than Cargo.toml version {cur.group(1)}" if core == cur.group(1)
+                else f"{v} is below Cargo.toml version {cur.group(1)}")
     ok, why = ci_state(commit)
     if not ok:
         die(f"CI of {commit[:9]}: {why}")
     set_version(ROOT, v, "release.py")
     new = git("rev-parse", "HEAD")
+    try:
+        publish("main")
+    except SystemExit:
+        print(f"RELEASE STATE version commit {new[:9]} is on local main only, no tag yet. Recover:\n"
+              f"  git push origin main\n  git tag -a {tag} -m {tag} {new}\n  git push origin {tag}\n"
+              f"  then attach the files: gh release create {tag} ...")
+        raise
     git("tag", "-a", tag, "-m", tag, new)
-    publish("main", tag)
+    try:
+        publish(tag)
+    except SystemExit:
+        print(f"RELEASE STATE main is pushed, tag {tag} is local only. Recover: git push origin {tag}\n"
+              f"  then attach the files: gh release create {tag} ...")
+        raise
     assets, url = [], "(RELEASE_PUBLISH=0: none)"
     if PUBLISH:
         if subprocess.run(["cargo", "build", "--release"], cwd=ROOT).returncode != 0:

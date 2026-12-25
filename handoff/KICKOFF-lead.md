@@ -3754,3 +3754,20 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 5. 能交給 PR CI 的 clippy 與 test，都交給 CI。home 只做要實機的建置與驗收。
 6. 排隊的方式由 win-lead 定，先用 1 個鎖檔串起來。要改 `tools/` 時，開 py 任務，不由 coordinator 改。
 7. 規則寫進 `tasks/queue-home.md`（pm）。peer 在建置開始後會再量 1 次，超過時再調整。
+
+**決定 218：片中廣告第 2 版延後，片頭廣告不只看 `adPlacements`（2026-12-25，Y-ADS-OBS6 的結果）**
+
+依據：`docs/qa/Y-ADS-OBS6.md`（qa 0aec4ec7）。5 部影片的 `ad_break` 回應都只有預測，沒有播出片中廣告。SABR 的路徑不變，沒有 `SABR_SEEK`。
+
+1. Y-ADS-MIDROLL（#864）改成 blocked。條件：觀察到 1 次實際播出的片中廣告。
+   - 目前的第 1 版已經處理觀察到的情況：只有預測時照常播放（REQ-YT-083 (1)）。
+   - 實際廣告的送法沒有資料。沒有資料時不寫做法，不猜。
+   - qa 之後的 YouTube 實測，遇到片中廣告時，照 `y-ads-obs6.md` 記錄。
+2. 名額給片頭廣告 2b（#759）與 Y-ANON 第 2 次 Redo（#803）。
+3. 2b 補 1 條規則：片頭廣告不只看 `adPlacements` 的位置 0。
+   - 依據：`awUH8xkJlAw` 沒有位置 0 的項目，這次仍有片頭廣告。
+   - 正片的分段之前，`MEDIA_HEADER` 的影片 id 不是正片的分段，當成片頭廣告，照原樣播完。
+   - 這則廣告沒有 `player` 回應的資料時：不顯示略過按鈕，不送 `pings`。只送服務在 SABR 回應裡要求的回報。
+   - 這不是跳過廣告，也不是封鎖（決定 71）。
+4. 有片頭廣告時才有未命名的 part 57、67。2b 的作者在 log 記下這 2 個 part 的長度與出現時間，不解讀內容，不當判斷的依據。
+5. `SABR_REDIRECT` 已經有處理（`youtube_sabr.rs`），不另開任務。

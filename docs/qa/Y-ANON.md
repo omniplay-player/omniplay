@@ -110,3 +110,21 @@
   - #855 之前的 `f7d43ea6` 是結束碼 0，`frames: shown=1148`。
   - 已報 lead。
 - #867 要驗的背景更新已經改好。播放要等 #855 的問題修好後再驗 1 次。
+
+## 播放補驗（revert #882 之後）
+
+- **執行檔：** main `54045310`（含 #867 與 revert #882）的 release build。
+- **日期：** 2026-12-26 00:15
+- **判定：** PASS。第 2 次 Redo 留下的 2 項（播 30 s、回首頁重新載入）都通過。
+- **方式：** 新的暫時 `HOME` 與 XDG 目錄，沒有任何登入資料。搜尋片名，開 `aqz-KE-bpKQ`，按 `Enter` 播放，80 s 按 `Esc`。
+
+| 項目 | 結果 | 依據 |
+|---|---|---|
+| 首頁不做背景更新 | PASS | `youtube logged_out=1 refresh skip=no-cookie` |
+| 播放時不做背景更新 | PASS | `[login] youtube refresh skip=no-cookie`，沒有 `step=open` |
+| 播 30 s | PASS | `frames: shown=2218 dropped=4 (0.18%) span=37.54s avg_fps=59.05` |
+| 回首頁重新載入 | PASS | `play end id=aqz-KE-bpKQ via=Esc` 之後是 `youtube home reload after=play`，首頁 `cards=0`（提示） |
+| 沒有新增 `youtube/browser/` 與 `google-chrome/` | PASS | 暫時目錄沒有這 2 個目錄 |
+| 結束碼 | 0 | `quit via=Q youtube` |
+
+- 前 1 次（`Esc` 在 58 s）的 `span=16.64s` 不到 30 s。播放前的準備花了約 18 s，所以把 `Esc` 改到 80 s 再跑 1 次。上表是第 2 次的結果。

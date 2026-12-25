@@ -8,7 +8,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs`（只改傳視窗大小的參數） | FAIL 退回（PR #849，補 f18、f19 的接線），swe-408 修改中。f38 等第 134 列 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
-| 134 | Y-ADS-OBS4 | qa | — | 交 qa（第 133 列已合併）。照 OBS3 的方法載入 1 次有片頭廣告的 `hSf_sSSortI` 或 `LXb3EKWsInQ`，記錄第 2 個請求的 f1.f38、f72、f79 子欄位樹。結果寫 `docs/qa/Y-ADS-OBS4.md`，在 #759 留言。CDP 9337 由 lead 開 | #759 | — |
+| 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
 | 130 | Y-ADS-OBS3 | qa | — | Done（qa 0e3ece8c，`docs/qa/Y-ADS-OBS3.md`，#759 留言）：廣告中網頁請求的 f2 是廣告的格式（251、397），`player_time_ms` 照廣告位置遞增；f1 有 20～22 個子欄位（f59=1080、f18、f19 是視窗大小）；f16 的 20 個不是正片格式；正片 f2 選 251 的 DRC 版。lead 寫修正任務 | #759 | — |
 | 124 | DEF-YT-SEARCH-IME | design | — | Merged（c9e0755a，PR #832）。lead 依使用者開著輸入法跑的 log 判 Done 或另開修正 | #825 | — |
@@ -328,3 +328,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead）：第 135 列 #850 技術段落已確認，第 99 列 PASS 後 ready。第 132 列 PR #849 退回補 f18、f19 的接線。
 2026-12-25 pm（platform-merge）：#844 Y-ANON（5624ef82）、#845 TD-LOGIN-LASTOK（1c9165d1）、#848 TD-SABR-REQ-FIELDS3（b09481f3）合併。第 131 列 #843 改成 ready，基底 origin/main，加 Mutex 的 nit。第 134 列 Y-ADS-OBS4 交 qa。
 2026-12-25 pm：第 131 列 #843 派 swe-411（cargo）。
+2026-12-25 pm（qa 6687b80a）：第 134 列 Y-ADS-OBS4 完成，判 Done。結果交 lead 決定第 132 列 #846 的 f38。9337 已歸還。

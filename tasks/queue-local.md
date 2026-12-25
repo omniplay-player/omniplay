@@ -7,7 +7,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
-| 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs`（只改傳視窗大小的參數） | 審查中（PR #849，已補 f18、f19 的接線）。f38 不在本 PR 加（決定 214），另開 Y-ADS-REQ3 | #846 | — |
+| 132 | Y-ADS-REQ2 | swe | — | Merged（525751ca，PR #849）。qa 用 `OMNIPLAY_YT_ADS=1` 播 3 部影片驗收。f38、f72 另開 Y-ADS-REQ3 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
@@ -33,7 +33,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
 | 108 | UX-ACCOUNT-HUB | design | — | Merged（5a22a33e，PR #834） | #819 | — |
 | 127 | TD-LOGIN-LASTOK | swe | — | Merged（1c9165d1，PR #845）。review 的 nit（Mutex）併入第 131 列 | #835 | — |
-| 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`）、`src/login_lastok.rs`（`record_to`、`forget_in` 加 Mutex） | 已開工（swe-411，cargo，低優先，基底 origin/main，含 #844、#845）。含 PR #845 review 的 Mutex nit | #843 | — |
+| 131 | TD-LOGIN-LASTOK-YT | swe | — | Merged（61c52c21，PR #852） | #843 | — |
 | 94 | Y-JSC-WORKER-LOG | swe | — | Merged（cf1729c2） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | — | Merged（380d3152） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
@@ -335,3 +335,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 119 列 #810 派 swe-412（cargo）。
 2026-12-25 pm（lead #850 留言）：第 135 列補 1 項：續播時位置未到開始位置前不送 watchtime。PR #851 照現在的範圍審查。
 2026-12-25 pm（qa 6b5d8c2d）：第 136 列 Y-ADS-OBS5 完成，判 Done。結果交 lead 寫 Y-ADS-REQ3 的技術段落。9337 已歸還。
+2026-12-25 pm（platform-merge）：#849 Y-ADS-REQ2（525751ca）、#852 TD-LOGIN-LASTOK-YT（61c52c21）合併。Y-ADS-REQ2 交 qa 驗收。

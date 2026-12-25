@@ -3699,8 +3699,8 @@ mod tests {
         vec![("home", Win::new(home), 0, 700.0), ("search", Win::new(search), 0, 700.0), ("playlist", Win::new(list), 0, 700.0), ("watch", Win::new(watch()), 0, 300.0), ("related", Win::new(watch()), 1, 1100.0)]
     }
 
-    /// REQ-UX-068 (1), (4), (5) and REQ-UX-069 (12) (b), (e) on each page: 1 notch is 120 points
-    /// in 200 ms, notches add up, a notch back goes back from where it is, the ends hold.
+    /// REQ-UX-099 (1), (4) on each page: 1 notch is 120 points in 400 ms, notches add up (at
+    /// least), a notch back goes back from where it is, the ends hold.
     #[test]
     fn wheel_moves_every_page_as_the_home_page() {
         for (name, mut w, i, x) in pages() {
@@ -3709,25 +3709,26 @@ mod tests {
             assert_eq!(w.at(i), (0.0, 0.0), "{name}");
             w.frame(16, vec![notch(-1.0)]);
             assert_eq!(w.at(i), (0.0, 120.0), "{name}");
-            let v = w.run(i, 208);
+            let v = w.run(i, 400);
             assert!(rising(&v) && v.iter().filter(|p| **p > 0.0 && **p < 120.0).count() >= 8, "{name}: {v:?}");
             assert_eq!(w.at(i), (120.0, 120.0), "{name}: {v:?}");
             for _ in 0..3 {
                 w.frame(33, vec![notch(-1.0)]);
             }
-            assert_eq!(w.at(i).1, 480.0, "{name}");
+            let to = w.at(i).1;
+            assert!(to >= 480.0, "{name}: {to}");
             // The other way: it brakes, then goes back; no jump.
             let before = w.at(i).0;
             w.frame(16, vec![notch(1.0)]);
-            let v = w.run(i, 400);
+            let v = w.run(i, 640);
             assert!((v[0] - before).abs() < 70.0 && v.windows(2).all(|p| (p[1] - p[0]).abs() < 70.0), "{name}: {before} {v:?}");
-            assert!(w.at(i).0 < 480.0 && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
+            assert!(w.at(i).0 < to && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
             // The end: no way past it, and no way back.
             for _ in 0..60 {
                 w.frame(16, vec![notch(-1.0)]);
                 w.y.poll();
             }
-            let v = w.run(i, 800);
+            let v = w.run(i, 1504);
             assert!(rising(&v) && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
             assert!(w.at(i).0 >= 2.0 * 528.0, "{name}: 3 screens of content, {}", w.at(i).0);
             if name == "watch" || name == "related" {
@@ -4094,9 +4095,11 @@ mod tests {
             w.frame(10, vec![moved(700.0 - 20.0 * k as f32, y0)]);
         }
         w.frame(1, vec![button(600.0, y0, false)]);
-        let v = run(&mut w, 32);
+        // The stop is near (26 points), so the fling takes about 26 ms (REQ-UX-099): the press
+        // comes 21 ms after the release, while it still moves.
+        let v = run(&mut w, 16);
         assert!(rising(&v) && *v.last().unwrap() > at + 110.0 && strip(&w).0 < strip(&w).1, "{v:?}");
-        w.frame(16, vec![button(600.0, y0, true)]);
+        w.frame(5, vec![button(600.0, y0, true)]);
         w.frame(16, vec![button(600.0, y0, false)]);
         run(&mut w, 320);
         assert_eq!(strip(&w).0, strip(&w).1);

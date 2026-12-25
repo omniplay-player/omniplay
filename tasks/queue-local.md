@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | Merged（68f3c018，PR #886）。等 qa：5 種 `OMNIPLAY_YT_ABR` 設定各 1 次，記錄結束碼、media bytes、part 46 的子欄位；之後做決定 222 的播放檢查 | #884 | — |
+| 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | Done（qa PASS，`docs/qa/Y-ADS-REQ3B.md`）：UMP part 46 只在開 `f38` 時出現，每個回應都有，media 0 bytes。`viewport`、`f72` 正常播放。lead 依結果決定 f38、f72 怎麼送（第 151 列 #874、第 137 列 #854） | #884 | — |
 | 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | 審查中（PR #899，`merge:hold` 等 #886；#886 已合併 68f3c018，hold 的條件已滿足）。In Progress（swe-432，`../wt/Y-ADS-REQ4B-swe-432/`，分支 Y-ADS-REQ4B，cargo，最優先，lead `pm-ads-unhold-898.md`）：解除 hold，從 `origin/Y-ADS-REQ3B`（PR #886 已 PASS）開工（決定 186 的例外）。PR 加 `merge:hold` 等 #886。`OMNIPLAY_YT_ADS` 保留。#884 的 qa 結果出來後 lead 再看要不要補 f38、f72 | #874 | 第 155 列合併（合併前） |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
 | 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
@@ -472,3 +472,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（qa）：第 135 列 #850 PASS，判 Done。決定 222 的播放檢查（main 0347e5d7，登入與未登入）PASS。
 2026-12-26 pm：補單：#886、#894、#890 合併（第 155、161、156 列等 qa）。第 151 列 #874 開 PR #899。第 160 列 #892 Y-HOME-CHIPS 改 ready，從 `origin/Y-SCROLL-PARITY`（PR #885 PASS）開工並合併 origin/main（決定 186）。第 164 列 #893 和 #892 同檔，排在它之後。
 2026-12-26 pm（coordinator）：第 160 列 #892 派給 design-433，基底 origin/Y-SCROLL-PARITY。
+2026-12-26 pm（qa）：第 155 列 #884 PASS，判 Done。結果交 lead：part 46 只由 f38 觸發。

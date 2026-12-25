@@ -207,6 +207,7 @@ fn this_host() -> Vec<u8> {
 
 /// `cmdline` (`/proc/<pid>/cmdline`, arguments split by NUL) has exactly 1 argument that is
 /// `--user-data-dir=<profile>`: the process is a browser started on this profile.
+#[cfg(unix)]
 fn cmdline_matches(cmdline: &[u8], profile: &Path) -> bool {
     let want = format!("--user-data-dir={}", profile.display());
     cmdline.split(|&c| c == 0).filter(|a| *a == want.as_bytes()).count() == 1
@@ -611,6 +612,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn cmdline_needs_exactly_the_profile_argument() {
         let p = Path::new("/c/omniplay/netflix/browser");

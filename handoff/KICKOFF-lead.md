@@ -3863,3 +3863,21 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 3. 任務 Y-ADS-OBS8（qa，9337）：比較網頁重取前後的 SABR 請求，以及網頁和 omniplay 的請求欄位。任務內容：`wt/lead-build/y-ads-obs8.md`。
 4. #925 由 pm 判 Redo。Y-ADS-RELOAD 的程式保留，不 revert。Redo 的內容由 lead 依 OBS8 的結果寫。
 5. 出版不等：只在 `OMNIPLAY_YT_ADS=1` 時有影響，決定 222 的檢查 PASS。#869 照舊 `merge:hold`。FORMAL-ADS 照舊排在後面。
+
+**決定 228：片頭廣告改成由 SABR 帶領，先做 Y-ADS-OBS9（2026-12-26，Y-ADS-OBS8 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS8.md`。
+   - 網頁在廣告階段沒有收到 part 46，也沒有重取。
+   - 網頁的 S1 用正片的 config，f16 是空的。回應是 part 35、57、67，沒有媒體。
+   - S2 換成廣告的 config，就收到廣告的 media header。廣告開始前，網頁沒有送 `player` 請求。
+   - omniplay 的第 1 個請求就用廣告 `player` 回應的網址，所以收到 part 46。
+2. 判斷：決定 218 與 221 的做法（先用廣告的 `externalVideoId` 取 `player`，再用它的網址）和網頁不同。part 46 是這個做法造成的，Y-ADS-RELOAD 的重取不能解決。網頁的做法是先用正片的 config 送請求，服務再指定廣告。
+3. 下一步：Y-ADS-OBS9（qa，9337）。找出 S2 的廣告 config 從哪裡來（頁面資料，或 S1 回應的 part 57、67）。任務內容：`wt/lead-build/y-ads-obs9.md`。
+4. #925 的 Redo 等 OBS9 的結果。方向是：廣告階段的第 1 個請求用正片的 config，f16 空白，再依服務的回應換成廣告的 config。lead 依 OBS9 寫技術段落。
+5. 另開 TD-SABR-REQ-LOG（swe，低優先）。只在 `OMNIPLAY_YT_ADS=1` 時記 log，不記值：
+   - 每個 SABR 請求的最上層欄位與長度。
+   - `streamer_context` 的子欄位與長度。
+   - config 與網址的 SHA-256 前 8 碼。
+   - 每個回應的 part 種類與個數。
+   用途是之後和網頁比較。
+6. 出版不等，#869 照舊 `merge:hold`。

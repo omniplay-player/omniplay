@@ -1329,6 +1329,8 @@ pub mod player {
     // --- 字級 ---
     /// `ui::draw_notice` message text.
     pub const FONT_NOTICE: f32 = 20.0;
+    /// `player_keys::draw_speed_note`: the new speed in the middle of the video.
+    pub const FONT_SPEED_NOTE: f32 = 28.0;
     /// `ui::draw_e123` message text.
     pub const FONT_E123: f32 = 22.0;
     /// `ui::draw_e123` retry and close button labels.
@@ -1347,6 +1349,8 @@ pub mod player {
     pub const POST_PLAY_MARGIN: f32 = 16.0;
     /// Post-play back button: padding left and right of the arrow and text.
     pub const POST_PLAY_PAD: f32 = 12.0;
+    /// `player_keys::draw_speed_note`: inner padding of the box (x, y).
+    pub const SPEED_NOTE_PAD: egui::Vec2 = egui::Vec2::new(20.0, 12.0);
     /// `ui::draw_e123`: gap between the message and the buttons, and between the 2 buttons.
     pub const E123_GAP: f32 = 16.0;
     /// `ui::draw_e123`: inner padding of the box (x, y).

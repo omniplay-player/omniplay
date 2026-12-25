@@ -5777,6 +5777,18 @@ enum AfterClose {
     Quit,
 }
 
+/// `end_play` ways of `Player::close_for_video`: the next (true) or the previous video.
+const NEXT_VIDEO: &str = "next-video";
+const PREV_VIDEO: &str = "prev-video";
+
+fn video_step(via: &str) -> Option<bool> {
+    match via {
+        NEXT_VIDEO => Some(true),
+        PREV_VIDEO => Some(false),
+        _ => None,
+    }
+}
+
 fn after_close(via: &str) -> AfterClose {
     match via {
         "exit" | "Ctrl-C" => AfterClose::Ends,
@@ -7148,6 +7160,13 @@ impl App {
             self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
+        // `Shift`+`N`, `Shift`+`P` on a YouTube video (REQ-PLAY-075, `yt_step`).
+        if let Some(next) = video_step(via).filter(|_| !failed)
+            && self.model.nav.yt.as_mut().is_some_and(|y| y.step_video(next))
+        {
+            self.yt_logs(now);
+            self.yt_take_play(now);
+        }
         // A YouTube video of a playlist that played to its end: the next one starts at once
         // (REQ-YT-092). No count down. Esc and errors do not go on.
         if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
@@ -8516,6 +8535,19 @@ impl App {
         self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
     }
 
+    /// `Shift`+`N` (`next`) or `Shift`+`P` while a YouTube video plays (REQ-PLAY-075): when the
+    /// watch page below knows such a video, the player closes and `end_play` starts it. Else the
+    /// playback goes on.
+    fn yt_step(&mut self, next: bool, now: Instant) {
+        let via = if next { NEXT_VIDEO } else { PREV_VIDEO };
+        if !self.model.nav.yt.as_ref().is_some_and(|y| y.can_step(next)) {
+            return self.say(now, format!("youtube {via} none"));
+        }
+        if let Mode::Playing(p) = &mut self.mode {
+            p.player.close_for_video(via);
+        }
+    }
+
     /// A YouTube play ended: the watch page below gets the last position, and its current chapter
     /// follows (REQ-YT-066). The position is the one the player reported (`PlayReport::last`).
     fn yt_set_position(&mut self, req: &PlayReq, stopped: Option<&playreport::Snapshot>) {
@@ -8564,6 +8596,14 @@ impl App {
     /// The keys and the wheel of the YouTube pages. The top bar has the focus when
     /// `Focus::Nav` is set: `←` `→` move in the bar, `↓` goes back to the pages.
     fn yt_input(&mut self, now: Instant) {
+        // The scrolling first: it sees the keys too, as a key stops a fling (Y-SCROLL-PARITY).
+        // Not under the 瀏覽 menu, nor with the pointer over the notification list.
+        let over_list = self.model.notify.panel().zip(self.ctx.pointer_hover_pos()).is_some_and(|(r, p)| r.contains(p));
+        let on = self.model.nav.menu.is_none() && !over_list;
+        let t0 = self.layout_log.then_some(self.t0);
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.scroll_input(&self.ctx, now, on, t0);
+        }
         let editing = self.model.nav.yt.as_ref().is_some_and(|y| y.editing);
         let take = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         use crate::browse_youtube::Key as Yk;
@@ -8576,13 +8616,6 @@ impl App {
             eprintln!("[browse] t={:.3} quit via=Q youtube", self.secs(now));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
-        }
-        let dy = self.ctx.input(|i| i.smooth_scroll_delta.y);
-        if dy != 0.0
-            && self.model.nav.menu.is_none()
-            && let Some(y) = self.model.nav.yt.as_mut()
-        {
-            y.wheel(dy);
         }
         for k in keys {
             // The 瀏覽 menu of the bar takes the arrows, `Enter` and `Esc`.
@@ -8604,6 +8637,13 @@ impl App {
                     Yk::Left => drop(self.model.head_key(Dir::Left, now)),
                     Yk::Right => drop(self.model.head_key(Dir::Right, now)),
                     Yk::Enter => self.nav(n, "enter", now),
+                    // As on the home (REQ-PLAY-078).
+                    Yk::Search => {
+                        self.model.home.head.focus = None;
+                        if let Some(y) = self.model.nav.yt.as_mut() {
+                            y.open_search();
+                        }
+                    }
                     Yk::Down | Yk::Esc => self.model.home.head.focus = None,
                     Yk::Retry => {
                         if let Some(y) = self.model.nav.yt.as_mut() {
@@ -8631,13 +8671,13 @@ impl App {
     }
 
     /// Draw the YouTube pages in `area`.
-    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect) {
+    fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let bar = self.model.home.head.focus.is_some();
         let Some(y) = self.model.nav.yt.as_mut() else { return };
         y.bar_focus = bar;
         let art = &mut self.art;
         let mut tex = |ctx: &egui::Context, id: &str, url: &str| art.texture(ctx, &TitleKey::new(ServiceId::YouTube, id), &Image { url: url.to_string(), width: 320, height: 180 });
-        y.draw(ui, area, &mut tex);
+        y.draw(ui, area, now, &mut tex);
         if self.layout_log
             && let Some(line) = y.layout_line.take()
         {
@@ -10223,6 +10263,9 @@ impl eframe::App for App {
                     self.chrome_cursor();
                     #[cfg(windows)]
                     crate::platform::windows::snap::set(None);
+                    if let Some(next) = p.player.take_video_step() {
+                        self.yt_step(next, now);
+                    }
                     self.flush();
                     if let Some((t, _)) = self.script.front() {
                         self.ctx.request_repaint_after((self.t0 + *t).saturating_duration_since(now));
@@ -10343,7 +10386,7 @@ impl eframe::App for App {
                             self.draw_search(ui, area, now);
                         }
                         PageKind::Person => self.draw_person(ui, area, now),
-                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area),
+                        _ if self.model.nav.youtube_on => self.draw_youtube(ui, area, now),
                         _ => self.draw_home(ui, area, now),
                     }
                 });
@@ -10634,7 +10677,7 @@ fn click_events(pos: Pos2, button: egui::PointerButton) -> [Vec<Event>; 3] {
 
 /// The key of `key=<name>`: an egui key name or variant, any case; before it, modifiers
 /// `shift+`, `ctrl+`, `alt+` (`key=shift+f10`, UX-CONTEXT-MENU-BROWSE).
-fn key_arg(arg: &str) -> Option<(Key, Modifiers)> {
+pub(crate) fn key_arg(arg: &str) -> Option<(Key, Modifiers)> {
     let find = |n: &str| Key::ALL.iter().copied().find(|k| k.name().eq_ignore_ascii_case(n) || format!("{k:?}").eq_ignore_ascii_case(n));
     if let Some(k) = find(arg) {
         return Some((k, Modifiers::NONE));
@@ -14832,6 +14875,26 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, "無法播放：test opener");
         assert_ne!(msg, NOT_WIRED);
+    }
+
+    /// REQ-PLAY-078: `/` opens the YouTube search from the top bar too, as on the home.
+    #[test]
+    fn youtube_slash_from_the_top_bar() {
+        let mut app = yt_app();
+        app.model.nav.yt.as_mut().unwrap().leave();
+        app.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+        app.ctx.input_mut(|i| i.events.push(Event::Key { key: Key::Slash, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }));
+        app.yt_input(Instant::now());
+        assert!(app.model.nav.yt.as_ref().unwrap().editing);
+        assert!(app.model.home.head.focus.is_none());
+    }
+
+    #[test]
+    fn video_step_ways() {
+        assert_eq!((video_step(NEXT_VIDEO), video_step(PREV_VIDEO)), (Some(true), Some(false)));
+        for v in ["ended", "Q", "next"] {
+            assert_eq!(video_step(v), None);
+        }
     }
 
     /// REQ-YT-120: the window has the YouTube rules from the loading screen on, for each start;

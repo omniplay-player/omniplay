@@ -3826,3 +3826,23 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 3. qa 用沒有廣告的影片試 5 種設定，找出哪 1 個欄位讓服務送 part 46、不送分段。
 4. #874（Y-ADS-REQ4）等這個結果再恢復。#869 照舊 `merge:hold`。
 5. 任務內容：`wt/lead-build/y-ads-req3b.md`。
+
+**決定 224：不送 f38，viewport 與 f72 先不預設開啟（2026-12-26，Y-ADS-REQ3B 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-REQ3B.md`。請求有欄位 38 時，每個回應都有 part 46，media 是 0 bytes，結束碼 1。只加欄位 18、19（viewport）或欄位 72 時，播放正常，沒有 part 46。
+2. 推論：omniplay 送的 f38 值和 `player` 回應不一致，服務要用戶端重新取 `player`。
+3. f38 預設不送。`OMNIPLAY_YT_ABR=f38` 保留，只用在實驗。
+4. viewport 與 f72 預設仍不送。這 2 個欄位對播放沒有影響，對廣告有沒有幫助還不知道。
+5. #874（PR #899）不補預設值。qa 驗收 #874 時，用有廣告的影片各跑 1 次：沒有設定，以及 `OMNIPLAY_YT_ABR=viewport,f72`。只有後者看得到廣告的分段時，lead 再決定預設開啟。
+6. 處理 part 46（重新取 `player`）先不做。正常的請求不會收到 part 46。
+7. #854 結案：由 #884 取代，判 Done，不再 Redo。
+8. #886 已合併（68f3c018），#899 不用再等它。作者合併 main 後，PR 照一般流程審查。#869 照舊 `merge:hold`，等 qa 看到廣告的分段。
+
+**決定 225：用 TLA+ 寫工作流、廣告、播放器的規格（2026-12-26，使用者要求，peer 轉達）**
+
+1. 任務依序是：FORMAL-WORKFLOW、TD-LOWLOAD-LOAD-FIRST、FORMAL-ADS、FORMAL-PLAYER、TD-CI-TLC。都是 py 任務，不佔 cargo 名額。
+2. 廣告實作仍是第 1 優先。FORMAL-ADS 排在 #874 與 #869 合併之後。
+3. 規格放 `docs/formal/`，每份附說明：對應的 REQ、抽象掉什麼、action 對應的函式。
+4. CI 只在 linux job 跑 TLC，`tla2tools.jar` 固定版本並比對 sha256，每份限時 5 分鐘。
+5. 已查 `tools/lowload.sh`：它先拿 nfperf.lock 再等負載，所以 2026-12-25 的 regress 一直排隊。修法先在模型驗過再改。
+6. 任務內容：`wt/lead-build/formal-tla.md`。

@@ -21,6 +21,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::youtube_play::{AdCounts, Client, Http, count_ads};
+use crate::youtube_sabr::FormatId;
 
 /// Text for a mid-roll ad that is real (REQ-YT-083).
 pub const MIDROLL_MSG: &str = "這部影片有片中廣告，播放器還不支援";
@@ -59,6 +60,9 @@ pub struct Ad {
     /// `skipOffsetMilliseconds`. None: the ad cannot be skipped.
     pub skip_ms: Option<u64>,
     pub pings: Pings,
+    /// The ad's audio formats the player decodes (AAC 140), from the ad's own `player` response
+    /// (decision 221). Empty until `youtube_play::prepare` asked for them.
+    pub audio: Vec<FormatId>,
 }
 
 /// What `adPlacements` and `adSlots` of a `player` response give.
@@ -143,7 +147,7 @@ fn parse_ad(r: &Value) -> Option<Ad> {
     let pings = parse_pings(r.get("pings")?);
     let skip_ms = find_first(r, "skipOffsetMilliseconds").and_then(as_u64);
     let length_ms = r.get("playerVars").and_then(Value::as_str).and_then(length_from_player_vars);
-    Some(Ad { video_id, length_ms, skip_ms, pings })
+    Some(Ad { video_id, length_ms, skip_ms, pings, audio: Vec::new() })
 }
 
 /// Reads `adPlacements` (old format) and `adSlots` (new format). A pre-roll item is

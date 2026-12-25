@@ -44,11 +44,13 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 
 ## log
 
-播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。`position` 行後面接 1 行 `audio segments=<數> samples=<數> buffered=<起>-<訖> t=<秒> has_audio=<bool> muted=<bool> volume=<0.00>`：已送入音訊 `SourceBuffer` 的分段數與樣本數（AAC 影格，讀分段的 `trun` 標頭）、含目前位置的緩衝範圍（沒有時是 `none`）、引擎的靜音與音量（按 `M` 是 `volume=0.00`，`muted` 只由 `OMNIPLAY_NO_AUDIO` 決定）。通過條件見 issue #529。這些只證明音訊有送進播放器，不能證明有聲音。建立畫面時印 `test tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
+播放器的行以 `[mfplay]` 開頭，畫面的行以 `[ui]` 開頭。播放中每 5 秒一行 `position t=<秒> paused=<true|false> frames=<已顯示> dropped=<丟棄> ui_frames=<UI 圖層已呈現>`，影格數由 Media Engine 統計，跳轉後歸零。切換音軌印 `audio switch track=<名稱> t=<秒>`，位置重新前進時印 `audio switch resumed ms=<毫秒> moved=<位置變化秒>`，跳轉後印 `seek resumed`。`position` 行後面接 1 行 `audio segments=<數> samples=<數> buffered=<起>-<訖> t=<秒> has_audio=<bool> muted=<bool> volume=<0.00>`：已送入音訊 `SourceBuffer` 的分段數與樣本數（AAC 影格，讀分段的 `trun` 標頭）、含目前位置的緩衝範圍（沒有時是 `none`）、引擎的靜音與音量（按 `M` 是 `volume=0.00`，`muted` 只由 `OMNIPLAY_NO_AUDIO` 決定）。通過條件見 issue #529。這些只證明音訊有送進播放器，不能證明有聲音。建立畫面時印 `tracks audio=<數> subs=<數>`。受保護的畫面在截圖中是黑色，畫面要用眼睛確認。
 
 ## Netflix 播放（X1-windows-play，REQ-XPL-034）
 
-`omniplay.exe browse`（不加 `--fake`）。只有 Netflix，沒有 Disney+，預告停用。畫面和上面相同，但沒有字幕和音軌清單：「測試字幕」「測試音軌」只在 `--fake` 出現。
+`omniplay.exe browse`（不加 `--fake`）。只有 Netflix，沒有 Disney+，預告停用。畫面和上面相同，但沒有字幕清單：「測試字幕」「測試音軌」只在 `--fake` 出現。
+
+- 音軌清單：manifest 的可用音軌（HE-AAC，不含 `ASSISTIVE`），預設排第 1。非預設音軌在第 1 次選到時才抓索引，在下載執行緒做。重建工作階段時沿用選的音軌名稱。解析 manifest 後印 `audio_tracks=<解析到>/<manifest> texts=<解析到>/<manifest>`。實機行為還沒測（REQ-XPL-035 (3)）。
 
 - 身分：`msl::Client::windows_edge`（#463 實測的值）。目錄、海報、播放都用同一個 User-Agent。網站給的 ESN 字首不是 `NFCDIE-03-` 時不做握手。
 - 程式：`mfcontent.rs`（manifest、license、分段、進度回報）、`nfsession.rs`（結束順序、重建，單元測試在任何平台跑）、`mfbrowse.rs`（視窗與迴圈）。
@@ -59,4 +61,4 @@ UI 圖層用的是 Linux 版的播放畫面（`ui::Player`），所以控制列�
 - 視窗放在瀏覽視窗的位置；超出螢幕工作區時移入，比工作區大時縮小。client 區最小 640x360（邏輯像素）。
 - 播放器最小化時，瀏覽視窗的按鍵照常處理；`F` 先還原視窗。
 - 每個工作階段只送 1 次 license 請求，失敗不重試。
-- 還沒做：下一集、選集、跳過片頭、字幕、音軌切換、串流網址過期後重開。
+- 還沒做：下一集、選集、跳過片頭、字幕、串流網址過期後重開。

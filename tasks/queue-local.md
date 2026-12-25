@@ -43,8 +43,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
 | 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | blocked：REQ-YT-130～132 已定（lead 確認）。等第 161 列 #888 與第 143 列 #863 合併後從 origin/main 開工（同檔）。排在廣告各列之後 | #892 | 第 161、143 列合併 |
 | 162 | UX-CSD-TITLEBAR | design | （sa REQ 後由 lead 定；視窗狀態相關檔） | blocked：REQ-UX-100～102（1d031cc1）已定。排在第 157 列 Y-WINDOWED-PLAY 之後，或它 PASS 後從它的分支開工（決定 186）。範圍先限 browse 選片畫面 | — | 第 157 列 PASS |
-| 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | In Progress（design-430，`../wt/Y-HOTKEYS-design-430/`，cargo，一般，lead `pm-891-early.md`，決定 186 的例外）：不等 PR #895 PASS，從 `origin/Y-WINDOWED-PLAY` 開工。#895 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #895」，#895 合併進 main 後才合併。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告 | #891 | 第 157 列合併（合併前） |
+| 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | 審查中（PR #896，`merge:hold` 等 #895，design-430，`../wt/Y-HOTKEYS-design-430/`，cargo，一般，lead `pm-891-early.md`，決定 186 的例外）：不等 PR #895 PASS，從 `origin/Y-WINDOWED-PLAY` 開工。#895 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #895」，#895 合併進 main 後才合併。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | blocked：REQ-PLAY-079（603a51ca）已定。等第 161 列 #888 與第 143 列 #863 合併後從 origin/main 開工（同改 `browse_youtube.rs`）。排在第 163 列之後 | #893 | 第 161、143 列合併 |
+| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`） | blocked：等 PR #895、#896 合併（同改 `src/ui.rs`），之後從 origin/main 開工。選片視窗的 YouTube 播放清單播到底不接著播（REQ-YT-092） | #897 | #895、#896 合併 |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -461,3 +462,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（lead `pm-891-early.md`）：第 163 列 Y-HOTKEYS #891 改 ready，從 `origin/Y-WINDOWED-PLAY` 先開工，PR `merge:hold` 等 #895。
 2026-12-26 pm（coordinator）：第 163 列 #891 派給 design-430，基底 origin/Y-WINDOWED-PLAY。
 2026-12-26 pm：PR #895 Y-WINDOWED-PLAY PASS。review 的 N2 與 4 個設計選擇照 PR 的做法接受，sa 在 REQ-YT-120、121 補 3 句（`pm-895-choices.md`）。
+2026-12-26 pm（design-430，PR #896）：第 163 列開 PR #896（merge:hold）。新增第 165 列 DEF-YT-AUTOPLAY-BROWSE #897（既有缺陷，等 #895、#896 合併）。

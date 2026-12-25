@@ -80,7 +80,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | — | Done（swe 部分 a4cb21c4 PR #830，design 部分 84426f65 PR #836）。qa 驗收 4 PASS（`docs/qa/Y-QUALITY-MENU.md`） | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
 | 99 | Y-RESUME | swe | — | Merged（15268fd3，PR #851）。PR 內文沒有查真實帳號首頁與訂閱有沒有 `startTimeSeconds`，交 qa 驗收時記錄；都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | — |
-| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | Merged（869179a6，PR #872）。等 qa 驗收 | #850 | — |
+| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | Done（qa PASS，`docs/qa/TD-YT-PLAY-DEAD.md`；869179a6，PR #872） | #850 | — |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | Merged（d8be40ad，PR #764） | #625 | #643 已合併 |
@@ -469,3 +469,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 151 列 #874 派給 swe-432（分支 Y-ADS-REQ4B），基底 origin/Y-ADS-REQ3B。swe-421 的舊 worktree 不再使用。
 2026-12-26 pm（lead #898 留言、sa 13efb1bc）：第 162 列主要檔案加 `browse_home.rs`、`theme.rs`、`docs/usage.md`。REQ-UX-101 (h) 改成全螢幕照畫導覽列（不畫 3 個按鈕），選片畫面 `F` 切換。
 2026-12-26 pm：PR #896 Y-HOTKEYS PASS。review 建議 1（全螢幕 Shift+N 後 Esc 或開始失敗不離開全螢幕）同改 `src/ui.rs`，併進第 165 列 #897。建議 2 不開任務。
+2026-12-26 pm（qa）：第 135 列 #850 PASS，判 Done。決定 222 的播放檢查（main 0347e5d7，登入與未登入）PASS。

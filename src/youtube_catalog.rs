@@ -146,7 +146,8 @@ pub struct CommentPage {
 pub struct PlaylistInfo {
     pub id: String,
     pub title: String,
-    pub count: u64,
+    /// None: the answer has no number of videos.
+    pub count: Option<u64>,
 }
 
 /// Which request a continuation belongs to. The next page uses the same one (REQ-YT-046).
@@ -365,7 +366,7 @@ impl Catalog {
     pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
         self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
-        playlists_of(&body)
+        playlists_of(&body, &self.log)
     }
 
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
@@ -1173,24 +1174,110 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
     Ok(Comment { author, text: body, published, likes })
 }
 
-fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
-    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    let mut found = Vec::new();
-    collect(&root, &["gridPlaylistRenderer", "playlistRenderer"], &mut found);
-    found
+/// The digits of `1,234 videos` as a number.
+fn video_count(s: &str) -> Option<u64> {
+    s.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+
+/// A playlist of the old renderers.
+fn playlist_info(r: &Value) -> Res<PlaylistInfo> {
+    let id = r.get("playlistId").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| protocol("playlistId"))?;
+    let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
+    let count = ["videoCountText", "videoCountShortText", "videoCount"]
+        .iter()
+        .find_map(|k| r.get(*k))
+        .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
+        .and_then(|s| video_count(&s));
+    Ok(PlaylistInfo { id: id.to_string(), title, count })
+}
+
+const LOCKUP_TAP: &str = "/rendererContext/commandContext/onTap/innertubeCommand";
+
+fn lockup_playlist_id(r: &Value) -> Option<&str> {
+    let tap = r.pointer(LOCKUP_TAP).and_then(|t| str_at(t, &["watchEndpoint", "playlistId"]));
+    tap.filter(|s| !s.is_empty()).or_else(|| str_at(r, &["contentId"]).filter(|s| !s.is_empty()))
+}
+
+/// The kind of a lockup that is not listed: not a playlist (a course), a mix (`RD`) or a list of
+/// Shorts (`YS`).
+fn unlisted_lockup(r: &Value) -> Option<String> {
+    match lockup_kind(r) {
+        LockupKind::Video => return Some("LOCKUP_CONTENT_TYPE_VIDEO".to_string()),
+        LockupKind::Other(k) if k != "LOCKUP_CONTENT_TYPE_PLAYLIST" => return Some(k),
+        LockupKind::Other(_) => {}
+    }
+    let id = lockup_playlist_id(r).unwrap_or("");
+    if id.starts_with("YS") || r.pointer(LOCKUP_TAP).is_some_and(|t| t.get("reelWatchEndpoint").is_some()) {
+        Some("YS".to_string())
+    } else {
+        id.starts_with("RD").then(|| "RD".to_string())
+    }
+}
+
+/// A playlist of a `lockupViewModel` (paths: `docs/qa/Y-PLAYLISTS-OBS2.md`).
+fn playlist_of_lockup(r: &Value) -> Res<PlaylistInfo> {
+    let id = lockup_playlist_id(r).ok_or_else(|| protocol("playlistId"))?;
+    let title = r
+        .pointer("/metadata/lockupMetadataViewModel/title/content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| protocol("title"))?;
+    let count = r
+        .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
         .into_iter()
-        .map(|(_, r)| {
-            let id = r.get("playlistId").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| protocol("playlistId"))?;
-            let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
-            let count = ["videoCountText", "videoCountShortText", "videoCount"]
-                .iter()
-                .find_map(|k| r.get(*k))
-                .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
-                .and_then(|s| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok())
-                .ok_or_else(|| protocol("videoCount"))?;
-            Ok(PlaylistInfo { id: id.to_string(), title, count })
-        })
-        .collect()
+        .flatten()
+        .filter_map(|o| o.pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")?.as_array())
+        .flatten()
+        .find_map(|b| video_count(str_at(b, &["thumbnailBadgeViewModel", "text"])?));
+    Ok(PlaylistInfo { id: id.to_string(), title: title.to_string(), count })
+}
+
+/// The playlists of an answer. One without an id or a title is dropped and counted in the log.
+/// When there are playlists and none can be read, the first failed field is the error
+/// (REQ-YT-065).
+fn playlists_of(body: &str, log: &Log) -> Res<Vec<PlaylistInfo>> {
+    let root = parse(body)?;
+    log_shape(&root, grid_token(&root).is_some(), log);
+    let mut found = Vec::new();
+    collect(&root, &["gridPlaylistRenderer", "playlistRenderer", "lockupViewModel"], &mut found);
+    if found.is_empty() && unread_items(&root) > 0 {
+        // Items, and no renderer that is known: the format changed (the log has the names).
+        return Err(protocol("renderer"));
+    }
+    let mut lists = Vec::new();
+    let mut skipped: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut dropped = 0u32;
+    let mut first_error: Option<Error> = None;
+    for (name, r) in found {
+        let info = if name == "lockupViewModel" {
+            if let Some(kind) = unlisted_lockup(r) {
+                *skipped.entry(kind).or_default() += 1;
+                continue;
+            }
+            playlist_of_lockup(r)
+        } else {
+            playlist_info(r)
+        };
+        match info {
+            Ok(p) => lists.push(p),
+            Err(e) => {
+                dropped += 1;
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        let kinds: Vec<String> = skipped.iter().map(|(k, n)| format!("{k}:{n}")).collect();
+        log(&format!("[youtube] playlists skipped kinds=[{}]", kinds.join(",")));
+    }
+    if dropped > 0 {
+        log(&format!("[youtube] playlists dropped n={dropped}"));
+    }
+    match first_error {
+        Some(e) if lists.is_empty() => Err(e),
+        _ => Ok(lists),
+    }
 }
 
 #[cfg(test)]
@@ -1467,11 +1554,87 @@ mod tests {
         ]}}}).to_string();
         let (base, seen) = server(vec![list, items]);
         let (c, _) = catalog(&base, &dir);
-        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: 1234 }]);
+        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: Some(1234) }]);
         assert_eq!(ids(&c.playlist("PLtest").unwrap()), ["p1", "p2"]);
         let s = seen.lock().unwrap();
         assert_eq!(s[1].path, "/youtubei/v1/browse");
         assert_eq!(s[1].body["browseId"], "VLPLtest");
+    }
+
+    /// A playlist lockup of the web page. `tap` is the endpoint of the tap command.
+    fn list_lockup(id: &str, kind: &str, tap: &str, badge: &str) -> Value {
+        json!({"richItemRenderer": {"content": {"lockupViewModel": {
+            "contentId": id,
+            "contentType": kind,
+            "contentImage": {"collectionThumbnailViewModel": {"primaryThumbnail": {"thumbnailViewModel": {"overlays": [
+                {"thumbnailOverlayBadgeViewModel": {"thumbnailBadges": [{"thumbnailBadgeViewModel": {"text": badge}}]}}
+            ]}}}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": format!("title {id}")}}},
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {tap: {"playlistId": id}}}}}
+        }}}})
+    }
+
+    fn read_lists(items: Vec<Value>) -> (Res<Vec<PlaylistInfo>>, String) {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
+        let r = playlists_of(&json!({"contents": {"richGridRenderer": {"contents": items}}}).to_string(), &log);
+        let text = lines.lock().unwrap().join("\n");
+        (r, text)
+    }
+
+    const LIST: &str = "LOCKUP_CONTENT_TYPE_PLAYLIST";
+
+    /// REQ-YT-045: the playlists of the web page format. A mix, a list of Shorts and a course are
+    /// not listed.
+    #[test]
+    fn playlists_of_lockups() {
+        let (r, log) = read_lists(vec![
+            list_lockup("WL", LIST, "watchEndpoint", "1,234 videos"),
+            list_lockup("PLa", LIST, "watchEndpoint", "1 video"),
+            list_lockup("FLa", LIST, "watchEndpoint", "7 videos"),
+            list_lockup("RDa", LIST, "watchEndpoint", "Mix"),
+            list_lockup("YS", LIST, "reelWatchEndpoint", "3 videos"),
+            list_lockup("PLc", "LOCKUP_CONTENT_TYPE_COURSE", "watchEndpoint", "9 lessons"),
+        ]);
+        let info = |id: &str, n: u64| PlaylistInfo { id: id.into(), title: format!("title {id}"), count: Some(n) };
+        assert_eq!(r.unwrap(), [info("WL", 1234), info("PLa", 1), info("FLa", 7)]);
+        assert!(log.contains("reply renderers=["), "{log}");
+        assert!(log.contains("skipped kinds=[LOCKUP_CONTENT_TYPE_COURSE:1,RD:1,YS:1]"), "{log}");
+        assert!(!log.contains("title") && !log.contains("PLa") && !log.contains("dropped"), "{log}");
+    }
+
+    /// No number of videos is `None`; the id of the tap command goes before `contentId`; an item
+    /// without an id or a title is dropped.
+    #[test]
+    fn playlist_lockup_with_missing_fields() {
+        const L: &str = "/richItemRenderer/content/lockupViewModel";
+        let with = |f: &dyn Fn(&mut Value)| {
+            let mut v = list_lockup("PLa", LIST, "watchEndpoint", "5 videos");
+            f(v.pointer_mut(L).unwrap());
+            v
+        };
+        let no_count = with(&|l| l["contentImage"] = json!({}));
+        let tap_id = with(&|l| l["contentId"] = json!("PLother"));
+        let content_id = with(&|l| l["rendererContext"] = json!({}));
+        let no_title = with(&|l| l["metadata"] = json!({}));
+        let no_id = with(&|l| {
+            l["contentId"] = json!("");
+            l["rendererContext"] = json!({});
+        });
+        let (r, log) = read_lists(vec![no_count, tap_id, content_id, no_title.clone(), no_id.clone()]);
+        let got: Vec<(String, Option<u64>)> = r.unwrap().into_iter().map(|p| (p.id, p.count)).collect();
+        assert_eq!(got, [("PLa".into(), None), ("PLa".into(), Some(5)), ("PLa".into(), Some(5))]);
+        assert!(log.contains("playlists dropped n=2"), "{log}");
+        assert_eq!(read_lists(vec![no_title, no_id]).0.unwrap_err(), protocol("title"));
+    }
+
+    #[test]
+    fn playlists_of_an_unknown_renderer_is_a_format_change() {
+        let (r, log) = read_lists(vec![json!({"richItemRenderer": {"content": {"futureRenderer": {}}}})]);
+        assert_eq!(r.unwrap_err(), protocol("renderer"));
+        assert!(log.contains("futureRenderer:1"), "{log}");
+        assert_eq!(read_lists(Vec::new()).0.unwrap(), []);
     }
 
     #[cfg(unix)]
@@ -1506,7 +1669,8 @@ mod tests {
         let dir = tmp("paths");
         let g = grid(vec![video("a"), token("T")]);
         let w = watch_old();
-        let (base, seen) = server(vec![g.clone(), g.clone(), g.clone(), g.clone(), g.clone(), w, g]);
+        let lists = json!({"contents": [list_lockup("PL1", LIST, "watchEndpoint", "2 videos")]}).to_string();
+        let (base, seen) = server(vec![g.clone(), g.clone(), g.clone(), lists, g.clone(), w, g]);
         let (c, lines) = catalog(&base, &dir);
         let p = c.home().unwrap();
         c.subscriptions().unwrap();

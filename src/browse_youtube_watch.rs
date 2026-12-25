@@ -398,6 +398,11 @@ impl Watch {
         self.in_playlist(true)
     }
 
+    /// `next_in_playlist` has a video. Asks for nothing.
+    pub fn has_next_in_playlist(&self) -> bool {
+        self.playlist_neighbor(true).is_some()
+    }
+
     fn playlist_neighbor(&self, next: bool) -> Option<&PlaylistItem> {
         let p = self.list.as_ref().and(self.plist.as_ref())?;
         if next { p.next_after(&self.card.video_id) } else { p.prev_before(&self.card.video_id) }

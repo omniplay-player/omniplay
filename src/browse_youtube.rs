@@ -1084,6 +1084,11 @@ impl Yt {
         self.replace_watch(next)
     }
 
+    /// `autoplay_next` would go on.
+    pub fn can_autoplay(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.has_next_in_playlist())
+    }
+
     /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (`Watch::can_step`).
     pub fn can_step(&self, next: bool) -> bool {
         self.watch.as_ref().is_some_and(|w| w.can_step(next))
@@ -2343,7 +2348,9 @@ mod tests {
     /// The end of a play (`Yt::autoplay_next`), then the page answers: the video that the page
     /// asks to play, and whether it went on.
     fn end_of_play(y: &mut Yt) -> Option<String> {
-        if !y.autoplay_next() {
+        let can = y.can_autoplay();
+        assert_eq!(y.autoplay_next(), can);
+        if !can {
             return None;
         }
         let w = y.watch.as_mut().unwrap();

@@ -9,8 +9,8 @@
 //! 1. `Pkce::new`: `code_verifier`, `code_challenge` (S256) and `state`, then `auth_url`.
 //! 2. A browser opens the URL in a new tab over CDP (`Cdp`):
 //!    - `--cdp <host:port>`: an existing Chrome (`WsCdp`, WebSocket of `/json/version`).
-//!    - else: the system Chrome or Chromium with its own profile and `--remote-debugging-pipe`
-//!      (`PipeCdp`, Unix only).
+//!    - else: the system browser with the login profile of `login_browser` (`--remote-debugging-pipe`
+//!      `PipeCdp`, Unix only).
 //! 3. `wait_for_code` watches the navigation of that one tab. Only a main frame URL of
 //!    `PASSKEY_PAGE` is parsed. The `code` stays in memory, the tab is closed. This page does not
 //!    have the `code_verifier`, so it cannot use the `code`.
@@ -27,8 +27,12 @@
 //! Log lines: `[disney] login browser step=<open|code|token> ok=<0|1>` and, with a fallback,
 //! `[disney] login browser fallback=<no-browser|cdp|timeout>`.
 
+pub use crate::login_browser::{Cdp, WsCdp};
+#[cfg(unix)]
+pub use crate::login_browser::PipeCdp;
+use crate::login_browser;
 use crate::disney_auth::{self, Http, Prompt, Secret, AUTHORIZE_URL, CLIENT_ID, IDENTITY_REDIRECT_URI};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
@@ -44,9 +48,6 @@ pub const PASSKEY_PAGE_PATH: &str = "/identity/login/passkey";
 pub const CODE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The CDP methods this program sends (REQ-DSN-030 (3), (4)).
 pub const ALLOWED_METHODS: &[&str] = &["Target.setDiscoverTargets", "Target.createTarget", "Target.closeTarget", "Browser.close"];
-/// Messages of this size or more are not read from the browser.
-#[cfg(unix)]
-const MAX_MESSAGE: usize = 16 << 20;
 
 // ---------------------------------------------------------------- PKCE and URLs
 
@@ -127,17 +128,6 @@ pub fn check_pasted(raw: &str, state: &str) -> Result<Secret> {
 
 // ---------------------------------------------------------------- CDP
 
-/// A CDP connection: JSON messages out and in.
-pub trait Cdp {
-    fn send(&mut self, msg: &Value) -> Result<()>;
-    /// The next message, or `None` after `wait` without one. `Err`: the connection is gone.
-    fn recv(&mut self, wait: Duration) -> Result<Option<Value>>;
-    /// End of use. A browser this program started is closed (`Browser.close`); a browser the user
-    /// started (`--cdp`) stays.
-    fn finish(&mut self) {}
-}
-
-/// Why `wait_for_code` stopped without a `code`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The tab did not open or the connection broke: paste fallback `cdp`.
@@ -261,203 +251,6 @@ fn fallback_line(kind: &str) -> String {
     format!("[disney] login browser fallback={kind}")
 }
 
-/// Existing Chrome (`--cdp <host:port>`): the browser WebSocket of `/json/version`.
-pub struct WsCdp {
-    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
-}
-
-impl WsCdp {
-    pub fn connect(addr: &str) -> Result<WsCdp> {
-        if addr.is_empty() || addr.contains(['/', '?', '#', '@', ' ']) {
-            bail!("--cdp needs host:port");
-        }
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
-        let body = agent.get(&format!("http://{addr}/json/version")).call().context("CDP /json/version")?.into_string().context("CDP /json/version body")?;
-        let v: Value = serde_json::from_str(&body).context("CDP /json/version body")?;
-        let ws = v.get("webSocketDebuggerUrl").and_then(Value::as_str).ok_or_else(|| anyhow!("CDP: no webSocketDebuggerUrl"))?;
-        let (ws, _) = tungstenite::connect(ws).context("CDP WebSocket")?;
-        Ok(WsCdp { ws })
-    }
-
-    fn timeout(&mut self, d: Option<Duration>) {
-        if let tungstenite::stream::MaybeTlsStream::Plain(s) = self.ws.get_mut() {
-            let _ = s.set_read_timeout(d);
-        }
-    }
-}
-
-impl Cdp for WsCdp {
-    fn send(&mut self, msg: &Value) -> Result<()> {
-        self.timeout(Some(Duration::from_secs(5)));
-        self.ws.send(tungstenite::Message::text(msg.to_string()))?;
-        Ok(())
-    }
-    fn recv(&mut self, wait: Duration) -> Result<Option<Value>> {
-        // A read timeout of 0 means "no timeout" for a socket: use at least 1 ms.
-        self.timeout(Some(wait.max(Duration::from_millis(1))));
-        loop {
-            match self.ws.read() {
-                Ok(tungstenite::Message::Text(t)) => return Ok(serde_json::from_str(t.as_str()).ok()),
-                Ok(tungstenite::Message::Close(_)) => bail!("CDP closed"),
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    fn finish(&mut self) {
-        let _ = self.ws.close(None);
-    }
-}
-
-/// The system Chrome or Chromium with `--remote-debugging-pipe` (fd 3 to the browser, fd 4 from
-/// it, messages end with NUL). Unix only.
-#[cfg(unix)]
-pub struct PipeCdp {
-    to: std::fs::File,
-    from: std::fs::File,
-    buf: Vec<u8>,
-    child: Option<std::process::Child>,
-}
-
-#[cfg(unix)]
-impl PipeCdp {
-    /// Over 2 files (a test uses plain pipes; `launch` the browser's).
-    pub fn from_files(to: std::fs::File, from: std::fs::File, child: Option<std::process::Child>) -> PipeCdp {
-        PipeCdp { to, from, buf: Vec::new(), child }
-    }
-
-    /// Start `bin` with the login profile directory `profile`. fd 3 and fd 4 are the pipe ends.
-    pub fn launch(bin: &Path, profile: &Path) -> Result<PipeCdp> {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        use std::os::unix::process::CommandExt;
-        let mut a = [0i32; 2];
-        let mut b = [0i32; 2];
-        // SAFETY: `pipe2` fills 2 descriptors; each is wrapped at once.
-        let (cmd_r, cmd_w, res_r, res_w) = unsafe {
-            if libc::pipe2(a.as_mut_ptr(), libc::O_CLOEXEC) != 0 || libc::pipe2(b.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
-                bail!("pipe failed");
-            }
-            (OwnedFd::from_raw_fd(a[0]), OwnedFd::from_raw_fd(a[1]), OwnedFd::from_raw_fd(b[0]), OwnedFd::from_raw_fd(b[1]))
-        };
-        std::fs::create_dir_all(profile).context("login profile directory")?;
-        // Keep the 4 ends above fd 4 so the dup2 calls cannot clobber one another.
-        let high = |fd: OwnedFd| -> Result<OwnedFd> {
-            let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
-            if raw > 4 {
-                return Ok(fd);
-            }
-            // SAFETY: `fcntl` on a valid descriptor.
-            let n = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 10) };
-            if n < 0 {
-                bail!("fcntl failed");
-            }
-            // SAFETY: `n` is a new descriptor we own.
-            Ok(unsafe { OwnedFd::from_raw_fd(n) })
-        };
-        let (cmd_r, res_w) = (high(cmd_r)?, high(res_w)?);
-        let (r, w) = (std::os::fd::AsRawFd::as_raw_fd(&cmd_r), std::os::fd::AsRawFd::as_raw_fd(&res_w));
-        let mut cmd = std::process::Command::new(bin);
-        cmd.arg(format!("--user-data-dir={}", profile.display()))
-            .args(["--remote-debugging-pipe", "--no-first-run", "--new-window"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // SAFETY: only `dup2` runs between fork and exec. Both sources are above fd 4, so the
-        // 2 calls cannot clobber one another.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::dup2(r, 3) < 0 || libc::dup2(w, 4) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = cmd.spawn().context("start the browser")?;
-        drop((cmd_r, res_w));
-        Ok(PipeCdp::from_files(std::fs::File::from(cmd_w), std::fs::File::from(res_r), Some(child)))
-    }
-
-    fn take_message(&mut self) -> Option<Value> {
-        let i = self.buf.iter().position(|&c| c == 0)?;
-        let raw: Vec<u8> = self.buf.drain(..=i).collect();
-        Some(serde_json::from_slice(&raw[..raw.len() - 1]).unwrap_or(Value::Null))
-    }
-}
-
-#[cfg(unix)]
-impl Cdp for PipeCdp {
-    fn send(&mut self, msg: &Value) -> Result<()> {
-        use std::io::Write;
-        let mut b = msg.to_string().into_bytes();
-        b.push(0);
-        self.to.write_all(&b)?;
-        Ok(())
-    }
-    fn recv(&mut self, wait: Duration) -> Result<Option<Value>> {
-        use std::io::Read;
-        use std::os::fd::AsRawFd;
-        let end = Instant::now() + wait;
-        loop {
-            if let Some(m) = self.take_message() {
-                if m.is_null() {
-                    continue;
-                }
-                return Ok(Some(m));
-            }
-            if self.buf.len() > MAX_MESSAGE {
-                bail!("CDP message too large");
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            let mut p = libc::pollfd { fd: self.from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one valid `pollfd`.
-            let n = unsafe { libc::poll(&mut p, 1, left.as_millis().min(i32::MAX as u128) as i32) };
-            if n < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                bail!("poll failed");
-            }
-            if n == 0 {
-                return Ok(None);
-            }
-            let mut chunk = [0u8; 8192];
-            let got = self.from.read(&mut chunk)?;
-            if got == 0 {
-                bail!("the browser closed the pipe");
-            }
-            self.buf.extend_from_slice(&chunk[..got]);
-        }
-    }
-    fn finish(&mut self) {
-        let _ = self.send(&json!({"id": 1_000_000, "method": "Browser.close"}));
-        if let Some(mut c) = self.child.take() {
-            let end = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < end {
-                if matches!(c.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for PipeCdp {
-    fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-// ---------------------------------------------------------------- the login
-
-/// Why no browser connection.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fallback {
     NoBrowser,
@@ -492,23 +285,11 @@ impl Connector for System {
     }
 }
 
-#[cfg(unix)]
 fn launch_system() -> Result<Box<dyn Cdp>, Fallback> {
-    let bin = ["google-chrome-stable", "chromium", "chromium-browser"].iter().find_map(|n| find_in_path(n)).ok_or(Fallback::NoBrowser)?;
-    let profile = crate::platform::cache_home().join("omniplay").join("login-chrome");
-    PipeCdp::launch(&bin, &profile).map(|c| Box::new(c) as Box<dyn Cdp>).map_err(|_| Fallback::NoBrowser)
-}
-
-/// Windows: no start of a browser yet; the user pastes the URL (`fallback=no-browser`).
-#[cfg(not(unix))]
-fn launch_system() -> Result<Box<dyn Cdp>, Fallback> {
-    Err(Fallback::NoBrowser)
-}
-
-#[cfg(unix)]
-fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    let bin = login_browser::find_browser().map_err(|_| Fallback::NoBrowser)?;
+    let profile = login_browser::profile_dir("disney");
+    let c = login_browser::launch(&bin, &profile, false).map_err(|_| Fallback::NoBrowser)?;
+    Ok(Box::new(login_browser::Guarded::new(c, ALLOWED_METHODS, None)))
 }
 
 /// `omniplay login disney [--cdp <host:port>]`.

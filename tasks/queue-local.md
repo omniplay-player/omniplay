@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | In Progress（swe-423，`../wt/DEF-YT-REVERT-855-swe-423/`，基底 origin/main，lead 決定 222）。platform 優先審查，只確認 diff 是 530a630b 的反向。合併後 qa 用 `yt-play aqz-KE-bpKQ 20` 登入與未登入各 1 次 | #880 | — |
+| 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Merged（54045310，PR #882）。等 qa：`yt-play aqz-KE-bpKQ 20` 登入與未登入各 1 次，結束碼 0，有畫面。PASS 後出 v0.21.1 | #880 | — |
 | 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | hold（`agent:hold`，lead 決定 222）：swe-421 先停。#855 整個 revert 後，f38、f72 的前提重新查，revert 合併後從新的 main 開工 | #874 | — |
 | 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才可以派（同檔） | #878 | #869 合併、#874 合併 |
 | 153 | TD-YT-YTBG-PREWARM | swe | `src/browse_youtube.rs`、`src/bin/omniplay-ytbg/main.rs` | In Progress（swe-422，`../wt/TD-YT-YTBG-PREWARM-swe-422/`，基底 origin/main，lead `td-yt-client-info-fast.md`）。和第 143 列 Y-SCROLL-PARITY 同改 `browse_youtube.rs`，衝突時後合併的一方解 | #879 | — |
@@ -423,3 +423,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa）：第 144 列 WIN-V0202-ACCEPT PASS，判 Done。
 2026-12-25 pm（lead `pm-863-early.md`）：第 143 列 Y-SCROLL-PARITY #863 改 ready，從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 先開工，PR `merge:hold` 等 #866。
 2026-12-25 pm（coordinator）：第 143 列 #863 派給 design-425，基底 origin/Y-PROGRESSIVE-LOAD-WATCH。
+2026-12-25 pm（platform-merge）：第 154 列 #880 合併（54045310）。changelog 的 v0.21.0 段落改成 v0.21.1，backlog 版本欄 0.21.0 改成 0.21.1。qa PASS 後出版。

@@ -2,9 +2,11 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
-## v0.21.0
+## v0.21.1
 
 YouTube 不登入也能用：沒有 cookie 時，首頁、搜尋、播放照常可以用。3 個服務都可以用專用的瀏覽器登入，設定裡有帳號中心。
+
+v0.21.0 沒有發布：它含 Y-ADS-REQ3，YouTube 影片都不能播。v0.21.1 撤回 Y-ADS-REQ3（DEF-YT-REVERT-855），其他內容和 v0.21.0 相同。
 
 ### YouTube
 
@@ -20,10 +22,7 @@ YouTube 不登入也能用：沒有 cookie 時，首頁、搜尋、播放照常�
 ### 廣告
 
 - 有實際片頭廣告的影片仍然不能播，會顯示提示（見「已知問題」）。
-- 開發用的廣告階段（`OMNIPLAY_YT_ADS=1`）的請求照網頁用戶端改（Y-ADS-REQ、Y-ADS-REQ2、Y-ADS-REQ3）：
-  - 第 1 個請求起帶播放視窗的大小。
-  - 只宣告 omniplay 能解的格式：avc1、AV1（能解時）、AAC。不宣告 VP9 與 Opus。
-  - log 寫 `abr fields=` 與 `abr caps`。
+- 撤回開發用廣告階段（`OMNIPLAY_YT_ADS=1`）的請求修改 Y-ADS-REQ3（DEF-YT-REVERT-855）。這項修改讓服務不送影片的資料。
 
 ### 登入
 
@@ -52,7 +51,6 @@ YouTube 不登入也能用：沒有 cookie 時，首頁、搜尋、播放照常�
 
 - Y-ANON 第 2 次修正（播放時不跑背景更新）的 qa 驗收。
 - Y-QUALITY-MENU、Y-PROGRESSIVE-LOAD-GRID、Y-RESUME 的 qa 驗收。
-- 首頁載入時間的量測（TD-YT-LOAD-TIME）。
 - 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
 
 ## v0.20.2

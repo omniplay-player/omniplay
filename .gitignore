@@ -16,3 +16,6 @@ handoff/.review/
 
 # Python bytecode (contains absolute paths)
 __pycache__/
+
+# Local state of tools/agent_close.py (session ids, not committed)
+handoff/closed-agents.md

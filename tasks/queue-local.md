@@ -6,18 +6,18 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | In Progress（swe-428，`../wt/DEF-YT-HOME-MORE-swe-428/`，cargo，高優先，基底 origin/main，lead `pm-yt-home-more-fix.md`）：triage 根因是 `last_token` 取到標籤列的 token。和 #879（PR #881）、#863（PR #885）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #888 | — |
 | 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | In Progress（swe-426，`../wt/Y-ADS-REQ3B-swe-426/`，cargo，高優先，基底 origin/main，lead 決定 223）：`OMNIPLAY_YT_ABR` 分開開啟 viewport、f38、f72，解出 UMP part 46。qa 5 種設定各 1 次 | #884 | — |
-| 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Done（qa PASS：`yt-play aqz-KE-bpKQ 20` 登入與未登入都結束碼 0、有畫面）。可以出 v0.21.1 | #880 | — |
 | 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | hold（`agent:hold`，lead 決定 222、223）：等第 155 列 #884 的 qa 結果，lead 決定 f38、f72 怎麼送後，從新的 main 開工 | #874 | 第 155 列 qa、lead 決定 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
+| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
+| 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
+| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | In Progress（swe-428，`../wt/DEF-YT-HOME-MORE-swe-428/`，cargo，高優先，基底 origin/main，lead `pm-yt-home-more-fix.md`）：triage 根因是 `last_token` 取到標籤列的 token。和 #879（PR #881）、#863（PR #885）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #888 | — |
+| 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Done（qa PASS：`yt-play aqz-KE-bpKQ 20` 登入與未登入都結束碼 0、有畫面）。可以出 v0.21.1 | #880 | — |
 | 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才可以派（同檔） | #878 | #869 合併、#874 合併 |
 | 153 | TD-YT-YTBG-PREWARM | swe | `src/browse_youtube.rs`、`src/bin/omniplay-ytbg/main.rs` | In Progress（swe-422，`../wt/TD-YT-YTBG-PREWARM-swe-422/`，基底 origin/main，lead `td-yt-client-info-fast.md`）。和第 143 列 Y-SCROLL-PARITY 同改 `browse_youtube.rs`，衝突時後合併的一方解 | #879 | — |
 | 147 | DEF-WATCHDOG-REBOOT | py | — | Merged（306692cc，PR #870）。CI 的單元測試是驗收；下次重開機時確認 `REBOOT <btime> prompted=<n>` | #868 | — |
 | 137 | Y-ADS-REQ3 | swe | — | Redo 改由第 155 列 Y-ADS-REQ3B #884 處理（lead 決定 223），本列 hold | #854 | 第 155 列 qa |
 | 149 | Y-ADS-OBS7 | qa | — | Done（qa，`docs/qa/Y-ADS-OBS7.md`，#759 留言）：3 部各 5 次，共 15 次都沒有片頭廣告，廣告階段的 f16、網址、media header 都沒有資料。lead 決定第 137 列的下一步 | #759 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
-| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
-| 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
 | 114 | Y-ANON | swe | — | Done（第 2 次 Redo，7e81a36a，PR #867）。qa：背景更新、首頁 3 項 PASS；播放與回首頁重新載入在 revert 後補驗 PASS（`docs/qa/Y-ANON.md`） | #803 | — |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | Done（qa PASS，`docs/qa/v0.20.2-windows.md`，2026-12-25 23:46～23:49）：SHA256 相同，`--version` 是 `0.20.2 (446d18c0)`，`browse --fake` 開得起來。lead 把可用記憶體條件放寬到 2 GB | — | winni 22:00 以後 |
@@ -451,3 +451,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（qa）：第 159 列 Y-HOME-CHIPS-OBS 判 Done，結果交 sa 寫 Y-HOME-CHIPS 的 REQ。
 2026-12-26 pm（coordinator）：第 157 列 #889 派給 design-429。
 2026-12-26 pm（sa 3445680e、5d0b1b84）：第 163 列 Y-HOTKEYS REQ-PLAY-072～078、第 160 列 Y-HOME-CHIPS REQ-YT-130～132 已寫，等 lead 確認 sa 的預設。
+2026-12-26 pm（使用者重申）：Y-ADS-PLAY 第 1 優先。表格最前依序是第 155 列 #884、第 151 列 #874、第 86 列 #869、第 148 列 #871、第 145 列 #864。第 161 列 DEF-YT-HOME-MORE 與其他 YouTube 項目在後，名額不夠時廣告先派。

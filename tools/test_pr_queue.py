@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Tests of tools/pr_queue.py and the notify() exit code check of tools/issue.py (decision 202).
+Fake gh output, fake clock and fake herdr: nothing reaches GitHub or a pane.
+
+  python3 -B tools/test_pr_queue.py"""
+import contextlib
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"tools/{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(ROOT / "tools/hooks"))
+    spec.loader.exec_module(m)
+    return m
+
+
+pq = load("pr_queue")
+issue = load("issue")
+H1, H2 = "a" * 40, "b" * 40
+
+
+def check(at="2026-12-25T01:00:00Z", conclusion="SUCCESS", status="COMPLETED"):
+    return {"status": status, "conclusion": conclusion, "completedAt": at}
+
+
+def pr(n, **kw):
+    d = {"number": n, "title": f"t{n}", "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": H1, "labels": [],
+         "body": f"Closes #{n + 1000}", "files": [{"path": "src/lib.rs"}], "statusCheckRollup": [check()], "comments": []}
+    d.update(kw)
+    return d
+
+
+def verdict(head, v="PASS"):
+    return {"body": f"【review】\n\n**Review：** {v}\n**Head：** {head}\n\nok"}
+
+
+def lab(*names):
+    return [{"name": n} for n in names]
+
+
+class Waiting(unittest.TestCase):
+    def nums(self, prs, **kw):
+        with tempfile.TemporaryDirectory() as d:
+            return [p["number"] for p in pq.waiting(prs, lead_dir=d, **kw)]
+
+    def test_filters(self):
+        prs = [pr(1), pr(2, isDraft=True), pr(3, mergeable="CONFLICTING"), pr(4, mergeable="UNKNOWN"),
+               pr(5, statusCheckRollup=[check(), check(conclusion="FAILURE")]),
+               pr(6, statusCheckRollup=[check(), check(status="IN_PROGRESS", conclusion="")]),
+               pr(7, statusCheckRollup=[]),
+               pr(8, comments=[verdict(H1)]),
+               pr(9, comments=[verdict(H2, "FAIL")]),          # verdict for an older head: waits again
+               pr(10, statusCheckRollup=[check(), {"state": "PENDING"}])]
+        self.assertEqual(self.nums(prs), [1, 9])
+
+    def test_order(self):
+        prs = [pr(1, statusCheckRollup=[check("2026-12-25T03:00:00Z")]),
+               pr(2, statusCheckRollup=[check("2026-12-25T02:00:00Z")]),
+               pr(3, statusCheckRollup=[check("2026-12-25T05:00:00Z")], labels=lab("release-blocker")),
+               pr(4, statusCheckRollup=[check("2026-12-25T06:00:00Z")])]
+        self.assertEqual(self.nums(prs, urgent={1004}), [3, 4, 2, 1])   # urgent (label or issue) by CI time, then the rest
+
+    def test_wait_lead(self):
+        prs = [pr(1, files=[{"path": "src/cdm_host.rs"}]), pr(2, files=[{"path": "tools/hooks/x.py"}]), pr(3)]
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "r2.md").write_text("x")
+            got = {p["number"]: p["wait_lead"] for p in pq.waiting(prs, lead_dir=d)}
+        self.assertEqual(got, {1: True, 2: False, 3: False})
+
+
+class Claim(unittest.TestCase):
+    def run_claim(self, labels, slot="review-2"):
+        calls = []
+
+        def fake(*a):
+            calls.append(a)
+            return json.dumps({"labels": lab(*labels)})
+        err = io.StringIO()
+        with mock.patch.object(pq, "gh", fake), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = pq.main(["claim", "7", slot])
+        return rc, calls
+
+    def test_free(self):
+        rc, calls = self.run_claim(["role:review"])
+        self.assertEqual(rc, 0)
+        self.assertIn(("pr", "edit", "7", "--add-label", "review:review-2"), calls)
+
+    def test_taken(self):
+        rc, calls = self.run_claim(["review:review"])
+        self.assertNotEqual(rc, 0)
+        self.assertFalse([c for c in calls if "edit" in c])
+
+    def test_bad_slot(self):
+        rc, calls = self.run_claim([], "review-9")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(calls, [])
+
+    def test_release(self):
+        calls = []
+        fake = lambda *a: calls.append(a) or json.dumps({"labels": lab("review:review-3", "role:review")})
+        with mock.patch.object(pq, "gh", fake), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pq.main(["release", "7"]), 0)
+        self.assertIn(("pr", "edit", "7", "--remove-label", "review:review-3"), calls)
+
+
+class Watch(unittest.TestCase):
+    def test_step(self):
+        q = [pr(1)]
+        text, seen, free = pq.watch_step(set(), None, q)
+        self.assertIn("#1", text)
+        self.assertEqual((seen, free), ({1}, 4))
+        self.assertIsNone(pq.watch_step(seen, free, q)[0])                       # no change
+        q2 = [pr(1), pr(2)]
+        text, seen, free = pq.watch_step(seen, free, q2)
+        self.assertIn("#2", text)
+        self.assertNotIn("#1", text.split("。")[0])
+        # a claimed PR takes a slot and leaves the queue; no prompt
+        q3 = [pr(1, labels=lab("review:review")), pr(2)]
+        text, seen, free = pq.watch_step(seen, free, q3)
+        self.assertIsNone(text)
+        self.assertEqual(free, 3)
+        # the slot frees while PR 2 still waits: prompt once
+        text, seen, free = pq.watch_step(seen, free, [pr(2)])
+        self.assertIn("名額", text)
+        self.assertIsNone(pq.watch_step(seen, free, [pr(2)])[0])
+        # slot frees but nothing waits: no prompt
+        self.assertIsNone(pq.watch_step(seen, 3, [])[0])
+
+    def test_loop(self):
+        states = [[pr(1)], [pr(1)], [pr(1)], [pr(1), pr(2)], [pr(1), pr(2)]]
+        sent, slept = [], []
+        it = iter(states)
+
+        def fake_gh(*a):
+            if a[0] == "issue":
+                return "[]"
+            return json.dumps(next(it))
+        n = {"i": 0}
+
+        def fake_sleep(s):
+            slept.append(s)
+            n["i"] += 1
+            if n["i"] >= len(states) - 1:
+                raise StopIteration
+        with mock.patch.object(pq, "gh", fake_gh), mock.patch.object(pq, "prompt", lambda t: sent.append(t) or True):
+            with self.assertRaises(StopIteration):
+                pq.c_watch(SimpleNamespace(interval=300, once=False), sleep=fake_sleep)
+        self.assertEqual(len(sent), 2)             # first sight of #1, then #2
+        self.assertEqual(set(slept), {300})
+
+    def test_prompt_failure_retried(self):
+        results = iter([False, True])
+        sent = []
+        with mock.patch.object(pq, "gh", lambda *a: "[]" if a[0] == "issue" else json.dumps([pr(1)])), \
+                mock.patch.object(pq, "prompt", lambda t: sent.append(t) or next(results)):
+            sleeps = []
+
+            def fake_sleep(s):
+                sleeps.append(s)
+                if len(sleeps) >= 3:
+                    raise StopIteration
+            with self.assertRaises(StopIteration):
+                pq.c_watch(SimpleNamespace(interval=1, once=False), sleep=fake_sleep)
+        self.assertEqual(len(sent), 2)
+
+
+class Notify(unittest.TestCase):
+    def run_notify(self, rc):
+        out, err = io.StringIO(), io.StringIO()
+        fake = subprocess.CompletedProcess([], rc, "", "no such workspace")
+        with mock.patch.object(issue.subprocess, "run", return_value=fake), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ok = issue.notify("platform", "x")
+        return ok, out.getvalue(), err.getvalue()
+
+    def test_fail(self):
+        ok, out, err = self.run_notify(1)
+        self.assertFalse(ok)
+        self.assertNotIn("notified", out)
+        self.assertIn("NOTIFY FAILED", err)
+
+    def test_ok(self):
+        ok, out, err = self.run_notify(0)
+        self.assertTrue(ok)
+        self.assertIn("notified platform", out)
+
+    def test_missing_herdr(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(issue.subprocess, "run", side_effect=FileNotFoundError("herdr")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertFalse(issue.notify("platform", "x"))
+        self.assertNotIn("notified", out.getvalue())
+
+    def test_pr_still_succeeds(self):
+        """c_pr only calls notify(); a False result must not raise or exit."""
+        src = (ROOT / "tools/issue.py").read_text(encoding="utf-8")
+        self.assertIn("        notify(a.notify, f\"issue #{a.n}（{task}）PR #{pr} 已送審。", src)
+        self.assertNotIn("if not notify(", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

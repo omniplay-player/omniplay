@@ -571,6 +571,8 @@ struct SecState {
     cards: Vec<YtCard>,
     lists: Vec<YtPlaylist>,
     next: Option<Continuation>,
+    /// The tokens of this load that have a reply: none of them is sent again (REQ-FML-040).
+    answered: Vec<Continuation>,
     history_off: bool,
     /// The home has no recommendation of its own (`Page::nudge`).
     nudge: bool,
@@ -591,16 +593,17 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page"]), reveal: false, skeleton_logged: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page"]), reveal: false, skeleton_logged: false }
     }
 
     /// Take the token of a next page. `s.next` is still the token that asked for it. The reason
     /// when the list ends although the page has a token (no endless requests).
     fn take_next(&mut self, page: &Page) -> Option<&'static str> {
         self.empty_pages = if page.cards.is_empty() { self.empty_pages + 1 } else { 0 };
+        self.answered.extend(self.next.take());
         let stop = match &page.next {
             None => None,
-            Some(n) if Some(n) == self.next.as_ref() => Some("same-token"),
+            Some(n) if self.answered.contains(n) => Some("same-token"),
             Some(_) if self.empty_pages >= MAX_EMPTY_PAGES => Some("empty-pages"),
             Some(_) => None,
         };
@@ -2600,6 +2603,16 @@ mod tests {
             assert_eq!(asked, ["t0", "t1", "t2"], "{name}");
             assert!(end && log.contains("next=false stop=empty-pages"), "{name}: {log}");
         }
+    }
+
+    /// REQ-FML-040, the counterexample of `docs/formal/player.md` section 6.1: a token that is not
+    /// the one of the page before comes again. It is not sent twice, although every page has a card.
+    #[test]
+    fn an_older_token_is_not_sent_again() {
+        let (asked, line, log, end) = scroll_to_end(Sec::Home, &[(1, Some("t1")), (1, Some("t0"))]);
+        assert_eq!(asked, ["t0", "t1"]);
+        assert!(end && line.contains("items=3 ") && line.contains(" end=1"), "{line}");
+        assert_eq!(log.matches("next=false stop=same-token").count(), 1, "{log}");
     }
 
     /// REQ-YT-112 (b): next pages without a card, at the end of the page: the skeleton row stays

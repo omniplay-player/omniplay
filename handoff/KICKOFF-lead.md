@@ -3600,3 +3600,9 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - User-Agent 是真的瀏覽器的值，omniplay 不改。
    - cookie 與 token 不印出、不寫進 log。
    - 開發與測試的 agent 不讀這些目錄。
+
+**決定 207 補充 1（2026-12-25，PR #794 審查）**
+
+1. AV1 的軟體解碼器只認 `libdav1d`，備用是 `libaom-av1`。libav 內建的 `av1` 沒有硬體加速時解不出畫面，不能當備用。技術段落寫錯，以本補充為準。
+2. 加密的 AV1 軌一律失敗，不送 CDM，也不改用 libav。
+3. 顯示器高度的來源，等預設上限要提高到 1080 以上時再做。4K 超出 REQ-PLAY-100、102 時，VAAPI 另開任務，低優先。

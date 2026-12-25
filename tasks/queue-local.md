@@ -55,7 +55,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | 進行中（swe-443，cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | Done（afd9bfe7，PR #916）：只有工具，review 與 CI 驗過 | #913 | — |
 | 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | Done（qa 7d700020，`docs/qa/Y-PLAYLISTS-OBS.md`）：網頁版 `/feed/playlists` 有 19 個（`lockupViewModel`，含 `WL`、`LL`），omniplay `playlists=0`（`playlists_of` 只找 `gridPlaylistRenderer`、`playlistRenderer`）。解析缺陷已交 triage（DEF-YT-PLAYLISTS-LOCKUP，第 175 列），修好後補做 #897 驗收 6。9337 已歸還 | — | — |
-| 175 | DEF-YT-PLAYLISTS-LOCKUP | swe | `src/youtube_catalog.rs`（`playlists_of`、`PlaylistInfo`、測試）、`src/browse_youtube.rs`（影片數的顯示、播放清單頁的空白文字） | pending：lead 技術段落已寫進 #920。`src/browse_youtube.rs` 由第 172 列 #912 在改（決定 192）：#912 PASS 後從 `origin/DEF-YT-CONT-REPEAT` 開工、PR `merge:hold` 等 #912；#912 先合併時從 `origin/main`。欄位路徑已由第 176 列 OBS2 記下；lead 已補（#920）：`FL` 照列，`YS` 不列，驗收清單數 14。併進「沒有播放清單」文字。修好後補做 #897 驗收 6 | #920 | 第 172 列 PASS |
+| 175 | DEF-YT-PLAYLISTS-LOCKUP | swe | `src/youtube_catalog.rs`（`playlists_of`、`PlaylistInfo`、測試）、`src/browse_youtube.rs`（影片數的顯示、播放清單頁的空白文字） | ready（cargo，lead 准許，決定 186 的例外）：從 `origin/DEF-YT-CONT-REPEAT` 開工，PR 加 `merge:hold` 等 #919 合併；#919 審查改到 `src/browse_youtube.rs` 時，作者合併新的 head 再送審。技術段落見 #920（`FL` 照列，`YS`、`RD`、課程不列，驗收清單數 14）。併進「沒有播放清單」文字。修好後補做 #897 驗收 6 | #920 | 第 172 列合併（合併前） |
 | 176 | Y-PLAYLISTS-OBS2 | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-PLAYLISTS-OBS2.md`）：id 用 `contentId`（和 `watchEndpoint.playlistId` 相同；`YS` 是 `reelWatchEndpoint`，`contentId` 只有 2 個字元）；影片數在 `thumbnailBadgeViewModel.text`（`RD` 沒有）；`PLAYLIST` 18 個（`WL` 1、`LL` 1、`PL` 11、`RD` 3、`FL` 1、`YS` 1），課程 1 個。lead：`YS` 不列、`FL` 照列。9337 已歸還 | — | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
@@ -520,3 +520,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（lead `def-yt-playlists-lockup.md`）：第 175 列開 #920（cargo），等 #912 PASS 與第 176 列 OBS2；併進「沒有播放清單」文字（pm 決定，lead 建議）。新增第 176 列 Y-PLAYLISTS-OBS2（qa）。
 2026-12-26 pm（qa）：第 176 列 Y-PLAYLISTS-OBS2 Done。第 175 列 #920 只剩等第 172 列 PASS；`YS` 是否列出問 lead。
 2026-12-26 pm（lead #920 留言）：#920 內文補 id 路徑、影片數、FL 照列、YS 不列；驗收 6 清單數 14。
+2026-12-26 pm（lead 准許）：第 175 列 #920 改 ready，從 origin/DEF-YT-CONT-REPEAT 開工，PR merge:hold 等 #919。

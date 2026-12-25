@@ -9125,7 +9125,7 @@ impl App {
             #[cfg(windows)]
             crate::platform::windows::snap::install(frame, &self.ctx);
         }
-        self.model.nav.win_buttons = self.chrome.client() && !full;
+        self.model.set_win_buttons(self.chrome.client() && !full);
     }
 
     /// A press on an edge of the window resizes it (REQ-UX-102): on every page and in the
@@ -9235,6 +9235,10 @@ impl App {
 
     fn window_button(&mut self, b: crate::app_window::WinButton) {
         use crate::app_window::WinButton as W;
+        // Not shown (fullscreen, a system title bar): no press.
+        if !self.model.nav.win_buttons {
+            return;
+        }
         let c = match b {
             W::Minimize => egui::ViewportCommand::Minimized(true),
             W::Maximize => egui::ViewportCommand::Maximized(!self.window_flags().0),
@@ -10238,6 +10242,8 @@ impl eframe::App for App {
         }
         self.check_interrupt(now);
         if matches!(self.mode, Mode::External(_)) {
+            #[cfg(windows)]
+            crate::platform::windows::snap::set(None);
             return self.external_frame(ui, now);
         }
         self.sync_profiles(now);
@@ -11105,6 +11111,31 @@ mod tests {
         let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let out = pass(app, vec![ev]);
         out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close))
+    }
+
+    /// Review F1 of #900: the focus on a window button, then fullscreen: `Enter` presses no
+    /// button nobody sees, on the home and on the YouTube pages. In the window it does.
+    #[test]
+    fn enter_in_fullscreen_presses_no_window_button() {
+        use crate::app_window::WinButton;
+        let commands = |out: egui::FullOutput| -> Vec<String> {
+            let all = out.viewport_output.into_values().flat_map(|v| v.commands).map(|c| format!("{c:?}"));
+            all.filter(|c| ["Close", "Minimized", "Maximized"].iter().any(|w| c.starts_with(w))).collect()
+        };
+        let enter = || vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        for (b, want) in [(WinButton::Minimize, "Minimized(true)"), (WinButton::Maximize, "Maximized(true)"), (WinButton::Close, "Close")] {
+            let (mut app, _tx) = start_app();
+            app.model.set_win_buttons(true);
+            app.model.home.head.focus = Some(Focus::Nav(Nav::Window(b)));
+            assert_eq!(commands(pass(&mut app, enter())), [want], "windowed");
+            app.model.set_win_buttons(false);
+            assert_eq!(app.model.home.head.focus, Some(Focus::Nav(Nav::Profile)), "{b:?}");
+            assert!(commands(pass(&mut app, enter())).is_empty(), "{b:?} in fullscreen");
+            // The press itself (both pages end here) does nothing either.
+            let ctx = app.ctx.clone();
+            let out = ctx.run_ui(egui::RawInput::default(), |_| app.nav(Nav::Window(b), "enter", Instant::now()));
+            assert!(commands(out).is_empty(), "{b:?} pressed while not shown");
+        }
     }
 
     /// The app with the re-login screen of `service` open.

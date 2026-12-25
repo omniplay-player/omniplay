@@ -130,7 +130,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | 本機 | （已關） | swe-408 | Y-ADS-REQ2 | #846 | #849 | f18／f19 接線已補（head aae69b25），待 platform 重審；fake 伺服器改成自己記錄已送完的節目，真實伺服器會不會重送廣告待 qa 實測；沒有 hook 時行為不變 | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
-| 本機 | （已關） | swe-410 | Y-RESUME | #798 | #851 | reported_to 初始值已補（head 1ce85826），待 platform 重審；第一個快照是 0、之後才 seek 時 st 仍是 0，要改 browse.rs（超出 Scope），已請 lead 決定 | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
+| 本機 | w1A:p150 | swe-410 | Y-RESUME | #798 | #851 | review FAIL（進度條紅色改中性色），--resume 修正中（舊 head 1ce85826） | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | 本機 | （已關） | swe-411 | TD-LOGIN-LASTOK-YT | #843 | #852 | 已開 PR，待 platform 審查 | d95c2a28-4a17-4645-b25c-53319d40ee7f |
 | 本機 | （已關） | swe-412 | TD-YT-REQ-UNIFY | #810 | #853 | 已開 PR，待 platform 審查；和 #851 同改 youtube_play.rs，後合併者先合併 main | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
 | 本機 | w1A:p15X | swe-413 | Y-ADS-REQ3 | #854 | — | 開工中（cargo，高優先，決定 215，origin/main） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |

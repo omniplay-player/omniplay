@@ -3557,3 +3557,15 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - 存活檢查：service 失敗時 `OnFailure` 通知 lead。心跳超過 15 分鐘沒有更新時，`patrol.py` 印 `WATCHDOG-STALE`。
 5. 看門狗合併前：lead 收到判定通知時，直接轉給 platform（PASS 時也轉給 platform-merge）。coordinator 收到常駐角色的 idle 事件時，照看門狗的表手動檢查 1 次。
 6. 這是定時檢查，不是 agent 的輪詢。檢查用程式做，不用 agent 的 token。只在條件成立時才 prompt agent。
+
+**決定 206：桌面項目與圖示改由 Linux tar.gz 的安裝腳本負責（2026-12-25，PR #648 審查）**
+
+1. 決定 203 刪掉 `release.py` 的 rc 與 promote 之後，REQ-CLI-066 的桌面項目與圖示沒有工具安裝。選 (b)：改由別的工具負責，需求不取消。
+2. 新任務 TD-LINUX-DESKTOP（`py`，前提：#648 合併，同改 `build.yml`）：
+   - Linux 的 tar.gz 加 `omniplay.desktop`、`icons/` 的 6 個 PNG、`install.sh`。
+   - `install.sh` 照 REQ-CLI-066 的位置安裝 7 個檔，加上執行檔到 `~/.local/bin/omniplay`。`Exec` 改成實際的絕對路徑。
+   - 重複執行的結果相同。`gtk-update-icon-cache` 與 `update-desktop-database` 沒有時略過。
+   - 只用 POSIX sh，不用 root，不寫 `~/.local` 以外的地方。
+   - CI 的 linux job 用暫時的 `HOME` 與 `XDG_DATA_HOME` 執行 2 次，檢查 7 個檔與 `desktop-file-validate`。
+3. #648 只改文件：`docs/usage.md` 第 1.3 節刪掉 rc、promote 的安裝說明，PR 留言寫明這項移除並引用本決定。
+4. sa 改 REQ-CLI-066：安裝者從 `tools/release.py` 改成 tar.gz 的 `install.sh`，驗收照第 2 點。

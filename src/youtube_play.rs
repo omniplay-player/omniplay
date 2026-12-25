@@ -8,7 +8,7 @@
 //!    `signatureTimestamp` and the `n` transform ([`crate::youtube_jsc`]).
 //! 4. `POST /youtubei/v1/player` with the helper's context and the PO token. `playabilityStatus`
 //!    other than `OK`: stop with the service's reason.
-//! 5. `adPlacements` not empty: stop before any SABR request (REQ-YT-028, until Y-ADS-PLAY).
+//! 5. `adPlacements` with a real or unknown ad item: stop before any SABR request (REQ-YT-028, until Y-ADS-PLAY).
 //! 6. Pick the formats ([`select_formats`]) and transform `n` in `serverAbrStreamingUrl`.
 //!
 //! The SABR loop (media plane) is [`crate::youtube_media`]. [`open`] joins both into an engine
@@ -37,7 +37,7 @@ use crate::youtube_jsc::{self, Solver};
 use crate::youtube_media::{SabrConfig, SabrMedia};
 use crate::youtube_sabr::{ClientInfo, FormatId};
 
-/// Text for `adPlacements` not empty (REQ-YT-028).
+/// Text for `adPlacements` with a real or unknown ad (REQ-YT-028). A forecast only plays.
 pub const ADS_MSG: &str = "這部影片有廣告，播放器還不支援廣告";
 /// Text for a video without H.264 and AAC formats.
 pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
@@ -227,13 +227,13 @@ impl Client {
             h.push(("Cookie".into(), self.cookie_header.clone()));
         }
         h.push(("Origin".into(), ORIGIN.into()));
+        h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
+        if let Some(v) = self.context.pointer("/client/clientVersion").and_then(Value::as_str) {
+            h.push(("X-Youtube-Client-Version".into(), v.into()));
+        }
         if innertube {
             h.push(("Content-Type".into(), "application/json".into()));
             h.push(("X-Origin".into(), ORIGIN.into()));
-            h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
-            if let Some(v) = self.context.pointer("/client/clientVersion").and_then(Value::as_str) {
-                h.push(("X-Youtube-Client-Version".into(), v.into()));
-            }
             if let Some(v) = self.context.pointer("/client/visitorData").and_then(Value::as_str) {
                 h.push(("X-Goog-Visitor-Id".into(), v.into()));
             }
@@ -416,6 +416,44 @@ fn decode_b64(text: &str) -> Option<Vec<u8>> {
 /// Reads a `player` response: playability, ads, streaming data. Checks in this order, so an ad
 /// video stops before anything about streaming is read.
 pub fn parse_player(resp: &str, max_height: u32) -> Result<PlayerInfo, Error> {
+    parse_player_with(resp, max_height, |_| {})
+}
+
+/// How many `adPlacements` items are a forecast only, a real ad, or not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdCounts {
+    pub forecast_only: usize,
+    pub real: usize,
+    pub unknown: usize,
+}
+
+fn has_key(v: &Value, key: &str) -> bool {
+    match v {
+        Value::Object(m) => m.contains_key(key) || m.values().any(|x| has_key(x, key)),
+        Value::Array(a) => a.iter().any(|x| has_key(x, key)),
+        _ => false,
+    }
+}
+
+/// Sorts the `adPlacements` items. A real ad (`instreamVideoAdRenderer`, `adSlotRenderer`) wins.
+/// Only `clientForecastingAdRenderer` is a forecast. Anything else counts as unknown, which
+/// stops like a real ad: better to stop than to skip an ad and play the video.
+pub fn count_ads(items: &[Value]) -> AdCounts {
+    let mut c = AdCounts::default();
+    for it in items {
+        if has_key(it, "instreamVideoAdRenderer") || has_key(it, "adSlotRenderer") {
+            c.real += 1;
+        } else if has_key(it, "clientForecastingAdRenderer") {
+            c.forecast_only += 1;
+        } else {
+            c.unknown += 1;
+        }
+    }
+    c
+}
+
+/// [`parse_player`] that logs the ad counts (numbers only).
+pub fn parse_player_with(resp: &str, max_height: u32, log: fn(&str)) -> Result<PlayerInfo, Error> {
     let v: Value = serde_json::from_str(resp).map_err(|_| Error::Protocol("player response"))?;
     let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).ok_or(Error::Protocol("playabilityStatus.status"))?;
     if status != "OK" {
@@ -425,7 +463,13 @@ pub fn parse_player(resp: &str, max_height: u32) -> Result<PlayerInfo, Error> {
     match v.get("adPlacements") {
         None | Some(Value::Null) => {}
         Some(Value::Array(a)) if a.is_empty() => {}
-        Some(Value::Array(_)) => return Err(Error::Ads),
+        Some(Value::Array(a)) => {
+            let c = count_ads(a);
+            log(&format!("ads forecast_only={} real={} unknown={}", c.forecast_only, c.real, c.unknown));
+            if c.real + c.unknown > 0 {
+                return Err(Error::Ads);
+            }
+        }
         Some(_) => return Err(Error::Protocol("adPlacements")),
     }
     let sd = v.get("streamingData").filter(|s| s.is_object()).ok_or(Error::Protocol("streamingData"))?;
@@ -634,7 +678,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let headers = client.headers(PLAYER_URL, true, now_s());
     let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body))?;
     log(&format!("player response len={}", resp.len()));
-    let info = parse_player(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT))?;
+    let info = parse_player_with(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT), log)?;
     let (v, a) = (&info.selection.video, &info.selection.audio);
     log(&format!("selected video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, a.itag, a.codec));
 
@@ -676,14 +720,12 @@ impl PlayState {
     }
 }
 
-/// Seconds of playback before the first watch-time report.
-///
-/// No source in `docs/youtube/research*.md` gives the web client's report schedule. These two
-/// values are provisional (暫定，待觀察) [不確定] and must be checked against a qa observation of
-/// the web client (T-record); change them to the observed values then.
-pub const WATCHTIME_FIRST_S: f64 = 10.0;
-/// Seconds of playback between later watch-time reports (provisional, see above).
-pub const WATCHTIME_INTERVAL_S: f64 = 30.0;
+/// Seconds of playback before the first watch-time report (web client, YT-OBS).
+pub const WATCHTIME_FIRST_S: f64 = 3.0;
+/// Seconds between the next 2 reports after the first one.
+pub const WATCHTIME_SHORT_S: f64 = 10.0;
+/// Seconds between the later reports.
+pub const WATCHTIME_INTERVAL_S: f64 = 40.0;
 
 /// Playback statistics for one playback: the start ping and watch-time reports built from
 /// `playbackTracking` and the real position and state (spec section 3).
@@ -691,6 +733,7 @@ pub struct Stats {
     tracking: Tracking,
     cpn: String,
     reported_to: f64,
+    reports: u32,
 }
 
 impl Stats {
@@ -698,7 +741,7 @@ impl Stats {
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut rng = rand::thread_rng();
         let cpn = (0..16).map(|_| alphabet[rng.gen_range(0..alphabet.len())] as char).collect();
-        Stats { tracking, cpn, reported_to: 0.0 }
+        Stats { tracking, cpn, reported_to: 0.0, reports: 0 }
     }
 
     /// The client playback nonce of this playback.
@@ -713,7 +756,11 @@ impl Stats {
 
     /// True when a watch-time report is due at media time `cmt` seconds.
     pub fn watchtime_due(&self, cmt: f64) -> bool {
-        let next = if self.reported_to == 0.0 { WATCHTIME_FIRST_S } else { self.reported_to + WATCHTIME_INTERVAL_S };
+        let next = match self.reports {
+            0 => WATCHTIME_FIRST_S,
+            1 | 2 => self.reported_to + WATCHTIME_SHORT_S,
+            _ => self.reported_to + WATCHTIME_INTERVAL_S,
+        };
         cmt >= next
     }
 
@@ -723,6 +770,7 @@ impl Stats {
         let base = self.tracking.watchtime_url.as_deref()?;
         let st = self.reported_to.min(cmt);
         self.reported_to = cmt;
+        self.reports += 1;
         let mut p = vec![
             ("ver", "2".to_string()),
             ("cpn", self.cpn.clone()),
@@ -1167,6 +1215,16 @@ mod tests {
             assert!(http.recs().iter().all(|r| !r.url.contains("googlevideo.com")), "SABR request sent");
             let _ = std::fs::remove_dir_all(&e.dir);
         }
+        // Forecast only plays; a real ad beside a forecast stops; an unknown renderer stops.
+        let fc = json!({"adPlacementRenderer": {"renderer": {"clientForecastingAdRenderer": {}}}});
+        let real = json!({"adPlacementRenderer": {"renderer": {"adSlotRenderer": {}}}});
+        let instream = json!({"adPlacementRenderer": {"renderer": {"instreamVideoAdRenderer": {}}}});
+        let unk = json!({"adPlacementRenderer": {"renderer": {"somethingNewRenderer": {}}}});
+        assert!(parse_player(&player_json("OK", Some(json!([fc.clone(), fc.clone()])), good_formats()), 1080).is_ok());
+        for ads in [json!([fc.clone(), real]), json!([instream]), json!([fc.clone(), unk])] {
+            assert_eq!(parse_player(&player_json("OK", Some(ads), good_formats()), 1080).err(), Some(Error::Ads));
+        }
+        assert_eq!(count_ads(&[fc.clone(), unk, instream]), AdCounts { forecast_only: 1, real: 1, unknown: 1 });
         // Empty list and missing field are no ads.
         assert!(parse_player(&player_json("OK", Some(json!([])), good_formats()), 1080).is_ok());
         assert!(parse_player(&player_json("OK", None, good_formats()), 1080).is_ok());
@@ -1340,13 +1398,13 @@ mod tests {
         let q = |u: &str| -> std::collections::HashMap<String, String> { url::Url::parse(u).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect() };
         let p = q(&s.playback_url().unwrap());
         assert_eq!((p["cmt"].as_str(), p["ver"].as_str(), p["docid"].as_str(), p["cpn"].as_str()), ("0", "2", "x", s.cpn()));
-        assert!(!s.watchtime_due(5.0));
+        assert!(!s.watchtime_due(2.0));
         assert!(s.watchtime_due(WATCHTIME_FIRST_S));
         let w = q(&s.watchtime_url(10.4, PlayState::Playing, 213.0).unwrap());
         assert_eq!((w["st"].as_str(), w["et"].as_str(), w["cmt"].as_str(), w["state"].as_str()), ("0.000", "10.400", "10.400", "playing"));
         assert!(!w.contains_key("final"));
-        assert!(!s.watchtime_due(10.4 + WATCHTIME_INTERVAL_S - 1.0));
-        assert!(s.watchtime_due(10.4 + WATCHTIME_INTERVAL_S));
+        assert!(!s.watchtime_due(10.4 + WATCHTIME_SHORT_S - 1.0));
+        assert!(s.watchtime_due(10.4 + WATCHTIME_SHORT_S));
         let w = q(&s.watchtime_url(20.0, PlayState::Paused, 213.0).unwrap());
         assert_eq!((w["st"].as_str(), w["et"].as_str(), w["state"].as_str()), ("10.400", "20.000", "paused"));
         let w = q(&s.watchtime_url(213.0, PlayState::Ended, 213.0).unwrap());
@@ -1354,6 +1412,40 @@ mod tests {
         // No tracking URLs: nothing to send.
         let mut none = Stats::new(Tracking::default());
         assert!(none.playback_url().is_none() && none.watchtime_url(1.0, PlayState::Playing, 2.0).is_none());
+    }
+
+    #[test]
+    fn watchtime_schedule_is_3_13_23_63_103() {
+        let mut s = Stats::new(Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x".into()) });
+        let mut sent = Vec::new();
+        for t in 0..=110 {
+            let pos = t as f64;
+            if s.watchtime_due(pos) {
+                s.watchtime_url(pos, PlayState::Playing, 200.0);
+                sent.push(t);
+            }
+        }
+        assert_eq!(sent, [3, 13, 23, 63, 103]);
+    }
+
+    #[test]
+    fn stats_requests_carry_cookie_and_client_headers() {
+        let e = env("statshdr");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let mut stats = Stats::new(p.tracking.clone());
+        send_stat(&http, &p.client, &stats.playback_url().unwrap(), capture);
+        send_stat(&http, &p.client, &stats.watchtime_url(3.0, PlayState::Playing, 200.0).unwrap(), capture);
+        let recs = http.recs();
+        let stat: Vec<_> = recs.iter().filter(|r| r.url.contains("/api/stats/")).collect();
+        assert_eq!(stat.len(), 2);
+        for r in stat {
+            let h = |k: &str| r.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            assert!(h("Cookie").unwrap().contains(FAKE_COOKIE), "{}", r.url);
+            assert_eq!(h("X-Youtube-Client-Name").as_deref(), Some("1"));
+            assert!(h("X-Youtube-Client-Version").is_some());
+        }
+        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     #[test]
@@ -1507,7 +1599,7 @@ mod tests {
             kinds,
             [
                 ("start", s("0"), None),
-                ("watch", s("10.250"), s("playing")),
+                ("watch", s("5.000"), s("playing")),
                 ("watch", s("12.500"), s("paused")),
                 ("watch", s("40.000"), s("playing")),
                 ("watch", s("60.000"), s("ended")),

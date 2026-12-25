@@ -35,7 +35,7 @@ tools/issue.py open <TaskID> --title <摘要> --role <角色> --body-file <檔|-
 tools/issue.py comment <N> --role <角色> --body-file <檔|-> [--notify <角色>] [--status <狀態>] [--flag <旗標>] [--unflag <旗標>]
 tools/issue.py view <N>
 tools/issue.py find <TaskID>
-tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify lead]
+tools/issue.py pr <N> --role swe --body-file <檔|-> [--notify platform]
 tools/issue.py review <PR> PASS|FAIL --body-file <檔|->
 tools/issue.py merge <PR> [--force]
 ```
@@ -56,9 +56,10 @@ python3 -I tools/pr_queue.py release <PR>           # 移除 review:* 標籤
 
 - `--notify <角色>` 會用 `herdr agent prompt` 通知該角色，內容是「issue #N 更新」與留言的第一行。角色與 pane 的對應在 `tools/hooks/roles.json`。
 - `--flag`、`--unflag` 加上或移除 `agent:<旗標>`，旗標是 `hold`、`urgent`、`await-user`。可以重複使用。
+- `python3 -I tools/pr_queue.py ready-to-merge` 列出可合併的 PR，每行 `<PR> <head 前 9 碼>`。條件：開啟中、不是 draft、最後 1 則判定是 PASS、判定的 head 等於目前 head、head 的 CI 全部通過。
 - `open` 印出 issue 編號。lead 再用 `tools/agent_tab.py` 開 swe tab，交接參數寫 `issue:<N>`。
 - `pr` 在 swe 的 worktree 執行：push 分支，開 PR，內文最後一行是 `Closes #N`，issue 改成 `status:review`。
-- `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 lead。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
+- `review` 寫 PR 留言 `**Review：** PASS` 或 `FAIL`，同時通知 platform（決定 205）。PR 作者和 review 都是同一個 GitHub 帳號，所以不用 GitHub 的 Approve。
 - `merge` 只由 platform 執行。步驟：
   1. 確認 PR 最新的 review 留言是 PASS。
   2. 確認 PR 目前 head commit 的 `linux` check 通過（lead 決定 153）。這個 check 也跑 debug 編譯的 `cargo test --locked`。`windows` check 不列入判定。

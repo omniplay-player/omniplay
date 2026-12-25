@@ -52,6 +52,32 @@ pub const MAX_HELD: usize = PREFETCH + 1;
 const MAX_SEGMENT_BYTES: usize = 64 << 20;
 /// Responses in a row that bring nothing the tracks need: a transport error.
 const IDLE_RESPONSES: u32 = 5;
+/// One wait of a `backoff_time_ms` is kept between these (0 and tiny values would send
+/// requests at once, a huge value would wait for days).
+const BACKOFF_MIN: Duration = Duration::from_millis(100);
+const BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// Waits in a row for responses that have a back-off and no new data: past this total it is a
+/// transport error (the engine retries, then pauses).
+const BACKOFF_TOTAL_MAX: Duration = Duration::from_secs(60);
+
+/// The wait for a `backoff_time_ms` of the server, kept in [`BACKOFF_MIN`]..=[`BACKOFF_MAX`].
+fn clamp_backoff(ms: i32) -> Duration {
+    Duration::from_millis(ms.max(0) as u64).clamp(BACKOFF_MIN, BACKOFF_MAX)
+}
+
+/// Total wait after a response: new data resets it, a back-off response without data adds its
+/// wait. Returns the new total and whether it is past [`BACKOFF_TOTAL_MAX`].
+fn backoff_total_after(total: Duration, news: u32, backoff_ms: Option<i32>) -> (Duration, bool) {
+    match (news, backoff_ms) {
+        (0, Some(ms)) => {
+            let t = total + clamp_backoff(ms);
+            (t, t > BACKOFF_TOTAL_MAX)
+        }
+        (0, None) => (total, false),
+        _ => (Duration::ZERO, false),
+    }
+}
+
 /// The thread looks for a seek this often while a response is in progress.
 const POLL: Duration = Duration::from_millis(50);
 /// Network read timeout of a request.
@@ -99,10 +125,12 @@ impl SabrMedia {
             err: None,
             err_pause: false,
             play_ms: 0,
+            clock: None,
             url: cfg.url,
             cookie: cfg.playback_cookie,
             backoff: None,
             idle: 0,
+            backoff_total: Duration::ZERO,
             requests: 0,
             policy_serial: 0,
             s: [s(cfg.video), s(cfg.audio)],
@@ -155,6 +183,7 @@ impl SegmentProvider for SabrTrack {
         st.epoch += 1;
         st.play_ms = target_us.unwrap_or(0).div_euclid(1000).max(0);
         st.idle = 0;
+        st.backoff_total = Duration::ZERO;
         st.backoff = None;
         st.s[self.k].begin();
         self.inner.cv.notify_all();
@@ -162,6 +191,10 @@ impl SegmentProvider for SabrTrack {
 
     fn position(&self, us: i64) {
         self.inner.lock().play_ms = us.div_euclid(1000).max(0);
+    }
+
+    fn set_clock(&self, clock: Arc<std::sync::atomic::AtomicI64>) {
+        self.inner.lock().clock = Some(clock);
     }
 
     fn segment(&self, i: usize) -> Result<Option<Arc<[u8]>>> {
@@ -188,6 +221,7 @@ impl SegmentProvider for SabrTrack {
             s.consumed = i;
             if jump {
                 st.epoch += 1;
+                st.backoff = None;
             }
             self.inner.cv.notify_all();
         }
@@ -296,6 +330,21 @@ impl Stream {
     }
 }
 
+fn event_kind(ev: &Event) -> &'static str {
+    match ev {
+        Event::MediaHeader(_) => "media_header",
+        Event::Media { .. } => "media",
+        Event::MediaEnd { .. } => "media_end",
+        Event::NextRequestPolicy(_) => "next_request_policy",
+        Event::SabrRedirect(_) => "sabr_redirect",
+        Event::FormatInitializationMetadata(_) => "format_init",
+        Event::SabrError(_) => "sabr_error",
+        Event::StreamProtectionStatus(_) => "protection_status",
+        Event::CuepointList(_) => "cuepoints",
+        Event::Skipped { .. } => "skipped",
+    }
+}
+
 struct State {
     /// Counts the changes that end the request in progress (seek, jump, close).
     epoch: u64,
@@ -307,12 +356,16 @@ struct State {
     err: Option<String>,
     err_pause: bool,
     play_ms: i64,
+    /// The engine's clock in µs (`SegmentProvider::set_clock`), read at each request.
+    clock: Option<Arc<std::sync::atomic::AtomicI64>>,
     url: String,
     cookie: Option<Vec<u8>>,
     /// From `NextRequestPolicy::backoff_time_ms`.
     backoff: Option<Instant>,
     /// Responses in a row without anything new.
     idle: u32,
+    /// Waits of the back-off responses in a row without anything new.
+    backoff_total: Duration,
     requests: u64,
     /// Serial of the request whose `NextRequestPolicy` or `SabrRedirect` was applied last.
     policy_serial: u64,
@@ -342,6 +395,8 @@ struct Req {
     serial: u64,
     url: String,
     body: Vec<u8>,
+    /// `player_time_ms` of the body (for the log).
+    player_ms: i64,
 }
 
 /// Why a response was left.
@@ -386,7 +441,7 @@ impl Inner {
             // The request runs on its own thread, so a seek does not wait for the network:
             // the old thread ends at its next chunk and its events are dropped (`apply`).
             let (tx, rx) = mpsc::channel();
-            let (me, r) = (self.clone(), Req { epoch: req.epoch, serial: req.serial, url: req.url.clone(), body: req.body.clone() });
+            let (me, r) = (self.clone(), Req { epoch: req.epoch, serial: req.serial, url: req.url.clone(), body: req.body.clone(), player_ms: req.player_ms });
             if std::thread::Builder::new().name("sabr-request".into()).spawn(move || drop(tx.send(me.exchange(&r)))).is_err() {
                 self.lock().fatal.get_or_insert("無法開始網路連線，已停止播放。".into());
                 self.cv.notify_all();
@@ -442,14 +497,15 @@ impl Inner {
                 }
                 st.backoff = None;
                 st.requests += 1;
-                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), body: self.build(&st) });
+                let (body, player_ms) = self.build(&st);
+                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), body, player_ms });
             }
             st = self.wait(st);
         }
     }
 
     /// The request body (REQ-YT-010).
-    fn build(&self, st: &State) -> Vec<u8> {
+    fn build(&self, st: &State) -> (Vec<u8>, i64) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
         // The first request of a window: the server picks the fragment by the time, so the
         // time is inside the fragment the engine asked for (its edit list may move the target).
@@ -459,7 +515,14 @@ impl Inner {
         });
         let player_ms = match first {
             Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
-            None => st.play_ms,
+            // Later requests: the engine's clock now, not the last position it pushed. The engine
+            // pushes only when it asks for the next fragment; while it waits for one the clock
+            // runs on, and the server (which sends the next fragment when the position comes
+            // near it) saw a position that stood still (DEF-YT-SEEK-SABR).
+            None => match st.clock.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                Some(us) if us != crate::nfsource::CLOCK_UNSET => us.div_euclid(1000).max(0),
+                _ => st.play_ms,
+            },
         };
         let req = VideoPlaybackAbrRequest {
             client_abr_state: Some(ClientAbrState { player_time_ms: Some(player_ms), playback_rate: Some(1.0), enabled_track_types_bitfield: Some(0), ..Default::default() }),
@@ -471,7 +534,7 @@ impl Inner {
             selected_video_format_ids: ids(VIDEO),
             streamer_context: Some(StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone() }),
         };
-        sabr::encode_request(&req)
+        (sabr::encode_request(&req), player_ms)
     }
 
     /// Send `req` and read the response. Ends when the response ends, or at the first chunk
@@ -481,6 +544,7 @@ impl Inner {
         for (k, v) in &self.headers {
             r = r.set(k, v);
         }
+        self.log_request(req);
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
         let mut rd = resp.into_reader();
         let (mut reader, mut open) = (ResponseReader::new(), HashMap::<u8, Open>::new());
@@ -488,6 +552,7 @@ impl Inner {
         // After a seek the response is still read to its end: its media is dropped, but its
         // cookie and redirect belong to the connection, not to the old window.
         let mut live = true;
+        let (mut kinds, mut media_bytes, mut backoff_ms) = (std::collections::BTreeMap::<&'static str, u32>::new(), 0usize, None::<i32>);
         loop {
             {
                 let st = self.lock();
@@ -502,6 +567,12 @@ impl Inner {
                 Err(e) => return Err(Stop::Transport(seek_index::read_error(&e))),
             };
             for ev in reader.feed(&chunk[..n])? {
+                *kinds.entry(event_kind(&ev)).or_default() += 1;
+                match &ev {
+                    Event::Media { data, .. } => media_bytes += data.len(),
+                    Event::NextRequestPolicy(p) if p.backoff_time_ms.is_some() => backoff_ms = p.backoff_time_ms,
+                    _ => {}
+                }
                 if live {
                     news += self.apply(ev, req, &mut open)?;
                 } else {
@@ -514,12 +585,37 @@ impl Inner {
         if st.epoch != req.epoch {
             return Err(Stop::Superseded);
         }
-        st.idle = if news == 0 { st.idle + 1 } else { 0 };
+        eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, live {live}", req.serial);
+        // A response that asks the client to wait (`backoff_time_ms`) is not a failure: the
+        // server has nothing more to send yet (the buffer is full). It does not count as idle.
+        let (total, too_long) = backoff_total_after(st.backoff_total, news, backoff_ms);
+        st.backoff_total = total;
+        if too_long {
+            st.backoff_total = Duration::ZERO;
+            return Err(Stop::Transport(format!("the server asks to wait for more than {} s without sending data", BACKOFF_TOTAL_MAX.as_secs())));
+        }
+        st.idle = if news > 0 { 0 } else if backoff_ms.is_some() { st.idle } else { st.idle + 1 };
         if st.idle >= IDLE_RESPONSES {
             st.idle = 0;
             return Err(Stop::Transport("the server sent no data the tracks need".into()));
         }
         Ok(())
+    }
+
+    /// Diagnostics of a request: numbers only (no URL, cookie or token).
+    fn log_request(&self, req: &Req) {
+        let st = self.lock();
+        let ranges: Vec<String> = st
+            .s
+            .iter()
+            .enumerate()
+            .map(|(k, s)| match s.buffered() {
+                Some(b) => format!("{}:{}..{}", NAMES[k], b.start_segment_index, b.end_segment_index),
+                None => format!("{}:-", NAMES[k]),
+            })
+            .collect();
+        let sent_ms = req.player_ms;
+        eprintln!("[youtube_media] request #{}: player_time_ms {sent_ms}, engine {} ms, buffered [{}], window_start {:?}", req.serial, st.play_ms, ranges.join(" "), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>());
     }
 
     /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
@@ -591,8 +687,8 @@ impl Inner {
                 if p.playback_cookie.is_some() {
                     st.cookie = p.playback_cookie;
                 }
-                if let Some(ms) = p.backoff_time_ms.filter(|m| *m > 0) {
-                    st.backoff = Some(Instant::now() + Duration::from_millis(ms as u64));
+                if let Some(ms) = p.backoff_time_ms {
+                    st.backoff = Some(Instant::now() + clamp_backoff(ms));
                 }
             }
             Event::SabrRedirect(r) if serial >= st.policy_serial => {
@@ -726,6 +822,11 @@ pub(crate) mod tests {
         pub(crate) redirect_at: Option<usize>,
         /// Segments sent after the first `n` responses are 0 bytes of media (no news).
         pub(crate) silent_after: Option<usize>,
+        /// Silent responses carry a `NextRequestPolicy` with this `backoff_time_ms`.
+        pub(crate) silent_backoff_ms: Option<i32>,
+        /// A segment is sent only when `player_time_ms` is at least its start minus this (ms);
+        /// else the response asks to back off (like the real server with a full buffer).
+        pub(crate) gate_ahead_ms: Option<i64>,
         /// Real files instead of the made-up streams.
         pub(crate) data: Option<Arc<Data>>,
     }
@@ -873,16 +974,20 @@ pub(crate) mod tests {
                 None => fake.num_at(k, st.player_time_ms.unwrap_or(0)),
             };
         }
+        let mut held_back = false;
         for round in 0..fake.per_response.max(1) {
             for (k, itag) in itags.iter().enumerate() {
                 let num = next[k] + round as i32;
-                if num as usize <= fake.count(k) && !silent {
+                let start_ms = (num as i64 - 1) * SEG_MS;
+                let gated = fake.gate_ahead_ms.is_some_and(|g| st.player_time_ms.unwrap_or(0) < start_ms - g);
+                held_back |= gated && num as usize <= fake.count(k);
+                if num as usize <= fake.count(k) && !silent && !gated {
                     let (times, data) = fake.seg(k, num as usize - 1);
                     media(&mut out, next_id(), *itag, false, num, times, &data);
                 }
             }
         }
-        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), ..Default::default() });
+        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), backoff_time_ms: fake.silent_backoff_ms.filter(|_| silent || held_back), ..Default::default() });
         if fake.redirect_at == Some(n) {
             let host = c.local_addr().unwrap();
             part(&mut out, sabr::part::SABR_REDIRECT, &sabr::SabrRedirect { url: Some(format!("http://{host}/sabr2")) });
@@ -1126,6 +1231,106 @@ pub(crate) mod tests {
         let e = e.expect("an error after the empty responses");
         assert!(fatal_of(&e).is_none(), "the engine retries a transport error: {e:#}");
         v.close();
+    }
+
+    #[test]
+    fn a_server_that_asks_to_wait_is_not_an_error() {
+        let (m, seen) = start(Fake { per_response: 1, silent_after: Some(1), silent_backoff_ms: Some(30), ..Fake::default() });
+        let (v, a) = (provider_of(&m.video.url).unwrap(), provider_of(&m.audio.url).unwrap());
+        v.load().unwrap();
+        a.load().unwrap();
+        v.begin(None);
+        a.begin(None);
+        // The engine asks for fragment 0 (it waits); the server only asks to back off.
+        let v2 = v.clone();
+        std::thread::spawn(move || {
+            let _ = v2.segment(0);
+        });
+        // More empty responses than IDLE_RESPONSES, each after its back-off: no error, no pause.
+        wait_for("requests after the back-offs", || seen.lock().unwrap().len() >= IDLE_RESPONSES as usize + 3);
+        let st = m.inner.lock();
+        assert!(st.err.is_none() && !st.err_pause, "a back-off response is not a failure: {:?}", st.err);
+        drop(st);
+        v.close();
+    }
+
+    /// The server sends the next fragment only when the position is near it. The engine waits
+    /// for the fragment (it pushes no position); its clock runs on and the requests follow it.
+    fn clock_run(start_us: Option<i64>) {
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+        let (m, seen) = start(Fake { per_response: 2, gate_ahead_ms: Some(2000), silent_backoff_ms: Some(100), ..Fake::default() });
+        let v = provider_of(&m.video.url).unwrap();
+        v.load().unwrap();
+        let clock = Arc::new(AtomicI64::new(start_us.unwrap_or(crate::nfsource::CLOCK_UNSET)));
+        v.set_clock(clock.clone());
+        v.begin(start_us);
+        // The clock: 50 ms of play time per 25 ms.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (c2, s2) = (clock.clone(), stop.clone());
+        let ticker = std::thread::spawn(move || {
+            while !s2.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(25));
+                let now = c2.load(Ordering::Relaxed);
+                c2.store(if now == crate::nfsource::CLOCK_UNSET { 50_000 } else { now + 50_000 }, Ordering::Relaxed);
+            }
+        });
+        let first = start_us.map_or(0, |u| (u / (SEG_MS * 1000)) as usize);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let v2 = v.clone();
+        std::thread::spawn(move || {
+            for i in first..SEGS {
+                tx.send(v2.segment(i).map(|s| s.is_some())).unwrap();
+            }
+        });
+        for i in first..SEGS {
+            let got = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("fragment {i}: the server waited for a position that did not move"));
+            assert!(got.unwrap(), "fragment {i}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        ticker.join().unwrap();
+        let t: Vec<i64> = seen.lock().unwrap().iter().map(|r| r.player_ms).collect();
+        assert!(t.windows(2).all(|w| w[1] >= w[0]), "player_time_ms went back: {t:?}");
+        assert!(t.last().unwrap() > t.first().unwrap(), "the position stood still: {t:?}");
+        v.close();
+    }
+
+    #[test]
+    fn requests_follow_the_engine_clock_from_120_s_style_start() {
+        // Fragment 6 (12 s) on: the server holds fragment 8 back until the position is near.
+        clock_run(Some(12_000_000));
+    }
+
+    #[test]
+    fn requests_follow_the_engine_clock_from_0_s() {
+        clock_run(None);
+    }
+
+    #[test]
+    fn backoff_of_zero_is_raised_to_the_minimum() {
+        assert_eq!(clamp_backoff(0), BACKOFF_MIN);
+        assert_eq!(clamp_backoff(-5), BACKOFF_MIN);
+        assert_eq!(clamp_backoff(2500), Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn backoff_of_i32_max_is_cut_to_the_maximum() {
+        assert_eq!(clamp_backoff(i32::MAX), BACKOFF_MAX);
+    }
+
+    #[test]
+    fn backoff_responses_without_data_fail_past_60_s_and_data_resets() {
+        let mut total = Duration::ZERO;
+        // 10 s waits: 6 of them make 60 s (not past), the 7th is.
+        for i in 1..=6 {
+            let (t, over) = backoff_total_after(total, 0, Some(i32::MAX));
+            assert!(!over, "wait {i}");
+            total = t;
+        }
+        assert_eq!(total, Duration::from_secs(60));
+        assert!(backoff_total_after(total, 0, Some(i32::MAX)).1);
+        // New data: back to 0. A response without back-off and without data keeps the total.
+        assert_eq!(backoff_total_after(total, 1, Some(5000)), (Duration::ZERO, false));
+        assert_eq!(backoff_total_after(total, 0, None), (total, false));
     }
 
     /// No license: the clear path never asks for one.

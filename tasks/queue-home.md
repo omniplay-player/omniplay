@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 29 | X1-WIN-LOGIN | swe | `src/platform/windows.rs`（和第 26 列同檔）、`commands/login.rs`、`docs/usage.md` Windows 段落、`install.md` | 進行中（本機 swe-355，基底 origin/main d237ea3a，已含 #694）。PR 時 win-lead 實機驗收 | #744 | — |
+| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。實機驗收等 home 恢復 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。win-lead 實機驗收 3 | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
@@ -27,13 +27,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（win-lead 實機：使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程）。X1-windows-play 只剩的 (4) | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 修正已推（head a3625e59，home 作者暫停前），sttc lint 新增段落 0 筆，等 platform 重審 | #674 | PR #620、#651、#662 已合併 |
-| 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | PR #731 review PASS，已交 platform-merge（lead 確認，不用改排） | #673 | — |
+| 21 | TD-CI-WIN-CLIPPY | swe | — | Merged（30144dc8，PR #731） | #673 | — |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | Merged（PR #683）。驗收 (1)～(5)、(7) 由 qa 做 | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | CI 修正移到 `tasks/queue-local.md` 第 82 列（home 全部暫停，lead 判斷）。修好後照 `src/browse.rs` 鏈的順序合併 | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
 | 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | 程式部分移到 `tasks/queue-local.md` 第 77 列（home 全部暫停，lead 急）。實機驗收留在 home 恢復後 | #732 | 第 9 列 |
-| 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停，lead 急）。實機驗收留在 home 恢復後 | #739 | 第 20、29 列 |
+| 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停）。X1-WIN-LOGIN 已合併，只等 #681 | #739 | 第 20、29 列 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。

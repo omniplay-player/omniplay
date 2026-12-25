@@ -907,12 +907,12 @@ mod tests {
             omniplay::subs_twterms::init(&mut a);
             windows::supported(&a)
         };
-        for argv in [&[][..], &["browse"], &["browse", "--fake", "tests/fixtures/browse"], &["--sub-twterms", "on", "browse"], &["test-play", "20"]] {
+        for argv in [&[][..], &["browse"], &["browse", "--fake", "tests/fixtures/browse"], &["--sub-twterms", "on", "browse"], &["test-play", "20"], &["login", "netflix"]] {
             assert!(runs(argv), "{argv:?}");
         }
         for argv in [
             &["--sub-twterms", "on", "catalog", "home", "--fake"][..],
-            &["login", "netflix"],
+            &["login", "disney"],
             &["play", "--fake", "80000000"],
             &["test-poster", "https://example.com/a.jpg"],
         ] {

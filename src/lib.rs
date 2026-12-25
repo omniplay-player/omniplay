@@ -82,6 +82,7 @@ pub mod window_state;
 pub mod youtube_bg;
 pub mod youtube_catalog;
 pub mod youtube_jsc;
+pub mod youtube_jsc_worker;
 pub mod youtube_login;
 pub mod youtube_media;
 pub mod youtube_open;

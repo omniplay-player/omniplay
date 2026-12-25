@@ -27,7 +27,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
-| 本機 | w1A:p113 | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | 已照 release-prs-205 改寫並合併 main 重送（head 9a1e3266），等 CI 後 review-4；tab 收尾中 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | FAIL 已修（head c22de49e，usage.md 1.3 節；PR 內文寫明 release.py 不再裝桌面項目，改由 TD-LINUX-DESKTOP，決定 206），待 platform 重審 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review PASS，已交 platform-merge 合併 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已合併 | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
@@ -76,8 +76,15 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
 | 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已修 windows_gate（head c1b2633f，browse.rs 2 行），等 CI 與 platform 重審；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已修（head d759bc01：paused-home 必要項、test_patrol 指定 utf-8），等 windows CI 與 platform 重審 | df054a75-ff43-4db3-b698-c35f99f15861 |
-| 本機 | w1A:p117 | swe-357 | Y-SUBS | #746 | #751 | platform 退回（--resume）：criss-cross，合併最新 origin/main | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
-| 本機 | w1A:p116 | swe-358 | Y-JSC-ISOLATE | #750 | — | 開發中（基底 origin/Y-JSC-EJS；高風險，PR 開了 lead 寫審查重點） | 922b61ea-988f-48ef-b407-8367e5695653 |
+| 本機 | （已關） | swe-357 | Y-SUBS | #746 | #751 | 已合併 main 重送（head 1cd4023e，MERGEABLE，merge base 1 個），待 platform 審查 | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
+| 本機 | （已關） | swe-358 | Y-JSC-ISOLATE | #750 | #753 | r753 已修（head b475d1ab，MERGEABLE）：合併 main、RLIMIT_AS 2 GiB、n/sig 輸出檢查、驗收 5 改寫（隔離增加約 150 ms）；待 platform 審查，驗收 6 等 qa | 922b61ea-988f-48ef-b407-8367e5695653 |
+| 本機 | （已關） | swe-359 | X1-WIN-NF-AUDIO（合併 main，第 81 列） | #640 | #643 | 已合併 main（head 5c15caf3，MERGEABLE）；語意合併，lead 看過方向正確，審查重點 r643.md 已交 platform；重審走 rereview.py | 44cf08bf-855b-4ec6-9957-416f8c5a0e2a |
+| 本機 | （已關） | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | CI 修正已推（head a741e089，MERGEABLE），等 CI 與 platform 審查；PASS 後照 browse.rs 鏈順序合併 | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
+| 本機 | （已關） | swe-361 | X1-WIN-NF-SUBS | #747 | #754 | 已開 PR（head 5dcb76fc，msl.rs WINDOWS_PROFILES 加 webvtt-lssdh-ios8），高風險，待 lead 審查重點；實機 REQ-XPL-034 (6) 等 home 恢復；#643 若再更新要先 merge | ad2e2a26-62e1-415a-8405-3e2794300d08 |
+| 本機 | （已關） | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | #756 | 已開 PR（head ce36b6b6），待 platform 審查；合併後 platform-merge 做 daemon-reload 與失敗通知測試 | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
+| 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | 已開 PR（head 322089c5）只含第 1 部分（解析、排程、回報、ad_break）；內文已改 Part of #737；lead 同意拆 PR，等 CI 後 review-3 審查（r757.md） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | w1A:p11X | swe-363 | Y-ADS-PLAY-2A | #758 | — | --resume 開發 2a（lead y-ads-play-2.md 第 1～4 節；基底 origin/Y-ADS-PLAY；2b 給 design，等 2a PASS） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | w1A:p11Y | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | — | 開發中（急，py 名額；只搬 windows.rs 的 monitors()，CI 驗；基底 origin/main） | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

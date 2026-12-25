@@ -85,7 +85,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | 已開 PR（head 322089c5）只含第 1 部分（解析、排程、回報、ad_break）；內文已改 Part of #737；lead 同意拆 PR，等 CI 後 review-3 審查（r757.md） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | （已關） | swe-363 | Y-ADS-PLAY-2A | #758 | #765 | 已開 PR（head 897163dd，階段空檔 553 ms），待 lead 審查重點與 platform 審查；stage_gap 已由 lead 確認不開視窗不出聲；選片畫面廣告階段與播放中 ad_break 歸 2b（lead）；審查重點 r765.md；2b 等本 PR PASS | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | （已關） | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | #761 | 已開 PR（head d1feba5d，只搬 monitors()），待 CI 與 platform 審查；合併後 windows job 失敗的 PR 由 platform-merge 合併 main | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
-| 本機 | w1A:p122 | swe-365 | DEF-WIN-APPEND-QUOTA | #625 | #764 | 審查前退回（--resume，lead r764 第 2 節第 1 點：空隙 ≤1 s 的相鄰範圍先合併） | 28de75f4-e3a8-4d68-ab47-8624de34f59d |
+| 本機 | （已關） | swe-365 | DEF-WIN-APPEND-QUOTA | #625 | #764 | r764 已修（head 0e5854c4，mfdash.rs 空隙 ≤1 s 的相鄰範圍先合併）；#761 合併後要再合併 main 重跑 CI；待 platform 審查 | 28de75f4-e3a8-4d68-ab47-8624de34f59d |
 | 本機 | （已關） | swe-366（`py`） | DOC-WIN-REFRESH | #739 | #762 | 已開 PR（head 8574b265），待 platform 審查；和 #752 同改 usage.md，後合併的一方合併 main | 8641fc1e-ab81-4928-8144-7f3965039933 |
 | 本機 | （已關） | swe-367（`py`） | TD-LINUX-DESKTOP | #752 | #763 | 已開 PR（head 9f782b34），待 platform 審查；和 #762 同改 usage.md，後合併的一方合併 main | 90e14e54-b421-40b5-8b06-c4d49cd08705 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |

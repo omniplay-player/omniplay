@@ -79,6 +79,7 @@ pub mod video_out;
 pub mod window_state;
 pub mod youtube_bg;
 pub mod youtube_jsc;
+pub mod youtube_login;
 pub mod youtube_sabr;
 
 #[cfg(not(windows))]

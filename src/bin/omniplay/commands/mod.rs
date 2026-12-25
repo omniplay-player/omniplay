@@ -23,6 +23,7 @@ type Run = fn(&[String]) -> Result<()>;
 const USER: &[(&str, Run, &str)] = &[
     ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (same as no command)"),
     ("login", login::run, "<service> [--cdp <host:port> | --from-browser]  log in (services: netflix, disney; disney opens a browser window, --cdp: a running Chrome; --from-browser: paste the web refresh token)"),
+    ("logout", login::run_logout, "youtube  remove the YouTube login (cookie file)"),
     ("play", play::run, "<url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)"),
 ];
 
@@ -98,7 +99,7 @@ mod tests {
     fn help_has_two_parts() {
         let h = help();
         let (user, dev) = h.split_once("開發用").expect("development part");
-        for n in ["browse", "login", "play"] {
+        for n in ["browse", "login", "logout", "play"] {
             assert!(user.contains(&format!("  {n} ")), "{n}");
         }
         assert!(!user.contains("test-") && !user.contains("catalog"));

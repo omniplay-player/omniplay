@@ -57,6 +57,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 13 | TD-HOOK-RMDIR | py | — | Merged（ba084e4b） | #599 | — |
 | 14 | DEF-DSN-PASSWORD-LOGIN | swe | — | Merged（f3040676） | #602 | — |
 | 15 | TD-DSN-TOKEN-SELFWRITE | swe | — | Merged（68ba359d） | #607 | — |
+| 111 | TD-AV1-NITS | swe | `src/engine.rs`、`src/ffdec.rs`、用到 `ffdec::H264` 的檔（只改名稱） | blocked（低優先）：等 #794（Y-FORMATS）合併。改到 `engine.rs`，合併前本機跑 regress | #799 | #794 合併 |
 
 2026-12-24 pm：backlog 沒有 pm 能直接寫成 ready 的 swe／design 任務，剩下的都要 lead 的技術段落。請 lead 依序補：TD-NF-MANIFEST-LOG（解開 UX-SKIP-NF）→ UX-RATING-NF → UX-REMIND-BILLBOARD。
 2026-12-24 lead 開 issue：TD-NF-MANIFEST-LOG #586（ready）、UX-REMIND-BILLBOARD #588（等 PR #554）。UX-RATING-NF 仍需 lead。
@@ -247,3 +248,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：REQ-MSV-080～087 定案（96f473e7）。第 104 列 TD-LOGIN-BROWSER 開 #792，ready。第 110 列派 swe-379。
 2026-12-25 pm（lead `yt-fill-obs-lead.md`、`yt-094-093-lead.md`，sa 3bdd3402、2b49365c）：第 98 列開 #797，第 99 列開 #798。第 86 列 2b 改在第 98 列合併後開工（同改 `youtube_open.rs`）。#781 留言 lead 的 094 決定：`loggedOut=true` 且 `status` 是 `OK` 時照播，顯示登入失效列。
 2026-12-25 pm（lead `r796.md` 第 1 點）：第 107 列 DSN-LOGIN-PROFILE 範圍加 1 項：第 1 次用新目錄時刪除舊的 `~/.cache/omniplay/login-chrome/`，log 寫 `removed old profile`。#796 不搬也不刪舊目錄。
+2026-12-25 pm（lead `td-av1-nits.md`）：新增第 111 列 TD-AV1-NITS #799（低優先，排在最後）。

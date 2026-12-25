@@ -78,29 +78,11 @@ Windows 版的中文字型（字幕與介面共用）：
 
 決定 203 起不出候選版。`tools/release.py publish` 在 main 打 `vX.Y.Z` tag，等 CI 跑完，把 CI 產的 Linux tar.gz、Windows exe 與 zip、`SHA256SUMS` 附到 GitHub Release（見 `docs/workflow/release.md`）。release.py 不在本機安裝執行檔，也不更新 `~/.local/bin` 的連結。
 
-rc 與 promote 也安裝桌面項目與圖示（REQ-CLI-066）。共 7 個檔：
+release.py 不再安裝桌面項目與圖示（lead 決定 206）。要裝桌面項目時，用 tar.gz 裡的 `install.sh`（另開任務 TD-LINUX-DESKTOP）。
 
-| 檔案 | 位置 |
-|---|---|
-| 桌面項目 | `$XDG_DATA_HOME/applications/omniplay.desktop` |
-| 圖示（6 個尺寸） | `$XDG_DATA_HOME/icons/hicolor/<N>x<N>/apps/omniplay.png`，N 是 16、32、48、64、128、256 |
-
-- 沒有設 `XDG_DATA_HOME` 時，位置是 `~/.local/share`。
-- 桌面項目的 `Exec` 是 `~/.local/bin/omniplay` 的絕對路徑。
-- 每次安裝都覆寫這 7 個檔，不改其他檔。
-- 有 `gtk-update-icon-cache` 或 `update-desktop-database` 時，release.py 執行它們。沒有時略過。
-
-omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找上面的桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
+omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
 
 圖示的原稿在 `docs/brand/orbit/blue/`。原稿改了以後，執行 `tools/brand_icons.sh` 重新產生 `assets/icons/` 的 PNG，再 commit。
-
-本文件的指令都寫成 `omniplay`。用候選版時，改用 `omniplay-rc`。
-
-注意：
-
-- 0.3.x 以前的版本裝在 `~/.local/opt/omniplay/` 以外的舊目錄。release.py 不搬、不刪這些版本。
-- 0.4.0 的舊指令已移除。安裝 0.5.0 以後的版本時，release.py 刪除 `~/.local/bin/` 中 0.4.0 留下的 4 個舊指令檔。同名但不是 release.py 產生的檔案不刪，release.py 印 1 行警告。
-- 一律用 `omniplay` 與 `omniplay-rc`。
 
 ### 1.4 程式使用的目錄
 

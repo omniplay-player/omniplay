@@ -11,7 +11,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
 | 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
-| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | Merged（bca8d98e，PR #894）。等 qa：真實 cookie 首頁續載 6 次以上、搜尋續載 3 次以上，每次都有卡片 | #888 | — |
+| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | Done（qa PASS，`docs/qa/DEF-YT-HOME-MORE.md`）：首頁續載 13 次、搜尋續載 4 次，每次都有卡片 | #888 | — |
 | 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Done（qa PASS：`yt-play aqz-KE-bpKQ 20` 登入與未登入都結束碼 0、有畫面）。可以出 v0.21.1 | #880 | — |
 | 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才可以派（同檔） | #878 | #869 合併、#874 合併 |
 | 153 | TD-YT-YTBG-PREWARM | swe | `src/browse_youtube.rs`、`src/bin/omniplay-ytbg/main.rs` | Merged（5a7b3ad9，PR #881）。等 qa 量測：3 s 與 10 s 點 YouTube 分頁，到 first-card 都在 2.5 s 以內，各 3 次 | #879 | — |
@@ -475,3 +475,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（qa）：第 155 列 #884 PASS，判 Done。結果交 lead：part 46 只由 f38 觸發。
 2026-12-26 pm（lead 決定 224）：第 137 列 #854 由 #884 取代，判 Done。第 151 列 #874 不補預設值，qa 用有廣告的影片比較 2 種設定。
 2026-12-26 pm（qa）：第 156 列 #887 PASS，判 Done。RSS 多約 16.7 MiB，記在 backlog。
+2026-12-26 pm（qa）：第 161 列 #888 PASS，判 Done。

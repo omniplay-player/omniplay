@@ -1242,6 +1242,7 @@ mod tests {
         assert!(!log.contains("SECRET") && !log.contains("secret title"), "{log}");
     }
 
+    #[cfg(unix)]
     fn lockup(id: &str, kind: &str, badge: &str) -> Value {
         json!({"richItemRenderer": {"content": {"lockupViewModel": {
             "contentId": id,
@@ -1260,6 +1261,7 @@ mod tests {
         }}}})
     }
 
+    #[cfg(unix)]
     fn lockup_grid(items: Vec<Value>) -> String {
         json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
     }

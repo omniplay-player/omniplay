@@ -8,7 +8,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 |---|---|---|---|---|---|---|
 | 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | In Progress（swe-423，`../wt/DEF-YT-REVERT-855-swe-423/`，基底 origin/main，lead 決定 222）。platform 優先審查，只確認 diff 是 530a630b 的反向。合併後 qa 用 `yt-play aqz-KE-bpKQ 20` 登入與未登入各 1 次 | #880 | — |
 | 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | hold（`agent:hold`，lead 決定 222）：swe-421 先停。#855 整個 revert 後，f38、f72 的前提重新查，revert 合併後從新的 main 開工 | #874 | — |
-| 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才 ready（同檔） | #878 | #869 合併、#874 合併 |
+| 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才可以派（同檔） | #878 | #869 合併、#874 合併 |
 | 153 | TD-YT-YTBG-PREWARM | swe | `src/browse_youtube.rs`、`src/bin/omniplay-ytbg/main.rs` | In Progress（swe-422，`../wt/TD-YT-YTBG-PREWARM-swe-422/`，基底 origin/main，lead `td-yt-client-info-fast.md`）。和第 143 列 Y-SCROLL-PARITY 同改 `browse_youtube.rs`，衝突時後合併的一方解 | #879 | — |
 | 147 | DEF-WATCHDOG-REBOOT | py | — | Merged（306692cc，PR #870）。CI 的單元測試是驗收；下次重開機時確認 `REBOOT <btime> prompted=<n>` | #868 | — |
 | 137 | Y-ADS-REQ3 | swe | — | Redo（`agent:hold`，lead 決定 222）：#855 的合併 530a630b 讓 YouTube 全部不能播，由第 154 列 revert。先解出 UMP kind 46 的內容與觸發條件，再定 f38、f72 怎麼送。等 lead 寫技術段落 | #854 | 第 154 列合併、lead 技術段落 |
@@ -35,7 +35,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | — | Merged（8f5f11fc，PR #865）。design 文件 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` 是第 142 列的樣式依據 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 審查中（PR #866，design-417）。骨架樣式要照 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`（已合併） | #861 | — |
 | 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ-YT-110～112 已定。第 141 列已合併；等第 142 列 PASS 後從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工（決定 186），2 列都合併時用 `origin/main`。排在 Y-ADS 各列之後 | #863 | 第 141、142 列 PASS |
-| 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | ready（py，一般優先，基底 origin/main）。決定 220 commit 後開工（lead 在出版完成後 commit） | #873 | 決定 220 commit |
+| 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | In Progress（swe-424，`../wt/TD-VERSION-RULE-swe-424/`，py，基底 origin/main，決定 220） | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -419,3 +419,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa）：#803 第 2 次 Redo 背景更新 PASS，播放項目與 #782 驗收 4 因 #855 之後的 YouTube 播放失敗暫停，不判 Redo。v0.21.0 已發布，含這個問題，changelog 補已知問題。修正合併後出 v0.21.1。
 2026-12-25 pm（lead 決定 222）：新增第 154 列 DEF-YT-REVERT-855 #880（cargo，最優先）。第 151 列 #874 加 `agent:hold`，第 137 列 #854 Redo（hold，等 lead 技術段落）。v0.21.0 保持 Draft，revert 合併、qa 確認可以播之後出 v0.21.1。
 2026-12-25 pm（coordinator）：第 154 列 #880 派給 swe-423。
+2026-12-25 pm（coordinator）：第 150 列 #873 派給 swe-424。第 152 列的狀態文字改掉「ready」，避免補單統計算進去。

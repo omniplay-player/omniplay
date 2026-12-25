@@ -12,18 +12,34 @@ use std::collections::VecDeque;
 
 use crate::audio::{OUT_CH, OUT_RATE};
 
-/// Speeds of the speed menu, slowest first (REQ-UX-025).
+/// Speeds of the speed menu, slowest first (REQ-UX-025). Every play starts at 1x.
 pub const SPEEDS: [f64; 5] = [0.5, 0.75, 1.0, 1.25, 1.5];
 
-/// Index of 1x in `SPEEDS`: every play starts there.
-pub const NORMAL: usize = 2;
+/// Speeds of a YouTube video (REQ-PLAY-074).
+pub const SPEEDS_YOUTUBE: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// Index of `speed` in `list` (1x when it is not there).
+pub fn index_of(list: &[f64], speed: f64) -> usize {
+    let at = |x: f64| list.iter().position(|s| *s == x);
+    at(speed).or_else(|| at(1.0)).unwrap_or(0)
+}
+
+/// The speed one step faster (`up`) or slower than `speed` in `list`; at the end the same.
+pub fn step(list: &[f64], speed: f64, up: bool) -> f64 {
+    let i = index_of(list, speed);
+    list[if up { (i + 1).min(list.len() - 1) } else { i.saturating_sub(1) }]
+}
+
+/// The slowest tempo of one `atempo` filter; a slower speed runs through two.
+#[cfg(not(windows))]
+const TEMPO_MIN: f64 = 0.5;
 
 /// Input frame size for `atempo` (an AAC frame).
 #[cfg(not(windows))]
 const PART_FRAMES: usize = 1024;
 
 /// Decoded PCM kept for a speed change: more than the PCM queue (1 s of output, up to
-/// 1.5 s of media at 1.5x) plus the filter's own buffer.
+/// 2 s of media at 2x) plus the filter's own buffer.
 const HISTORY_FRAMES: usize = 3 * OUT_RATE as usize;
 
 /// Output frames that play on at the old speed after a speed change (`Pcm::respeed`): the
@@ -74,9 +90,16 @@ impl Atempo {
             }
             let fmt = format!("sample_fmts=flt:channel_layouts=stereo:sample_rates={OUT_RATE}");
             let src_args = format!("sample_rate={OUT_RATE}:sample_fmt=flt:channel_layout=stereo:time_base=1/{OUT_RATE}");
-            let tempo = format!("tempo={speed}");
-            let mut ctx = [std::ptr::null_mut(); 4];
-            for (i, (filter, name, args)) in [("abuffer", "in", Some(src_args.as_str())), ("atempo", "tempo", Some(tempo.as_str())), ("aformat", "fmt", Some(fmt.as_str())), ("abuffersink", "out", None)].into_iter().enumerate() {
+            let first = speed.max(TEMPO_MIN);
+            let tempo = [format!("tempo={first}"), format!("tempo={}", speed / first)];
+            let mut chain = vec![("abuffer", "in", Some(src_args.as_str())), ("atempo", "tempo", Some(tempo[0].as_str()))];
+            if speed < TEMPO_MIN {
+                chain.push(("atempo", "tempo2", Some(tempo[1].as_str())));
+            }
+            chain.extend([("aformat", "fmt", Some(fmt.as_str())), ("abuffersink", "out", None)]);
+            let last = chain.len() - 1;
+            let mut ctx = vec![std::ptr::null_mut(); chain.len()];
+            for (i, (filter, name, args)) in chain.into_iter().enumerate() {
                 let f = avfilter_get_by_name(cs(filter).as_ptr());
                 if f.is_null() {
                     bail!("libavfilter has no {filter} filter");
@@ -87,7 +110,7 @@ impl Atempo {
                     bail!("{filter}: {}", av_err(r));
                 }
             }
-            for i in 0..3 {
+            for i in 0..last {
                 let r = avfilter_link(ctx[i], 0, ctx[i + 1], 0);
                 if r < 0 {
                     bail!("avfilter_link: {}", av_err(r));
@@ -97,7 +120,7 @@ impl Atempo {
             if r < 0 {
                 return Err(anyhow!("atempo graph: {}", av_err(r)));
             }
-            (a.src, a.sink) = (ctx[0], ctx[3]);
+            (a.src, a.sink) = (ctx[0], ctx[last]);
             Ok(a)
         }
     }
@@ -390,7 +413,7 @@ mod tests {
         let src = tone(1000.0, 4.0);
         let src_hz = main_hz(&src);
         let src_len = (src.len() / OUT_CH) as f64;
-        for speed in [0.5, 1.5] {
+        for speed in [0.25, 0.5, 1.5, 2.0] {
             let out = stretch(speed, &src);
             let hz = main_hz(&out);
             let len = (out.len() / OUT_CH) as f64;
@@ -446,6 +469,8 @@ mod tests {
     fn labels() {
         let l: Vec<String> = SPEEDS.iter().map(|s| label(*s)).collect();
         assert_eq!(l, ["0.5 倍", "0.75 倍", "1 倍", "1.25 倍", "1.5 倍"]);
-        assert_eq!(SPEEDS[NORMAL], 1.0);
+        assert_eq!((step(&SPEEDS, 1.5, true), step(&SPEEDS, 0.5, false)), (1.5, 0.5), "the ends");
+        assert_eq!(SPEEDS[index_of(&SPEEDS, 1.0)], 1.0);
+        assert_eq!(SPEEDS[index_of(&SPEEDS, 1.75)], 1.0, "not in the list");
     }
 }

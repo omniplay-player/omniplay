@@ -1,4 +1,86 @@
 {
+ "chips": [
+  {
+   "text": "全部",
+   "selected": true
+  },
+  {
+   "text": "料理",
+   "token": "chip2"
+  },
+  {
+   "text": "單車",
+   "token": "chip3"
+  },
+  {
+   "text": "港口散步",
+   "token": "chip4"
+  },
+  {
+   "text": "手作木工",
+   "token": "chip5"
+  },
+  {
+   "text": "Quiet Lab",
+   "token": "chip6"
+  },
+  {
+   "text": "露營",
+   "token": "chip7"
+  },
+  {
+   "text": "老屋翻新",
+   "token": "chip8"
+  },
+  {
+   "text": "咖啡",
+   "token": "chip9"
+  },
+  {
+   "text": "陶藝",
+   "token": "chip10"
+  },
+  {
+   "text": "市集",
+   "token": "chip11"
+  },
+  {
+   "text": "鐵道",
+   "token": "chip12"
+  },
+  {
+   "text": "最近上傳",
+   "token": "chip13"
+  },
+  {
+   "text": "雨天的長片單",
+   "token": "chip14"
+  },
+  {
+   "text": "燈塔",
+   "token": "chip15"
+  },
+  {
+   "text": "早餐店",
+   "token": "chip16"
+  },
+  {
+   "text": "Harbor Notes",
+   "token": "chip17"
+  },
+  {
+   "text": "火鍋",
+   "token": "chip18"
+  },
+  {
+   "text": "看過的影片",
+   "token": "chip19"
+  },
+  {
+   "text": "給你的新內容",
+   "token": "chip20"
+  }
+ ],
  "cards": [
   {
    "id": "vid-001",

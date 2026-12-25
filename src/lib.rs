@@ -61,6 +61,7 @@ pub mod nfsource;
 pub mod platform;
 pub mod play_history;
 pub mod player_bar;
+pub mod player_keys;
 pub mod player_menu;
 pub mod player_next;
 pub mod player_skip;

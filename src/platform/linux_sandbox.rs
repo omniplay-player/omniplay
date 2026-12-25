@@ -6,7 +6,7 @@
 //!
 //! Order of the steps (each step names itself in the error):
 //! 1. `no_new_privs`.
-//! 2. rlimits: address space 1 GiB, CPU 60 s, file size 0, core dump 0.
+//! 2. rlimits: address space 2 GiB, CPU 60 s, file size 0, core dump 0.
 //! 3. Landlock: every file system access is handled and no rule is added, so
 //!    none is allowed. With Landlock ABI 4 or newer, TCP bind and connect are
 //!    handled too. A kernel without Landlock fails this step. There is no
@@ -23,8 +23,10 @@ use seccompiler::{
     SeccompRule, TargetArch, apply_filter_all_threads,
 };
 
-/// Address space limit of the child.
-pub const LIMIT_AS: u64 = 1 << 30;
+/// Address space limit of the child. 2 GiB: the preprocessing thread stack (64 MiB), the engine
+/// (512 MiB at most) and the mapped program take about 1 GiB of address space. The memory limits
+/// of the engine (512 MiB, 64 MiB per call, REQ-YT-003) stay the real limits.
+pub const LIMIT_AS: u64 = 2 << 30;
 /// CPU time limit of the child, in seconds.
 pub const LIMIT_CPU_SECS: u64 = 60;
 

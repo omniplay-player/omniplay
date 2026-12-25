@@ -536,10 +536,20 @@ impl Solver {
 
     fn call(&self, step: Step, entry: &str, input: &str) -> Result<String> {
         let req = json!({"cmd": "call", "entry": entry, "input": input});
-        self.worker
+        let out = self
+            .worker
             .borrow_mut()
             .exec(req, self.call_wait)
-            .map_err(|c| ProtocolChanged::new(step, c))
+            .map_err(|c| ProtocolChanged::new(step, c))?;
+        // The child may be under the control of an attacker: the parent does not
+        // trust its output. The log names the reason, never the value.
+        match check_result(&out) {
+            Ok(()) => Ok(out),
+            Err(why) => {
+                self.worker.borrow_mut().kill();
+                Err(ProtocolChanged::new(step, Cause::Worker(why.into())))
+            }
+        }
     }
 
     /// Test hook: evaluates arbitrary code in the child's engine with the same limits.
@@ -551,6 +561,20 @@ impl Solver {
             .exec(req, self.call_wait)
             .map_err(|c| ProtocolChanged::new(Step::Load, c))
     }
+}
+
+/// Longest `n` or signature result the parent accepts.
+const MAX_RESULT: usize = 1024;
+
+/// A result is 1 to 1024 bytes of letters, digits, `-`, `_`, `=` and `.`.
+fn check_result(out: &str) -> std::result::Result<(), &'static str> {
+    if out.is_empty() || out.len() > MAX_RESULT {
+        return Err("result length not allowed");
+    }
+    if !out.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'.')) {
+        return Err("result has characters that are not allowed");
+    }
+    Ok(())
 }
 
 /// Cache file name: solver version and the SHA-256 of `base.js`. The hash
@@ -622,6 +646,14 @@ mod tests {
                 eprintln!("fake worker: sandbox step failed: landlock");
                 std::process::exit(3);
             }
+            // Answers every request with a value that is not allowed as a result.
+            "bad-value" => {
+                let mut l = String::new();
+                while std::io::stdin().read_line(&mut l).unwrap() > 0 {
+                    l.clear();
+                    say("{\"ok\":\"a&b=c\"}\n");
+                }
+            }
             // Answers `load`, then no more.
             "stall-call" => {
                 let mut l = String::new();
@@ -685,6 +717,29 @@ mod tests {
         let e = s.sig("abc").unwrap_err();
         assert_eq!(e.cause, Cause::Worker("no child process".into()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The parent does not trust the result of the worker (lead, PR 753): a
+    /// value outside the allowed set is `ProtocolChanged`, and the log has no value.
+    #[test]
+    fn result_with_forbidden_characters_is_protocol_changed() {
+        let dir = temp_cache("badvalue");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(cache_file_name("src")), "program").unwrap();
+        let s = Solver::build_with("src", Some(&dir), PREP_LIMITS, &fake("bad-value", 500, 2000)).unwrap();
+        let e = s.n("abc").unwrap_err();
+        assert_eq!(e.step, Step::N);
+        assert!(matches!(&e.cause, Cause::Worker(m) if m.contains("characters")), "{e}");
+        assert!(!format!("{e} {e:?}").contains("a&b=c"));
+        // The worker is ended; the signature call fails too.
+        assert_eq!(s.sig("abc").unwrap_err().cause, Cause::Worker("no child process".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        for ok in ["a", "Ab-_=.9", &"x".repeat(1024)] {
+            assert!(check_result(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "a&b=c", "a b", "a/b", "a:b", &"x".repeat(1025)] {
+            assert!(check_result(bad).is_err(), "{bad}");
+        }
     }
 
     /// The reply of a worker is cut to plain text before it is logged.
@@ -843,14 +898,14 @@ mod tests {
         );
         assert!(e.to_string().contains("time limit"));
         // Same solver, then a new solver.
-        assert_eq!(s.n("abc").unwrap(), "abc!");
+        assert_eq!(s.n("abc").unwrap(), "abc-");
         assert_eq!(s.sig("abc").unwrap(), "cba");
         assert_eq!(
             Solver::from_base_js(FIXTURE_LIMITS)
                 .unwrap()
                 .n("abc")
                 .unwrap(),
-            "abc!"
+            "abc-"
         );
     }
 
@@ -872,7 +927,7 @@ mod tests {
         let e = s.n("alloc").unwrap_err();
         assert_eq!(e.cause, Cause::MemoryLimit(MEMORY_LIMIT));
         assert_eq!(s.sig("abc").unwrap(), "cba");
-        assert_eq!(s.n("abc").unwrap(), "abc!");
+        assert_eq!(s.n("abc").unwrap(), "abc-");
         assert_eq!(
             Solver::from_base_js(FIXTURE_LIMITS)
                 .unwrap()
@@ -1028,11 +1083,11 @@ var Mk=function(a,b,c){{var u=new Uq(a);if(c!==undefined)u.set(b,c);u.mark("alr"
         // A hit does not preprocess: a marker program proves the entry is used.
         std::fs::write(
             &file,
-            r#"_result.n=function(x){return "cached:"+x};_result.sig=function(x){return x}"#,
+            r#"_result.n=function(x){return "cached-"+x};_result.sig=function(x){return x}"#,
         )
         .unwrap();
         let s = Solver::from_base_js_cached(FIXTURE_A, &dir).unwrap();
-        assert_eq!(s.n("a").unwrap(), "cached:a");
+        assert_eq!(s.n("a").unwrap(), "cached-a");
         // Broken entries are preprocessed again, once, and replaced.
         for bad in ["}{ not javascript", "", "throw 1", "_result.n=1"] {
             std::fs::write(&file, bad).unwrap();

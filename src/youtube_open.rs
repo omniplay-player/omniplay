@@ -22,6 +22,15 @@ type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
 /// The bar title when the video has no title of its own.
 pub const BAR_TITLE: &str = "YouTube";
 
+/// The resume second of the video the browse window starts next (`browse::start_work` sets it
+/// before it calls the opener, which takes it). One start at a time.
+static START: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+/// `id` starts at `secs` (a resumed video).
+pub fn set_start(id: &str, secs: u32) {
+    *START.lock().unwrap_or_else(|e| e.into_inner()) = (secs > 0).then(|| (id.to_string(), secs));
+}
+
 /// The opener for `Options::youtube_opener`. `key.id` is the video id.
 pub fn opener() -> Opener {
     Arc::new(|key| {
@@ -39,6 +48,9 @@ pub fn opener() -> Opener {
         };
         // The error text is the message for the user (`youtube_play::Error` Display).
         let opened = youtube_play::open(&cfg, &key.id, http.clone()).map_err(|e| anyhow!("{e}"))?;
+        if let Some((_, secs)) = START.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, _)| *id == key.id) {
+            opened.reporter.set_start(f64::from(secs));
+        }
         let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
         let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
         let quality = quality_hook(opened.media.clone(), opened.qualities.clone());

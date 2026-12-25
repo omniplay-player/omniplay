@@ -23,6 +23,36 @@ const LOGIN_NAMES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
 pub const NOT_LOGGED_IN_MSG: &str = "這不是登入後的 cookie";
 const EMPTY_MSG: &str = "沒有輸入 cookie";
 
+/// Hash of the cookie text whose refresh failed (REQ-YT-094). Memory only: the text itself is
+/// not kept, and neither text nor hash is written or logged.
+static DEAD: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// This cookie text is dead: browse and playback use the anonymous mode until the text changes.
+pub fn mark_dead(cookie_text: &str) {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(text_hash(cookie_text));
+}
+
+/// No cookie is dead (a refresh worked).
+pub fn clear_dead() {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// True when `cookie_text` is the text that was marked dead.
+pub fn is_dead(cookie_text: &str) -> bool {
+    *DEAD.lock().unwrap_or_else(|e| e.into_inner()) == Some(text_hash(cookie_text))
+}
+
+/// Tests that use the process-wide dead mark take this lock and call `clear_dead()` at the end.
+#[cfg(test)]
+pub static DEAD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `$XDG_CONFIG_HOME/omniplay/youtube`.
 pub fn youtube_dir() -> PathBuf {
     crate::userenv::state_dirs().config.join("youtube")

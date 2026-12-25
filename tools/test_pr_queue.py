@@ -80,6 +80,33 @@ class Waiting(unittest.TestCase):
         self.assertEqual(got, {1: True, 2: False, 3: False})
 
 
+class HighRisk(unittest.TestCase):
+    def risk(self, path):
+        return pq.is_high_risk({"files": [{"path": path}]})
+
+    def test_table_rows(self):
+        for path in ("src/bin/omniplay/commands/login.rs",  # auth, login
+                     "src/platform/linux/refresh_auth.rs",
+                     "src/hls/cdm_session.rs",  # cdm, license, msl, drm, decrypt
+                     "src/platform/license_store.rs",
+                     "src/netflix/msl_keys.rs",
+                     "src/platform/linux/drm.rs",
+                     "src/hls/decrypt.rs",
+                     "src/platform/windows/mfplay.rs",
+                     "src/platform/windows/mfcontent.rs",
+                     "src/platform/windows/mfnetflix.rs",
+                     "src/youtube_jsc.rs",
+                     "vendor/boa/src/lib.rs",
+                     "tools/nflease.py",
+                     "tools/hooks/rm_guard.py"):
+            self.assertTrue(self.risk(path), path)
+
+    def test_not_risky(self):
+        for path in ("src/lib.rs", "src/platform/windows/mfdash.rs", "src/bin/omniplay/commands/browse.rs",
+                     "docs/auth/spec.md", "tools/issue.py"):
+            self.assertFalse(self.risk(path), path)
+
+
 class Claim(unittest.TestCase):
     def run_claim(self, labels, slot="review-2"):
         calls = []

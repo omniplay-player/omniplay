@@ -25,7 +25,14 @@ LEAD_DIR = Path(os.environ.get("PR_QUEUE_LEAD_DIR", ROOT.parent / "wt" / "lead-b
 PLATFORM_PANE = "w1A:pC"
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})")
-HIGH_RISK = re.compile(r"^(src/[^/]*(auth|login|cdm|license|msl)[^/]*|tools/nflease\.py|tools/hooks/.*)$", re.I)
+# Table of docs/process/autoflow.md section 4 point 4. Under src/ the file name may sit at any depth.
+HIGH_RISK = re.compile(
+    r"^(src/(?:.*/)?[^/]*(auth|login|cdm|license|msl|drm|decrypt)[^/]*"
+    r"|src/platform/windows/(mfplay|mfcontent|mfnetflix)\.rs"
+    r"|src/youtube_jsc\.rs"
+    r"|vendor/.*"
+    r"|tools/nflease\.py"
+    r"|tools/hooks/.*)$", re.I)
 CI_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 FIELDS = "number,title,isDraft,mergeable,headRefOid,labels,body,files,statusCheckRollup,comments"
 

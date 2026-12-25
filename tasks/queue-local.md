@@ -54,7 +54,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | 審查 PASS（PR #917），`merge:hold` 等 #900 合併。#900 退回作者（design-431），合併後才合併本列 | #909 | #900 合併（合併前） |
 | 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | 進行中（swe-443，cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | Done（afd9bfe7，PR #916）：只有工具，review 與 CI 驗過 | #913 | — |
-| 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | 待 qa 觀察（lead #897 留言）：qa 申請 9337（已登入的測試瀏覽器），只看網頁版媒體庫有沒有「稍後觀看」「喜歡的影片」或其他播放清單，記數量與名稱的種類，不點播放、不改帳號。網頁版有、`browse` 是 0：交 triage 開 DEF，修好後用那個清單補做 #897 驗收 6。網頁版也沒有：驗收 6 維持「不能驗證」 | — | — |
+| 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | Done（qa 7d700020，`docs/qa/Y-PLAYLISTS-OBS.md`）：網頁版 `/feed/playlists` 有 19 個（`lockupViewModel`，含 `WL`、`LL`），omniplay `playlists=0`（`playlists_of` 只找 `gridPlaylistRenderer`、`playlistRenderer`）。解析缺陷已交 triage（DEF-YT-PLAYLISTS-EMPTY），修好後補做 #897 驗收 6。9337 已歸還 | — | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -513,3 +513,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（platform-merge）：#916 合併（afd9bfe7），第 173 列 #913 Done。#900（第 162 列）與 #907（第 158 列）退回作者；第 171 列 PR #917 `merge:hold` 等 #900；第 172 列 #912 仍等 #907。
 2026-12-26 pm（qa）：第 165 列 #897 Done，驗收 6 移到新增的第 174 列 Y-PLAYLISTS-OBS。第 160 列 Y-HOME-CHIPS 未登入補跑 PASS。
 2026-12-26 pm（lead #897 留言）：#897 驗收 6 記「不能驗證」；第 174 列改用 9337 觀察，缺陷交 triage。
+2026-12-26 pm（qa）：第 174 列 Y-PLAYLISTS-OBS Done，播放清單解析缺陷交 triage，backlog 登錄 DEF-YT-PLAYLISTS-EMPTY（等 triage 交接單後由 lead 派工）。

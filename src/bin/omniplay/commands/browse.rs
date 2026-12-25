@@ -745,6 +745,8 @@ impl NetflixLogin {
             || netflix::background_refresh(&cookies),
             || Site::fetch(&cookies),
         )?;
+        // A request worked: the last check time of the account hub (TD-LOGIN-LASTOK).
+        omniplay::login_lastok::record(omniplay::service::ServiceId::Netflix);
         let site = msl::shared(site);
         let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
         Ok(Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) }))

@@ -60,6 +60,7 @@ fn netflix(r: Result<()>) -> Result<()> {
         eprintln!("{e:#}");
         std::process::exit(1);
     }
+    omniplay::login_lastok::record(omniplay::service::ServiceId::Netflix);
     Ok(())
 }
 
@@ -86,6 +87,7 @@ fn disney(r: Result<()>) -> Result<()> {
         eprintln!("{e:#}");
         std::process::exit(exit_code(&e));
     }
+    omniplay::login_lastok::record(omniplay::service::ServiceId::Disney);
     Ok(())
 }
 

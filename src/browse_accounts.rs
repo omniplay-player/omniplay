@@ -65,17 +65,19 @@ pub struct Dirs {
     pub netflix: PathBuf,
     pub disney: PathBuf,
     pub youtube: PathBuf,
+    /// The file of the last good request times (`login_lastok`).
+    pub lastok: PathBuf,
 }
 
 impl Dirs {
     /// The directories of this process (fake data mode: under `omniplay/fake`).
     pub fn current() -> Dirs {
-        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir() }
+        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir(), lastok: crate::login_lastok::default_path() }
     }
 
     /// The directories under one base directory (tests).
     pub fn under(base: &Path) -> Dirs {
-        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube") }
+        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube"), lastok: base.join(crate::login_lastok::FILE) }
     }
 
     fn dir(&self, s: ServiceId) -> &Path {
@@ -173,6 +175,7 @@ pub fn now() -> u64 {
 /// The rows. `expired`: the browse window found the login of the service expired. `expires`: the
 /// expiry time of the service, when known.
 pub fn rows_with(dirs: &Dirs, expired: impl Fn(ServiceId) -> bool, expires: impl Fn(ServiceId) -> Option<u64>) -> Vec<Row> {
+    let lastok = crate::login_lastok::read_from(&dirs.lastok);
     services()
         .into_iter()
         .map(|service| {
@@ -182,7 +185,8 @@ pub fn rows_with(dirs: &Dirs, expired: impl Fn(ServiceId) -> bool, expires: impl
                 (Some(_), false) => State::LoggedIn,
                 (Some(_), true) => State::Expired,
             };
-            let checked = meta.and_then(|m| m.modified().ok()).and_then(unix);
+            // The last good request, not the time of the login data file. No login data: none.
+            let checked = meta.and_then(|_| lastok.get(&service).copied());
             Row { service, state, checked, expires: expires(service) }
         })
         .collect()
@@ -268,6 +272,7 @@ pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Dura
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("專用設定檔目錄刪不乾淨。登入資料已刪除，請關閉使用它的程式後再登出一次。".to_string()),
     }
+    crate::login_lastok::forget_in(&dirs.lastok, service);
     reload();
     Ok(())
 }
@@ -537,6 +542,29 @@ mod tests {
     }
 
     #[test]
+    fn checked_is_the_last_good_request_not_the_file_time() {
+        let d = tmp("lastok");
+        let dirs = Dirs::under(&d);
+        fill(&dirs);
+        // Login data and no record: none (shown as —).
+        assert!(rows(&dirs, |_| false).iter().all(|r| r.checked.is_none()));
+        crate::login_lastok::record_to(&dirs.lastok, ServiceId::Netflix, 1767000000);
+        let r = rows(&dirs, |_| false);
+        assert_eq!((r[0].checked, r[1].checked), (Some(1767000000), None));
+        // Only the login data file changes: the time stays.
+        std::fs::write(dirs.login_file(ServiceId::Netflix), "newer").unwrap();
+        assert_eq!(rows(&dirs, |_| false)[0].checked, Some(1767000000));
+        // No login data: the record is ignored.
+        std::fs::remove_file(dirs.login_file(ServiceId::Netflix)).unwrap();
+        assert_eq!(rows(&dirs, |_| false)[0].checked, None);
+        // A good logout forgets the time.
+        std::fs::write(dirs.login_file(ServiceId::Netflix), "x").unwrap();
+        logout(&dirs, ServiceId::Netflix, &|_| (), Duration::from_millis(200), &|| ()).unwrap();
+        assert!(!crate::login_lastok::read_from(&dirs.lastok).contains_key(&ServiceId::Netflix));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn rows_for_the_three_states() {
         let d = tmp("rows");
         let dirs = Dirs::under(&d);
@@ -553,7 +581,7 @@ mod tests {
             want.push((ServiceId::YouTube, "已登入", "登出"));
         }
         assert_eq!(got, want);
-        assert!(r.iter().all(|r| r.checked.is_some() && r.expires_text(now(), 0) == "到期時間不明"));
+        assert!(r.iter().all(|r| r.checked.is_none() && r.expires_text(now(), 0) == "到期時間不明"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -45,6 +45,7 @@ pub mod gpu_select;
 pub mod hls;
 pub mod interrupt;
 pub mod login_browser;
+pub mod login_lastok;
 pub mod media;
 pub mod merge;
 pub mod migrate;

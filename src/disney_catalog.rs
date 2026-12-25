@@ -468,7 +468,12 @@ impl DisneyCatalog {
                 Err(e) => (self.log)(&format!("[disney] {what}: {e}, giving up after {} retries", retry.len())),
             }
         }
-        got.ok_or(CatalogError::Network)
+        let r = got.ok_or(CatalogError::Network)?;
+        if (200..300).contains(&r.0) {
+            // A request worked: the last check time of the account hub (TD-LOGIN-LASTOK).
+            crate::login_lastok::record(crate::service::ServiceId::Disney);
+        }
+        Ok(r)
     }
 
     /// The progress of `pids` (REQ-DSN-041 (2)): one `POST userState` with `{"pids": [...]}`,
@@ -1461,6 +1466,24 @@ mod tests {
 
     fn t() -> T {
         make(fixtures, Session::default(), Ok(TOKEN.into()))
+    }
+
+    #[test]
+    fn a_good_request_records_the_last_ok_time_and_a_bad_one_does_not() {
+        let d = std::env::temp_dir().join(format!("dsn-lastok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join(crate::login_lastok::FILE);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = Some(p.clone()));
+        let bad = make(|_| Ok((401, String::new())), Session::default(), Ok(TOKEN.into()));
+        let _ = bad.cat.get("page", "https://x.test/getPage/fake-home-page");
+        assert!(crate::login_lastok::read_from(&p).is_empty());
+        let ok = t();
+        let _ = ok.cat.get("page", "https://x.test/getPage/fake-home-page");
+        let got = crate::login_lastok::read_from(&p);
+        assert!(got[&crate::service::ServiceId::Disney] > 1_700_000_000);
+        assert_eq!(got.len(), 1);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn ids(items: &[TitleRef]) -> Vec<String> {

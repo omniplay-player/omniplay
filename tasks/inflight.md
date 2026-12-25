@@ -140,7 +140,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p17S | swe-434 | FORMAL-WORKFLOW | #902 | — | 開工中（py，只有文件，基底 origin/main） | 08710d0b-5783-4e54-9f6f-c6bdd3cc080d |
 | 本機 | w1A:p17T | swe-435 | TD-CI-TLC | #903 | — | 開工中（py，只改 build.yml，基底 origin/main） | 151f9e8f-084d-49c1-8bb4-be9c1af99476 |
-| 本機 | w1A:p17V | design-436 | Y-SCROLL-MOMENTUM | #904 | — | 開工中（design，cargo，一般，基底 origin/main） | 48e9e0e8-ea0c-4090-a4bc-b4dad28ab706 |
 | 本機 | w1A:p17W | swe-437 | DEF-YT-AUTOPLAY-BROWSE | #897 | — | 開工中（cargo，基底 origin/Y-HOTKEYS 43a75e94＋合併 origin/main；PR 加 merge:hold 等 #896） | 40e68eef-7001-4a09-a93c-fe3775c93eb6 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

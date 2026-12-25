@@ -8327,7 +8327,7 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
-            keys.extend(PageKey::KEYS.map(|(k, _)| k));
+            keys.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, _)| k));
             if self.upd.active() {
                 keys.push(Key::U);
             }
@@ -8644,7 +8644,7 @@ impl App {
         let mut want = vec![(Key::ArrowUp, Yk::Up), (Key::ArrowDown, Yk::Down), (Key::Enter, Yk::Enter), (Key::Escape, Yk::Esc), (Key::F5, Yk::Retry)];
         if !editing {
             want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
-            want.extend(PageKey::KEYS.map(|(k, p)| (k, Yk::Page(p))));
+            want.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, p)| (k, Yk::Page(p))));
         }
         let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
         if !editing && take(Key::Q) {
@@ -11312,7 +11312,7 @@ mod tests {
     }
 
     /// The billboard and the top bar give the focus to the rows; at the top `Page Up` leaves it.
-    /// `Ctrl` with a key, and the keys on the search page, do nothing.
+    /// A key with `Ctrl`, `Shift` or `Alt`, and the keys on the search page, do nothing.
     #[test]
     fn page_keys_from_the_bar_and_not_in_the_search() {
         let mut app = flick_app();
@@ -11320,9 +11320,10 @@ mod tests {
         app.model.home.head.focus = Some(Focus::Nav(Nav::Home));
         scroll_pass(&mut app, vec![plain(Key::PageUp)], t);
         assert_eq!(app.model.home.head.focus, Some(Focus::Nav(Nav::Home)));
-        let ctrl = Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL };
-        scroll_pass(&mut app, vec![ctrl], t);
-        assert_eq!(app.model.home.scroll, 0.0);
+        for modifiers in [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::ALT] {
+            scroll_pass(&mut app, vec![Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers }], t);
+            assert_eq!(app.model.home.scroll, 0.0, "{modifiers:?}");
+        }
         scroll_pass(&mut app, vec![plain(Key::PageDown)], t);
         assert!(app.model.home.head.focus.is_none() && app.model.home.scroll > 0.0);
         let s = app.model.home.scroll;
@@ -14769,6 +14770,9 @@ mod tests {
         let mut app = yt_app();
         let push = |app: &mut App, k: Key| app.ctx.input_mut(|i| i.events.push(plain(k)));
         app.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+        app.ctx.input_mut(|i| i.events.push(Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }));
+        app.yt_input(Instant::now());
+        assert!(app.model.home.head.focus.is_some(), "Shift: nothing");
         push(&mut app, Key::PageDown);
         app.yt_input(Instant::now());
         assert!(app.model.home.head.focus.is_none());

@@ -31,6 +31,12 @@ impl PageKey {
         matches!(e, Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() && Self::of(*key).is_some())
     }
 
+    /// The keys pressed in this frame. egui's `consume_key` alone also takes a key with `Shift` or
+    /// `Alt`.
+    pub fn waiting(ctx: &egui::Context) -> Vec<(egui::Key, PageKey)> {
+        ctx.input(|i| Self::KEYS.into_iter().filter(|(k, _)| i.events.iter().any(|e| Self::pressed(e) && matches!(e, Event::Key { key, .. } if key == k))).collect())
+    }
+
     /// Where the key scrolls to, not kept in range: from `from`, a page `view` high that ends at
     /// `end`.
     pub fn target(self, from: f32, view: f32, end: f32) -> f32 {
@@ -140,7 +146,9 @@ mod tests {
         let ev = |key, modifiers, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         assert!(PageKey::pressed(&ev(egui::Key::End, egui::Modifiers::NONE, true)));
         assert!(!PageKey::pressed(&ev(egui::Key::End, egui::Modifiers::NONE, false)));
-        assert!(!PageKey::pressed(&ev(egui::Key::End, egui::Modifiers::CTRL, true)));
+        for m in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+            assert!(!PageKey::pressed(&ev(egui::Key::End, m, true)));
+        }
         assert!(!PageKey::pressed(&ev(egui::Key::ArrowDown, egui::Modifiers::NONE, true)));
     }
 }

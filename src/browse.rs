@@ -67,6 +67,7 @@ use crate::engine::{self, Engine};
 use crate::playreport::{self, PlayReport};
 use crate::poster::{self, Posters};
 pub use crate::service::{Res, Source};
+use crate::browse_pagekeys::PageKey;
 use crate::service::{NavPage, PageError, PageEvent, PageUpdate, Profile, ProfileError, Secret, ServiceId, TitleKey};
 use crate::subs_render;
 use crate::browse_details as details;
@@ -6207,6 +6208,8 @@ struct PageTimer {
 struct App {
     /// Remembers the window state of the browse and player screens (REQ-UX-096). None in tests.
     winstate: Option<crate::window_state::Tracker>,
+    /// The title bar parts of the app: edges, drag of the top bar (UX-CSD-TITLEBAR).
+    chrome: crate::app_window::Chrome,
     /// The start that runs is the next video of a player in fullscreen, which was kept
     /// (`ui::Player::close_for_video`), until the new player opens. See `leave_kept_fs`.
     kept_fs: bool,
@@ -6360,7 +6363,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
     }
     let native = eframe::NativeOptions {
         // No narrower than the narrowest top bar (review F1 of #271, `home::bar_min_width`).
-        viewport: crate::app_window::viewport(opts.title.clone(), win.browse_screen().as_ref()).with_min_inner_size([home::bar_min_width(), 0.0]),
+        viewport: crate::app_window::browse_viewport(opts.title.clone(), win.browse_screen().as_ref()).with_min_inner_size([home::bar_min_width(), 0.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -6432,6 +6435,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                     t.register();
                     t
                 }),
+                chrome: Default::default(),
                 // Each home loads once the profile of its service is set (P2).
                 model,
                 loader,
@@ -7981,6 +7985,11 @@ impl App {
                     stop = stop.or(Some(true));
                     true
                 }
+                // The page keys add to the movement of the page too (REQ-PLAY-079).
+                e if page == PageKind::Home && PageKey::pressed(e) => {
+                    stop = stop.or(Some(true));
+                    true
+                }
                 Event::MouseWheel { .. } | Event::Key { pressed: true, .. } => {
                     stop = Some(false);
                     true
@@ -8313,7 +8322,7 @@ impl App {
             return;
         }
         let page = self.model.page();
-                let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
+        let mut keys = vec![Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::F5];
         // An open egui pop-up closes on Esc first (the season list of the details page is the
         // app's own: `Model::season_menu_close`, UX-DETAIL-KEYNAV).
         if !egui::Popup::is_any_open(&self.ctx) {
@@ -8321,6 +8330,7 @@ impl App {
         }
         if page == PageKind::Home {
             keys.extend([Key::P, Key::Delete, Key::A]);
+            keys.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, _)| k));
             if self.upd.active() {
                 keys.push(Key::U);
             }
@@ -8346,6 +8356,12 @@ impl App {
             // The 類型 menu of the 節目 and 電影 pages takes the same keys (UX-NAV-GENRE).
             if self.model.feed_menu_open() && closes_menu(k) {
                 self.model.feed_menu_close("key", now);
+            }
+            if let Some(p) = PageKey::of(k) {
+                let from = self.scroll.page.page_from(p.target(0.0, self.model.home.view_h, 0.0), now);
+                let to = self.model.page_key(p, from, now);
+                self.scroll.page.page_to(to, now);
+                continue;
             }
             let dir = match k {
                 Key::ArrowUp => Some(Dir::Up),
@@ -8631,6 +8647,7 @@ impl App {
         let mut want = vec![(Key::ArrowUp, Yk::Up), (Key::ArrowDown, Yk::Down), (Key::Enter, Yk::Enter), (Key::Escape, Yk::Esc), (Key::F5, Yk::Retry)];
         if !editing {
             want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
+            want.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, p)| (k, Yk::Page(p))));
         }
         let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
         if !editing && take(Key::Q) {
@@ -8652,6 +8669,10 @@ impl App {
                     _ => self.model.menu_close("key", now),
                 }
                 continue;
+            }
+            if matches!(k, Yk::Page(_)) {
+                // The page scrolls and takes the focus from the bar.
+                self.model.home.head.focus = None;
             }
             if let Some(Focus::Nav(n)) = self.model.home.head.focus {
                 match k {
@@ -8722,7 +8743,8 @@ impl App {
         let back = self.model.stack.len() > 1;
         // The add button (M6): while a service is removed.
         let add = page == PageKind::Home && !self.set.removed().is_empty();
-        let reserve = if add { home::ADD_W } else { 0.0 };
+        let buttons_w = if self.model.nav.win_buttons { crate::app_window::BUTTONS_W } else { 0.0 };
+        let reserve = buttons_w + if add { home::ADD_W } else { 0.0 };
         self.model.set_bar_room(home::bar_room(r.width(), back, reserve), now);
         // The page under the bar (under the details page: the page it opened from) scrolled
         // down: the bar is black (REQ-STY-002).
@@ -8768,7 +8790,7 @@ impl App {
             None => {}
         }
         if add {
-            let b = home::add_rect(r);
+            let b = home::add_rect(r, buttons_w);
             if svcset::add_button(ui, b) {
                 self.open_set(None, now);
             }
@@ -8867,6 +8889,7 @@ impl App {
             }
             Nav::MyList => self.model.notice = Some((home::MYLIST_LATER.to_string(), now)),
             Nav::Notify => self.model.notify_press(via, now),
+            Nav::Window(b) => self.window_button(b),
             Nav::Search => self.model.nav_search(now),
             Nav::Profile => {
                 let target = self.model.nav_profile(|s| self.profiles.supported(s), now);
@@ -9153,6 +9176,173 @@ impl App {
             eprintln!("[ui] cursor {}", if hand { "pointer" } else { "default" });
         }
         self.hand = hand;
+    }
+
+    // ---- the title bar parts of the app (UX-CSD-TITLEBAR, `app_window`) ----
+
+    /// Maximized and fullscreen, as the window system says.
+    fn window_flags(&self) -> (bool, bool) {
+        self.ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)))
+    }
+
+    /// Whether the window system draws a title bar, each frame (REQ-UX-100): one log line when
+    /// it is new. With one, the app has no window buttons, no drag and no edges. Not asked in
+    /// fullscreen: KWin says server-side there, for a window without a title bar.
+    fn chrome_frame(&mut self, frame: &eframe::Frame) {
+        let full = self.window_flags().1;
+        if let Some(w) = frame.winit_window()
+            && (!full || !self.chrome.known())
+            && self.chrome.set_decorated(w.is_decorated() && !full)
+        {
+            let platform = if cfg!(windows) {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else if self.x11 {
+                "x11"
+            } else {
+                "wayland"
+            };
+            eprintln!("[ui] window decorations={} platform={platform}", if self.chrome.client() { "client" } else { "server" });
+            #[cfg(windows)]
+            crate::platform::windows::snap::install(frame, &self.ctx);
+        }
+        self.model.set_win_buttons(self.chrome.client() && !full);
+    }
+
+    /// A press on an edge of the window resizes it (REQ-UX-102): on every page and in the
+    /// player of this window, before any widget.
+    fn chrome_edges(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let normal = !raw.viewport().maximized.unwrap_or(false) && !raw.viewport().fullscreen.unwrap_or(false);
+        let window = raw.screen_rect.unwrap_or_else(|| ctx.content_rect());
+        if let Some(e) = self.chrome.edge_input(&mut raw.events, window, normal && !matches!(self.mode, Mode::External(_))) {
+            if self.layout_log {
+                eprintln!("[ui] window resize start edge={}", e.name());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(e.direction()));
+        }
+    }
+
+    /// The resize cursor on an edge. After the page or the player set theirs.
+    fn chrome_cursor(&self) {
+        let (max, full) = self.window_flags();
+        if let Some(e) = self.chrome.hover_edge(self.ctx.content_rect(), !max && !full)
+            && !self.ctx.input(|i| i.pointer.any_down())
+        {
+            self.ctx.set_cursor_icon(e.cursor());
+        }
+    }
+
+    /// The free part of the top bar `r` (REQ-UX-101 (a), (b)): a drag moves the window, a double
+    /// click maximizes or restores it. Before the page draws, so the items of the bar, and
+    /// what a full-screen page has there, are above it and take their own presses.
+    fn chrome_bar(&mut self, ui: &egui::Ui, r: Rect) {
+        use crate::app_window::{BarAct, BarFrame};
+        let (max, full) = self.window_flags();
+        if !self.chrome.client() || full {
+            return;
+        }
+        let resp = ui.interact(r, egui::Id::unique("window-bar"), egui::Sense::click());
+        let (on, double_clicked) = (resp.is_pointer_button_down_on(), resp.double_clicked());
+        let f = self.ctx.input(|i| BarFrame {
+            pressed: (on && i.pointer.primary_pressed()).then(|| i.pointer.press_origin()).flatten(),
+            held: i.pointer.primary_down().then(|| i.pointer.latest_pos()).flatten(),
+            gone: i.events.iter().any(|e| matches!(e, Event::PointerGone)),
+            double_clicked,
+        });
+        match self.chrome.bar_input(f) {
+            Some(BarAct::Move) => {
+                if self.layout_log {
+                    eprintln!("[ui] window move start");
+                }
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                // The window system has the mouse now and keeps the release: without this one
+                // egui holds the button down after the move.
+                if let Some(pos) = f.held {
+                    self.inject.push_back(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+                    self.ctx.request_repaint();
+                }
+            }
+            Some(BarAct::ToggleMaximize) => {
+                if self.layout_log {
+                    eprintln!("[ui] window toggle maximize");
+                }
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            }
+            None => {}
+        }
+    }
+
+    /// The window buttons in the top bar `r`, on every page and over everything (REQ-UX-101 (c)).
+    fn chrome_buttons(&mut self, r: Rect, now: Instant) {
+        use crate::app_window::{WinButton, button_rect, draw_buttons};
+        let shown = self.model.nav.win_buttons;
+        let pad = home::bar_pad(r.width());
+        #[cfg(windows)]
+        let over = {
+            let s = self.ctx.pixels_per_point();
+            let b = button_rect(r, pad, WinButton::Maximize);
+            let px = [b.left(), b.top(), b.right(), b.bottom()].map(|v| (v * s).round() as i32);
+            crate::platform::windows::snap::set(shown.then_some(px)).then_some(WinButton::Maximize)
+        };
+        #[cfg(not(windows))]
+        let over = None;
+        if !shown {
+            return;
+        }
+        let max = self.window_flags().0;
+        let focus = match self.model.home.head.focus {
+            Some(Focus::Nav(Nav::Window(b))) if self.bar_page_shown() => Some(b),
+            _ => None,
+        };
+        let hit = draw_buttons(&self.ctx, r, pad, max, focus, over);
+        if self.layout_log {
+            let list = WinButton::ALL.map(|b| {
+                let q = button_rect(r, pad, b);
+                format!("{}@{:.0},{:.0},{:.0},{:.0}", if b == WinButton::Maximize && max { "restore" } else { b.name() }, q.left(), q.top(), q.width(), q.height())
+            });
+            let line = format!("[ui] layout window-buttons focus={} items={}", focus.map_or("-", WinButton::name), list.join(" "));
+            self.layout("window-buttons", line);
+        }
+        if let Some(b) = hit {
+            self.say(now, format!("nav={} via=click", b.name()));
+            self.window_button(b);
+        }
+    }
+
+    /// The top bar with the keyboard focus is on the screen: the home view, with nothing over it.
+    fn bar_page_shown(&self) -> bool {
+        self.model.page() == PageKind::Home && self.profiles.menu.is_none() && self.set.dialog.is_none() && self.settings_ui.is_none() && self.accounts_ui.is_none() && self.model.relogin.is_none()
+    }
+
+    fn window_button(&mut self, b: crate::app_window::WinButton) {
+        use crate::app_window::WinButton as W;
+        // Not shown (fullscreen, a system title bar): no press.
+        if !self.model.nav.win_buttons {
+            return;
+        }
+        let c = match b {
+            W::Minimize => egui::ViewportCommand::Minimized(true),
+            W::Maximize => egui::ViewportCommand::Maximized(!self.window_flags().0),
+            W::Close => egui::ViewportCommand::Close,
+        };
+        self.ctx.send_viewport_cmd(c);
+    }
+
+    /// The window keys. `Alt+F4` closes the window on every screen, for a window system that
+    /// does not take it itself. `F` on the browse screen: fullscreen and back, not while a text
+    /// field has the keyboard (REQ-UX-101 (d), (h)).
+    fn chrome_keys(&mut self, now: Instant) {
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F4)) {
+            self.say(now, "quit via=Alt+F4");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let typing = self.ctx.text_edit_focused() || self.profiles.pin_open() || (self.model.nav.youtube_on && self.model.nav.yt.as_ref().is_some_and(|y| y.editing));
+        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && !typing && !self.ctxmenu.is_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F)) {
+            let on = !self.window_flags().1;
+            self.say(now, format!("fullscreen {} via=F", if on { "on" } else { "off" }));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        }
     }
 
     /// The re-login screen (M5) over `area`, and the login data file check while it is open.
@@ -10048,6 +10238,8 @@ impl eframe::App for App {
             raw.events.extend(group);
             ctx.request_repaint();
         }
+        // The edges of the window go before everything (REQ-UX-102).
+        self.chrome_edges(ctx, raw);
         // The right-click menu: presses outside it, the window focus, the wheel.
         self.ctxmenu.raw_input(&mut raw.events);
         // The player's right-click menu (UX-CONTEXT-MENU-PLAYER); no menu open: no change.
@@ -10073,6 +10265,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::theme::log_window_inner(ui.ctx());
         let mut now = Instant::now();
+        self.chrome_frame(frame);
         let on = self.window_screen();
         if let Some(w) = &mut self.winstate {
             w.frame(&self.ctx, on, now);
@@ -10097,6 +10290,7 @@ impl eframe::App for App {
             self.loading_hide("error", now);
         }
         self.run_script(now);
+        self.chrome_keys(now);
         self.poll_start(frame.wgpu_render_state(), now);
         // X11 restore after fullscreen (B3-PLAY review N1). It goes on while a retry starts and
         // after it (G7-RETRY review N2): the player itself is not in fullscreen then.
@@ -10113,6 +10307,9 @@ impl eframe::App for App {
                     if let Some(next) = p.player.take_video_step() {
                         self.yt_step(next, now);
                     }
+                    self.chrome_cursor();
+                    #[cfg(windows)]
+                    crate::platform::windows::snap::set(None);
                     self.flush();
                     if let Some((t, _)) = self.script.front() {
                         self.ctx.request_repaint_after((self.t0 + *t).saturating_duration_since(now));
@@ -10132,6 +10329,8 @@ impl eframe::App for App {
         }
         self.check_interrupt(now);
         if matches!(self.mode, Mode::External(_)) {
+            #[cfg(windows)]
+            crate::platform::windows::snap::set(None);
             return self.external_frame(ui, now);
         }
         self.sync_profiles(now);
@@ -10160,6 +10359,7 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, BG);
         let bar = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + TOP_BAR));
         let area = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
+        self.chrome_bar(ui, bar);
         let transit = self.flow.transit.is_some();
         // The loading screen of a start (REQ-UX-070): drawn below instead of the page.
         let starting = self.starting_screen();
@@ -10318,7 +10518,9 @@ impl eframe::App for App {
         if !self.card_frame && !starting {
             self.close_card("page", now);
         }
+        self.chrome_buttons(bar, now);
         self.cursor();
+        self.chrome_cursor();
         // A link of the details page was pressed (UX-DETAIL-LINKS, REQ-UX-087).
         if let Some(l) = self.model.links.take_pressed().filter(|_| self.layout_log) {
             eprintln!("[ui] detail link kind={} id={}", l.kind.name(), l.id);
@@ -10677,6 +10879,50 @@ mod tests {
         assert_eq!(f.content("nope"), None);
     }
 
+    /// REQ-UX-101 (a), (b), (e), REQ-UX-100 (7): a drag and a double click on the free part of the
+    /// top bar move and maximize the window; on an item of the bar they do not, nor in
+    /// fullscreen, nor with a system title bar. The injected release ends the press.
+    #[test]
+    fn top_bar_moves_and_maximizes_the_window() {
+        // The window commands of a press at `x` with `events` after it, one frame each.
+        fn acts(decorated: bool, fullscreen: bool, x: f32, frames: Vec<Vec<Event>>) -> Vec<String> {
+            let (mut app, _gate) = start_app();
+            app.chrome.set_decorated(decorated);
+            let ctx = app.ctx.clone();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, TOP_BAR));
+            let mut got = Vec::new();
+            let all = [vec![vec![], vec![Event::PointerMoved(Pos2::new(x, 40.0))]], frames].concat();
+            for (i, events) in all.into_iter().enumerate() {
+                let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(i as f64 * 0.02), events, ..Default::default() };
+                raw.viewports.entry(raw.viewport_id).or_default().fullscreen = Some(fullscreen);
+                raw.events.extend(app.inject.pop_front().unwrap_or_default());
+                let mut out = ctx.run_ui(raw, |ui| {
+                    app.chrome_bar(ui, bar);
+                    app.top_bar(ui, bar, Instant::now());
+                });
+                out.textures_delta.clear();
+                got.extend(out.viewport_output.values().flat_map(|v| &v.commands).map(|c| format!("{c:?}")).filter(|c| !c.starts_with("SetTheme")));
+            }
+            assert!(!ctx.input(|i| i.pointer.any_down()), "no button is held at the end");
+            got
+        }
+        let button = |x: f32, pressed| Event::PointerButton { pos: Pos2::new(x, 40.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        // No release after the move: the window system keeps it.
+        let drag = |x: f32, by: f32| vec![vec![button(x, true)], vec![Event::PointerMoved(Pos2::new(x + by, 40.0))], vec![]];
+        let double = |x: f32| [true, false, true, false].map(|p| vec![button(x, p)]).to_vec();
+        let (free, home) = (700.0, home::bar_pad(1280.0) + 20.0);
+        assert_eq!(acts(false, false, free, drag(free, 20.0)), ["StartDrag"]);
+        assert_eq!(acts(false, false, free, double(free)), ["Maximized(true)"]);
+        let small = [drag(free, 4.0), vec![vec![button(free + 4.0, false)]]].concat();
+        assert!(acts(false, false, free, small).is_empty(), "4 points: no move");
+        for (decorated, full, x) in [(false, false, home), (false, true, free), (true, false, free)] {
+            let d = [drag(x, 20.0), vec![vec![button(x + 20.0, false)]]].concat();
+            assert!(acts(decorated, full, x, d).is_empty(), "drag {decorated} {full} {x}");
+            assert!(acts(decorated, full, x, double(x)).is_empty(), "double click {decorated} {full} {x}");
+        }
+    }
+
     /// Review F2 of #271: with the 瀏覽 menu open, only the arrows, Enter and Esc keep it.
     #[test]
     fn keys_that_close_menu() {
@@ -10782,6 +11028,7 @@ mod tests {
         let art = Art { posters: None, poster_cfg: poster::Config::default(), tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
         let app = App {
             winstate: None,
+            chrome: Default::default(),
             kept_fs: false,
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
@@ -10952,6 +11199,31 @@ mod tests {
         let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let out = pass(app, vec![ev]);
         out.viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close))
+    }
+
+    /// Review F1 of #900: the focus on a window button, then fullscreen: `Enter` presses no
+    /// button nobody sees, on the home and on the YouTube pages. In the window it does.
+    #[test]
+    fn enter_in_fullscreen_presses_no_window_button() {
+        use crate::app_window::WinButton;
+        let commands = |out: egui::FullOutput| -> Vec<String> {
+            let all = out.viewport_output.into_values().flat_map(|v| v.commands).map(|c| format!("{c:?}"));
+            all.filter(|c| ["Close", "Minimized", "Maximized"].iter().any(|w| c.starts_with(w))).collect()
+        };
+        let enter = || vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        for (b, want) in [(WinButton::Minimize, "Minimized(true)"), (WinButton::Maximize, "Maximized(true)"), (WinButton::Close, "Close")] {
+            let (mut app, _tx) = start_app();
+            app.model.set_win_buttons(true);
+            app.model.home.head.focus = Some(Focus::Nav(Nav::Window(b)));
+            assert_eq!(commands(pass(&mut app, enter())), [want], "windowed");
+            app.model.set_win_buttons(false);
+            assert_eq!(app.model.home.head.focus, Some(Focus::Nav(Nav::Profile)), "{b:?}");
+            assert!(commands(pass(&mut app, enter())).is_empty(), "{b:?} in fullscreen");
+            // The press itself (both pages end here) does nothing either.
+            let ctx = app.ctx.clone();
+            let out = ctx.run_ui(egui::RawInput::default(), |_| app.nav(Nav::Window(b), "enter", Instant::now()));
+            assert!(commands(out).is_empty(), "{b:?} pressed while not shown");
+        }
     }
 
     /// The app with the re-login screen of `service` open.
@@ -11234,6 +11506,89 @@ mod tests {
         scroll_pass(&mut app, vec![], t3);
         assert!(!app.scroll.page.running());
         assert_eq!(app.scroll.page.pos(t3), app.model.home.scroll);
+    }
+
+    // ---- Y-BROWSE-PAGEKEYS (REQ-PLAY-079) ----
+
+    fn plain(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    /// `Page Down` and `Page Up` move the target by the height of the view, the focus is a row
+    /// fully in view in the same column; `End` and `Home` go to the last and the first row; at the
+    /// two ends the keys move nothing. No row moves sideways, and no key asks for more cards.
+    #[test]
+    fn page_keys_on_the_home() {
+        let mut app = flick_app();
+        let mut t = Instant::now();
+        app.model.home.rows[0].col = 1;
+        app.model.take_logs();
+        let v = app.model.home.view_h;
+        app.model.scroll_to(f32::MAX);
+        let end = app.model.home.scroll;
+        app.model.scroll_to(0.0);
+        assert!(end > v, "{end}");
+        let last = app.model.home.rows.len() - 1;
+        for (key, to, row) in [(Key::PageDown, v, None), (Key::PageUp, 0.0, Some(0)), (Key::End, end, Some(last)), (Key::End, end, Some(last)), (Key::PageDown, end, Some(last)), (Key::Home, 0.0, Some(0)), (Key::Home, 0.0, Some(0)), (Key::PageUp, 0.0, Some(0))] {
+            let from = app.scroll.page.pos(t);
+            scroll_pass(&mut app, vec![plain(key)], t);
+            assert_eq!((app.model.home.scroll, app.scroll.page.target()), (to, to), "{key:?}");
+            assert_eq!(app.scroll.page.pos(t), from, "{key:?}: no jump");
+            assert_eq!(app.scroll.page.running(), from != to, "{key:?}");
+            let h = &app.model.home;
+            assert_eq!(h.rows[h.focus].col, 1.min(h.rows[h.focus].row.items.len() - 1), "{key:?}: the column");
+            assert!(app.model.row_in_view(h.focus), "{key:?}: row {}", h.focus);
+            assert!(row.is_none_or(|r| r == h.focus), "{key:?}: row {}", h.focus);
+            t += Duration::from_secs(4);
+            assert_eq!(app.scroll.page.pos(t), to, "{key:?}");
+            app.scroll.settle(t);
+        }
+        assert!(app.model.home.rows.iter().all(|r| r.left == 0));
+        assert!(!app.model.take_logs().iter().any(|l| l.contains("request")));
+    }
+
+    /// Quick presses add up: the second `Page Down` does not stop the first one; another key
+    /// stops the page where it is.
+    #[test]
+    fn page_keys_add_up() {
+        let mut app = flick_app();
+        let t = Instant::now();
+        app.model.home.view_h = 200.0;
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], t);
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], at(t, 50));
+        assert_eq!(app.scroll.page.target(), 400.0);
+        scroll_pass(&mut app, vec![plain(Key::PageUp)], at(t, 100));
+        assert_eq!(app.scroll.page.target(), 200.0);
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], at(t, 120));
+        let p = app.scroll.page.pos(at(t, 150));
+        scroll_pass(&mut app, vec![plain(Key::F5)], at(t, 150));
+        assert_eq!((app.scroll.page.target(), app.scroll.page.running()), (p, false));
+    }
+
+    /// The billboard and the top bar give the focus to the rows; at the top `Page Up` leaves it.
+    /// A key with `Ctrl`, `Shift` or `Alt`, and the keys on the search page, do nothing.
+    #[test]
+    fn page_keys_from_the_bar_and_not_in_the_search() {
+        let mut app = flick_app();
+        let t = Instant::now();
+        app.model.home.head.focus = Some(Focus::Nav(Nav::Home));
+        scroll_pass(&mut app, vec![plain(Key::PageUp)], t);
+        assert_eq!(app.model.home.head.focus, Some(Focus::Nav(Nav::Home)));
+        for modifiers in [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::ALT] {
+            scroll_pass(&mut app, vec![Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers }], t);
+            assert_eq!(app.model.home.scroll, 0.0, "{modifiers:?}");
+        }
+        scroll_pass(&mut app, vec![plain(Key::PageDown)], t);
+        assert!(app.model.home.head.focus.is_none() && app.model.home.scroll > 0.0);
+        let s = app.model.home.scroll;
+        app.model.open_search(t);
+        for (k, _) in PageKey::KEYS {
+            app.ctx.begin_pass(egui::RawInput { events: vec![plain(k)], ..Default::default() });
+            app.scrolled_input(t);
+            assert!(app.ctx.input(|i| i.key_pressed(k)), "{k:?}: left for the text field");
+            app.ctx.end_pass().textures_delta.clear();
+        }
+        assert_eq!(app.model.home.scroll, s);
     }
 
     /// Wheel inertia: a key or a press stops it where it is (REQ-UX-069 (12) (d)); the press
@@ -14662,6 +15017,27 @@ mod tests {
         app.yt_input(Instant::now());
         assert!(app.model.nav.yt.as_ref().unwrap().editing);
         assert!(app.model.home.head.focus.is_none());
+    }
+
+    /// REQ-PLAY-079: a page key takes the focus from the top bar; while the search field is in
+    /// use the keys stay for the field.
+    #[test]
+    fn youtube_page_keys_bar_and_field() {
+        let mut app = yt_app();
+        let push = |app: &mut App, k: Key| app.ctx.input_mut(|i| i.events.push(plain(k)));
+        app.model.home.head.focus = Some(Focus::Nav(Nav::YouTube));
+        app.ctx.input_mut(|i| i.events.push(Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }));
+        app.yt_input(Instant::now());
+        assert!(app.model.home.head.focus.is_some(), "Shift: nothing");
+        push(&mut app, Key::PageDown);
+        app.yt_input(Instant::now());
+        assert!(app.model.home.head.focus.is_none());
+        app.model.nav.yt.as_mut().unwrap().open_search();
+        for (k, _) in PageKey::KEYS {
+            push(&mut app, k);
+            app.yt_input(Instant::now());
+            assert!(app.ctx.input(|i| i.key_pressed(k)), "{k:?}: left for the text field");
+        }
     }
 
     /// The next video started from a player in fullscreen (`kept_fs`) is cancelled with `Esc`,

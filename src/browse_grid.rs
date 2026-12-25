@@ -938,6 +938,25 @@ mod tests {
         assert!(m.logs.iter().any(|l| l.starts_with("[ui] merged page page=movies netflix=") && l.contains("disney=3")), "{:?}", m.logs);
     }
 
+    /// REQ-PLAY-079: `End` on a grid page goes to the last loaded line and asks for the next
+    /// batch once; the page stays where it is when it comes.
+    #[test]
+    fn end_key_asks_for_the_next_batch() {
+        use crate::browse_pagekeys::PageKey;
+        let (mut m, srcs, t) = open(NavPage::Movies);
+        m.grid_select(ServiceId::Disney, 1, t);
+        settle(&mut m, &srcs, t);
+        let ri = m.home.rows.len() - 1;
+        let to = m.page_key(PageKey::End, m.home.scroll, t);
+        assert_eq!((m.home.focus, m.home.scroll), (ri, to));
+        assert!(m.row_in_view(ri));
+        m.grid_check(t);
+        m.grid_check(t);
+        assert_eq!(sets(&settle(&mut m, &srcs, t)).len(), 1);
+        assert!(m.home.rows.len() > ri + 1);
+        assert_eq!((m.home.focus, m.home.scroll), (ri, to));
+    }
+
     /// REQ-MSV-075 (3): the page scrolled down: each tab asks when its row comes in view.
     #[test]
     fn merged_page_asks_for_each_tab_when_its_row_comes_into_view() {

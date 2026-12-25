@@ -463,6 +463,14 @@ pub mod home {
     // --- 尺寸 ---
     /// Top bar item height (REQ-STY-002: padding 10, line 24, padding 10).
     pub const BAR_ITEM_H: f32 = 44.0;
+    /// Window buttons at the right end of the top bar (UX-CSD-TITLEBAR): width of one button.
+    pub const WIN_BUTTON_W: f32 = 40.0;
+    /// Space between the top bar items and the window buttons.
+    pub const WIN_LEAD: f32 = 16.0;
+    /// Width of the window edge that resizes the window (REQ-UX-102).
+    pub const WIN_EDGE: f32 = 6.0;
+    /// Length of a window corner that resizes both sides.
+    pub const WIN_CORNER: f32 = 16.0;
     /// Width of one top bar text character that is not CJK, over the font size (design: the
     /// measured average of the item labels).
     pub const BAR_NARROW_CHAR: f32 = 0.35;

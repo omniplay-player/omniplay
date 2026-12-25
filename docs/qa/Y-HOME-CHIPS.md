@@ -52,11 +52,12 @@
 | 登入 | 0 | `frames: shown=1028 dropped=101 (8.95%) span=19.53s`，媒體 19574637 bytes，沒有 part 46 |
 | 未登入，第 1 次 | 1 | `youtube_jsc: player script protocol changed at step preprocess: time limit 30 s exceeded`，log 是「服務協定改變」 |
 | 未登入，第 2 次 | 1 | `[ytbg] error: timeout`，接著是 `YouTube 元件失敗：omniplay-ytbg error: timeout` |
+| 未登入，補跑（負載約 35） | 0 | `frames: shown=1116 dropped=37 (3.21%) span=19.76s`，媒體 19574637 bytes |
 
 - 未登入的 2 次，都在送出 SABR 請求前就逾時，媒體是 0 bytes。
 - 這時本機負載約 110（1 分鐘平均 111.75、110.79）。佔用 CPU 的是 `java`、`tectonic`、`rustc`、`podman`，不是 omniplay。
 - 判斷是負載造成的逾時。#901 沒有改 SABR 與播放的程式。
-- 結論：登入 PASS。未登入這次不能判定，負載降下來以後再跑 1 次，結果補在這裡。
+- 結論：PASS。負載降到約 35 以後補跑未登入 1 次，結束碼 0，有畫面。
 
 ## 記錄範圍
 

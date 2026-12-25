@@ -59,6 +59,12 @@ pub const EMPTY_HINT: &str = "可以用搜尋找影片";
 pub const NETWORK_ERROR: &str = "無法連線 YouTube";
 /// The key hint under a failed page.
 pub const RETRY_HINT: &str = "按 F5 重試";
+/// The line under the last card when there is no next page.
+pub const END_OF_LIST: &str = "沒有更多影片";
+/// The height of that line.
+const END_H: f32 = 48.0;
+/// So many next pages in a row without a card end the list.
+const MAX_EMPTY_PAGES: u32 = 3;
 /// The loading text.
 pub const LOADING: &str = "載入中…";
 /// The hint of the search page before a term is sent.
@@ -561,6 +567,8 @@ struct SecState {
     more: bool,
     /// The next page failed: it is asked for again with F5 only.
     more_failed: bool,
+    /// Next pages without a card, in a row.
+    empty_pages: u32,
     focus: usize,
     scroll: f32,
     /// The focused item comes into view at the next draw.
@@ -571,7 +579,26 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false, skeleton_logged: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: 0.0, reveal: false, skeleton_logged: false }
+    }
+
+    /// Take the token of a next page. `s.next` is still the token that asked for it. The reason
+    /// when the list ends although the page has a token (no endless requests).
+    fn take_next(&mut self, page: &Page) -> Option<&'static str> {
+        self.empty_pages = if page.cards.is_empty() { self.empty_pages + 1 } else { 0 };
+        let stop = match &page.next {
+            None => None,
+            Some(n) if Some(n) == self.next.as_ref() => Some("same-token"),
+            Some(_) if self.empty_pages >= MAX_EMPTY_PAGES => Some("empty-pages"),
+            Some(_) => None,
+        };
+        self.next = page.next.clone().filter(|_| stop.is_none());
+        stop
+    }
+
+    /// All the videos are there: no next page, and at least one card. Not for the playlists page.
+    fn ended(&self) -> bool {
+        self.load == Load::Ready && self.next.is_none() && !self.more && !self.cards.is_empty()
     }
 
     fn len(&self, sec: &Sec) -> usize {
@@ -849,9 +876,8 @@ impl Yt {
             match r.res {
                 Ok(Data::Page(p)) if r.more => {
                     s.more = false;
-                    // A page with no card ends the list, so a token that gives nothing is not asked again.
-                    s.next = if p.cards.is_empty() { None } else { p.next };
-                    line = format!("youtube reply page={} more=true cards={}", r.sec.name(), p.cards.len());
+                    let stop = s.take_next(&p).map(|why| format!(" stop={why}")).unwrap_or_default();
+                    line = format!("youtube reply page={} more=true cards={} next={}{stop}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards.extend(p.cards);
                 }
                 Ok(Data::Page(p)) => {
@@ -1519,12 +1545,14 @@ impl Yt {
         s.focus = s.focus.min(n.saturating_sub(1));
         let rows = n.div_ceil(cols);
         // The next page is on its way: one more row, of skeletons (REQ-YT-102).
-        let content_h = (rows + usize::from(s.more)) as f32 * row_h + st::BOTTOM_PAD;
+        let end_h = if s.ended() { END_H } else { 0.0 };
+        let content_h = (rows + usize::from(s.more)) as f32 * row_h + end_h + st::BOTTOM_PAD;
         let max = (content_h - view_h).max(0.0);
         if s.reveal {
             s.reveal = false;
             let top = (s.focus / cols) as f32 * row_h;
-            let bottom = top + row_h - st::ROW_GAP;
+            // The last row comes into view with the line under it.
+            let bottom = top + row_h - st::ROW_GAP + if s.focus / cols + 1 == rows { end_h } else { 0.0 };
             if top < s.scroll {
                 s.scroll = top;
             } else if bottom > s.scroll + view_h {
@@ -1620,7 +1648,11 @@ impl Yt {
                 }
             }
         }
-        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, scroll, if more_row { " skeleton_row=1" } else { "" }));
+        if end_h > 0.0 {
+            let y = body.top() - scroll + rows as f32 * row_h + end_h / 2.0;
+            bp.text(Pos2::new(body.center().x, y), Align2::CENTER_CENTER, END_OF_LIST, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+        }
+        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}{}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, scroll, if more_row { " skeleton_row=1" } else { "" }, if end_h > 0.0 { " end=1" } else { "" }));
         if more {
             self.request(cur.clone(), true);
         }
@@ -2117,6 +2149,103 @@ mod tests {
         assert_eq!(y.focus_of(&Sec::Home), focus);
         let line = draw_once(&mut y, &ctx, 1280.0, 1080.0);
         assert!(!line.contains("skeleton_row"), "{line}");
+    }
+
+    /// Every page has one card and the token `t0`; the next pages are `pages`, then the last page
+    /// again.
+    struct Pages {
+        pages: Vec<(usize, Option<&'static str>)>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Pages {
+        fn page(cards: usize, next: Option<&str>) -> Page {
+            let card = FakeYt::load(&fixtures()).unwrap().home().unwrap().cards[0].clone();
+            Page { cards: vec![card; cards], next: next.map(|t| Continuation { kind: YcKind::Browse, token: t.into() }), history_off: false, logged_out: false, nudge: false }
+        }
+    }
+
+    impl YtSource for Pages {
+        fn home(&self) -> Res<Page> {
+            Ok(Pages::page(1, Some("t0")))
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.home()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            Ok(Vec::new())
+        }
+        fn playlist(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn search(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            let mut asked = self.asked.lock().unwrap();
+            let (cards, token) = self.pages[asked.len().min(self.pages.len() - 1)];
+            asked.push(next.token.clone());
+            Ok(Pages::page(cards, token))
+        }
+    }
+
+    /// Draw and poll 12 times in a window that shows all the cards. The tokens that were asked
+    /// for, the last layout line, the log, and whether 沒有更多影片 was drawn under the cards.
+    fn scroll_to_end(sec: Sec, pages: &[(usize, Option<&'static str>)]) -> (Vec<String>, String, String, bool) {
+        let src = Arc::new(Pages { pages: pages.to_vec(), asked: Mutex::default() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.show(sec.clone());
+        y.request(sec, false);
+        y.poll();
+        let ctx = egui::Context::default();
+        for _ in 0..12 {
+            draw_once(&mut y, &ctx, 1280.0, 2400.0);
+            y.poll();
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| y.draw(ui, screen, &mut |_, _, _| None));
+        out.textures_delta.clear();
+        let texts: Vec<(String, f32)> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.pos.y)) } else { None }).collect();
+        let title = Pages::page(1, None).cards[0].title.clone();
+        let last_card = texts.iter().filter(|(t, _)| *t == title).map(|(_, y)| *y).fold(0.0, f32::max);
+        let end = texts.iter().any(|(t, y)| t == END_OF_LIST && last_card > 0.0 && *y > last_card);
+        let asked = src.asked.lock().unwrap().clone();
+        (asked, y.layout_line.clone().unwrap_or_default(), y.logs.join("\n"), end)
+    }
+
+    /// DEF-YT-HOME-MORE: home, subscriptions, a playlist and the search go on while there is a
+    /// token (an empty page too), and stop at a repeated token, after 3 empty pages, or without
+    /// a token. Then 沒有更多影片 is under the cards.
+    #[test]
+    fn next_pages_go_on_and_stop_the_same_way_on_every_page() {
+        for sec in [Sec::Home, Sec::Subs, Sec::Playlist("PLfake1".into()), Sec::Search] {
+            let name = sec.name();
+            // Two empty pages, a card (the count starts again), two empty pages, the last page.
+            let (asked, line, log, end) = scroll_to_end(sec.clone(), &[(0, Some("t1")), (0, Some("t2")), (1, Some("t3")), (0, Some("t4")), (0, Some("t5")), (1, None)]);
+            assert_eq!(asked, ["t0", "t1", "t2", "t3", "t4", "t5"], "{name}");
+            assert!(end && line.contains("items=3 ") && line.contains(" end=1"), "{name}: {line}");
+            assert!(log.contains("more=true cards=0 next=true") && log.contains("more=true cards=1 next=false") && !log.contains("stop="), "{name}: {log}");
+            // The token of the page before comes again.
+            let (asked, _, log, end) = scroll_to_end(sec.clone(), &[(1, Some("t1")), (1, Some("t1"))]);
+            assert_eq!(asked, ["t0", "t1"], "{name}");
+            assert!(end && log.contains("next=false stop=same-token"), "{name}: {log}");
+            // Three pages without a card.
+            let (asked, _, log, end) = scroll_to_end(sec, &[(0, Some("t1")), (0, Some("t2")), (0, Some("t3")), (1, Some("t4"))]);
+            assert_eq!(asked, ["t0", "t1", "t2"], "{name}");
+            assert!(end && log.contains("next=false stop=empty-pages"), "{name}: {log}");
+        }
+    }
+
+    /// No 沒有更多影片 while a next page is there or on its way, nor under the playlists.
+    #[test]
+    fn no_end_line_before_the_end() {
+        let ctx = egui::Context::default();
+        let (mut y, _) = yt(None);
+        assert!(!draw_once(&mut y, &ctx, 1280.0, 1080.0).contains("end=1"));
+        assert!(!draw_once(&mut y, &ctx, 1280.0, 1080.0).contains("end=1"));
+        y.pick_nav(2);
+        y.poll();
+        assert!(!draw_once(&mut y, &ctx, 1280.0, 1080.0).contains("end=1"));
     }
 
     /// REQ-YT-103: a card is there with its text and its picture box before the picture, and

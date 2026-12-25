@@ -1316,11 +1316,11 @@ pub(crate) fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
 /// The watched share on the lower edge of a card picture (REQ-YT-093).
 pub(crate) fn progress_bar(p: &egui::Painter, thumb: Rect, pct: Option<u8>) {
     let Some(pct) = pct.filter(|p| *p > 0) else { return };
-    let h = 3.0;
+    let h = st::PROGRESS_H;
     let bar = Rect::from_min_size(Pos2::new(thumb.left(), thumb.bottom() - h), Vec2::new(thumb.width(), h));
-    p.rect_filled(bar, 0.0, Color32::from_black_alpha(140));
+    p.rect_filled(bar, 0.0, st::PROGRESS_REST);
     let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * f32::from(pct) / 100.0, h));
-    p.rect_filled(done, 0.0, Color32::from_rgb(230, 60, 60));
+    p.rect_filled(done, 0.0, st::PROGRESS_DONE);
 }
 
 /// The picture box: the texture, or a grey box while it loads.

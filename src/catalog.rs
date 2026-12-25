@@ -267,6 +267,17 @@ pub struct DetailsExtra {
     /// Falcor `inRemindMeList` (UX-REMIND, lead decision 175 item 4). None: not given, taken as
     /// not set.
     pub in_remind_list: Option<bool>,
+    /// The credits as the service groups them (UX-DETAIL-DSN, REQ-UX-092: Disney+
+    /// `visuals.credits[]`), in its order. Empty: the page uses `cast`. Netflix: empty.
+    pub credit_groups: Vec<CreditGroup>,
+}
+
+/// One group of credits: the heading as the service gives it (it has its colon) and the names.
+/// The names have no id, so they are not links.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreditGroup {
+    pub heading: String,
+    pub names: Vec<String>,
 }
 
 /// The "《系列名》選集" section of a movie (UX-DETAIL-COLLECTION, REQ-UX-081): the heading as the

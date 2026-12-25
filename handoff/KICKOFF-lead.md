@@ -3708,3 +3708,25 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 3. f72 在 Y-ADS-REQ3 一起處理。數值用 omniplay 自己的畫質上限（決定 207：顯示器高度與設定值的較小值）。
 
 4. 技術段落與任務：`wt/lead-build/y-ads-obs5.md`（Y-ADS-OBS5）。
+
+**決定 215：f38 只宣告 omniplay 能解的格式，加 f72（2026-12-25，Y-ADS-OBS5 的結果）**
+
+
+1. f1.f38（解碼能力）只宣告 omniplay 真的能解的格式：
+   - 影片 avc1：f1 = 2。一定宣告。
+   - 影片 AV1：f1 = 8。只在 `ffdec::av1_available()` 是 true 時宣告（決定 207 補充 1）。
+   - 每個影片項目：
+     - f3 = omniplay 的畫質上限（`min(顯示器高度, 設定值)`，決定 207）。
+     - f4 = f3 × 16 ÷ 9，取整數。
+     - f11 = 60。
+     - f15 = 0（不支援 10 bit）。
+     - f2、f12 不填。
+   - 音訊 AAC：f1 = 1，f2 = 2（2 聲道），f6 = 0。
+   - 不宣告 VP9（4）與 Opus（3）。f4、f5 不填。
+2. f1.f72：f2 與 f5 都填 omniplay 的畫質上限，其他子欄位不填。
+3. 廣告階段與正片階段都填，數值相同。
+4. 決定 213 的其他做法不變。
+
+5. 不填的欄位與理由：影片項目的 f2、f38.f4、f38.f5 意思不明，填了可能宣告 omniplay 沒有的能力（REQ-XPL-025）。
+
+6. 技術段落與任務：`wt/lead-build/y-ads-req3.md`（Y-ADS-REQ3）。

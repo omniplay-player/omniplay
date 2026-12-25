@@ -47,7 +47,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Disney+ | qa（`w1A:p8`） | DEF-DSN-EPNUM 驗收 2、3（`browse`，不播放），之後 O-AUD 5.2 節：CDP 9335 的瀏覽器（無頭，`--mute-audio`） | 18:51（租約，沒有延長）、20:06（瀏覽器） |
+| YouTube | qa（`w1A:p8`） | YT-OBS（T1～T6、第 82～85 項，`wt/lead-build/yt-obs-t.md`）：使用者桌面的 Chrome 測試視窗，CDP `127.0.0.1:9337`，設定檔 `~/.cache/omniplay/yt-test/chrome/`，已登入免費帳號 | 2026-12-25 12:00 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

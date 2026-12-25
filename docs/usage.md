@@ -160,7 +160,7 @@ usage: omniplay [command]
   test-subs [lang]  Sintel WebVTT: parse and print cues
   test-subs-render <file|lang> [--at secs] [--from secs]  draw subtitles in a window
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
-  yt-play <video id> [secs] [--max-height <px>]  YouTube: helper, player request, format choice (prints the chosen formats; playback comes with Y-PLAY-SABR)
+  yt-play <video id> [secs] [--max-height <px>]  YouTube: play a video in the window (helper, player request, SABR)
 ```
 
 - `omniplay` 不加指令時，開啟瀏覽視窗，和 `omniplay browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
@@ -541,9 +541,7 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 
 ### 3.5 YouTube：`omniplay yt-play`
 
-`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 取得 YouTube 影片的播放資料（Y-PLAY，REQ-YT-020、021、026、027、028）。
-
-目前（Y-PLAY-SABR 合併前）命令只做到選格式。它不播放，也不開視窗。
+`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 播放 YouTube 影片（Y-PLAY、Y-PLAY-WIRE，REQ-YT-020、021、024、026、027、028）。`[秒數]` 是播放的時間上限，沒給就播到結束。
 
 前提：已執行 `omniplay login youtube`。
 
@@ -552,12 +550,14 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 1. 命令讀 cookie 檔。沒有 cookie 時，印 `還沒登入 YouTube，先執行 omniplay login youtube`，結束碼是 1，不送任何請求。
 2. 命令啟動輔助程序 `omniplay-ytbg` 1 次。輔助程序和 `omniplay` 放在同一個目錄。輔助程序只收到 cookie 與影片 id。找不到輔助程序時，印 `YouTube 元件沒有安裝`，結束碼是 1。
 3. 命令用輔助程序交回的 User-Agent 與 `INNERTUBE_CONTEXT`，送 `player` 請求。所有 YouTube 請求都用同一個 User-Agent。
-4. 命令選格式，印 2 行，結束碼是 0：
+4. 命令選格式，在 stderr 印 1 行：
 
 ```
-video itag=299 height=1080 codec=avc1.64002a
-audio itag=140 codec=mp4a.40.2
+[yt-play] video itag=299 height=1080 codec=avc1.64002a audio itag=140 codec=mp4a.40.2
 ```
+
+5. 命令開 SABR 連線，開播放視窗。影片走 libav 的不加密路徑，log 的 `[video]` 行有 `service=youtube path=clear`。分段只放在記憶體，不寫檔。沒有低解析度檔，`[engine]` log 有 `seek lowres=off reason=notrack`。
+6. 播放中，命令依播放器的實際位置與狀態送播放統計：開始時 1 次，之後每隔一段播放時間 1 次，暫停、繼續、跳轉與結束時馬上送 1 次。間隔是暫定值（第 1 次 10 秒，之後每 30 秒），待觀察網頁版後確認。
 
 格式的規則：
 

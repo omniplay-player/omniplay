@@ -1,12 +1,20 @@
-//! yt-play <video id> [secs] [--max-height <px>]: YouTube playback control plane (Y-PLAY).
+//! yt-play <video id> [secs] [--max-height <px>]: play a YouTube video (Y-PLAY, Y-PLAY-WIRE).
 //!
-//! Runs `youtube_play::prepare`: helper, `player` request, format choice, `n` transform. Until
-//! Y-PLAY-SABR is merged the command stops here: it prints the chosen video and audio format
-//! (itag, height, codec) and exits 0. The task that merges later connects the engine.
-//! Errors print one line on stderr and exit 1. `[secs]` is read for the later playback.
+//! `youtube_play::open`: helper, `player` request, format choice, `n` transform, then the SABR
+//! connection (`youtube_media`) as the engine `Source`, in the playback window. Playback
+//! statistics follow the engine's real position and state (`StatsReporter`). A video with
+//! `adPlacements` stops before any SABR request (REQ-YT-028). No cookie, token or full URL
+//! goes to the log. `[secs]` ends the playback after that many seconds. `--max-height` limits
+//! the video height (default 1080).
+//! Errors print one line on stderr and exit 1; a bad command line exits 2.
 use anyhow::{Result, bail};
+use omniplay::engine::{Engine, Options};
+use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
 use omniplay::youtube_play::{self, Config, UreqHttp};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const USAGE: &str = "usage: omniplay yt-play <video id> [secs] [--max-height <px>]";
 
@@ -54,27 +62,74 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(2);
         }
     };
-    let http = UreqHttp::new();
+    let http = Arc::new(UreqHttp::new());
     let cfg = Config {
         bg: omniplay::youtube_bg::Config::default(),
-        http: &http,
+        http: &*http,
         cookies_file: youtube_login::cookies_file(),
         cache_dir: youtube_play::default_cache_dir(),
         max_height: a.max_height,
         log: youtube_play::log_stderr,
     };
-    match youtube_play::prepare(&cfg, &a.id) {
-        Ok(p) => {
-            let (v, au) = (&p.selection.video, &p.selection.audio);
-            println!("video itag={} height={} codec={}", v.itag, v.height, v.codec);
-            println!("audio itag={} codec={}", au.itag, au.codec);
-            Ok(())
-        }
+    let opened = match youtube_play::open(&cfg, &a.id, http.clone()) {
+        Ok(o) => o,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
+    };
+    let (v, au) = (&opened.video, &opened.audio);
+    eprintln!("[yt-play] video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, au.itag, au.codec);
+    let reporter = opened.reporter.clone();
+    let obs = reporter.clone();
+    let report = PlayReport::new(Link::observer(Arc::new(move |s| obs.observe(s))), Title::default());
+    let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
+    let limit_secs = a.secs.map_or(f64::INFINITY, |s| s as f64);
+    let (engine, view) = match Engine::start(Options { limit_secs, no_audio, inject_decode_err: Vec::new(), content: opened.source }) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。"));
+            std::process::exit(1);
+        }
+    };
+    let cfg = ui::Config {
+        title: "omniplay yt-play".into(),
+        bar_title: ui::BarTitle::movie("YouTube"),
+        subs: Vec::new(),
+        subs_later: None,
+        sub_lang: String::new(),
+        audio: Vec::new(),
+        sub_bg_opacity: omniplay::subs_render::bg_opacity(None),
+        test_content: false,
+        exit_on_error: true,
+        episodes: None,
+        intro: None,
+        recap: None,
+    };
+    let last_error: Arc<Mutex<Option<String>>> = Arc::default();
+    let le = last_error.clone();
+    let finish = Arc::new(move |engine: Engine, via: &str| {
+        let report = engine.finish();
+        print!("{report}");
+        eprintln!("[yt-play] engine finished via={via}");
+        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone();
+    });
+    let retry = Retry {
+        id: 0,
+        // No retry: a failed play shows its message and the window closes.
+        restart: Arc::new(|_| Err("not supported".into())),
+        finish,
+        set_stopper: Box::new(|_| {}),
+        interrupted: || false,
+        failed: Box::new(|_| {}),
+    };
+    let res = ui::run_retry(Session { engine, view, cfg, report: Some(report) }, Instant::now(), retry);
+    reporter.finish();
+    res?;
+    if let Some(e) = last_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        bail!("playback stopped: {e}");
     }
+    Ok(())
 }
 
 #[cfg(test)]

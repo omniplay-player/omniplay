@@ -656,7 +656,7 @@ fn index_of(init: &[u8]) -> Result<SegIndex> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::nfsource::provider_of;
     use prost::Message;
@@ -689,8 +689,8 @@ mod tests {
         v
     }
 
-    const VIDEO_ITAG: i32 = 137;
-    const AUDIO_ITAG: i32 = 140;
+    pub(crate) const VIDEO_ITAG: i32 = 137;
+    pub(crate) const AUDIO_ITAG: i32 = 140;
     const SEG_MS: i64 = 2000;
     const SEGS: usize = 10;
 
@@ -706,8 +706,8 @@ mod tests {
 
     /// What the fake server saw in one request.
     #[derive(Debug, Clone)]
-    struct Seen {
-        path: String,
+    pub(crate) struct Seen {
+        pub(crate) path: String,
         player_ms: i64,
         /// (itag, first, last) segment numbers of the buffered ranges.
         buffered: Vec<(i32, i32, i32)>,
@@ -716,27 +716,27 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Fake {
-        per_response: usize,
+    pub(crate) struct Fake {
+        pub(crate) per_response: usize,
         /// The response of this number (from 1) has a cue point list.
-        cue_at: Option<usize>,
+        pub(crate) cue_at: Option<usize>,
         /// The response of this number has a part with an unknown header id.
-        bad_at: Option<usize>,
+        pub(crate) bad_at: Option<usize>,
         /// The response of this number tells the client to use `/sabr2`.
-        redirect_at: Option<usize>,
+        pub(crate) redirect_at: Option<usize>,
         /// Segments sent after the first `n` responses are 0 bytes of media (no news).
-        silent_after: Option<usize>,
+        pub(crate) silent_after: Option<usize>,
         /// Real files instead of the made-up streams.
-        data: Option<Arc<Data>>,
+        pub(crate) data: Option<Arc<Data>>,
     }
 
     /// Fragments: start ms, duration ms, bytes.
-    type Frags = Vec<(i64, i64, Vec<u8>)>;
+    pub(crate) type Frags = Vec<(i64, i64, Vec<u8>)>;
 
     /// Init segment and fragments (start ms, duration ms, bytes) of a video and an audio file.
-    struct Data {
-        init: [Vec<u8>; 2],
-        segs: [Frags; 2],
+    pub(crate) struct Data {
+        pub(crate) init: [Vec<u8>; 2],
+        pub(crate) segs: [Frags; 2],
     }
 
     impl Fake {
@@ -797,7 +797,7 @@ mod tests {
     }
 
     /// A local SABR server over the test streams. Returns the URL and the requests seen.
-    fn serve(fake: Fake) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    pub(crate) fn serve(fake: Fake) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     /// A whole fMP4 file as `Data` stream: init segment (up to the first fragment), fragments.
-    fn load_file(url: &str) -> (Vec<u8>, Frags) {
+    pub(crate) fn load_file(url: &str) -> (Vec<u8>, Frags) {
         let mut file = Vec::new();
         crate::testcontent::agent().get(url).call().unwrap().into_reader().read_to_end(&mut file).unwrap();
         let ix = index_of(&file).unwrap();

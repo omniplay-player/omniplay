@@ -27,7 +27,7 @@ pub const UA: &str = WINDOWS_UA;
 pub const WINDOWS_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
 /// The first 2 parts of the ESN the site gives this client.
 pub const WINDOWS_ESN_PREFIX: &str = "NFCDIE-03-";
-pub const WINDOWS_PROFILES: [&str; 4] = ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash"];
+pub const WINDOWS_PROFILES: [&str; 5] = ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash", "webvtt-lssdh-ios8"];
 /// The `profiles` of the manifest request (also the trailer manifest, `trailer::manifest_body`).
 pub const MANIFEST_PROFILES: [&str; 19] = [
     "heaac-2-dash", "heaac-2hq-dash", "BIF240", "BIF320",
@@ -838,7 +838,7 @@ mod tests {
     fn windows_client_values() {
         let c = Client::windows_edge();
         assert_eq!((c.drm_type.as_str(), c.drm_version, c.browser_name.as_str()), ("playready", 30, "edgeoss"));
-        assert_eq!(c.profiles, ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash"]);
+        assert_eq!(c.profiles, ["heaac-2-dash", "heaac-2hq-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash", "webvtt-lssdh-ios8"]);
         assert!(c.user_agent.contains("(Windows NT 10.0; Win64; x64)") && c.user_agent.ends_with("Edg/159.0.0.0"));
         assert!(!c.user_agent.contains("Linux"));
         assert_eq!(Client::current(), if cfg!(windows) { c } else { Client::linux() });

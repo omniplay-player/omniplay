@@ -27,7 +27,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
-| 本機 | w1A:p113 | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | platform 退回（--resume）：照 lead release-prs-205 改寫並合併 main | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | w1A:p113 | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | 已照 release-prs-205 改寫並合併 main 重送（head 9a1e3266），等 CI 後 review-4；tab 收尾中 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review PASS，已交 platform-merge 合併 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已合併 | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
@@ -76,7 +76,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
 | 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已開 PR（head e77df884），待 platform 審查；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已開 PR，待 platform 審查；驗收 3、4 待合併安裝後；--act 有檢查失敗（例如 home herdr 連不上）就結束碼 1、service 失敗通知 lead | df054a75-ff43-4db3-b698-c35f99f15861 |
-| 本機 | （已關） | swe-357 | Y-SUBS | #746 | #751 516261ba | 已開 PR（head ），待 platform 審查；實播與 Taiwan 用詞轉換（語言名稱未轉代碼）待 qa | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
+| 本機 | w1A:p117 | swe-357 | Y-SUBS | #746 | #751 | platform 退回（--resume）：criss-cross，合併最新 origin/main | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
 | 本機 | w1A:p116 | swe-358 | Y-JSC-ISOLATE | #750 | — | 開發中（基底 origin/Y-JSC-EJS；高風險，PR 開了 lead 寫審查重點） | 922b61ea-988f-48ef-b407-8367e5695653 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 已用新 token 重開；home 4 名額派滿（13:20）：swe-340 #640、design-341 #686、swe-342 #674、swe-343 #625；X1-WIN-NF-SUBS #747 等 #625 PASS（lead） | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

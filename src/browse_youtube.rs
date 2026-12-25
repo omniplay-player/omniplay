@@ -53,6 +53,8 @@ pub const PROTOCOL_CHANGED: &str = "服務協定改變";
 pub const NO_RESULT: &str = "沒有結果";
 /// A page the service answered with no video (not a failure).
 pub const EMPTY_FEED: &str = "這裡沒有影片";
+/// The playlists page of an account with no playlist.
+pub const EMPTY_LISTS: &str = "沒有播放清單";
 /// The watch history is off, so the service has nothing to recommend.
 pub const HISTORY_OFF: &str = "這裡沒有影片（觀看紀錄已關閉）";
 /// The line under an empty page.
@@ -105,7 +107,8 @@ impl From<yc::Card> for YtCard {
 pub struct YtPlaylist {
     pub id: String,
     pub title: String,
-    pub count: u64,
+    /// None: the answer has no number of videos; no number is shown.
+    pub count: Option<u64>,
     /// None: the answer has no picture; the box stays grey.
     pub thumbnail: Option<String>,
 }
@@ -449,7 +452,7 @@ impl YtSource for FakeYt {
             .iter()
             .filter_map(|p| {
                 let text = |k: &str| p.get(k).and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
-                Some(YtPlaylist { id: text("id")?, title: text("title")?, count: p.get("count").and_then(|n| n.as_u64()).unwrap_or(0), thumbnail: text("thumbnail").map(|t| self.image(&t)) })
+                Some(YtPlaylist { id: text("id")?, title: text("title")?, count: p.get("count").and_then(|n| n.as_u64()), thumbnail: text("thumbnail").map(|t| self.image(&t)) })
             })
             .collect())
     }
@@ -1504,6 +1507,7 @@ impl Yt {
             Load::Failed(f) => Some(f.text()),
             Load::Ready if s.len(&self.cur) == 0 && self.cur == Sec::Search => Some((NO_RESULT, "")),
             Load::Ready if s.len(&self.cur) == 0 && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
+            Load::Ready if s.len(&self.cur) == 0 && self.cur == Sec::Playlists => Some((EMPTY_LISTS, EMPTY_HINT)),
             Load::Ready if s.len(&self.cur) == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
@@ -2222,7 +2226,7 @@ impl Yt {
         }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
-            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF || text == NUDGE { st::TEXT_DIM } else { Color32::WHITE };
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == EMPTY_LISTS || text == HISTORY_OFF || text == NUDGE { st::TEXT_DIM } else { Color32::WHITE };
             p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
             if !hint.is_empty() {
                 p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
@@ -2305,7 +2309,9 @@ impl Yt {
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h + st::TEXT_H - 40.0));
                     picture(&bp, thumb, l.thumbnail.as_ref().and_then(|u| tex(ctx, &format!("pl:{}", l.id), u)));
-                    badge(&bp, thumb, &format!("{} 部影片", l.count));
+                    if let Some(n) = l.count {
+                        badge(&bp, thumb, &format!("{n} 部影片"));
+                    }
                     paint_text(ui, &bp, Pos2::new(x, y + mt.thumb_h + st::TEXT_TOP), &l.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                 } else {
                     let c = &s.cards[i];
@@ -2679,7 +2685,7 @@ mod tests {
         y.pick_nav(2);
         y.poll();
         let lists = y.lists_of(&Sec::Playlists);
-        assert_eq!(lists.iter().map(|l| (l.title.as_str(), l.count)).collect::<Vec<_>>(), [("週末單車路線", 8), ("夜市料理", 5), ("稍後再看的長片單：從山城到海邊的所有記錄", 24), ("Quiet Lab", 3)]);
+        assert_eq!(lists.iter().map(|l| (l.title.as_str(), l.count)).collect::<Vec<_>>(), [("週末單車路線", Some(8)), ("夜市料理", Some(5)), ("稍後再看的長片單：從山城到海邊的所有記錄", Some(24)), ("Quiet Lab", Some(3))]);
         assert!(lists[2].thumbnail.is_none() && lists[0].thumbnail.is_some());
         // A pick opens the playlist: one `browse` request, the cards of the file.
         y.activate(0);
@@ -2920,6 +2926,39 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| y.draw(ui, area, Instant::now(), &mut |_, _, _| None));
         out.textures_delta.clear();
         y.layout_line.clone().unwrap_or_default()
+    }
+
+    /// The playlists page: its own empty text, and no number for a list without a count.
+    #[test]
+    fn playlists_page_empty_and_without_a_count() {
+        let (mut y, _) = yt(Some("empty"));
+        y.pick_nav(2);
+        y.poll();
+        assert_eq!(y.status().map(|s| s.0), Some("沒有播放清單"));
+        y.pick_nav(1);
+        y.poll();
+        assert_eq!(y.status().map(|s| s.0), Some(EMPTY_FEED));
+
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let (mut y, _) = yt(None);
+        y.pick_nav(2);
+        y.poll();
+        y.secs.get_mut(&Sec::Playlists).unwrap().lists[0].count = None;
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| y.draw(ui, screen, Instant::now(), &mut |_, _, _| None));
+        out.textures_delta.clear();
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+        assert!(all.iter().any(|t| t == "週末單車路線"), "{all:?}");
+        let counts: Vec<&str> = all.iter().filter(|t| t.ends_with(" 部影片")).map(String::as_str).collect();
+        assert_eq!(counts, ["5 部影片", "24 部影片", "3 部影片"]);
     }
 
     fn skeleton_of(line: &str) -> Option<usize> {

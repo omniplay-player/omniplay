@@ -6,10 +6,12 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，PR #855，CI 4 項都過）。最優先（使用者決定，lead `y-ads-priority.md`）：platform 先審。併入第 132 列的 Redo（f18、f19 開播前設定）。PASS 後第 86 列從本列的分支開工；qa 同時驗收（含第 132 列）。`youtube_play.rs` 和其他列同檔，衝突時後合併的一方解 | #854 | — |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked（第 2 優先，使用者決定）：第 137 列 #855 review PASS 後，從 `origin/Y-ADS-REQ3` 開工（決定 186），不等 qa。qa 沒收到廣告分段時 lead 再決定要不要暫停。廣告照原樣播放，略過按鈕只在服務允許時顯示，不封鎖、不自動跳過、不縮短（REQ-YT-022、決定 71）。合併時關閉 #737 | #759 | 第 137 列 PASS |
+| 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | blocked（第 3 優先）：等 sa 的 REQ-YT-083 第 2 版（有實際廣告時照 REQ-YT-080 播，播完回到正片原本的位置；有登入與未登入都驗；SSAP 照舊停止）。和第 86 列同檔，它 PASS 後從它的分支開工（決定 186） | — | sa REQ、第 86 列 PASS |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | 已開工（swe-414，cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。併入第 132 列的 Redo：f18、f19 在 `SabrConfig` 開播前設定（lead #854 留言）。qa 驗收時一起驗第 132 列。`youtube_play.rs` 和第 99 列同檔，有衝突時後合併的一方解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | — | Redo 併進第 137 列 #854（lead，#854 留言）：f18、f19 改在 `SabrConfig` 開播前設定，yt-play 不經 `quality_hook`。本列不另開工，qa 驗 #854 時一起驗 | #846 | 第 137 列 |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
@@ -22,9 +24,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | 已開工（Redo，swe-406 用 `--resume` 接續，lead `y-anon-redo.md`、`y-anon-obs-lead.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求；播放後首頁是提示時重讀 1 次。範圍在 #803 pm 留言。和第 99、135 列同檔，有衝突時後合併的一方解 | #803 | — |
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
-| 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解 | #860 | — |
-| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | ready（第 140 列 PR #862 已開，基底 origin/main，lead `pm-progressive-split.md`）。和第 141 列同時做，骨架樣式照它的 design 文件 | #861 | — |
-| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ 已寫（sa a57ba55c，REQ-YT-110～112）。和第 141、142 列同檔，排在它們之後，或它們 PASS 後從它們的分支開工（決定 186） | #863 | 第 141、142 列 PASS |
+| 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #860 | — |
+| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | ready（第 140 列 PR #862 已開，基底 origin/main，lead `pm-progressive-split.md`）。和第 141 列同時做，骨架樣式照它的 design 文件。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #861 | — |
+| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ 已寫（sa a57ba55c，REQ-YT-110～112）。和第 141、142 列同檔，排在它們之後，或它們 PASS 後從它們的分支開工（決定 186）。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #863 | 第 141、142 列 PASS |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -51,7 +53,6 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 122 | TD-FMT-CLEANUP | py | — | Merged（6464954d） | #824 | — |
 | 123 | DOC-YT-LOGIN-USAGE | py | — | Merged（7468ddca，PR #839） | #823 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工。等第 137 列 Y-ADS-REQ3 合併、qa 收到廣告的分段並看到畫面，lead 另外通知 pm 後才開工 | #759 | 第 137 列合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
 | 119 | TD-YT-REQ-UNIFY | swe | — | Merged（4aca5b66，PR #853） | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
@@ -369,3 +370,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `reply-862.md`）：#859 的量測改成合併後由 qa 做。PR #862 已開，第 141 列 #860、第 142 列 #861 改成 ready（design，可以同時做）。
 2026-12-25 pm：第 141 列 #860 派 design-416。
 2026-12-25 pm（platform-merge）：#851 Y-RESUME 合併（15268fd3）。第 135 列 #850 改成 ready，基底 origin/main。
+2026-12-25 pm（使用者決定，lead `y-ads-priority.md`）：Y-ADS-PLAY 優先。第 137 列 #855 移到最前，platform 先審。第 86 列 2b 改成 #855 PASS 後從它的分支開工，不等 qa。新增第 145 列 Y-ADS-MIDROLL（等 sa）。第 141～143 列排在後面，#860 照常做完。2b 合併且 qa 片頭廣告 PASS（含未登入）後立刻出版。

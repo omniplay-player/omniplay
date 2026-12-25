@@ -27,7 +27,6 @@ use std::time::Duration;
 use rand::Rng;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 
 use crate::nfsource::{AudioSource, LicenseProvider, Source};
 use crate::playreport::Snapshot;
@@ -177,7 +176,6 @@ impl Http for UreqHttp {
 pub struct Client {
     user_agent: String,
     cookie_header: String,
-    sapisid: Option<String>,
     context: Value,
 }
 
@@ -193,11 +191,9 @@ impl Client {
         if name != Some(WEB_CLIENT_NAME) {
             return Err(Error::Protocol("INNERTUBE_CONTEXT.client.clientName"));
         }
-        let find = |n: &str| cookies.iter().find(|c| c.name == n).map(|c| c.value.clone());
         Ok(Client {
             user_agent: user_agent.to_string(),
             cookie_header: cookies.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; "),
-            sapisid: find("SAPISID").or_else(|| find("__Secure-3PAPISID")),
             context: context.clone(),
         })
     }
@@ -231,20 +227,18 @@ impl Client {
         if !self.cookie_header.is_empty() {
             h.push(("Cookie".into(), self.cookie_header.clone()));
         }
-        h.push(("Origin".into(), ORIGIN.into()));
-        h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
-        if let Some(v) = self.context.pointer("/client/clientVersion").and_then(Value::as_str) {
-            h.push(("X-Youtube-Client-Version".into(), v.into()));
-        }
+        let version = self.context.pointer("/client/clientVersion").and_then(Value::as_str);
         if innertube {
-            h.push(("Content-Type".into(), "application/json".into()));
-            h.push(("X-Origin".into(), ORIGIN.into()));
-            if let Some(v) = self.context.pointer("/client/visitorData").and_then(Value::as_str) {
-                h.push(("X-Goog-Visitor-Id".into(), v.into()));
-            }
-            if let Some(s) = &self.sapisid {
-                h.push(("X-Goog-AuthUser".into(), "0".into()));
-                h.push(("Authorization".into(), sapisid_hash(s, now_s)));
+            // The one header maker, shared with the catalog: `SAPISIDHASH`, `SAPISID1PHASH`, `SAPISID3PHASH`.
+            let visitor = self.context.pointer("/client/visitorData").and_then(Value::as_str);
+            let cookie = (!self.cookie_header.is_empty()).then_some(self.cookie_header.as_str());
+            let (ident, _) = crate::youtube_catalog::identity(version.unwrap_or(""), visitor, cookie, now_s);
+            h.extend(ident.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v)));
+        } else {
+            h.push(("Origin".into(), ORIGIN.into()));
+            h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
+            if let Some(v) = version {
+                h.push(("X-Youtube-Client-Version".into(), v.into()));
             }
         }
         h
@@ -253,14 +247,6 @@ impl Client {
 
 fn is_youtube(url: &str) -> bool {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h == "www.youtube.com" || h == "youtube.com")).unwrap_or(false)
-}
-
-/// `SAPISIDHASH <ts>_<sha1("<ts> <SAPISID> <origin>")>`, the web client's authorization.
-fn sapisid_hash(sapisid: &str, now_s: u64) -> String {
-    let mut h = Sha1::new();
-    h.update(format!("{now_s} {sapisid} {ORIGIN}").as_bytes());
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("SAPISIDHASH {now_s}_{hex}")
 }
 
 fn now_s() -> u64 {
@@ -1696,12 +1682,17 @@ mod tests {
     }
 
     #[test]
-    fn sapisid_hash_matches_the_known_formula() {
-        // sha1("1700000000 abc https://www.youtube.com")
-        let mut h = Sha1::new();
-        h.update(b"1700000000 abc https://www.youtube.com");
-        let want: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(sapisid_hash("abc", 1_700_000_000), format!("SAPISIDHASH 1700000000_{want}"));
+    fn innertube_headers_use_the_catalog_maker_with_1p_and_3p() {
+        let cookies = parse_cookie_header("SAPISID=FAKEa; __Secure-1PAPISID=FAKEb; __Secure-3PAPISID=FAKEc; X=1");
+        let ctx = json!({"client": {"clientName": "WEB", "clientVersion": "2.1", "visitorData": FAKE_VISITOR}});
+        let c = Client::new("UA", &cookies, &ctx).unwrap();
+        let h = c.headers("https://www.youtube.com/youtubei/v1/player", true, 1_700_000_000);
+        let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let auth = get("Authorization").unwrap();
+        assert!(auth.starts_with("SAPISIDHASH 1700000000_") && auth.contains(" SAPISID1PHASH ") && auth.contains(" SAPISID3PHASH "), "{} bytes", auth.len());
+        assert_eq!(get("X-Goog-Visitor-Id").as_deref(), Some(FAKE_VISITOR));
+        let (want, _) = crate::youtube_catalog::identity("2.1", Some(FAKE_VISITOR), Some(c.cookie_header.as_str()), 1_700_000_000);
+        assert_eq!(auth, want.iter().find(|(k, _)| *k == "Authorization").unwrap().1);
     }
 
     #[test]

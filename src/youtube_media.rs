@@ -2096,6 +2096,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// Decision 226: after part 46 the stage goes on with the URL, the configuration and the ads
+    /// of the reloader; the old URL gets no other request.
+    #[test]
+    fn a_reload_gives_the_stage_a_new_url_configuration_and_ad() {
+        let (old_url, old_seen) = serve(Fake { reload: Some("FAKEtoken"), ..Fake::default() });
+        let (new_url, new_seen) = serve(Fake { progs: vec![prog(AD2, [303, 304], 2)], ..Fake::default() });
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(old_url) }).unwrap();
+        m.set_reloader(Box::new(move |n, token| {
+            assert_eq!((n, token.0.as_str()), (1, "FAKEtoken"));
+            Ok(Reloaded { url: new_url.clone(), ustreamer_config: vec![9, 9], headers: Vec::new(), ads: vec![(AD2.into(), vec![fid(304)])] })
+        }));
+        play_stage(&m.ads[0].0, &m.ads[0].1, [303, 304], 2);
+        let (old, new) = (old_seen.lock().unwrap().clone(), new_seen.lock().unwrap().clone());
+        assert_eq!((old.len(), old[0].ustreamer.as_deref()), (1, Some(&[1, 2, 3][..])));
+        assert!(!new.is_empty() && new.iter().all(|r| r.ustreamer.as_deref() == Some(&[9, 9][..]) && r.audio_ids == [fid(304)]), "{new:?}");
+        m.close_all();
+    }
+
     #[test]
     fn a_segment_of_another_video_is_not_played_as_an_ad() {
         // The server names a video that is neither an ad nor the video.

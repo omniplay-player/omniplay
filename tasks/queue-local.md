@@ -10,12 +10,12 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 93 | TD-WATCHDOG-READY | py | `tools/patrol.py`、`tools/test_patrol.py`、`docs/workflow/hooks.md` | 進行中（swe-374，py，基底 origin/main） | #776 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 89 列合併與 qa 結果 |
-| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（格式選擇）、engine 的 VP9 與 AV1 路徑（lead 定） | blocked：等 sa 的 REQ，之後 lead 寫技術段落（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
-| 96 | DEF-YT-RELOGIN | swe | YouTube 的未登入處理（照 `browse_relogin.rs`，lead 定） | blocked：等 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
+| 95 | Y-FORMATS | swe | `src/youtube_play.rs`（格式選擇）、engine 的 VP9 與 AV1 路徑（lead 定） | blocked：REQ-YT-090 已寫（06ec0ca2）。等 lead 的技術段落與 3 處 sa 預設的確認 | #780 | lead 技術段落 |
+| 96 | DEF-YT-RELOGIN | swe | YouTube 的未登入處理（照 `browse_relogin.rs`，lead 定） | blocked：REQ-YT-094 已寫（06ec0ca2）。等 lead 確認 2 處 sa 預設與檔案 | #781 | lead 確認 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
-| 97 | Y-QUALITY-MENU | design | `src/player_menu.rs` | blocked：等 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | sa REQ |
-| 98 | Y-AUTOPLAY-NEXT | swe | lead 定 | blocked：等 qa 的網頁版觀察與 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | qa 觀察、sa REQ |
-| 99 | Y-RESUME | swe | lead 定 | blocked：等 qa 觀察網頁版的續播位置，沒有就不做；之後 sa 的 REQ（lead `yt-fill-local.md` 第 2 節） | 待開 | qa 觀察、sa REQ |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | `src/player_menu.rs` | blocked：REQ-YT-091 已寫（06ec0ca2）。等 lead 定分工（選單版面 design、重開 SABR 誰做）與 1 處 sa 預設；清單來自 Y-FORMATS | #782 | lead 定分工、Y-FORMATS |
+| 98 | Y-AUTOPLAY-NEXT | swe | lead 定 | blocked：REQ-YT-092 已寫，等 qa 的網頁版觀察（倒數、取消、最後 1 部之後） | 待開 | qa 觀察、sa REQ |
+| 99 | Y-RESUME | swe | lead 定 | blocked：REQ-YT-093 已寫，等 qa 觀察續播位置的欄位；結果是「沒有」時不做 | 待開 | qa 觀察、sa REQ |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | `tools/agent_close.py`、`tools/test_agent_close.py`、`.gitignore`、`handoff/closed-agents.md`（只從 repo 移除）、`AGENTS.md`、`docs/process/autoflow.md` 等提到它的文件 | PR #771 review PASS，platform-merge 合併中（合併前備份 `handoff/closed-agents.md`）。review 的不擋項目由 coordinator、platform、lead 各自改自己的檔（#770 留言） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
@@ -225,3 +225,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-flaky-yt-tests.md`）：新增第 92 列 DEF-FLAKY-YT-TESTS #774。
 2026-12-25 pm（lead `yt-fill-local.md`）：新增第 93、94 列（ready）與第 95～99 列（等 REQ）。Y-CLIENT-INFO 已合併。
 2026-12-25 pm（使用者決定，lead 轉達）：home 暫停期間本機線以 Linux YouTube 為主，空出的名額先給 YouTube。表頭的順序（加 lead `yt-fill-local.md` 第 3 節）：第 94、93 列 → 2b 鏈（第 89、86 列）→ 第 95、96 列 → 其他 YouTube（第 92、97～99 列）→ 出版與工具（第 91、90 列）→ Windows 跨平台（第 76、77、78 列）。YouTube 的順序：#769 合併 → qa 重跑 3 部影片 → 2b（#759）。
+2026-12-25 pm（sa 06ec0ca2）：REQ-YT-090～094 已寫。開 #780（Y-FORMATS）、#781（DEF-YT-RELOGIN）、#782（Y-QUALITY-MENU），都等 lead。第 98、99 列等 qa 觀察。

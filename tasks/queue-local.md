@@ -18,7 +18,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | 審查中（PR #844）。第 99、131 列和本列同檔，PASS 後從 `origin/Y-ANON` 開工 | #803 | — |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
-| 125 | DSN-LOGIN-REFRESH | swe | — | Merged（00617be5，PR #842） | #828 | — |
+| 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
 | 120 | DEF-RELEASE-ARCH | py | — | Merged（ab76983b，PR #812）。v0.20.2 第 1 次附 Arch 版 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
 | 113 | DEF-YT-SEARCH-HIDDEN | design | — | Done（lead：原因是輸入法開著時欄位收不到字），由第 124 列接手 | #802 | — |
@@ -320,3 +320,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 213，`y-ads-req2.md`）：新增第 132 列 Y-ADS-REQ2 #846（cargo，ready）、第 133 列 TD-SABR-REQ-FIELDS3 #847（py，ready）、第 134 列 Y-ADS-OBS4（qa，第 133 列合併後）。lead 的任務 1 拆成 py 工具（第 133 列）與 qa 觀察（第 134 列）。#842 DSN-LOGIN-REFRESH 合併（00617be5）。#844、#845 審查中。
 2026-12-25 pm：第 132 列 #846 派 swe-408（cargo）。
 2026-12-25 pm：第 133 列 #847 派 swe-409（py）。
+2026-12-25 pm（qa 676eff2e）：第 125 列 DSN-LOGIN-REFRESH qa PASS，判 Done。

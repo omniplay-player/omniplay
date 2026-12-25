@@ -77,7 +77,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已修 windows_gate（head c1b2633f，browse.rs 2 行），等 CI 與 platform 重審；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已修（head d759bc01：paused-home 必要項、test_patrol 指定 utf-8），等 windows CI 與 platform 重審 | df054a75-ff43-4db3-b698-c35f99f15861 |
 | 本機 | （已關） | swe-357 | Y-SUBS | #746 | #751 | 已合併 main 重送（head 1cd4023e，MERGEABLE，merge base 1 個），待 platform 審查 | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
-| 本機 | （已關） | swe-358 | Y-JSC-ISOLATE | #750 | #753 | 已開 PR（head 38fe0736），待 lead 審查重點與 platform 審查；#724 已合併，PR 尚未合併 main；300 ms 未達成（513～564 ms）、RLIMIT_AS 餘裕小，已交 lead 決定；驗收 6 等 qa | 922b61ea-988f-48ef-b407-8367e5695653 |
+| 本機 | （已關） | swe-358 | Y-JSC-ISOLATE | #750 | #753 | lead 已決定：隔離增加 ≤ 200 ms、RLIMIT_AS 改 2 GiB、加 n/sig 輸出檢查；platform 將 --resume 退回（含合併 main） | 922b61ea-988f-48ef-b407-8367e5695653 |
 | 本機 | （已關） | swe-359 | X1-WIN-NF-AUDIO（合併 main，第 81 列） | #640 | #643 | 已合併 main（head 5c15caf3，MERGEABLE）；語意合併，lead 看過方向正確，審查重點 r643.md 已交 platform；重審走 rereview.py | 44cf08bf-855b-4ec6-9957-416f8c5a0e2a |
 | 本機 | w1A:p11D | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | 接手 home 作者：在原分支修 CI linux、windows 失敗（home 暫停） | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
 | 本機 | w1A:p11G | swe-361 | X1-WIN-NF-SUBS | #747 | — | 開發中（home 暫停改本機；基底 origin/X1-WIN-NF-AUDIO 5c15caf3） | ad2e2a26-62e1-415a-8405-3e2794300d08 |

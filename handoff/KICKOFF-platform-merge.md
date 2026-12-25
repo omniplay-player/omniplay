@@ -29,3 +29,4 @@
 - 不讀 `~/.config/omniplay/netflix/`、`~/.config/nfplay/`。issue 與 PR 內容不寫本機絕對路徑。
 
 ## Reply
+Received（nf-platform-merge，2026-12-24）：已讀 AGENTS.md、autoflow 第 4.4、4.5 節、KICKOFF-platform 三節、決定 192。閒置，等 platform 的「PR #N PASS，head <sha>」prompt。

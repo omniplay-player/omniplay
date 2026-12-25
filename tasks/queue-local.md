@@ -7,11 +7,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 75 | TD-AUTOFLOW-WATCHDOG | py | `tools/issue.py`、`tools/pr_queue.py`、`tools/patrol.py`、新 `tools/systemd/omniplay-watchdog*`、`docs/workflow/issues.md`、`hooks.md` | 進行中（swe-356，py，基底 origin/main） | #745 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：從 `origin/main` 開工。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | #685 已合併 |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | blocked（home 暫停期間改排本機）：和第 81 列 #643 同改 `mfbrowse.rs`，等 #643 合併後從 `origin/main` 開工（lead）。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | 第 81 列（#643 合併） |
 | 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
 | 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：從 `origin/X1-WIN-NF-AUDIO` 開工，可以和第 76 列同時派。#643 合併 main 後再 merge 新的 head。實機（REQ-XPL-034 (6)）是合併前的驗收，等 home 恢復。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 79 | DOC-0200-USAGE（修正） | py（文件） | `docs/usage.md`（只新增段落） | ready（home 全部暫停期間改排本機（lead 急，使用者要求））：在原分支 `DOC-0200-USAGE` 修 #674 留言的 sttc 被動句，sttc lint 0，再執行 `issue.py pr` 更新同一個 PR #681 | #674 | — |
 | 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 79 列、X1-WIN-LOGIN（#744，本機 swe-355）同檔。#681、#744 都合併後從 `origin/main` 開工；否則從後 PASS 的分支開工再 merge 另 1 個（決定 186） | #739 | 第 79 列、#744 |
+| 81 | X1-WIN-NF-AUDIO（合併 main） | swe | `src/platform/windows/mf*.rs`（解 `mfbrowse.rs` 衝突） | ready（home 全部暫停期間改排本機（lead 判斷））：在原分支 `X1-WIN-NF-AUDIO` 合併 main，解 `mfbrowse.rs` 衝突（#685、#630 已合併）。已 PASS 的內容不改。執行 `issue.py pr` 更新同一個 PR #643，重審走 `tools/rereview.py`。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
+| 82 | UX-DETAIL-DSN（CI 修正） | design | `src/browse_details.rs`、`src/disney_catalog.rs`、`src/catalog.rs`、`src/browse.rs`（假資料 extra 區塊）、`gen-disney.py` | ready（home 全部暫停期間改排本機（lead 判斷）；`src/browse.rs` 只給本機線）：在原分支 `UX-DETAIL-DSN` 修 CI linux 與 windows job 的失敗（#686 留言），執行 `issue.py pr` 更新同一個 PR #697。PASS 後照 `src/browse.rs` 鏈的順序合併 | #686 | — |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |
@@ -186,3 +188,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead）：home 恢復，第 76、77、78 列移回 queue-home 第 9、27、13 列，沒有在本機派出。
 2026-12-25 pm（lead `y-jsc-isolate.md`）：第 67 列 Y-JSC-ISOLATE 開 #750，ready。第 59 列 Y-PLAY-SABR 已合併。
 2026-12-25 pm（lead 急）：home 全部暫停。只靠 CI 驗收的項目改排本機：第 76～78 列恢復（#625、#732、#747），新增第 79 列（#681 的修正）、第 80 列（#739）。實機驗收留在 home 恢復後。
+2026-12-25 pm（lead 判斷）：新增第 81 列（#643 合併 main）、第 82 列（#697 CI 修正）。第 76 列 #625 改等 #643 合併。本機 ready：第 78、79、81、82 列。

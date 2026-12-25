@@ -126,7 +126,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-403 | DOC-YT-LOGIN-USAGE | #823 | #839 | 已開 PR，待 platform 審查；文件第 146 行 omniplay --help 範例輸出未核對（超出範圍） | e1df4c93-aebe-40e7-92ed-9e18e8caa55a |
 | 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
 | 本機 | （已關） | swe-405 | DSN-LOGIN-REFRESH | #828 | #842 | r842 2 項已修（head c5c65579），待 platform 重審 | 61802a40-4fe9-478b-8769-bf081c4dd970 |
-| 本機 | w1A:p16C | swe-406 | Y-ANON（第 2 次 Redo） | #803 | #858（已合併） | 第 2 次 Redo（pm）：只改 youtube_login.rs，--resume 接續，先合併 origin/main，完成後開新 PR；#850 同檔排在後面 | e378af7c-719f-4d29-92eb-9612963e9a8c |
+| 本機 | （已關） | swe-406 | Y-ANON（第 2 次 Redo） | #803 | #867 | 已開新 PR（head ae69099c；youtube 測試 246 個過），待 platform 審查；qa 照 docs/qa/Y-ANON.md 再跑 1 次（播放不該出現 step=open，要有 refresh skip=no-cookie，結束後沒有 youtube/browser/ 與 google-chrome/） | e378af7c-719f-4d29-92eb-9612963e9a8c |
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | 本機 | （已關） | swe-408 | Y-ADS-REQ2 | #846 | #849 | f18／f19 接線已補（head aae69b25），待 platform 重審；fake 伺服器改成自己記錄已送完的節目，真實伺服器會不會重送廣告待 qa 實測；沒有 hook 時行為不變 | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |

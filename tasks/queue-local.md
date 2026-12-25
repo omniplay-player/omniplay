@@ -6,6 +6,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 138 | Y-ANON-OBS | qa | — | ready（qa，lead 開 CDP 9338 全新的未登入設定檔）。記錄：第 1 次開首頁是提示（`feedNudgeRenderer`）還是有影片；搜尋並播 1 部 30 s 後回首頁重新載入，有沒有影片、幾部；首頁的 `browse` 請求是不是只有 `FEwhat_to_watch`。記錄規則照決定 204。結果寫 `docs/qa/Y-ANON-OBS.md`，在 #803 留言 | #803 | — |
+| 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | ready（cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
 | 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行；有衝突時後合併的一方合併 main 後解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | — | Merged（525751ca，PR #849）。qa 用 `OMNIPLAY_YT_ADS=1` 播 3 部影片驗收。f38、f72 另開 Y-ADS-REQ3 | #846 | — |
@@ -17,7 +19,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | — | Redo（qa FAIL 0b07d7b1，`docs/qa/Y-ANON.md`）：(1) 沒有 cookie 時首頁 0 張卡片，服務只回提示，熱門頁回 400；(2) 沒有 cookie 檔時每次啟動仍跑背景登入更新，開無視窗瀏覽器約 30 s。搜尋、播放、「登入後可用」PASS。等 lead 決定 2 項的做法 | #803 | lead 決定做法 |
+| 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | ready（Redo，cargo，基底 origin/main，lead `y-anon-redo.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求。範圍在 #803 pm 留言。和第 99、135 列同檔，lead 指定 origin/main，有衝突時後合併的一方解 | #803 | — |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -341,3 +343,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 137 列 #854 派 swe-413（cargo）。
 2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 99 列 PR #851、第 119 列 PR #853 審查中。第 135 列 #850 等 #851 PASS。lead 先前決定不另補任務（`pm-idle-slots.md`、`pm-obs5-810.md`）。
 2026-12-25 pm（qa 0b07d7b1）：第 114 列 Y-ANON qa FAIL 2 項，判 Redo。做法交 lead。
+2026-12-25 pm（lead `y-anon-redo.md`）：第 114 列 Y-ANON Redo 改成 ready（2 項修正合成 1 個）。新增第 138 列 Y-ANON-OBS（qa）與第 139 列 DEF-NF-NO-LOGIN-EXIT #856（cargo）。3 項可以同時做。

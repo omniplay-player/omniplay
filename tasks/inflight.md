@@ -74,7 +74,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
-| 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已開 PR（head e77df884），待 platform 審查；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
+| 本機 | w1A:p118 | swe-355 | X1-WIN-LOGIN | #744 | #748 | CI 失敗（windows_gate 測試），platform 退回（--resume）修正中 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
 | 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已開 PR，待 platform 審查；驗收 3、4 待合併安裝後；--act 有檢查失敗（例如 home herdr 連不上）就結束碼 1、service 失敗通知 lead | df054a75-ff43-4db3-b698-c35f99f15861 |
 | 本機 | w1A:p117 | swe-357 | Y-SUBS | #746 | #751 | platform 退回（--resume）：criss-cross，合併最新 origin/main | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
 | 本機 | w1A:p116 | swe-358 | Y-JSC-ISOLATE | #750 | — | 開發中（基底 origin/Y-JSC-EJS；高風險，PR 開了 lead 寫審查重點） | 922b61ea-988f-48ef-b407-8367e5695653 |

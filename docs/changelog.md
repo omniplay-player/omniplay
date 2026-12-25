@@ -2,6 +2,48 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.20.2
+
+Linux 版第 1 次附 Arch 版的 tar.gz，CachyOS 等 Arch 系的發行版可以直接執行。YouTube 可以選 1080p 以上的畫質。
+
+### Linux
+
+- Release 附 2 個 Linux 的 tar.gz（DEF-RELEASE-ARCH）：
+  - `omniplay-v0.20.2-x86_64-arch.tar.gz`：Arch 系的發行版用。要安裝 `ffmpeg` 與 `webkit2gtk-4.1`。
+  - `omniplay-v0.20.2-x86_64-ubuntu.tar.gz`：Ubuntu 用。要安裝 libav 與 WebKitGTK 4.1。舊的檔名是 `-linux.tar.gz`。
+- Release 共 5 個檔：2 個 tar.gz、Windows 的 exe 與 zip、`SHA256SUMS`。
+
+### YouTube
+
+- 畫質：格式加入 MP4 的 AV1（8 bit、不是 HDR）。同一個解析度有 H.264 時選 H.264。AV1 用 `libdav1d` 解碼，沒有時用 libav 內建的 `av1`。上限預設 1080，用 `--max-height` 可以提高（Y-FORMATS）。
+- 選片請求和播放用同一套標頭與 `context`，`Authorization` 照網頁版的格式。log 寫服務回的 `loggedOut`，用來分辨是請求的問題還是 cookie 失效。只有 Shorts 的頁面算空頁，不算解析失敗（DEF-YT-CATALOG-AUTH）。
+- 開發用的片頭廣告播放（`OMNIPLAY_YT_ADS=1`）：廣告階段傳輸失敗時，程式結束，結束碼 1，不再停住。log 寫每個分段的類別與 itag（DEF-YT-ADS-ROUTE）。
+
+### 登入
+
+- 登入用的專用瀏覽器設定檔共用模組（TD-LOGIN-BROWSER）。Disney+ 登入用的瀏覽器設定檔改到 `~/.config/omniplay/disney/browser/`。第 1 次用新的目錄時，網頁的登入狀態不會帶過來。
+
+### 開發工具
+
+- 看門狗的 `refill-local` 分開算 cargo 與 py 的名額。測試不讀真的狀態目錄（TD-PATROL-FOLLOWUP）。
+- `tools/sabr_req_fields.py`：印出 SABR 請求的欄位樹，只印欄位編號、型別與長度（TD-SABR-REQ-FIELDS）。
+
+### 已知問題
+
+- YouTube 的 cookie 失效時，首頁沒有卡片，播放清單回 401。要重新貼上 cookie 才能看。用專用瀏覽器登入（Y-LOGIN-BROWSER）與未登入模式（Y-ANON）下一版以後才有。
+- YouTube 分頁看不到搜尋欄位（DEF-YT-SEARCH-HIDDEN）。還在找重現的方法。
+- YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
+- Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- YouTube 1440p、2160p 的 CPU 與掉格（REQ-YT-090 的 qa 實測）。AV1 是軟體解碼。
+- Windows 版的修正由 win-lead 實機驗收。home 暫停中，恢復後做。
+- 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
+
 ## v0.20.1
 
 修正 v0.20.0 的 Linux 版不能播 YouTube 的問題：tar.gz 少了 `omniplay-ytbg`。

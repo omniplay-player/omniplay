@@ -155,6 +155,11 @@ pub trait YtSource: Send + Sync {
     }
     /// Start the browser login (`omniplay login youtube`). Does not block.
     fn start_login(&self) {}
+    /// A cookie file with a cookie exists. Without it `loggedOut` is the anonymous mode, not an
+    /// expired login (REQ-YT-094): no refresh runs.
+    fn has_cookie(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -229,6 +234,9 @@ impl YtSource for RealYt {
     }
     fn login_file(&self) -> Option<PathBuf> {
         Some(self.cookie_file.clone())
+    }
+    fn has_cookie(&self) -> bool {
+        self.cookie_text().is_some()
     }
     fn home(&self) -> Res<Page> {
         self.catalog()?.home().map(Page::from)
@@ -557,11 +565,13 @@ struct SecState {
     scroll: f32,
     /// The focused item comes into view at the next draw.
     reveal: bool,
+    /// `step=skeleton` was logged for this request (REQ-YT-101).
+    skeleton_logged: bool,
 }
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false, skeleton_logged: false }
     }
 
     fn len(&self, sec: &Sec) -> usize {
@@ -683,6 +693,8 @@ pub struct Yt {
     refresh_started: bool,
     /// The refresh failed: the notice with the 重新登入 button is shown (REQ-YT-094).
     pub login_notice: bool,
+    /// REQ-YT-100: the page (`home` or `search`) of the load whose `first-card` line is not yet written.
+    first_card_page: Option<&'static str>,
     rtx: Sender<bool>,
     rrx: Receiver<bool>,
 }
@@ -692,7 +704,8 @@ impl Yt {
         let (tx, rx) = channel();
         let login_file = source.login_file();
         let (rtx, rrx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, rtx, rrx }
+        let _ = yc::t_s();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -767,6 +780,15 @@ impl Yt {
         self.rev
     }
 
+    /// REQ-YT-100: the first draw of a home or search load that has a card writes `first-card`.
+    fn note_first_card(&mut self) {
+        let Some(page) = self.first_card_page else { return };
+        if self.cur.name() == page && !self.cards_of(&self.cur).is_empty() {
+            self.first_card_page = None;
+            self.log(yc::load_line(page, "first-card"));
+        }
+    }
+
     /// Ask for a page, or for its next page (only when the page has the token). The reply is
     /// `poll`ed.
     fn request(&mut self, sec: Sec, more: bool) {
@@ -782,6 +804,13 @@ impl Yt {
             (rev, None)
         };
         self.log(format!("youtube request page={} more={more}", sec.name()));
+        if !more {
+            self.first_card_page = match sec {
+                Sec::Home => Some("home"),
+                Sec::Search => Some("search"),
+                _ => None,
+            };
+        }
         let (source, tx, wake) = (self.source.clone(), self.tx.clone(), self.wake.clone());
         let term = self.query.trim().to_string();
         let sec2 = sec.clone();
@@ -857,7 +886,12 @@ impl Yt {
             self.log(line);
         }
         if logged_out && !self.refresh_started {
-            self.start_refresh();
+            if self.source.has_cookie() {
+                self.start_refresh();
+            } else {
+                self.refresh_started = true;
+                self.log("youtube logged_out=1 refresh skip=no-cookie".into());
+            }
         }
         // The home has nothing of its own: the focus goes to the search field, once for a reply
         // (`Esc` comes back to the home with the text and the trending cards).
@@ -998,10 +1032,16 @@ impl Yt {
         true
     }
 
-    /// The playing position, for the chapters of the watch page.
+    /// The playing position, for the chapters of the watch page. Called once when a play ends:
+    /// a home that is the nudge text is asked for once more, as the service recommends from the
+    /// visitor's play (Y-ANON-OBS). The home that has cards is not asked again.
     pub fn set_position(&mut self, secs: f64) {
         if let Some(w) = self.watch.as_mut() {
             w.set_position(secs);
+        }
+        if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
+            self.log("youtube home reload after=play".into());
+            self.request(Sec::Home, false);
         }
     }
 
@@ -1333,9 +1373,96 @@ pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
     }
 }
 
+/// The skeleton cards of a page that waits for its answer (REQ-YT-101, REQ-YT-102;
+/// `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`). The sizes of a real card, no text, no click.
+pub(crate) mod skel {
+    use super::*;
+
+    /// The grey of a skeleton box at the dark and the light end of the pulse.
+    pub const DARK: u8 = 32;
+    pub const LIGHT: u8 = 46;
+    /// One pulse (dark, light, dark) takes this many seconds.
+    pub const PERIOD: f64 = 1.6;
+    /// Redraw every this many milliseconds while a skeleton shows.
+    pub const FRAME_MS: u64 = 33;
+    /// A text bar: height, corner radius, the space between two bars.
+    pub const BAR_H: f32 = 14.0;
+    pub const BAR_RADIUS: f32 = 4.0;
+    pub const BAR_GAP: f32 = 8.0;
+    /// The widths of the bars as a part of the text width: title 1, title 2, channel, stats.
+    pub const BARS: [f32; 4] = [1.0, 0.7, 0.45, 0.3];
+
+    /// How many skeleton cards fill one screen of `body_h` points in a main area `main_w` wide:
+    /// the grid pages, a whole number of rows; the search page, a number of rows.
+    pub fn count(search: bool, main_w: f32, body_h: f32) -> usize {
+        if search {
+            return (body_h / search_row_h()).ceil().max(1.0) as usize;
+        }
+        let m = metrics(main_w);
+        m.cols * (body_h / m.row_h).ceil().max(1.0) as usize
+    }
+
+    /// The grey at `time` (seconds).
+    pub fn color(time: f64) -> Color32 {
+        let k = (1.0 - (time * std::f64::consts::TAU / PERIOD).cos()) / 2.0;
+        Color32::from_gray((DARK as f64 + (LIGHT - DARK) as f64 * k).round() as u8)
+    }
+
+    fn bars(p: &egui::Painter, x: f32, mut y: f32, w: f32, n: usize, c: Color32) {
+        for k in BARS.iter().take(n) {
+            p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new((w * k).max(8.0), BAR_H)), BAR_RADIUS, c);
+            y += BAR_H + BAR_GAP;
+        }
+    }
+
+    /// One card of a grid page at `(x, y)`: the picture box and 4 bars.
+    pub fn card(p: &egui::Painter, x: f32, y: f32, m: &Metrics, c: Color32) {
+        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(m.card_w, m.thumb_h)), st::RADIUS, c);
+        bars(p, x, y + m.thumb_h + st::TEXT_TOP + 3.0, m.card_w, 4, c);
+    }
+
+    /// One row of the search page at `(x, y)`: the picture box and 3 bars at its right.
+    pub fn row(p: &egui::Painter, x: f32, y: f32, main_w: f32, c: Color32) {
+        let thumb_h = (st::SEARCH_THUMB_W * 9.0 / 16.0).round();
+        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(st::SEARCH_THUMB_W, thumb_h)), st::RADIUS, c);
+        let tx = x + st::SEARCH_THUMB_W + st::SEARCH_GAP;
+        bars(p, tx, y + 4.0, (main_w - 2.0 * st::PAD - st::SEARCH_THUMB_W - st::SEARCH_GAP).max(40.0), 3, c);
+    }
+}
+
 impl Yt {
+    /// The pulse colour now, and the next redraw.
+    fn skeleton_color(ctx: &egui::Context) -> Color32 {
+        ctx.request_repaint_after(std::time::Duration::from_millis(skel::FRAME_MS));
+        skel::color(ctx.input(|i| i.time))
+    }
+
+    /// REQ-YT-101: the page waits for its first answer. Skeleton cards fill the body.
+    fn draw_skeleton(&mut self, ctx: &egui::Context, main: Rect, body: Rect, p: &egui::Painter) {
+        let search = self.cur == Sec::Search;
+        let n = skel::count(search, main.width(), body.height());
+        let c = Self::skeleton_color(ctx);
+        let bp = p.with_clip_rect(body);
+        let mt = metrics(main.width());
+        for i in 0..n {
+            if search {
+                skel::row(&bp, main.left() + st::PAD, body.top() + i as f32 * search_row_h(), main.width(), c);
+            } else {
+                let (row, col) = (i / mt.cols, i % mt.cols);
+                skel::card(&bp, main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), body.top() + row as f32 * mt.row_h, &mt, c);
+            }
+        }
+        let name = self.cur.name();
+        self.layout_line = Some(format!("[ui] layout youtube page={name} skeleton={n}"));
+        if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| !s.skeleton_logged) {
+            s.skeleton_logged = true;
+            self.log(format!("youtube load page={name} step=skeleton"));
+        }
+    }
+
     fn draw_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, main: Rect, p: &egui::Painter, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         let cur = self.cur.clone();
+        self.note_first_card();
         if cur == Sec::Search {
             self.draw_field(ui, main);
         } else {
@@ -1357,6 +1484,10 @@ impl Yt {
             p.rect_filled(strip, 0.0, st::SEARCH_BG);
             p.text(Pos2::new(main.left() + st::PAD, strip.center().y), Align2::LEFT_CENTER, NUDGE, FontId::proportional(st::FONT_HINT), Color32::WHITE);
             body.min.y += NOTICE_H;
+        }
+        if self.secs.get(&cur).is_some_and(|s| s.load == Load::Loading) {
+            self.draw_skeleton(ctx, main, body, p);
+            return;
         }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
@@ -1387,7 +1518,8 @@ impl Yt {
         let n = s.len(&cur);
         s.focus = s.focus.min(n.saturating_sub(1));
         let rows = n.div_ceil(cols);
-        let content_h = rows as f32 * row_h + st::BOTTOM_PAD;
+        // The next page is on its way: one more row, of skeletons (REQ-YT-102).
+        let content_h = (rows + usize::from(s.more)) as f32 * row_h + st::BOTTOM_PAD;
         let max = (content_h - view_h).max(0.0);
         if s.reveal {
             s.reveal = false;
@@ -1476,10 +1608,19 @@ impl Yt {
         }
         // The end of the page is near: the next page (REQ-YT-062).
         let more = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && scroll + view_h + st::MORE_ROWS * row_h >= content_h;
-        if s.more {
-            bp.text(Pos2::new(body.center().x, body.bottom() - 18.0), Align2::CENTER_CENTER, LOADING, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+        let more_row = s.more;
+        if more_row {
+            let c = Self::skeleton_color(ctx);
+            let y = body.top() - scroll + rows as f32 * row_h;
+            for col in 0..cols {
+                if search {
+                    skel::row(&bp, main.left() + st::PAD, y, main.width(), c);
+                } else {
+                    skel::card(&bp, main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), y, &mt, c);
+                }
+            }
         }
-        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, scroll));
+        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, scroll, if more_row { " skeleton_row=1" } else { "" }));
         if more {
             self.request(cur.clone(), true);
         }
@@ -1884,6 +2025,125 @@ mod tests {
         assert_eq!(y.status(), Some((LOADING, "")));
     }
 
+    /// Draw the pages once in a window `w` x `h`; the pictures are not there (None).
+    fn draw_once(y: &mut Yt, ctx: &egui::Context, w: f32, h: f32) -> String {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+        let area = Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| y.draw(ui, area, &mut |_, _, _| None));
+        out.textures_delta.clear();
+        y.layout_line.clone().unwrap_or_default()
+    }
+
+    fn skeleton_of(line: &str) -> Option<usize> {
+        line.split("skeleton=").nth(1)?.split(' ').next()?.parse().ok()
+    }
+
+    /// REQ-YT-101: before the answer the page has skeleton cards for one screen, no 載入中…, no
+    /// focus on a skeleton; the answer replaces them.
+    #[test]
+    fn skeleton_cards_fill_one_screen_until_the_answer() {
+        let ctx = egui::Context::default();
+        for (name, sizes) in [("home", [(1280.0, 720.0), (1920.0, 1080.0)]), ("subs", [(1280.0, 720.0), (1920.0, 1080.0)]), ("playlists", [(1280.0, 720.0), (1920.0, 1080.0)]), ("search", [(1280.0, 720.0), (1920.0, 1080.0)])] {
+            let spy = Spy::new(None);
+            let mut y = Yt::new(spy, Arc::new(|| {})).sync();
+            y.enter();
+            match name {
+                "subs" => y.pick_nav(1),
+                "playlists" => y.pick_nav(2),
+                "search" => {
+                    y.query = "x".into();
+                    y.submit();
+                }
+                _ => {}
+            }
+            let mut counts = Vec::new();
+            for (w, h) in sizes {
+                let line = draw_once(&mut y, &ctx, w, h);
+                let n = skeleton_of(&line).unwrap_or_else(|| panic!("{name} {w}x{h}: no skeleton in {line}"));
+                let body_h = h - 80.0 - st::HEAD_H;
+                assert_eq!(n, skel::count(name == "search", w - st::NAV_W, body_h), "{name} {w}x{h}");
+                counts.push(n);
+            }
+            assert!(counts[1] > counts[0], "{name}: {counts:?}");
+            assert_eq!(y.logs.iter().filter(|l| l.contains("step=skeleton")).count(), 1, "{name}");
+            // The skeleton is no item: the keys find nothing to stand on.
+            y.zone = Zone::Grid;
+            y.key(Key::Down);
+            y.key(Key::Right);
+            assert_eq!(y.focus_of(&y.cur.clone()), 0, "{name}");
+            // The answer: cards (or the 5 playlists) and no skeleton.
+            y.poll();
+            let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
+            assert_eq!(skeleton_of(&line), None, "{name}: {line}");
+            assert_eq!(y.status(), None, "{name}");
+        }
+        // An empty or failed answer: the state of the page, no skeleton.
+        for (state, text) in [("empty", EMPTY_FEED), ("network", NETWORK_ERROR)] {
+            let spy = Spy::new(Some(state));
+            let mut y = Yt::new(spy, Arc::new(|| {})).sync();
+            y.enter();
+            assert_eq!(skeleton_of(&draw_once(&mut y, &ctx, 1280.0, 720.0)), Some(skel::count(false, 1280.0 - st::NAV_W, 720.0 - 80.0 - st::HEAD_H)));
+            y.poll();
+            let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
+            assert_eq!((skeleton_of(&line), y.status().map(|s| s.0)), (None, Some(text)), "{state}");
+        }
+    }
+
+    /// REQ-YT-102: the next page adds one row of skeletons under the cards; the cards, the focus
+    /// and the scroll stay.
+    #[test]
+    fn next_page_adds_a_row_of_skeletons() {
+        let ctx = egui::Context::default();
+        let (mut y, _) = yt(None);
+        y.zone = Zone::Grid;
+        y.key(Key::Down);
+        let before = ids(&y, &Sec::Home);
+        let focus = y.focus_of(&Sec::Home);
+        // The first draw asks for the page, the next one shows the row.
+        draw_once(&mut y, &ctx, 1280.0, 1080.0);
+        let line = draw_once(&mut y, &ctx, 1280.0, 1080.0);
+        assert!(line.contains("skeleton_row=1"), "{line}");
+        assert!(!line.contains(" skeleton="), "{line}");
+        assert_eq!(ids(&y, &Sec::Home), before);
+        let scroll = |l: &str| l.split("scroll=").nth(1).and_then(|t| t.split(' ').next()).map(str::to_string);
+        let s0 = scroll(&line);
+        let line = draw_once(&mut y, &ctx, 1280.0, 1080.0);
+        assert_eq!(scroll(&line), s0);
+        // The page arrives: the first cards are the same, the new ones follow, the focus stays.
+        y.poll();
+        let after = ids(&y, &Sec::Home);
+        assert!(after.len() > before.len());
+        assert_eq!(after[..before.len()], before[..]);
+        assert_eq!(y.focus_of(&Sec::Home), focus);
+        let line = draw_once(&mut y, &ctx, 1280.0, 1080.0);
+        assert!(!line.contains("skeleton_row"), "{line}");
+    }
+
+    /// REQ-YT-103: a card is there with its text and its picture box before the picture, and
+    /// opens the watch page.
+    #[test]
+    fn a_card_opens_before_its_picture_arrives() {
+        let ctx = egui::Context::default();
+        let (mut y, _) = yt(None);
+        let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
+        let m = metrics(1280.0 - st::NAV_W);
+        assert!(line.contains(&format!("card={:.0}x{:.0}", m.card_w, m.thumb_h)), "{line}");
+        y.activate(0);
+        assert!(y.watch.is_some());
+        assert_eq!(y.opened.as_deref(), Some("vid-001"));
+    }
+
+    /// The pulse stays in the grey range, from dark to light and back.
+    #[test]
+    fn skeleton_pulse_range() {
+        for k in 0..32 {
+            let g = skel::color(k as f64 * skel::PERIOD / 32.0).r();
+            assert!((skel::DARK..=skel::LIGHT).contains(&g), "{g}");
+        }
+        assert_eq!(skel::color(0.0).r(), skel::DARK);
+        assert_eq!(skel::color(skel::PERIOD / 2.0).r(), skel::LIGHT);
+    }
+
     /// REQ-YT-095 (1), (3) at the page: in the anonymous mode the home has cards, the pages of
     /// the account say 登入後可用 and the 登入 button starts the browser login.
     #[test]
@@ -1971,6 +2231,30 @@ mod tests {
         }
     }
 
+    /// REQ-YT-100: `first-card` is written once per home or search load, not before the cards
+    /// are there, and not for a next page.
+    #[test]
+    fn first_card_line_once_per_load() {
+        let mut y = Yt::new(Arc::new(FakeYt::load(&fixtures()).unwrap()), Arc::new(|| {})).sync();
+        let n = |y: &Yt, page: &str| y.logs.iter().filter(|l| l.starts_with(&format!("youtube load page={page} step=first-card t="))).count();
+        y.enter();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 0, "no card yet");
+        y.poll();
+        y.note_first_card();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 1, "{:?}", y.logs);
+        y.request(Sec::Home, false);
+        y.poll();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 2, "{:?}", y.logs);
+        y.show(Sec::Search);
+        y.request(Sec::Search, false);
+        y.poll();
+        y.note_first_card();
+        assert_eq!(n(&y, "search"), 1, "{:?}", y.logs);
+    }
+
     /// REQ-YT-094 (3): a not-logged-in page does not end the program; a new cookie file
     /// (modification time) reloads the page within 3 s. Only a temp directory is touched.
     #[test]
@@ -2002,6 +2286,7 @@ mod tests {
     struct LoggedOut {
         inner: FakeYt,
         refresh_ok: bool,
+        cookie: bool,
         homes: std::sync::atomic::AtomicUsize,
         refreshes: std::sync::atomic::AtomicUsize,
     }
@@ -2031,6 +2316,9 @@ mod tests {
         fn login_file(&self) -> Option<PathBuf> {
             Some(tmp("logged-out").join("cookies.txt"))
         }
+        fn has_cookie(&self) -> bool {
+            self.cookie
+        }
         fn refresh_login(&self) -> Res<()> {
             self.refreshes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.refresh_ok { Ok(()) } else { Err(Error::NotLoggedIn) }
@@ -2038,7 +2326,11 @@ mod tests {
     }
 
     fn logged_out_yt(refresh_ok: bool) -> (Yt, Arc<LoggedOut>) {
-        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, homes: 0.into(), refreshes: 0.into() });
+        logged_out_yt_with(refresh_ok, true)
+    }
+
+    fn logged_out_yt_with(refresh_ok: bool, cookie: bool) -> (Yt, Arc<LoggedOut>) {
+        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, cookie, homes: 0.into(), refreshes: 0.into() });
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         y.enter();
         y.poll();
@@ -2059,6 +2351,76 @@ mod tests {
         y.poll();
         assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+    }
+
+    /// A source whose first home is the nudge text and whose later homes have cards.
+    struct Nudge {
+        inner: FakeYt,
+        homes: std::sync::atomic::AtomicUsize,
+    }
+    impl YtSource for Nudge {
+        fn home(&self) -> Res<Page> {
+            if self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: true, nudge: true })
+            } else {
+                self.inner.home()
+            }
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn has_cookie(&self) -> bool {
+            false
+        }
+    }
+
+    /// Y-ANON Redo 3: the home is the nudge text; a play ends: the home is asked once more and
+    /// has cards. A home with cards is not asked again at the next end of a play.
+    #[test]
+    fn nudge_home_is_reloaded_once_after_a_play() {
+        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert!(y.cards_of(&Sec::Home).is_empty());
+        assert_eq!(y.cur, Sec::Search, "the focus went to the search field");
+        y.set_position(12.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(y.cards_of(&Sec::Home).len() >= 3);
+        assert_eq!(y.logs.iter().filter(|l| *l == "youtube home reload after=play").count(), 1);
+        y.set_position(30.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2, "a home with cards is not asked again");
+    }
+
+    /// REQ-YT-094: no cookie file is not an expired login. `loggedOut` runs no refresh and shows
+    /// no notice; with a cookie file the refresh runs once.
+    #[test]
+    fn logged_out_without_a_cookie_file_runs_no_refresh() {
+        let (mut y, src) = logged_out_yt_with(false, false);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!y.login_notice);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert!(y.logs.iter().any(|l| l == "youtube logged_out=1 refresh skip=no-cookie"), "{:?}", y.logs);
+        let (mut y, src) = logged_out_yt_with(false, true);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(y.login_notice);
     }
 
     /// A good refresh: no notice, the page is asked for once more.

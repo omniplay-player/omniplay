@@ -58,3 +58,28 @@
 
 - 首頁：服務對沒有 cookie 的請求只回提示，熱門頁回 400。首頁有卡片要怎麼做，要 lead 決定。
 - 背景更新：沒有 cookie 檔時，要不要跳過 REQ-YT-094 的背景更新，要 lead 決定。
+
+## Redo 驗收（PR #858）
+
+- **執行檔：** main `742d6add`（含 #858 與 #857），用 `git archive` 取出後 release build。
+- **日期：** 2026-12-25
+- **判定：** FAIL。首頁的背景更新已經跳過，可是播放時仍然啟動 1 次背景更新，開了無視窗的瀏覽器。其他項目 PASS。
+- **方式：** 暫時的 `HOME` 與 XDG 目錄，沒有任何登入資料，沒有 `services.json`。執行 1 次 browse，切到 YouTube 分頁，搜尋後播 `aqz-KE-bpKQ`，再按 `Esc` 回到首頁。
+
+| 項目 | 結果 | 依據 |
+|---|---|---|
+| (1) 首頁不做背景更新 | PASS | `youtube logged_out=1 refresh skip=no-cookie` |
+| (1) 沒有開瀏覽器 | FAIL | 播放開始時有 `[login] youtube step=open ok=true`，約 31 s 後 `step=cookie ok=false` |
+| (1) 沒有新增 `youtube/browser/` | FAIL | 結束後有 `omniplay/youtube/browser/`（設定與快取各 1 個）與 `google-chrome/` |
+| (2) 不送熱門頁的請求 | PASS | `/youtubei/v1/browse` 只有 2 次，都是首頁，都回 200 |
+| (3) 首頁是提示 | PASS | `youtube home fallback=nudge`，`cards=0` |
+| (3) 搜尋 | PASS | `cards=19` |
+| (3) 播 30 s | PASS | `frames: shown=1878 dropped=0 (0.00%) span=31.84s`，`play end … via=Esc` |
+| (3) 回首頁重新載入 | PASS | `youtube home reload after=play` |
+| (3) 重新載入後的卡片數 | 0 張（只記錄） | 第 2 次首頁也是 `fallback=nudge`，`cards=0` |
+| 結束碼 | 0 | 沒有 `panic` |
+
+- 播放時的背景更新來自 `src/youtube_play.rs` 的 `parse_player_ads`：
+  - `player` 回應 `status=OK` 而且 `loggedOut=true` 時，另開 1 個執行緒呼叫 `youtube_login::refresh_once()`。
+  - 這裡不看有沒有 cookie 檔。
+  - log 的順序：`[youtube_play] service=youtube logged_out=1 status=OK` 之後出現 `[login] youtube step=open ok=true`。

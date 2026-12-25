@@ -33,8 +33,6 @@ pub const NOT_INSTALLED_MSG: &str = "YouTube 元件沒有安裝";
 pub const ORIGIN: &str = "https://www.youtube.com";
 /// The `browseId` of the home recommendations (research 7.2).
 pub const BROWSE_HOME: &str = "FEwhat_to_watch";
-/// The trending page: the one `browse` of the home fallback (REQ-YT-095).
-pub const BROWSE_TRENDING: &str = "FEtrending";
 /// The `browseId` of the subscriptions (research 7.2).
 pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 /// The `browseId` that lists the account's playlists. Not confirmed: qa records the prefix and
@@ -177,7 +175,7 @@ pub struct CardPage {
     /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
     pub logged_out: bool,
     /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
-    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` are then the trending page's, or empty.
+    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` is then empty.
     pub nudge: bool,
 }
 
@@ -247,6 +245,20 @@ impl Config {
 
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
+static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the first call (REQ-YT-100). The browse window calls it at start, so the value
+/// is the time from the start of browse. Another caller (`yt-play`) gets the time of the first
+/// log line as the start.
+pub fn t_s() -> f64 {
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// One load-step line (REQ-YT-100): `youtube load page=<home|search> step=<name> t=<s>`.
+pub fn load_line(page: &str, step: &str) -> String {
+    format!("youtube load page={page} step={step} t={:.3}", t_s())
+}
+
 pub struct Catalog {
     cfg: Config,
     info: Mutex<Option<ClientInfo>>,
@@ -274,21 +286,17 @@ impl Catalog {
     /// The home recommendations (REQ-YT-042).
     ///
     /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
-    /// card) the trending page is asked once; its cards, if any, go under the text of the page.
+    /// card) the page has `nudge` set and no other request is sent: the service answers the
+    /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
-        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let body = self.send_page(Some("home"), Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
         let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        self.load(Some("home"), "parsed");
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
-        let fallback = if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" };
-        let trending = self.send(Kind::Browse, json!({ "browseId": BROWSE_TRENDING })).and_then(|b| cards_page(&b, Kind::Browse, false, &self.log)).ok();
-        (self.log)(&format!("youtube home fallback={fallback} trending_cards={}", trending.as_ref().map_or(0, |t| t.cards.len())));
+        (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
         page.nudge = true;
-        if let Some(t) = trending {
-            page.cards = t.cards;
-            page.next = t.next;
-        }
         Ok(page)
     }
 
@@ -309,8 +317,10 @@ impl Catalog {
 
     /// Search: the term only, video cards only (REQ-YT-043).
     pub fn search(&self, term: &str) -> Res<CardPage> {
-        let body = self.send(Kind::Search, json!({ "query": term }))?;
-        cards_page(&body, Kind::Search, true, &self.log)
+        let body = self.send_page(Some("search"), Kind::Search, json!({ "query": term }))?;
+        let page = cards_page(&body, Kind::Search, true, &self.log)?;
+        self.load(Some("search"), "parsed");
+        Ok(page)
     }
 
     /// The playlists of the account (REQ-YT-045).
@@ -396,22 +406,37 @@ impl Catalog {
         }
     }
 
-    fn client_info(&self) -> Res<ClientInfo> {
+    fn load(&self, page: Option<&str>, step: &str) {
+        if let Some(p) = page {
+            (self.log)(&load_line(p, step));
+        }
+    }
+
+    fn client_info(&self, page: Option<&str>) -> Res<ClientInfo> {
         let mut slot = self.info.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = slot.as_ref() {
             return Ok(info.clone());
         }
         let cfg = youtube_bg::Config { program: self.cfg.helper.clone(), ..youtube_bg::Config::default() };
+        self.load(page, "ytbg-start");
         let info = youtube_bg::client_info_with(&cfg).map_err(|e| {
             (self.log)(&format!("[youtube] helper failed: {e}"));
             Error::NotInstalled
         })?;
+        self.load(page, "client-info");
+        // The browse path asks for no PO token, so this step has no wait: same time as the line above.
+        self.load(page, "po-token");
         *slot = Some(info.clone());
         Ok(info)
     }
 
-    fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info()?;
+    fn send(&self, kind: Kind, body: Value) -> Res<String> {
+        self.send_page(None, kind, body)
+    }
+
+    /// `page`: `home` or `search` for the load-step lines (REQ-YT-100), else no such line.
+    fn send_page(&self, page: Option<&str>, kind: Kind, mut body: Value) -> Res<String> {
+        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info(page)?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref();
         // The first request already has the page's `visitorData` from the helper; a later answer
@@ -428,6 +453,7 @@ impl Catalog {
             req = req.set(k, v);
         }
         let path = kind.path();
+        self.load(page, "request");
         match req.send_string(&body.to_string()) {
             Ok(r) => {
                 (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
@@ -435,6 +461,7 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
+                self.load(page, "response");
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 self.remember_visitor(parsed.as_ref());
                 // A logged-in answer (`loggedOut` is not true): the last check time of the account
@@ -1451,6 +1478,46 @@ mod tests {
         assert!(lines.lock().unwrap().iter().all(|l| !l.contains("FAKEvisitorFIRST")));
     }
 
+    /// REQ-YT-100: the load-step lines of a home load, a second load, and a search.
+    #[cfg(unix)]
+    #[test]
+    fn load_step_lines_are_in_order_and_hold_no_secret() {
+        let _g = serial();
+        let dir = tmp("loadsteps");
+        let home = json!({"responseContext": {"visitorData": "FAKEvisitorLOAD"}, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let search = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}]}}}}}).to_string();
+        let (base, _seen) = server(vec![home.clone(), home.clone(), search, home]);
+        let (c, lines) = catalog(&base, &dir);
+        let steps = |lines: &Arc<Mutex<Vec<String>>>| -> Vec<(String, String, f64)> {
+            let mut v = Vec::new();
+            let all: Vec<String> = lines.lock().unwrap().drain(..).collect();
+            assert!(all.iter().all(|l| !l.contains("FAKEvisitorLOAD") && !l.contains(COOKIE)), "{all:?}");
+            for l in all.into_iter().filter(|l| l.starts_with("youtube load ")) {
+                let f: Vec<&str> = l.split(' ').collect();
+                assert_eq!(f.len(), 5, "{l}");
+                let t = f[4].strip_prefix("t=").unwrap();
+                assert_eq!(t.split('.').nth(1).map(str::len), Some(3), "{l}");
+                v.push((f[2].strip_prefix("page=").unwrap().to_string(), f[3].strip_prefix("step=").unwrap().to_string(), t.parse().unwrap()));
+            }
+            v
+        };
+        c.home().unwrap();
+        let first = steps(&lines);
+        let names: Vec<&str> = first.iter().map(|(_, n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ytbg-start", "client-info", "po-token", "request", "response", "parsed"], "{first:?}");
+        assert!(first.iter().all(|(p, _, _)| p == "home"));
+        assert!(first.windows(2).all(|w| w[0].2 <= w[1].2), "{first:?}");
+        // The seventh line, `first-card`, is the window's (browse_youtube tests).
+        c.home().unwrap();
+        let second: Vec<String> = steps(&lines).into_iter().map(|(_, n, _)| n).collect();
+        assert_eq!(second, ["request", "response", "parsed"]);
+        c.search("x").unwrap();
+        let s = steps(&lines);
+        assert!(s.iter().all(|(p, _, _)| p == "search") && s.len() == 3, "{s:?}");
+        c.subscriptions().unwrap();
+        assert!(steps(&lines).is_empty(), "other pages write no load line");
+    }
+
     #[cfg(unix)]
     #[test]
     fn anonymous_mode_sends_no_cookie_and_keeps_visitor_in_memory() {
@@ -1497,36 +1564,30 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|l| l == "youtube mode=login"));
     }
 
-    /// The home fallback: a nudge only, no card, then the trending page once.
+    /// The home without a recommendation: a nudge only, or no card. The text is shown and no
+    /// other request is sent (no trending page).
     #[cfg(unix)]
     #[test]
-    fn anonymous_home_without_recommendation_asks_trending_once() {
+    fn anonymous_home_without_recommendation_sends_one_request() {
         let _g = serial();
         let nudge = json!({"contents": {"richGridRenderer": {"contents": [{"feedNudgeRenderer": {}}]}}}).to_string();
         let empty = json!({"contents": {"richGridRenderer": {"contents": []}}}).to_string();
-        for (name, home, trending, fallback, n) in [
-            ("nudge-cards", nudge.clone(), grid(vec![video("t1"), video("t2")]), "nudge", 2),
-            ("nudge-empty", nudge, empty.clone(), "nudge", 0),
-            ("empty-cards", empty.clone(), grid(vec![video("t1")]), "empty", 1),
-            ("empty-empty", empty.clone(), empty, "empty", 0),
-        ] {
+        for (name, home, fallback) in [("nudge", nudge, "nudge"), ("empty", empty, "empty")] {
             let dir = tmp(name);
-            let (base, seen) = server(vec![home, trending]);
+            let (base, seen) = server(vec![home]);
             let lines: Arc<Mutex<Vec<String>>> = Arc::default();
             let l = lines.clone();
             let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
             let page = c.home().unwrap();
-            assert!(page.nudge, "{name}");
-            assert_eq!(page.cards.len(), n, "{name}");
+            assert!(page.nudge && page.cards.is_empty(), "{name}");
             let s = seen.lock().unwrap();
-            assert_eq!(s.len(), 2, "{name}: home and trending, no other page");
+            assert_eq!(s.len(), 1, "{name}: the home only");
             assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
-            assert_eq!(s[1].body["browseId"], "FEtrending");
-            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback} trending_cards={n}")), "{name}");
+            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback}")), "{name}");
         }
     }
 
-    /// A logged in home with cards, and a failed trending page, do not change the answer.
+    /// A home with cards has no fallback.
     #[cfg(unix)]
     #[test]
     fn home_with_cards_has_no_fallback() {

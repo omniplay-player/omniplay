@@ -899,6 +899,80 @@ pub mod switch {
     pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 }
 
+/// The YouTube pages (Y-UI, `docs/design/Y-UI.md` 3, 4): the left list, the card grid, the search
+/// rows and the status text. Neutral greys only: no service colour, logo or font.
+pub mod youtube {
+    use eframe::egui::Color32;
+
+    // --- 顏色 ---
+    /// The left list panel.
+    pub const NAV_BG: Color32 = Color32::from_gray(20);
+    /// The open item of the left list, and the item under the mouse.
+    pub const NAV_SELECTED: Color32 = Color32::from_gray(56);
+    pub const NAV_HOVER: Color32 = Color32::from_gray(36);
+    /// Label of an item of the left list.
+    pub const NAV_TEXT: Color32 = Color32::from_gray(190);
+    /// Picture box while the thumbnail is not there.
+    pub const THUMB_BG: Color32 = Color32::from_gray(38);
+    /// The length and count badge on a thumbnail.
+    pub const BADGE_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
+    /// Channel, views and age lines, the summary, and the status text.
+    pub const TEXT_DIM: Color32 = Color32::from_gray(160);
+    /// The line under the heading of a page (none: the colour of the page).
+    pub const SEARCH_BG: Color32 = Color32::from_gray(30);
+
+    // --- 字級 ---
+    pub const FONT_NAV: f32 = 17.0;
+    pub const FONT_HEAD: f32 = 26.0;
+    pub const FONT_TITLE: f32 = 16.0;
+    pub const FONT_META: f32 = 14.0;
+    pub const FONT_BADGE: f32 = 13.0;
+    pub const FONT_STATUS: f32 = 22.0;
+    pub const FONT_HINT: f32 = 17.0;
+    pub const FONT_SEARCH: f32 = 18.0;
+
+    // --- 間距與尺寸 ---
+    /// The left list: width, item height, the space round the items, corner radius.
+    pub const NAV_W: f32 = 220.0;
+    pub const NAV_ITEM_H: f32 = 48.0;
+    pub const NAV_PAD: f32 = 12.0;
+    pub const NAV_RADIUS: f32 = 10.0;
+    /// The space at the left and the right of the page, between two cards, under a line of cards.
+    pub const PAD: f32 = 32.0;
+    pub const GAP: f32 = 20.0;
+    pub const ROW_GAP: f32 = 24.0;
+    /// The least card width: the column count is as many as fit.
+    pub const CARD_MIN_W: f32 = 260.0;
+    /// The heading line of a page, and of the search page (the field is in it).
+    pub const HEAD_H: f32 = 64.0;
+    /// Under the picture: 2 title lines, the channel line, the views and age line, and the gaps.
+    pub const TEXT_H: f32 = 104.0;
+    pub const TITLE_LINE_H: f32 = 21.0;
+    pub const META_LINE_H: f32 = 19.0;
+    pub const TEXT_TOP: f32 = 10.0;
+    /// The corner radius of a picture and its focus ring.
+    pub const RADIUS: f32 = 10.0;
+    /// A search row: the picture width (16:9), the space between the picture and the text, the
+    /// space under a row.
+    pub const SEARCH_THUMB_W: f32 = 280.0;
+    pub const SEARCH_GAP: f32 = 18.0;
+    pub const SEARCH_ROW_GAP: f32 = 20.0;
+    /// The search field: height, widest width.
+    pub const SEARCH_H: f32 = 42.0;
+    pub const SEARCH_MAX_W: f32 = 620.0;
+    /// The length badge: the space inside it, the space to the picture edge, corner radius.
+    pub const BADGE_PAD_X: f32 = 6.0;
+    pub const BADGE_PAD_Y: f32 = 2.0;
+    pub const BADGE_EDGE: f32 = 8.0;
+    pub const BADGE_RADIUS: f32 = 4.0;
+    /// The next page is asked for when the end of the page is less than this many card rows away.
+    pub const MORE_ROWS: f32 = 1.5;
+    /// One wheel notch scrolls this many points.
+    pub const WHEEL_STEP: f32 = 80.0;
+    /// A key press that moves the focus off screen scrolls by the card row.
+    pub const BOTTOM_PAD: f32 = 32.0;
+}
+
 /// The 按照語言瀏覽 page (UX-NAV-LANG, `docs/design/UX-NAV-LANG.md` 2, 3): 2 menu buttons after
 /// the heading (the first has the size of the 類型 button, `genre_menu`), and a grid of cards.
 pub mod lang_grid {

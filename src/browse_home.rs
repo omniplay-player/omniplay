@@ -81,6 +81,8 @@ pub enum Nav {
     Profile,
     /// The 瀏覽 menu: the items that do not fit (UX-NAV-BAR2, `bar_layout`).
     Browse,
+    /// The YouTube pages (Y-UI, REQ-YT-060): plain text, after the pages of the services.
+    YouTube,
 }
 
 impl Nav {
@@ -106,6 +108,7 @@ impl Nav {
             Nav::Search => "搜尋 /",
             Nav::Profile => "設定檔 P",
             Nav::Browse => "瀏覽",
+            Nav::YouTube => "YouTube",
         }
     }
 
@@ -118,6 +121,7 @@ impl Nav {
             Nav::Search => "search",
             Nav::Profile => "profile",
             Nav::Browse => "browse",
+            Nav::YouTube => "youtube",
         }
     }
 
@@ -591,6 +595,11 @@ impl Model {
     /// has notifications (UX-NOTIFY).
     pub fn bar_items(&self) -> Vec<Nav> {
         let mut items = Nav::items(&self.nav_pages());
+        // YouTube is a page of its own, never a section of the home (REQ-YT-060): before 搜尋.
+        if self.nav.yt.is_some() {
+            let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
+            items.insert(at, Nav::YouTube);
+        }
         if self.notify_shown() {
             let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
             items.insert(at, Nav::Notify);
@@ -709,6 +718,8 @@ pub struct BarView {
     /// The bell has a dot (a notification is not read), and its list is open (UX-NOTIFY).
     pub notify_unread: bool,
     pub notify_open: bool,
+    /// The YouTube pages are shown (`NavState::youtube_on`): the home view items are not.
+    pub youtube: bool,
 }
 
 /// A click in the top bar.
@@ -744,8 +755,9 @@ pub fn bar_page(stack: &[PageKind]) -> PageKind {
 /// The top bar item `n` is the page shown.
 fn nav_active(n: Nav, v: &BarView) -> bool {
     match (n, v.page) {
-        (Nav::Home, PageKind::Home) => v.tab.is_none(),
-        (Nav::Page(k), PageKind::Home) => v.tab == Some(k),
+        (Nav::YouTube, _) => v.youtube,
+        (Nav::Home, PageKind::Home) => v.tab.is_none() && !v.youtube,
+        (Nav::Page(k), PageKind::Home) => v.tab == Some(k) && !v.youtube,
         (Nav::Search, PageKind::Search) => true,
         // 瀏覽 while the page shown is in its menu.
         (Nav::Browse, _) => v.layout.menu.iter().any(|m| nav_active(*m, v)),
@@ -2956,6 +2968,7 @@ mod tests {
                 reserve: 0.0,
                 notify_unread: false,
                 notify_open: false,
+                youtube: false,
             };
             let mut items = Vec::new();
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));

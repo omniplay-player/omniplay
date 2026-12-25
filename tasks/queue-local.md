@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | ready（cargo，高優先，基底 origin/main，lead `pm-yt-home-more-fix.md`）：triage 根因是 `last_token` 取到標籤列的 token。和 #879（PR #881）、#863（PR #885）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #888 | — |
+| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | In Progress（swe-428，`../wt/DEF-YT-HOME-MORE-swe-428/`，cargo，高優先，基底 origin/main，lead `pm-yt-home-more-fix.md`）：triage 根因是 `last_token` 取到標籤列的 token。和 #879（PR #881）、#863（PR #885）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #888 | — |
 | 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | In Progress（swe-426，`../wt/Y-ADS-REQ3B-swe-426/`，cargo，高優先，基底 origin/main，lead 決定 223）：`OMNIPLAY_YT_ABR` 分開開啟 viewport、f38、f72，解出 UMP part 46。qa 5 種設定各 1 次 | #884 | — |
 | 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Done（qa PASS：`yt-play aqz-KE-bpKQ 20` 登入與未登入都結束碼 0、有畫面）。可以出 v0.21.1 | #880 | — |
 | 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | hold（`agent:hold`，lead 決定 222、223）：等第 155 列 #884 的 qa 結果，lead 決定 f38、f72 怎麼送後，從新的 main 開工 | #874 | 第 155 列 qa、lead 決定 |
@@ -445,3 +445,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（lead `ux-csd-titlebar.md`，使用者需求）：新增第 162 列 UX-CSD-TITLEBAR（design，blocked，排在 Y-WINDOWED-PLAY 之後）。
 2026-12-26 pm（lead `pm-yt-home-more-fix.md`）：第 161 列 DEF-YT-HOME-MORE 開修正 issue #888，改 ready。
 2026-12-26 pm（sa 460bb723、1d031cc1）：第 157 列 Y-WINDOWED-PLAY 開 issue #889，改 ready。第 158 列 REQ-UX-099 已定，等 #863 合併。第 162 列 REQ-UX-100～102 已定，等第 157 列。
+2026-12-26 pm（coordinator）：第 161 列 #888 派給 swe-428。

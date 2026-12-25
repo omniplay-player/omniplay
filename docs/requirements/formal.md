@@ -9,7 +9,7 @@
 - FORMAL-ADS 排在 Y-ADS-REQ4（#874）與 #869 合併之後。廣告的協定還在改（決定 224），太早寫要重寫。
 - 都是 py 任務（只有文件、腳本、CI），不佔 cargo 名額。反例轉成的 Rust 單一測試例外，見 REQ-FML-005。
 - 驗收用 PR 的 CI（決定 191）。
-- 第 3、4 節的性質清單由 sa 從現有的 REQ 整理 [sa 預設，待 lead 確認]。第 2 節的性質照 lead 的清單。
+- 第 4、5 節的性質清單由 sa 從現有的 REQ 整理（lead 確認，`wt/lead-build/reply-formal-req.md`）。第 2 節的性質照 lead 的清單。
 
 ## 用詞
 
@@ -73,6 +73,7 @@
 | REQ-FML-033 | 失敗就停止：廣告的分段缺失或解碼失敗時，整部影片停止，之後沒有正片的分段交給 engine（REQ-YT-084）。不認得的 renderer、SSAP、有實際廣告的 `ad_break` 回應，也停止（REQ-YT-028、083 第 1 版）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-034 | `ad_break`：同一個時間位置最多送 1 次。回應只有預測時，照常播放（REQ-YT-083）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-035 | liveness：分段都送到、沒有失敗、沒有停止的情況時，正片最後會開始播。公平性假設：分段的送達是 WF。 | TLC 的 temporal property 檢查通過。 | FORMAL-ADS |
+| REQ-FML-036 | 廣告期間的跳轉 action（拖曳進度條、左右鍵、數字鍵）不改播放位置（REQ-YT-081，使用者要求（lead 確認，`wt/lead-build/reply-formal-req.md`））。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 
 ## 5. 播放器（FORMAL-PLAYER）
 
@@ -80,10 +81,10 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-FML-040 | 續載：沒有 token 時不送下一頁。同一個 token 不送 2 次。卡片的續載只用卡片的 token，不用標籤的 token（REQ-YT-046、062、130）。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
+| REQ-FML-040 | 續載：沒有 token 時不送下一頁。同一個 token 不送 2 次。卡片的續載只用卡片的 token，不用標籤的 token（REQ-YT-046、062、130）。另外 2 點（使用者要求，DEF-YT-HOME-MORE（lead 確認，`wt/lead-build/reply-formal-req.md`））：(a)「沒有更多影片」的提示只在沒有卡片的 token 時顯示。有卡片的 token 時不顯示。(b) 不漏頁，不重複：每 1 頁的卡片只加 1 次，送出的頁照 token 的順序。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
 | REQ-FML-041 | 續播位置只來自服務的回應，沒有時從頭播（REQ-YT-093）。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
 | REQ-FML-042 | 視窗與全螢幕：YouTube 的播放開始時是一般狀態或記住的最大化，不是全螢幕（REQ-YT-120）。切換全螢幕 2 次後，回到原本的狀態與大小（REQ-PLAY-041、REQ-YT-121）。YouTube 播放中切全螢幕，不改播放畫面記住的狀態（REQ-YT-122）。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
-| REQ-FML-043 | `Esc` 與 `Q`：YouTube 播放時，`Esc` 不結束播放，只關選單或退出全螢幕（REQ-YT-121）。Netflix 與 Disney+ 的播放照 REQ-BRW-024。`Q` 在播放中回到開始播放前的畫面，在選片畫面結束 omniplay（REQ-UX-101 (d)）。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
+| REQ-FML-043 | `Esc` 與 `Q`：YouTube 播放時，`Esc` 不結束播放，只關選單或退出全螢幕（REQ-YT-121）。Netflix 與 Disney+ 的播放照 REQ-BRW-024。`Q` 在播放中回到開始播放前的畫面，在選片畫面結束 omniplay（REQ-UX-101 (d)）。選片畫面的輸入框有焦點時，`Q` 是打字，不結束（REQ-BRW-030）。YouTube 播放的 `Backspace` 結束播放，文字輸入框有焦點時是刪字（REQ-YT-121）（lead 確認，`wt/lead-build/reply-formal-req.md`）。 | TLC 的 invariant 檢查通過。 | FORMAL-PLAYER |
 | REQ-FML-044 | Netflix 租約：播放只在持有租約時進行。結束播放時，先釋放 license，再回到畫面（REQ-BRW-024）。播放結束後租約最後會歸還（liveness，公平性假設寫在說明檔）。 | TLC 的 invariant 與 temporal property 檢查通過。 | FORMAL-PLAYER |
 
 ## 決定紀錄

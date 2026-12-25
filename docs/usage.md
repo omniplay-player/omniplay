@@ -160,6 +160,7 @@ usage: omniplay [command]
   test-subs [lang]  Sintel WebVTT: parse and print cues
   test-subs-render <file|lang> [--at secs] [--from secs]  draw subtitles in a window
   test-video [secs]  Sintel 1080p: CDM decode -> wgpu window
+  yt-play <video id> [secs] [--max-height <px>]  YouTube: helper, player request, format choice (prints the chosen formats; playback comes with Y-PLAY-SABR)
 ```
 
 - `omniplay` 不加指令時，開啟瀏覽視窗，和 `omniplay browse` 相同。第 1 個參數是 `-` 開頭時（例如 `--fake <dir>`），參數都交給 `browse`。
@@ -355,6 +356,32 @@ token 的位置：
 - 用舊版帶入的登入照舊換新。要改用新的換新方式，重新執行 1 次 `--from-browser`。
 - 測試換新時，設 `OMNIPLAY_DISNEY_TEST_EXPIRES_IN=<秒>`。程式收到的 access token 最多只算這麼多秒。只用在測試。
 
+### 2.2 YouTube
+
+`omniplay login youtube` 用瀏覽器的 cookie 登入（REQ-YT-025）。你把已登入的 YouTube 分頁送出的 `Cookie` 請求標頭貼給程式。
+
+步驟：
+
+1. 在瀏覽器登入 YouTube。
+2. 開發人員工具的 Network 頁，點任一個 `youtube.com` 的請求，複製 request header 的 `Cookie` 整行。
+3. 執行 `omniplay login youtube`，貼上，按 Enter。輸入時不顯示字元。
+
+結果：
+
+- 程式把 cookie 存到 `$XDG_CONFIG_HOME/omniplay/youtube/cookies`，沒設 `XDG_CONFIG_HOME` 時是 `~/.config/omniplay/youtube/cookies`。目錄權限是 700，檔案權限是 600。
+- 程式先寫暫存檔再 `rename`，寫入失敗時不留下半個檔案。
+- stderr 只印 cookie 的名稱與數量，不印值。
+- 輸入可以有開頭的 `Cookie:`，程式會去掉。
+
+檢查：輸入要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
+
+注意：
+
+- 程式不從命令列參數或環境變數接受 cookie。
+- cookie 的值不可截圖，也不可貼到終端機以外的地方。
+
+登出：`omniplay logout youtube` 刪除 cookie 檔。沒有檔案時也正常結束，結束碼是 0。
+
 ## 3. 播放
 
 指令：
@@ -511,6 +538,49 @@ log 的紀錄（不寫網址、license、影片資訊的內容，也不寫到期
 ```
 NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse
 ```
+
+### 3.5 YouTube：`omniplay yt-play`
+
+`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 取得 YouTube 影片的播放資料（Y-PLAY，REQ-YT-020、021、026、027、028）。
+
+目前（Y-PLAY-SABR 合併前）命令只做到選格式。它不播放，也不開視窗。
+
+前提：已執行 `omniplay login youtube`。
+
+步驟：
+
+1. 命令讀 cookie 檔。沒有 cookie 時，印 `還沒登入 YouTube，先執行 omniplay login youtube`，結束碼是 1，不送任何請求。
+2. 命令啟動輔助程序 `omniplay-ytbg` 1 次。輔助程序和 `omniplay` 放在同一個目錄。輔助程序只收到 cookie 與影片 id。找不到輔助程序時，印 `YouTube 元件沒有安裝`，結束碼是 1。
+3. 命令用輔助程序交回的 User-Agent 與 `INNERTUBE_CONTEXT`，送 `player` 請求。所有 YouTube 請求都用同一個 User-Agent。
+4. 命令選格式，印 2 行，結束碼是 0：
+
+```
+video itag=299 height=1080 codec=avc1.64002a
+audio itag=140 codec=mp4a.40.2
+```
+
+格式的規則：
+
+- 影片只選 MP4 的 `avc1`，高度不超過 1080 的最高 1 個。`--max-height` 可以改上限。
+- 音訊只選 MP4 的 `mp4a.40.2`（AAC）。
+- 沒有這 2 種格式時，印 `這部影片沒有播放器支援的格式`，結束碼是 1。命令不改選 VP9、AV1 或 Opus。
+
+停止的情況，都印 1 行原因，結束碼是 1：
+
+| 情況 | 訊息 |
+|---|---|
+| `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
+| `adPlacements` 不是空的 | `這部影片有廣告，播放器還不支援廣告` |
+| 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
+| `base.js` 的 `n` 轉換失敗 | `服務協定改變` |
+
+有廣告的影片，命令不送 SABR 請求，也沒有略過廣告的路徑（REQ-YT-028）。
+
+檔案與 log：
+
+- `base.js` 存在 `$XDG_CACHE_HOME/omniplay/youtube/base-<版本>.js`，沒設 `XDG_CACHE_HOME` 時是 `~/.cache/omniplay/youtube/`。檔案不放進 repo。
+- log 印在 stderr，前綴是 `[youtube_play]`、`[youtube_bg]`。log 只有 cookie 的名稱與數量、token 的長度與 `ttl_s`。網址的簽章與查詢字串已遮蔽。
+- 輔助程序的 `--user-agent` 模式：`omniplay-ytbg --user-agent` 印引擎預設的 User-Agent 就結束。這個模式不連網路，不讀 stdin，不讀 cookie，不寫檔，不開視窗。它要有顯示（GTK 初始化）。
 
 ## 4. 瀏覽
 
@@ -847,7 +917,56 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 這一版的合併只改首頁的服務分區。節目、電影、我的清單與搜尋頁在 2 種模式相同。
+- 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
+
+### 4.9.2 合併模式的首頁
+
+合併模式的首頁把同類的排混成 1 排，不送新的請求。
+
+| 合併排 | Netflix 的排（`context`） | Disney+ 的排（`context`） |
+|---|---|---|
+| 繼續觀看 | `continueWatching` | `continueWatching` |
+| 熱門 | `trendingNow` | `featured` |
+| 新上架 | `newRelease` | `newMovies` |
+
+- 卡片 1:1 交錯，第 1 張是 Netflix。一邊用完後，接另一邊剩下的卡片。每張卡片左上角有服務名稱的純文字。
+- 「繼續觀看」是主打區之後的第 1 排。本機播放紀錄（`play_history.json`）中有的片排最前面，最近播的在前。其餘的片交錯。播放結束回到首頁時，這一排重新排序。
+- 其他排的順序和拆開模式相同，標題後面有服務名稱。
+- 一個服務有 2 排以上同一個 `context` 時，只有第 1 排合併。
+- 一個服務載入較慢時，合併排先只有另一個服務的卡片。載入後補進來，焦點留在原本的那張卡片。
+- 往右捲到最後時，程式向 2 個服務各要下一頁。新卡片接在最後，已顯示的卡片位置不變。
+- 切成拆開模式時，首頁和以前相同。
+- log：`[ui] merged row name=<排名> netflix=<張數> disney=<張數> local=<依紀錄排前面的張數> cards=<總張數>`。
+
+測試用的假資料：`browse --fake tests/fixtures/browse` 的 Disney+ 有「繼續觀看」排（4 張）。要試播放紀錄排序，在暫時的資料目錄放 `fake/play_history.json`，不要放進 `tests/fixtures`。
+
+### 4.9.3 合併模式的我的清單與搜尋
+
+合併模式、2 個服務都在時：
+
+- 「我的清單」頁是 1 排。Netflix 的我的片單與 Disney+ 的片單 1:1 交錯，第 1 張是 Netflix。卡片左上角有服務名稱。開頁時向 2 個服務各要 1 次。
+- 搜尋結果是 1 個結果格，2 個服務的結果 1:1 交錯。同一部片在 2 個服務都有時，各有 1 張卡片。
+- 一個服務搜尋失敗時，結果格上方有 1 行失敗提示，格內只有另一個服務的結果。
+- 一個服務較慢時，先顯示另一個服務的結果。慢的服務到了以後，已顯示的卡片位置不變，新卡片接在最後。
+- 2 頁上方都有篩選「全部｜Netflix｜Disney+」。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
+- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
+- 篩選用鍵盤操作：我的清單頁在第 1 排按 `↑`，搜尋頁在文字欄按 `↓`。`←` `→` 選項目，`Enter` 套用。也可以用滑鼠點。
+- 只有 1 個服務時沒有篩選。拆開模式的這 2 頁和以前相同（我的清單頁用服務切換，搜尋結果依服務分組）。
+- 切換模式時，我的清單頁的狀態丟掉，再開頁面時重新載入。切換當下不送請求。
+- log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
+
+測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
+
+### 4.9.4 合併模式的節目與電影頁
+
+設計見 `docs/design/UX-MERGED-PAGES.md`。
+
+- 沒有服務分區，沒有分頁列，沒有服務切換。
+- 排的順序：Netflix 第 1 排、Disney+ 第 1 個分頁、Netflix 第 2 排、Disney+ 第 2 個分頁……。一邊用完後，接另一邊剩下的排。
+- 每個 Disney+ 分頁是 1 排，排名稱是分頁名稱。每排的標題後面有服務名稱。
+- Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
+- 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
+- 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
 
 ### 4.10 登入失效與重新登入
 
@@ -2166,3 +2285,25 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
+
+## 視窗狀態記憶
+
+選片畫面與播放畫面各自記住視窗狀態，下次開啟時還原（REQ-UX-096 到 098）。狀態存在 `settings.json` 的 `window` 欄位，其他欄位不變：
+
+```json
+{"window": {"browse": {"state": "normal", "w": 1280, "h": 720, "x": 100, "y": 80},
+            "player": {"state": "fullscreen", "w": 1280, "h": 720}}}
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `window.browse`、`window.player` | 選片畫面與播放畫面各 1 組。`player` 在使用者第 1 次改播放畫面的視窗後才出現。沒有 `player` 時，播放畫面沿用開始前的狀態。 |
+| `state` | `normal`、`maximized` 或 `fullscreen`。最小化不記，保留最小化前的值。 |
+| `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
+| `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
+
+- 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
+- 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
+- 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。
+- 設了 `OMNIPLAY_WINDOW_SIZE` 時，用它的大小以一般狀態開啟，這次執行不寫入視窗狀態。
+- log：還原時印 `[ui] window restore screen=<browse 或 player> state=<...> size=<寬>x<高> pos=<x>,<y 或 -> source=<settings、default 或 env>`。寫入時印 `[ui] window save screen=... state=... size=... pos=...`。

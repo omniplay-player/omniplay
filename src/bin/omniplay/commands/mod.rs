@@ -16,6 +16,7 @@ mod test_seek;
 mod test_subs;
 mod test_subs_render;
 mod test_video;
+mod yt_play;
 
 type Run = fn(&[String]) -> Result<()>;
 
@@ -23,6 +24,7 @@ type Run = fn(&[String]) -> Result<()>;
 const USER: &[(&str, Run, &str)] = &[
     ("browse", browse::run, "[--fake <dir>]  browse window: home, details, seasons, search (same as no command)"),
     ("login", login::run, "<service> [--cdp <host:port> | --from-browser]  log in (services: netflix, disney; disney opens a browser window, --cdp: a running Chrome; --from-browser: paste the web refresh token)"),
+    ("logout", login::run_logout, "youtube  remove the YouTube login (cookie file)"),
     ("play", play::run, "<url|id>  play a title in the window (Netflix /watch/<id> or /title/<id> URL, or a Netflix id; Disney+ /browse/entity-<id> or /play/<id> URL, or entity-<id>)"),
 ];
 
@@ -39,6 +41,7 @@ const DEV: &[(&str, Run, &str)] = &[
     ("test-subs", test_subs::run, "[lang]  Sintel WebVTT: parse and print cues"),
     ("test-subs-render", test_subs_render::run, "<file|lang> [--at secs] [--from secs]  draw subtitles in a window"),
     ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),
+    ("yt-play", yt_play::run, "<video id> [secs] [--max-height <px>]  YouTube: helper, player request, format choice (prints the chosen formats; playback comes with Y-PLAY-SABR)"),
 ];
 
 /// Help text: user commands, then the development commands.
@@ -98,11 +101,11 @@ mod tests {
     fn help_has_two_parts() {
         let h = help();
         let (user, dev) = h.split_once("開發用").expect("development part");
-        for n in ["browse", "login", "play"] {
+        for n in ["browse", "login", "logout", "play"] {
             assert!(user.contains(&format!("  {n} ")), "{n}");
         }
         assert!(!user.contains("test-") && !user.contains("catalog"));
-        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || matches!(*n, "catalog" | "mfprobe")));
+        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || matches!(*n, "catalog" | "mfprobe" | "yt-play")));
         assert!(DEV.iter().all(|(n, _, _)| dev.contains(&format!("  {n} "))));
         // REQ-DSN-033: `omniplay login --help` lists `--from-browser`.
         assert!(user.contains("--from-browser"));

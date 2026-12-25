@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-mockup="UX-MOCKUP-YT">
+<head>
+<meta charset="utf-8">
+<title>UX-MOCKUP-YT 影片服務畫面示意稿（5 版）</title>
+<style>
+:root{--bg:#101214;--panel:#181b1e;--line:#2c3136;--tx:#e9ebec;--dim:#8f979d;--ac:#6fc3b2;--warn:#e0b04c;--card:#2a2f34}
+*{box-sizing:border-box}
+body{margin:0;background:#0a0b0c;color:var(--tx);font:15px/1.6 "Noto Sans CJK TC","Noto Sans TC",sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px 20px 90px}
+h1{font-size:24px;margin:0 0 6px}
+h2{font-size:20px;margin:44px 0 8px;padding-top:16px;border-top:1px solid var(--line)}
+h3{font-size:15px;margin:14px 0 6px;color:var(--dim);font-weight:500}
+p,li{max-width:84ch}
+.lead,.note{color:var(--dim)}
+.note{font-size:13px}
+.warn{border-left:3px solid var(--warn);padding:4px 10px;margin:10px 0;background:#1a1710;font-size:13px}
+code{background:#1c2024;padding:0 4px;border-radius:3px}
+/* tabs */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 0;position:sticky;top:0;background:#0a0b0c;padding:8px 0;z-index:5}
+.tabs button{background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:6px 14px;font:inherit;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ac);color:#08201b;border-color:var(--ac)}
+.tabs button:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
+.trade{border-left:3px solid var(--ac);padding:4px 12px;margin:8px 0 14px;background:#12201d}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+figure{margin:0}
+figcaption{font-size:12px;color:var(--dim);margin:0 0 4px}
+/* frame (mock UI) */
+.fr{background:var(--bg);border:1px solid var(--line);border-radius:8px;aspect-ratio:16/10;overflow:hidden;font-size:10px;line-height:1.3;position:relative;display:flex;flex-direction:column}
+.top{display:flex;gap:6px;align-items:center;background:#171a1d;padding:4px 8px;flex:0 0 auto}
+.top .lg{font-weight:600;margin-right:4px}
+.chip{padding:1px 8px;border:1px solid #444b52;border-radius:99px;white-space:nowrap}
+.chip.on{background:#d8dcdf;color:#101214;border-color:#d8dcdf}
+.chip.yt{outline:1px dashed var(--ac);outline-offset:1px}
+.sbox{margin-left:auto;border:1px solid #444b52;border-radius:4px;padding:1px 10px;color:var(--dim);min-width:90px}
+.body{flex:1;min-height:0;padding:8px;overflow:hidden;position:relative}
+.t{background:linear-gradient(135deg,#3a4147,#5a646b);border-radius:3px;position:relative;aspect-ratio:16/9}
+.t.h2{background:linear-gradient(135deg,#34413f,#566a66)}
+.t.h3{background:linear-gradient(135deg,#413c34,#6a6256)}
+.t.h4{background:linear-gradient(135deg,#3a3a4a,#5d5d78)}
+.t .len{position:absolute;right:2px;bottom:2px;background:#000b;padding:0 3px;border-radius:2px;font-size:8px}
+.t .pg{position:absolute;left:0;right:0;bottom:0;height:2px;background:#0006}.t .pg i{display:block;height:100%;background:#ddd}
+.ct{font-size:10px;margin-top:3px}
+.cs{font-size:9px;color:var(--dim)}
+.rowh{font-size:11px;margin:2px 0 4px;font-weight:600}
+.cards{display:flex;gap:6px;margin-bottom:8px}
+.cards>div{flex:1 1 0;min-width:0}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.split{display:flex;gap:8px;height:100%}
+.side{flex:0 0 28%;min-width:0;overflow:hidden}
+.main{flex:1;min-width:0;overflow:hidden}
+.rail{flex:0 0 14%;border-right:1px solid var(--line);padding-right:6px;color:var(--dim)}
+.rail b{display:block;color:var(--tx);font-weight:400;padding:2px 0}
+.li{display:flex;gap:6px;margin-bottom:6px}.li .t{flex:0 0 38%}.li>div:last-child{min-width:0}
+.av{width:22px;height:22px;border-radius:50%;background:#56616a;flex:0 0 auto}
+.tabrow{display:flex;gap:10px;border-bottom:1px solid var(--line);margin-bottom:5px}
+.tabrow span{padding:1px 0;color:var(--dim)}.tabrow .on{color:var(--tx);border-bottom:2px solid var(--ac)}
+.pl{background:linear-gradient(135deg,#202428,#101214);position:relative;border-radius:3px;aspect-ratio:16/9;overflow:hidden}
+.pl .ctl{position:absolute;left:0;right:0;bottom:0;height:12px;background:#000a;display:flex;align-items:center;gap:6px;padding:0 6px;font-size:8px}
+.pl .bar{flex:1;height:2px;background:#555}.pl .bar i{display:block;height:100%;background:#ddd}
+.pl .bar.ad i{background:var(--warn)}
+.pl .tt{position:absolute;left:6px;top:5px;font-size:9px;color:#fff9}
+.adb{position:absolute;left:6px;top:6px;background:var(--warn);color:#201800;padding:0 6px;border-radius:2px;font-weight:600;font-size:9px}
+.adc{position:absolute;left:6px;bottom:18px;font-size:9px;background:#000a;padding:0 5px;border-radius:2px}
+.skip{position:absolute;right:6px;bottom:18px;padding:2px 9px;border:1px solid #fff9;background:#000b;border-radius:3px;font-size:9px}
+.skip.wait{color:#ffffffa0;border-style:dashed}
+.skip.go{background:#eee;color:#111;border-color:#eee;font-weight:600}
+.chap{display:flex;gap:4px;margin:4px 0;flex-wrap:wrap}.chap span{border:1px solid #444b52;border-radius:3px;padding:0 5px}
+.cm{border:1px dashed #565e65;color:var(--dim);padding:2px 6px;border-radius:3px;margin-top:3px;display:inline-block}
+.focus{outline:3px solid var(--ac);outline-offset:2px}
+.hint{position:absolute;left:0;right:0;bottom:0;background:#171a1d;color:var(--dim);padding:3px 10px;display:flex;gap:14px;font-size:9px}
+.kb{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}.kb span{background:var(--card);text-align:center;padding:2px 0;border-radius:2px;font-size:10px}
+.mini{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
+.mini .fr{flex:1 1 300px;aspect-ratio:auto;min-height:92px}
+/* form */
+.decide{margin-top:48px;border-top:2px solid #555;padding-top:16px}
+.decide fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 16px;padding:10px 14px}
+.decide legend{font-weight:600;padding:0 6px}
+.decide label{display:block;margin:3px 0}
+.decide textarea{width:100%;background:#14171a;color:var(--tx);border:1px solid #444;border-radius:5px;margin-top:6px;padding:6px;font:inherit}
+.decide button{background:#ddd;color:#111;border:0;padding:8px 22px;border-radius:5px;font-size:15px;cursor:pointer}
+.dz-s{margin-left:12px;color:var(--dim)}
+.dz-fb{white-space:pre-wrap;background:#14171a;padding:10px;border-radius:5px}
+@media(prefers-reduced-motion:no-preference){.tabs button{transition:background .15s}}
+</style>
+</head>
+<body>
+<main>
+<h1>影片服務畫面示意稿：5 個版本</h1>
+<p class="lead">UX-MOCKUP-YT，issue #699，design-314。只有示意稿，不改程式。上方切換 5 個版本，每版畫 5 種畫面（廣告畫面分「略過前」「略過後」2 格）。最後選 1 個版本，或每區各選一版混用。</p>
+<div class="warn">縮圖是色塊，標題與頻道名是自編的假資料。沒有 YouTube 的標誌、品牌配色與專用字型。服務名稱只用純文字。畫面內「YouTube」的位置是示意，實際名稱與入口以使用者的選擇為準。</div>
+
+<h2>先看：和合併模式（決定 188）的關係</h2>
+<p>合併模式把 Netflix 與 Disney+ 的內容混在同一排或同一格。YouTube 的內容性質不同：影片很多、沒有「片單」概念、有訂閱與頻道。下面 3 種放法和 5 個版本版面無關，單獨選。</p>
+<div class="mini">
+<figure style="flex:1 1 300px"><figcaption>M1　第 3 個篩選鈕（合併模式內）</figcaption>
+<div class="fr"><div class="top"><span class="lg">OmniPlay</span><span class="chip">拆開</span><span class="chip on">合併</span><span class="sbox">搜尋</span></div>
+<div class="body"><div style="display:flex;gap:4px;margin-bottom:6px"><span class="chip on">全部</span><span class="chip">Netflix</span><span class="chip">Disney+</span><span class="chip yt">YouTube</span></div>
+<div class="rowh">全部：只混 Netflix 與 Disney+ 的排；YouTube 的影片只在選了「YouTube」後出現</div>
+<div class="cards"><div><div class="t"></div></div><div><div class="t h2"></div></div><div><div class="t h3"></div></div><div><div class="t"></div></div></div></div></div></figure>
+<figure style="flex:1 1 300px"><figcaption>M2　獨立分頁（合併、拆開都在）</figcaption>
+<div class="fr"><div class="top"><span class="lg">OmniPlay</span><span class="chip">片庫</span><span class="chip yt on">YouTube</span><span class="chip">設定</span><span class="sbox">搜尋</span></div>
+<div class="body"><div class="rowh">YouTube 分頁有自己的導覽：首頁｜訂閱｜播放清單</div>
+<div class="cards"><div><div class="t"></div></div><div><div class="t h3"></div></div><div><div class="t h2"></div></div><div><div class="t h4"></div></div></div></div></div></figure>
+<figure style="flex:1 1 300px"><figcaption>M3　全部混合（YouTube 算第 3 個服務）</figcaption>
+<div class="fr"><div class="top"><span class="lg">OmniPlay</span><span class="chip on">合併</span><span class="sbox">搜尋</span></div>
+<div class="body"><div class="rowh">繼續觀看（3 個服務 1:1 交錯，來源標示純文字）</div>
+<div class="cards"><div><div class="t"></div><div class="cs">Netflix</div></div><div><div class="t h3"></div><div class="cs">YouTube</div></div><div><div class="t h2"></div><div class="cs">Disney+</div></div><div><div class="t h4"></div><div class="cs">YouTube</div></div></div></div></div></figure>
+</div>
+<p class="note">取捨：M1 改動最小，YouTube 的影片不會淹沒片庫。M2 讓 YouTube 有完整導覽（訂閱、播放清單），代價是多 1 個入口。M3 最一致，但 YouTube 影片量大，片庫排會被稀釋，且搜尋要多等 1 個服務（REQ-MSV-011 的失敗提示照用）。</p>
+
+<h2>5 個版本</h2>
+<div class="tabs" role="tablist" id="tabs"></div>
+<div id="panels"></div>
+
+<div class="note" style="margin-top:20px"><b>廣告畫面共通規則（決定 84 L1）：</b>廣告標示與「第 n 則，共 m 則」、剩餘秒數永遠顯示。「略過」按鈕只在服務允許的時間後出現，之前顯示「n 秒後可略過」的灰色虛線框。不可略過的廣告沒有按鈕，只有倒數。沒有「跳過全部廣告」。廣告期間隱藏章節與留言。</div>
+
+<form class="decide" data-mockup="UX-MOCKUP-YT">
+<h3>請確認（每項都有備註格）</h3>
+
+<fieldset data-decision="version" data-type="single" data-required="true">
+ <legend>1. 整體版本</legend>
+ <label><input type="radio" name="version" value="V1"> 版本 1　Netflix 式橫列</label>
+ <label><input type="radio" name="version" value="V2"> 版本 2　網頁式格狀</label>
+ <label><input type="radio" name="version" value="V3"> 版本 3　劇院式（大播放器加側欄）</label>
+ <label><input type="radio" name="version" value="V4"> 版本 4　電視 10 呎介面</label>
+ <label><input type="radio" name="version" value="V5"> 版本 5　極簡清單</label>
+ <label><input type="radio" name="version" value="mix"> 每區各選（填下面 2～6 項）</label>
+ <textarea data-note="version" rows="2" placeholder="備註（選填）"></textarea>
+</fieldset>
+
+<fieldset data-decision="mix_home" data-type="single">
+ <legend>2. 混用：首頁或推薦</legend>
+ <label><input type="radio" name="mix_home" value="V1"> 版本 1</label>
+ <label><input type="radio" name="mix_home" value="V2"> 版本 2</label>
+ <label><input type="radio" name="mix_home" value="V3"> 版本 3</label>
+ <label><input type="radio" name="mix_home" value="V4"> 版本 4</label>
+ <label><input type="radio" name="mix_home" value="V5"> 版本 5</label>
+ <textarea data-note="mix_home" rows="1" placeholder="備註（選填）"></textarea>
+</fieldset>
+<fieldset data-decision="mix_search" data-type="single">
+ <legend>3. 混用：搜尋結果</legend>
+ <label><input type="radio" name="mix_search" value="V1"> 版本 1</label>
+ <label><input type="radio" name="mix_search" value="V2"> 版本 2</label>
+ <label><input type="radio" name="mix_search" value="V3"> 版本 3</label>
+ <label><input type="radio" name="mix_search" value="V4"> 版本 4</label>
+ <label><input type="radio" name="mix_search" value="V5"> 版本 5</label>
+ <textarea data-note="mix_search" rows="1" placeholder="備註（選填）"></textarea>
+</fieldset>
+<fieldset data-decision="mix_watch" data-type="single">
+ <legend>4. 混用：影片詳情與播放頁</legend>
+ <label><input type="radio" name="mix_watch" value="V1"> 版本 1</label>
+ <label><input type="radio" name="mix_watch" value="V2"> 版本 2</label>
+ <label><input type="radio" name="mix_watch" value="V3"> 版本 3</label>
+ <label><input type="radio" name="mix_watch" value="V4"> 版本 4</label>
+ <label><input type="radio" name="mix_watch" value="V5"> 版本 5</label>
+ <textarea data-note="mix_watch" rows="1" placeholder="備註（選填）"></textarea>
+</fieldset>
+<fieldset data-decision="mix_subs" data-type="single">
+ <legend>5. 混用：訂閱與播放清單</legend>
+ <label><input type="radio" name="mix_subs" value="V1"> 版本 1</label>
+ <label><input type="radio" name="mix_subs" value="V2"> 版本 2</label>
+ <label><input type="radio" name="mix_subs" value="V3"> 版本 3</label>
+ <label><input type="radio" name="mix_subs" value="V4"> 版本 4</label>
+ <label><input type="radio" name="mix_subs" value="V5"> 版本 5</label>
+ <textarea data-note="mix_subs" rows="1" placeholder="備註（選填）"></textarea>
+</fieldset>
+<fieldset data-decision="mix_ad" data-type="single">
+ <legend>6. 混用：廣告播放畫面</legend>
+ <label><input type="radio" name="mix_ad" value="V1"> 版本 1</label>
+ <label><input type="radio" name="mix_ad" value="V2"> 版本 2</label>
+ <label><input type="radio" name="mix_ad" value="V3"> 版本 3</label>
+ <label><input type="radio" name="mix_ad" value="V4"> 版本 4</label>
+ <label><input type="radio" name="mix_ad" value="V5"> 版本 5</label>
+ <textarea data-note="mix_ad" rows="1" placeholder="備註（選填）"></textarea>
+</fieldset>
+
+<fieldset data-decision="merge" data-type="single" data-required="true">
+ <legend>7. 和合併模式的關係</legend>
+ <label><input type="radio" name="merge" value="M1"> M1　第 3 個篩選鈕</label>
+ <label><input type="radio" name="merge" value="M2"> M2　獨立分頁</label>
+ <label><input type="radio" name="merge" value="M3"> M3　全部混合</label>
+ <label><input type="radio" name="merge" value="alt"> 改成…（寫在備註）</label>
+ <textarea data-note="merge" rows="2" placeholder="備註（選填）"></textarea>
+</fieldset>
+
+<fieldset data-decision="extras" data-type="multi" data-default="chapters">
+ <legend>8. 播放頁顯示哪些（可複選）</legend>
+ <label><input type="checkbox" name="extras" value="chapters"> 章節（影片有章節時）</label>
+ <label><input type="checkbox" name="extras" value="comments"> 留言（預設收合，點開才載入）</label>
+ <label><input type="checkbox" name="extras" value="related"> 推薦的其他影片</label>
+ <label><input type="checkbox" name="extras" value="desc"> 影片說明文字</label>
+ <textarea data-note="extras" rows="2" placeholder="備註（選填）"></textarea>
+</fieldset>
+
+<fieldset data-decision="other" data-type="note">
+ <legend>其他意見</legend>
+ <textarea data-note="other" rows="3"></textarea>
+</fieldset>
+<div class="dz-b"><button type="submit">送出</button><span class="dz-s" role="status"></span></div>
+<pre class="dz-fb" hidden></pre>
+</form>
+</main>
+
+<script>
+(function(){
+var H=['','h2','h3','h4'];
+function th(i,len,pg){return '<div class="t '+H[i%4]+'">'+(len?'<span class="len">'+len+'</span>':'')+(pg?'<div class="pg"><i style="width:'+pg+'%"></i></div>':'')+'</div>'}
+var V=[['Sintel 預告片','山丘頻道','12 萬次 · 3 天前','3:21'],['慢速鏡頭的練習','木工筆記','4.1 萬次 · 1 週前','18:07'],['河谷四季縮時','遠景工作室','88 萬次 · 2 年前','9:45'],['三分鐘學會發酵','廚房實驗室','27 萬次 · 5 個月前','3:02'],['舊站台的聲音','環境錄音室','6 千次 · 昨天','42:10'],['手繪動畫幕後','小火花動畫','15 萬次 · 2 週前','11:33'],['夜間公車路線','城市散步','3.3 萬次 · 4 天前','27:50'],['Big Buck Bunny','開源動畫','210 萬次 · 4 年前','9:56']];
+function c(i,opt){opt=opt||{};var v=V[i%8];return '<div'+(opt.focus?' class="focus"':'')+'>'+th(i,v[3],opt.pg)+'<div class="ct">'+v[0]+'</div><div class="cs">'+v[1]+(opt.nometa?'':' · '+v[2])+'</div></div>'}
+function li(i,desc){var v=V[i%8];return '<div class="li">'+th(i,v[3])+'<div><div class="ct">'+v[0]+'</div><div class="cs">'+v[1]+'<br>'+v[2]+'</div>'+(desc?'<div class="cs">'+desc+'</div>':'')+'</div></div>'}
+function top(sel){var s='';['全部','Netflix','Disney+','YouTube'].forEach(function(n){s+='<span class="chip'+(n===sel?' on yt':'')+'">'+n+'</span>'});return '<div class="top"><span class="lg">OmniPlay</span>'+s+'<span class="sbox">搜尋</span></div>'}
+function fr(cap,inner,ext){return '<figure><figcaption>'+cap+'</figcaption><div class="fr">'+top('YouTube')+'<div class="body">'+inner+'</div>'+(ext||'')+'</div></figure>'}
+function player(mode,title){ /* mode: play | adwait | adgo */
+ var ad=mode!=='play';
+ return '<div class="pl">'+(ad?'<span class="adb">廣告</span><span class="adc">第 1 則，共 2 則 · 剩 12 秒</span>'+(mode==='adwait'?'<span class="skip wait">5 秒後可略過</span>':'<span class="skip go">略過廣告 ›</span>'):'<span class="tt">'+(title||'')+'</span>')+'<div class="ctl">'+(ad?'':'▶ ')+'<span class="bar'+(ad?' ad':'')+'"><i style="width:'+(ad?'55':'30')+'%"></i></span>'+(ad?'0:08 / 0:20':'1:02 / 3:21')+'</div></div>'}
+var CH='<div class="chap"><span>0:00 開場</span><span class="on">0:45 打鬥</span><span>2:10 結尾</span></div>';
+var CM='<span class="cm">留言 1,284 · 點開載入</span>';
+
+/* ---------- V1 Netflix rows ---------- */
+function v1(){
+ var rows=function(n,names){return names.map(function(t,k){var s='';for(var j=0;j<n;j++)s+=c(k*3+j,{nometa:1});return '<div class="rowh">'+t+'</div><div class="cards">'+s+'</div>'}).join('')};
+ return [
+ fr('首頁','<div class="split" style="flex-direction:column;gap:0"><div style="height:34px;background:linear-gradient(90deg,#2a3236,#3d4a50);border-radius:3px;margin-bottom:6px;padding:4px 8px"><b style="font-size:12px">Sintel 預告片</b><div class="cs">繼續觀看 · 剩 1:40　[ 播放 ] [ 詳情 ]</div></div>'+rows(5,['繼續觀看','你的訂閱的新影片','熱門'])+'</div>'),
+ fr('搜尋結果','<div class="sbox" style="margin:0 0 6px;max-width:50%">sintel</div><div class="rowh">YouTube 的結果</div><div class="g4">'+c(0)+c(5)+c(7)+c(2)+c(1)+c(3)+c(4)+c(6)+'</div>'),
+ fr('影片詳情與播放頁（章節顯示，留言收合）','<div style="width:68%">'+player('play','Sintel 預告片')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b></div><div class="cs">山丘頻道 · 12 萬次　[ 訂閱 ] [ 加入清單 ]</div>'+CH+CM+'</div><div class="rowh" style="margin-top:6px">推薦的其他影片</div><div class="cards" style="position:absolute;left:8px;right:8px;bottom:6px;margin:0">'+c(1,{nometa:1})+c(2,{nometa:1})+c(3,{nometa:1})+c(4,{nometa:1})+c(5,{nometa:1})+'</div>'),
+ fr('訂閱與播放清單','<div class="rowh">訂閱的頻道</div><div class="cards" style="gap:12px"><div><div class="av"></div><div class="cs">山丘頻道</div></div><div><div class="av"></div><div class="cs">木工筆記</div></div><div><div class="av"></div><div class="cs">遠景工作室</div></div><div><div class="av"></div><div class="cs">小火花動畫</div></div><div><div class="av"></div><div class="cs">城市散步</div></div></div><div class="rowh">訂閱的最新影片</div><div class="cards">'+c(0,{nometa:1})+c(1,{nometa:1})+c(5,{nometa:1})+c(6,{nometa:1})+c(3,{nometa:1})+'</div><div class="rowh">播放清單：稍後觀看（12）　小動畫精選（7）</div><div class="cards">'+c(7,{nometa:1})+c(2,{nometa:1})+c(4,{nometa:1})+c(1,{nometa:1})+'</div>'),
+ fr('廣告：略過前','<div style="width:80%;margin:0 auto">'+player('adwait')+'<div class="cs" style="margin-top:4px">廣告期間不顯示章節、留言與推薦。</div></div>'),
+ fr('廣告：略過後','<div style="width:80%;margin:0 auto">'+player('adgo')+'<div class="cs" style="margin-top:4px">按略過只略過這 1 則。下一則廣告照常顯示標示與倒數。</div></div>')];
+}
+/* ---------- V2 web grid ---------- */
+function v2(){
+ var rail='<div class="rail"><b>首頁</b><b>訂閱</b><b>播放清單</b><b>稍後觀看</b><b>紀錄</b></div>';
+ var chips='<div style="display:flex;gap:4px;margin-bottom:6px"><span class="chip on">全部</span><span class="chip">音樂</span><span class="chip">動畫</span><span class="chip">縮時</span><span class="chip">最近上傳</span></div>';
+ return [
+ fr('首頁','<div class="split">'+rail+'<div class="main">'+chips+'<div class="g4">'+[0,1,2,3,4,5,6,7].map(function(i){return c(i)}).join('')+'</div></div></div>'),
+ fr('搜尋結果','<div class="split">'+rail+'<div class="main"><div class="sbox" style="margin:0 0 4px;max-width:50%">sintel</div><div class="chap"><span>影片</span><span>頻道</span><span>播放清單</span><span>本週</span></div>'+li(0,'一個女孩尋找她的龍……')+li(7,'開源動畫短片')+li(5,'手繪動畫的製作流程')+'</div></div>'),
+ fr('影片詳情與播放頁（章節在說明內，留言在下方）','<div class="split"><div class="main">'+player('play','Sintel 預告片')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b></div><div class="cs">山丘頻道　[ 訂閱 ] [ 加入清單 ]</div><div class="cs" style="margin:3px 0">說明：一個女孩尋找她的龍。章節：0:00 開場 · 0:45 打鬥 · 2:10 結尾</div>'+CM+'<div class="cs" style="margin-top:2px">▸ 留言 1,284（捲到這裡才載入）</div></div><div class="side" style="flex-basis:34%">'+li(1)+li(2)+li(3)+li(4)+'</div></div>'),
+ fr('訂閱與播放清單','<div class="split">'+rail+'<div class="main"><div style="display:flex;gap:10px;margin-bottom:6px"><div><div class="av"></div></div><div><div class="av"></div></div><div><div class="av"></div></div><div><div class="av"></div></div><div><div class="av"></div></div><span class="cs" style="align-self:center">全部 ›</span></div><div class="rowh">訂閱的最新影片</div><div class="g4">'+c(0)+c(1)+c(5)+c(6)+'</div><div class="rowh" style="margin-top:6px">播放清單</div><div class="g4">'+[7,2,4,3].map(function(i){return '<div>'+th(i,'7 部')+'<div class="ct">'+['小動畫精選','縮時合集','聲音','食物'][[7,2,4,3].indexOf(i)]+'</div></div>'}).join('')+'</div></div></div>'),
+ fr('廣告：略過前','<div class="split"><div class="main">'+player('adwait')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b>（廣告後開始）</div><div class="cs">廣告期間說明、留言收起。</div></div><div class="side" style="flex-basis:34%">'+li(1)+li(2)+li(3)+'</div></div>'),
+ fr('廣告：略過後','<div class="split"><div class="main">'+player('adgo')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b>（廣告後開始）</div></div><div class="side" style="flex-basis:34%">'+li(1)+li(2)+li(3)+'</div></div>')];
+}
+/* ---------- V3 theater ---------- */
+function v3(){
+ var side=function(tabs,inner){return '<div class="side" style="flex-basis:32%"><div class="tabrow">'+tabs+'</div>'+inner+'</div>'};
+ return [
+ fr('首頁（預覽自動播放，右側是佇列）','<div class="split"><div class="main">'+player('play','精選：山丘頻道')+'<div class="ct" style="margin-top:3px"><b>為你挑的：Sintel 預告片</b></div><div class="cs">按 Enter 全螢幕，↓ 看下一部</div></div>'+side('<span class="on">推薦</span><span>訂閱</span><span>清單</span>',li(1)+li(2)+li(3)+li(4))+'</div>'),
+ fr('搜尋結果（播放不中斷）','<div class="split"><div class="main">'+player('play','Sintel 預告片')+'<div class="cs" style="margin-top:3px">目前播放中，搜尋結果在側欄。</div></div>'+side('<span class="on">搜尋 sintel</span><span>推薦</span>',li(0)+li(7)+li(5)+li(2))+'</div>'),
+ fr('影片詳情與播放頁（章節、留言各一個分頁）','<div class="split"><div class="main">'+player('play','Sintel 預告片')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b></div><div class="cs">山丘頻道　[ 訂閱 ] [ 加入清單 ]</div></div>'+side('<span>推薦</span><span class="on">章節</span><span>留言</span>','<div class="li"><b>0:00</b>開場</div><div class="li"><b style="color:var(--ac)">0:45</b>打鬥（目前）</div><div class="li"><b>2:10</b>結尾</div><div class="cs">留言分頁：切過去才載入</div>')+'</div>'),
+ fr('訂閱與播放清單','<div class="split">'+side('<span>推薦</span><span class="on">訂閱</span><span>清單</span>','<div class="li"><div class="av"></div><div>山丘頻道 · 新</div></div><div class="li"><div class="av"></div><div>木工筆記</div></div><div class="li"><div class="av"></div><div>遠景工作室 · 新</div></div><div class="li"><div class="av"></div><div>小火花動畫</div></div>').replace('flex:0 0 28%','')+'<div class="main">'+player('play','山丘頻道 · 最新')+'<div class="rowh" style="margin-top:4px">清單：稍後觀看（12）· 小動畫精選（7）</div></div></div>'),
+ fr('廣告：略過前','<div class="split"><div class="main">'+player('adwait')+'</div>'+side('<span class="on">推薦</span>','<div class="cs">廣告期間側欄變暗，章節與留言分頁停用。</div>'+li(1)+li(2))+'</div>'),
+ fr('廣告：略過後','<div class="split"><div class="main">'+player('adgo')+'</div>'+side('<span class="on">推薦</span>','<div class="cs">側欄維持變暗。</div>'+li(1)+li(2))+'</div>')];
+}
+/* ---------- V4 10-foot ---------- */
+function v4(){
+ var big=function(a){return '<div class="g3" style="gap:14px">'+a.map(function(i,k){return '<div'+(k===0?' class="focus"':'')+' style="font-size:13px">'+th(i,V[i%8][3])+'<div style="font-size:13px;margin-top:4px">'+V[i%8][0]+'</div><div style="font-size:11px;color:var(--dim)">'+V[i%8][1]+'</div></div>'}).join('')+'</div>'};
+ var hint=function(t){return '<div class="hint">'+t+'</div>'};
+ return [
+ fr('首頁（1 排 3 張大卡，焦點框）','<div style="font-size:15px;margin-bottom:6px"><b>推薦</b>　<span style="color:var(--dim)">訂閱　播放清單　搜尋</span></div>'+big([0,1,2]),hint('◀ ▶ 移動　OK 播放　▲ 換排　返回 離開')),
+ fr('搜尋結果（左：螢幕鍵盤，右：結果）','<div class="split"><div style="flex:0 0 42%"><div class="sbox" style="font-size:14px;padding:4px 10px;margin:0 0 6px;max-width:100%">sintel</div><div class="kb">'+'abcdefghijklmnopqrstuvwxyz1234'.split('').slice(0,28).map(function(l){return '<span>'+l+'</span>'}).join('')+'</div></div><div class="main">'+[0,7,5].map(function(i,k){return '<div class="li'+(k===0?' focus':'')+'" style="font-size:12px">'+th(i,V[i][3])+'<div><div style="font-size:12px">'+V[i][0]+'</div><div class="cs" style="font-size:10px">'+V[i][1]+'</div></div></div>'}).join('')+'</div></div>',hint('OK 選字　▶ 到結果　返回 刪字')),
+ fr('影片詳情與播放頁（章節以按鈕表示，留言不顯示）','<div class="pl" style="height:62%;aspect-ratio:auto"><span class="tt" style="font-size:12px">Sintel 預告片 · 山丘頻道</span><div class="ctl" style="height:20px;font-size:11px">▶ <span class="bar"><i style="width:30%"></i></span>1:02 / 3:21　[ 章節 ]</div></div><div style="font-size:11px;margin:5px 0 3px">接下來</div><div class="g3" style="gap:8px">'+c(1,{nometa:1})+c(2,{nometa:1})+c(3,{nometa:1})+'</div>',hint('OK 暫停　▲ 章節　▼ 接下來　留言：電視版不顯示')),
+ fr('訂閱與播放清單','<div style="font-size:15px;margin-bottom:6px"><span style="color:var(--dim)">推薦</span>　<b>訂閱</b>　<span style="color:var(--dim)">播放清單</span></div><div class="g4" style="gap:12px;margin-bottom:8px">'+['山丘頻道','木工筆記','遠景工作室','小火花動畫'].map(function(n,k){return '<div style="text-align:center"'+(k===0?' class="focus"':'')+'><div class="av" style="width:44px;height:44px;margin:0 auto 3px"></div><div style="font-size:12px">'+n+'</div></div>'}).join('')+'</div><div class="g3" style="gap:12px">'+c(0,{nometa:1})+c(5,{nometa:1})+c(6,{nometa:1})+'</div>',hint('◀ ▶ 移動　OK 開啟　▼ 最新影片')),
+ fr('廣告：略過前','<div class="pl" style="height:100%;aspect-ratio:auto"><span class="adb" style="font-size:12px;padding:1px 10px">廣告</span><span class="adc" style="font-size:12px;bottom:34px">第 1 則，共 2 則 · 剩 12 秒</span><span class="skip wait" style="font-size:12px;bottom:34px;padding:4px 14px">5 秒後可略過</span><div class="ctl" style="height:20px"><span class="bar ad"><i style="width:55%"></i></span></div></div>',hint('廣告中　OK 無動作　返回 離開（廣告不計入觀看）')),
+ fr('廣告：略過後','<div class="pl" style="height:100%;aspect-ratio:auto"><span class="adb" style="font-size:12px;padding:1px 10px">廣告</span><span class="adc" style="font-size:12px;bottom:34px">第 1 則，共 2 則 · 剩 12 秒</span><span class="skip go focus" style="font-size:12px;bottom:34px;padding:4px 14px">略過廣告 ›</span><div class="ctl" style="height:20px"><span class="bar ad"><i style="width:55%"></i></span></div></div>',hint('OK 略過這 1 則'))];
+}
+/* ---------- V5 minimal list ---------- */
+function v5(){
+ var row=function(i,extra){var v=V[i%8];return '<div style="display:flex;gap:6px;padding:3px 0;border-bottom:1px solid var(--line)"><span style="flex:1;min-width:0">'+v[0]+' <span class="cs">'+v[1]+'</span></span><span class="cs">'+(extra||v[3])+'</span></div>'};
+ return [
+ fr('首頁（1 欄文字清單，無縮圖）','<div style="max-width:70%;margin:0 auto"><div class="rowh">推薦</div>'+[0,1,2,3,4,5,6,7].map(function(i){return row(i)}).join('')+'</div>'),
+ fr('搜尋結果','<div style="max-width:70%;margin:0 auto"><div class="sbox" style="margin:0 0 5px;max-width:100%">sintel</div>'+[0,7,5,2,1,3].map(function(i){return row(i,V[i][2].split(' · ')[0])}).join('')+'</div>'),
+ fr('影片詳情與播放頁（章節是文字清單，留言不顯示）','<div style="max-width:70%;margin:0 auto">'+player('play','Sintel 預告片').replace('class="pl"','class="pl" style="max-width:60%"')+'<div class="ct" style="margin-top:3px"><b>Sintel 預告片</b> <span class="cs">山丘頻道</span></div><div class="cs">章節　0:00 開場 · 0:45 打鬥 · 2:10 結尾</div><div class="rowh" style="margin-top:4px">接下來</div>'+row(1)+row(2)+'</div>'),
+ fr('訂閱與播放清單','<div class="split" style="max-width:80%;margin:0 auto"><div class="main"><div class="rowh">訂閱（新 3）</div>'+['山丘頻道 · 新 2','木工筆記','遠景工作室 · 新 1','小火花動畫','城市散步'].map(function(n){return '<div style="padding:2px 0;border-bottom:1px solid var(--line)">'+n+'</div>'}).join('')+'</div><div class="main"><div class="rowh">播放清單</div>'+['稍後觀看 · 12','小動畫精選 · 7','縮時合集 · 5','聲音 · 9'].map(function(n){return '<div style="padding:2px 0;border-bottom:1px solid var(--line)">'+n+'</div>'}).join('')+'</div></div>'),
+ fr('廣告：略過前','<div style="max-width:70%;margin:0 auto"><div class="cs" style="margin-bottom:3px;color:var(--warn)">廣告 1/2 · 剩 12 秒 · 5 秒後可略過</div>'+player('adwait').replace('<span class="adb">廣告</span>','').replace(/<span class="adc">.*?<\/span>/,'').replace(/<span class="skip wait">.*?<\/span>/,'')+'</div>'),
+ fr('廣告：略過後','<div style="max-width:70%;margin:0 auto"><div class="cs" style="margin-bottom:3px;color:var(--warn)">廣告 1/2 · 剩 12 秒　<b style="border:1px solid #eee;padding:0 6px;color:#eee">略過廣告 ›</b></div>'+player('adgo').replace('<span class="adb">廣告</span>','').replace(/<span class="adc">.*?<\/span>/,'').replace(/<span class="skip go">.*?<\/span>/,'')+'</div>')];
+}
+var defs=[
+ ['版本 1　Netflix 式橫列',v1,'沿用使用者已熟悉的橫列與捲動，改動最少；代價是 YouTube 影片量大，橫列只看得到每排前幾部，要找舊影片得靠搜尋。'],
+ ['版本 2　網頁式格狀',v2,'左側導覽加縮圖格，單頁資訊量最高、章節與留言自然在說明下方；代價是畫面最擠，滑鼠操作優先，遙控器與鍵盤的焦點移動較多步。'],
+ ['版本 3　劇院式',v3,'播放器永遠在左邊不中斷，瀏覽都在右側欄，適合連續看；代價是側欄窄，每次只看得到 4 到 5 部，首頁的探索感較弱。'],
+ ['版本 4　電視 10 呎',v4,'大字大卡加焦點框，只用方向鍵與確認鍵就能完成所有操作；代價是每屏只有 3 張卡，視窗模式下顯得空，留言與章節要刪或藏起來。'],
+ ['版本 5　極簡清單',v5,'純文字清單，載入最快、最省資源，也最不需要縮圖來源；代價是缺少縮圖，辨識影片全靠標題，視覺上最不像影音服務。']];
+var tabs=document.getElementById('tabs'),panels=document.getElementById('panels');
+defs.forEach(function(d,k){
+ var b=document.createElement('button');b.type='button';b.textContent=d[0];b.setAttribute('role','tab');b.id='tab'+k;
+ b.onclick=function(){sel(k)};tabs.appendChild(b);
+ var p=document.createElement('section');p.setAttribute('role','tabpanel');p.id='p'+k;p.hidden=true;
+ p.innerHTML='<h3 style="color:var(--tx);font-size:17px">'+d[0]+'</h3><div class="trade">取捨：'+d[2]+'</div><div class="grid">'+d[1]().join('')+'</div>';
+ panels.appendChild(p);
+});
+function sel(k){defs.forEach(function(_,j){document.getElementById('p'+j).hidden=j!==k;document.getElementById('tab'+j).setAttribute('aria-selected',j===k)})}
+sel(0);
+})();
+</script>
+<script src="_confirm.js"></script>
+</body>
+</html>

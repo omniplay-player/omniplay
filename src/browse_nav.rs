@@ -52,6 +52,11 @@ pub struct NavState {
     /// The service each page with a service switch showed last (UX-NAV-SVC-SWITCH, REQ-UX-091
     /// (3)). Kept for the run.
     pub(crate) chosen: HashMap<NavPage, ServiceId>,
+    /// The YouTube pages (`browse_youtube`, REQ-YT-060): the bar has the YouTube item while
+    /// this is there. None on Windows and in a `--fake` directory without `youtube-home.json`.
+    pub yt: Option<crate::browse_youtube::Yt>,
+    /// The YouTube pages are shown instead of the home view.
+    pub youtube_on: bool,
 }
 
 impl NavState {
@@ -74,7 +79,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), switch: None }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), switch: None, mix: Default::default() }
 }
 
 impl Model {
@@ -145,7 +150,10 @@ impl Model {
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
         // A page of 2 services or more shows one at a time (UX-NAV-SVC-SWITCH).
-        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2;
+        // In merged mode 我的清單 is one list of the services with a filter, not the switch
+        // (UX-MERGED-LIST): every service is asked for at once.
+        let merged_list = kind == NavPage::My && self.view_mode == crate::browse_settings::ViewMode::Merged;
+        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2 && !merged_list;
         let selected = if multi { self.switch_first(kind, &services) } else { services[0] };
         if first {
             let mut state = new_state(&services, now);
@@ -169,6 +177,8 @@ impl Model {
             let rows = self.home.rows.len();
             self.log(now, format!("page={} shown rows={rows}", kind.name()));
         }
+        // The merged pages (UX-MERGED-PAGES): all the services of the page, no switch.
+        self.switch_sync();
     }
 
     /// `Esc` (UX-NAV-BAR2, REQ-UX-060 (6)): close the 瀏覽 menu when it is open; else back from

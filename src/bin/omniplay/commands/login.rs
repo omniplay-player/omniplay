@@ -12,13 +12,14 @@ use anyhow::Result;
 use omniplay::{disney_auth, disney_login_browser};
 
 /// Services that have a login.
-const SERVICES: &[&str] = &["netflix", "disney"];
+const SERVICES: &[&str] = &["netflix", "disney", "youtube"];
 /// Exit code for no service or an unknown one.
 const USAGE_EXIT: i32 = 2;
 
 pub fn run(args: &[String]) -> Result<()> {
     match args {
         [s] if s == "netflix" => omniplay::netflix::login(),
+        [s] if s == "youtube" => youtube(omniplay::youtube_login::login()),
         [s] if s == "disney" => disney(disney_login_browser::login(None)),
         [s, o, addr] if s == "disney" && o == "--cdp" => disney(disney_login_browser::login(Some(addr))),
         [s, o] if s == "disney" && o == "--from-browser" => disney(disney_auth::login_from_browser()),
@@ -38,10 +39,30 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// `omniplay logout <service>`: only `youtube` (Y-LOGIN).
+pub fn run_logout(args: &[String]) -> Result<()> {
+    match args {
+        [s] if s == "youtube" => youtube(omniplay::youtube_login::logout()),
+        _ => {
+            eprintln!("usage: omniplay logout youtube");
+            std::process::exit(USAGE_EXIT);
+        }
+    }
+}
+
+/// YouTube result: the error on stderr, exit 1.
+fn youtube(r: Result<()>) -> Result<()> {
+    if let Err(e) = r {
+        eprintln!("{e:#}");
+        std::process::exit(if disney_auth::is_cancelled(&e) { disney_auth::CANCEL_EXIT } else { 1 });
+    }
+    Ok(())
+}
+
 /// Usage line: the services, then the Disney+ option (REQ-DSN-033).
 fn usage() -> String {
     format!(
-        "usage: omniplay login <service>; services: {}\n       omniplay login disney [--cdp <host:port>]  log in at a browser window (--cdp: use a Chrome that is already running)\n       omniplay login disney --from-browser  paste the web refreshToken value",
+        "usage: omniplay login <service>; services: {}\n       omniplay login disney [--cdp <host:port>]  log in at a browser window (--cdp: use a Chrome that is already running)\n       omniplay login disney --from-browser  paste the web refreshToken value\n       omniplay login youtube  paste the browser Cookie header (no echo)\n       omniplay logout youtube  remove the YouTube login",
         SERVICES.join(", ")
     )
 }
@@ -68,7 +89,7 @@ mod tests {
     #[test]
     fn usage_lists_from_browser() {
         let u = usage();
-        assert!(u.starts_with("usage: omniplay login <service>; services: netflix, disney\n"));
+        assert!(u.starts_with("usage: omniplay login <service>; services: netflix, disney, youtube\n"));
         assert!(u.contains("omniplay login disney --from-browser"));
         assert!(u.contains("omniplay login disney [--cdp <host:port>]"));
         assert!(!u.contains("password"));

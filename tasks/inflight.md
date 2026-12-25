@@ -84,6 +84,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | #756 | 已開 PR（head ce36b6b6），待 platform 審查；合併後 platform-merge 做 daemon-reload 與失敗通知測試 | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
 | 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | 已開 PR（head 322089c5）只含第 1 部分（解析、排程、回報、ad_break）；內文已改 Part of #737；lead 同意拆 PR，等 CI 後 review-3 審查（r757.md） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | w1A:p11X | swe-363 | Y-ADS-PLAY-2A | #758 | — | --resume 開發 2a（lead y-ads-play-2.md 第 1～4 節；基底 origin/Y-ADS-PLAY；2b 給 design，等 2a PASS） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | w1A:p11Y | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | — | 開發中（急，py 名額；只搬 windows.rs 的 monitors()，CI 驗；基底 origin/main） | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

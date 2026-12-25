@@ -23,7 +23,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | 已開工（Redo，swe-406 用 `--resume` 接續，lead `y-anon-redo.md`、`y-anon-obs-lead.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求；播放後首頁是提示時重讀 1 次。範圍在 #803 pm 留言。和第 99、135 列同檔，有衝突時後合併的一方解 | #803 | — |
+| 114 | Y-ANON | swe | — | Merged（Redo，7e56971b，PR #858）。等 qa 驗 Redo：沒有 cookie 檔不背景更新、不再送 `FEtrending`、播放後首頁是提示時重讀 1 次（REQ-YT-095 新版） | #803 | — |
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | 已開工（design-416，基底 origin/main）。先寫 design 文件，第 142 列照它的骨架樣式。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解。排在第 137、86、145 列之後（使用者決定 Y-ADS-PLAY 優先），空出的名額先給它們 | #860 | — |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 已開工（design-417，基底 origin/main）。和第 141 列同時做，骨架樣式照它的 design 文件。第 86 列 2b 還沒 ready（等 #855 新 head PASS），所以先派本列 | #861 | — |
@@ -377,3 +377,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead 決定 216，`y-ads-obs6.md`）：新增第 146 列 Y-ADS-OBS6（qa，高優先，已交 qa）。第 145 列 #864 等它與 2b PASS。
 2026-12-25 pm（platform-merge）：#857 DEF-NF-NO-LOGIN-EXIT 合併（c96be206）。
 2026-12-25 pm：第 142 列 #861 派 design-417（第 86 列 2b 還沒 ready）。
+2026-12-25 pm（platform-merge）：#858 Y-ANON Redo 合併（7e56971b），交 qa 驗收後判 Done 或 Redo。

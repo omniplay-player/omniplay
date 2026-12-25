@@ -1508,6 +1508,25 @@ mod tests {
         assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
     }
 
+    /// DEF-YT-SEARCH-IME: without an input method the keys come as `Text` events; they enter the
+    /// field too, then `Enter` sends the term.
+    #[test]
+    fn search_field_takes_text_events() {
+        use egui::{Event, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![], vec![Event::Text("a".into())], vec![Event::Text("b".into())]] {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        }
+        assert_eq!(y.query, "ab");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
+    }
+
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.
     #[test]
     fn search_asks_youtube_only() {

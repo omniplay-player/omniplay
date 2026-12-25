@@ -15,7 +15,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | 審查中（PR #844）。第 99、131 列和本列同檔，PASS 後從 `origin/Y-ANON` 開工 | #803 | — |
+| 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | PASS（PR #844 head d54a6fb5），等 platform-merge 合併。第 99、131、135 列和本列同檔 | #803 | — |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -32,7 +32,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 104 | TD-LOGIN-BROWSER | swe | — | Merged（f127d46c，PR #796）。Windows 的 Edge 實機在 queue-home 第 30 列 | #792 | — |
 | 108 | UX-ACCOUNT-HUB | design | — | Merged（5a22a33e，PR #834） | #819 | — |
 | 127 | TD-LOGIN-LASTOK | swe | `src/login_lastok.rs`（新）、`src/lib.rs`、`src/browse_accounts.rs`、`commands/browse.rs` 的 `NetflixLogin::connect`、`src/disney_catalog.rs`、Netflix 與 Disney+ 登入指令的檔 | 審查中（PR #845）。範圍是 Netflix 與 Disney+ | #835 | — |
-| 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`） | blocked（低優先）：等第 127 列 #835 合併與第 114 列 #803 PASS，從 `origin/Y-ANON` 開工 | #843 | 第 127 列合併、第 114 列 PASS |
+| 131 | TD-LOGIN-LASTOK-YT | swe | YouTube InnerTube 回應的處理（加 1 個 `record(YouTube)`） | blocked（低優先）：第 114 列已 PASS。等第 127 列 #835 合併，從 `origin/Y-ANON`（或已合併時的 `origin/main`）開工 | #843 | 第 127 列合併 |
 | 94 | Y-JSC-WORKER-LOG | swe | — | Merged（cf1729c2） | #777 | — |
 | 93 | TD-WATCHDOG-READY | py | — | Merged（380d3152） | #776 | — |
 | 109 | TD-PATROL-FOLLOWUP | py | — | Merged（25b45e6a，PR #800） | #789 | — |
@@ -44,12 +44,13 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工（`y-ads-obs3.md`）。第 130 列 Y-ADS-OBS3 已完成，等 lead 依它寫的修正任務合併、qa 重跑看到廣告的畫面後才開工 | #759 | 修正任務合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
-| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
+| 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：第 114 列已 PASS。和第 99 列同改 `youtube_catalog.rs`、`youtube_play.rs`，排在它之後，或它 PASS 後從它的分支開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830）。design 部分 PR #836 審查中 | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
-| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | blocked：#781 已合併（da5633fa）。和第 114 列同改 `browse_youtube.rs`、`youtube_play.rs`、`youtube_catalog.rs`：第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | 第 114 列 PASS |
+| 99 | Y-RESUME | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/youtube_play.rs` 的開始位置 | ready（cargo，從 `origin/Y-ANON` d54a6fb5 開工，決定 186）。PR 內文寫首頁與訂閱有沒有 `startTimeSeconds`：都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198）。第 119、135 列和本列同改 `youtube_play.rs`，排在本列之後 | #798 | — |
+| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_play.rs` 的 `prepare()`（檔案由 lead 確認） | blocked（一般優先，需 lead）：等 lead 在 #850 寫技術段落。和第 99 列同改 `youtube_play.rs`，排在它之後 | #850 | lead 技術段落、第 99 列 |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764，`merge:hold`（lead）：review PASS 後保留不合併，等 home 恢復 win-lead 實測。review 風險高。第 77 列等本列 PASS | #625 | #643 已合併 |
@@ -322,3 +323,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 133 列 #847 派 swe-409（py）。
 2026-12-25 pm（qa 676eff2e）：第 125 列 DSN-LOGIN-REFRESH qa PASS，判 Done。
 2026-12-25 pm（platform-merge face570d）：#832 DEF-YT-SEARCH-IME 合併（c9e0755a），等 lead 判定。TD-LINUX-PKG 驗收 3 已確認，判 Done。
+2026-12-25 pm（platform `platform-844-pm.md`）：PR #844 Y-ANON PASS。第 99 列 #798 改成 ready，從 `origin/Y-ANON` 開工。review 建議的後續開成第 135 列 TD-YT-PLAY-DEAD #850（需 lead）。

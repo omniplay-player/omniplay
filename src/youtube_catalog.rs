@@ -778,6 +778,7 @@ mod tests {
         HELPER_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(unix)]
     const CV: &str = "9.9.test";
 
     /// A fake helper: prints the `--client-info` line and counts its runs in `runs`.

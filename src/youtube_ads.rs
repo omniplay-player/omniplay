@@ -815,9 +815,14 @@ mod tests {
         }
     }
 
+    // One log per test: `log` is a plain `fn`, so each test that reads its log owns a static.
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     fn capture(l: &str) {
         LOG.lock().unwrap().push(l.to_string());
+    }
+    static LOG_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn capture_hosts(l: &str) {
+        LOG_HOSTS.lock().unwrap().push(l.to_string());
     }
 
     fn client() -> Client {
@@ -864,9 +869,9 @@ mod tests {
         }
         assert!(ping_headers(&c, "https://www.youtube.com/a").iter().any(|(k, _)| k == "Cookie"));
         // `http` is not sent at all; the log names the list and the host, no query.
-        LOG.lock().unwrap().clear();
+        LOG_HOSTS.lock().unwrap().clear();
         let http = Arc::new(Rec(Mutex::new(Vec::new()), false));
-        let s = PingSender::start(http.clone(), client(), capture);
+        let s = PingSender::start(http.clone(), client(), capture_hosts);
         s.send(vec![
             Fire { list: "startPings", url: "http://www.youtube.com/a?q=SECRETQ".into() },
             Fire { list: "startPings", url: "https://www.youtube.com/b".into() },
@@ -874,7 +879,7 @@ mod tests {
         s.finish();
         let rec = http.0.lock().unwrap().clone();
         assert_eq!(rec.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["https://www.youtube.com/b"]);
-        let log = LOG.lock().unwrap().join("\n");
+        let log = LOG_HOSTS.lock().unwrap().join("\n");
         assert!(log.contains("ad ping startPings skipped: not https host=www.youtube.com"), "{log}");
         assert!(!log.contains("SECRETQ"), "{log}");
     }

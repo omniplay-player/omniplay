@@ -109,8 +109,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-387 | TD-SABR-REQ-FIELDS | #807 | #808 | 已開 PR，待 platform 審查；驗收 4 的 python3 -I -m unittest 在 repo 跑不起來（-I 不含目前目錄，test_nflease 同），改用其他指令驗證並寫在 PR | e1b5f25b-3922-4e76-aedc-e2ed93d45099 |
 | 本機 | （已關） | swe-386 | DEF-YT-CATALOG-AUTH | #804 | #809 | 已開 PR，待 platform 審查（clippy 無警告、youtube_catalog 25 個過）；驗收 3、4 待 qa 用真實 cookie 跑 | c0ca6416-6928-40b3-977a-398b16e9d059 |
 | 本機 | （已關） | swe-388 | DEF-RELEASE-ARCH | #811 | #812 | 已開 PR，待 platform 審查（test_release 29 個過）；驗收 3 等 v0.20.2 出版確認 | a7d1edf3-ed8e-4f0e-84b2-672cdf3e0530 |
-| 本機 | （已關） | swe-389 | Y-AUTOPLAY-NEXT | #797 | #813 | 已開 PR，待 platform 審查；改了 Scope 外的 browse.rs、browse_youtube.rs、youtube_catalog.rs、fixture（已報 lead 決定）；清單欄位待 qa 實測 | 538d57d5-3d5c-4958-903f-c81821b7353e |
+| 本機 | （已關） | swe-389 | Y-AUTOPLAY-NEXT | #797 | #813 | 已開 PR，待 platform 審查；Scope 外的 browse.rs、browse_youtube.rs、youtube_catalog.rs、fixture 經 lead 接受（Scope 寫錯，見 #797）；欄位名稱與 qa 觀察相同 | 538d57d5-3d5c-4958-903f-c81821b7353e |
 | 本機 | w1A:p13Z | swe-390 | TD-AV1-NITS | #799 | — | 開工中（cargo，低優先，origin/main；合併前本機跑 regress） | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
+| 本機 | w1A:p130 | swe-391 | DOC-HOOKS-REFILL | #805 | — | 開工中（py，origin/main） | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

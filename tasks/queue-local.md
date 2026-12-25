@@ -7,7 +7,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | Done（qa PASS，`docs/qa/Y-ADS-REQ3B.md`）：UMP part 46 只在開 `f38` 時出現，每個回應都有，media 0 bytes。`viewport`、`f72` 正常播放。lead 依結果決定 f38、f72 怎麼送（第 151 列 #874、第 137 列 #854） | #884 | — |
-| 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | Redo（qa 驗收 5 FAIL，`docs/qa/Y-ADS-REQ4.md`，等 lead 決定做法）：200 次載入沒有廣告的 media header。廣告階段每個回應都是 part 46（`reload_player_response`），`media 0 bytes`，`none` 與 `viewport,f72` 相同，沒有欄位 38。預告 `real=2` 但只送 1 個廣告 `player` 請求（`ad1`），f16 只有 1 個 140。失敗時的畫面訊息是「無法開始下載影片。」加網路提示。qa 暫停出版。合併在 b340a2f6（PR #899） | #874 | 第 155 列合併（合併前） |
+| 179 | Y-ADS-RELOAD | swe | `src/youtube_play.rs`（`player` 請求與重取）、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_ads.rs`、失敗訊息那處 | ready（cargo，最優先，lead 決定 226）：只在 `OMNIPLAY_YT_ADS=1`。收到 part 46 時用欄位 1.1 的 token 重取 `player`（最多 2 次），換新的 SABR 網址與 config，從同一階段繼續；廣告階段失敗顯示 `ADS_MSG`。#924 只改測試的 `tmp`，不用等；#869 照舊 hold | #925 | — |
+| 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | Done（Redo 由第 179 列 Y-ADS-RELOAD #925 取代，lead 決定 226。qa 驗收 5 FAIL，`docs/qa/Y-ADS-REQ4.md`）：200 次載入沒有廣告的 media header。廣告階段每個回應都是 part 46（`reload_player_response`），`media 0 bytes`，`none` 與 `viewport,f72` 相同，沒有欄位 38。預告 `real=2` 但只送 1 個廣告 `player` 請求（`ad1`），f16 只有 1 個 140。失敗時的畫面訊息是「無法開始下載影片。」加網路提示。qa 暫停出版。合併在 b340a2f6（PR #899） | #874 | 第 155 列合併（合併前） |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
 | 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
@@ -531,3 +532,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（qa）：第 171 列 DEF-WINDOW-FS-SIZE #909 Done。
 2026-12-26 pm：第 178 列 #924 派給 swe-446，改進行中。
 2026-12-26 pm（qa）：第 151 列 Y-ADS-REQ4 #874 驗收 5 FAIL，改 Redo，等 lead。第 86 列 #869 的 `merge:hold` 不解除；第 152、168 列照舊等。qa 暫停出版。
+2026-12-26 pm（lead 決定 226）：新增第 179 列 Y-ADS-RELOAD #925（cargo，最優先，ready），取代第 151 列 #874 的 Redo。出版不等。

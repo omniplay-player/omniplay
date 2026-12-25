@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 147 | DEF-WATCHDOG-REBOOT | py | `tools/patrol.py`、`tools/test_patrol.py` | 已開工（swe-419，py，高優先，基底 origin/main，lead `def-watchdog-reboot.md`） | #868 | — |
+| 147 | DEF-WATCHDOG-REBOOT | py | — | Merged（306692cc，PR #870）。CI 的單元測試是驗收；下次重開機時確認 `REBOOT <btime> prompted=<n>` | #868 | — |
 | 137 | Y-ADS-REQ3 | swe | — | Redo（qa FAIL，`docs/qa/Y-ADS-REQ3.md`）。lead 決定 219：不接受正片的 298（等於跳過廣告）。先做第 149 列 Y-ADS-OBS7，lead 再定修法 | #854 | 第 149 列完成、lead 修法 |
 | 149 | Y-ADS-OBS7 | qa | — | 已交 qa（高優先，lead 決定 219，`y-ads-obs7.md`）。9337（少宣告照 OBS5 第 1 輪），`hSf_sSSortI`、`awUH8xkJlAw`、`LXb3EKWsInQ` 做到 1 部出現片頭廣告，每部最多 5 次。記錄：每個 `/youtubei/v1/player` 請求的 `videoId` 類別、時間、回應有沒有 `adaptiveFormats` 與 `serverAbrStreamingUrl`；廣告階段第 1 個 SABR 請求的 f16 和廣告回應格式比較；SABR 網址 SHA-256 前 8 碼的分類；media header；廣告前有沒有正片的分段。結果寫 `docs/qa/Y-ADS-OBS7.md`，在 #759 留言 | #759 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737 | #759 | — |
@@ -404,3 +404,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 135 列 #850 派 swe-420（cargo）。
 2026-12-25 pm（qa `docs/qa/Y-ADS-REQ3.md`）：第 137 列 Y-ADS-REQ3 FAIL，判 Redo。#846 的 f18、f19 符合。做法交 lead。2b（PR #869）與第 148 列建在本列上，lead 一起判斷。
 2026-12-25 pm（lead 決定 219）：不接受 298。新增第 149 列 Y-ADS-OBS7（qa）。第 86 列 PR #869 PASS 後 `merge:hold`，第 148 列 #871 `agent:hold`。v0.20.3 出版暫時達不到。
+2026-12-25 pm（platform-merge）：#870 DEF-WATCHDOG-REBOOT 合併（306692cc）。

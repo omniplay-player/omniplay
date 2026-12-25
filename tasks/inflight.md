@@ -96,7 +96,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-373 | Y-JSC-WORKER-LOG | #777 | #779 | 已開 PR（head ca959505），待 platform 審查 | 6c3a31f8-c2f2-49c4-80d3-c1b444910594 |
 | 本機 | （已關） | swe-374（`py`） | TD-WATCHDOG-READY | #776 | #778 | 已開 PR（head d29cb666），待 platform 審查 | b0ff78e1-8d99-4a87-b606-d273ea883574 |
 | 本機 | w1A:p12Y | swe-375（`py`） | DEF-RELEASE-YTBG | #783 | — | 開發中（急，最優先；合併後 v0.20.1；基底 origin/main） | 52b2bce5-b339-4b4a-a961-5ad7d1f5c5af |
-| 本機 | w1A:p135 | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | 擴大範圍（lead）：--resume 做驗收 6～10（lockupViewModel 解析等，見 #784） | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
+| 本機 | （已關） | swe-376 | DEF-YT-HOME-EMPTY | #784 | #790 | 擴大範圍已做（head af5ef77b，驗收 1～10 對照寫在 PR 內文），待 platform 審查 | f9e9c3e8-2787-4abd-8178-c7d9aae12674 |
 | 本機 | w1A:p137 | swe-377 | Y-FORMATS | #780 | #794 | 審查前退回（--resume，lead r794.md 的 3 個 FAIL 項目） | 67b55780-ec9d-4702-ac2e-34d7c113390a |
 | 本機 | （已關） | design-378（示意稿） | UX-MOCKUP-LOGIN | #786 | #788 | 已開 PR（head c6495252），使用者已送出（決定 208），待 platform 審查；結果交 sa 寫 REQ | f1169225-8aad-4d40-b7a9-26a1adf8c41b |
 | 本機 | w1A:p133 | swe-379（`py`） | DEF-PATROL-LOGIN-RE | #791 | — | 開發中（基底 origin/TD-WATCHDOG-READY；#778 合併後先合併 main） | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 |

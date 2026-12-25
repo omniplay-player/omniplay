@@ -3818,3 +3818,11 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 5. revert 先合併，之後才合併 #866、#872、#754、#764。#874 加 `agent:hold`，#869 照舊 `merge:hold`。
 6. 之後改 SABR 請求或回應的 PR 合併後，qa 立刻做播放檢查。用 1 部沒有廣告的影片播 20 s，有登入與未登入各 1 次。
 7. 任務內容：`wt/lead-build/def-yt-revert-855.md`。
+
+**決定 223：#854 的 Redo 改成實驗任務 Y-ADS-REQ3B（2026-12-26）**
+
+1. 把 #855 的 f18、f19、f38、f72 加回來，用 `OMNIPLAY_YT_ABR` 分開開啟。沒有設定時，請求和 revert 後的 main 相同。
+2. 解出 UMP part 46（`RELOAD_PLAYER_RESPONSE`），log 只記子欄位的編號、型別、長度，不記內容。行為不變。
+3. qa 用沒有廣告的影片試 5 種設定，找出哪 1 個欄位讓服務送 part 46、不送分段。
+4. #874（Y-ADS-REQ4）等這個結果再恢復。#869 照舊 `merge:hold`。
+5. 任務內容：`wt/lead-build/y-ads-req3b.md`。

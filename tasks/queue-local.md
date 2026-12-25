@@ -10,7 +10,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | `src/bin/omniplay/commands/browse.rs`（`NetflixLogin::start_with`、`connect`） | 已開工（swe-414，cargo，一般優先，基底 origin/main）。和第 114 列不同檔，可以同時做 | #856 | — |
 | 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行；有衝突時後合併的一方合併 main 後解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
-| 132 | Y-ADS-REQ2 | swe | — | Merged（525751ca，PR #849）。qa 用 `OMNIPLAY_YT_ADS=1` 播 3 部影片驗收。f38、f72 另開 Y-ADS-REQ3 | #846 | — |
+| 132 | Y-ADS-REQ2 | swe | `src/youtube_media.rs`、`src/youtube_open.rs` | Redo（qa FAIL e0e1d10e，`docs/qa/Y-ADS-REQ2.md`）：3 部 21 個請求的 `abr fields` 都沒有 18、19（qa 推論：yt-play 在 open 時就送請求，`quality_hook` 還沒建立）；服務仍送正片 278、330（VP9），沒有廣告分段，`player_time_ms` 都是 0，結束碼都是 1。做法等 lead。第 137 列 #854 建在本列上 | #846 | lead 決定做法 |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
@@ -349,3 +349,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 114 列 Y-ANON Redo 由 swe-406 用 `--resume` 接續。
 2026-12-25 pm（qa 1e81ed8b）：第 138 列 Y-ANON-OBS 完成，判 Done。結果交 lead。9338 已歸還。
 2026-12-25 pm（lead `y-anon-obs-lead.md`）：第 114 列 Y-ANON Redo 加第 3 點：播放後首頁是提示時重讀 1 次。REQ-YT-095 的首頁驗收交 sa。
+2026-12-25 pm（qa e0e1d10e）：第 132 列 Y-ADS-REQ2 qa FAIL，判 Redo，做法交 lead。lead 補充：Y-ANON Redo 的重讀首頁維持 `browse` 請求。

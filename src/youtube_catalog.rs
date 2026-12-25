@@ -167,6 +167,8 @@ pub struct CardPage {
     pub next: Option<Continuation>,
     /// The service answered with no card and says the watch history is off.
     pub history_off: bool,
+    /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
+    pub logged_out: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -678,6 +680,10 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
     log_shape(&root, log);
     let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
+    if signed_out(&root) {
+        log("[youtube] service=youtube logged_out=1");
+        page.logged_out = true;
+    }
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
     Ok(page)
 }
@@ -685,6 +691,12 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
 /// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
 /// every call (`send`), so the answer has these texts in zh-TW only.
 const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
+
+/// The not-logged-in signal of an answer: `responseContext.mainAppWebResponseContext.loggedOut`
+/// is true (REQ-YT-094). Only the boolean is read.
+pub fn signed_out(root: &Value) -> bool {
+    root.pointer("/responseContext/mainAppWebResponseContext/loggedOut").and_then(Value::as_bool) == Some(true)
+}
 
 /// The `loggedOut` value: the first boolean of that key.
 pub(crate) fn logged_out(v: &Value) -> Option<bool> {
@@ -780,7 +792,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -866,7 +878,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
 }
@@ -1671,6 +1683,23 @@ mod tests {
         let (base, _) = server(vec![reel]);
         let (c, _) = catalog(&base, &dir);
         assert!(c.home().unwrap().cards.is_empty());
+    }
+
+    /// REQ-YT-094 (decision 209): `loggedOut` true in the response context keeps the cards and
+    /// sets `logged_out` (the first boolean elsewhere in the answer does not count).
+    #[test]
+    fn signed_out_signal() {
+        let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}});
+        assert!(signed_out(&out));
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string()));
+        let page = cards_page(&out.to_string(), Kind::Browse, false, &log).unwrap();
+        assert!(page.logged_out);
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] service=youtube logged_out=1"));
+        let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}});
+        assert!(!signed_out(&inn) && !signed_out(&json!({"loggedOut": true})));
+        assert!(!cards_page(&inn.to_string(), Kind::Browse, false, &log).unwrap().logged_out);
     }
 
     fn panel(index: u64, total: u64, infinite: bool, ids: &[&str]) -> Value {

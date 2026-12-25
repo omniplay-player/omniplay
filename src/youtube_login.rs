@@ -238,7 +238,11 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
                 step("save", n.is_ok());
                 return n;
             }
-            eprintln!("請在視窗內登入或切換帳號");
+            // Only the login with a window (`first` is zero) asks for a window; the background
+            // update has none and prints nothing (REQ-MSV-084).
+            if first.is_zero() {
+                eprintln!("請在視窗內登入或切換帳號");
+            }
             refused = Some(h);
         }
         if clock.now().saturating_sub(start) >= timeout {
@@ -326,6 +330,14 @@ impl Refresher {
     pub fn refresh_real(&mut self) -> Result<()> {
         self.refresh(&mut |h| launch_real(h), &youtube_dir(), &SysClock::new(), &verify_real)
     }
+}
+
+/// The refresher of the whole program: the browse window and the player share it, so the
+/// background update runs once per program (REQ-YT-094). The result is for the caller; a second
+/// call fails at once.
+pub fn refresh_once() -> Result<()> {
+    static SHARED: std::sync::Mutex<Refresher> = std::sync::Mutex::new(Refresher { tried: false });
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).refresh_real()
 }
 
 /// `omniplay logout youtube`.

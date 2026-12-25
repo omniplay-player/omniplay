@@ -508,6 +508,19 @@ pub fn parse_player_with(resp: &str, max_height: u32, log: fn(&str)) -> Result<P
 pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool) -> Result<PlayerInfo, Error> {
     let v: Value = serde_json::from_str(resp).map_err(|_| Error::Protocol("player response"))?;
     let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).ok_or(Error::Protocol("playabilityStatus.status"))?;
+    if status == "LOGIN_REQUIRED" {
+        log("service=youtube logged_out=1 status=LOGIN_REQUIRED");
+        return Err(Error::NotLoggedIn);
+    }
+    if status == "OK" && crate::youtube_catalog::signed_out(&v) {
+        // Playback goes on (the web page plays logged out too, REQ-YT-094); the signal is logged and the update runs in the background.
+        log("service=youtube logged_out=1 status=OK");
+        // The same one-try refresher as the browse window; playback does not wait for it.
+        #[cfg(not(test))]
+        std::thread::spawn(|| {
+            let _ = crate::youtube_login::refresh_once();
+        });
+    }
     if status != "OK" {
         let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
         return Err(Error::Playability { status: status.to_string(), reason: reason.to_string() });
@@ -1443,12 +1456,12 @@ mod tests {
     }
 
     #[test]
-    fn login_required_shows_reason_and_stops() {
+    fn login_required_is_not_logged_in_and_stops() {
         let e = env("login");
         let http = Fake::new(&player_json("LOGIN_REQUIRED", None, vec![]));
         let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
-        assert_eq!(err, Error::Playability { status: "LOGIN_REQUIRED".into(), reason: "請先登入".into() });
-        assert!(err.to_string().contains("請先登入"));
+        assert_eq!(err, Error::NotLoggedIn);
+        assert_eq!(err.to_string(), NOT_LOGGED_IN_MSG);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 

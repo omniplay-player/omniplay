@@ -65,12 +65,12 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-343 | Y-UI | #715 | #716 | CI 修正已推（測試路徑改用 Path 比對），待 platform 審查；真實帳號實測等 Y-CLIENT-INFO | 53958b6d-f50b-42db-8a9a-76f82f89746e |
 | 本機 | （已關） | swe-344 | DEF-YTBG-BINDINGS | #719 | #720 | 第 3 輪第 1～4 點已推（head 6c69c8b6），待 platform 審查；第 5 點改由 Y-JSC-EJS（決定 200），#[ignore] 測試保留不要求通過；qa 這次不重 build | d4c1ac0d-6919-46fa-816d-1b4004d28f35 |
 | 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
-| 本機 | w1A:p0B | swe-346 | Y-JSC-EJS | #722 | #724 | 第 2 次 FAIL 修正中（只差 PR 內文的 dev 建置輸出） | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
+| 本機 | （已關） | swe-346 | Y-JSC-EJS | #722 | #724 | 第 2 次 FAIL 已修（只改 PR 內文：補 dev 建置輸出，head 不變 3a6d2691），待 platform 重審 | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 已修（head 5f651e2d：版號和 Cargo.toml、-dev 比；先 push main 再打 tag，失敗印 RELEASE STATE 與恢復指令；Windows 檔靠 tag 的 CI），待 platform 重審 | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
-| 本機 | w1A:p0R | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 合併 main 中（GitHub 一直判 dirty、CI 未跑；本機 merge-tree 無衝突） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
-| 本機 | w1A:p0P | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 修根因中（qa log：跳轉後請求的 player_time_ms 停在 120567 不跟 engine 前進，方向 2；審查未開；改 engine.rs 先問 lead） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
+| 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已合併 main（head 1bbe83c6，無衝突），但之後 main 合併了 Y-UI（cab2358e），GitHub 仍判 CONFLICTING；本機 merge-tree 對 cab2358e 無衝突 | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
+| 本機 | （已關） | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 根因已修（head 9b5fa138：請求的 player_time_ms 改讀 engine 的播放時間，play_us 改 Arc<AtomicI64>、SegmentProvider 加 set_clock；改 engine.rs、nfsource.rs，合併前要 regress），待 platform 審查；qa 重測 | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |

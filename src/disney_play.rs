@@ -3104,7 +3104,10 @@ mod tests {
         assert!(l.release());
         assert!(t.elapsed() < Duration::from_millis(100), "release waited {:?}", t.elapsed());
         wait_sent();
-        assert!(t.elapsed() >= Duration::from_millis(700) && t.elapsed() < FINISH_WAIT, "{:?}", t.elapsed());
+        // No lower bound: START is already being sent before `t` starts, so the
+        // two sleeps do not always add up to 700 ms after `t`. That `wait_sent`
+        // waited is proven by the next line: END is already sent when it returns.
+        assert!(t.elapsed() < FINISH_WAIT, "{:?}", t.elapsed());
         assert_eq!(*sent.lock().unwrap(), [EV_START, EV_END]);
         // Nothing left: returns at once.
         let t = Instant::now();

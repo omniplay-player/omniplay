@@ -9,7 +9,7 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 bindir=$HOME/.local/bin
 exe=$bindir/omniplay
 
-for f in omniplay omniplay.desktop; do
+for f in omniplay omniplay-ytbg omniplay.desktop; do
     [ -f "$here/$f" ] || { echo "install.sh: 找不到 $here/$f" >&2; exit 1; }
 done
 for s in 16 32 48 64 128 256; do
@@ -20,6 +20,11 @@ mkdir -p "$bindir" "$data/applications"
 cp "$here/omniplay" "$exe.new"
 chmod 755 "$exe.new"
 mv -f "$exe.new" "$exe"
+
+# YouTube 輔助程式放在 omniplay 旁邊（播放器在執行檔旁找它）。
+cp "$here/omniplay-ytbg" "$bindir/omniplay-ytbg.new"
+chmod 755 "$bindir/omniplay-ytbg.new"
+mv -f "$bindir/omniplay-ytbg.new" "$bindir/omniplay-ytbg"
 
 # Exec 改成執行檔的絕對路徑（轉義 sed 的特殊字元）。
 esc=$(printf '%s' "$exe" | sed 's/[\\&|]/\\&/g')
@@ -44,5 +49,6 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 echo "已安裝：$exe"
+echo "已安裝：$bindir/omniplay-ytbg"
 echo "已安裝：$data/applications/omniplay.desktop"
 echo "已安裝：$data/icons/hicolor/<尺寸>x<尺寸>/apps/omniplay.png（6 個）"

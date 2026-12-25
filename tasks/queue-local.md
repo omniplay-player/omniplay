@@ -11,7 +11,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | 進行中（swe-365，cargo，基底 origin/main，含 #643）。review 風險高。實機驗收是合併前驗收：review PASS 後保留不合併，等 home 恢復 win-lead 實測再合併（lead）。第 77 列等本列 PASS | #625 | #643 已合併 |
 | 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
-| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 已開。#643 已合併（7029520c），PR 要合併 main。review PASS 後保留不合併：合併前要 win-lead 在 home 恢復後用租約實機驗收 REQ-XPL-034 (6)（決定 190 第 3 點）。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，保留不合併（lead）：等 home 恢復後 win-lead 用租約實機驗收 REQ-XPL-034 (6)，只送 1 次 license 請求。被拒時退回前 4 項，回報 lead | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 79 | DOC-0200-USAGE（修正） | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | — |
 | 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | 進行中（swe-366，py，基底 origin/main，含 #681 與 #744） | #739 | — |
 | 81 | X1-WIN-NF-AUDIO（合併 main） | swe | — | Merged（7029520c，PR #643）。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
@@ -204,3 +204,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：Y-JSC-ISOLATE Done（qa 驗收 6 PASS）。#643、#697、#648、#681 已合併。第 76、80、83 列改 ready。
 2026-12-25 pm（lead）：第 76 列 #625 Scope 加 `mfdash.rs`、`mfplay.rs`，高風險；PASS 後保留，等 home 實測再合併。
 2026-12-25 pm（lead `r765.md`）：第 86 列 2b 加 2 項（選片畫面的廣告階段、片中 ad_break），開工前提加 qa phase 觀察。
+2026-12-25 pm：#754 review PASS，保留不合併，等 home 實機驗收。

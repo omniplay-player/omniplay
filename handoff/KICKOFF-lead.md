@@ -3816,5 +3816,5 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 3. 推論：kind 46 是 `RELOAD_PLAYER_RESPONSE`。f38、f72 的宣告可能和 `player` 回應不一致。查證留到 Y-ADS-REQ3 的 Redo。
 4. v0.21.0 已公開約 17 秒，之後 platform-merge 改回 Draft。保持 Draft，tag 不刪。revert 合併、qa 確認可以播之後，出 v0.21.1。
 5. revert 先合併，之後才合併 #866、#872、#754、#764。#874 加 `agent:hold`，#869 照舊 `merge:hold`。
-6. 之後改 SABR 請求或回應的 PR 合併後，qa 立刻用 1 部沒有廣告的影片做 20 s 的播放檢查，有登入與未登入各 1 次。
+6. 之後改 SABR 請求或回應的 PR 合併後，qa 立刻做播放檢查。用 1 部沒有廣告的影片播 20 s，有登入與未登入各 1 次。
 7. 任務內容：`wt/lead-build/def-yt-revert-855.md`。

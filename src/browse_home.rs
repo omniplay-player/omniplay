@@ -2991,6 +2991,32 @@ mod tests {
         assert_eq!(bar_page(&[]), Home);
     }
 
+    /// DEF-YT-SEARCH-HIDDEN: on the YouTube page the bar has 搜尋, the bell and 設定檔 at its
+    /// right end, each with a rectangle in the bar, with a width and a height.
+    #[test]
+    fn bar_youtube_has_the_right_end_items() {
+        let mut pages = NavPage::ALL.to_vec();
+        pages.truncate(3);
+        let mut items = Nav::items(&pages);
+        let at = items.iter().position(|n| *n == Nav::Search).unwrap_or(items.len());
+        items.insert(at, Nav::YouTube);
+        items.insert(at + 1, Nav::Notify);
+        let v = BarView { back: false, page: PageKind::Home, profiles: true, focus: None, tab: None, layout: bar_layout(&items, bar_room(1280.0, false, 0.0)), menu: None, scrolled: false, reserve: 0.0, notify_unread: false, notify_open: false, youtube: true };
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 80.0));
+        let mut drawn = Vec::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            drawn = draw_bar(ui, bar, &v).1;
+        });
+        out.textures_delta.clear();
+        for name in ["youtube", "notify", "search", "profile"] {
+            let i = drawn.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name} is not drawn"));
+            assert!(i.rect.width() > 0.0 && i.rect.height() > 0.0, "{name}: {:?}", i.rect);
+            assert!(bar.contains_rect(i.rect), "{name}: {:?}", i.rect);
+        }
+        assert!(drawn.iter().find(|i| i.name == "youtube").is_some_and(|i| i.selected));
+    }
+
     /// Review F1 of #271: at the narrowest window, with 返回 (details page) or with the add button
     /// (home with a removed service), the items stay in their room and off the add button.
     #[test]

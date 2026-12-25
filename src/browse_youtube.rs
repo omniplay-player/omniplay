@@ -1254,10 +1254,16 @@ impl Yt {
         }
     }
 
+    /// The rectangle of the search field in the heading line of the main area `main`.
+    pub(crate) fn field_rect(main: Rect) -> Rect {
+        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
+        Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H))
+    }
+
     /// The search field in the heading line of the search page.
     fn draw_field(&mut self, ui: &mut egui::Ui, main: Rect) {
-        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
-        let r = Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H));
+        let r = Self::field_rect(main);
+        let w = r.width();
         ui.painter().rect_filled(r, st::NAV_RADIUS, st::SEARCH_BG);
         if self.editing {
             ui.painter().rect_stroke(r, st::NAV_RADIUS, Stroke::new(1.0, st::NAV_TEXT), StrokeKind::Inside);
@@ -1462,6 +1468,20 @@ mod tests {
         // A page seen before is shown again without a request.
         y.pick_nav(0);
         assert_eq!(spy.calls().len(), 4);
+    }
+
+    /// DEF-YT-SEARCH-HIDDEN: the search field has a rectangle in the window, with a width and a
+    /// height, from the narrowest window to a wide one.
+    #[test]
+    fn search_field_is_inside_the_window() {
+        for (w, h) in [(720.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let area = Rect::from_min_max(Pos2::new(0.0, 80.0), window.max);
+            let main = Rect::from_min_max(Pos2::new(area.left() + st::NAV_W, area.top()), area.max);
+            let r = Yt::field_rect(main);
+            assert!(r.width() > 0.0 && r.height() > 0.0, "{w}x{h}: {r:?}");
+            assert!(window.contains_rect(r), "{w}x{h}: {r:?}");
+        }
     }
 
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.

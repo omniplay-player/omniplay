@@ -4,13 +4,13 @@ triage，2026-12-26。來源：lead 交接單 `def-yt-home-more.md`（使用者�
 
 ## 結論
 
-- 根因（高信心）：`src/youtube_catalog.rs` 的 `last_token` 取錯 token。第 1 頁之後的續載，用的可能不是首頁格子的 continuation，而是分類標籤列最後 1 個標籤的 continuation。
+- 根因（已確認）：`src/youtube_catalog.rs` 的 `last_token` 取錯 token。第 1 頁之後的續載，用的不是首頁格子的 continuation，而是分類標籤列最後 1 個標籤的 continuation。qa 的 `docs/qa/Y-HOME-CHIPS-OBS.md` 第 4 節確認了回應的結構，見「qa 觀察後的確認」。
 - 機制：
   - `last_token` 走訪整個回應，取「最後 1 個」`continuationCommand.token`。
   - omniplay 的 `serde_json` 沒有開 `preserve_order`（`Cargo.lock` 的 `serde_json` 沒有 `indexmap`）。物件的鍵依字母順序走訪，不是依回應裡的順序。
   - 首頁的 `richGridRenderer` 有 `contents`（卡片，最後是格子的 `continuationItemRenderer`）與 `header`（`feedFilterChipBarRenderer`）。`header` 排在 `contents` 後面，所以最後找到的是標籤的 token。
-  - 每個 `chipCloudChipRenderer` 都有 `navigationEndpoint.continuationCommand.token`。這是 lead 的 `y-home-chips.md` 轉述的結構，[待觀察]。
-- 結果：第 2 頁起載的是最後 1 個標籤（例如「新發現」或「合輯」）的內容。這個內容會結束，網頁版的「全部」不會。第 4 次的回應只有 2 張影片卡，也沒有 continuation，`next` 變成 None，之後不再送 `more=true`。
+  - 「All」以外的每個 `chipCloudChipRenderer` 都有 `navigationEndpoint.continuationCommand`（qa 記錄：18 個標籤中 17 個）。
+- 結果：第 2 頁起載的是最後 1 個標籤的內容。這個內容會結束，網頁版的「全部」不會。第 4 次的回應只有 2 張影片卡，也沒有 continuation，`next` 變成 None，之後不再送 `more=true`。
 - 第 2 個問題：`next` 是 None 時，格子下方沒有結束的提示，只留空白。
 
 ## 證據
@@ -48,15 +48,32 @@ last_token = Some("CHIP_LAST")
 
 | 路徑 | 現在的行為 | 狀態 |
 |---|---|---|
-| `richGridRenderer.header.feedFilterChipBarRenderer.contents[].chipCloudChipRenderer.navigationEndpoint.continuationCommand` | 首頁第 1 頁取到這個（字母順序在 `contents` 之後） | 根因，[待觀察] 確認 |
-| 標籤列換頁的回應：`onResponseReceivedActions[]` 有 2 個 `reloadContinuationItemsCommand`（標籤列與格子） | 取陣列中最後 1 個動作的 token。標籤列動作排在後面時，又取到標籤的 token | [待觀察] |
+| `richGridRenderer.header.feedFilterChipBarRenderer.contents[].chipCloudChipRenderer.navigationEndpoint.continuationCommand` | 首頁第 1 頁取到這個（字母順序在 `contents` 之後） | 根因，qa 確認有 17 個 |
+| 標籤換頁的回應：`onResponseReceivedActions[]` 只有 1 個 `reloadContinuationItemsCommand`（格子），沒有新的標籤列 | 取到格子的 token，或沒有 token | qa 確認，不會再取到標籤的 token |
 | `continuationItemRenderer.continuationEndpoint.commandExecutorCommand.commands[].continuationCommand` | 走訪找得到 | 不會漏 |
 | 舊格式 `continuations[].nextContinuationData.continuation` | 找不到 | 目前的網頁版不常用，[待觀察] |
-| 搜尋：`sectionListRenderer.subMenu`（篩選器）在 `contents` 之後 | 篩選器有 `continuationCommand` 時會取錯 | [待觀察] |
-| 訂閱：`richGridRenderer.header` | 有標籤列或按鈕帶 token 時會取錯，和首頁相同 | [待觀察] |
+| 搜尋：頂層 `header.searchHeaderRenderer.chipBar.chipCloudRenderer.chips[].chipCloudChipRenderer.navigationEndpoint.continuationCommand`（5 個） | 頂層的 `header` 在 `contents` 之後，第 1 頁取到最後 1 個搜尋標籤的 token | qa 確認，搜尋也受影響 |
+| 訂閱：整個回應只有 1 個 `continuationCommand`，在 `richGridRenderer.contents[].continuationItemRenderer` | 取到格子的 token | qa 確認，不受影響 |
 | 播放頁的相關影片：只走訪 `secondaryResults`，標籤在 `results` 陣列的第 1 項 | 陣列保留順序，取到最後的 `continuationItemRenderer` | 不受影響 |
 
 程式沒有頻道頁（`Sec` 只有 Home、Subs、Playlists、Playlist、Search）。頻道的續載這次沒有對象。
+
+## qa 觀察後的確認（`docs/qa/Y-HOME-CHIPS-OBS.md` 第 4 節）
+
+- 首頁第 1 個回應：整個回應有 18 個 `continuationCommand`。格子的 `continuationItemRenderer` 有 1 個，在 `richGridRenderer.contents` 的最後 1 項。標籤列 `header.feedFilterChipBarRenderer` 有 17 個。`last_token` 依字母順序在 `contents` 之後走訪 `header`，取到第 17 個標籤的 token。根因確認。
+- 標籤的內容會結束：qa 點第 2 個標籤，第 1 次回應有格子的 token，第 2 次回應有 `richItemRenderer` 14 個、`richSectionRenderer` 3 個，沒有 `continuationCommand`。這和使用者第 4 次的回應（2 張卡，沒有 token）相同。
+- 網頁版往下捲的 3 次續載：每次只有 1 個 `continuationCommand`，在 `appendContinuationItemsAction.continuationItems` 最後的 `continuationItemRenderer`。有 1 次多了 `adsControlFlowOpportunityReceivedCommand`，沒有 token。續載的回應沒有標籤列。所以只有第 1 頁取錯，之後的頁都跟著那個標籤的內容。
+- 搜尋也受影響：頂層 `header.searchHeaderRenderer.chipBar` 有 5 個搜尋標籤帶 token，`header` 在 `contents` 之後。第 1 頁搜尋結果的續載取到最後 1 個搜尋標籤的 token，不是結果清單的 token。
+- 訂閱不受影響：只有 1 個 token，在格子裡。
+- 網頁版的第 1 個回應在 `ytInitialData` 裡。omniplay 送 `browse` 請求，回應的結構假設和 `ytInitialData` 相同 [推論]。
+- 修正交接單第 1 點的規則對 3 種回應都取到正確的 token。規則是只取和卡片在同 1 個陣列裡的 `continuationItemRenderer`：
+  - 首頁：`richGridRenderer.contents`。
+  - 搜尋：`sectionListRenderer.contents`，和 `itemSectionRenderer` 在同 1 個陣列。
+  - 續載：`continuationItems`。
+- 測試的假回應照 qa 記錄的結構做：
+  - 首頁：`richGridRenderer` 有 `header`，含 3 個標籤，第 1 個沒有 token。
+  - 搜尋：頂層 `header.searchHeaderRenderer.chipBar` 有 2 個標籤 token。
+  - 修正前 2 個測試都失敗。
 
 ## 修正交接單（交 lead，技術段落由 lead 定）
 
@@ -96,7 +113,7 @@ last_token = Some("CHIP_LAST")
 - 續載回應 0 張卡但有 token：繼續送下一頁。token 重複時停止。
 - 最後 1 頁沒有 token：格子下方有「沒有更多影片」，log 有 `next=false`。
 
-## 要 qa 記錄的項目（交 lead 決定要不要派）
+## 要 qa 記錄的項目（已完成，結果在 `docs/qa/Y-HOME-CHIPS-OBS.md` 第 4 節）
 
 用來確認上面的 [待觀察] 項目。只記 renderer 名稱、路徑、個數與布林值，不記 token、continuation 的值、cookie、標題與頻道名稱。可以和 Y-HOME-CHIPS-OBS 一起做。
 

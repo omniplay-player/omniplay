@@ -80,6 +80,12 @@ pub fn expired_lines(service: ServiceId) -> [String; 2] {
     [format!("{} 登入已失效。背景更新失敗。", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
 }
 
+/// The services with a background update of an expired login (REQ-MSV-084): their bar has the
+/// 2 lines and the buttons 「重新登入」 and 「稍後」.
+pub fn has_background_refresh(service: ServiceId) -> bool {
+    matches!(service, ServiceId::Netflix | ServiceId::Disney)
+}
+
 /// The buttons of that bar.
 pub const BAR_RELOGIN: &str = "重新登入";
 pub const BAR_LATER: &str = "稍後";
@@ -255,6 +261,9 @@ mod tests {
         assert_eq!(l[0], "Netflix 登入已失效。背景更新失敗。");
         assert_eq!(l[1], "要再登入一次，才能看訂閱與推薦。");
         assert_eq!((BAR_RELOGIN, BAR_LATER), ("重新登入", "稍後"));
+        // Disney+ has the same bar (DSN-LOGIN-REFRESH).
+        assert!(has_background_refresh(ServiceId::Disney) && has_background_refresh(ServiceId::Netflix));
+        assert_eq!(expired_lines(ServiceId::Disney)[0], "Disney+ 登入已失效。背景更新失敗。");
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

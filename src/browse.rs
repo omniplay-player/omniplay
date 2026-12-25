@@ -9308,7 +9308,7 @@ impl App {
                     p.rect_stroke(bar, EXPIRED_RADIUS, Stroke::new(1.0, EXPIRED_EDGE), StrokeKind::Inside);
                     let cy = bar.center().y;
                     let mut right = bar.right() - EXPIRED_PAD;
-                    if sec.service == ServiceId::Netflix {
+                    if browse_relogin::has_background_refresh(sec.service) {
                         // After a failed background update (REQ-MSV-085): 2 lines, 2 buttons.
                         let [l1, l2] = browse_relogin::expired_lines(sec.service);
                         p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy - 11.0), Align2::LEFT_CENTER, l1, FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
@@ -9329,7 +9329,7 @@ impl App {
                             p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
                         }
                     }
-                    let (bw, label) = if sec.service == ServiceId::Netflix { (100.0, browse_relogin::BAR_RELOGIN) } else { (EXPIRED_BUTTON.x, "重新登入（L）") };
+                    let (bw, label) = if browse_relogin::has_background_refresh(sec.service) { (100.0, browse_relogin::BAR_RELOGIN) } else { (EXPIRED_BUTTON.x, "重新登入（L）") };
                     let b = Rect::from_min_size(Pos2::new(right - bw, cy - EXPIRED_BUTTON.y / 2.0), Vec2::new(bw, EXPIRED_BUTTON.y));
                     if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_RELOGIN_BUTTON))).clicked() {
                         relogin = Some(sec.service);

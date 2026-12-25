@@ -331,6 +331,44 @@ fn attempt(c: &dyn Connector, cdp: Option<&str>, headless: bool, url: &str, stat
     Ok(r)
 }
 
+/// How long the background update of REQ-MSV-084 may take.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Set after the first background update of this run; cleared by a re-login (REQ-MSV-084).
+static REFRESH_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A re-login happened: the next expiry may be updated in the background again.
+pub fn reset_refresh() {
+    REFRESH_TRIED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The background update of an expired refresh token, once per run (REQ-MSV-084, REQ-DSN-031):
+/// 1 PKCE try in the fixed profile without a window, then the token request. `true`: the login
+/// file has new tokens.
+pub fn background_refresh() -> bool {
+    crate::netflix::once(&REFRESH_TRIED, || {
+        let log = |l: &str| eprintln!("{l}");
+        refresh_with(&disney_auth::NetHttp::new(), &System, &disney_auth::login_file(), disney_auth::unix_now, REFRESH_TIMEOUT, &log)
+    })
+}
+
+/// The update with a given transport, connector, file, clock and timeout. Logs step names and
+/// `ok` values only.
+pub fn refresh_with(http: &dyn Http, c: &dyn Connector, path: &Path, now: fn() -> u64, timeout: Duration, log: &dyn Fn(&str)) -> bool {
+    let pkce = Pkce::new();
+    let code = match attempt(c, None, true, &pkce.auth_url(), &pkce.state, timeout, log) {
+        Ok(Ok(code)) => code,
+        _ => {
+            log("[disney] background refresh step=code ok=0");
+            return false;
+        }
+    };
+    log("[disney] background refresh step=code ok=1");
+    let ok = disney_auth::exchange_code(http, &code, &pkce.verifier, path, now).is_ok();
+    log(&format!("[disney] background refresh step=token ok={}", u8::from(ok)));
+    ok
+}
+
 /// `omniplay login disney [--cdp <host:port>]`.
 pub fn login(cdp: Option<&str>) -> Result<()> {
     let log = |l: &str| eprintln!("{l}");
@@ -834,6 +872,50 @@ mod tests {
         assert_eq!(*s.calls.borrow(), [(None, true)]);
         assert!(logs.contains(&"[disney] login browser headless ok=1".to_string()), "{logs:?}");
         assert!(s.profile.is_dir());
+    }
+
+    /// REQ-MSV-084: a `code` in the no-window try gives new tokens; 1 headless connect; the logs
+    /// have step names and ok values only.
+    #[test]
+    fn refresh_with_code_updates_the_tokens() {
+        let s = seq("rf1", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let h = http(200, ok_answer());
+        let logs = RefCell::new(Vec::new());
+        let path = s.profile.parent().unwrap().join("rf1.json");
+        assert!(refresh_with(&h, &s, &path, now, Duration::from_secs(5), &|l| logs.borrow_mut().push(l.to_string())));
+        assert_eq!(*s.calls.borrow(), [(None, true)]);
+        assert_eq!(h.seen.borrow().len(), 1);
+        assert!(path.exists());
+        let logs = logs.into_inner();
+        assert_eq!(logs, ["[disney] background refresh step=code ok=1", "[disney] background refresh step=token ok=1"]);
+        assert!(logs.iter().all(|l| !l.contains(FAKE_CODE) && !l.contains(NEW_ACCESS) && !l.contains(NEW_REFRESH)));
+    }
+
+    /// No `code` before the timeout: false, no token request, no window.
+    #[test]
+    fn refresh_without_code_fails() {
+        let s = seq("rf2", vec![FakeCdp::new(vec![])]);
+        let h = http(200, ok_answer());
+        let logs = RefCell::new(Vec::new());
+        let path = s.profile.parent().unwrap().join("rf2.json");
+        assert!(!refresh_with(&h, &s, &path, now, Duration::from_millis(60), &|l| logs.borrow_mut().push(l.to_string())));
+        assert_eq!(*s.calls.borrow(), [(None, true)]);
+        assert!(h.seen.borrow().is_empty());
+        assert!(!path.exists());
+        assert_eq!(logs.into_inner(), ["[disney] background refresh step=code ok=0"]);
+    }
+
+    /// 1 try per run; a re-login (`reset_refresh`) allows 1 more.
+    #[test]
+    fn refresh_runs_once_until_reset() {
+        let tried = std::sync::atomic::AtomicBool::new(false);
+        let mut n = 0;
+        assert!(!crate::netflix::once(&tried, || { n += 1; false }));
+        assert!(!crate::netflix::once(&tried, || { n += 1; true }));
+        assert_eq!(n, 1);
+        tried.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(crate::netflix::once(&tried, || { n += 1; true }));
+        assert_eq!(n, 2);
     }
 
     /// The web needs a login: the headless try ends without a `code`, then a window opens.

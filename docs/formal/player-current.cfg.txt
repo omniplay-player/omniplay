@@ -1,0 +1,48 @@
+\* The code before DEF-YT-CONT-REPEAT: expected to violate SentOnce (docs/formal/player.md 6.1).
+\* Not named .cfg, so the CI does not run it. Copy it to a .cfg file to use it.
+CONSTANTS
+    None = None
+    Chip = Chip
+    Tokens = {1, 2, 3}
+    MaxLoads = 2
+    MaxEmpty = 3
+    TokenFrom = "grid"
+    SentCheck = "previous"
+    MaxPos = 3
+    MaxOpens = 3
+    ResumeFrom = "service"
+    MaxRuns = 1
+    MaxPlays = 2
+    YtEsc = "stay"
+    ReleaseFirst = TRUE
+    ReturnCheck = TRUE
+
+SPECIFICATION Spec
+CHECK_DEADLOCK TRUE
+
+INVARIANTS
+    TypeOK
+    NoRequestWithoutToken
+    OneRequest
+    SentOnce
+    CardTokenOnly
+    EndLineWithoutToken
+    PagesInOrder
+    ResumeFromService
+    PlayOnlyWithLease
+    OneLicense
+    ReleaseBeforeBack
+
+PROPERTIES
+    YouTubeOpensInWindow
+    ToggleTwice
+    YouTubeKeepsMemory
+    BrowseWindowBack
+    NextKeepsWindow
+    EscYouTube
+    EscOther
+    QKey
+    BackspaceKey
+    BackToOrigin
+    LeaseReturned
+    PlayCloses

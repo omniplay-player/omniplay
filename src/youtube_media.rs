@@ -174,6 +174,12 @@ impl SabrMedia {
         self.inner.lock().viewport = Some((width, height));
     }
 
+    /// The audio formats of the pre-roll ads (their own `player` responses): f16 of every
+    /// request of an ad stage (decision 221). Set it before the first track loads.
+    pub fn set_ad_audio(&self, formats: Vec<FormatId>) {
+        self.inner.lock().ad_audio = formats;
+    }
+
     #[cfg(test)]
     pub(crate) fn viewport_for_test(&self) -> Option<(i32, i32)> {
         self.inner.lock().viewport
@@ -213,6 +219,7 @@ impl SabrMedia {
             active: VIDEO,
             viewport: cfg.extra.viewport,
             bandwidth: None,
+            ad_audio: Vec::new(),
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers, video_id: cfg.video_id, ads: cfg.ads.clone(), f38: cfg.extra.f38, f72: cfg.extra.f72 });
         let t = inner.clone();
@@ -558,6 +565,8 @@ struct State {
     viewport: Option<(i32, i32)>,
     /// The measured download rate in bytes/s of the last response that brought media. None: none yet.
     bandwidth: Option<i64>,
+    /// The ads' audio formats, in the order of the ads (`SabrMedia::set_ad_audio`).
+    ad_audio: Vec<FormatId>,
 }
 
 impl State {
@@ -753,7 +762,8 @@ impl Inner {
     fn build(&self, st: &State) -> (Vec<u8>, i64, String) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
         // An ad stage: the request is the web client's. No video format is selected (the server
-        // picks the ad's) and the audio is 140 (decision 212). The position, the formats with an
+        // picks the ad's, decision 212) and the audio formats are the ads' own, one of each ad
+        // (decision 221): with the video's 140 the server takes it for the video. The position, the formats with an
         // init segment (f2) and the buffered ranges (f3) are the ones of the stage that plays
         // (decision 213).
         let ad_stage = st.active >= 2;
@@ -794,7 +804,7 @@ impl Inner {
             initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
             buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(self.ustreamer.clone()),
-            selected_audio_format_ids: if ad_stage { vec![FormatId { itag: Some(AD_AUDIO_ITAG), last_modified: None, xtags: None }] } else { ids(AUDIO) },
+            selected_audio_format_ids: if ad_stage { st.ad_audio.clone() } else { ids(AUDIO) },
             selected_video_format_ids: if ad_stage { Vec::new() } else { ids(VIDEO) },
             streamer_context: Some({
                 let (sabr_contexts, unsent_sabr_contexts) = st.ctx.prepare();
@@ -888,8 +898,13 @@ impl Inner {
                 None => format!("{}:-", track_name(k)),
             })
             .collect();
+        let selected = if st.active >= 2 {
+            format!("selected audio (f16) n={} itags {:?}, no video (f17)", st.ad_audio.len(), st.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>())
+        } else {
+            selected_text(&st)
+        };
         let sent_ms = req.player_ms;
-        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], {}, window_start {:?}, abr fields={}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), selected_text(&st), st.s.iter().map(|s| s.window_start).collect::<Vec<_>>(), req.fields);
+        eprintln!("[youtube_media] request #{}: phase {}, player_time_ms {sent_ms}, engine {} ms, buffered [{}], {}, window_start {:?}, abr fields={}", req.serial, phase_name(st.active / 2), st.play_ms, ranges.join(" "), selected, st.s.iter().map(|s| s.window_start).collect::<Vec<_>>(), req.fields);
     }
 
     /// Take one event of the response of epoch `epoch`. Returns 1 when it brought an init
@@ -944,7 +959,7 @@ impl Inner {
                     if let Some(kind) = kind {
                         self.lock().kinds.insert((v.clone(), itag), kind);
                     }
-                    if self.ads.contains(v) && !supported_mime(mt) {
+                    if self.ads.contains(v) && !supported_mime(mt, crate::ffdec::av1_available()) {
                         return Err(unsupported(Some(itag), mt));
                     }
                 }
@@ -1114,24 +1129,22 @@ impl Inner {
     }
 }
 
-/// itag of the audio an ad stage selects (decision 212).
-const AD_AUDIO_ITAG: i32 = 140;
-
 /// The stop for a format the player does not decode (decision 54).
 fn unsupported(itag: Option<i32>, mime: &str) -> Stop {
     eprintln!("[youtube_media] unsupported format itag={} mime={mime}", itag.unwrap_or(0));
     Stop::Fatal("服務送來的格式不支援，已停止播放。".into())
 }
 
-/// An MP4 format with an `avc1`, `av01` or `mp4a` codec: the formats the player decodes.
-fn supported_mime(mime: &str) -> bool {
+/// An MP4 format with an `avc1` or `mp4a` codec, or `av01` when this machine decodes AV1: the
+/// formats the player decodes.
+fn supported_mime(mime: &str, av1: bool) -> bool {
     let m = mime.to_ascii_lowercase();
     if m.contains("webm") {
         return false;
     }
     let Some(codecs) = m.split("codecs=").nth(1) else { return false };
     let codecs = codecs.trim_matches(|c: char| c == '"' || c == ' ');
-    !codecs.is_empty() && codecs.split(',').all(|c| ["avc1", "av01", "mp4a"].iter().any(|p| c.trim().trim_matches('"').starts_with(p)))
+    !codecs.is_empty() && codecs.split(',').all(|c| ["avc1", "av01", "mp4a"].iter().any(|p| (av1 || *p != "av01") && c.trim().trim_matches('"').starts_with(p)))
 }
 
 /// The seek index from the sidx box of an init segment.
@@ -1222,6 +1235,9 @@ pub(crate) mod tests {
         cookie: Option<Vec<u8>>,
         contexts: Vec<sabr::SabrContext>,
         abr: ClientAbrState,
+        /// f16 and f17.
+        pub(crate) audio_ids: Vec<FormatId>,
+        pub(crate) video_ids: Vec<FormatId>,
     }
 
     #[derive(Clone, Default)]
@@ -1443,7 +1459,7 @@ pub(crate) mod tests {
         let contexts = req.streamer_context.as_ref().map(|s| s.sabr_contexts.clone()).unwrap_or_default();
         let n = {
             let mut v = seen.lock().unwrap();
-            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie, contexts: contexts.clone(), abr: st.clone() });
+            v.push(Seen { path, player_ms: st.player_time_ms.unwrap_or(0), buffered: ranges.clone(), init_ids: init_ids.clone(), cookie, contexts: contexts.clone(), abr: st.clone(), audio_ids: req.selected_audio_format_ids.clone(), video_ids: req.selected_video_format_ids.clone() });
             v.len()
         };
         if !fake.progs.is_empty() {
@@ -2017,6 +2033,8 @@ pub(crate) mod tests {
     #[test]
     fn an_ad_stage_request_has_no_video_format_and_audio_140() {
         let (m, _) = ad_media(ad_fake(false));
+        let ad = |lmt| FormatId { itag: Some(140), last_modified: Some(lmt), xtags: None };
+        m.set_ad_audio(vec![ad(11), ad(22)]);
         let body = |active: usize| {
             let mut st = m.inner.lock();
             st.active = active;
@@ -2026,12 +2044,30 @@ pub(crate) mod tests {
         let (b, ms, _) = body(2);
         let req = sabr::decode_request(&b).unwrap();
         assert!(req.selected_video_format_ids.is_empty());
-        assert_eq!(req.selected_audio_format_ids.iter().map(|f| f.itag).collect::<Vec<_>>(), [Some(140)]);
+        assert_eq!(req.selected_audio_format_ids, [ad(11), ad(22)]);
         assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (7000, Some(7000)));
         // The video stage selects its own formats.
         let req = sabr::decode_request(&body(0).0).unwrap();
         assert_eq!(req.selected_video_format_ids.len(), 1);
         assert_eq!(req.selected_audio_format_ids[0].itag, Some(AUDIO_ITAG));
+        m.close_all();
+    }
+
+    /// Decision 221: the server picks the ad's video format (135 here); the ad's audio is 140,
+    /// the same itag as the video's audio. The ad plays, then the video.
+    #[test]
+    fn an_ad_in_135_and_140_plays_before_the_video() {
+        let fake = Fake { progs: vec![prog(AD1, [135, 140], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+        let (url, seen) = serve(fake);
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
+        m.set_ad_audio(vec![fid(140)]);
+        play_stage(&m.ads[0].0, &m.ads[0].1, [135, 140], 3);
+        assert_eq!(m.inner.lock().s[2].format.itag, Some(135));
+        // On the wire: f16 is the ad's audio, no f17.
+        let first = seen.lock().unwrap()[0].clone();
+        assert_eq!(first.audio_ids, [fid(140)]);
+        assert!(first.video_ids.is_empty());
+        play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
         m.close_all();
     }
 
@@ -2060,12 +2096,13 @@ pub(crate) mod tests {
     /// A WebM init segment, or a codec the player does not decode, stops the play (decision 54).
     #[test]
     fn a_webm_or_unknown_codec_format_stops_the_stage() {
-        assert!(supported_mime("video/mp4; codecs=\"av01.0.05M.08\""));
-        assert!(supported_mime("video/mp4; codecs=\"avc1.64001f\""));
-        assert!(supported_mime("audio/mp4; codecs=\"mp4a.40.2\""));
-        assert!(!supported_mime("video/webm; codecs=\"vp9\""));
-        assert!(!supported_mime("audio/webm; codecs=\"opus\""));
-        assert!(!supported_mime("video/mp4; codecs=\"vp09.00.40.08\""));
+        assert!(supported_mime("video/mp4; codecs=\"av01.0.05M.08\"", true));
+        assert!(!supported_mime("video/mp4; codecs=\"av01.0.05M.08\"", false));
+        assert!(supported_mime("video/mp4; codecs=\"avc1.64001f\"", false));
+        assert!(supported_mime("audio/mp4; codecs=\"mp4a.40.2\"", false));
+        assert!(!supported_mime("video/webm; codecs=\"vp9\"", false));
+        assert!(!supported_mime("audio/webm; codecs=\"opus\"", false));
+        assert!(!supported_mime("video/mp4; codecs=\"vp09.00.40.08\"", false));
         let (m, _) = ad_media(ad_fake(false));
         let epoch = m.inner.lock().epoch;
         let r = m.inner.finish_segment(2, true, 0, vec![0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0], epoch);
@@ -2256,6 +2293,7 @@ pub(crate) mod tests {
     /// an ad stage.
     fn bodies(cfg: SabrConfig) -> Vec<Vec<u8>> {
         let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
+        m.set_ad_audio(vec![FormatId { itag: Some(140), last_modified: None, xtags: None }]);
         let mut st = m.inner.lock();
         let mut out = vec![m.inner.build(&st).0];
         (st.viewport, st.bandwidth, st.play_ms) = (Some((1000, 600)), Some(500_000), 12_345);

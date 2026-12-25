@@ -306,6 +306,8 @@ pub struct FormatId {
     pub xtags: Option<String>,
 }
 
+impl Eq for FormatId {}
+
 #[derive(Clone, PartialEq, Message)]
 pub struct Range {
     #[prost(int32, optional, tag = "1")]

@@ -116,6 +116,35 @@ jobs:
             python3 -B "$f" || { echo "::error::$f failed"; rc=1; }
           done
           exit $rc
+      # Decision 225, REQ-FML-001/002: each docs/formal/**/X.cfg checks X.tla in the same directory.
+      - name: TLC (docs/formal)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          TLA_VERSION: "1.7.4"
+          TLA_SHA256: "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+        run: |
+          cfgs=()
+          if [ -d docs/formal ]; then mapfile -t cfgs < <(find docs/formal -name '*.cfg' | sort); fi
+          if [ ${#cfgs[@]} = 0 ]; then echo "TLC skipped: no .cfg in docs/formal"; exit 0; fi
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL --retry 3 -o "$jar" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_VERSION/tla2tools.jar"
+          echo "$TLA_SHA256  $jar" | sha256sum -c - || { echo "::error::tla2tools.jar sha256 mismatch"; exit 1; }
+          java -version
+          failed=0
+          for cfg in "${cfgs[@]}"; do
+            echo "== $cfg"
+            name=$(basename "$cfg" .cfg)
+            rc=0
+            (cd "$(dirname "$cfg")" && timeout -k 10 300 java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+              -workers 2 -metadir "$RUNNER_TEMP/tlc" -config "$name.cfg" "$name.tla") || rc=$?
+            case $rc in
+              0) ;;
+              124|137) echo "::error::$cfg: TLC exceeded 5 minutes"; failed=1 ;;
+              *) echo "::error::$cfg: TLC failed (exit $rc)"; failed=1 ;;
+            esac
+          done
+          exit $failed
 
   arch:
     runs-on: ubuntu-latest

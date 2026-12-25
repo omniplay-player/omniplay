@@ -7,12 +7,17 @@
 #   --hold  the load must stay below --max for this many seconds before the command starts. Default: 30
 #   --wait  give up when the command has not started after this many seconds. Default: 3600
 #           The time spent waiting for the lock counts.
-#   --lock  lock file, taken with flock before the load wait (one measurement at a time).
+#   --lock  lock file, tried with flock -n when the load is low (one measurement at a time).
 #           Default: $HOME/.cache/nfperf.lock (also used by other measurement tasks)
 #   --no-lock  do not take a lock.
 #
 # Wait: sample the load once per second. Start the command when every sample for --hold seconds
 # is below --max. One sample >= --max restarts the count.
+# Lock: not held during the wait, so a job with a higher --max (tools/regress.sh, --max 99) can go
+# first. When the load is low, try the lock with flock -n. Busy: keep waiting and try again after the
+# next sample. Taken: sample the load once more. If it is >= --max, release the lock and wait again.
+# There is no queue: a waiting measurement can lose the lock to others until --wait is over.
+# Protocol and proof: docs/formal/workflow.md, Protocol = "load-first" (REQ-FML-020, REQ-FML-021).
 # Timeout: the command does not run. Prints "timeout waited=<s> load=<x>" to stderr, exit code 124
 # (same as timeout(1)).
 # Run: the command runs with this script's stdin, stdout and stderr. The lock fd is not passed to it.
@@ -27,13 +32,15 @@
 #   - Otherwise (no terminal, or a background job): the command runs in its own session (setsid),
 #     so a group INT/TERM sent to the script's group does not reach it directly. INT and TERM are
 #     forwarded once to the command's process group.
-# Lock error: the lock file cannot be opened, or flock fails for a reason other than the timeout
+# Lock error: the lock file cannot be opened, or flock fails for a reason other than a busy lock
 # (flock exit code != 1): prints "lowload: lock error rc=<n|open> lock=<file>", exit code 2.
 #
 # Known limit: the 1-minute load is an exponential average and lags the real load. A low value at
 # the start does not prove the machine was idle. Do not use a measurement with lowload=0.
 # Known limit: in the foreground of a terminal, "kill -INT <lowload PID>" is not forwarded to the
 # command. To stop it, send INT to the whole group (kill -INT -- -<pgid>) or send TERM.
+#
+# Tests: tools/test_lowload.py. LOWLOAD_LOADAVG replaces /proc/loadavg there; do not set it elsewhere.
 #
 # Example: tools/lowload.sh --max 4 -- tools/measure.sh '^yes' 10
 set -euo pipefail
@@ -54,12 +61,12 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || usage
 
-load() { local l _; read -r l _ < /proc/loadavg; echo "$l"; }
+load() { local l _; read -r l _ < "${LOWLOAD_LOADAVG:-/proc/loadavg}"; echo "$l"; }
 below() { awk -v a="$1" -v b="$max" 'BEGIN{exit !(a < b)}'; }
 t0=$SECONDS
 elapsed() { echo $((SECONDS - t0)); }
 give_up() { echo "timeout waited=$(elapsed) load=$(load)" >&2; exit 124; }
-# Before the command starts: run flock/sleep in the background and wait for it, so INT/TERM
+# Before the command starts: run sleep in the background and wait for it, so INT/TERM
 # can stop it at once and exit with 128+signal.
 wpid=''
 bgwait() { "$@" & wpid=$!; wait "$wpid"; }
@@ -68,24 +75,33 @@ on_wait_sig() { [ -z "$wpid" ] || kill "$wpid" 2>/dev/null || true; exit "$1"; }
 trap 'on_wait_sig 130' INT
 trap 'on_wait_sig 143' TERM
 
-# 1. Lock (waiting for it counts in --wait).
+# 1. Open the lock file. This does not take the lock.
 lfd=
 if [ -n "$lock" ]; then
   mkdir -p "$(dirname "$lock")"
   lock_error() { echo "lowload: lock error rc=$1 lock=$lock" >&2; exit 2; }
   exec {lfd}>>"$lock" || lock_error open
-  # flock exit code 1 = timeout; any other non-zero code is an error.
-  bgwait flock -w "$wait_s" "$lfd" && frc=0 || frc=$?
-  if [ "$frc" -eq 1 ]; then give_up; fi
-  if [ "$frc" -ne 0 ]; then lock_error "$frc"; fi
 fi
+# Exit code 0: this script has the lock (or --no-lock). 1: another process has it.
+try_lock() {
+  local frc
+  [ -n "$lfd" ] || return 0
+  flock -n "$lfd" && frc=0 || frc=$?
+  [ "$frc" -le 1 ] || lock_error "$frc"
+  return "$frc"
+}
 
-# 2. Wait until the load stays below --max for --hold seconds.
+# 2. Wait without the lock until the load stays below --max for --hold seconds. Then try the lock and
+# check the load again.
 low_since=
 while :; do
   if below "$(load)"; then
     [ -n "$low_since" ] || low_since=$SECONDS
-    [ $((SECONDS - low_since)) -lt "$hold" ] || break
+    if [ $((SECONDS - low_since)) -ge "$hold" ] && try_lock; then
+      ! below "$(load)" || break
+      [ -z "$lfd" ] || flock -u "$lfd"
+      low_since=
+    fi
   else
     low_since=
   fi

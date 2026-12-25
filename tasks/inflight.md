@@ -140,7 +140,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p17K | design-433 | Y-HOME-CHIPS | #892 | — | 開工中（design，cargo，基底 origin/Y-SCROLL-PARITY 263bfc9a＋合併 origin/main；PR 加 merge:hold 等 #885） | 62c4c0c6-568f-4106-b1f7-7febe988ca52 |
 | 本機 | w1A:p17M | swe-432 | Y-ADS-REQ4B | #874 | #899 | windows clippy dead_code 失敗，--resume 修正中（舊 head d761f05e） | e0f9b448-0869-44b5-aa2c-9e852afea2cb |
-| 本機 | w1A:p17N | design-425 | Y-SCROLL-PARITY | #863 | #885 | 與 main 衝突（#894 先合併），--resume 合併 main（舊 head 263bfc9a） | 73ce1f74-75ce-4451-8d07-e131cc48ebed |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

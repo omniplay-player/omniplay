@@ -68,7 +68,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
 | 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | 進行中（swe-347，cargo，基底 origin/DEF-YTBG-BINDINGS 加 merge origin/Y-CATALOG-NEXT）。0.21.0 | #717 | #718、#720 PASS |
 | 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 review PASS（head 6c69c8b6）。0.21.0，切線後排 #713 之後合併。qa 等 #724 | #719 | Y-PLAY-WIRE（PASS） |
-| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 第 2 次 FAIL（只差 PR 內文），退回 swe-346。Y-UI-WATCH-PLAY、DEF-YT-SEEK-SABR、DEF-YT-AD-FORECAST 都從這個分支開工，修好後各自 merge 新的 head | #722 | #720 第 3 輪 push |
+| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 review PASS（head 3a6d2691），platform-merge 合併中。第 70、71、72 列的 worktree 都已含 3a6d2691，不用再 merge | #722 | #720 第 3 輪 push |
 | 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
 | 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | PR #728 review PASS（platform-to-merge-23），platform-merge 合併中 | #726 | — |
 | 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | PR #729 FAIL，退回 swe-349 | #727 | — |
@@ -165,3 +165,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 73 列 Y-ADS-PLAY-DSN #736 派 design-353。新增第 74 列 TD-PR-QUEUE-RISK #740（lead `pr-queue-risk.md`，PR #728 review 備註，py，不急）。
 2026-12-25 pm（platform-to-merge-23）：#728 PASS，第 74 列 TD-PR-QUEUE-RISK #740 改 ready。#724 第 2 次 FAIL（只差內文）、#729 FAIL，都退回作者。
 2026-12-25 pm：第 74 列 TD-PR-QUEUE-RISK #740 派 swe-354（pm 確認 worktree 含 origin/TD-PR-QUEUE）。
+2026-12-25 pm：#724 PASS（head 3a6d2691）。第 70、71、72 列已經從這個 head 開工，pm 確認 3 個 worktree 都含它，作者不用再 merge。

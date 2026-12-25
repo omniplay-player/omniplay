@@ -1,0 +1,25 @@
+{
+  "description": "",
+  "chapters": [],
+  "related": {
+    "cards": []
+  },
+  "playlist": {
+    "index": 0,
+    "total": 3,
+    "items": [
+      {
+        "id": "vid-090",
+        "title": "夜間單車路線規畫"
+      },
+      {
+        "id": "vid-091",
+        "title": "海邊露營的簡單晚餐"
+      },
+      {
+        "id": "vid-092",
+        "title": "Quiet Lab 第 2 集"
+      }
+    ]
+  }
+}

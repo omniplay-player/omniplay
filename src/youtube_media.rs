@@ -291,6 +291,11 @@ impl SegmentProvider for SabrTrack {
             if st.closed || st.s[k].closed || st.s[k].era != era {
                 return Ok(None);
             }
+            // No index: the stream started over (`SabrMedia::set_quality`); this call is of the
+            // old format. It ends, so the engine's download thread can load the new one.
+            if st.s[k].index.is_none() {
+                return Ok(None);
+            }
             let s = &mut st.s[k];
             if let Some(a) = s.segs.remove(&i) {
                 s.last = Some((i, a.clone()));

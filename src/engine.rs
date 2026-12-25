@@ -314,6 +314,10 @@ struct Req {
     /// Video generation that must not use plan A (the main-file frame of a seek while
     /// paused, `View::refine`). 0: none (generation 0 never seeks).
     main_only_g: u64,
+    /// Video generation that loads the video track again (`View::reload_video`): the download
+    /// thread drops the index it holds, so a provider whose format changed gives the new init
+    /// segment and index. 0: none.
+    reload_g: u64,
 }
 
 /// Plan A state (`Shared::lowres`).
@@ -515,7 +519,7 @@ impl Shared {
             waker: Mutex::new(None),
             error: Mutex::new(None),
             net_error: Mutex::new(None),
-            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None, main_only_g: 0 }),
+            req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None, main_only_g: 0, reload_g: 0 }),
             req_cv: Condvar::new(),
             audio_origin_us: AtomicI64::new(UNSET),
             audio_end_gen: AtomicU64::new(u64::MAX),
@@ -1386,6 +1390,9 @@ pub struct View {
     last_shown: Option<i64>,
     /// A refine generation (`View::refine`) waits for its first frame.
     refining: bool,
+    /// `View::reload_video`: the new video generation starts at this pts (µs); until its first
+    /// frame the late-video check is off, so the clock and the audio go on.
+    reload_to: Option<i64>,
     /// Playback speed (UX-SPEED, REQ-UX-025): 1 at every start.
     speed: f64,
     /// `display_size`.
@@ -1425,6 +1432,7 @@ impl View {
             stall: None,
             last_shown: None,
             refining: false,
+            reload_to: None,
             display: None,
             clear: false,
             expired: None,
@@ -1697,11 +1705,40 @@ impl View {
         self.stall = None;
         self.last_shown = None;
         self.refining = false;
+        self.reload_to = None;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
         let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, us, now);
         eprintln!("[engine] seek to {clamped:.3}s (asked {t_secs:.3}s, generation {})", self.g[VIDEO]);
+    }
+
+    /// The video format of the source changed (YouTube quality menu, REQ-YT-091): the video
+    /// stream starts again with the new format at `SWITCH_LEAD_US` after the clock, and loads
+    /// its init segment and index again. The audio generation, the PCM and the clock are not
+    /// touched: the sound goes on and the shown picture stays until the first frame of the new
+    /// stream (not earlier than the position now). Nothing before the clock has started.
+    pub fn reload_video(&mut self) {
+        self.reload_video_at(Instant::now());
+    }
+
+    fn reload_video_at(&mut self, now: Instant) {
+        let Some(pos) = self.last_clock.filter(|c| *c != UNSET) else { return };
+        let max = self.duration().map_or(i64::MAX, |d| ((d - END_MARGIN_S).max(0.0) * 1e6) as i64);
+        let target = pos.saturating_add(SWITCH_LEAD_US).min(max).max(pos);
+        self.g[VIDEO] += 1;
+        {
+            let mut r = self.sh.req.lock().unwrap();
+            r.g[VIDEO] = self.g[VIDEO];
+            r.target[VIDEO] = target;
+            r.reload_g = self.g[VIDEO];
+            r.seek_at = Some(now);
+            self.sh.req_cv.notify_all();
+        }
+        self.take_next();
+        self.vend = false;
+        self.reload_to = Some(target);
+        eprintln!("[engine] video reload at {:.3}s from {:.3}s (generation {})", target as f64 / 1e6, pos as f64 / 1e6, self.g[VIDEO]);
     }
 
     /// Switch the audio track (REQ-PLAY-060, 061). The video does not move. The audio
@@ -2085,6 +2122,10 @@ impl View {
         self.last_clock = Some(clock);
         self.sh.play_us.store(clock, Ordering::Relaxed);
         if let Some(f) = &show {
+            if self.reload_to.is_some_and(|t| f.ts >= t) {
+                eprintln!("[engine] video reload: first frame pts={:.3}s {}x{}", f.ts as f64 / 1e6, f.width, f.height);
+                self.reload_to = None;
+            }
             self.last_shown = Some(f.ts);
             self.record(f.ts, clock, resume_clock, resume_play, now);
         }
@@ -2132,6 +2173,7 @@ impl View {
         if self.next.is_none()
             && !(self.vend || self.disconnected)
             && self.last_shown.is_some_and(|ts| clock - ts > LATE_US)
+            && self.reload_to.is_none_or(|t| clock > t + LATE_US)
         {
             eprintln!("[engine] video late at {:.3}s: clock stopped until frames are decoded (rebuffering)", clock as f64 / 1e6);
             self.stall = Some(now);
@@ -2265,6 +2307,10 @@ fn download_loop(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncS
             return;
         }
         let (g, target, track) = sh.request(idx);
+        if idx == VIDEO && sh.req.lock().unwrap().reload_g == g {
+            // The format changed (`View::reload_video`): the init segment and index are loaded again.
+            cache.remove(&urls[V_MAIN].url);
+        }
         // Video: urls[0] is the main file, urls[1] the plan A low-resolution one.
         let ti = if idx == AUDIO { track.min(urls.len() - 1) } else { V_MAIN };
         let low = if idx == VIDEO { urls.get(V_LOW) } else { None };
@@ -4735,6 +4781,47 @@ mod tests {
         assert!(v.tick_at(t0 + ms(1500)).frame.is_some());
         assert_eq!(v.g, [4, 3]);
         assert_eq!(req(&sh).2, 2);
+    }
+
+    #[test]
+    fn reload_video_keeps_the_clock_and_the_first_frame_is_not_before_the_position() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let send = |g: u64, ts: i64| {
+            sh.frames_q.fetch_add(1, Ordering::SeqCst);
+            tx.send(VOut::Frame(g, frame(ts))).unwrap();
+        };
+        // Playing at 60 s (no audio output: the monotonic clock).
+        v.seek_at(60.0, t0);
+        send(1, 60_000_000);
+        send(1, 60_090_000);
+        v.tick_at(t0 + ms(10));
+        v.tick_at(t0 + ms(100));
+        let at = v.last_clock.unwrap();
+        assert!(at >= 60_000_000 && matches!(v.phase, Phase::Playing { .. }));
+        let audio_g = v.g[AUDIO];
+        v.reload_video_at(t0 + ms(110));
+        let (g, target, reload) = {
+            let r = sh.req.lock().unwrap();
+            (r.g, r.target, r.reload_g)
+        };
+        assert_eq!((g[VIDEO], g[AUDIO]), (2, audio_g), "the audio generation stays");
+        assert_eq!(reload, 2);
+        assert_eq!(target[VIDEO], at + SWITCH_LEAD_US);
+        assert!(target[VIDEO] >= at, "the new stream starts at or after the position");
+        // A frame of the old format is dropped; the clock goes on, no rebuffering while the
+        // new stream starts.
+        send(1, at + 40_000);
+        let t = v.tick_at(t0 + ms(600));
+        assert!(t.frame.is_none() && v.stall.is_none());
+        // The first frame of the new stream is not before the position at the call.
+        send(2, target[VIDEO]);
+        let t = v.tick_at(t0 + ms(1200));
+        assert!(t.frame.as_ref().is_some_and(|f| f.ts >= at), "{:?}", t.frame.as_ref().map(|f| f.ts));
+        assert!(v.reload_to.is_none());
     }
 
     #[test]

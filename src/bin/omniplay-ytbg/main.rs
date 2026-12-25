@@ -85,7 +85,7 @@ for (let i = 0; i < 10 && !client; i++) {
   try {
     client = await wpc();
   } catch (e) {
-    if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed' });
+    if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed', stage: 'wpc' });
     await sleep(1000);
   }
 }
@@ -94,13 +94,17 @@ const tokens = [];
 const ids = JSON.parse(bindings);
 if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) return JSON.stringify({ error: 'bad_bindings' });
 for (const id of ids) {
-  try {
-    const token = await client.mws({ c: id, mc: false, me: false });
-    if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed' });
-    tokens.push({ content_binding: id, po_token: token });
-  } catch (e) {
-    return JSON.stringify({ error: 'mint_failed' });
+  let token = null;
+  for (let i = 0; i < 10 && token === null; i++) {
+    try {
+      token = await client.mws({ c: id, mc: false, me: false });
+    } catch (e) {
+      if (!String(e).includes('SDF:notready')) return JSON.stringify({ error: 'mint_failed', stage: 'mws' });
+      await sleep(1000);
+    }
   }
+  if (typeof token !== 'string' || token === '') return JSON.stringify({ error: 'mint_failed', stage: 'mws' });
+  tokens.push({ content_binding: id, po_token: token });
 }
 const js = top.ytcfg.get('PLAYER_JS_URL');
 if (typeof js !== 'string' || js === '') return JSON.stringify({ error: 'player_js_url_unavailable' });
@@ -384,6 +388,9 @@ fn on_result(done: &Done, s: &str, user_agent: &str) {
         Err(_) => return done.error("js_bad_result"),
     };
     if let Some(kind) = v.get("error").and_then(Value::as_str) {
+        if let Some(stage) = v.get("stage").and_then(Value::as_str) {
+            log(&format!("{kind}: stage={stage}"));
+        }
         if let Some(n) = v.get("candidates").and_then(Value::as_u64) {
             log(&format!("{kind}: candidates={n}"));
         }

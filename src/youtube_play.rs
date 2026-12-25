@@ -469,13 +469,14 @@ pub fn player_body(context: &Value, video_id: &str, po_token: &str, signature_ti
 // ---------------------------------------------------------------------------
 
 /// `base.js` of the page the engine loaded: the helper hands back `PLAYER_JS_URL` (a path, already
-/// checked by `youtube_bg`). Cached as `base-<id>.js` in `cache_dir`. The request carries the
+/// checked by `youtube_bg`). Cached as `base-<id>-ias.js` in `cache_dir`. The request carries the
 /// engine's User-Agent and no cookie. No other request finds the player version.
 fn load_base_js(http: &dyn Http, client: &Client, bg: &youtube_bg::PoTokens, cache_dir: &Path, log: fn(&str)) -> Result<String, Error> {
     let ua = vec![("User-Agent".to_string(), client.user_agent.clone())];
     let id = bg.player_id();
-    let url = format!("{ORIGIN}{}", bg.player_js_url);
-    let file = cache_dir.join(format!("base-{id}.js"));
+    let path = ias_base_js_path(&bg.player_js_url)?;
+    let url = format!("{ORIGIN}{path}");
+    let file = cache_dir.join(format!("base-{id}-ias.js"));
     if let Ok(src) = std::fs::read_to_string(&file) {
         log(&format!("base.js player={id} cached len={}", src.len()));
         return Ok(src);
@@ -487,6 +488,20 @@ fn load_base_js(http: &dyn Http, client: &Client, bg: &youtube_bg::PoTokens, cac
         log(&format!("base.js cache not written: {e}"));
     }
     Ok(src)
+}
+
+/// The page may load a variant of `base.js` that hides the strings the solver looks for
+/// (`player_ias_tcl.vflset`). The solver always gets `player_ias.vflset`, same version and locale.
+fn ias_base_js_path(player_js_url: &str) -> Result<String, Error> {
+    let parts: Vec<&str> = player_js_url.split('/').collect();
+    // ["", "s", "player", <version>, <variant>, <locale>, "base.js"]
+    let version = parts.get(3).copied().unwrap_or("");
+    let locale = match parts.as_slice() {
+        ["", "s", "player", _, _, loc, "base.js"] if !loc.is_empty() && loc.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => *loc,
+        _ => "en_US",
+    };
+    let path = format!("/s/player/{version}/player_ias.vflset/{locale}/base.js");
+    if youtube_bg::valid_player_js_path(&path) { Ok(path) } else { Err(Error::Protocol("player_js_url")) }
 }
 
 fn write_cache(dir: &Path, file: &Path, text: &str) -> Result<(), String> {
@@ -1200,8 +1215,8 @@ mod tests {
         prepare(&cfg(&e, &http, "ok"), ID).unwrap();
         // Second run reads the cache file.
         assert_eq!(*http.base_js_downloads.lock().unwrap(), 1);
-        assert!(e.cache.join("base-6a2b8527.js").exists());
-        assert!(!Path::new(env!("CARGO_MANIFEST_DIR")).join("base-6a2b8527.js").exists());
+        assert!(e.cache.join("base-6a2b8527-ias.js").exists());
+        assert!(!Path::new(env!("CARGO_MANIFEST_DIR")).join("base-6a2b8527-ias.js").exists());
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1346,6 +1361,29 @@ mod tests {
     }
 
     #[test]
+    fn base_js_path_is_always_the_ias_variant() {
+        for v in ["player_ias_tcl.vflset", "player_es6.vflset", "player_ias.vflset"] {
+            let p = format!("/s/player/4c4e7363/{v}/de_DE/base.js");
+            assert_eq!(ias_base_js_path(&p).unwrap(), "/s/player/4c4e7363/player_ias.vflset/de_DE/base.js");
+        }
+        // No locale segment: en_US.
+        assert_eq!(ias_base_js_path("/s/player/4c4e7363/player_ias_tcl.vflset/base.js").unwrap(), "/s/player/4c4e7363/player_ias.vflset/en_US/base.js");
+        assert!(ias_base_js_path("/s/player/zz/x/en_US/base.js").is_err());
+    }
+
+    /// Reads a `base.js` file named by `OMNIPLAY_TEST_BASE_JS` (not in the repo). Prints no source or value.
+    #[test]
+    #[ignore]
+    fn solver_handles_a_real_ias_base_js() {
+        let path = std::env::var("OMNIPLAY_TEST_BASE_JS").expect("OMNIPLAY_TEST_BASE_JS");
+        let src = std::fs::read_to_string(path).unwrap();
+        let solver = Solver::from_base_js(&src).expect("from_base_js");
+        let out = solver.n("abcdefghijklmnop").expect("n");
+        assert!(!out.is_empty() && out != "abcdefghijklmnop");
+        println!("n ok, output len={}", out.len());
+    }
+
+    #[test]
     fn base_js_url_comes_from_the_helper_and_no_iframe_api_request() {
         let e = env("pjs");
         let http = Fake::new(&player_json("OK", None, good_formats()));
@@ -1354,7 +1392,7 @@ mod tests {
         let js = recs.iter().find(|r| r.url.ends_with("/base.js")).unwrap();
         assert_eq!(js.url, "https://www.youtube.com/s/player/6a2b8527/player_ias.vflset/en_US/base.js");
         assert!(recs.iter().all(|r| !r.url.contains("iframe_api")));
-        assert!(e.cache.join("base-6a2b8527.js").exists());
+        assert!(e.cache.join("base-6a2b8527-ias.js").exists());
         let _ = std::fs::remove_dir_all(&e.dir);
         let _ = Instant::now();
     }

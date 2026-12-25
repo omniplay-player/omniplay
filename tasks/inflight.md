@@ -65,10 +65,10 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-343 | Y-UI | #715 | #716 | CI 修正已推（測試路徑改用 Path 比對），待 platform 審查；真實帳號實測等 Y-CLIENT-INFO | 53958b6d-f50b-42db-8a9a-76f82f89746e |
 | 本機 | （已關） | swe-344 | DEF-YTBG-BINDINGS | #719 | #720 | 第 3 輪第 1～4 點已推（head 6c69c8b6），待 platform 審查；第 5 點改由 Y-JSC-EJS（決定 200），#[ignore] 測試保留不要求通過；qa 這次不重 build | d4c1ac0d-6919-46fa-816d-1b4004d28f35 |
 | 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
-| 本機 | （已關） | swe-346 | Y-JSC-EJS | #722 | #724 | FAIL 已修（head 3a6d2691：Cargo.toml 加 rquickjs-sys opt-level=3；dev 建置前處理 8.7 秒、快取載入 465 ms），待 platform 重審 | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
+| 本機 | w1A:p0B | swe-346 | Y-JSC-EJS | #722 | #724 | 第 2 次 FAIL 修正中（只差 PR 內文的 dev 建置輸出） | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
 | 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已開 PR，待 platform 審查（--client-info 取 UA 與 clientVersion，catalog 只 spawn 1 次；Load request cancelled 改等下一個載入；ETXTBSY 重試移除；--user-agent 保留，Scope 外檔案還在用，要刪需 lead） | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
-| 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | 已開 PR，待 platform 審查（release.py publish X.Y.Z；cut/rc/promote 保留；publish 未實跑；待 lead：出版後 Cargo.toml 要不要改回下一版 -dev） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
+| 本機 | w1A:p0C | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 修正中（版號要和 Cargo.toml 比、push 失敗的恢復） | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
 | 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已開 PR，待 platform 審查（新 youtube_open.rs，opener 放 Options 不放 Services；播放結束後章節跟最後位置；bar_title 固定「YouTube」要另開任務；qa 實測未做） | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
 | 本機 | （已關） | swe-351 | DEF-YT-SEEK-SABR | #733 | #738 | 已開 PR，待 platform 審查（根因推斷：只帶 backoff 的回應被算成閒置，5 次就暫停；加診斷 log、yt_play 牆鐘 deadline；未重現，qa 用 ES_jsbC0JRc t=20 跳 120 實測） | 248d5ceb-df9c-48c0-bea6-543f14225206 |
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |

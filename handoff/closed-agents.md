@@ -935,3 +935,5 @@
 | 2026-12-25 17:24 | nf-review-4 | ~/Projects/netflix-linux-poc/netflix-linux-poc | 15c7b575-ebf7-47cd-a068-9313458fde50 | review done |
 | 2026-12-25 17:24 | swe-377 | ~/Projects/netflix-linux-poc/wt/Y-FORMATS-swe-377/netflix-linux-poc | 67b55780-ec9d-4702-ac2e-34d7c113390a | PR #794 open |
 | 2026-12-25 17:25 | swe-379 | ~/Projects/netflix-linux-poc/wt/DEF-PATROL-LOGIN-RE-swe-379/netflix-linux-poc | c74baca6-4cc1-4ca7-918e-2b0e10c84da8 | PR #793 open |
+| 2026-12-25 17:27 | nf-review-3 | ~/Projects/netflix-linux-poc/netflix-linux-poc | ddbb0c03-18ce-4218-8e87-5c7866aea7a5 | review done |
+| 2026-12-25 17:28 | swe-381 | ~/Projects/netflix-linux-poc/wt/TD-LOGIN-BROWSER-swe-381/netflix-linux-poc | 60492b5a-62d5-45e2-834a-6eadb86d5d58 | PR #796 open |

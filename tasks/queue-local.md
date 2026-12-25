@@ -63,7 +63,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | — | Merged（swe 部分 a4cb21c4 PR #830，design 部分 84426f65 PR #836）。#782 已重開，等 qa 驗收 | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
 | 99 | Y-RESUME | swe | — | Merged（15268fd3，PR #851）。PR 內文沒有查真實帳號首頁與訂閱有沒有 `startTimeSeconds`，交 qa 驗收時記錄；都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | — |
-| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | ready（一般優先，cargo，基底 origin/main，含 #803 第 2 次 Redo 的 7e81a36a）。lead 技術段落與補的 1 項在 #850 留言。排在 Y-ADS 各列之後 | #850 | — |
+| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | 已開工（swe-420，cargo，一般優先，基底 origin/main，含 #803 的 7e81a36a）。範圍照 #850 的 lead 2 則留言 | #850 | — |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764 review PASS，`merge:hold`：home 恢復，win-lead 實機驗收（home 第 9 列）後 platform-merge 拿掉 hold | #625 | #643 已合併 |
@@ -400,3 +400,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 147 列 #868 派 swe-419（py）。
 2026-12-25 pm（lead `pm-ads-unlisted.md`）：PR #869（2b）沒有實作決定 218，新增第 148 列 Y-ADS-UNLISTED #871（cargo，高優先，#869 PASS 後從它的分支開工）。
 2026-12-25 pm（platform-merge）：#867 Y-ANON 第 2 次 Redo（7e81a36a）、#836 Y-QUALITY-MENU design 部分（84426f65）合併，都交 qa。第 135 列 #850 照 lead `pm-anon-redo2.md`（#803 合併後從 origin/main）改成 ready。
+2026-12-25 pm：第 135 列 #850 派 swe-420（cargo）。

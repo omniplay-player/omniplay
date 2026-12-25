@@ -693,6 +693,8 @@ pub struct Yt {
     refresh_started: bool,
     /// The refresh failed: the notice with the 重新登入 button is shown (REQ-YT-094).
     pub login_notice: bool,
+    /// REQ-YT-100: the page (`home` or `search`) of the load whose `first-card` line is not yet written.
+    first_card_page: Option<&'static str>,
     rtx: Sender<bool>,
     rrx: Receiver<bool>,
 }
@@ -702,7 +704,8 @@ impl Yt {
         let (tx, rx) = channel();
         let login_file = source.login_file();
         let (rtx, rrx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, rtx, rrx }
+        let _ = yc::t_s();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -777,6 +780,15 @@ impl Yt {
         self.rev
     }
 
+    /// REQ-YT-100: the first draw of a home or search load that has a card writes `first-card`.
+    fn note_first_card(&mut self) {
+        let Some(page) = self.first_card_page else { return };
+        if self.cur.name() == page && !self.cards_of(&self.cur).is_empty() {
+            self.first_card_page = None;
+            self.log(yc::load_line(page, "first-card"));
+        }
+    }
+
     /// Ask for a page, or for its next page (only when the page has the token). The reply is
     /// `poll`ed.
     fn request(&mut self, sec: Sec, more: bool) {
@@ -792,6 +804,13 @@ impl Yt {
             (rev, None)
         };
         self.log(format!("youtube request page={} more={more}", sec.name()));
+        if !more {
+            self.first_card_page = match sec {
+                Sec::Home => Some("home"),
+                Sec::Search => Some("search"),
+                _ => None,
+            };
+        }
         let (source, tx, wake) = (self.source.clone(), self.tx.clone(), self.wake.clone());
         let term = self.query.trim().to_string();
         let sec2 = sec.clone();
@@ -1443,6 +1462,7 @@ impl Yt {
 
     fn draw_main(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, main: Rect, p: &egui::Painter, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         let cur = self.cur.clone();
+        self.note_first_card();
         if cur == Sec::Search {
             self.draw_field(ui, main);
         } else {
@@ -2209,6 +2229,30 @@ mod tests {
         fn login_file(&self) -> Option<PathBuf> {
             Some(self.file.clone())
         }
+    }
+
+    /// REQ-YT-100: `first-card` is written once per home or search load, not before the cards
+    /// are there, and not for a next page.
+    #[test]
+    fn first_card_line_once_per_load() {
+        let mut y = Yt::new(Arc::new(FakeYt::load(&fixtures()).unwrap()), Arc::new(|| {})).sync();
+        let n = |y: &Yt, page: &str| y.logs.iter().filter(|l| l.starts_with(&format!("youtube load page={page} step=first-card t="))).count();
+        y.enter();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 0, "no card yet");
+        y.poll();
+        y.note_first_card();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 1, "{:?}", y.logs);
+        y.request(Sec::Home, false);
+        y.poll();
+        y.note_first_card();
+        assert_eq!(n(&y, "home"), 2, "{:?}", y.logs);
+        y.show(Sec::Search);
+        y.request(Sec::Search, false);
+        y.poll();
+        y.note_first_card();
+        assert_eq!(n(&y, "search"), 1, "{:?}", y.logs);
     }
 
     /// REQ-YT-094 (3): a not-logged-in page does not end the program; a new cookie file

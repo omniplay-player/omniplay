@@ -17,7 +17,7 @@ use omniplay::nfsource::Source;
 use omniplay::youtube_ads::{AdRun, Phase};
 use omniplay::youtube_play::{self, AdStage, Config, UreqHttp};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,23 @@ fn run_result(last_error: Option<String>, paused: Option<String>) -> Result<()> 
     }
 }
 
+/// How often the ad watchdog reads the engine's network error.
+const AD_WATCH_POLL: Duration = Duration::from_millis(250);
+
+/// Watches an ad stage (DEF-YT-ADS-SABR-CTX). The video stage has `[secs]` as its end, but an ad
+/// stage has none: an engine that paused on a transport error would wait for ever. `error`
+/// reads the engine's network error, `alive` is false when the stage is over. At the first
+/// error `fail` runs once with the text. Returns when the stage is over or `fail` ran.
+fn watch_ad_stage(poll: Duration, error: impl Fn() -> Option<String>, alive: impl Fn() -> bool, fail: impl FnOnce(String)) {
+    while alive() {
+        if let Some(e) = error() {
+            fail(e);
+            return;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
 /// One stage of the playback: a pre-roll ad, or the video.
 enum Stage {
     Ad(AdStage),
@@ -60,6 +77,10 @@ struct StageCtx {
     reporter: Arc<omniplay::youtube_play::StatsReporter>,
     secs: Option<u64>,
     paused: Arc<Mutex<Option<String>>>,
+    /// Counts the started stages: the watchdog of an older stage ends when it changes.
+    generation: Arc<AtomicUsize>,
+    /// An ad stage failed (transport): the whole play stops, no later stage starts.
+    ad_failed: Arc<AtomicBool>,
     /// The engine that runs (or ran last) plays an ad.
     in_ad: AtomicBool,
     /// When the last stage's engine was finished (for the gap between 2 stages, in the log).
@@ -85,6 +106,10 @@ fn stage_config() -> ui::Config {
 
 impl StageCtx {
     fn start_next(&self) -> std::result::Result<Session, String> {
+        if self.ad_failed.load(Ordering::SeqCst) {
+            return Err("an ad failed".into());
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let stage = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front().ok_or("no stage left")?;
         let t0 = Instant::now();
         let (source, link, limit_secs, ad_stage, name) = match stage {
@@ -114,6 +139,22 @@ impl StageCtx {
                 at_deadline(stopper.net_error(), &paused, || stopper.stop());
             });
         }
+        if ad_stage.is_some() {
+            let (stopper, paused, failed, gen_now) = (engine.stopper(), self.paused.clone(), self.ad_failed.clone(), self.generation.clone());
+            let (s2, name) = (stopper.clone(), name.clone());
+            std::thread::spawn(move || {
+                watch_ad_stage(
+                    AD_WATCH_POLL,
+                    || s2.net_error(),
+                    || gen_now.load(Ordering::SeqCst) == generation,
+                    |e| {
+                        eprintln!("[yt-play] stage {name} failed: {e}: stop (REQ-YT-084)");
+                        failed.store(true, Ordering::SeqCst);
+                        at_deadline(Some(e), &paused, || stopper.stop());
+                    },
+                );
+            });
+        }
         let report = PlayReport::new(link, Title::default());
         Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage })
     }
@@ -128,6 +169,7 @@ impl StageCtx {
             return;
         }
         match (via, error) {
+            _ if self.ad_failed.load(Ordering::SeqCst) => run.fail(),
             (_, Some(_)) => run.fail(),
             ("stage", None) => {
                 run.stage_ended();
@@ -209,7 +251,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let video_source = opened.source;
     let mut queue: std::collections::VecDeque<Stage> = opened.stages.into_iter().map(Stage::Ad).collect();
     queue.push_back(Stage::Video(video_source));
-    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
+    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), generation: Arc::default(), ad_failed: Arc::default(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
     let first = match stages.start_next() {
         Ok(s) => s,
         Err(e) => {
@@ -268,6 +310,32 @@ mod tests {
         assert!(t.elapsed() >= Duration::from_millis(100));
         let e = run_result(None, paused.lock().unwrap().take()).unwrap_err();
         assert!(format!("{e:#}").contains("網路中斷"), "{e:#}");
+    }
+
+    #[test]
+    fn an_ad_stage_that_pauses_on_a_network_error_fails_the_play() {
+        let paused = Mutex::new(None);
+        let polls = std::cell::Cell::new(0);
+        let stopped = std::cell::Cell::new(false);
+        watch_ad_stage(
+            Duration::from_millis(1),
+            || {
+                polls.set(polls.get() + 1);
+                (polls.get() >= 3).then(|| "網路中斷".to_string())
+            },
+            || true,
+            |e| at_deadline(Some(e), &paused, || stopped.set(true)),
+        );
+        assert!(stopped.get());
+        let e = run_result(None, paused.lock().unwrap().take()).unwrap_err();
+        assert!(format!("{e:#}").contains("網路中斷"), "{e:#}");
+    }
+
+    #[test]
+    fn the_ad_watchdog_ends_with_its_stage() {
+        let n = std::cell::Cell::new(0);
+        watch_ad_stage(Duration::from_millis(1), || None, || { n.set(n.get() + 1); n.get() < 4 }, |_| panic!("no error"));
+        assert_eq!(n.get(), 4);
     }
 
     #[test]

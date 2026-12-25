@@ -2687,6 +2687,17 @@ pub struct FsRestore {
 }
 
 impl FsRestore {
+    /// The window changes to `s`, whose state and size were asked for (DEF-WINDOW-FS-SIZE). Only
+    /// the position is left to do here, in the size of `s`; None when `s` has a position too, or
+    /// is not a normal window.
+    pub fn for_screen(mut self, s: &crate::window_state::Screen) -> Option<FsRestore> {
+        if s.state != crate::window_state::State::Normal || s.x.is_some() {
+            return None;
+        }
+        self.saved = Rect::from_min_size(self.saved.min, Vec2::new(s.w as f32, s.h as f32));
+        Some(self)
+    }
+
     /// One pass. Returns false when done (also after `GEOMETRY_LOG` without a settled window).
     pub fn poll(&mut self, ctx: &egui::Context, now: Instant) -> bool {
         let (fs, inner) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().inner_rect));
@@ -3970,6 +3981,23 @@ mod tests {
         // TD-X11-FS-RAPID: entered again at 222 before the restore, left at 250. The frame
         // extents are still 28 px (250 - 222): ask for 166, not 138.
         assert_eq!(restore_target(saved, Pos2::new(320.0, 222.0), Pos2::new(320.0, 250.0)), Some(Pos2::new(320.0, 166.0)));
+    }
+
+    /// DEF-WINDOW-FS-SIZE: the restore of a closed player does not ask for its own size when the
+    /// browse screen asked for another one.
+    #[test]
+    fn restore_after_close_takes_the_new_screen() {
+        use crate::window_state::{Screen, State};
+        let (min, entry) = (Pos2::new(320.0, 194.0), Pos2::new(320.0, 166.0));
+        let new = || FsRestore { saved: Rect::from_min_size(min, Vec2::new(900.0, 600.0)), entry, since: Instant::now(), last: None, sized: false };
+        let browse = Screen { state: State::Normal, w: 1280, h: 720, x: None, y: None };
+        // No remembered position: the place from before fullscreen, in the size of the screen.
+        let r = new().for_screen(&browse).expect("the position is left to restore");
+        assert_eq!((r.saved, r.entry), (Rect::from_min_size(min, Vec2::new(1280.0, 720.0)), entry));
+        assert!(new().for_screen(&Screen { x: Some(10), y: Some(20), ..browse }).is_none());
+        for state in [State::Maximized, State::Fullscreen] {
+            assert!(new().for_screen(&Screen { state, ..browse }).is_none());
+        }
     }
 
     #[test]

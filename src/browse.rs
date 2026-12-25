@@ -10226,7 +10226,10 @@ impl eframe::App for App {
         self.chrome_frame(frame);
         let on = self.window_screen();
         if let Some(w) = &mut self.winstate {
-            w.frame(&self.ctx, on, now);
+            // A new screen with a window state of its own: `restore` must not ask for another size.
+            if let Some(s) = w.frame(&self.ctx, on, now) {
+                self.restore = self.restore.take().and_then(|r| r.for_screen(&s));
+            }
         }
         let waited = self.direct_wait();
         for d in self.loader.poll() {
@@ -10260,12 +10263,12 @@ impl eframe::App for App {
         if let Mode::Playing(p) = &mut self.mode {
             match p.player.update(ui, frame) {
                 ui::PlayerState::Running => {
-                    self.chrome_cursor();
-                    #[cfg(windows)]
-                    crate::platform::windows::snap::set(None);
                     if let Some(next) = p.player.take_video_step() {
                         self.yt_step(next, now);
                     }
+                    self.chrome_cursor();
+                    #[cfg(windows)]
+                    crate::platform::windows::snap::set(None);
                     self.flush();
                     if let Some((t, _)) = self.script.front() {
                         self.ctx.request_repaint_after((self.t0 + *t).saturating_duration_since(now));

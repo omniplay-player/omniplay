@@ -103,7 +103,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-380 | DEF-FLAKY-DSN-WAIT | #787 | #795 | 已開 PR（head 2ae78496），待 platform 審查 | 725403c2-eee8-4e45-a809-789b2d063813 |
 | 本機 | （已關） | swe-381 | TD-LOGIN-BROWSER | #792 | #796 | #796 review PASS（head 259835df），待合併；Windows lockfile 實機等 home | 60492b5a-62d5-45e2-834a-6eadb86d5d58 |
 | 本機 | （已關） | swe-382 | TD-PATROL-FOLLOWUP | #789 | #800 | #800 review PASS（head 48bcdf01），待合併；hooks.md refill-local 說明由 pm 處理（#805） | 74b40f58-182a-4c58-9e02-af3d7e9d3336 |
-| 本機 | （已關） | swe-383 | DEF-YT-RELOGIN | #781 | #821 | 第 1、3、4 點已修（head a3d544d4）；PR 先不審，#820 合併後 --resume 照 #781 最新 platform 留言補 3 項 | 46b0bd64-182c-4b20-851e-1ad879519992 |
+| 本機 | w1A:p151 | swe-383 | DEF-YT-RELOGIN | #781 | #821 | #820 已合併：--resume 合併 main 後照 #781 最新 platform 留言補 3 項（舊 head a3d544d4） | 46b0bd64-182c-4b20-851e-1ad879519992 |
 | 本機 | （已關） | design-385 | DEF-YT-SEARCH-HIDDEN | #802 | — | blocked（lead）：等 qa 真實帳號重現與使用者回報；分支保留（c084b126），之後 --resume | c713ae89-776a-48e4-937c-eb177f79ae6c |
 | 本機 | （已關） | swe-384 | DEF-YT-ADS-ROUTE | #801 | #806 | #806 review PASS，待合併；驗收 3 待 qa 用 OMNIPLAY_YT_ADS=1 重跑 3 部影片 | e6b181bf-7f79-424e-8467-2e8a2ba518d2 |
 | 本機 | （已關） | swe-387 | TD-SABR-REQ-FIELDS | #807 | #808 | 已開 PR，待 platform 審查；驗收 4 的 python3 -I -m unittest 在 repo 跑不起來（-I 不含目前目錄，test_nflease 同），改用其他指令驗證並寫在 PR | e1b5f25b-3922-4e76-aedc-e2ed93d45099 |
@@ -113,7 +113,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-390 | TD-AV1-NITS | #799 | #815 | 已開 PR，待 platform 審查（clippy --all-targets 無警告）；驗收 4 的本機 regress 未跑（依決定 191），合併前要有人跑 | 57fb1f0d-a72d-46d2-a99d-d91f3f3ce684 |
 | 本機 | （已關） | swe-391 | DOC-HOOKS-REFILL | #805 | #814 | 已開 PR，待 platform 審查 | c2ec02f2-4063-4971-9162-06d22b4bb3c0 |
 | 本機 | （已關） | swe-392 | Y-LOGIN-BROWSER | #816 | #820 | r820 2 項已修（head 46807e3a），待 platform 重審；Catalog::logged_out() 無單元測試（測試設施在 youtube_catalog.rs，超出 Scope） | b995389a-1a7c-4048-9f0a-a075c21ffab2 |
-| 本機 | （已關） | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | CI 失敗已修（head 4418f4cb；netflix_ 測試 6 個過），待 CI 與 platform 重審 | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
+| 本機 | w1A:p14Z | swe-393 | NF-LOGIN-BROWSER | #817 | #833 | 和 main 衝突（#820 合併後 commands/login.rs），--resume 合併 main 中（舊 head 4418f4cb） | e4a475f8-cbf4-4adc-8c22-e53c1407cdf8 |
 | 本機 | （已關） | swe-394 | DSN-LOGIN-PROFILE | #818 | #827 | r827 2 項已修（head ddbe7f23；clippy 無警告、disney_login_browser 22 個過），待 platform 重審；DSN-LOGIN-REFRESH 另開（前提 #817，交 pm） | 3209482a-045c-42d5-87dc-af08fc92fb00 |
 | 本機 | （已關） | design-385 | DEF-YT-SEARCH-IME | #825 | #832 | 已開 PR（分支 DEF-YT-SEARCH-IME，head 1fb1c9c0）；無頭 fcitx5 pinyin／chewing 都能輸入搜尋，未重現使用者問題；是否合併等 lead 決定，建議請使用者開輸入法貼 log | c713ae89-776a-48e4-937c-eb177f79ae6c |
 | 本機 | （已關） | swe-396 | DEF-PATROL-TEST | #822 | — | pm 關閉 issue（不用改），tab 已關、無改動 | 36cca868-ba0c-4fc2-ab27-9ad159c0ebe4 |

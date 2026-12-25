@@ -321,17 +321,43 @@ class Act(unittest.TestCase):
     def test_queue_ready_counts_ready_rows(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "q.md"
-            p.write_text("| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |\n|---|---|---|---|---|---|---|\n"
+            p.write_text(encoding="utf-8", data="| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |\n|---|---|---|---|---|---|---|\n"
                          "| 1 | A | swe | x | Merged（abc） | #1 | — |\n| 2 | B | swe | x | ready（急） | #2 | — |\n"
                          "| 3 | C | py | x | ready | #3 | — |\n")
             self.assertEqual(patrol.queue_ready(p), 2)
             self.assertEqual(patrol.queue_ready(Path(d) / "none.md"), 0)
 
+    def test_paused_home_stops_home_rows_only(self):
+        f = facts(home_ready=1, win_lead="w9:p1", merge=[(5, "abc")])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "STATE_DIR", Path(d)):
+            self.assertEqual(len(targets(f)), 2)
+            (Path(d) / "paused-home").write_text("", encoding="utf-8")
+            self.assertEqual(targets(f), [(("", "w1A:pX3"), "merge")])
+
+    def test_paused_home_skips_home_reads(self):
+        calls = []
+
+        def fake(cmd, timeout=60):
+            calls.append(cmd)
+            if cmd[0] == "herdr" and "prompt" in cmd:
+                return ""
+            if cmd[0] == "herdr" and "read" in cmd:
+                return ""
+            raise RuntimeError("down")
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "sh", fake), \
+                mock.patch.object(patrol, "STATE_DIR", Path(d)), mock.patch.object(patrol, "queue_ready", lambda p: 1), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            (Path(d) / "paused-home").write_text("", encoding="utf-8")
+            patrol.run_act(ROLES2, [ag("w1A:pCP", "idle")], [], now=NOW)
+        self.assertFalse([c for c in calls if "--machine" in c])
+        self.assertNotIn("home", err.getvalue())
+
     def test_heartbeat_stale(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("WATCHDOG-STALE", patrol.heartbeat_stale(d=d))
             hb = Path(d) / "heartbeat"
-            hb.write_text("x")
+            hb.write_text("x", encoding="utf-8")
             t = hb.stat().st_mtime
             self.assertIsNone(patrol.heartbeat_stale(now=t + 14 * 60, d=d))
             self.assertIn("WATCHDOG-STALE 16 min", patrol.heartbeat_stale(now=t + 16 * 60, d=d))

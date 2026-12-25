@@ -92,10 +92,12 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 - 同一個角色、同一件事，15 分鐘內只 prompt 1 次。紀錄在 `~/.cache/omniplay/watchdog/state.json`。
 - herdr 或 `gh` 失敗時，其他檢查照跑。stderr 印 1 行，結束碼 1。
 - 每次執行寫心跳 `~/.cache/omniplay/watchdog/heartbeat`。一般模式發現心跳超過 15 分鐘沒更新，印 `WATCHDOG-STALE`。
+- 機器暫停：`~/.cache/omniplay/watchdog/paused-<機器>` 存在時（例如 `paused-home`），看門狗不 prompt、不讀那台機器的 pane，也不檢查它的佇列。本機用 `paused-local`。lead 或 coordinator 照使用者的指示建立或刪除這個檔。
 - 看門狗不讀登入狀態，不存 pane 畫面，只比對 `/login` 與 `token revoked`。
 
 安裝（platform-merge 在合併後執行）：
 
+0. 使用者要求 home 暫停時，先執行 `mkdir -p ~/.cache/omniplay/watchdog` 與 `touch ~/.cache/omniplay/watchdog/paused-home`。使用者說 home 可以恢復時，再刪除這個檔。
 1. 執行 `mkdir -p ~/.config/systemd/user`。
 2. 對 `tools/systemd/` 的 3 個檔各執行 `ln -sf <主 tree 絕對路徑>/tools/systemd/<檔> ~/.config/systemd/user/<檔>`。
 3. 執行 `systemctl --user daemon-reload`。

@@ -12,7 +12,8 @@
   OK      nothing to do
 --act: also prompts the role that owns a waiting job (decision 205, docs/workflow/hooks.md). Only panes that
 are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
-~/.cache/omniplay/watchdog). Exit code 1 when herdr or gh failed.
+~/.cache/omniplay/watchdog). A file paused-<machine> there (paused-home) stops all
+action on that machine. Exit code 1 when herdr or gh failed.
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
@@ -183,6 +184,11 @@ LOGIN_RE = re.compile(r"/login|token revoked")
 REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 
 
+def paused(machine, d=None):
+    """True when lead or coordinator made paused-<machine> (local machine: "local") in the state dir."""
+    return (Path(d) if d else STATE_DIR).joinpath(f"paused-{machine or 'local'}").exists()
+
+
 def heartbeat_stale(now=None, d=None):
     hb = (STATE_DIR if d is None else Path(d)) / "heartbeat"
     now = time.time() if now is None else now
@@ -234,7 +240,7 @@ def plan(f, now, state, status_of):
     for key, target, text in items:
         if isinstance(target, str):
             target = ("", target)
-        if not target or not target[1]:
+        if not target or not target[1] or paused(target[0]):
             continue
         if key.startswith("resume-"):
             since = state["idle_since"].get(target[1])
@@ -298,7 +304,8 @@ def gather(roles, agents, swe, errors, now):
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
         errors.append(f"pr_queue list: {e}")
     f["local_ready"] = queue_ready(ROOT / "tasks/queue-local.md")
-    f["home_ready"] = queue_ready(ROOT / "tasks/queue-home.md")
+    home_paused = paused("home")  # paused: no home queue check, no home pane read
+    f["home_ready"] = 0 if home_paused else queue_ready(ROOT / "tasks/queue-home.md")
     main_age = None
     try:
         c = json.loads(sh(["gh", "api", f"repos/{REPO}/commits/main", "-H", "Accept: application/vnd.github+json"]))
@@ -329,10 +336,14 @@ def gather(roles, agents, swe, errors, now):
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         errors.append(f"in-progress issues: {e}")
     try:
+        if home_paused:
+            raise LookupError("paused")
         home = json.loads(sh(herdr_cmd("home", "agent", "list")))["result"]["agents"]
         f["win_lead"] = next((a["pane_id"] for a in home if "win-lead" in (a.get("name") or "")), None)
         f["home_status"] = {a["pane_id"]: a["agent_status"] for a in home}
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+    except LookupError:
+        pass
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
         errors.append(f"home herdr: {e}")
     for a in agents:
         if a.get("workspace_id") != WS or not a.get("agent"):

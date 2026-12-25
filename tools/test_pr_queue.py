@@ -98,7 +98,7 @@ class Waiting(unittest.TestCase):
     def test_wait_lead(self):
         prs = [pr(1, files=[{"path": "src/cdm_host.rs"}]), pr(2, files=[{"path": "tools/hooks/x.py"}]), pr(3)]
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "r2.md").write_text("x")
+            (Path(d) / "r2.md").write_text("x", encoding="utf-8")
             got = {p["number"]: p["wait_lead"] for p in pq.waiting(prs, lead_dir=d)}
         self.assertEqual(got, {1: True, 2: False, 3: False})
 

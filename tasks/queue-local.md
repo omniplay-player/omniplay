@@ -66,7 +66,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
 | 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | blocked：sa 的 REQ、第 58 列 Y-UI PASS、第 63 列 Y-CATALOG-NEXT PASS。開工分支：都已合併時 `origin/main`；否則 `origin/Y-UI` 再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`（lead），其他衝突先問 lead。`src/browse.rs` 鏈：開工分支要含當時鏈的最後（lead `r716.md` 第 2 節），派前再查 | 待開 | Y-UI、Y-CATALOG-NEXT |
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 審查中（swe-342 已交 PR）。0.21.0 | #714 | Y-CATALOG（PASS） |
-| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#714 PASS 後，worktree 從 `origin/Y-PLAY-WIRE` 建，再 merge `origin/Y-CATALOG-NEXT`（pm 排法，等 lead 確認）。0.21.0 | #717 | Y-PLAY-WIRE（PASS）、Y-CATALOG-NEXT PASS |
+| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#714（PR #718）與 DEF-YTBG-BINDINGS 都 PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS`（含 Y-PLAY-WIRE）建，再 merge `origin/Y-CATALOG-NEXT`（pm 排法，等 lead 確認）。0.21.0 | #717 | Y-CATALOG-NEXT PASS、DEF-YTBG-BINDINGS PASS |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs` | ready，**急，本機最優先**（使用者在等 YT-FIRST）：基底 `origin/Y-PLAY-WIRE`。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -139,3 +140,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `wt/lead-build/r716.md`）：新增第 64 列 Y-CLIENT-INFO #717。規則補充：`src/browse.rs` 的任務，開工分支要含當時鏈的最後 1 個分支（現在是 `origin/UX-WINDOW-STATE`，Y-UI 合併它之後是 `origin/Y-UI`）。派 Y-UI 時漏查，是 pm 的疏失。
 2026-12-25 pm：示意稿 PR 只有文件，切線前可以合併（`docs/releases/next.md`）。示意稿的選擇結果檔一律隨 PR 進 `docs/design/confirmations/`。
 2026-12-25 pm：#716 PASS，#718 審查中。#718 PASS 後：Y-UI-WATCH（第 62 列，開工分支要含 `src/browse.rs` 鏈的最後，現在是 `origin/Y-UI`）與 Y-CLIENT-INFO（第 64 列，等 lead 確認開工分支）都可以派。
+2026-12-25 pm（lead `def-ytbg-bindings.md`）：第 65 列 DEF-YTBG-BINDINGS #719 急，本機 cargo 下一個先派它。Y-CLIENT-INFO 改成也等它 PASS（同改 `src/bin/omniplay-ytbg/main.rs`）。YT-OBS（T1～T6、第 82～85 項）lead 已交 qa。

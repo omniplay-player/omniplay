@@ -222,6 +222,24 @@ class PrNotify(unittest.TestCase):
         self.assertEqual(a.notify, "lead")
 
 
+class ReviewNotify(unittest.TestCase):
+    def test_review_notifies_platform(self):
+        calls = []
+        old = issue.run, issue.notify
+        issue.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps({"headRefOid": "a" * 40, "labels": []}), "")
+        issue.gh = lambda *a, **kw: json.dumps({"headRefOid": "a" * 40, "labels": []})
+        issue.notify = lambda role, text: calls.append(role)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / "b.md"
+                f.write_text("ok")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    issue.c_review(SimpleNamespace(pr=8, verdict="PASS", body_file=str(f)))
+        finally:
+            issue.run, issue.notify = old
+        self.assertEqual(calls, ["platform"])
+
+
 class Guard(unittest.TestCase):
     def setUp(self):
         self.calls = []

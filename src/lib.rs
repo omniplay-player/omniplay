@@ -24,6 +24,7 @@ pub mod browse_settings;
 pub mod browse_similar;
 pub mod browse_switch;
 pub mod browse_youtube;
+pub mod browse_youtube_watch;
 pub mod catalog;
 pub mod catalog_cache;
 pub mod catalog_gql;
@@ -81,8 +82,10 @@ pub mod window_state;
 pub mod youtube_bg;
 pub mod youtube_catalog;
 pub mod youtube_jsc;
+pub mod youtube_jsc_worker;
 pub mod youtube_login;
 pub mod youtube_media;
+pub mod youtube_open;
 pub mod youtube_play;
 pub mod youtube_sabr;
 

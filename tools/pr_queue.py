@@ -3,6 +3,7 @@
 
   python3 -I tools/pr_queue.py list
   python3 -I tools/pr_queue.py watch [--interval 300] [--once]   # prompts platform when the queue grows or a slot frees
+  python3 -I tools/pr_queue.py ready-to-merge                     # PASS for the current head and CI of the head passed: "<PR> <head9>"
   python3 -I tools/pr_queue.py claim <PR> <slot>                  # slot: review, review-2, review-3, review-4
   python3 -I tools/pr_queue.py release <PR>                       # remove the review:* label
 
@@ -79,6 +80,27 @@ def has_verdict(pr):
                for c in pr.get("comments") or [])
 
 
+def last_verdict(pr):
+    """(verdict, head) of the last **Review：** comment, or (None, None)."""
+    found = (None, None)
+    for c in pr.get("comments") or []:
+        m = VERDICT.search(c.get("body", ""))
+        if m:
+            found = (m.group(1), m.group(2))
+    return found
+
+
+def ready_to_merge(prs):
+    """PRs ready for platform-merge: open, not draft, last verdict PASS for the current head, CI of the head passed."""
+    out = []
+    for pr in prs:
+        verdict, head = last_verdict(pr)
+        if pr.get("isDraft") or verdict != "PASS" or head != pr.get("headRefOid") or ci_passed_at(pr) is None:
+            continue
+        out.append((pr["number"], pr["headRefOid"][:9]))
+    return sorted(out)
+
+
 def label_names(pr):
     return {l["name"] for l in pr.get("labels") or []}
 
@@ -153,6 +175,12 @@ def watch_step(seen, prev_free, prs, urgent=frozenset(), lead_dir=None):
     return text, nums, free
 
 
+def c_ready_to_merge(a):
+    for n, head in ready_to_merge(fetch_open()):
+        print(f"{n} {head}")
+    return 0
+
+
 def c_watch(a, sleep=time.sleep):
     seen, free = set(), None
     while True:
@@ -198,6 +226,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list").set_defaults(f=c_list)
+    sub.add_parser("ready-to-merge").set_defaults(f=c_ready_to_merge)
     w = sub.add_parser("watch")
     w.add_argument("--interval", type=int, default=300)
     w.add_argument("--once", action="store_true")

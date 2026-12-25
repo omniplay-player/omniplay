@@ -62,3 +62,50 @@ put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in range(70, 82)]}
 put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
 put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
 put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
+
+
+# The watch pages (Y-UI-WATCH): youtube-watch-<id>.json, youtube-watch-default.json and
+# youtube-comments-<token>.json. A video without its own file uses the default one.
+def related(first, n=10):
+    return {"cards": [card(k) for k in range(first, first + n)]}
+
+
+def comment(n, likes=True):
+    c = {
+        "author": f"@觀眾{n:02d}",
+        "text": f"這是第 {n} 則假留言。" + "內容長一點的留言會換行，用來檢查版面的高度計算。" * (n % 3),
+        "published": f"{n % 9 + 1} 天前",
+    }
+    if likes and n % 2 == 0:
+        c["likes"] = str(n * 3)
+    return c
+
+
+# vid-001: a 10 row description, 4 chapters, 2 pages of comments.
+put("youtube-watch-vid-001.json", {
+    "description": "\n".join(f"說明第 {i} 行：這是假影片的說明，只用來檢查版面。" for i in range(1, 11)),
+    "chapters": [
+        {"start": 0, "title": "開場"},
+        {"start": 130, "title": "準備材料"},
+        {"start": 420, "title": "開始動手"},
+        {"start": 1260, "title": "完成與心得"},
+    ],
+    "related": related(20),
+    "comments": "c1",
+})
+# vid-002: a 2 row description, no chapters, no comment section.
+put("youtube-watch-vid-002.json", {
+    "description": "短說明的第 1 行。\n短說明的第 2 行。",
+    "chapters": [],
+    "related": related(40, 6),
+})
+# The others: a 4 row description, no chapters, a comment section of one page.
+put("youtube-watch-default.json", {
+    "description": "這支影片沒有專屬的假資料。\n說明有 4 行。\n連結只顯示文字：https://example.com/a\n第 4 行。",
+    "chapters": [],
+    "related": related(60, 8),
+    "comments": "c3",
+})
+put("youtube-comments-c1.json", {"comments": [comment(n) for n in range(1, 9)], "next": "c2"})
+put("youtube-comments-c2.json", {"comments": [comment(n) for n in range(9, 14)]})
+put("youtube-comments-c3.json", {"comments": [comment(n) for n in range(20, 24)]})

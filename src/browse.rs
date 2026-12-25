@@ -589,6 +589,17 @@ impl FakeSource {
                         // UX-REMIND: `"playable": false` is a title not out yet; `"in_remind_list"`.
                         playable: t.get("playable").and_then(Value::as_bool),
                         in_remind_list: t.get("in_remind_list").and_then(Value::as_bool),
+                        // UX-DETAIL-DSN: `"credits": [{"heading", "names"}]`.
+                        credit_groups: t
+                            .get("credits")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|g| {
+                                let names = g.get("names")?.as_array()?.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+                                Some(crate::catalog::CreditGroup { heading: g.get("heading")?.as_str()?.to_string(), names })
+                            })
+                            .collect(),
                     })
                 },
             };
@@ -5618,7 +5629,10 @@ fn start_work(
         let id = &log_id;
         let start_s = title.start_s;
         let mut opened = opener(&key).map_err(|e| e.to_string())?;
-        opened.cfg.bar_title = bar;
+        // YouTube has no details page: its opener names the video (`youtube_open`).
+        if key.service != ServiceId::YouTube {
+            opened.cfg.bar_title = bar;
+        }
         opened.cfg.episodes = episodes;
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
@@ -6081,6 +6095,10 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
+    yt_start: Option<(TitleKey, u32)>,
+    /// The opener of YouTube videos (`Options::youtube_opener`).
+    yt_opener: Option<Opener>,
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
     /// a retry after E123 starts with it again.
     carry: Option<(TitleKey, crate::player_next::Carry)>,
@@ -6267,6 +6285,10 @@ pub struct Options {
     pub external: Option<external::Player>,
     /// The catalog of the YouTube pages (Y-UI). None: no YouTube item in the top bar.
     pub youtube: Option<Arc<dyn crate::browse_youtube::YtSource>>,
+    /// Opens a YouTube video for playback (Y-UI-WATCH-PLAY, `youtube_open`). YouTube is not a
+    /// service of the home (`Services`), so its opener is here. None: a YouTube play shows
+    /// `NOT_WIRED`.
+    pub youtube_opener: Option<Opener>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -6393,7 +6415,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 set,
                 upd: crate::update::Updater::start(wake_for_update),
                 settings_ui: None,
-                flow: Flow { external: opts.external, ..Flow::default() },
+                flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, ..Flow::default() },
                 hover: None,
                 card_rect: None,
                 card_closing: None,
@@ -6547,7 +6569,9 @@ impl App {
             self.mode = Mode::Waiting(req);
             return;
         }
-        if self.services.get(&req.id.service).is_some_and(|s| if req.trailer { s.trailer.is_none() } else { s.opener.is_none() }) {
+        if self.services.get(&req.id.service).is_some_and(|s| if req.trailer { s.trailer.is_none() } else { s.opener.is_none() })
+            || (req.id.service == ServiceId::YouTube && self.flow.yt_opener.is_none())
+        {
             return self.not_wired(req, now);
         }
         if let Some(start) = self.flow.external.clone() {
@@ -6681,11 +6705,18 @@ impl App {
 
     /// The start work of `req` with the opener of its service.
     fn start_work(&mut self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
-        let svc = self.services.get(&req.id.service)?;
-        let opener = if req.trailer { crate::trailer::opener(svc.trailer.clone()?, req.title.clone()) } else { svc.opener.clone()? };
+        let opener = if req.id.service == ServiceId::YouTube {
+            self.flow.yt_opener.clone()?
+        } else {
+            let svc = self.services.get(&req.id.service)?;
+            if req.trailer { crate::trailer::opener(svc.trailer.clone()?, req.title.clone()) } else { svc.opener.clone()? }
+        };
         let mut title = self.model.play_title(req);
         if let Some((_, s)) = self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id) {
             title.start_s = *s;
+        }
+        if let Some((_, s)) = self.flow.yt_start.take_if(|(k, _)| *k == req.id) {
+            title.start_s = s;
         }
         let carry = self.flow.carry.as_ref().filter(|(k, _)| *k == req.id).map(|(_, c)| c.clone());
         let episodes = self.model.play_episodes(req, self.unattended);
@@ -6961,7 +6992,7 @@ impl App {
                         return;
                     }
                     self.say(now, format!("playing id={} title={} start_ms={ms} attempt={}", req.log_id(), req.title.id, self.attempt));
-                    if !req.trailer {
+                    if !req.trailer && req.title.service != ServiceId::YouTube {
                         crate::play_history::record_async(req.title.service, &req.title.id, &req.id.id);
                     }
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
@@ -7041,6 +7072,9 @@ impl App {
         }
         if let Some(svc) = self.services.get(&req.id.service) {
             svc.source.after_play(&req.id.id);
+        }
+        if !failed {
+            self.yt_set_position(&req, stopped.as_ref());
         }
         if req.title != req.id
             && let Some(svc) = self.services.get(&req.title.service)
@@ -8318,7 +8352,34 @@ impl App {
     fn yt_leave(&mut self, now: Instant) {
         if self.model.nav.youtube_on {
             self.model.nav.youtube_on = false;
+            if let Some(y) = self.model.nav.yt.as_mut() {
+                y.leave();
+            }
+            self.yt_logs(now);
             self.say(now, "youtube leave");
+        }
+    }
+
+    /// The watch page asked to play (the play button or a chapter): the play request of the
+    /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
+    /// supported and the page stays (`start_play`, `not_wired`).
+    fn yt_take_play(&mut self, now: Instant) {
+        let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
+        let key = TitleKey::new(ServiceId::YouTube, id);
+        self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
+        self.say(now, format!("youtube play start_s={start}"));
+        self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
+    }
+
+    /// A YouTube play ended: the watch page below gets the last position, and its current chapter
+    /// follows (REQ-YT-066). The position is the one the player reported (`PlayReport::last`).
+    fn yt_set_position(&mut self, req: &PlayReq, stopped: Option<&playreport::Snapshot>) {
+        if req.id.service != ServiceId::YouTube {
+            return;
+        }
+        let Some(p) = stopped.and_then(|s| s.position_s) else { return };
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.set_position(p);
         }
     }
 
@@ -8338,6 +8399,7 @@ impl App {
             self.ctx.request_repaint();
         }
         self.yt_logs(now);
+        self.yt_take_play(now);
     }
 
     /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
@@ -8434,6 +8496,10 @@ impl App {
             && let Some(line) = y.layout_line.take()
         {
             self.layout("youtube", line);
+        }
+        if self.model.nav.yt.as_ref().is_some_and(|y| y.watch.as_ref().is_some_and(|w| w.wants_play())) {
+            // A click on the player box or a chapter: the next frame starts the player.
+            self.ctx.request_repaint();
         }
     }
 
@@ -14296,6 +14362,78 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, NOT_WIRED);
         assert!(!msg.contains("Disney"), "no service name in the message");
+    }
+
+    // ---- Y-UI-WATCH-PLAY: the YouTube watch page plays ----
+
+    /// An app whose YouTube page has the watch page of `vid-001` (chapters at 0, 130, 420, 1260 s).
+    fn yt_app() -> App {
+        use crate::browse_youtube::{FakeYt, Yt, YtCard, YtSource};
+        use crate::browse_youtube_watch::Watch;
+        let (mut app, _tx) = start_app();
+        let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None };
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        let mut w = Watch::open(src, Arc::new(|| {}), false, card);
+        w.poll();
+        y.watch = Some(w);
+        app.model.nav.yt = Some(y);
+        app
+    }
+
+    fn yt_press(app: &mut App, it: crate::browse_youtube_watch::Item) {
+        app.model.nav.yt.as_mut().and_then(|y| y.watch.as_mut()).expect("watch page").activate(it);
+        app.yt_take_play(Instant::now());
+    }
+
+    /// The play button calls the opener of YouTube once, with the video id; no `NOT_WIRED`.
+    #[test]
+    fn youtube_play_button_calls_the_opener_once() {
+        let mut app = yt_app();
+        let seen: Arc<Mutex<Vec<TitleKey>>> = Arc::default();
+        let s = seen.clone();
+        app.flow.yt_opener = Some(Arc::new(move |k: &TitleKey| {
+            s.lock().unwrap().push(k.clone());
+            Err(anyhow!("test opener"))
+        }));
+        yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+        assert!(matches!(app.mode, Mode::Starting(_)), "started");
+        poll_until_ended(&mut app);
+        assert_eq!(*seen.lock().unwrap(), vec![TitleKey::new(ServiceId::YouTube, "vid-001")]);
+        let (msg, _) = app.model.notice.clone().unwrap();
+        assert_eq!(msg, "無法播放：test opener");
+        assert_ne!(msg, NOT_WIRED);
+    }
+
+    /// A chapter starts the play at its start second; without an opener the window says
+    /// `NOT_WIRED` and keeps the second.
+    #[test]
+    fn youtube_chapter_sets_the_start_second_and_no_opener_is_not_wired() {
+        let mut app = yt_app();
+        yt_press(&mut app, crate::browse_youtube_watch::Item::Chapter(1));
+        assert!(matches!(app.mode, Mode::Browse), "no start");
+        assert_eq!(app.flow.yt_start, Some((TitleKey::new(ServiceId::YouTube, "vid-001"), 130)));
+        assert_eq!(app.model.notice.clone().unwrap().0, NOT_WIRED);
+    }
+
+    /// The play ended: the watch page gets the last position and marks its chapter; a failed or
+    /// position-less end and a play of another service change nothing.
+    #[test]
+    fn youtube_end_of_play_sets_the_position_and_the_chapter() {
+        let mut app = yt_app();
+        let cur = |app: &App| app.model.nav.yt.as_ref().and_then(|y| y.watch.as_ref()).and_then(|w| w.current_chapter());
+        let req = PlayReq { id: TitleKey::new(ServiceId::YouTube, "vid-001"), title: TitleKey::new(ServiceId::YouTube, "vid-001"), trailer: false };
+        let at = |p: Option<f64>| playreport::Snapshot { position_s: p, ..Default::default() };
+        assert_eq!(cur(&app), Some(0));
+        app.yt_set_position(&req, Some(&at(Some(200.0))));
+        assert_eq!(cur(&app), Some(1));
+        app.yt_set_position(&req, Some(&at(None)));
+        app.yt_set_position(&req, None);
+        assert_eq!(cur(&app), Some(1));
+        app.yt_set_position(&play_req("1", "1"), Some(&at(Some(1300.0))));
+        assert_eq!(cur(&app), Some(1));
+        app.yt_set_position(&req, Some(&at(Some(1300.0))));
+        assert_eq!(cur(&app), Some(3));
     }
 
     /// M3 (REQ-MSV-020): a Disney+ title starts with the Disney+ opener, not the Netflix one;

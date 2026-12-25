@@ -7,7 +7,7 @@
   issue.py view <N>
   issue.py find <TaskID>
   issue.py pr <N> --role swe --body-file F|- [--notify platform|lead]  (default platform; run inside the task worktree)
-  issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies lead)
+  issue.py review <PR> PASS|FAIL --body-file F|-                  (notifies platform)
   issue.py merge <PR> [--force]                                    (platform only; needs the linux CI check)
 """
 import argparse
@@ -257,7 +257,7 @@ def c_review(a):
     claimed = [l["name"] for l in json.loads(gh("pr", "view", str(a.pr), "--json", "labels"))["labels"] if l["name"].startswith("review:")]
     if claimed:   # tools/pr_queue.py claim label: the verdict frees the slot
         gh("pr", "edit", str(a.pr), *[x for c in claimed for x in ("--remove-label", c)], check=False)
-    notify("lead", f"PR #{a.pr} review {a.verdict}（head {head[:9]}）。見 gh pr view {a.pr} --comments")
+    notify("platform", f"PR #{a.pr} review {a.verdict}（head {head[:9]}）。見 gh pr view {a.pr} --comments")
 
 
 def latest_review(pr):

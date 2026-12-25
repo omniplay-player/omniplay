@@ -27,7 +27,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-291（`py`） | X1-WIN-RELEASE-EXE | #628 | #641 | 已合併 | 9b70ee27-c3b5-479d-b88c-5e4f4e0fa4c4 |
 | 本機 | （已關） | swe-292（`py`） | X1-WIN-INSTALL-DOC | #638 | #642 | 已開 PR（已合併 main，CI linux、windows 過），待 platform 審查 | adde9eb0-e34b-4466-8e12-638d53e5f73d |
 | 本機 | （已關） | swe-293（`py`） | TD-REREVIEW-WARN | #636 | #646 | 已開 PR（CI linux、windows 過），待 platform 審查 | 9a49e401-a54c-42b3-bae6-01bc6fa811df |
-| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | 已照 lead 修（head bdb541be）；#650 已合併，platform-merge 在 v0.19.0 promote 後合併 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
+| 本機 | （已關） | swe-294（`py`） | TD-LINUX-PKG | #645 | #648 | FAIL 已修（head c22de49e，usage.md 1.3 節；PR 內文寫明 release.py 不再裝桌面項目，改由 TD-LINUX-DESKTOP，決定 206），待 platform 重審 | 918f8324-8477-4a39-94f7-2c03f39d00e5 |
 | 本機 | （已關） | swe-295 | X1-WIN-AUTOUPDATE | #644 | #651 | review PASS，已交 platform-merge 合併 | 37f6d078-2a4f-480f-810f-925431e4ab7b |
 | 本機 | （已關） | swe-296（`py`） | TD-RELEASE-WIN-LEGACY | #647 | #650 | 已合併 | dd828e47-174a-43a5-a4f3-a7101a98ed7e |
 | 本機 | （已關） | design-297 | UX-SKIP-RECAP-NF | #649 | #662 | 已開 PR，待 platform 審查 | 5447a23d-0057-4145-a934-8e2c3588513d |
@@ -66,7 +66,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-344 | DEF-YTBG-BINDINGS | #719 | #720 | 第 3 輪第 1～4 點已推（head 6c69c8b6），待 platform 審查；第 5 點改由 Y-JSC-EJS（決定 200），#[ignore] 測試保留不要求通過；qa 這次不重 build | d4c1ac0d-6919-46fa-816d-1b4004d28f35 |
 | 本機 | （已關） | design-345 | Y-UI-WATCH | #721 | #723 | 已開 PR，待 platform 審查（新 browse_youtube_watch.rs；browse.rs 只動播放接線；缺口：YouTube opener 沒接、播放位置沒回傳、留言數無欄位、推薦只第 1 頁，需 lead 另排） | edd7041a-6d48-4b19-8c1e-641542dd583b |
 | 本機 | （已關） | swe-346 | Y-JSC-EJS | #722 | #724 | review PASS（head 3a6d2691），待 platform-merge 合併 | 48f5897b-b60c-4a2c-8cd4-8f34c78bcf1c |
-| 本機 | w1A:p112 | swe-347 | Y-CLIENT-INFO | #717 | #725 | PR 和 main 衝突，platform 退回（--resume），合併 main 中 | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
+| 本機 | （已關） | swe-347 | Y-CLIENT-INFO | #717 | #725 | 已合併 main 重送（head 4eaa6341，MERGEABLE），等 CI 後 review-3 審查 | ebad1d5e-8e55-47a9-ac59-69f5b1debc24 |
 | 本機 | （已關） | swe-348 | TD-PR-QUEUE | #726 | #728 | 已開 PR，待 platform 審查（pr_queue.py list/watch/claim/release；notify() 檢查結束碼；「急」用 agent:urgent 或 release-blocker 標籤，lead 可改；tools/issue.py 和 #675 同檔，後合併者解衝突） | a77cf00a-cd89-4e6d-9f73-d7a2c747eadb |
 | 本機 | （已關） | swe-349 | TD-RELEASE-CONTINUOUS | #727 | #729 | FAIL 已修（head 5f651e2d：版號和 Cargo.toml、-dev 比；先 push main 再打 tag，失敗印 RELEASE STATE 與恢復指令；Windows 檔靠 tag 的 CI），待 platform 重審 | 5f192a58-aa14-4947-a1e7-6f708c2e3edb |
 | 本機 | （已關） | swe-350 | Y-UI-WATCH-PLAY | #730 | #735 | 已再合併 main（head 00867be5，merge base 只剩 1 個），GitHub 改判 MERGEABLE，CI 跑中，待 platform 審查 | 4cec814b-1309-44b6-9b6e-e4248bf1d8ef |
@@ -74,9 +74,18 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-352 | DEF-YT-AD-FORECAST | #734 | #742 | 已開 PR，待 platform 審查（只改 youtube_play.rs：只有預測的廣告照常播、實際或不認得的停；watchtime 3/13/23/63/103 秒；統計請求補 client 標頭；qa 用 fFf9Pt27mu0 播 60 秒實測） | 4216d7d4-3c9e-44a1-bbd3-6be2b0129bde |
 | 本機 | （已關） | design-353 | Y-ADS-PLAY-DSN | #736 | #741 | 已開 PR，待 platform 審查（只有 docs/design/Y-ADS-PLAY.md；待 lead/pm 確認：「（廣告後開始）」只放播放頁標題、數字鍵驗收改送按鍵事件） | 437010c2-adbe-4a12-bd2d-c56c68576275 |
 | 本機 | （已關） | swe-354 | TD-PR-QUEUE-RISK | #740 | #743 | 已開 PR，待 platform 審查（HIGH_RISK 照 autoflow 第 4 節第 4 點的表；基底 TD-PR-QUEUE 並 merge origin/main，#728 合併前 diff 含它的 commit） | e7eecc0c-1d4d-482b-ad36-ab1c9b7a8c2c |
-| 本機 | w1A:p0Y | swe-355 | X1-WIN-LOGIN | #744 | — | 開發中（home win-lead 登入失效，lead 同意改本機派；基底 origin/main） | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
-| 本機 | w1A:p111 | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | — | 開發中（決定 205，py，基底 origin/main） | df054a75-ff43-4db3-b698-c35f99f15861 |
-| home | w3:pA | win-lead | 派工與實機驗收 | — | — | OAuth token 失效，停住，等使用者在 home pane 執行 /login；沒有租約在手上（X1-windows-play 試驗 (1)(2)(5) PASS，票已歸還） | — |
+| 本機 | （已關） | swe-355 | X1-WIN-LOGIN | #744 | #748 | 已修 windows_gate（head c1b2633f，browse.rs 2 行），等 CI 與 platform 重審；驗收 3、4 在 Windows 實機 | 633978ac-1c5d-43f2-93d8-9f4727fe7281 |
+| 本機 | （已關） | swe-356 | TD-AUTOFLOW-WATCHDOG | #745 | #749 | 已修（head d759bc01：paused-home 必要項、test_patrol 指定 utf-8），等 windows CI 與 platform 重審 | df054a75-ff43-4db3-b698-c35f99f15861 |
+| 本機 | （已關） | swe-357 | Y-SUBS | #746 | #751 | 已合併 main 重送（head 1cd4023e，MERGEABLE，merge base 1 個），待 platform 審查 | 4848bb65-02e1-4a5f-8a61-53161ef52935 |
+| 本機 | （已關） | swe-358 | Y-JSC-ISOLATE | #750 | #753 | r753 已修（head b475d1ab，MERGEABLE）：合併 main、RLIMIT_AS 2 GiB、n/sig 輸出檢查、驗收 5 改寫（隔離增加約 150 ms）；待 platform 審查，驗收 6 等 qa | 922b61ea-988f-48ef-b407-8367e5695653 |
+| 本機 | （已關） | swe-359 | X1-WIN-NF-AUDIO（合併 main，第 81 列） | #640 | #643 | 已合併 main（head 5c15caf3，MERGEABLE）；語意合併，lead 看過方向正確，審查重點 r643.md 已交 platform；重審走 rereview.py | 44cf08bf-855b-4ec6-9957-416f8c5a0e2a |
+| 本機 | （已關） | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | CI 修正已推（head a741e089，MERGEABLE），等 CI 與 platform 審查；PASS 後照 browse.rs 鏈順序合併 | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
+| 本機 | （已關） | swe-361 | X1-WIN-NF-SUBS | #747 | #754 | 已開 PR（head 5dcb76fc，msl.rs WINDOWS_PROFILES 加 webvtt-lssdh-ios8），高風險，待 lead 審查重點；實機 REQ-XPL-034 (6) 等 home 恢復；#643 若再更新要先 merge | ad2e2a26-62e1-415a-8405-3e2794300d08 |
+| 本機 | （已關） | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | #756 | 已開 PR（head ce36b6b6），待 platform 審查；合併後 platform-merge 做 daemon-reload 與失敗通知測試 | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
+| 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | 已開 PR（head 322089c5）只含第 1 部分（解析、排程、回報、ad_break）；內文已改 Part of #737；lead 同意拆 PR，等 CI 後 review-3 審查（r757.md） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | w1A:p11X | swe-363 | Y-ADS-PLAY-2A | #758 | — | --resume 開發 2a（lead y-ads-play-2.md 第 1～4 節；基底 origin/Y-ADS-PLAY；2b 給 design，等 2a PASS） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
+| 本機 | w1A:p11Y | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | — | 開發中（急，py 名額；只搬 windows.rs 的 monitors()，CI 驗；基底 origin/main） | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
+| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
 | home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |

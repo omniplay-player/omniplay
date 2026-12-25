@@ -8,6 +8,7 @@
 - 內容：v0.21.1 之後合併進 main 的全部任務，見 `docs/changelog.md` 的 v0.22.0 段落。
 - 廣告：PR #869（2b）照舊 `merge:hold`，不在本版。`OMNIPLAY_YT_ADS=1` 的 Y-ADS-REQ4、Y-ADS-RELOAD 在本版，但只在設定時生效（決定 226、227、228：出版不等）。有片頭廣告的影片維持「有廣告，不支援」，寫在已知問題。
 - 出版驗收：照 `docs/workflow/release.md`，Arch 版本機實播，Ubuntu 版容器檢查。
+- 出版驗收結果：PASS（qa `docs/qa/v0.22.0.md`，2026-12-26）。Arch 版安裝與實播 YouTube 登入、未登入各 1 次結束碼 0；Ubuntu 版 `ldd` 沒有 not found，`--version` 是 0.22.0（fcb7b19e），`omniplay-ytbg` 存在。
 
 ## v0.21.0（pm，2026-12-25，使用者決定現在出版，lead `release-next.md`）
 

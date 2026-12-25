@@ -11,7 +11,7 @@ use crate::media::Media;
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Repaint of the UI layer while playing (subtitle cues, the time) and while paused.
 const PLAYING_WAIT: Duration = Duration::from_millis(40);
@@ -172,6 +172,101 @@ pub fn fake_vtt(text: &str, duration: f64) -> String {
         out.push_str(&format!("\n{} --> {}\n{text} {}\n", stamp(start), stamp(start + 3), stamp(start)));
     }
     out
+}
+
+// ---------------------------------------------------------------- audio switch
+
+/// The longest `updating` a switch waits out: then it failed.
+pub const UPDATE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The order of the work on 1 source buffer around an audio switch (TD-WIN-SWITCH-AUDIO). A
+/// remove or an append runs for a while (`updating`): the next call waits for its end. The init
+/// segment of the new stream is kept here, because a seek drops the queue of the buffer and can
+/// abort the append under way.
+#[derive(Debug, Default)]
+pub struct Switch {
+    clear: Clear,
+    init: Option<Vec<u8>>,
+    init_due: bool,
+    /// The append of the init segment runs.
+    appending_init: bool,
+    /// Since when work of the switch waits for the end of an update.
+    waiting: Option<Instant>,
+}
+
+/// The remove of the old stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Clear {
+    #[default]
+    No,
+    Due,
+    Running,
+}
+
+/// What the source buffer does now.
+#[derive(Debug, PartialEq)]
+pub enum Turn<'a> {
+    Wait,
+    /// [`Wait`](Turn::Wait) for [`UPDATE_LIMIT`]: a failure.
+    Stuck,
+    /// Remove all that it holds.
+    Remove,
+    /// Append the init segment of the new stream.
+    Init(&'a [u8]),
+    /// Append the next queued segment.
+    Media,
+}
+
+impl Switch {
+    /// Another stream from now on: the old media goes, and the init segment of the one before.
+    pub fn start(&mut self) {
+        *self = Switch { clear: Clear::Due, ..Switch::default() };
+    }
+
+    pub fn set_init(&mut self, init: Vec<u8>) {
+        self.init = Some(init);
+        self.init_due = true;
+    }
+
+    /// The init segment goes in again before the media of the new position.
+    pub fn seek(&mut self) {
+        self.init_due = self.init.is_some();
+    }
+
+    /// The old stream is still in the buffer.
+    pub fn clearing(&self) -> bool {
+        self.clear != Clear::No
+    }
+
+    /// The old stream or the init segment is still to be dealt with.
+    pub fn pending(&self) -> bool {
+        self.clearing() || self.init_due
+    }
+
+    pub fn turn(&mut self, updating: bool, now: Instant) -> Turn<'_> {
+        if updating {
+            if !self.pending() && !self.appending_init {
+                return Turn::Wait;
+            }
+            let since = *self.waiting.get_or_insert(now);
+            return if now.duration_since(since) < UPDATE_LIMIT { Turn::Wait } else { Turn::Stuck };
+        }
+        self.waiting = None;
+        self.appending_init = false;
+        if self.clear == Clear::Due {
+            self.clear = Clear::Running;
+            return Turn::Remove;
+        }
+        self.clear = Clear::No;
+        match &self.init {
+            Some(init) if self.init_due => {
+                self.init_due = false;
+                self.appending_init = true;
+                Turn::Init(init)
+            }
+            _ => Turn::Media,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- window messages
@@ -351,6 +446,68 @@ mod tests {
         r.set_volume(2.0);
         assert_eq!(s.borrow().ops, [Op::Seek(99.0), Op::Pause(true), Op::Audio(1), Op::Speed(1.5), Op::Volume(1.0)]);
         assert_eq!((r.position(), r.is_paused(), r.audio_track(), r.speed()), (Some(99.0), true, 1, 1.5));
+    }
+
+    #[test]
+    fn switch_waits_for_the_update_under_way() {
+        let mut s = Switch::default();
+        let now = Instant::now();
+        assert_eq!(s.turn(false, now), Turn::Media);
+        s.start();
+        assert_eq!(s.turn(true, now), Turn::Wait);
+        assert!(s.clearing());
+        assert_eq!(s.turn(false, now), Turn::Remove);
+        s.set_init(vec![1]);
+        // The remove runs: the old stream is still there.
+        assert_eq!(s.turn(true, now), Turn::Wait);
+        assert!(s.clearing());
+        assert_eq!(s.turn(false, now), Turn::Init(&[1]));
+        assert!(!s.clearing());
+        assert_eq!(s.turn(false, now), Turn::Media);
+    }
+
+    #[test]
+    fn init_stays_over_seeks_after_a_paused_switch() {
+        let mut s = Switch::default();
+        let now = Instant::now();
+        s.start();
+        s.set_init(vec![2]);
+        s.seek();
+        s.seek();
+        assert_eq!(s.turn(false, now), Turn::Remove);
+        assert_eq!(s.turn(false, now), Turn::Init(&[2]));
+        // A seek aborts the append of the init segment: it goes in again, each time.
+        s.seek();
+        assert_eq!(s.turn(false, now), Turn::Init(&[2]));
+        s.seek();
+        assert_eq!(s.turn(false, now), Turn::Init(&[2]));
+        assert_eq!(s.turn(false, now), Turn::Media);
+        // The next switch drops it.
+        s.start();
+        s.seek();
+        assert_eq!(s.turn(false, now), Turn::Remove);
+        assert_eq!(s.turn(false, now), Turn::Media);
+    }
+
+    #[test]
+    fn switch_fails_when_the_update_does_not_end() {
+        let mut s = Switch::default();
+        let t = Instant::now();
+        let late = t + UPDATE_LIMIT;
+        // A plain append has no limit here.
+        assert_eq!(s.turn(true, t), Turn::Wait);
+        assert_eq!(s.turn(true, late), Turn::Wait);
+        s.start();
+        assert_eq!(s.turn(true, t), Turn::Wait);
+        assert_eq!(s.turn(true, late), Turn::Stuck);
+        // An update that ended starts the time again.
+        assert_eq!(s.turn(false, late), Turn::Remove);
+        assert_eq!(s.turn(true, late), Turn::Wait);
+        // The append of the init segment has the limit too.
+        s.set_init(vec![3]);
+        assert_eq!(s.turn(false, late), Turn::Init(&[3]));
+        assert_eq!(s.turn(true, late), Turn::Wait);
+        assert_eq!(s.turn(true, late + UPDATE_LIMIT), Turn::Stuck);
     }
 
     #[test]

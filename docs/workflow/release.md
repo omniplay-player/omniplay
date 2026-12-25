@@ -1,5 +1,7 @@
 # 出版
 
+> 2026-12-25 決定 203 起：不切 release 分支、不出 rc、不鎖 main。出版直接在 main 的 commit（CI 全部通過）打 `vX.Y.Z` tag，版號持續遞增。下面的切線、rc、promote 流程停用，保留作紀錄。
+
 參考 oh-my-moda 的出版規則（`.claude/skills/oh-my-moda-workflow/reference/release.md`），改成本機版。本專案沒有 CI，所以 build 與 test 在本機的 release worktree 執行。所有出版動作都用 `tools/release.py`，不要手動建立 release 分支或 tag。
 
 ## 自主出版（使用者要求，2026-12-14）
@@ -19,7 +21,7 @@
 | 版號線 | 一個版號的出版範圍。功能版升 MINOR（`0.1.0`、`0.2.0`），hotfix 升 PATCH（`0.1.1`） |
 | `release/vX.Y.0` | 功能版的 release 分支。從 main 切一次，之後不再從 main 重切 |
 | `hotfix/vX.Y.Z` | hotfix 分支。從正式版 tag 建立 |
-| 凍結 | 版號線第一次切分支後，不再收新功能。之後合入 main 的新任務屬於下一條線 |
+| 凍結 | 停用（決定 203）。main 不凍結，review PASS 就合併。出版直接在 main 的 commit 打 tag，版號持續遞增 |
 | `vX.Y.Z-rc.N` | 候選版：build 與 test 通過，已安裝到本機，等 qa 實測 |
 | `vX.Y.Z` | 正式版：打在最新 rc 的同一個 commit 上 |
 | 開放線 | main 上還沒切進任何版號線的任務 |
@@ -45,7 +47,7 @@
 ```
 
 - `**版本：**` 是開放線下一個版號，第三碼必須是 0。
-- `**目標任務：**` 是這一版要包含的任務。全部合併到 main 後，pm 通知 platform 切線。
+- `**目標任務：**` 停用（決定 203）。出版直接在 main 的 commit 打 tag，範圍是當時 main 的內容。
 - `**排除：**` 列出不出貨的任務 ID。切線時，release.py 在 release 分支上 revert 這些任務的合併。
 - 計畫檔只由 pm 修改，改完要 commit 到 main。release.py 只讀主 tree 的檔案內容。
 
@@ -63,6 +65,7 @@ main ──cut──> release/v0.1.0 ──rc──> v0.1.0-rc.1 ──qa 實測
 2. 執行 `python3 -I tools/release.py cut X.Y.0`。
 3. release.py 從 main 建立 `release/vX.Y.0` 與 worktree `../wt/release-vX.Y.0/netflix-linux-poc`，並 revert 排除的任務。
 4. 版號（DEF-VERSION-SOURCE）：`Cargo.toml` 的 `version` 跟著出版走。release.py 在 release 分支 commit `version = "X.Y.0"`，在 main commit 下一版 `X.(Y+1).0-dev`，兩處都用 `cargo update -w` 更新 `Cargo.lock`。main 的 commit 要由 platform-merge push。更新功能用 `X.Y.0-dev` 比 `X.Y.0` 舊的規則比對。
+   - 決定 203 起：出版在 main 只 commit 1 次，把 `version` 改成新版號 `X.Y.Z`，用 `cargo update -w` 更新 `Cargo.lock`，在這個 commit 打 tag。main 不改回 `-dev`。2 次出版之間，main 的版號就是上一次出版的版號（#727 第 8 點）。
 4. 切線後，這條線凍結。新任務照常合併到 main，屬於下一條線。pm 把 `**版本：**` 改成下一個 MINOR。
 
 ### 2. 出候選版（platform）

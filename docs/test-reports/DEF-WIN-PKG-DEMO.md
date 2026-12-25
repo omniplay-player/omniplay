@@ -3,7 +3,7 @@
 - **Issue／PR：** issue #687，PR #693（head `0c491625`）
 - **Review：** PASS（PR #693，head `0c491625`）
 - **合併 commit：** `cb761d43`（`tools/issue.py merge 693`）
-- **日期：** 2026-12-24
+- **日期：** 2026-12-25
 
 ## 改動檔案
 

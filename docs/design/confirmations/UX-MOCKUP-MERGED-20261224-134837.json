@@ -1,0 +1,131 @@
+{
+  "project": "omniplay",
+  "mockup": "UX-MOCKUP-MERGED",
+  "from": "designer",
+  "page": "/p/omniplay/UX-MOCKUP-MERGED.html",
+  "title": "UX-MOCKUP-MERGED 整合介面示意稿",
+  "items": [
+    {
+      "key": "mode",
+      "label": "0. 模式切換（合併／拆開）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mode_place",
+      "label": "0b. 切換放哪裡",
+      "type": "single",
+      "selected": [
+        {
+          "value": "settings",
+          "label": "方案 B：設定畫面"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mode_default",
+      "label": "0c. 預設模式、要不要記住上次的選擇",
+      "type": "single",
+      "selected": [
+        {
+          "value": "merged_remember",
+          "label": "預設合併，記住上次選的"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "continue",
+      "label": "1. 合併「繼續觀看」成 1 排",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "continue_order",
+      "label": "1b. 合併時，繼續觀看的排序",
+      "type": "single",
+      "selected": [
+        {
+          "value": "svc_interleave_local",
+          "label": "在上一項之上，omniplay 播過的片用本機最後播放時間排最前面（需要新功能：omniplay 現在沒有播放紀錄，要另開任務）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "home",
+      "label": "2. 合併首頁的「熱門」「新上架」等排",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要（同類的排混成 1 排，其餘排照現在）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mylist",
+      "label": "3. 合併「我的片單」",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要（1 個列表，加「全部｜Netflix｜Disney+」篩選）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "search",
+      "label": "4. 合併搜尋（混排）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "要（各自第 N 名交錯，加篩選）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "switch",
+      "label": "5. 節目、電影頁在 2 種模式下怎麼畫（和 REQ-UX-091 的關係）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "B",
+          "label": "B 拆開模式用服務切換，合併模式混合（建議）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "other",
+      "label": "其他意見",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    }
+  ],
+  "submittedAt": "2026-12-24T05:48:37.344Z",
+  "notified": [
+    {
+      "name": "lead",
+      "ok": true
+    }
+  ]
+}

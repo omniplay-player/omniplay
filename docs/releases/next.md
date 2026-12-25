@@ -1,8 +1,16 @@
-**版本：** 0.20.0
-**目標任務：** UX-REMIND UX-CARD-ART UX-NAV-DSN-GRID UX-NAV-GENRE UX-NAV-NEW DEF-DSN-NOPLAYBACK TD-DSN-REFRESH-LOG DEF-DSN-IDENTITY-REFRESH X1-windows-ui TD-HOOK-GUARD-FOLLOWUP DSN-AUDIO-PREF UX-NAV-SVC-SWITCH UX-RELOGIN-VISIBLE DEF-DSN-PASSWORD-LOGIN TD-AUTOFLOW-TOOLS TD-HOOK-RM-VAR-FIX TD-NF-MANIFEST-LOG UX-REMIND-BILLBOARD UX-RATING-NF UX-NAV-LANG DEF-DSN-EXTXMAP-LIMIT DEF-PLAY-ERRMSG-CAUSE TD-DEV-PROFILE-SIZE TD-AGENTCLOSE-FAILHEAD TD-HOOK-RMDIR TD-DSN-TOKEN-SELFWRITE UX-MOCKUP-MERGED TD-TEST-TWTERMS-SPEED UX-SKIP-NF X1-WIN-PKG X1-WIN-NF-TRACKS X1-WIN-NF-AUDIO X1-WIN-RELEASE-EXE X1-WIN-DSN-FEAS TD-CI-MERGE-FLOW TD-CI-ARCH-BUILD TD-REREVIEW-WARN X1-WIN-INSTALL-DOC TD-HOOK-GUARD-HERESTR X1-WIN-AUTOUPDATE TD-LINUX-PKG TD-RELEASE-WIN-LEGACY UX-SKIP-RECAP-NF TD-CI-REGRESS-NOCDM DEF-TEST-RELOGIN-WATCH TD-CI-REGRESS-INDEX-JOB TD-CI-RELEASE-LINUX TD-ROLES-PLATFORM-MERGE TD-ORG-PATHS TD-MERGE-GROUP UX-MERGED-MODE TD-MERGE-QUEUE DEF-RELOGIN-POLL-RACE X1-WIN-SLEEP-TEST DOC-0200-USAGE DEF-HOME-UPDATEPAGE-2 DEF-WIN-PKG-DEMO DEF-VERSION-SOURCE DEF-WIN-CONSOLE
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.20.0（main 是 0.20.0-dev）。
+**目標任務：** 停用（決定 203）。
 **排除：** —
 
-## v0.20.0 範圍
+## 持續出版的規則（pm，2026-12-25，決定 203）
+
+- 出版內容：上次出版後合併進 main 的全部任務。changelog 在每次出版時依實際合併的內容寫。backlog 的版本欄在出版時填實際版號。
+- 節奏：每批合併後 main 的 CI 通過時出 PATCH。一組使用者看得到的新功能出 MINOR（例如 YouTube 可以播放時）。時機由 lead 與 pm 定，不擋合併與派工。
+- 出版後 qa 用新版實測，結果寫 `docs/qa/`。問題開缺陷修，修好出下一個 PATCH，不撤回已出的版本。
+- 工具：TD-RELEASE-CONTINUOUS（#727）合併前，platform-merge 照決定 203 第 3 點手動出版。合併後用工具。
+- 下面的「v0.20.0 範圍」以前是決定 203 前的計畫，留作紀錄，不再使用。
+
+## v0.20.0 範圍（決定 203 前的計畫，停用，留作紀錄）
 
 - **切線條件（pm，2026-12-24，lead `wt/lead-build/rc0200-min-set.md`）：** 下面 4 項合併到 main 後，pm 通知 platform-merge 切線，不等其他目標任務。
   - 擋切線：DEF-VERSION-SOURCE（#691）、DEF-WIN-PKG-DEMO（#687）、DEF-WIN-CONSOLE（#692）、DOC-0200-USAGE（#674，只有文件，當合併閘門，不出 rc 驗收）。
@@ -10,6 +18,7 @@
   - 移 0.21.0（2026-12-24）：TD-CI-WIN-CLIPPY、DEF-WIN-APPEND-QUOTA（changelog 0.20.0 段寫已知問題：Windows 連續跳轉多次後播放中止）。
   - X1-WIN-SLEEP-TEST：使用者給時段才做，rc 時沒做就列 changelog「未驗證的項目」，不擋出版。
   - rc 驗收要做：qa 檢查合併模式 5 頁（不完整時預設改「拆開」）；win-lead 在 winni 用 rc 的 Windows 檔測 1 次真實播放；rc 的 `--version` 印 `0.20.0`。platform-merge 出 rc.1 時通知 lead。
+  - 只有文件的示意稿 PR（UX-MOCKUP-*）不屬於任何版本，review PASS 後切線前就可以合併，不列入目標任務行、已切線表與 rc 驗收（pm，2026-12-25，PR #701）。程式與 CI workflow 的 PR 照舊等切線。
 - rc 驗收（pm，2026-12-24）：0.20.0 的 rc 附 Windows 檔案。win-lead 在 winni 用 rc 測 1 次真實播放（使用者在 winni 用 omniplay 自己的登入流程登入，不複製 cookie；Netflix 票由 coordinator 依決定 189 發），算 rc 驗收的一部分（lead `win-pkg-defects.md` 第 4 節）。DEF-VERSION-SOURCE 要在切線前合併（自動更新的版本比較）。
 - UX-REMIND（design-256，#549，PR #554，REQ-UX-082）、UX-CARD-ART（design-258，#552，PR #556，REQ-UX-063、064）：review PASS，windows CI 失敗由 home 修。0.19.0 不等它們切線，改 0.20.0 目標任務。改執行檔。
 - UX-NAV-DSN-GRID（design-262，#561，PR #564，REQ-UX-090，決定 179）：Disney+ 電影、影集格狀頁。2026-12-24 review PASS，0.19.0 切線後列入目標任務。改執行檔。

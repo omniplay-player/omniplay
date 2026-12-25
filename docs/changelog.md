@@ -13,7 +13,8 @@
 
 ### YouTube
 
-- 廣告：播放器把 SABR 的 context 回送給服務。廣告階段停住時，整個播放失敗，不停在等待的狀態。log 寫廣告停止的原因（DEF-YT-ADS-SABR-CTX）。有實際廣告的影片照舊停止，不播正片。
+- 首頁與訂閱改讀網頁版的卡片格式 `lockupViewModel`，不再是 0 張。服務回 HTTP 錯誤時，log 寫狀態碼，不再寫成網路錯誤。空的頁面加提示「可以用搜尋找影片」（DEF-YT-HOME-EMPTY）。
+- 廣告：有實際廣告的影片照舊停止，不播正片。log 寫廣告停止的原因。開發用的片頭廣告播放（`OMNIPLAY_YT_ADS=1`）把 SABR 的 context 回送給服務（DEF-YT-ADS-SABR-CTX）。
 - log 記錄求解子行程的開始與結束（Y-JSC-WORKER-LOG）。
 
 ### 開發工具
@@ -24,6 +25,7 @@
 ### 已知問題
 
 - YouTube 有實際廣告的影片不能播放（Y-ADS-PLAY）。只有預測的影片照常播放。
+- YouTube 播放清單有時回錯誤，原因還在查（DEF-YT-HOME-EMPTY 的後續）。
 - Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。
 - Windows 版連續跳轉後影格停滯約 10 秒（#575）。
 

@@ -64,7 +64,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
-| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | ready：worktree 從 `origin/Y-UI`（含 `src/browse.rs` 鏈的最後）建，再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`；其他衝突先問 lead。REQ-YT-066～069。0.21.0 | #721 | #716、#718 PASS |
+| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | 進行中（design-345，基底 origin/Y-UI 加 merge origin/Y-CATALOG-NEXT、origin/Y-PLAY-WIRE）。0.21.0 | #721 | #716、#718 PASS |
 | 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
 | 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#720（DEF-YTBG-BINDINGS，第 2 輪修改中）PASS 後，worktree 從 `origin/DEF-YTBG-BINDINGS` 建，再 merge `origin/Y-CATALOG-NEXT`（#718 已 PASS；開工分支等 lead 確認）。加做 ETXTBSY 還原。0.21.0 | #717 | DEF-YTBG-BINDINGS PASS |
 | 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs` | PR #720：第 2 輪修法（`findWpc()`）加進同一個 PR，swe-344 `--resume` 修改中（急）。0.21.0，合併接 #713 之後 | #719 | Y-PLAY-WIRE（PASS） |

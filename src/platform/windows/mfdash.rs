@@ -605,6 +605,9 @@ pub fn next_segment(next: usize, held: Option<f64>, at: impl Fn(f64) -> usize) -
     held.map_or(next, |end| next.max(at(end)))
 }
 
+/// Gaps of up to this many seconds between buffered ranges do not split them ([`stale_spans`]).
+const MERGE_GAP: f64 = 1.0;
+
 /// What to remove from a source buffer (`(start, end)` in seconds): keep the contiguous range
 /// that holds `t`, from `back` s before `t` to its end, and remove all other media. The span
 /// before and the span after, each only when a buffered range reaches into it. The engine caps
@@ -613,7 +616,16 @@ pub fn next_segment(next: usize, held: Option<f64>, at: impl Fn(f64) -> usize) -
 /// when `clear_if_none` (a seek into media that is not buffered), else nothing (a stall: what
 /// is buffered ahead is still wanted).
 pub fn stale_spans(ranges: impl IntoIterator<Item = (f64, f64)>, t: f64, back: f64, duration: f64, clear_if_none: bool) -> Vec<(f64, f64)> {
-    let ranges: Vec<(f64, f64)> = ranges.into_iter().collect();
+    // Ranges with a gap of up to MERGE_GAP s are 1 (timestamps off by a few ms, audio priming).
+    let mut sorted: Vec<(f64, f64)> = ranges.into_iter().collect();
+    sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in sorted {
+        match ranges.last_mut() {
+            Some(last) if a - last.1 <= MERGE_GAP => last.1 = last.1.max(b),
+            _ => ranges.push((a, b)),
+        }
+    }
     let Some(&(ha, hb)) = ranges.iter().find(|&&(a, b)| a <= t + 0.5 && t < b) else {
         let any = ranges.iter().any(|&(a, b)| b > a);
         return if clear_if_none && any { vec![(0.0, duration)] } else { Vec::new() };
@@ -654,6 +666,11 @@ mod tests {
         assert_eq!(stale_spans([(10.0, 30.0), (400.0, 420.0)], 100.0, 30.0, 600.0, true), vec![(0.0, 600.0)]);
         assert!(stale_spans([(10.0, 30.0), (400.0, 420.0)], 100.0, 30.0, 600.0, false).is_empty());
         assert!(stale_spans([], 100.0, 30.0, 600.0, true).is_empty());
+        // A gap of 0.02 s is no gap: the media after it stays (also the other way round).
+        assert!(stale_spans([(80.0, 120.0), (120.02, 140.0)], 100.0, 30.0, 600.0, false).is_empty());
+        assert!(stale_spans([(120.02, 140.0), (80.0, 120.0)], 100.0, 30.0, 600.0, true).is_empty());
+        // A gap of 2 s is one.
+        assert_eq!(stale_spans([(80.0, 120.0), (122.0, 140.0)], 100.0, 30.0, 600.0, false), vec![(120.0, 600.0)]);
     }
 
     #[test]

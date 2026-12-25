@@ -4007,11 +4007,20 @@ impl Model {
             return;
         }
         self.fix_mixed(self.home.focus);
+        // The merged pages: the rows of 2 services are in turn on the screen (REQ-MSV-075).
+        let order = self.merged_pages().then(|| self.row_order());
         let h = &mut self.home;
         h.moved = true;
         h.head.focus = None;
         h.head.bar = None;
         match dir {
+            Dir::Up | Dir::Down if order.is_some() => {
+                let order = order.unwrap_or_default();
+                if let Some(p) = order.iter().position(|&r| r == h.focus) {
+                    let to = if dir == Dir::Up { p.saturating_sub(1) } else { (p + 1).min(order.len() - 1) };
+                    h.focus = order[to];
+                }
+            }
             Dir::Up => h.focus = h.focus.saturating_sub(1),
             Dir::Down => h.focus = (h.focus + 1).min(h.rows.len() - 1),
             Dir::Left => {
@@ -4052,6 +4061,28 @@ impl Model {
         self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(self.nav.tab, None | Some(NavPage::My)) && self.home.sections.len() > 1
     }
 
+    /// The 節目 and 電影 pages show the services merged (UX-MERGED-PAGES, REQ-MSV-075): merged
+    /// mode, two or more services on the page shown.
+    pub fn merged_pages(&self) -> bool {
+        self.merged_tab(self.nav.tab)
+    }
+
+    /// `merged_pages` for the page `tab`, whose state is `self.home` (`with_tab`).
+    pub(crate) fn merged_tab(&self, tab: Option<NavPage>) -> bool {
+        self.view_mode == crate::browse_settings::ViewMode::Merged && matches!(tab, Some(NavPage::Shows | NavPage::Movies)) && (self.home.sections.len() > 1 || self.home.switch.as_ref().is_some_and(|s| s.order.len() >= 2))
+    }
+
+    /// The rows of `home.rows` in the order of the screen, top to bottom. The rows of a service
+    /// are together in `home.rows`; the merged pages show them in turn.
+    pub(crate) fn row_order(&self) -> Vec<usize> {
+        home_layout(self).into_iter().filter_map(|(l, _)| if let Line::Row(r) = l { Some(r) } else { None }).collect()
+    }
+
+    /// The first row of the screen (the row `Up` leaves for the billboard).
+    pub(crate) fn first_row(&self) -> usize {
+        if self.merged_pages() { self.row_order().first().copied().unwrap_or(0) } else { 0 }
+    }
+
     /// Show `mode` (a layout change only: no request, no reload). The focus stays on its row;
     /// the page is scrolled to keep it in view.
     pub fn set_view_mode(&mut self, mode: crate::browse_settings::ViewMode) {
@@ -4065,6 +4096,7 @@ impl Model {
             self.nav.parked.remove(&Some(NavPage::My));
         }
         self.view_mode = mode;
+        self.switch_sync();
         self.sync_mix();
         self.scroll_to(self.home.scroll);
         self.ensure_visible();
@@ -4316,6 +4348,10 @@ impl Model {
         }
         let vc = self.home.vis_cols.max(1);
         let Some(service) = self.home.rows.get(i).map(|r| r.service) else { return };
+        // A Disney+ tab of the merged pages: its next cards come from the grid (UX-MERGED-PAGES).
+        if self.home.rows[i].row.context == crate::browse_grid::GRID_TAB_CONTEXT {
+            return self.grid_tab_more(i, now);
+        }
         let start = self.rows_of(service).start;
         let Some(r) = self.home.rows.get_mut(i) else { return };
         let len = r.row.items.len();
@@ -5294,37 +5330,70 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
-    for (si, sec) in h.sections.iter().enumerate() {
-        let range = m.rows_of(sec.service);
-        // The merged home has no service section: a section with rows and a valid login has no
-        // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
-        // its status, error or "重新登入" bar must say which service it is.
-        let mixed_out = merged && range.is_empty() && m.mixed_service(sec.service);
-        let titled = (!merged || range.is_empty() || sec.expired.is_some()) && !(mixed_out && sec.expired.is_none());
-        let mut lines = if titled { vec![Line::Title(si)] } else { Vec::new() };
-        // An expired section has the bar under its title, with or without rows; the bar also
-        // says what a status line would (UX-RELOGIN-VISIBLE).
-        if sec.expired.is_some() {
-            lines.push(Line::Expired(si));
-        }
-        // A grid page: the tab bar is under the title, also while the tab has no card.
-        if h.head.grids.contains_key(&sec.service) {
-            lines.push(Line::Tabs(si));
-        }
-        if range.is_empty() && sec.expired.is_none() && !mixed_out {
-            lines.push(Line::Status(si));
-        }
-        lines.extend(range.map(Line::Row));
-        for l in lines {
-            all.push((l, y));
-            y += l.height(m);
-            // The language page (UX-NAV-LANG): room under its 2 buttons for an open card.
-            if grid && matches!(l, Line::Title(_)) {
-                y += crate::netflix_lang::head_gap(h.grid_h);
+    let mut seq: Vec<Line> = Vec::new();
+    if m.merged_pages() {
+        seq = merged_page_lines(m);
+    } else {
+        for (si, sec) in h.sections.iter().enumerate() {
+            let range = m.rows_of(sec.service);
+            // The merged home has no service section: a section with rows and a valid login has no
+            // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
+            // its status, error or "重新登入" bar must say which service it is.
+            let mixed_out = merged && range.is_empty() && m.mixed_service(sec.service);
+            let titled = (!merged || range.is_empty() || sec.expired.is_some()) && !(mixed_out && sec.expired.is_none());
+            if titled {
+                seq.push(Line::Title(si));
             }
+            // An expired section has the bar under its title, with or without rows; the bar also
+            // says what a status line would (UX-RELOGIN-VISIBLE).
+            if sec.expired.is_some() {
+                seq.push(Line::Expired(si));
+            }
+            // A grid page: the tab bar is under the title, also while the tab has no card.
+            if h.head.grids.contains_key(&sec.service) {
+                seq.push(Line::Tabs(si));
+            }
+            if range.is_empty() && sec.expired.is_none() && !mixed_out {
+                seq.push(Line::Status(si));
+            }
+            seq.extend(range.map(Line::Row));
+        }
+    }
+    for l in seq {
+        all.push((l, y));
+        y += l.height(m);
+        // The language page (UX-NAV-LANG): room under its 2 buttons for an open card.
+        if grid && matches!(l, Line::Title(_)) {
+            y += crate::netflix_lang::head_gap(h.grid_h);
         }
     }
     all
+}
+
+/// The lines of the 節目 and 電影 pages in merged mode (UX-MERGED-PAGES, REQ-MSV-075): the heading
+/// of the genre feed, then the rows of the services in turn (the first row of the first service
+/// first). A service with no rows has its title and status under the rows.
+fn merged_page_lines(m: &Model) -> Vec<Line> {
+    let h = &m.home;
+    let (mut head, mut tail, mut groups) = (Vec::new(), Vec::new(), Vec::new());
+    for (si, sec) in h.sections.iter().enumerate() {
+        let range = m.rows_of(sec.service);
+        let mut own = Vec::new();
+        // The heading of a genre feed (the page name and the 類型 button) is the heading of the page.
+        if h.head.feeds.contains_key(&sec.service) || range.is_empty() || sec.expired.is_some() {
+            own.push(Line::Title(si));
+        }
+        if sec.expired.is_some() {
+            own.push(Line::Expired(si));
+        }
+        if range.is_empty() && sec.expired.is_none() {
+            own.push(Line::Status(si));
+        }
+        if range.is_empty() { tail.extend(own) } else { head.extend(own) }
+        groups.push(range.collect::<Vec<usize>>());
+    }
+    let order = groups.into_iter().fold(Vec::new(), crate::merge::interleave);
+    head.into_iter().chain(order.into_iter().map(Line::Row)).chain(tail).collect()
 }
 
 /// Top of row `ri` in page points.
@@ -8962,7 +9031,7 @@ impl App {
         let mut grid_move: Option<(ServiceId, f32)> = None;
         let mut grid_line: Option<String> = None;
         let empty = empty_text(self.model.nav.tab);
-        let merged = self.model.merged_home();
+        let merged = self.model.merged_home() || self.model.merged_pages();
         let h = &self.model.home;
         for (line, y) in lines {
             if y > area.bottom() {
@@ -9188,6 +9257,10 @@ impl App {
                             home::draw_rank(&p, r, n);
                         }
                         x += step;
+                    }
+                    // A Disney+ tab not read yet, empty or failed (UX-MERGED-PAGES): a grey line.
+                    if let Some(note) = self.model.tab_row_note(ri) {
+                        p.text(Pos2::new(area.left() + edge, ty + tile.y / 2.0), Align2::LEFT_CENTER, note, FontId::proportional(FONT_ROW_PLACEHOLDER), DIM);
                     }
                     // A next page on its way shows nothing at the row end (REQ-BRW-013).
                     if x <= area.right() && rs.failed && !rs.loading {

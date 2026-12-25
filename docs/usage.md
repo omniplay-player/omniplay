@@ -917,7 +917,7 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 值不合法時用合併，終端機印 1 行警告。
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
-- 合併只改首頁、我的清單頁與搜尋頁（4.9.2、4.9.3 節）。節目與電影頁在 2 種模式相同。
+- 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
 
 ### 4.9.2 合併模式的首頁
 
@@ -956,6 +956,17 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
 
 測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
+
+### 4.9.4 合併模式的節目與電影頁
+
+設計見 `docs/design/UX-MERGED-PAGES.md`。
+
+- 沒有服務分區，沒有分頁列，沒有服務切換。
+- 排的順序：Netflix 第 1 排、Disney+ 第 1 個分頁、Netflix 第 2 排、Disney+ 第 2 個分頁……。一邊用完後，接另一邊剩下的排。
+- 每個 Disney+ 分頁是 1 排，排名稱是分頁名稱。每排的標題後面有服務名稱。
+- Disney+ 分頁的排有一部分進入畫面時，才送這個分頁的第 1 個請求。往右捲到接近最後，送下一批的請求。已讀的分頁不再送請求。
+- 在這 2 頁切換成拆開模式：畫面照拆開模式排，已讀的卡片保留。
+- 頁面排好時，終端機印 `[ui] merged page page=<shows 或 movies> netflix=<排數> disney=<排數>`。
 
 ### 4.10 登入失效與重新登入
 

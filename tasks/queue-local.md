@@ -23,6 +23,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 已開工（swe-415，cargo，基底 origin/main）。和第 114 列並行（lead 准許），衝突時後合併的一方解。量測用真實 cookie。log 格式照 REQ-YT-100 | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | `src/browse_youtube.rs`（畫面與載入狀態）、`docs/design/Y-PROGRESSIVE-LOAD-GRID.md` | blocked：第 140 列 #859 的 PR 開出後 ready（基底 origin/main，lead `pm-progressive-split.md`）。`browse_youtube.rs` 和第 99、114、140 列同檔，衝突時後合併的一方解 | #860 | 第 140 列開 PR |
 | 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | blocked：第 140 列 #859 的 PR 開出後 ready（基底 origin/main，lead `pm-progressive-split.md`）。和第 141 列同時做，骨架樣式照它的 design 文件 | #861 | 第 140 列開 PR |
+| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：等 sa 的 REQ。和第 141、142 列同檔，排在它們之後，或它們 PASS 後從它們的分支開工（決定 186） | — | sa REQ、第 141、142 列 PASS |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -360,3 +361,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead）：第 140 列 #859 改成 ready，從 origin/main 和 Y-ANON Redo 並行。
 2026-12-25 pm：第 140 列 #859 派 swe-415（cargo）。
 2026-12-25 pm：TD-LOGIN-LASTOK 與 -YT qa PASS（dba043b7），判 Done。Y-PROGRESSIVE-LOAD 分 2 個 design 任務：第 141 列 GRID #860、第 142 列 WATCH #861，#859 開 PR 後 ready。REQ 定案（sa d4b73ef1、97073a59）。
+2026-12-25 pm（lead `y-scroll-parity.md`，使用者需求）：新增第 143 列 Y-SCROLL-PARITY（design），排在第 141、142 列之後。等 sa 的 REQ 再開 issue。

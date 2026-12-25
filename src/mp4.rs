@@ -419,6 +419,8 @@ pub struct VideoInfo {
     pub height: u32,
     pub timescale: u32,
     pub avcc: Vec<u8>,
+    /// `av1C` record of an AV1 track (`av01`); empty for H.264.
+    pub av1c: Vec<u8>,
     pub crypto: Option<TrackCrypto>,
 }
 
@@ -432,7 +434,7 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
     let crypto = rewrite_moov(&mut m, 0, n)?;
-    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), crypto };
+    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto };
     for (t, s, _, e) in children(&m, 8, n)? {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
@@ -447,6 +449,14 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
             e0 = ce;
         }
         for (et, es, _, ee) in children(&m, s0 + 8, e0)? {
+            if &et == b"av01" {
+                info.width = u16_in(&m, es + 8 + 24, ee).context("av01")? as u32;
+                info.height = u16_in(&m, es + 8 + 26, ee).context("av01")? as u32;
+                if let Some(&(_, cs, hl, ce)) = find(&children(&m, es + 8 + 78, ee)?, b"av1C") {
+                    info.av1c = m[cs + hl..ce].to_vec();
+                }
+                continue;
+            }
             if !matches!(&et, b"avc1" | b"avc3") { continue; }
             info.width = u16_in(&m, es + 8 + 24, ee).context("avc1")? as u32;
             info.height = u16_in(&m, es + 8 + 26, ee).context("avc1")? as u32;
@@ -455,7 +465,7 @@ pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
             }
         }
     }
-    if info.avcc.is_empty() { bail!("no avcC (only H.264 supported for CDM decode)"); }
+    if info.avcc.is_empty() && info.av1c.is_empty() { bail!("no avcC or av1C (only H.264 and AV1 supported)"); }
     Ok(info)
 }
 
@@ -536,8 +546,8 @@ pub fn dump(buf: &[u8], from: usize, to: usize, depth: usize) {
         };
         eprintln!("{}{} {}{}", "  ".repeat(depth), name, e - s, extra);
         if &t == b"moof" { moofs += 1; if moofs > 2 { break; } }
-        let skip = match &t { b"stsd" => 8, b"encv" => 78, b"enca" => 28, b"avc1" => 78, b"mp4a" => 28, b"tenc" | b"senc" | b"saiz" | b"saio" | b"tfhd" | b"trun" => usize::MAX, _ => 0 };
-        let is_container = matches!(&t, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"stsd" | b"encv" | b"enca" | b"avc1" | b"mp4a" | b"sinf" | b"schi" | b"moof" | b"traf" | b"mvex");
+        let skip = match &t { b"stsd" => 8, b"encv" => 78, b"enca" => 28, b"avc1" | b"av01" => 78, b"mp4a" => 28, b"tenc" | b"senc" | b"saiz" | b"saio" | b"tfhd" | b"trun" => usize::MAX, _ => 0 };
+        let is_container = matches!(&t, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"stsd" | b"encv" | b"enca" | b"avc1" | b"av01" | b"mp4a" | b"sinf" | b"schi" | b"moof" | b"traf" | b"mvex");
         if is_container && skip != usize::MAX {
             dump(buf, s + hl + skip, e, depth + 1);
         }

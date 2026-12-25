@@ -27,6 +27,21 @@ impl H264 {
         unsafe {
             let codec = avcodec_find_decoder(AVCodecID::AV_CODEC_ID_H264);
             if codec.is_null() { bail!("no H.264 decoder"); }
+            Self::open(codec, avcc, threads)
+        }
+    }
+
+    /// AV1 decoder (`libdav1d`, else libav's own `av1`). `av1c`: the `av1C` record as extradata.
+    pub fn new_av1(av1c: &[u8], threads: i32) -> Result<Self> {
+        unsafe {
+            let codec = av1_decoder();
+            if codec.is_null() { bail!("no AV1 decoder"); }
+            Self::open(codec, av1c, threads)
+        }
+    }
+
+    unsafe fn open(codec: *const AVCodec, avcc: &[u8], threads: i32) -> Result<Self> {
+        unsafe {
             let ctx = avcodec_alloc_context3(codec);
             let pad = AV_INPUT_BUFFER_PADDING_SIZE as usize;
             let ed = av_mallocz(avcc.len() + pad) as *mut u8;
@@ -80,6 +95,25 @@ impl H264 {
 }
 
 #[cfg(not(windows))]
+fn av1_decoder() -> *const AVCodec {
+    unsafe {
+        let d = avcodec_find_decoder_by_name(c"libdav1d".as_ptr());
+        if d.is_null() { avcodec_find_decoder_by_name(c"av1".as_ptr()) } else { d }
+    }
+}
+
+/// True when a decoder for AV1 exists (`libdav1d` or `av1`).
+#[cfg(not(windows))]
+pub fn av1_available() -> bool {
+    !av1_decoder().is_null()
+}
+
+#[cfg(windows)]
+pub fn av1_available() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
 impl Drop for H264 {
     fn drop(&mut self) {
         unsafe {
@@ -97,6 +131,10 @@ pub struct H264;
 #[cfg(windows)]
 impl H264 {
     pub fn new(_avcc: &[u8], _threads: i32) -> Result<Self> {
+        bail!("此平台不支援")
+    }
+
+    pub fn new_av1(_av1c: &[u8], _threads: i32) -> Result<Self> {
         bail!("此平台不支援")
     }
 

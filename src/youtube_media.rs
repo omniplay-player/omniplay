@@ -123,6 +123,11 @@ impl SabrMedia {
         self.inner.lock().viewport = Some((width, height));
     }
 
+    #[cfg(test)]
+    pub(crate) fn viewport_for_test(&self) -> Option<(i32, i32)> {
+        self.inner.lock().viewport
+    }
+
     /// Start the connection thread. It sends its first request when the engine loads a
     /// track.
     pub fn start(cfg: SabrConfig) -> Result<SabrMedia> {
@@ -696,14 +701,10 @@ impl Inner {
         // init segment (f2) and the buffered ranges (f3) are the ones of the stage that plays
         // (decision 213).
         let ad_stage = st.active >= 2;
-        // The streams the formats and ranges are taken from: in an ad stage, the ads up to this one
-        // (not the video's); in the video stage, all (an ad that is over is named, so the server
-        // does not send it again).
-        let named = if ad_stage { &st.s[2..st.active / 2 * 2 + 2] } else { &st.s[..] };
         let current = &st.s[st.active / 2 * 2..st.active / 2 * 2 + 2];
         // The first request of a window: the server picks the fragment by the time, so the
         // time is inside the fragment the engine asked for (its edit list may move the target).
-        let first = (if ad_stage { current } else { &st.s[..] }).iter().find_map(|s| match (s.cursor, &s.index) {
+        let first = current.iter().find_map(|s| match (s.cursor, &s.index) {
             (Some(c), Some(ix)) if c == s.window_start => ix.bounds_us(c),
             _ => None,
         });
@@ -732,8 +733,8 @@ impl Inner {
         let req = VideoPlaybackAbrRequest {
             client_abr_state: Some(abr),
             // The formats whose init segment the client has.
-            initialization_format_ids: named.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
-            buffered_ranges: named.iter().filter_map(Stream::buffered).collect(),
+            initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
+            buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(self.ustreamer.clone()),
             selected_audio_format_ids: if ad_stage { vec![FormatId { itag: Some(AD_AUDIO_ITAG), last_modified: None, xtags: None }] } else { ids(AUDIO) },
             selected_video_format_ids: if ad_stage { Vec::new() } else { ids(VIDEO) },
@@ -1192,6 +1193,9 @@ pub(crate) mod tests {
         /// Every response holds a context update (type 7). A request that does not send it back
         /// gets no media, only a back-off.
         pub(crate) require_ctx: bool,
+        /// With `progs`: the programs the server has sent whole. A request after an ad stage does
+        /// not name the ad's formats (decision 213), so the server counts for itself.
+        pub(crate) done: Arc<Mutex<Vec<usize>>>,
     }
 
     /// One program of the fake server: a video id, its 2 formats and its length.
@@ -1228,7 +1232,8 @@ pub(crate) mod tests {
         let end_of = |itag: i32| ranges.iter().filter(|r| r.0 == itag).map(|r| r.2).max().unwrap_or(0);
         let whole = |p: &Prog| p.itags.iter().all(|t| end_of(*t) as usize >= p.count);
         let last = fake.progs.len() - 1;
-        if let Some((i, p)) = fake.progs.iter().enumerate().find(|(_, p)| !whole(p)) {
+        let sent_whole = fake.done.lock().unwrap().clone();
+        if let Some((i, p)) = fake.progs.iter().enumerate().find(|(i, p)| !whole(p) && !sent_whole.contains(i)) {
             if !p.silent {
                 for (k, itag) in p.itags.iter().enumerate() {
                     if !init_ids.contains(itag) {
@@ -1245,6 +1250,9 @@ pub(crate) mod tests {
                         media_of(&mut out, Some(&p.video_id), next_id(), *itag, false, num, (start, SEG_MS), &data);
                     }
                 }
+            }
+            if !p.silent && p.itags.iter().all(|t| end_of(*t) as usize + 1 >= p.count) {
+                fake.done.lock().unwrap().push(i);
             }
             if fake.prefetch_last && i != last {
                 let v = &fake.progs[last];
@@ -1834,8 +1842,11 @@ pub(crate) mod tests {
             assert!(a.player_time_ms.unwrap() <= 3 * SEG_MS, "{r:?}");
             assert!(!r.init_ids.contains(&VIDEO_ITAG), "{:?}", r.init_ids);
         }
-        // The video stage names its own formats (f2).
-        assert!(seen.iter().any(|r| r.init_ids.contains(&VIDEO_ITAG)), "{seen:?}");
+        // The video stage names its own formats only (f2); the second ad names its own.
+        let content: Vec<&Seen> = seen.iter().filter(|r| r.init_ids.contains(&VIDEO_ITAG)).collect();
+        assert!(!content.is_empty(), "{seen:?}");
+        assert!(content.iter().all(|r| r.init_ids.iter().all(|i| [VIDEO_ITAG, AUDIO_ITAG].contains(i))), "{content:?}");
+        assert!(seen.iter().any(|r| r.init_ids.contains(&303) && !r.init_ids.contains(&301)), "{seen:?}");
         m.close_all();
     }
 

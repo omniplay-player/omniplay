@@ -206,6 +206,11 @@ impl Client {
         if self.context.is_object() { "object" } else { "other" }
     }
 
+    /// Headers of a non-innertube request to `url` (a ping): identity and, for `youtube.com`, the cookie.
+    pub(crate) fn request_headers(&self, url: &str) -> Vec<(String, String)> {
+        self.headers(url, false, now_s())
+    }
+
     /// The engine's User-Agent: the only one this module sends (REQ-YT-020).
     pub fn user_agent(&self) -> &str {
         &self.user_agent

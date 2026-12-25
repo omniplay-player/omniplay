@@ -7,9 +7,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 147 | DEF-WATCHDOG-REBOOT | py | `tools/patrol.py`、`tools/test_patrol.py` | 已開工（swe-419，py，高優先，基底 origin/main，lead `def-watchdog-reboot.md`） | #868 | — |
-| 137 | Y-ADS-REQ3 | swe | — | Redo（qa FAIL，`docs/qa/Y-ADS-REQ3.md`）：`abr caps`、f18 與 f19 都符合，但 3 部各 10 次都沒有廣告分段，結束碼 1，沒有畫面。服務改送正片的 298（avc1.4D4020），omniplay 選 299，298 被丟掉（`dropped: unknown-format`），停在 `phase ad1`。做法等 lead | #854 | lead 決定做法 |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
-| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，lead 決定 218，`pm-ads-unlisted.md`）：PR #869（第 86 列）審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工（決定 186）。和第 114 列不同檔，可以同時做。不擋出版 | #871 | 第 86 列 PASS |
+| 137 | Y-ADS-REQ3 | swe | — | Redo（qa FAIL，`docs/qa/Y-ADS-REQ3.md`）。lead 決定 219：不接受正片的 298（等於跳過廣告）。先做第 149 列 Y-ADS-OBS7，lead 再定修法 | #854 | 第 149 列完成、lead 修法 |
+| 149 | Y-ADS-OBS7 | qa | — | 已交 qa（高優先，lead 決定 219，`y-ads-obs7.md`）。9337（少宣告照 OBS5 第 1 輪），`hSf_sSSortI`、`awUH8xkJlAw`、`LXb3EKWsInQ` 做到 1 部出現片頭廣告，每部最多 5 次。記錄：每個 `/youtubei/v1/player` 請求的 `videoId` 類別、時間、回應有沒有 `adaptiveFormats` 與 `serverAbrStreamingUrl`；廣告階段第 1 個 SABR 請求的 f16 和廣告回應格式比較；SABR 網址 SHA-256 前 8 碼的分類；media header；廣告前有沒有正片的分段。結果寫 `docs/qa/Y-ADS-OBS7.md`，在 #759 留言 | #759 | — |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737 | #759 | — |
+| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
 | 114 | Y-ANON | swe | — | Merged（第 2 次 Redo，7e81a36a，PR #867）。等 qa 驗：沒有 cookie 檔時播放也不跑背景更新、不開瀏覽器、不建 `youtube/browser/` | #803 | — |
@@ -402,3 +403,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#867 Y-ANON 第 2 次 Redo（7e81a36a）、#836 Y-QUALITY-MENU design 部分（84426f65）合併，都交 qa。第 135 列 #850 照 lead `pm-anon-redo2.md`（#803 合併後從 origin/main）改成 ready。
 2026-12-25 pm：第 135 列 #850 派 swe-420（cargo）。
 2026-12-25 pm（qa `docs/qa/Y-ADS-REQ3.md`）：第 137 列 Y-ADS-REQ3 FAIL，判 Redo。#846 的 f18、f19 符合。做法交 lead。2b（PR #869）與第 148 列建在本列上，lead 一起判斷。
+2026-12-25 pm（lead 決定 219）：不接受 298。新增第 149 列 Y-ADS-OBS7（qa）。第 86 列 PR #869 PASS 後 `merge:hold`，第 148 列 #871 `agent:hold`。v0.20.3 出版暫時達不到。

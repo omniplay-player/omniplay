@@ -140,7 +140,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain
         run: |
-          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy
           rustup default $env:RUST_VERSION
       - uses: actions/cache@v4
         with:
@@ -191,6 +191,8 @@ jobs:
           if-no-files-found: error
       # After the upload, so a failed test still leaves the exe.
       - run: cargo test --release --locked
+      # Windows-only code (cfg(windows)) is linted here; the linux job cannot see it.
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
       # REQ-XPL-038 (3), REQ-XPL-039 (1): check, download, compare, rename on local files (no network);
       # then a wrong hash leaves no exe in the download folder.
       - name: Update flow with a fake release

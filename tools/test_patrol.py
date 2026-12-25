@@ -405,6 +405,34 @@ class Act(unittest.TestCase):
         self.assertFalse([c for c in calls if "--machine" in c])
         self.assertNotIn("home", err.getvalue())
 
+    def _pane_read_fails(self, listed):
+        def fake(cmd, timeout=60):
+            if cmd[:3] == ["herdr", "pane", "read"]:
+                raise RuntimeError("herdr pane read exit 1")
+            if cmd[:3] == ["herdr", "pane", "list"]:
+                return json.dumps({"result": {"panes": [{"pane_id": p} for p in listed]}})
+            if cmd[0] == "herdr" or "pr_queue.py" in " ".join(cmd):
+                return ""
+            if "ready-to-merge" in cmd:
+                return ""
+            raise RuntimeError("down")
+
+        agents = [ag("w1A:p14T", "done")]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "sh", fake), \
+                mock.patch.object(patrol, "STATE_DIR", Path(d)), mock.patch.object(patrol, "queue_ready", lambda p: 0), \
+                contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+            patrol.run_act(ROLES2, agents, [], now=NOW)
+        return err.getvalue(), out.getvalue()
+
+    def test_pane_closed_during_read_is_not_an_error(self):
+        err, out = self._pane_read_fails([])
+        self.assertNotIn("pane read", err)
+        self.assertIn("pane gone w1A:p14T", out)
+
+    def test_pane_still_listed_read_failure_is_an_error(self):
+        err, _ = self._pane_read_fails(["w1A:p14T"])
+        self.assertIn("pane read w1A:p14T", err)
+
     def test_heartbeat_stale(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("WATCHDOG-STALE", patrol.heartbeat_stale(d=d))

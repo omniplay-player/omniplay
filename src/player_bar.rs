@@ -104,7 +104,7 @@ impl Player {
         let mut rects: Vec<Named> = Vec::new();
         if let Some(r) = back {
             rects.push(("back", r));
-            if draw_back(ui, r, st).clicked() {
+            if draw_back(ui, r, st, back_tip(self.windowed)).clicked() {
                 // Leaves fullscreen first; the browse page then releases the license.
                 self.close("button");
             }
@@ -324,6 +324,12 @@ impl Player {
 
 /// Back button tooltip (REQ-BRW-024): the keys that do the same.
 const BACK_TIP: &str = "返回（Esc、Q）";
+/// The same for YouTube, where `Esc` does not go back (REQ-YT-121).
+const BACK_TIP_WINDOWED: &str = "返回（Q）";
+
+fn back_tip(windowed: bool) -> &'static str {
+    if windowed { BACK_TIP_WINDOWED } else { BACK_TIP }
+}
 
 /// Back button rectangle in the playback area `area`: top left, the size of a bar button
 /// (REQ-STY-008).
@@ -359,14 +365,14 @@ fn style_s(w: f32) -> String {
 }
 
 /// The back button at `r`: a left arrow on the bar colour, its keys as the tooltip.
-fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle) -> egui::Response {
+fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle, tip: &str) -> egui::Response {
     let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
     ui.painter().rect_filled(r, RADIUS_BACK, if resp.hovered() { BACK_HOVER } else { BAR_BG });
     paint_icon(ui.painter(), r.center(), st, Icon::Back);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.on_hover_text(BACK_TIP)
+    resp.on_hover_text(tip)
 }
 
 /// One control bar button: its name in the `[ui] layout` line, icon, tooltip, and the gap to
@@ -571,6 +577,13 @@ pub(crate) fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-YT-121 (6): the key text of the back button.
+    #[test]
+    fn back_tip_keys() {
+        assert_eq!(back_tip(true), "返回（Q）");
+        assert_eq!(back_tip(false), "返回（Esc、Q）");
+    }
 
     /// Press at x 100 on a progress bar with `button`, move 100 px in 10 steps, release: what
     /// `seek_input` gave each frame, and whether `other_button` was true on any frame.

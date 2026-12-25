@@ -3544,3 +3544,19 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 8. 略過：照 `instreamVideoAdRenderer` 的略過時間顯示略過按鈕。按下時送 `skipPings`，回到正片。T5 觀察到同一時段的第 2 則廣告沒有播放，照這個行為做。
 9. 播放清單（第 82、83 項）：清單總覽 `browseId` 是 `FEplaylist_aggregation`，單一清單是 `VL` 加清單 id。交 sa 寫進 Y-CATALOG 的 REQ。
 10. Y-ADS-PLAY 的技術段落：`wt/lead-build/y-ads-play.md`。
+
+**決定 205：review 判定的通知改送 platform，停滯時由 coordinator 叫醒（2026-12-25，使用者經 peer 回報「開發停了」）**
+
+1. 現象：11:20～13:10 沒有合併。#707、#735、#742 都 PASS，但 platform-merge 在等「#707 PASS」的 prompt，platform 在等這 3 個判定。
+2. 根因：`tools/issue.py review` 的通知固定送 lead（第 260 行）。這是決定 192 以前的流程。決定 192 之後判定由 platform 處理，platform 收不到通知。之前靠 lead 轉達，lead 這次沒有轉。
+3. 不是 herdr 重啟造成的。重啟後各 session 照常收得到 prompt，但沒有人送 prompt。
+4. 修正（工具任務 TD-REVIEW-NOTIFY，`py`）：
+   - `issue.py review` 的通知改送 platform。lead 不收判定通知。
+   - `tools/pr_queue.py` 加 `ready-to-merge`：列出最新 head 是 PASS、CI 通過、還沒合併的 PR。
+5. 工具合併前：lead 收到判定通知時，直接轉給 platform（PASS 時也轉給 platform-merge）。
+6. 停滯檢查（autoflow 第 7 節第 4 點）：coordinator 收到常駐角色的 idle 事件時，檢查 3 件事。任何 1 件成立，就 prompt 負責的角色：
+   - `pr_queue.py ready-to-merge` 有項目 → platform-merge。
+   - `pr_queue.py list` 有項目，而且審查名額有空 → platform。
+   - 佇列有 `ready`，而且名額有空 → coordinator 自己派，home 交 win-lead。
+   - 不用定時輪詢，只在 idle 事件時檢查。
+7. herdr 或各 session 重啟後，coordinator 對每個常駐角色送 1 次「重啟接續」，各角色照第 7 節第 2 點讀狀態再接續。

@@ -91,7 +91,7 @@ lead 保留的工作：
    - 工具：`tools/nflease.py`、`tools/hooks/`。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
-6. 判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
+6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
 7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
 
@@ -208,6 +208,12 @@ qa（本機）與 win-lead（home）符合全部條件時，可以自己領租�
    - `gh pr list`
    - 自己的 KICKOFF 檔
 3. lead 的 `wt/lead-build/restart-tabs.sh` 改由 coordinator 依 `tasks/inflight.md` 維護。
+4. 停滯檢查（決定 205）：coordinator 收到常駐角色的 idle 事件時，檢查下面 3 件事。任何 1 件成立，就 prompt 負責的角色。不用定時輪詢。
+   - `tools/pr_queue.py ready-to-merge` 有項目：prompt platform-merge。
+   - `tools/pr_queue.py list` 有項目，而且審查名額有空：prompt platform。
+   - 佇列有 `ready`，而且名額有空：coordinator 自己派，home 的交 win-lead。
+   - `ready-to-merge` 合併前，用 `gh pr list --state open` 加各 PR 最後的判定比對。
+5. herdr 或各 session 重啟後，coordinator 對每個常駐角色送 1 次「重啟接續」。各角色照第 2 點讀狀態，再接續工作。
 
 ## 8. 工具任務
 

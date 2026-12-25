@@ -919,3 +919,8 @@
 | 2026-12-25 16:29 | swe-371 | ~/Projects/netflix-linux-poc/wt/DEF-RELEASE-GH-R-swe-371/netflix-linux-poc | 138f5b24-2add-4c8c-bc42-216ccc756511 | PR #773 open |
 | 2026-12-25 16:31 | swe-370 | ~/Projects/netflix-linux-poc/wt/TD-CLOSED-AGENTS-LOCAL-swe-370/netflix-linux-poc | 464f275f-f18a-4ccf-ae91-6768ec654c5a | PR #771 open |
 | 2026-12-25 16:40 | nf-review-3 | ~/Projects/netflix-linux-poc/netflix-linux-poc | ae19c5d0-1481-49f6-9ee7-0eefa83d5644 | review done |
+| 2026-12-25 17:00 | swe-372 | ~/Projects/netflix-linux-poc/wt/DEF-FLAKY-YT-TESTS-swe-372/netflix-linux-poc | 00c39aa1-6bb2-45ec-9a34-85feed485d08 | PR #775 PASS |
+| 2026-12-25 17:00 | swe-374 | ~/Projects/netflix-linux-poc/wt/TD-WATCHDOG-READY-swe-374/netflix-linux-poc | b0ff78e1-8d99-4a87-b606-d273ea883574 | PR #778 open |
+| 2026-12-25 17:00 | swe-373 | ~/Projects/netflix-linux-poc/wt/Y-JSC-WORKER-LOG-swe-373/netflix-linux-poc | 6c3a31f8-c2f2-49c4-80d3-c1b444910594 | PR #779 open |
+| 2026-12-25 17:00 | nf-review-2 | ~/Projects/netflix-linux-poc/netflix-linux-poc | 7eb1ce3a-5b5a-446e-8de7-0f95ec99a5db | review done |
+| 2026-12-25 17:00 | nf-review-4 | /home/foxdie/Projects/netflix-linux-poc/netflix-linux-poc | 81d9c9ad-5f11-4b54-9a2a-d7d9f12f8588 | review done |

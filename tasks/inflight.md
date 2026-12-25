@@ -92,7 +92,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-369 | DEF-YT-ADS-SABR-CTX | #768 | #769 | FAIL 已修（head 76792bc0，補 adSlots null 測試），待重審；merge:hold，合併前 qa 實測一般影片 | 8ee512bd-193f-4656-a5aa-d9b634c34c91 |
 | 本機 | （已關） | swe-370（`py`） | TD-CLOSED-AGENTS-LOCAL | #770 | #771 | windows 測試已修（head 36413248，agent_close.py 也改），待 CI 與 platform 重審；合併時先備份 closed-agents.md | 464f275f-f18a-4ccf-ae91-6768ec654c5a |
 | 本機 | （已關） | swe-371（`py`） | DEF-RELEASE-GH-R | #772 | #773 | 已開 PR（head d9f99307），待 platform 審查；v0.20.0 等它 | 138f5b24-2add-4c8c-bc42-216ccc756511 |
-| 本機 | w1A:p12S | swe-372 | DEF-FLAKY-YT-TESTS | #774 | — | 開發中（基底 origin/main；只改測試） | 00c39aa1-6bb2-45ec-9a34-85feed485d08 |
+| 本機 | （已關） | swe-372 | DEF-FLAKY-YT-TESTS | #774 | #775 | PR #775 review PASS（head 2ec8dc72），等 platform-merge | 00c39aa1-6bb2-45ec-9a34-85feed485d08 |
+| 本機 | （已關） | swe-373 | Y-JSC-WORKER-LOG | #777 | #779 | 已開 PR（head ca959505），待 platform 審查 | 6c3a31f8-c2f2-49c4-80d3-c1b444910594 |
+| 本機 | （已關） | swe-374（`py`） | TD-WATCHDOG-READY | #776 | #778 | 已開 PR（head d29cb666），待 platform 審查 | b0ff78e1-8d99-4a87-b606-d273ea883574 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

@@ -692,6 +692,8 @@ pub struct Prepared {
     pub ads: Vec<crate::youtube_ads::Ad>,
     /// The caption tracks of the `player` response (Y-SUBS).
     pub caption_tracks: Vec<crate::youtube_subs::Track>,
+    /// The quality cap of this playback (the setting, or the default).
+    pub max_height: u32,
 }
 
 impl fmt::Debug for Prepared {
@@ -782,6 +784,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         length_s: info.length_s,
         ads: info.ads,
         caption_tracks: crate::youtube_subs::parse_tracks(&resp),
+        max_height: cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT),
     })
 }
 
@@ -963,6 +966,10 @@ pub fn sabr_config(p: &Prepared) -> Result<SabrConfig, Error> {
         headers: p.client.headers(&p.sabr_url, false, now_s()),
         video_id: Some(p.video_id.clone()),
         ads: p.ads.iter().map(|a| a.video_id.clone()).collect(),
+        extra: crate::userenv::var(crate::userenv::YT_ABR).map_or_else(Default::default, |v| {
+            let [w, h] = crate::theme::window_size();
+            crate::youtube_media::AbrExtra::parse(&v, p.max_height, crate::ffdec::av1_available(), (w.round() as i32, h.round() as i32))
+        }),
     })
 }
 
@@ -1647,6 +1654,7 @@ mod tests {
             length_s: 60.0,
             ads: Vec::new(),
             caption_tracks: Vec::new(),
+            max_height: 1080,
         };
         let all = format!("{p:?} {client:?} {cookies:?}");
         for s in [FAKE_COOKIE, FAKE_SAPISID, FAKE_TOKEN, FAKE_VISITOR, "SECRETSIG"] {

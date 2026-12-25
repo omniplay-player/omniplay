@@ -11,6 +11,9 @@ pub const SUB_LANG: &str = "SUB_LANG";
 pub const NO_AUDIO: &str = "NO_AUDIO";
 /// `1`: play the YouTube pre-roll ads (Y-ADS-PLAY 2a; goes away with 2b).
 pub const YT_ADS: &str = "YT_ADS";
+/// Experiment (decision 223): extra YouTube SABR request fields, separated by commas: `viewport`
+/// (f18, f19), `f38`, `f72`. Not set: none (`youtube_media::AbrExtra`).
+pub const YT_ABR: &str = "YT_ABR";
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

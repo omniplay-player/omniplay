@@ -20,6 +20,7 @@
 //   protos/video_streaming/ump_part_id.proto                (UMP part ids, as comments)
 //   protos/video_streaming/sabr_context_update.proto        (SabrContextUpdate)
 //   protos/video_streaming/sabr_context_sending_policy.proto (SabrContextSendingPolicy)
+//   protos/video_streaming/reload_player_response.proto     (field numbers only, see part 46)
 //
 // Changes from GV: only the messages and fields this task uses are kept.
 // Field numbers and types are unchanged. The nested StreamerContext.ClientInfo
@@ -52,6 +53,9 @@
 //   MEDIA_HEADER = 20; MEDIA = 21; MEDIA_END = 22; NEXT_REQUEST_POLICY = 35;
 //   FORMAT_INITIALIZATION_METADATA = 42; SABR_REDIRECT = 43; SABR_ERROR = 44;
 //   STREAM_PROTECTION_STATUS = 58; CUEPOINT_LIST = 69.
+// RELOAD_PLAYER_RESPONSE = 46 has no message here on purpose: its field 1.1 is a token
+// (GV ReloadPlaybackContext.reload_playback_params.token), so only the numbers, types and
+// lengths of its fields are read, for the log (decision 223).
 
 syntax = "proto2";
 package video_streaming;
@@ -107,6 +111,35 @@ message ClientAbrState {
   optional int32 enabled_track_types_bitfield = 40;
   optional bool drc_enabled = 46;
   optional string audio_track_id = 69;
+  optional MediaCapabilities media_capabilities = 38;
+  optional QualityLimits quality_limits = 72;
+}
+
+// f38. Only the fields omniplay fills (decision 215). Codec ids: video 2 avc1, 4 VP9, 8 AV1;
+// audio 1 AAC, 3 Opus (Y-ADS-OBS5).
+message MediaCapabilities {
+  repeated VideoFormatCapability video = 1;
+  repeated AudioFormatCapability audio = 2;
+}
+
+message VideoFormatCapability {
+  optional int32 codec = 1;
+  optional int32 max_height = 3;
+  optional int32 max_width = 4;
+  optional int32 max_fps = 11;
+  optional int32 f15 = 15;
+}
+
+message AudioFormatCapability {
+  optional int32 codec = 1;
+  optional int32 f2 = 2;
+  optional int32 f6 = 6;
+}
+
+// f72. The two heights the web client sends; the others stay unset.
+message QualityLimits {
+  optional int32 f2 = 2;
+  optional int32 f5 = 5;
 }
 
 // GV: StreamerContext.ClientInfo

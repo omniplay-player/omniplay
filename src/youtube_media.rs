@@ -27,8 +27,8 @@
 use crate::nfsource::{Fatal, SegmentProvider, Track};
 use crate::seek_index::{self, SegIndex};
 use crate::youtube_sabr::{
-    self as sabr, BufferedRange, ClientAbrState, ClientInfo, Event, FormatId, MediaHeader, ProtocolChanged, ResponseReader, StreamerContext,
-    VideoPlaybackAbrRequest,
+    self as sabr, AudioFormatCapability, BufferedRange, ClientAbrState, ClientInfo, Event, FormatId, MediaCapabilities, MediaHeader, ProtocolChanged,
+    QualityLimits, ResponseReader, StreamerContext, VideoFormatCapability, VideoPlaybackAbrRequest,
 };
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -105,6 +105,57 @@ pub struct SabrConfig {
     /// of tracks in [`SabrMedia::ads`]. A segment whose `video_id` is neither an ad nor the video
     /// is dropped (REQ-YT-080).
     pub ads: Vec<String>,
+    /// Extra fields of every request (`OMNIPLAY_YT_ABR`). Default: none.
+    pub extra: AbrExtra,
+}
+
+/// The `ClientAbrState` fields of Y-ADS-REQ3 that `OMNIPLAY_YT_ABR` turns on one by one, to find
+/// the one that makes the server answer with `RELOAD_PLAYER_RESPONSE` (decision 223).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbrExtra {
+    /// `viewport`: the size of the play window in logical pixels, in f18 and f19 from the first
+    /// request. `SabrMedia::set_viewport` changes it later.
+    pub viewport: Option<(i32, i32)>,
+    /// `f38`: the formats omniplay decodes (decision 215).
+    pub f38: Option<MediaCapabilities>,
+    /// `f72`: the quality cap (decision 215).
+    pub f72: Option<QualityLimits>,
+}
+
+impl AbrExtra {
+    /// `value`: the names separated by commas; an unknown name is logged and has no effect.
+    /// `max_height`: the quality cap. `av1`: AV1 can be decoded here. `window`: the window size.
+    pub fn parse(value: &str, max_height: u32, av1: bool, window: (i32, i32)) -> AbrExtra {
+        let mut x = AbrExtra::default();
+        for name in value.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match name {
+                "viewport" => x.viewport = Some(window),
+                "f38" => x.f38 = Some(capabilities(max_height, av1)),
+                "f72" => {
+                    let h = i32::try_from(max_height).unwrap_or(i32::MAX);
+                    x.f72 = Some(QualityLimits { f2: Some(h), f5: Some(h) });
+                }
+                _ => {
+                    eprintln!("[youtube_media] OMNIPLAY_YT_ABR: unknown name {name:?}, ignored");
+                    continue;
+                }
+            }
+            eprintln!("[youtube_media] OMNIPLAY_YT_ABR: {name} on");
+        }
+        x
+    }
+}
+
+/// f38: only the formats omniplay decodes (decision 215). Video avc1 (2) always, AV1 (8) when
+/// `av1`; audio AAC (1). No VP9, no Opus.
+fn capabilities(max_height: u32, av1: bool) -> MediaCapabilities {
+    let h = i32::try_from(max_height).unwrap_or(i32::MAX);
+    let w = i32::try_from(u64::from(max_height) * 16 / 9).unwrap_or(i32::MAX);
+    let codecs: &[i32] = if av1 { &[2, 8] } else { &[2] };
+    MediaCapabilities {
+        video: codecs.iter().map(|&c| VideoFormatCapability { codec: Some(c), max_height: Some(h), max_width: Some(w), max_fps: Some(60), f15: Some(0) }).collect(),
+        audio: vec![AudioFormatCapability { codec: Some(1), f2: Some(2), f6: Some(0) }],
+    }
 }
 
 /// The tracks of one SABR connection, for `nfsource::Source`.
@@ -160,10 +211,10 @@ impl SabrMedia {
             s: streams,
             kinds: HashMap::new(),
             active: VIDEO,
-            viewport: None,
+            viewport: cfg.extra.viewport,
             bandwidth: None,
         };
-        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers, video_id: cfg.video_id, ads: cfg.ads.clone() });
+        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, ustreamer: cfg.ustreamer_config, po_token: cfg.po_token, client: cfg.client, headers: cfg.headers, video_id: cfg.video_id, ads: cfg.ads.clone(), f38: cfg.extra.f38, f72: cfg.extra.f72 });
         let t = inner.clone();
         std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
         let track = |k| Track { url: crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k })), sidx: None };
@@ -466,6 +517,7 @@ fn event_kind(ev: &Event) -> &'static str {
         Event::CuepointList(_) => "cuepoints",
         Event::SabrContextUpdate(_) => "context_update",
         Event::SabrContextSendingPolicy(_) => "context_policy",
+        Event::ReloadPlayerResponse(_) => "reload_player_response",
         Event::Skipped { .. } => "skipped",
     }
 }
@@ -524,6 +576,8 @@ struct Inner {
     headers: Vec<(String, String)>,
     video_id: Option<String>,
     ads: Vec<String>,
+    f38: Option<MediaCapabilities>,
+    f72: Option<QualityLimits>,
 }
 
 /// A request to send.
@@ -589,9 +643,11 @@ fn abr_fields(a: &ClientAbrState) -> String {
         (28, a.player_time_ms.is_some()),
         (34, a.visibility.is_some()),
         (35, a.playback_rate.is_some()),
+        (38, a.media_capabilities.is_some()),
         (40, a.enabled_track_types_bitfield.is_some()),
         (46, a.drc_enabled.is_some()),
         (69, a.audio_track_id.is_some()),
+        (72, a.quality_limits.is_some()),
     ];
     set.iter().filter(|(_, on)| *on).map(|(n, _)| n.to_string()).collect::<Vec<_>>().join(",")
 }
@@ -727,6 +783,8 @@ impl Inner {
             visibility: Some(0),
             playback_rate: Some(1.0),
             enabled_track_types_bitfield: Some(0),
+            media_capabilities: self.f38.clone(),
+            quality_limits: self.f72.clone(),
             ..Default::default()
         };
         let fields = abr_fields(&abr);
@@ -911,7 +969,7 @@ impl Inner {
             }
             Event::SabrContextUpdate(u) => self.lock().ctx.update(u),
             Event::SabrContextSendingPolicy(p) => self.lock().ctx.policy(&p),
-            Event::Skipped { .. } => {}
+            Event::ReloadPlayerResponse(_) | Event::Skipped { .. } => {}
         }
         Ok(0)
     }
@@ -1462,6 +1520,7 @@ pub(crate) mod tests {
             headers: Vec::new(),
             video_id: None,
             ads: Vec::new(),
+            extra: AbrExtra::default(),
         }
     }
 
@@ -2191,5 +2250,78 @@ pub(crate) mod tests {
         assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
         let s = seen.lock().unwrap().clone();
         assert!(s.iter().any(|r| r.buffered.is_empty() && r.player_ms >= 38_000), "a request at the seek target: {s:?}");
+    }
+
+    /// The request bodies of three states: the first request; a viewport and a bandwidth known;
+    /// an ad stage.
+    fn bodies(cfg: SabrConfig) -> Vec<Vec<u8>> {
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
+        let mut st = m.inner.lock();
+        let mut out = vec![m.inner.build(&st).0];
+        (st.viewport, st.bandwidth, st.play_ms) = (Some((1000, 600)), Some(500_000), 12_345);
+        out.push(m.inner.build(&st).0);
+        st.active = 2;
+        out.push(m.inner.build(&st).0);
+        drop(st);
+        m.close_all();
+        out
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Decision 223: without `OMNIPLAY_YT_ABR` the requests are byte for byte the ones of commit
+    /// 54045310 (the values below were printed by that code).
+    #[test]
+    fn requests_without_abr_extra_are_unchanged() {
+        let got: Vec<String> = bodies(config("http://127.0.0.1:9/".into())).iter().map(|b| hex(b)).collect();
+        assert_eq!(got, UNCHANGED);
+        assert_eq!(AbrExtra::parse("", 1080, true, (1280, 720)), AbrExtra::default());
+    }
+    const UNCHANGED: [&str; 3] = [
+        "0a0fe001009002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
+        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
+        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820103088c019a01160a098001018a0103322e301204090909091a03080808",
+    ];
+
+    /// Decision 223: each name adds its own fields and nothing else.
+    #[test]
+    fn each_abr_extra_adds_only_its_fields() {
+        let first = |v: &str| {
+            let b = bodies(SabrConfig { extra: AbrExtra::parse(v, 1080, true, (1280, 720)), ..config("http://127.0.0.1:9/".into()) });
+            sabr::decode_request(&b[0]).unwrap()
+        };
+        let base = first("");
+        for (value, fields) in [
+            ("", "28,34,35,40"),
+            ("viewport", "18,19,28,34,35,40"),
+            ("f38", "28,34,35,38,40"),
+            ("f72", "28,34,35,40,72"),
+            ("f19,nope", "28,34,35,40"),
+            ("viewport, f38,f72", "18,19,28,34,35,38,40,72"),
+        ] {
+            let mut r = first(value);
+            let a = r.client_abr_state.as_mut().unwrap();
+            assert_eq!(abr_fields(a), fields, "{value:?}");
+            let on = |n: &str| value.contains(n);
+            assert_eq!((a.client_viewport_width.take(), a.client_viewport_height.take()), if on("viewport") { (Some(1280), Some(720)) } else { (None, None) });
+            assert_eq!(a.media_capabilities.take(), on("f38").then(|| capabilities(1080, true)));
+            assert_eq!(a.quality_limits.take(), on("f72").then_some(QualityLimits { f2: Some(1080), f5: Some(1080) }));
+            assert_eq!(r, base, "{value:?} changes nothing else");
+        }
+    }
+
+    /// Decision 215: f38 names only the formats omniplay decodes.
+    #[test]
+    fn capabilities_name_only_decodable_formats() {
+        let codecs = |m: &MediaCapabilities| m.video.iter().map(|v| v.codec.unwrap()).collect::<Vec<_>>();
+        let m = capabilities(1080, true);
+        assert_eq!(codecs(&m), [2, 8]);
+        for v in &m.video {
+            assert_eq!((v.max_height, v.max_width, v.max_fps, v.f15), (Some(1080), Some(1920), Some(60), Some(0)));
+        }
+        assert_eq!(m.audio, [AudioFormatCapability { codec: Some(1), f2: Some(2), f6: Some(0) }]);
+        assert_eq!(codecs(&capabilities(1080, false)), [2]);
     }
 }

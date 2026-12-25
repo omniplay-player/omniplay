@@ -693,8 +693,10 @@ mod tests {
         fill(&dirs);
         let src = RealYt::with(dirs.login_file(ServiceId::YouTube), d.join("no-helper"));
         logout(&dirs, ServiceId::YouTube, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
-        // No cookie file: not logged in at once, no helper run.
-        assert!(matches!(src.home(), Err(crate::youtube_catalog::Error::NotLoggedIn)));
+        // No cookie file: the anonymous mode (REQ-YT-095). The account pages say not logged in at
+        // once with no helper run; the home asks the helper, which is missing here.
+        assert!(matches!(src.subscriptions(), Err(crate::youtube_catalog::Error::NotLoggedIn)));
+        assert!(matches!(src.home(), Err(crate::youtube_catalog::Error::NotInstalled)));
         let _ = std::fs::remove_dir_all(&d);
     }
 

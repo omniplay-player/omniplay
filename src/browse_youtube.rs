@@ -32,10 +32,14 @@ use std::sync::{Arc, Mutex};
 
 pub type Res<T> = Result<T, Error>;
 
-/// The text of a page that has no login (REQ-YT-065 (1)).
-pub const NOT_LOGGED_IN: &str = "尚未登入 YouTube";
-/// The command that logs in, under the text above.
-pub const LOGIN_HINT: &str = "請執行：omniplay login youtube";
+/// The text of a page that needs the login: subscriptions, playlists (REQ-YT-065 (1), REQ-YT-095).
+pub const NOT_LOGGED_IN: &str = "登入後可用";
+/// The line under the text above; the 登入 button is under the line.
+pub const LOGIN_HINT: &str = "首頁、搜尋與播放不用登入";
+/// The button of the text above: the browser login (REQ-MSV-081).
+pub const LOGIN_BUTTON: &str = "登入";
+/// The home has no recommendation of its own (REQ-YT-095): the text above the trending cards.
+pub const NUDGE: &str = "這裡沒有推薦，可以先搜尋";
 /// The notice above the page when the refresh of the login failed (REQ-YT-094). It does not
 /// cover the cards.
 pub const LOGIN_EXPIRED: &str = "登入已失效，可以重新登入";
@@ -103,11 +107,13 @@ pub struct Page {
     pub history_off: bool,
     /// The answer says `loggedOut` (REQ-YT-094). The cards are shown as they are.
     pub logged_out: bool,
+    /// The home has no recommendation of its own: `NUDGE` is shown, `cards` are the trending ones.
+    pub nudge: bool,
 }
 
 impl From<yc::CardPage> for Page {
     fn from(p: yc::CardPage) -> Page {
-        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out }
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out, nudge: p.nudge }
     }
 }
 
@@ -152,12 +158,16 @@ pub trait YtSource: Send + Sync {
 
 /// `youtube_catalog::Catalog` with the login cookie of `omniplay login youtube`.
 ///
-/// No cookie file: `Error::NotLoggedIn` at once, no helper run and no request (REQ-YT-065 (1)).
+/// No cookie file: the anonymous mode (REQ-YT-095). Home and search send no cookie; subscriptions
+/// and playlists are `Error::NotLoggedIn` at once, with no request (REQ-YT-065 (1)). A cookie
+/// whose refresh failed (REQ-YT-094) is not used either, until the file has other text.
 /// The catalog is made again when the cookie text changed (a login while the window runs).
 pub struct RealYt {
     cookie_file: PathBuf,
     helper: PathBuf,
-    cur: Mutex<Option<(String, Arc<yc::Catalog>)>>,
+    cur: Mutex<Option<(Option<String>, Arc<yc::Catalog>)>>,
+    /// The cookie text whose refresh failed: it is dead, so the mode is anonymous.
+    dead: Mutex<Option<String>>,
 }
 
 impl RealYt {
@@ -165,23 +175,28 @@ impl RealYt {
     /// A page without a `clientVersion` says 服務協定改變 and sends no request. The value is never
     /// taken from the environment (it is part of the identity, REQ-YT-020).
     pub fn production() -> RealYt {
-        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None) }
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None), dead: Mutex::new(None) }
     }
 
     /// For tests: the files are given.
     pub fn with(cookie_file: PathBuf, helper: PathBuf) -> RealYt {
-        RealYt { cookie_file, helper, cur: Mutex::new(None) }
+        RealYt { cookie_file, helper, cur: Mutex::new(None), dead: Mutex::new(None) }
+    }
+
+    fn cookie_text(&self) -> Option<String> {
+        std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
     }
 
     fn catalog(&self) -> Res<Arc<yc::Catalog>> {
-        let cookie = std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or(Error::NotLoggedIn)?;
+        let dead = self.dead.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cookie = self.cookie_text().filter(|c| dead.as_deref() != Some(c.as_str()));
         let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, cat)) = cur.as_ref()
             && *c == cookie
         {
             return Ok(cat.clone());
         }
-        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), helper: self.helper.clone(), cookie: Some(cookie.clone()) };
+        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), helper: self.helper.clone(), cookie: cookie.clone() };
         let cat = Arc::new(yc::Catalog::new(cfg));
         *cur = Some((cookie, cat.clone()));
         Ok(cat)
@@ -190,7 +205,17 @@ impl RealYt {
 
 impl YtSource for RealYt {
     fn refresh_login(&self) -> Res<()> {
-        crate::youtube_login::refresh_once().map_err(|_| Error::NotLoggedIn)
+        let before = self.cookie_text();
+        match crate::youtube_login::refresh_once() {
+            Ok(_) => {
+                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(())
+            }
+            Err(_) => {
+                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = before;
+                Err(Error::NotLoggedIn)
+            }
+        }
     }
     fn start_login(&self) {
         let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["login", "youtube"]).spawn());
@@ -219,8 +244,8 @@ impl YtSource for RealYt {
     }
     fn more(&self, next: &Continuation) -> Res<Page> {
         let cat = self.catalog()?;
-        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false };
-        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false }))
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false, nudge: false };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false }))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
         self.watch_in(video_id, None)
@@ -239,7 +264,8 @@ impl YtSource for RealYt {
 // The fake source
 
 /// The variable that makes every call of the fake fail: `notlogged`, `notinstalled`, `protocol`,
-/// `network`, or `empty` (every page has no card).
+/// `network`, or `empty` (every page has no card). `anon`: the pages of the account need the
+/// login. `nudge` and `nudge-cards`: the home has the text 「這裡沒有推薦」.
 pub const FAKE_STATE_ENV: &str = "NFVIEW_FAKE_YT_STATE";
 /// The home file of the fake (`FakeYt::load` needs it).
 pub const FAKE_HOME: &str = "youtube-home.json";
@@ -280,6 +306,11 @@ impl FakeYt {
         }
     }
 
+    /// The pages of the account in the state `anon`: the login is needed (REQ-YT-095).
+    fn account(&self) -> Res<()> {
+        if self.state.as_deref() == Some("anon") { Err(Error::NotLoggedIn) } else { Ok(()) }
+    }
+
     fn read(&self, name: &str) -> Res<serde_json::Value> {
         let text = std::fs::read_to_string(self.dir.join(name)).map_err(|_| Error::ProtocolChanged(name.to_string()))?;
         serde_json::from_str(&text).map_err(|_| Error::ProtocolChanged(name.to_string()))
@@ -291,7 +322,7 @@ impl FakeYt {
 
     fn page(&self, name: &str) -> Res<Page> {
         if self.gate()? {
-            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false });
+            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false });
         }
         let v = self.read(name)?;
         self.page_of(&v)
@@ -324,7 +355,7 @@ impl FakeYt {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
         let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
-        Ok(Page { cards, next, history_off: false, logged_out: false })
+        Ok(Page { cards, next, history_off: false, logged_out: false, nudge: false })
     }
 }
 
@@ -333,13 +364,21 @@ impl YtSource for FakeYt {
     fn login_file(&self) -> Option<PathBuf> {
         Some(self.dir.join("youtube-cookies.txt"))
     }
+    /// The states `nudge` (no card) and `nudge-cards` (the cards of the file) show the text of
+    /// REQ-YT-095.
     fn home(&self) -> Res<Page> {
-        self.page(FAKE_HOME)
+        match self.state.as_deref() {
+            Some("nudge") => Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: true }),
+            Some("nudge-cards") => self.page(FAKE_HOME).map(|p| Page { nudge: true, ..p }),
+            _ => self.page(FAKE_HOME),
+        }
     }
     fn subscriptions(&self) -> Res<Page> {
+        self.account()?;
         self.page("youtube-subscriptions.json")
     }
     fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+        self.account()?;
         if self.gate()? {
             return Ok(Vec::new());
         }
@@ -354,6 +393,7 @@ impl YtSource for FakeYt {
             .collect())
     }
     fn playlist(&self, id: &str) -> Res<Page> {
+        self.account()?;
         let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !safe {
             return Err(Error::ProtocolChanged("playlist id".into()));
@@ -501,6 +541,8 @@ struct SecState {
     lists: Vec<YtPlaylist>,
     next: Option<Continuation>,
     history_off: bool,
+    /// The home has no recommendation of its own (`Page::nudge`).
+    nudge: bool,
     /// The next page is on its way.
     more: bool,
     /// The next page failed: it is asked for again with F5 only.
@@ -513,7 +555,7 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
     }
 
     fn len(&self, sec: &Sec) -> usize {
@@ -761,6 +803,7 @@ impl Yt {
         let mut changed = self.watch.as_mut().is_some_and(|w| w.poll());
         self.pump_watch();
         let mut logged_out = false;
+        let mut nudge = false;
         while let Ok(r) = self.rx.try_recv() {
             let Some(s) = self.secs.get_mut(&r.sec).filter(|s| s.rev == r.rev) else {
                 self.log(format!("youtube reply dropped page={}", r.sec.name()));
@@ -780,6 +823,8 @@ impl Yt {
                     s.load = Load::Ready;
                     s.next = p.next;
                     s.history_off = p.history_off;
+                    s.nudge = p.nudge;
+                    nudge |= p.nudge && r.sec == Sec::Home;
                     logged_out |= p.logged_out;
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = p.cards;
@@ -807,6 +852,11 @@ impl Yt {
         }
         if logged_out && !self.refresh_started {
             self.start_refresh();
+        }
+        // The home has nothing of its own: the focus goes to the search field, once for a reply
+        // (`Esc` comes back to the home with the text and the trending cards).
+        if nudge && self.cur == Sec::Home && !self.editing && self.watch.is_none() {
+            self.open_search();
         }
         while let Ok(ok) = self.rrx.try_recv() {
             changed = true;
@@ -1175,6 +1225,7 @@ impl Yt {
             Load::Loading => Some((LOADING, "")),
             Load::Failed(f) => Some(f.text()),
             Load::Ready if s.len(&self.cur) == 0 && self.cur == Sec::Search => Some((NO_RESULT, "")),
+            Load::Ready if s.len(&self.cur) == 0 && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
             Load::Ready if s.len(&self.cur) == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
@@ -1285,12 +1336,24 @@ impl Yt {
             }
             body.min.y += NOTICE_H;
         }
+        if cur == Sec::Home && self.status().is_none() && self.secs.get(&cur).is_some_and(|s| s.nudge) {
+            let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), NOTICE_H));
+            p.rect_filled(strip, 0.0, st::SEARCH_BG);
+            p.text(Pos2::new(main.left() + st::PAD, strip.center().y), Align2::LEFT_CENTER, NUDGE, FontId::proportional(st::FONT_HINT), Color32::WHITE);
+            body.min.y += NOTICE_H;
+        }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
-            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF { st::TEXT_DIM } else { Color32::WHITE };
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF || text == NUDGE { st::TEXT_DIM } else { Color32::WHITE };
             p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
             if !hint.is_empty() {
                 p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+            }
+            if self.secs.get(&cur).is_some_and(|s| s.load == Load::Failed(Fail::NotLoggedIn)) {
+                let btn = Rect::from_center_size(Pos2::new(c.x, c.y + 64.0), Vec2::new(100.0, NOTICE_H - 6.0));
+                if ui.put(btn, egui::Button::new(LOGIN_BUTTON)).clicked() {
+                    self.relogin_clicked();
+                }
             }
             self.layout_line = Some(format!("[ui] layout youtube page={} status={}", cur.name(), text));
             return;
@@ -1803,6 +1866,39 @@ mod tests {
         assert_eq!(y.status(), Some((LOADING, "")));
     }
 
+    /// REQ-YT-095 (1), (3) at the page: in the anonymous mode the home has cards, the pages of
+    /// the account say 登入後可用 and the 登入 button starts the browser login.
+    #[test]
+    fn anonymous_mode_pages() {
+        let (mut y, _) = yt(Some("anon"));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        y.pick_nav(1);
+        y.poll();
+        assert_eq!(y.status(), Some((NOT_LOGGED_IN, LOGIN_HINT)));
+        assert_eq!(NOT_LOGGED_IN, "登入後可用");
+        y.pick_nav(2);
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Playlists), Some(Load::Failed(Fail::NotLoggedIn)));
+        y.relogin_clicked();
+        assert!(y.logs.iter().any(|l| l == "relogin start service=youtube"));
+    }
+
+    /// The home without a recommendation: the text, the trending cards under it, the focus in
+    /// the search field once; `Esc` comes back to the home.
+    #[test]
+    fn home_nudge_text_and_search_focus() {
+        for (state, cards) in [("nudge", false), ("nudge-cards", true)] {
+            let (mut y, _) = yt(Some(state));
+            y.poll();
+            assert_eq!(y.cur, Sec::Search, "{state}");
+            assert!(y.editing, "{state}");
+            y.key(Key::Esc);
+            assert_eq!(y.cur, Sec::Home);
+            assert_eq!(y.cards_of(&Sec::Home).is_empty(), !cards, "{state}");
+            assert_eq!(y.status(), if cards { None } else { Some((NUDGE, "")) }, "{state}");
+        }
+    }
+
     /// F5 asks a failed page again; the reply of an older request is dropped.
     #[test]
     fn retry_and_stale_replies() {
@@ -1959,16 +2055,19 @@ mod tests {
         assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
     }
 
-    /// REQ-YT-065 (1) and (2) at the source: no cookie file is `NotLoggedIn` before any helper or
-    /// request; a cookie and no helper is `NotInstalled`.
+    /// REQ-YT-065 (1) and (2) at the source: no cookie file is the anonymous mode: the account
+    /// pages are `NotLoggedIn` before any helper or request, home and search need the helper; a
+    /// cookie and no helper is `NotInstalled`.
     #[test]
     fn real_source_states() {
         let dir = tmp("real");
         let missing_helper = dir.join("no-such-helper");
         let none = RealYt::with(dir.join("no-cookie"), missing_helper.clone());
-        assert_eq!(none.home().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.subscriptions().unwrap_err(), Error::NotLoggedIn);
         assert_eq!(none.playlists().unwrap_err(), Error::NotLoggedIn);
-        assert_eq!(none.search("x").unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.playlist("PL1").unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.home().unwrap_err(), Error::NotInstalled);
+        assert_eq!(none.search("x").unwrap_err(), Error::NotInstalled);
         let cookie = dir.join("cookies.txt");
         std::fs::write(&cookie, "SID=x\n").unwrap();
         let no_helper = RealYt::with(cookie.clone(), missing_helper);

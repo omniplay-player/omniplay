@@ -619,7 +619,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     drop(cookies);
 
     let src = load_base_js(cfg.http, &client, &bg, &cfg.cache_dir, log)?;
-    let solver = Solver::from_base_js(&src)?;
+    let solver = Solver::from_base_js_cached(&src, &cfg.cache_dir)?;
     let sts = Solver::signature_timestamp(&src);
     drop(src);
 
@@ -1377,9 +1377,20 @@ mod tests {
     fn solver_handles_a_real_ias_base_js() {
         let path = std::env::var("OMNIPLAY_TEST_BASE_JS").expect("OMNIPLAY_TEST_BASE_JS");
         let src = std::fs::read_to_string(path).unwrap();
-        let solver = Solver::from_base_js(&src).expect("from_base_js");
+        // Temporary cache directory: first run preprocesses, second run reads the cache.
+        let cache = std::env::temp_dir().join(format!("omniplay_real_base_{}", std::process::id()));
+        let t = Instant::now();
+        let solver = Solver::from_base_js_cached(&src, &cache).expect("from_base_js");
+        println!("first build (preprocess + load): {} ms, engine memory {} KiB", t.elapsed().as_millis(), solver.memory_usage() >> 10);
         let out = solver.n("abcdefghijklmnop").expect("n");
         assert!(!out.is_empty() && out != "abcdefghijklmnop");
+        let sig = solver.sig("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs").expect("sig");
+        assert!(!sig.is_empty());
+        let t = Instant::now();
+        let again = Solver::from_base_js_cached(&src, &cache).expect("cached build");
+        println!("cached build (load only): {} ms, engine memory {} KiB", t.elapsed().as_millis(), again.memory_usage() >> 10);
+        assert_eq!(again.n("abcdefghijklmnop").unwrap(), out);
+        let _ = std::fs::remove_dir_all(&cache);
         println!("n ok, output len={}", out.len());
     }
 

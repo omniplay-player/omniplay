@@ -58,7 +58,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 119 | TD-YT-REQ-UNIFY | swe | — | Merged（4aca5b66，PR #853） | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
-| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830）。design 部分 PR #836 審查中 | #782 | — |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830），qa 驗收照舊。design 部分 PR #836 和 main 衝突，退回 design-401 合併 main（#782 暫改 in-progress） | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
 | 99 | Y-RESUME | swe | — | Merged（15268fd3，PR #851）。PR 內文沒有查真實帳號首頁與訂閱有沒有 `startTimeSeconds`，交 qa 驗收時記錄；都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | — |
 | 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | blocked（一般優先）：lead 技術段落與補的 1 項在 #850 留言。和第 114 列 Y-ANON 第 2 次 Redo 同改 `youtube_login.rs`，不併入（lead `pm-anon-redo2.md`）。第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186），已合併時用 `origin/main` | #850 | 第 114 列 PASS |
@@ -382,3 +382,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead #803 留言）：第 114 列 Y-ANON 第 2 次 Redo 改成 ready，只改 `youtube_login.rs`，排在 Y-ADS 各列之後、2b 還沒 ready 時先派。第 135 列 #850 排在它之後。
 2026-12-25 pm（lead `pm-anon-redo2.md`）：第 114 列不併 #850。第 135 列 #850 改成等第 114 列 PASS。
 2026-12-25 pm：第 114 列 Y-ANON 第 2 次 Redo 由 swe-406 用 `--resume` 接續。
+2026-12-25 pm：第 97 列 #782 的 design 部分 PR #836 衝突，退回 design-401。

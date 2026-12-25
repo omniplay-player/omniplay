@@ -307,6 +307,18 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-YT-083 | 片中廣告：播放到 `adPlacements` 的時間位置時，送 `POST /youtubei/v1/player/ad_break`（決定 204 第 5 點）。回應照 REQ-YT-028 判斷：只有預測時照常播放。有實際廣告時停止播放，提示「這部影片有片中廣告，播放器還不支援」，不跳過廣告播正片。第 2 版再做片中廣告的播放。 | `cargo test` 用假資料：播放位置到了片中的 `adPlacements` 時間，送出 1 個 `ad_break` 請求。回應只有 `clientForecastingAdRenderer`：照常播放。回應有 `instreamVideoAdRenderer`：停止，回傳上述提示，之後沒有再交正片的分段。 | Y-ADS-PLAY |
 | REQ-YT-084 | 廣告的分段收不到或解碼失敗時，整部影片停止，提示錯誤。不跳過廣告播正片（決定 197）。 | `cargo test` 讓假的 UMP 資料缺少廣告的分段，或廣告分段的資料損壞，各執行 1 次：都回傳錯誤，正片的分段沒有交給 engine 播放。 | Y-ADS-PLAY |
 
+### 12.8 畫質、連續播放、續播、登入失效
+
+來源是 lead 的盤點 `wt/lead-build/yt-fill-local.md` 第 2 節（2026-12-25）。界線照 lead 的表。標 [待觀察] 的項目由 qa 在網頁版觀察後補。
+
+| REQ-ID | 敘述 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-090 | 播放器從 `player` 回應的格式清單選畫質，最高到 2160p，含 1440p、2160p 的 VP9 與 AV1。只選不加密的格式（決定 59）。解碼走現有的 libav 加 VAAPI。高於 1080p 的格式只在硬體能解碼時選，不用軟體解碼。硬體不支援的格式不選。同一個解析度有多種編碼時，順序是 AV1、VP9、H.264 [sa 預設，待 lead 確認]。選的解析度不超過顯示器的實際解析度 [sa 預設，待 lead 確認]。log 印 1 行 `[youtube] format itag=<n> codec=<名稱> height=<n> hw=<yes或no>`。 | `cargo test` 用假的格式清單與假的硬體能力：(1) 硬體支援 AV1 2160p：選 AV1 2160p。(2) 硬體只支援 VP9：選 VP9 的最高解析度。(3) 硬體不支援 VP9 與 AV1：選 1080p 以下的格式。(4) 有加密訊號的格式：不選。(5) 顯示器是 1920×1080：不選高於 1080p 的格式。qa 實測 1 部有 2160p 的一般影片（決定 191 的本機實測，`tools/headless.sh`）：log 的 `height` 和 `hw=yes` 符合本機的硬體。執行 `tools/measure.sh '^\./target/release/omniplay yt-play' 60`，avg CPU ≤ 40%（REQ-PLAY-100）。丟棄的畫面少於 1%（REQ-PLAY-102）。記錄 PSS，上限由 lead 依結果定 [sa 預設，待 lead 確認]。 | Y-FORMATS |
+| REQ-YT-091 | 播放器選單（`player_menu.rs`）有「畫質」項目。清單是「自動」加上 REQ-YT-090 可以選的解析度，由高到低。預設是「自動」，照 REQ-YT-090 的規則選。不能選的解析度不列出。使用者選 1 個解析度時，播放器從目前的位置重開 SABR，用這個解析度繼續播。選的畫質只用在這部影片，不存檔 [sa 預設，待 lead 確認]。版面由 design 定。 | `cargo test` 用假資料：選單的項目是「自動」與可以選的解析度，順序由高到低。選 720p 後，新的 SABR 請求用 720p 的格式，開始位置和選的時候的位置相差 1 s 以內。換下一部影片時，畫質回到「自動」。qa 實測：播放中選 1 次 720p 再選回「自動」，畫面與聲音照常，log 的 `height` 跟著改變。 | Y-QUALITY-MENU |
+| REQ-YT-092 | 從播放清單開始播放時，1 部影片播完後，接著播清單的下一部，照清單的順序。推薦的其他影片不自動播放。從播放清單以外的地方開始播放時，播完就停止。下一部開始前有沒有倒數、能不能取消 [待觀察]。清單的最後 1 部播完後的行為 [待觀察]。下一部有廣告時，照 REQ-YT-022 播放。 | `cargo test` 用有 3 部影片的假播放清單：從第 1 部開始，播完後依序播第 2、3 部。第 3 部播完後照觀察的結果。從首頁或推薦開始播放的影片，播完後沒有新的 `player` 請求。qa 觀察網頁版後補：倒數的秒數、取消的方式、最後 1 部之後的畫面。 | Y-AUTOPLAY-NEXT |
+| REQ-YT-093 | 帳號有這部影片的觀看位置時，從那個位置繼續播放。位置只從服務的回應讀，不寫本機紀錄（REQ-YT-060）。`player` 或 `next` 的回應有沒有續播位置，用哪個欄位 [待觀察]。回應沒有續播位置時，本條不做，影片從頭播放（lead 的界線）。 | qa 先觀察網頁版：播 1 部影片到中間，關掉，再開 1 次。記下續播位置在哪個回應、哪個欄位，只記欄位名稱與秒數。有欄位時：`cargo test` 用有續播位置 125 s 的假回應，開始位置是 125 s，誤差 1 s 以內。沒有續播位置的假回應從 0 s 開始。qa 實測 1 次，開始位置和網頁版相同，誤差 5 s 以內。 | Y-RESUME |
+| REQ-YT-094 | YouTube 的 cookie 過期或失效時，播放器不當機，提示重新登入。做法照現有的登入失效畫面（`browse_relogin.rs`，REQ-MSV-040～043）：YouTube 分頁的最上方有「登入已失效」列與「重新登入」按鈕。重新登入畫面列出 `omniplay login youtube`。畫面開啟期間，每 2 s 檢查 cookie 檔的修改時間，有更新時重新載入，再試 1 次（REQ-MSV-042）。播放中收到未登入的回應時，停止播放，顯示同樣的提示。服務用哪個回應或欄位表示未登入 [sa 預設，待 lead 確認]。現在的行為由 swe 先確認，寫在 PR 內文（lead 的界線）。 | `cargo test` 用假的 HTTP 回應：(1) `browse` 回未登入：YouTube 分頁進入登入失效的狀態，程序沒有結束，沒有 panic。(2) `player` 回未登入：播放停止，顯示提示。(3) 重新登入畫面開啟後，更新測試用 cookie 檔的修改時間，3 s 內 log 有重新載入的紀錄。測試用的 cookie 檔放在暫時的 `XDG_CONFIG_HOME`，不碰真實的 cookie 檔（REQ-CLI-063）。qa 用 `browse --fake` 的登入失效假資料看畫面。 | DEF-YT-RELOGIN |
+
 ## 13. 整合介面（合併／拆開模式）
 
 來源是 lead 決定 188（使用者勾選示意稿 UX-MOCKUP-MERGED，勾選紀錄 `UX-MOCKUP-MERGED-20261224-134837.json`）。示意稿與資料來源見 `docs/design/UX-MOCKUP-MERGED.md`（PR #609）。排序資料的查證見 `docs/triage/UX-MERGED-DATA.md`。
@@ -393,3 +405,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | YouTube 畫面 | 使用者確認 UX-MOCKUP-YT：版本 2 網頁式格狀，各區不混用。YouTube 是獨立分頁（M2），不進合併清單。播放頁顯示章節、留言（預設收合，點開才載入）、推薦、說明。留言是 `next` 的接續請求，只讀（REQ-YT-060～072） | lead 決定 199 |
 | YouTube `n` 與 signature 的做法 | 只抽出函式（原 REQ-YT-002）無法再用：字串在全域字串表，用執行時算出的索引讀取。改成在 rquickjs 沙箱內執行整份 `base.js`，用 yt-dlp 的 EJS 求解程式找函式。沙箱權限不變。前處理上限 30 s、512 MiB，每次呼叫 2 s、64 MiB。前處理結果依播放器版本快取。任務 Y-JSC-EJS（REQ-YT-002～004） | lead 決定 200 |
 | YouTube 廣告照 YT-OBS | L5 維持 A，不載入 `ad_status.js`、`pagead/id`。只有 `instreamVideoAdRenderer` 或 `adSlotRenderer` 才算廣告，只有預測照常播放（REQ-YT-028）。片頭廣告和正片同一條 SABR，照 `MEDIA_HEADER` 分開，輔助程序只取正片的 token（L4 改寫）。片中廣告第 1 版有實際廣告時停止。統計的時間與 cookie（REQ-YT-029）。廣告回報照 `pings`，不送 `activeView*`。按略過回到正片，同時段下一則不播（REQ-YT-080～084） | lead 決定 204 |
+| YouTube 補本機線 | 1080p 以上只選不加密、硬體能解碼的格式，不軟體解 4K（REQ-YT-090）。畫質選單沿用播放器選單，換畫質從目前位置重開 SABR（REQ-YT-091）。只在播放清單裡自動播下一部（REQ-YT-092）。續播只用服務回應的位置，沒有就不做（REQ-YT-093）。cookie 失效照現有的登入失效畫面（REQ-YT-094） | lead（`wt/lead-build/yt-fill-local.md` 第 2 節） |

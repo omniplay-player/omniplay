@@ -402,6 +402,7 @@ pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
     match service {
         ServiceId::Netflix => format!("page-{}.json", kind.name()),
         ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
+        ServiceId::YouTube => format!("youtube-page-{}.json", kind.name()),
     }
 }
 

@@ -71,9 +71,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 review PASS（head 3a6d2691），platform-merge 合併中。第 70、71、72 列的 worktree 都已含 3a6d2691，不用再 merge | #722 | #720 第 3 輪 push |
 | 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
 | 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | PR #728 review PASS（platform-to-merge-23），platform-merge 合併中 | #726 | — |
-| 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | PR #729 FAIL，退回 swe-349 | #727 | — |
+| 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | PR #729 第 2 次審查 PASS（platform-to-merge-25），platform-merge 合併中 | #727 | — |
 | 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | in progress（swe-350，基底 `origin/Y-UI-WATCH` a08de89a，已 merge `origin/Y-JSC-EJS` 3a6d2691） | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
-| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | PR #738 FAIL，退回 swe-351（照 lead 在 #733 的規則）。根因等 qa 用帳號重現的 log | #733 | Y-JSC-EJS（FAIL 已修） |
+| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | PR #738 FAIL 修正中（swe-351）：lead 的根因與修法已轉給作者 | #733 | Y-JSC-EJS（FAIL 已修） |
 | 72 | DEF-YT-AD-FORECAST | swe | `src/youtube_play.rs` | in progress（swe-352，基底 `origin/Y-JSC-EJS`，急） | #734 | Y-JSC-EJS（FAIL 已修） |
 | 73 | Y-ADS-PLAY-DSN | design（只有文件） | `docs/design/Y-ADS-PLAY.md`（新） | PR #741 review PASS（lead：可以合併）。設計文件的「廣告 n/m」和 REQ-YT-081 不一致，改由第 55 列 Y-ADS-PLAY 在同一個 PR 補改 | #736 | — |
 | 74 | TD-PR-QUEUE-RISK | py | `tools/pr_queue.py`、`tools/test_pr_queue.py` | PR #743 review PASS，排在 #728 之後合併 | #740 | TD-PR-QUEUE（PASS） |
@@ -170,3 +170,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR PR #738 FAIL，退回 swe-351，根因等 qa 的 log。Y-ADS-PLAY（第 55 列）照舊等本列 PASS。
 2026-12-25 pm（platform-to-merge-24）：#724 第 3 次審查 PASS（head 3a6d2691），合併後 qa 做 YT-FIRST。
 2026-12-25 pm（lead）：#741 Y-ADS-PLAY-DSN PASS 可以合併；設計文件的廣告文字由 Y-ADS-PLAY 同 PR 補改（#737 已留言）。#743 TD-PR-QUEUE-RISK PASS，排在 #728 之後合併。
+2026-12-25 pm（platform-to-merge-25）：#729 TD-RELEASE-CONTINUOUS 第 2 次 PASS。#738 DEF-YT-SEEK-SABR 已收到 lead 的根因與修法，swe-351 修正中。

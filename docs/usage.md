@@ -2390,6 +2390,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
 
 - YouTube 影片用 `window.player` 的大小與位置，開在一般視窗，不開在全螢幕。`state` 是 `maximized` 時開成最大化。YouTube 播放中切換全螢幕，不寫入檔案。還原的 log 在 `state=` 後面有 `service=youtube`（REQ-YT-120、122）。
+- 離開全螢幕後，視窗回到全螢幕前的大小，程式才記錄大小。播放畫面直接開在全螢幕時，回到 `window.player` 的大小。等待期間只記 `state`。超過 1.5 秒沒有回到原本的大小時，記目前的大小，log 印 `[ui] window size after fullscreen: <寬>x<高>, want <寬>x<高>, recorded as it is`。目前的大小等於全螢幕的大小時不記，這行的結尾是 `fullscreen size not recorded`。
 - 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
 - 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
 - 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。

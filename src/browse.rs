@@ -10268,7 +10268,10 @@ impl eframe::App for App {
         self.chrome_frame(frame);
         let on = self.window_screen();
         if let Some(w) = &mut self.winstate {
-            w.frame(&self.ctx, on, now);
+            // A new screen with a window state of its own: `restore` must not ask for another size.
+            if let Some(s) = w.frame(&self.ctx, on, now) {
+                self.restore = self.restore.take().and_then(|r| r.for_screen(&s));
+            }
         }
         let waited = self.direct_wait();
         for d in self.loader.poll() {

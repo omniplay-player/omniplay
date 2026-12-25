@@ -70,7 +70,7 @@ Windows 版的中文字型（字幕與介面共用）：
 
 建置：
 
-- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy，並上傳 artifact `omniplay-linux-tar`，保留 7 天，內容是 `omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz`，根目錄只有 `omniplay` 與 `README.txt`（原稿在 `assets/linux/README.txt`）。執行檔動態連結 Ubuntu 的 libav，其他發行版要自己建置（1.2 節）。job 會解開 tar.gz，執行 `omniplay --version`，commit 不符時失敗。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
+- GitHub Actions（`.github/workflows/build.yml`）：push 到 `main` 與每個 PR 都執行。Linux job 執行 build、test、clippy，並上傳 artifact `omniplay-linux-tar`，保留 7 天，內容是 `omniplay-linux-x86_64-<commit 前 8 碼>.tar.gz`，根目錄有 `omniplay`、`README.txt`（原稿在 `assets/linux/README.txt`）、`install.sh`、`omniplay.desktop` 與 `icons/`（6 個 PNG）。執行檔動態連結 Ubuntu 的 libav，其他發行版要自己建置（1.2 節）。job 會解開 tar.gz，執行 `omniplay --version`，commit 不符時失敗。job 也用暫時的 `HOME` 與 `XDG_DATA_HOME` 執行 `install.sh` 2 次，檢查 8 個檔、內容、`Exec` 與 `desktop-file-validate`。Windows job 用 MSVC 執行 build，把 `omniplay.exe` 上傳成 artifact `omniplay-windows`，保留 7 天（lead 決定 147）。另外上傳 artifact `omniplay-windows-zip`，內容是 `omniplay-windows-<commit 前 8 碼>.zip`，根目錄只有 `omniplay.exe` 與 `README.txt`（啟動說明，原稿在 `assets/windows/README.txt`）。job 會解開 zip，執行 `omniplay.exe --version`，commit 不符時失敗。zip 不簽章，只給開發與 qa 用。
 - Arch job：在 `archlinux` 容器用 pacman 裝 libav，執行 `cargo build --release --locked --bins`，把 `target/release/omniplay` 上傳成 artifact `omniplay-arch`，保留 7 天。本機是 CachyOS，要用 CI 的執行檔時用這個 artifact，不用 Ubuntu runner 建的。push 到 `main`、PR、`v*` tag 與手動執行（`workflow_dispatch`）都會跑。這個 job 不擋合併（lead 決定 191）。
 - Windows 上建置：在 repo 根目錄執行 `cargo build --release --locked`。不需要 libav 與 pkg-config。
 - Linux 上檢查：執行 `cargo check --target x86_64-pc-windows-gnu --all-targets`。先執行 `rustup target add x86_64-pc-windows-gnu`，再安裝 mingw-w64。
@@ -88,7 +88,13 @@ Windows 版的中文字型（字幕與介面共用）：
 
 決定 203 起不出候選版。`tools/release.py publish` 在 main 打 `vX.Y.Z` tag，等 CI 跑完，把 CI 產的 Linux tar.gz、Windows exe 與 zip、`SHA256SUMS` 附到 GitHub Release（見 `docs/workflow/release.md`）。release.py 不在本機安裝執行檔，也不更新 `~/.local/bin` 的連結。
 
-release.py 不再安裝桌面項目與圖示（lead 決定 206）。要裝桌面項目時，用 tar.gz 裡的 `install.sh`（另開任務 TD-LINUX-DESKTOP）。
+release.py 不再安裝桌面項目與圖示（lead 決定 206）。要裝桌面項目時，用 tar.gz 裡的 `install.sh`（REQ-CLI-066）。步驟：
+
+1. 解開 tar.gz，進到解開的資料夾。
+2. 執行 `sh install.sh`。
+3. 確認 `~/.local/bin/omniplay`、`$XDG_DATA_HOME/applications/omniplay.desktop` 與 6 個圖示都在。沒有設 `XDG_DATA_HOME` 時，位置是 `~/.local/share`。
+
+`install.sh` 不用 root，只寫 `~/.local` 與 `$XDG_DATA_HOME`。重複執行的結果相同。`~/.local/bin` 要在 `PATH` 內，才能直接輸入 `omniplay`。
 
 omniplay 的每個視窗都設 app id `omniplay` 與圖示（REQ-CLI-065）。桌面環境依 app id 找桌面項目與圖示。設 `NFVIEW_UI_LAYOUT=1` 時，開視窗時 log 印 1 行 `[ui] window app_id=omniplay icon=128x128`。
 

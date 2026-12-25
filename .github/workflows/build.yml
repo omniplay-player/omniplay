@@ -50,18 +50,43 @@ jobs:
           short=$(git rev-parse --short=8 HEAD)
           stage="$RUNNER_TEMP/pkg"
           mkdir -p "$stage" dist
-          cp target/release/omniplay assets/linux/README.txt "$stage"/
-          tar czf "dist/omniplay-linux-x86_64-$short.tar.gz" -C "$stage" omniplay README.txt
+          cp target/release/omniplay assets/linux/README.txt assets/linux/install.sh assets/omniplay.desktop "$stage"/
+          mkdir -p "$stage/icons"
+          cp assets/icons/omniplay-*.png "$stage/icons"/
+          tar czf "dist/omniplay-linux-x86_64-$short.tar.gz" -C "$stage" omniplay README.txt install.sh omniplay.desktop icons
           tar tzf "dist/omniplay-linux-x86_64-$short.tar.gz"
           # Unpack and check the packed binary reports this commit.
           chk="$RUNNER_TEMP/chk"
           mkdir -p "$chk"
           tar xzf "dist/omniplay-linux-x86_64-$short.tar.gz" -C "$chk"
           names=$(ls "$chk" | sort | paste -sd,)
-          [ "$names" = "README.txt,omniplay" ] || { echo "::error::unexpected tar content: $names"; exit 1; }
+          [ "$names" = "README.txt,icons,install.sh,omniplay,omniplay.desktop" ] || { echo "::error::unexpected tar content: $names"; exit 1; }
           out=$("$chk/omniplay" --version)
           echo "$out"
           case "$out" in *"($short)"*) ;; *) echo "::error::commit mismatch: expected $short, got: $out"; exit 1;; esac
+      - name: install.sh check (REQ-CLI-066)
+        run: |
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          chk="$RUNNER_TEMP/chk"
+          t="$RUNNER_TEMP/inst"
+          rm -rf "$t"; mkdir -p "$t/home" "$t/data"
+          export HOME="$t/home" XDG_DATA_HOME="$t/data"
+          list() { (cd "$t" && find home data -type f ! -name '*.cache' | sort | xargs sha256sum); }
+          sh "$chk/install.sh"; list > "$t/run1"
+          sh "$chk/install.sh"; list > "$t/run2"
+          cmp "$t/run1" "$t/run2" || { echo "::error::install.sh not idempotent"; exit 1; }
+          n=$(wc -l < "$t/run1")
+          [ "$n" = 8 ] || { echo "::error::expected 8 files, got $n"; cat "$t/run1"; exit 1; }
+          exe="$HOME/.local/bin/omniplay"
+          cmp "$chk/omniplay" "$exe"
+          desk="$XDG_DATA_HOME/applications/omniplay.desktop"
+          [ "$(grep '^Exec=' "$desk")" = "Exec=$exe" ] || { echo "::error::bad Exec"; exit 1; }
+          diff <(grep -v '^Exec=' assets/omniplay.desktop) <(grep -v '^Exec=' "$desk")
+          for s in 16 32 48 64 128 256; do
+            cmp "assets/icons/omniplay-$s.png" "$XDG_DATA_HOME/icons/hicolor/${s}x${s}/apps/omniplay.png"
+          done
+          desktop-file-validate "$desk"
+          desktop-file-validate assets/omniplay.desktop
       - uses: actions/upload-artifact@v4
         with:
           name: omniplay-linux-tar

@@ -337,6 +337,7 @@ impl Model {
                 left: 0,
                 asked: None,
                 end_wait: false,
+                svc: Vec::new(),
             })
             .collect();
         let anchor = self.anchor();

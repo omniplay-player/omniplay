@@ -54,6 +54,7 @@ pub mod netinject;
 pub mod nf_manifest_shape;
 pub mod nfsource;
 pub mod platform;
+pub mod play_history;
 pub mod player_bar;
 pub mod player_menu;
 pub mod player_next;

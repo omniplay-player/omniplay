@@ -3469,3 +3469,78 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 3. 播放頁顯示：章節（影片有章節時）、留言（預設收合，使用者點開才載入）、推薦的其他影片、影片說明文字。
 4. 資料來源的界線：章節、說明、推薦用 `next` 的回應（spec 第 3 節已列）。留言是 `next` 的接續請求，只在使用者點開時送 1 次，往下捲才送下一頁。只讀，不送留言、按讚等寫入。
 5. Y-UI 由 sa 依本決定與示意稿寫 REQ，pm 拆任務，派 design。
+
+**決定 200：YouTube `n` 與 signature 改成在沙箱執行整份 `base.js`（2026-12-25，取代 REQ-YT-002 的做法）**
+
+依據：播放器 `4c4e7363` 的 `player_ias_tcl`、`player_ias` 都找不到 `n` 函式（PR #720 第 3 輪，issue #719）。lead 查公開的 `player_ias` 檔：字串全部放在 1 個全域字串表（`"...".split("}")`，91 項），程式用 `表[q^5601]` 這種執行時才算出的索引讀取。`n` 的標記字串在表裡，沒有任何直接引用。只抽出函式的做法（REQ-YT-002）無法再用。
+1. 做法：在 `youtube_jsc` 的 rquickjs 沙箱內執行整份 `base.js`。先用 JavaScript 的求解程式分析 `base.js` 的語法樹，找到 `n` 與 signature 函式，改寫成把這 2 個函式交給全域入口，再執行。
+2. 求解程式：優先採用 yt-dlp 的 EJS 求解程式（`yt-dlp/ejs`）。swe 先確認授權可以併入本專案（Unlicense、MIT、ISC 這類），版本固定，原始碼放 `vendor/`。授權不合時停下回報 lead。
+3. 沙箱不變：不註冊檔案、網路、行程的函式（REQ-YT-001）。`base.js` 需要的瀏覽器物件只給空的替身，不接到真的系統功能。
+4. 上限分 2 種：前處理（分析加執行整份檔）時間 30 秒、記憶體 512 MiB；之後每次呼叫 `n` 或 signature 照舊 2 秒、64 MiB。超過上限照 REQ-YT-003 失敗。
+5. 前處理的結果依播放器版本快取在 `~/.cache/omniplay/youtube/`，同版本不重做。快取不放進 repo（REQ-YT-004）。
+6. 失敗照舊：任何一步失敗就是「服務協定改變」，不改用其他用戶端，不跳過 `n`。
+7. REQ-YT-002 由 sa 改寫：不再要求「不執行整個 `base.js`」，改成「只在沙箱內執行，沙箱沒有系統權限」，驗收改成合成檔的頂層程式可以執行，但讀檔、網路、行程都失敗。
+8. 任務 Y-JSC-EJS（需 lead），技術段落 `wt/lead-build/y-jsc-ejs.md`。
+
+**決定 201：YouTube 求解程式的隔離分 2 步（2026-12-25，使用者決定）**
+
+1. 現在：維持程序內的 rquickjs 沙箱（決定 200），先讓 YT-FIRST 播出第 1 部影片。
+2. YT-FIRST 播出後：把求解程式移到獨立的子程序，任務 Y-JSC-ISOLATE。
+   - Linux：子程序用 seccomp 加 landlock，不可以讀檔、連網路、開行程。另加 rlimit 限制記憶體與 CPU 時間。
+   - Windows：先用 Job 限制資源。AppContainer 的權限隔離另排任務。
+   - 照 `omniplay-ytbg` 的模式：`base.js` 與每次呼叫的輸入經 stdin 傳入，結果經 stdout 傳回。
+   - `Solver` 的公開介面不變。
+3. 不做 WASM（QuickJS 編成 WASM）。原因：保護效果和子程序差不多，但速度、執行檔大小、工作量的代價都比較大。
+4. Y-JSC-ISOLATE 的技術段落由 lead 在 YT-FIRST 播出後寫，風險高，需 lead。
+
+**決定 202：待審佇列與 4 個審查名額（2026-12-25，使用者要求「code review 加 3 個 agent」「CI 綠燈的 PR 自動進待審佇列」）**
+
+根因：home 的 swe 執行 `issue.py pr --notify platform` 時，`notify()` 呼叫本機的 `herdr agent prompt w1A:pC`。home 沒有 w1A，指令失敗，但 `notify()` 不檢查結束碼，照樣印 `notified platform`。platform 只靠通知動作，所以 home 的 5 個 PR（#694、#643、#685、#630、#631）CI 都過了卻沒人審。
+1. 待審佇列的正本是 GitHub，不是通知。待審的 PR：開啟中、不是 draft、和 main 沒有衝突、head 的 CI 全部通過、這個 head 還沒有判定。
+2. 新工具 `tools/pr_queue.py`（py 任務 TD-PR-QUEUE，急）：
+   - `list`：依序列出待審的 PR。順序：擋出版或標「急」的先，其他照 CI 通過的時間。高風險 PR（autoflow 第 4 節第 4 點）沒有 `wt/lead-build/r<PR>.md` 時標「等 lead」。
+   - `watch`：每 5 分鐘查 1 次 GitHub。有新的待審 PR，或有審查名額空出來時，才 prompt platform 1 次。在主 tree 由 platform 放背景執行。
+   - `claim <PR> <名額>`：在 PR 加標籤 `review:<名額>`。已有 `review:*` 標籤的 PR 不可以再領。判定送出或 tab 關閉時移除。
+3. `issue.py` 的 `notify()`：檢查結束碼，失敗時印錯誤，不印 `notified`。pr 子指令通知失敗時不算失敗（佇列會接手），但要印出來。
+4. 審查名額 4 個：`review`、`review-2`、`review-3`、`review-4`（agent 名稱 `nf-review`、`nf-review-2`…）。platform 是唯一的分派者：照 `list` 的順序，空的名額領下一個 PR，用 `claim` 標記，再開 tab。不依線別分配，避免某條線沒 PR 時名額閒著。
+5. 審查只讀 diff、看 PR 的 CI（決定 191），不在本機跑 cargo。re-review 照舊先用 `tools/rereview.py`。
+6. TD-PR-QUEUE 合併前，platform 每次被叫醒時先執行 `gh pr list --state open` 自己比對，照第 4 點分派。
+
+**決定 203：不鎖版，review PASS 就合併，版號持續遞增（2026-12-25，使用者決定，取代切線、凍結、rc 鎖版的流程）**
+
+1. review PASS 而且 head 的 CI 通過，platform-merge 就照合併佇列合併進 main。不再有「目標任務」「切線前不合併」「列下一版」的限制。現在 PASS 的 PR（例如 #705、#707、#708、#711、#713、#718、#720、#723、Windows PR）照順序合併。
+2. 合併照舊依決定 186、191、192：衝突退回或照機械式衝突的規則解；只改 `tools/`、`docs/` 的 PR 不跑 build。
+3. 出版不鎖 main，也不暫停合併：
+   - 直接在 main 的 commit 打 `vX.Y.Z` tag，不再切 `release/vX.Y.0` 分支，不再出 rc。
+   - 條件：這個 commit 的 CI 全部通過。
+   - 版號一定遞增（自動更新靠它，DEF-VERSION-SOURCE）。`Cargo.toml` 的 version 由 release 工具改成新版號，commit 到 main 再打 tag。
+4. 節奏由 lead 與 pm 定：
+   - 每批合併、main 的 CI 通過時出 PATCH。
+   - 一組使用者看得到的新功能（例如 YouTube 可以播放）出 MINOR。
+   - 出版的時機不擋合併與派工。
+5. qa 在出版後用新版實測，結果寫 `docs/qa/`。發現的問題開缺陷修，修好出下一個 PATCH，不撤回已出的版本。
+6. backlog 的版本欄改成「實際合併進的版本」，合併時由 pm 填。不再預先把功能綁在某一版。`docs/releases/next.md` 的目標任務停用。
+7. 工具：`tools/release.py` 加 1 個子指令（py 任務 TD-RELEASE-CONTINUOUS，急）：檢查 main 的 CI、改版號、commit、打 tag、push、出產物。舊的 cut、rc、promote 保留，不再使用。工具合併前，lead 要出版時由 platform-merge 手動照第 3 點做。
+8. 出新版後，platform-merge 通知 lead，lead 轉告使用者版號與網址。
+9. 要改的文件：autoflow 與 `docs/workflow/release.md`（lead 改）、`AGENTS.md`（coordinator 改）、backlog 規則與 next.md（pm 改）。
+
+**決定 204：YouTube 廣告照 YT-OBS 的觀察結果（2026-12-25，`docs/qa/YT-OBS.md`）**
+
+1. L5 維持 A：免費帳號的廣告照原樣播放。T6 的 C4 成立（不載入 `ad_status.js` 與 `pagead/id`，廣告與正片照常播放，沒有 403），所以播放器不用載入這 2 個網址。
+2. 什麼算廣告：`adPlacements` 裡有 `instreamVideoAdRenderer`（或 `adSlotRenderer`）才算排定了廣告。只有 `clientForecastingAdRenderer` 的項目是預測，不算廣告。T1 的 11 部一般影片中，8 部有 `adPlacements`，只有 3 部有實際廣告。
+3. REQ-YT-028 的過渡規則立刻改成照第 2 點判斷：只有預測時照常播放，有實際廣告時才停止。任務 DEF-YT-AD-FORECAST（急，小）。
+4. 片頭廣告的取得：T2 判定 B。廣告的影音由同一條 SABR 送出，`MEDIA_HEADER` 的 `video_id` 是廣告的影片 id，廣告 id 和 `player` 回應的 `externalVideoId` 相同。網頁版沒有另外送 `player` 或 `ad_break` 請求。所以 L4 改成：
+   - 輔助程序每次播放仍是 1 次，只取正片的 PO token。不另外取廣告影片的 token。
+   - 片頭廣告的分段從同一條 SABR 收，照 `MEDIA_HEADER` 的 `video_id` 分出廣告與正片。
+5. 片中廣告：網頁版在 `adPlacements` 的時間位置送 `player/ad_break`。播放器照做。回應只有預測時照常播放。回應有實際廣告時，Y-ADS-PLAY 第 1 版先停止播放並提示，不跳過廣告（片中廣告第 2 版再做）。
+6. 統計（第 84、85 項）：
+   - `watchtime` 的時間：第 1 次在正片開始後，之後間隔 10 秒 2 次，再來每 40 秒 1 次。暫停、跳轉、結束時照舊立刻送。
+   - `watchtime` 與 `playback` 都帶 YouTube 的 cookie，和網頁版相同。
+7. 廣告回報：
+   - 照 `player` 回應裡這則廣告的 `pings` 清單，在實際發生的事件送：曝光、開始、四分位、`progressPings` 的時間點、完成、略過、暫停、繼續、靜音、取消靜音、關閉、錯誤。
+   - `activeView*` 這類可視度量測不送，因為要網頁腳本算的數值，播放器沒有。
+   - 送到 `www.youtube.com` 的帶 YouTube 的 cookie。其他主機不帶 cookie（播放器也沒有那些網域的 cookie）。
+   - 不送 `log_event`（決定 197）。
+8. 略過：照 `instreamVideoAdRenderer` 的略過時間顯示略過按鈕。按下時送 `skipPings`，回到正片。T5 觀察到同一時段的第 2 則廣告沒有播放，照這個行為做。
+9. 播放清單（第 82、83 項）：清單總覽 `browseId` 是 `FEplaylist_aggregation`，單一清單是 `VL` 加清單 id。交 sa 寫進 Y-CATALOG 的 REQ。
+10. Y-ADS-PLAY 的技術段落：`wt/lead-build/y-ads-play.md`。

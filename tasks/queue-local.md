@@ -57,16 +57,26 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 52 | Y-LOGIN | swe | 新 `src/youtube_login.rs`、`src/bin/omniplay/commands/login.rs`、`docs/usage.md` | PR #705 review PASS（head 6a4b2b07）。0.21.0，切線後合併，獨立 | #698 | — |
 | 53 | Y-PLAY | swe | 新 `src/youtube_play.rs`、`src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、新 `commands/yt_play.rs` | PR #708 review PASS（head 57d2bdb6）。0.21.0，切線後排 #705 之後合併 | #702 | Y-LOGIN |
 | 54 | Y-CATALOG | swe | 新 `src/youtube_catalog.rs`、`src/service.rs`（`ServiceId` 分支會改到多檔，含 `src/browse.rs`） | PR #711 review PASS（head 1ede4bb8）。0.21.0，切線後排 #705 之後合併 | #700 | Y-LOGIN |
-| 55 | Y-ADS-PLAY | swe | 新 `src/youtube_ads.rs` | blocked：Y-PLAY 合併、T2、T4、T6、lead 的技術段落（需 lead） | 待開 | Y-PLAY |
+| 55 | Y-ADS-PLAY | swe | `src/youtube_play.rs`、`src/youtube_media.rs`、新 `src/youtube_ads.rs`、播放器控制列的檔 | blocked：第 72 列 DEF-YT-AD-FORECAST 與第 71 列 DEF-YT-SEEK-SABR 都 PASS、第 73 列 Y-ADS-PLAY-DSN 合併。開工分支：2 個都合併時 `origin/main`，否則從後 PASS 的分支開工再 merge 另 1 個（決定 186）。需 lead，review 風險高，PR 開了後 lead 寫審查重點 | #737 | 第 71、72、73 列 |
 | 56 | Y-SUBS | swe | `src/youtube_play.rs` 以外的新檔 | blocked：Y-PLAY 合併 | 待開 | Y-PLAY |
-| 57 | UX-MOCKUP-YT | design（py） | `docs/design/UX-MOCKUP-YT*` | PR #701 review PASS（head 437827cd）。只有文件，切線前可以合併（pm） | #699 | — |
-| 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | PR #716：作者拿掉環境變數、merge `origin/UX-WINDOW-STATE` 後再送 review（lead `r716.md`）。切線後先合併 `src/browse.rs` 整條鏈再合併。0.21.0 | #715 | — |
+| 57 | UX-MOCKUP-YT | design（py） | — | Done（5c1d58da） | #699 | — |
+| 58 | Y-UI | design | 選片畫面的檔（`src/browse*.rs`，design 定） | PR #716 review PASS（head b331b755）。0.21.0，切線後在 `src/browse.rs` 整條鏈與 #711 之後合併。實測等 Y-CLIENT-INFO 與 U2 | #715 | — |
 | 59 | Y-PLAY-SABR | swe | 新 `src/youtube_media.rs`、`src/engine.rs`、`src/nfsource.rs` | PR #707 第 2 輪 review PASS（head 46201aa1）。0.21.0，切線後合併，合併前本機 regress | #703 | — |
 | 60 | DEF-CARD-RELOGIN-LATE | swe | `src/browse.rs`（卡片 details 回覆、relogin） | PR #710 review PASS（head 32836af9）。0.21.0，切線後排 #706 之後合併 | #704 | #678 PASS |
 | 61 | Y-PLAY-WIRE | swe | `commands/yt_play.rs`、`src/youtube_play.rs`、`src/youtube_media.rs`（接線） | PR #713 review PASS（head 8b591034）。0.21.0，切線後在 #708、#707 之後合併，合併前本機 regress。qa 要 U2 | #709 | #707、#708 PASS |
-| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | blocked：sa 的 REQ、第 58 列 Y-UI PASS、第 63 列 Y-CATALOG-NEXT PASS。開工分支：都已合併時 `origin/main`；否則 `origin/Y-UI` 再依序 merge `origin/Y-CATALOG-NEXT`、`origin/Y-PLAY-WIRE`（lead），其他衝突先問 lead。`src/browse.rs` 鏈：開工分支要含當時鏈的最後（lead `r716.md` 第 2 節），派前再查 | 待開 | Y-UI、Y-CATALOG-NEXT |
-| 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | 進行中（swe-342，cargo，基底 origin/Y-CATALOG）。加做 071 的觀看次數與上傳時間、065 (5) 的資料層。0.21.0 | #714 | Y-CATALOG（PASS） |
-| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | blocked：#714 PASS 後，worktree 從 `origin/Y-PLAY-WIRE` 建，再 merge `origin/Y-CATALOG-NEXT`（pm 排法，等 lead 確認）。0.21.0 | #717 | Y-PLAY-WIRE（PASS）、Y-CATALOG-NEXT PASS |
+| 62 | Y-UI-WATCH | design | 播放頁的檔（design 定，可能和第 58 列同檔） | PR #723 review PASS（head a08de89a）。PASS 就合併（決定 203），排 #716、#718、#713 之後 | #721 | #716、#718 PASS |
+| 63 | Y-CATALOG-NEXT | swe | `src/youtube_catalog.rs` | PR #718 review PASS（head edecf0c2）。0.21.0，切線後排 #711 之後合併 | #714 | Y-CATALOG（PASS） |
+| 64 | Y-CLIENT-INFO | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`（和第 63 列同檔） | 進行中（swe-347，cargo，基底 origin/DEF-YTBG-BINDINGS 加 merge origin/Y-CATALOG-NEXT）。0.21.0 | #717 | #718、#720 PASS |
+| 65 | DEF-YTBG-BINDINGS | swe | `src/bin/omniplay-ytbg/main.rs`、`src/youtube_play.rs`（第 3 輪加） | PR #720 review PASS（head 6c69c8b6）。0.21.0，切線後排 #713 之後合併。qa 等 #724 | #719 | Y-PLAY-WIRE（PASS） |
+| 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 審查中（swe-346 已交 PR，風險高，lead 寫審查重點）。0.21.0，切線後排 #720 之後合併 | #722 | #720 第 3 輪 push |
+| 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
+| 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | 進行中（swe-348，py，基底 origin/main，急） | #726 | — |
+| 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | 進行中（swe-349，py，基底 origin/main，急） | #727 | — |
+| 70 | Y-UI-WATCH-PLAY | swe | `src/youtube_open.rs`（新）、`src/lib.rs` 1 行、`commands/browse.rs`、`src/browse.rs` | in progress（swe-350，基底 `origin/Y-UI-WATCH` a08de89a，已 merge `origin/Y-JSC-EJS` 3a6d2691） | #730 | Y-UI-WATCH（PASS）、#724 FAIL 修好 |
+| 71 | DEF-YT-SEEK-SABR | swe | `src/youtube_media.rs`、`src/youtube_sabr.rs`（只改解析時）、`commands/yt_play.rs` | in progress（swe-351，基底 `origin/Y-JSC-EJS`，急） | #733 | Y-JSC-EJS（FAIL 已修） |
+| 72 | DEF-YT-AD-FORECAST | swe | `src/youtube_play.rs` | in progress（swe-352，基底 `origin/Y-JSC-EJS`，急） | #734 | Y-JSC-EJS（FAIL 已修） |
+| 73 | Y-ADS-PLAY-DSN | design（只有文件） | `docs/design/Y-ADS-PLAY.md`（新） | in progress（design-353，只有文件，基底 `origin/main`） | #736 | — |
+| 74 | TD-PR-QUEUE-RISK | py | `tools/pr_queue.py`、`tools/test_pr_queue.py` | blocked：#728（TD-PR-QUEUE）合併後從 `origin/main` 開工。不急 | #740 | TD-PR-QUEUE 合併 |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |
 | 38 | TD-CI-REGRESS-INDEX-JOB | py | — | Merged（7a736333） | #654 | #652 合併 |
@@ -138,3 +148,18 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（sa REQ（c830741c，`multi-service.md` 第 12.6 節））：Y-UI 060～065、Y-UI-WATCH 066～070、Y-CATALOG-NEXT 071、072。lead 確認完（bd07cb05）。Y-UI #715 ready（design，基底 origin/Y-CATALOG）。Y-CATALOG-NEXT 派 swe-342。061 的「稍後觀看」「紀錄」第 1 版不做（pm）。
 2026-12-25 pm（lead `wt/lead-build/r716.md`）：新增第 64 列 Y-CLIENT-INFO #717。規則補充：`src/browse.rs` 的任務，開工分支要含當時鏈的最後 1 個分支（現在是 `origin/UX-WINDOW-STATE`，Y-UI 合併它之後是 `origin/Y-UI`）。派 Y-UI 時漏查，是 pm 的疏失。
 2026-12-25 pm：示意稿 PR 只有文件，切線前可以合併（`docs/releases/next.md`）。示意稿的選擇結果檔一律隨 PR 進 `docs/design/confirmations/`。
+2026-12-25 pm：#716 PASS，#718 審查中。#718 PASS 後：Y-UI-WATCH（第 62 列，開工分支要含 `src/browse.rs` 鏈的最後，現在是 `origin/Y-UI`）與 Y-CLIENT-INFO（第 64 列，等 lead 確認開工分支）都可以派。
+2026-12-25 pm（lead `def-ytbg-bindings.md`）：第 65 列 DEF-YTBG-BINDINGS #719 急，本機 cargo 下一個先派它。Y-CLIENT-INFO 改成也等它 PASS（同改 `src/bin/omniplay-ytbg/main.rs`）。YT-OBS（T1～T6、第 82～85 項）lead 已交 qa。
+2026-12-25 pm：#718 PASS。Y-UI-WATCH #721 ready（design，本機 cargo）。Y-CLIENT-INFO 只剩等 #720 PASS 與 lead 確認開工分支。
+2026-12-25 pm（決定 200）：第 66 列 Y-JSC-EJS #722（急，需 lead，技術段落已寫）。#720 push 第 3 輪第 1～4 點後就派，排在所有本機 cargo 之前。
+2026-12-25 pm（決定 201）：第 67 列 Y-JSC-ISOLATE（需 lead），YT-FIRST 播出後才排。Y-UI-WATCH PR #723 審查中。
+2026-12-25 pm：#720 PASS，#724 審查中。Y-CLIENT-INFO #717 ready（本機 cargo，worktree 從 origin/DEF-YTBG-BINDINGS 建，再 merge origin/Y-CATALOG-NEXT）。
+2026-12-25 pm（lead 決定 203（e37d2e5c）、202）：review PASS 就合併，不再等切線；本檔各列的「等切線」「等 0.20.0 切線」都改讀成「PASS 就照相依順序合併」。新增第 68 列 TD-PR-QUEUE #726、第 69 列 TD-RELEASE-CONTINUOUS #727（py，急，排最前面）、第 70 列 Y-UI-WATCH-PLAY（等 lead）。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY 收到 lead 技術段落（`wt/lead-build/y-ui-watch-play.md`），改派 swe，開 #730。#724 的 FAIL 修好後改 ready。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 改 ready（#724 FAIL 已修，head 3a6d2691，coordinator 通知）。
+2026-12-25 pm：第 70 列 Y-UI-WATCH-PLAY #730 派 swe-350（pm 確認 worktree 含 origin/Y-UI-WATCH 與 origin/Y-JSC-EJS）。
+2026-12-25 pm：新增第 71 列 DEF-YT-SEEK-SABR #733（lead `def-yt-seek-sabr.md`，急，YouTube 第 1 版最後 1 個問題），本機 cargo 排最前面。
+2026-12-25 pm：第 71 列 DEF-YT-SEEK-SABR #733 派 swe-351（pm 確認 worktree 含 origin/Y-JSC-EJS）。
+2026-12-25 pm（lead 決定 204，c63cb073，`y-ads-play.md`）：新增第 72 列 DEF-YT-AD-FORECAST #734（急）、第 73 列 Y-ADS-PLAY-DSN #736（design 只有文件）。第 55 列 Y-ADS-PLAY 開 #737，等第 71、72、73 列。
+2026-12-25 pm：第 72 列 DEF-YT-AD-FORECAST #734 派 swe-352（pm 確認 worktree 含 origin/Y-JSC-EJS）。
+2026-12-25 pm：第 73 列 Y-ADS-PLAY-DSN #736 派 design-353。新增第 74 列 TD-PR-QUEUE-RISK #740（lead `pr-queue-risk.md`，PR #728 review 備註，py，不急）。

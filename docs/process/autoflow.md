@@ -83,11 +83,27 @@ lead 保留的工作：
    - 和 main 有衝突：退回作者合併 main，不開審查。
    - CI 還沒過：等 CI，不開審查。
 3. CI 過、沒有衝突時，platform 開審查 tab（cwd 是主 tree）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
-4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再開審查。高風險的條件：改到登入與換新（`src/*auth*`、`src/*login*`）、CDM、license、MSL、播放的加密路徑、`tools/nflease.py`、`tools/hooks/`。
+4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再開審查。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
+   - 登入與換新：檔名含 `auth`、`login`。
+   - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
+   - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
+   - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
+   - 工具：`tools/nflease.py`、`tools/hooks/`。
+   - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
-6. 判定 PASS 且在目標任務行：platform 直接合併（`tools/issue.py merge`）。release 分支的修正照 pm 的計畫 pick。
+6. 判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
 7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。
 8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
+
+### 4.0 待審佇列與審查名額（決定 202）
+
+1. 待審佇列的正本是 GitHub。待審的 PR：開啟中、不是 draft、和 main 沒有衝突。
+   - 另外 2 個條件：head 的 CI 全部通過，這個 head 還沒有判定。
+   - 通知只是提醒。platform 沒收到通知也要審。
+2. `tools/pr_queue.py list` 列出待審的 PR，`watch` 有新項目時 prompt platform，`claim` 在 PR 加 `review:<名額>` 標籤防止重複審查。工具合併前，platform 每次收到 prompt 時先用 `gh pr list --state open` 自己比對。
+3. 審查名額 4 個：`review`、`review-2`、`review-3`、`review-4`。platform 是唯一的分派者，照佇列順序把下一個 PR 給空的名額。不依線別分配。
+4. 高風險 PR 沒有 `wt/lead-build/r<PR>.md` 時先請 lead 寫，佇列照常往下派其他 PR。
+5. 審查只讀 diff、看 PR 的 CI，不在本機跑 cargo。
 
 ### 4.1 合併 main 後的重審
 

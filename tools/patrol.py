@@ -217,27 +217,40 @@ def queue_rows(path):
     return rows
 
 
+def slot_kind(role):
+    """Slot of a queue role cell: "py" (starts with py), "none" (docs only: 只有文件, takes no slot), else "cargo"."""
+    r = role.strip().lower()
+    if r.startswith("py"):
+        return "py"
+    if "只有文件" in r:
+        return "none"
+    return "cargo"
+
+
 def queue_ready(path):
-    """Number of rows of a queue file whose status column (the 5th) starts with `ready`."""
-    return sum(1 for _, _, st in queue_rows(path) if st.lower().startswith("ready"))
+    """Number of `ready` rows (status column, the 5th, starts with `ready`) that take a slot (py or cargo; docs-only rows excluded)."""
+    return sum(1 for _, role, st in queue_rows(path) if st.lower().startswith("ready") and slot_kind(role) != "none")
 
 
 def queue_ready_py(path):
     """Number of `ready` rows whose role is py."""
-    return sum(1 for _, role, st in queue_rows(path) if role.lower() == "py" and st.lower().startswith("ready"))
+    return sum(1 for _, role, st in queue_rows(path) if st.lower().startswith("ready") and slot_kind(role) == "py")
 
 
 def count_py_swe(swe, path):
-    """Number of swe/design agents whose worktree (../wt/<TaskID>-swe-N) is a py row of the queue."""
-    py = {t for t, role, _ in queue_rows(path) if role.lower() == "py"}
-    n = 0
+    """(py tabs, docs-only tabs) among swe/design agents, by worktree (../wt/<TaskID>-swe-N) matched to a queue row.
+    A tab whose cwd matches no queue row counts as cargo (conservative default)."""
+    kinds = {t: slot_kind(role) for t, role, _ in queue_rows(path)}
+    py = doc = 0
     for a in swe:
         for k in ("cwd", "foreground_cwd"):
             m = SWE_CWD_TASK.search(a.get(k) or "")
             if m:
-                n += m.group(1) in py
+                kind = kinds.get(m.group(1))
+                py += kind == "py"
+                doc += kind == "none"
                 break
-    return n
+    return py, doc
 
 
 def plan(f, now, state, status_of):
@@ -342,8 +355,8 @@ def gather(roles, agents, swe, errors, now):
     qlocal = ROOT / "tasks/queue-local.md"
     f["ready_py"] = queue_ready_py(qlocal)
     f["local_ready"] = max(0, queue_ready(qlocal) - f["ready_py"])
-    f["swe_py"] = count_py_swe(swe, qlocal)
-    f["swe_count"] = len(swe) - f["swe_py"]
+    f["swe_py"], n_doc = count_py_swe(swe, qlocal)
+    f["swe_count"] = len(swe) - f["swe_py"] - n_doc
     home_paused = paused("home")  # paused: no home queue check, no home pane read
     f["home_ready"] = 0 if home_paused else queue_ready(ROOT / "tasks/queue-home.md")
     main_age = None

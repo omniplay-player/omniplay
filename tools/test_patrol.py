@@ -313,12 +313,16 @@ class Act(unittest.TestCase):
     def test_py_swe_counted_by_queue_role(self):
         with tempfile.TemporaryDirectory() as d:
             q = Path(d) / "q.md"
+            rows = [("A-PY", "py"), ("B-CARGO", "swe"), ("D-DOC", "designer（只有文件）"), ("E-PYDOC", "py（文件）"),
+                    ("F-PYSLOT", "py（名額）"), ("G-DDOC", "design（只有文件）"), ("H-DLEAD", "design（加 swe，lead 定）")]
             q.write_text("| 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |\n|---|---|---|---|---|---|---|\n"
-                         "| 1 | A-PY | py | x | ready | #1 | — |\n| 2 | B-CARGO | swe | x | ready | #2 | — |\n"
-                         "| 3 | D-DOC | designer（只有文件） | x | ready | #3 | — |\n", encoding="utf-8")
-            swe = [{"cwd": "/h/wt/A-PY-swe-1/netflix-linux-poc"}, {"cwd": "/h/wt/B-CARGO-swe-2/netflix-linux-poc"}]
-            self.assertEqual(patrol.count_py_swe(swe, q), 1)
-            self.assertEqual(patrol.queue_ready_py(q), 1)
+                         + "".join(f"| {i} | {t} | {r} | x | ready | #{i} | — |\n" for i, (t, r) in enumerate(rows, 1)), encoding="utf-8")
+            wt = lambda t: {"cwd": f"/h/wt/{t}-swe-1/netflix-linux-poc"}
+            swe = [wt("A-PY"), wt("B-CARGO"), wt("D-DOC"), wt("E-PYDOC"), wt("NOT-IN-QUEUE")]
+            self.assertEqual(patrol.count_py_swe(swe, q), (2, 1))
+            self.assertEqual(patrol.queue_ready_py(q), 3)       # py, py（文件）, py（名額）
+            self.assertEqual(patrol.queue_ready(q), 5)          # docs-only rows excluded
+            self.assertEqual([patrol.slot_kind(r) for _, r in rows], ["py", "cargo", "none", "py", "py", "none", "cargo"])
 
     def test_each_row_prompts_its_role(self):
         self.assertEqual(targets(facts(merge=[(5, "abc")])), [(("", "w1A:pX3"), "merge")])

@@ -36,7 +36,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 122 | TD-FMT-CLEANUP | py | — | Merged（6464954d） | #824 | — |
 | 123 | DOC-YT-LOGIN-USAGE | py | `docs/usage.md`（YouTube 登入段、Disney+ 登入段的設定檔位置） | 進行中（swe-403，py，基底 origin/main，含 #820、#827） | #823 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：第 126 列已合併（856b8809），等 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的結果與 lead 判斷。第 98 列已合併，從 `origin/main` 開工。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | qa 重跑 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：qa 重跑（main a4cb21c4，#759 留言）服務只送正片的分段（VP9 278 丟棄、音訊 140 buffered-ahead），沒有廣告分段，7 個請求後結束碼 1；V9Z1TM9x560 是 `preroll is empty`。等 lead 判斷 2b 的範圍或另開修正 | #759 | lead 判斷 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
 | 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
@@ -302,3 +302,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa #780）：Y-FORMATS 判 Done。提高預設畫質上限與否交 lead。
 2026-12-25 pm：#831 Y-ADS-REQ（856b8809）、#830 Y-QUALITY-MENU 的 swe 部分（a4cb21c4）合併。第 96 列改成審查中。cargo、py 都沒有 ready 的項目。
 2026-12-25 pm：lead 決定名額先空著，不另開任務（pm-idle-slots.md）。#821 PASS 後第 99 列 #798 改成 ready，從 `origin/DEF-YT-RELOGIN` 開工。
+2026-12-25 pm：qa 重跑 #759（a4cb21c4）沒有收到廣告分段，結束碼 1。第 86 列等 lead 判斷。

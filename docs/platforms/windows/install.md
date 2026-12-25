@@ -4,9 +4,10 @@
 
 ## 目前的限制
 
-- Windows 版還不能播放加密內容，只能登入 Netflix（REQ-XPL-030）。
+- Windows 版只播放 Netflix。`browse` 用 Windows 的受保護播放路徑（Media Foundation 加 PlayReady，`mfbrowse::netflix`）播放，不用 Widevine CDM。
 - `omniplay.exe` 只執行 `--version`、`--help`、`browse --fake <資料夾>`、`login netflix`、`test-<名稱>` 與 `mfprobe`。
-- 其他指令（`login disney`、`login youtube`、`play`、沒有 `--fake` 的 `browse`）印「此平台不支援」，結束碼 1。
+- 其他指令（`login disney`、`login youtube`、`play`）印「此平台不支援」，結束碼 1。
+- 沒有 `--fake` 的 `browse` 只加入 Netflix。Disney+ 與 YouTube 不加入。
 - 要 Widevine CDM 的內容不能播放，也不會改用其他路徑。
 - `nfpoc.exe` 的每個指令都印「此平台不支援」。
 - 完整的指令表在 `docs/usage.md` 的「Windows 版」段落。
@@ -30,7 +31,7 @@ Windows 版的 zip 只由 CI 打包。不要在自己的電腦上打包。
    2. 開啟 `omniplay-player/omniplay` 的 Actions 頁面，選要用的 run。
    3. 在 Artifacts 區下載 `omniplay-windows-zip`。
    4. 解開下載的檔案，裡面是 omniplay 的 zip。
-2. 正式版的 GitHub Release 也會附上同一個 zip。這要等 X1-WIN-RELEASE-EXE 完成。**目前還沒有**。
+2. 0.20.0 起，正式版的 GitHub Release 附上 `omniplay-windows-<版號>.exe`、`omniplay-windows-<版號>.zip` 與 `SHA256SUMS`（X1-WIN-RELEASE-EXE）。也可以從 Release 下載。
 
 ## 解壓縮與第 1 次啟動
 
@@ -68,7 +69,9 @@ Windows 版不用 `XDG_*` 與 `HOME`。
 
 ## 更新
 
-目前只能手動更新。自動更新要等 X1-WIN-AUTOUPDATE（REQ-XPL-037～039），**目前還沒有**。
+0.20.0 起有自動更新（X1-WIN-AUTOUPDATE，REQ-XPL-037～039）。有新版時，在首頁按 `U` 下載。步驟見 `docs/usage.md` 1.2 節「Windows 版的下載與自動更新」。
+
+也可以手動更新：
 
 1. 依「取得檔案」下載新版的 zip。
 2. 解壓縮到新的資料夾。

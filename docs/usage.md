@@ -25,18 +25,18 @@
 
 #### Windows 版
 
-Windows 版還不能播放加密內容。只能登入 Netflix（REQ-XPL-030）。`omniplay.exe` 只執行下列指令：
+Windows 版只播放 Netflix，走 Windows 的受保護播放路徑（`browse` 的 `mfbrowse::netflix`），不走 Widevine CDM。`omniplay.exe` 只執行下列指令：
 
 | 指令 | 結果 |
 |---|---|
 | `omniplay.exe --version` | 印 1 行 `omniplay <Cargo 版號> (<commit 前 8 碼>)`，結束碼 0。沒有 git 時印 `unknown` |
 | `omniplay.exe --help` | 印說明 |
 | `omniplay.exe login netflix` | 登入 Netflix。在 Edge 開 netflix.com 並登入，按 F12 開開發人員工具，從 Application 的 Cookies 複製 `NetflixId` 與 `SecureNetflixId` 的值，依提示貼上（輸入不顯示）。成功時印 `OK: cookies accepted by netflix.com`，結束碼 0。`login disney`、`login youtube` 印「此平台不支援」，結束碼 1 |
-| `omniplay.exe browse --fake <資料夾>` | 用假資料開選片視窗。不對服務送請求。`browse` 解析參數後沒有 `--fake` 時，印「此平台不支援」，結束碼 1 |
+| `omniplay.exe browse [--fake <資料夾>]` | 開選片視窗。有 `--fake` 時用假資料，不對服務送請求。沒有 `--fake` 時只加入 Netflix，選片與播放用 Netflix 登入資料。Disney+ 與 YouTube 不加入，也沒有預告片 |
 | `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1。`test-poster` 不放行 |
 | `omniplay.exe mfprobe [秒數] [--sl 2000\|3000]` | 路徑 B 的探測（T2，REQ-XPL-031）。用 Media Engine、MSE 與 PlayReady 播放 Microsoft 的公開測試內容，預設 60 秒，結束碼 0。只連 Microsoft 的 PlayReady 測試伺服器。步驟見 `docs/platforms/windows/t2-mfprobe.md`。Linux 上印「此平台不支援」，結束碼 1 |
 
-- 其他指令（`login disney`、`play`、沒有 `--fake` 的 `browse` 等）印 1 行「此平台不支援」，結束碼 1。這些指令會對服務送請求，要等 X1-windows-play。
+- 其他指令（`login disney`、`login youtube`、`play` 等）印 1 行「此平台不支援」，結束碼 1。
 - Windows 版沒有 Widevine CDM 的路徑，不建置 `cdm/shim.cpp`。要 CDM 的內容印這 1 行後結束，不改用 libav：`error: 此平台沒有 Widevine CDM 的播放路徑，不能播放這個內容（REQ-XPL-030）`。
 - `nfpoc.exe` 的每個指令都印「此平台不支援」，結束碼 1。
 
@@ -754,7 +754,7 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 
 #### 略過前情提要
 
-Netflix 影片的 manifest 有前情提要範圍時，播放位置在範圍內，右下出現「略過前情提要（Enter）」按鈕（REQ-UX-037）。規則和「跳過片頭」相同：點按鈕或按 `Enter` 跳到前情提要結束，離開範圍就消失。同一個位置同時在片頭和前情提要範圍內時，只顯示「跳過片頭」。Disney+、`test-*` 指令與沒有這筆資料的影片不顯示。
+Netflix 影片的 manifest 有前情提要範圍時，播放位置在範圍內，右下出現「略過前情提要（Enter）」按鈕（REQ-UX-037）。規則和「跳過片頭」相同：點按鈕或按 `Enter` 跳到前情提要結束，離開範圍就消失。同一個位置同時在片頭和前情提要範圍內時，只顯示「跳過片頭」。Disney+、`test-*` 指令與沒有這筆資料的影片不顯示。Windows 版也不顯示：播放器的設定傳 `recap: None`（`src/platform/windows/mfbrowse.rs:399`）。
 
 - 資料來自 manifest 的 `timecodeAnnotations[]` 中第 1 筆 `type` 是 `recap` 的項目。log 有 `[nfmanifest] recap start=<秒> end=<秒>`，沒有時是 `recap none`。
 - 播放開始時 log 有 `[ui] skip recap: <開始>-<結束>s`，沒有時是 `[ui] skip recap: (none)`。
@@ -2094,6 +2094,7 @@ OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
 | `P` | 在首頁開啟設定檔切換選單。見 4.9 節。 |
 | `Delete` | 在首頁開啟移除服務的確認畫面。見 4.11 節。 |
 | `A` | 在首頁開啟加入服務的畫面。有移除的服務時才有作用。見 4.11 節。 |
+| `U` | 只有 Windows 版。在首頁，有新版時下載更新。沒有新版時不作用。見 1.2 節「Windows 版的下載與自動更新」。 |
 | `L` | 在首頁開啟登入失效服務的重新登入畫面（見 4.10 節） |
 | 上方向鍵 | 在首頁的第 1 排：焦點移到主打區。在主打區：焦點移到頂端列。見 4.12 節。 |
 | 下方向鍵 | 在頂端列：焦點移到主打區或第 1 排。在主打區：焦點移到第 1 排。 |

@@ -350,3 +350,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 1e81ed8b）：第 138 列 Y-ANON-OBS 完成，判 Done。結果交 lead。9338 已歸還。
 2026-12-25 pm（lead `y-anon-obs-lead.md`）：第 114 列 Y-ANON Redo 加第 3 點：播放後首頁是提示時重讀 1 次。REQ-YT-095 的首頁驗收交 sa。
 2026-12-25 pm（qa e0e1d10e）：第 132 列 Y-ADS-REQ2 qa FAIL，判 Redo，做法交 lead。lead 補充：Y-ANON Redo 的重讀首頁維持 `browse` 請求。
+2026-12-25 pm（sa 9e13fff3）：REQ-YT-095 的首頁驗收已照 lead 判斷改好，第 114 列 Y-ANON Redo 的驗收照新版。#846 重新開啟（Redo）。

@@ -130,7 +130,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | 本機 | w1A:p15P | swe-408 | Y-ADS-REQ2 | #846 | #849 | review 退回（lead r849 選 b：補 f18／f19 接線），--resume 修正中（舊 head 812176cd） | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
-| 本機 | w1A:p15N | swe-410 | Y-RESUME | #798 | — | 開工中（cargo，基底 origin/Y-ANON d54a6fb5，依賴 #844，決定 186） | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
+| 本機 | （已關） | swe-410 | Y-RESUME | #798 | #851 | 已開 PR，待 platform 審查（依賴 #844）；真實回應有沒有 startTimeSeconds 沒查，驗收只用假回應；watchtime 第一次 st 從 0 起算，PR 請 lead 決定 reported_to 是否初始為開始位置 | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

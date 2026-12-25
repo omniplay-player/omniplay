@@ -26,7 +26,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。win-lead 做�
 | 17 | TD-MERGE-QUEUE | swe | — | Cancelled（lead `release-prs-205.md`：決定 192 後不需要 merge queue；PR #675 與 #666 已關閉） | #666 | #664 合併、#648 PASS |
 | 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（win-lead 實機：使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程）。X1-windows-play 只剩的 (4) | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
-| 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | 程式部分移到 `tasks/queue-local.md` 第 79 列（home 全部暫停，lead 急）。實機驗收留在 home 恢復後 | #674 | PR #620、#651、#662 已合併 |
+| 20 | DOC-0200-USAGE | py（文件） | `docs/usage.md`（只新增段落） | PR #681 修正已推（head a3625e59，home 作者暫停前），sttc lint 新增段落 0 筆，等 platform 重審 | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | `build.yml`（windows job）、`src/platform/windows/*` | PR #731 review PASS，已交 platform-merge（lead 確認，不用改排） | #673 | — |
 | 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | Merged（PR #683）。驗收 (1)～(5)、(7) 由 qa 做 | #680 | — |
 | 23 | UX-DETAIL-DSN | design | `src/browse_details.rs`、`src/disney_catalog.rs`（另有 `src/catalog.rs` 加欄位、`src/browse.rs` 只改假資料 extra 區塊、`gen-disney.py`） | CI 修正移到 `tasks/queue-local.md` 第 82 列（home 全部暫停，lead 判斷）。修好後照 `src/browse.rs` 鏈的順序合併 | #686 | — |

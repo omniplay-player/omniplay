@@ -37,6 +37,27 @@ def run(data):
     )
 
 
+class ValueTreeTest(unittest.TestCase):
+    def test_f1_f38_f72_f79_tree(self):
+        secret = b"SECRETTOKEN-xyz"
+        f38 = vfield(1, 5) + lfield(2, vfield(3, 77) + lfield(4, secret))
+        f72 = vfield(1, 9)
+        f79 = lfield(1, secret)
+        f1 = lfield(38, f38) + lfield(72, f72) + lfield(79, f79)
+        lines = t.render(lfield(1, f1))
+        self.assertIn("  f38 len len=%d" % len(f38), lines)
+        self.assertIn("    f1 varint len=1 value=5", lines)
+        self.assertIn("      f3 varint len=1 value=77", lines)
+        self.assertIn("      f4 len len=%d" % len(secret), lines)
+        self.assertIn("    f1 varint len=1 value=9", lines)
+        self.assertNotIn("SECRET", "\n".join(lines))
+
+    def test_f19_still_length_only(self):
+        body = lfield(19, lfield(1, vfield(1, 5)))
+        lines = t.render(body)
+        self.assertFalse(any("value=" in x for x in lines))
+
+
 class SabrReqFieldsTest(unittest.TestCase):
     def sample(self):
         abr = vfield(28, 123456) + vfield(21, 720)

@@ -3492,3 +3492,34 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
    - `Solver` 的公開介面不變。
 3. 不做 WASM（QuickJS 編成 WASM）。原因：保護效果和子程序差不多，但速度、執行檔大小、工作量的代價都比較大。
 4. Y-JSC-ISOLATE 的技術段落由 lead 在 YT-FIRST 播出後寫，風險高，需 lead。
+
+**決定 202：待審佇列與 4 個審查名額（2026-12-25，使用者要求「code review 加 3 個 agent」「CI 綠燈的 PR 自動進待審佇列」）**
+
+根因：home 的 swe 執行 `issue.py pr --notify platform` 時，`notify()` 呼叫本機的 `herdr agent prompt w1A:pC`。home 沒有 w1A，指令失敗，但 `notify()` 不檢查結束碼，照樣印 `notified platform`。platform 只靠通知動作，所以 home 的 5 個 PR（#694、#643、#685、#630、#631）CI 都過了卻沒人審。
+1. 待審佇列的正本是 GitHub，不是通知。待審的 PR：開啟中、不是 draft、和 main 沒有衝突、head 的 CI 全部通過、這個 head 還沒有判定。
+2. 新工具 `tools/pr_queue.py`（py 任務 TD-PR-QUEUE，急）：
+   - `list`：依序列出待審的 PR。順序：擋出版或標「急」的先，其他照 CI 通過的時間。高風險 PR（autoflow 第 4 節第 4 點）沒有 `wt/lead-build/r<PR>.md` 時標「等 lead」。
+   - `watch`：每 5 分鐘查 1 次 GitHub。有新的待審 PR，或有審查名額空出來時，才 prompt platform 1 次。在主 tree 由 platform 放背景執行。
+   - `claim <PR> <名額>`：在 PR 加標籤 `review:<名額>`。已有 `review:*` 標籤的 PR 不可以再領。判定送出或 tab 關閉時移除。
+3. `issue.py` 的 `notify()`：檢查結束碼，失敗時印錯誤，不印 `notified`。pr 子指令通知失敗時不算失敗（佇列會接手），但要印出來。
+4. 審查名額 4 個：`review`、`review-2`、`review-3`、`review-4`（agent 名稱 `nf-review`、`nf-review-2`…）。platform 是唯一的分派者：照 `list` 的順序，空的名額領下一個 PR，用 `claim` 標記，再開 tab。不依線別分配，避免某條線沒 PR 時名額閒著。
+5. 審查只讀 diff、看 PR 的 CI（決定 191），不在本機跑 cargo。re-review 照舊先用 `tools/rereview.py`。
+6. TD-PR-QUEUE 合併前，platform 每次被叫醒時先執行 `gh pr list --state open` 自己比對，照第 4 點分派。
+
+**決定 203：不鎖版，review PASS 就合併，版號持續遞增（2026-12-25，使用者決定，取代切線、凍結、rc 鎖版的流程）**
+
+1. review PASS 而且 head 的 CI 通過，platform-merge 就照合併佇列合併進 main。不再有「目標任務」「切線前不合併」「列下一版」的限制。現在 PASS 的 PR（例如 #705、#707、#708、#711、#713、#718、#720、#723、Windows PR）照順序合併。
+2. 合併照舊依決定 186、191、192：衝突退回或照機械式衝突的規則解；只改 `tools/`、`docs/` 的 PR 不跑 build。
+3. 出版不鎖 main，也不暫停合併：
+   - 直接在 main 的 commit 打 `vX.Y.Z` tag，不再切 `release/vX.Y.0` 分支，不再出 rc。
+   - 條件：這個 commit 的 CI 全部通過。
+   - 版號一定遞增（自動更新靠它，DEF-VERSION-SOURCE）。`Cargo.toml` 的 version 由 release 工具改成新版號，commit 到 main 再打 tag。
+4. 節奏由 lead 與 pm 定：
+   - 每批合併、main 的 CI 通過時出 PATCH。
+   - 一組使用者看得到的新功能（例如 YouTube 可以播放）出 MINOR。
+   - 出版的時機不擋合併與派工。
+5. qa 在出版後用新版實測，結果寫 `docs/qa/`。發現的問題開缺陷修，修好出下一個 PATCH，不撤回已出的版本。
+6. backlog 的版本欄改成「實際合併進的版本」，合併時由 pm 填。不再預先把功能綁在某一版。`docs/releases/next.md` 的目標任務停用。
+7. 工具：`tools/release.py` 加 1 個子指令（py 任務 TD-RELEASE-CONTINUOUS，急）：檢查 main 的 CI、改版號、commit、打 tag、push、出產物。舊的 cut、rc、promote 保留，不再使用。工具合併前，lead 要出版時由 platform-merge 手動照第 3 點做。
+8. 出新版後，platform-merge 通知 lead，lead 轉告使用者版號與網址。
+9. 要改的文件：autoflow 與 `docs/workflow/release.md`（lead 改）、`AGENTS.md`（coordinator 改）、backlog 規則與 next.md（pm 改）。

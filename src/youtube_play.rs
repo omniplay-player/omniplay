@@ -717,7 +717,8 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let body = player_body(&bg.innertube_context, video_id, &po_token, sts).to_string();
     let headers = client.headers(PLAYER_URL, true, now_s());
     let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body))?;
-    log(&format!("player response len={}", resp.len()));
+    let lo = serde_json::from_str::<Value>(&resp).ok().and_then(|v| crate::youtube_catalog::logged_out(&v)).map_or("none".to_string(), |b| b.to_string());
+    log(&format!("player response len={} loggedOut={lo}", resp.len()));
     let info = parse_player_ads(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT), log, cfg.ads)?;
     let (v, a) = (&info.selection.video, &info.selection.audio);
     log(&format!("selected video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, a.itag, a.codec));

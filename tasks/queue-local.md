@@ -7,7 +7,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | 審查中（PR #886，swe-426，`../wt/Y-ADS-REQ3B-swe-426/`，cargo，高優先，基底 origin/main，lead 決定 223）：`OMNIPLAY_YT_ABR` 分開開啟 viewport、f38、f72，解出 UMP part 46。qa 5 種設定各 1 次 | #884 | — |
-| 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | ready（cargo，最優先，lead `pm-ads-unhold-898.md`）：解除 hold，從 `origin/Y-ADS-REQ3B`（PR #886 已 PASS）開工（決定 186 的例外）。PR 加 `merge:hold` 等 #886。`OMNIPLAY_YT_ADS` 保留。#884 的 qa 結果出來後 lead 再看要不要補 f38、f72 | #874 | 第 155 列合併（合併前） |
+| 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | In Progress（swe-432，`../wt/Y-ADS-REQ4B-swe-432/`，分支 Y-ADS-REQ4B，cargo，最優先，lead `pm-ads-unhold-898.md`）：解除 hold，從 `origin/Y-ADS-REQ3B`（PR #886 已 PASS）開工（決定 186 的例外）。PR 加 `merge:hold` 等 #886。`OMNIPLAY_YT_ADS` 保留。#884 的 qa 結果出來後 lead 再看要不要補 f38、f72 | #874 | 第 155 列合併（合併前） |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
 | 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
@@ -466,3 +466,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator，看門狗 UNDERUSED）：第 162 列 UX-CSD-TITLEBAR 開 #898，改 ready，從 `origin/Y-WINDOWED-PLAY` 開工（#895 已 PASS，決定 186）。主要檔案由 pm 依 REQ 列出，已請 lead 確認。
 2026-12-26 pm（coordinator）：第 162 列 #898 派給 design-431，基底 origin/Y-WINDOWED-PLAY。
 2026-12-26 pm（lead `pm-ads-unhold-898.md`）：第 151 列 #874 解除 hold，改 ready，從 `origin/Y-ADS-REQ3B` 開工。#871、#864、#854 維持。第 162 列主要檔案 lead 確認並補 `src/browse.rs`。
+2026-12-26 pm（coordinator）：第 151 列 #874 派給 swe-432（分支 Y-ADS-REQ4B），基底 origin/Y-ADS-REQ3B。swe-421 的舊 worktree 不再使用。

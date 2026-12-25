@@ -8,6 +8,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+pub mod linux_sandbox;
 pub mod windows;
 #[cfg(unix)]
 pub mod xdg;

@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 mod browse;
 mod catalog;
 mod disney_open;
+mod jsc_worker;
 mod login;
 mod mfprobe;
 mod play;
@@ -71,6 +72,10 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
     if let Some((_, f, _)) = USER.iter().chain(DEV).find(|(n, _, _)| *n == cmd) {
         omniplay::userenv::init_fake(fake_mode(cmd, args));
         return f(args);
+    }
+    // Hidden: the child process of the YouTube solver (Y-JSC-ISOLATE). Not in the help.
+    if cmd == "jsc-worker" {
+        return jsc_worker::run(args);
     }
     if cmd == "help" {
         print!("{}", help());

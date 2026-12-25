@@ -12,7 +12,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，lead 決定 218，`pm-ads-unlisted.md`）：PR #869（第 86 列）審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工（決定 186）。和第 114 列不同檔，可以同時做。不擋出版 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
-| 114 | Y-ANON | swe | `src/youtube_login.rs`（`refresh_once` 的判斷） | 已開工（第 2 次 Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead 技術段落在 #803 留言）：沒有 cookie 檔的判斷移到 `refresh_once`，只改 `youtube_login.rs`。第 135 列 #850 等本列 PASS | #803 | — |
+| 114 | Y-ANON | swe | — | Merged（第 2 次 Redo，7e81a36a，PR #867）。等 qa 驗：沒有 cookie 檔時播放也不跑背景更新、不開瀏覽器、不建 `youtube/browser/` | #803 | — |
 | 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | 已交 qa（lead 已交，不佔 cargo 名額）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`），home 恢復後 win-lead 不重做。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | — | Done（c96be206，PR #857，qa 7ae1de89） | #856 | — |
@@ -60,10 +60,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 119 | TD-YT-REQ-UNIFY | swe | — | Merged（4aca5b66，PR #853） | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
-| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830），qa 驗收照舊。design 部分 PR #836 和 main 衝突，退回 design-401 合併 main（#782 暫改 in-progress） | #782 | — |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | — | Merged（swe 部分 a4cb21c4 PR #830，design 部分 84426f65 PR #836）。#782 已重開，等 qa 驗收 | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
 | 99 | Y-RESUME | swe | — | Merged（15268fd3，PR #851）。PR 內文沒有查真實帳號首頁與訂閱有沒有 `startTimeSeconds`，交 qa 驗收時記錄；都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | — |
-| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | blocked（一般優先）：lead 技術段落與補的 1 項在 #850 留言。和第 114 列 Y-ANON 第 2 次 Redo 同改 `youtube_login.rs`，不併入（lead `pm-anon-redo2.md`）。第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186），已合併時用 `origin/main` | #850 | 第 114 列 PASS |
+| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | ready（一般優先，cargo，基底 origin/main，含 #803 第 2 次 Redo 的 7e81a36a）。lead 技術段落與補的 1 項在 #850 留言。排在 Y-ADS 各列之後 | #850 | — |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
 | 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764 review PASS，`merge:hold`：home 恢復，win-lead 實機驗收（home 第 9 列）後 platform-merge 拿掉 hold | #625 | #643 已合併 |
@@ -399,3 +399,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `def-watchdog-reboot.md`）：新增第 147 列 DEF-WATCHDOG-REBOOT #868（py，ready，高優先）。
 2026-12-25 pm：第 147 列 #868 派 swe-419（py）。
 2026-12-25 pm（lead `pm-ads-unlisted.md`）：PR #869（2b）沒有實作決定 218，新增第 148 列 Y-ADS-UNLISTED #871（cargo，高優先，#869 PASS 後從它的分支開工）。
+2026-12-25 pm（platform-merge）：#867 Y-ANON 第 2 次 Redo（7e81a36a）、#836 Y-QUALITY-MENU design 部分（84426f65）合併，都交 qa。第 135 列 #850 照 lead `pm-anon-redo2.md`（#803 合併後從 origin/main）改成 ready。

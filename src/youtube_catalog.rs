@@ -206,6 +206,8 @@ pub struct Catalog {
     info: Mutex<Option<ClientInfo>>,
     agent: ureq::Agent,
     log: Log,
+    /// `visitorData` of the first answer that has one; later requests send it.
+    visitor: Mutex<Option<String>>,
     /// The last `watch` answer, so `related` of the same video sends no second request.
     last_watch: Mutex<Option<(String, WatchInfo)>>,
     /// At most one comment request at a time.
@@ -219,7 +221,7 @@ impl Catalog {
 
     pub fn with_log(cfg: Config, log: Log) -> Catalog {
         let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
-        Catalog { cfg, info: Mutex::new(None), agent, log, last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
+        Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
     /// The home recommendations (REQ-YT-042).
@@ -296,6 +298,16 @@ impl Catalog {
     }
 
     /// The page identity: the helper runs once, the values stay in memory (REQ-YT-047).
+    fn remember_visitor(&self, body: &str) {
+        let mut slot = self.visitor.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(body) {
+            *slot = v.pointer("/responseContext/visitorData").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        }
+    }
+
     fn client_info(&self) -> Res<ClientInfo> {
         let mut slot = self.info.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = slot.as_ref() {
@@ -314,32 +326,24 @@ impl Catalog {
         let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref().ok_or(Error::NotLoggedIn)?;
-        body["context"] = json!({ "client": {
-            "clientName": "WEB",
-            "clientVersion": client_version,
-            "hl": "zh-TW",
-        }});
+        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (headers, context) = identity(&client_version, visitor.as_deref(), cookie, now_s());
+        body["context"] = context;
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
-        let mut req = self
-            .agent
-            .post(&url)
-            .set("User-Agent", &ua)
-            .set("Content-Type", "application/json")
-            .set("Cookie", cookie)
-            .set("Origin", ORIGIN)
-            .set("X-Origin", ORIGIN)
-            .set("X-Goog-AuthUser", "0");
-        if let Some(auth) = sapisid_hash(cookie) {
-            req = req.set("Authorization", &auth);
+        let mut req = self.agent.post(&url).set("User-Agent", &ua).set("Cookie", cookie);
+        for (k, v) in &headers {
+            req = req.set(k, v);
         }
         let path = kind.path();
         match req.send_string(&body.to_string()) {
             Ok(r) => {
                 (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
-                r.into_string().map_err(|e| {
+                let text = r.into_string().map_err(|e| {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
-                })
+                })?;
+                self.remember_visitor(&text);
+                Ok(text)
             }
             Err(ureq::Error::Status(code, _)) => {
                 (self.log)(&format!("[youtube] http path={path} status={code}"));
@@ -353,18 +357,53 @@ impl Catalog {
     }
 }
 
-/// `SAPISIDHASH <time>_<sha1 of "<time> <SAPISID> <origin>">` (research 2.2). None when the
-/// cookie has no `SAPISID`.
-fn sapisid_hash(cookie: &str) -> Option<String> {
-    let sid = cookie
-        .split(';')
-        .filter_map(|p| p.split_once('='))
-        .find(|(n, _)| matches!(n.trim(), "SAPISID" | "__Secure-3PAPISID"))
-        .map(|(_, v)| v.trim())?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    let digest = Sha1::digest(format!("{now} {sid} {ORIGIN}").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!("SAPISIDHASH {now}_{hex}"))
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
+    cookie.split(';').filter_map(|p| p.split_once('=')).find(|(n, _)| n.trim() == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
+}
+
+/// The `Authorization` value of the web page: `SAPISIDHASH <t>_<sha1 of "<t> <SAPISID> <origin>">`,
+/// and, when the cookie has `__Secure-1PAPISID` and `__Secure-3PAPISID`, `SAPISID1PHASH` and
+/// `SAPISID3PHASH` in the same value, space separated. None when the cookie has no `SAPISID`.
+fn authorization(cookie: &str, now: u64) -> Option<String> {
+    let hash = |sid: &str| {
+        let digest = Sha1::digest(format!("{now} {sid} {ORIGIN}").as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{now}_{hex}")
+    };
+    let p3 = cookie_value(cookie, "__Secure-3PAPISID");
+    let sid = cookie_value(cookie, "SAPISID").or(p3)?;
+    let mut out = format!("SAPISIDHASH {}", hash(sid));
+    if let (Some(p1), Some(p3)) = (cookie_value(cookie, "__Secure-1PAPISID"), p3) {
+        out.push_str(&format!(" SAPISID1PHASH {} SAPISID3PHASH {}", hash(p1), hash(p3)));
+    }
+    Some(out)
+}
+
+/// The one place that makes the request identity, as `youtube_play.rs` does for `player`: the
+/// headers (without `User-Agent` and `Cookie`) and the `context` of the body. `visitor` is the
+/// page's `visitorData`, when known.
+fn identity(client_version: &str, visitor: Option<&str>, cookie: &str, now: u64) -> (Vec<(&'static str, String)>, Value) {
+    let mut client = json!({"clientName": "WEB", "clientVersion": client_version, "hl": "zh-TW"});
+    let mut h = vec![
+        ("Content-Type", "application/json".to_string()),
+        ("Origin", ORIGIN.to_string()),
+        ("X-Origin", ORIGIN.to_string()),
+        ("X-Youtube-Client-Name", "1".to_string()),
+        ("X-Youtube-Client-Version", client_version.to_string()),
+    ];
+    if let Some(v) = visitor {
+        client["visitorData"] = json!(v);
+        h.push(("X-Goog-Visitor-Id", v.to_string()));
+    }
+    if let Some(auth) = authorization(cookie, now) {
+        h.push(("X-Goog-AuthUser", "0".to_string()));
+        h.push(("Authorization", auth));
+    }
+    (h, json!({ "client": client }))
 }
 
 fn protocol(field: &str) -> Error {
@@ -504,13 +543,14 @@ fn card(r: &Value) -> Res<Card> {
     Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
 }
 
-/// The number of grid items (`richItemRenderer`) that are not an ad slot.
+/// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
+/// answered with nothing to read, not a format change).
 fn unread_items(v: &Value) -> u32 {
     match v {
         Value::Object(m) => m
             .iter()
             .map(|(k, c)| {
-                let item = k == "richItemRenderer" && c.get("content").and_then(Value::as_object).is_some_and(|o| !o.contains_key("adSlotRenderer"));
+                let item = k == "richItemRenderer" && c.get("content").and_then(Value::as_object).is_some_and(|o| !["adSlotRenderer", "reelItemRenderer", "shortsLockupViewModel"].iter().any(|k| o.contains_key(*k)));
                 u32::from(item) + unread_items(c)
             })
             .sum(),
@@ -597,7 +637,7 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
 const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
 
 /// The `loggedOut` value: the first boolean of that key.
-fn logged_out(v: &Value) -> Option<bool> {
+pub(crate) fn logged_out(v: &Value) -> Option<bool> {
     match v {
         Value::Object(m) => m.get("loggedOut").and_then(Value::as_bool).or_else(|| m.values().find_map(logged_out)),
         Value::Array(a) => a.iter().find_map(logged_out),
@@ -1521,8 +1561,44 @@ mod tests {
     }
 
     #[test]
-    fn sapisid_hash_needs_the_cookie() {
-        assert!(sapisid_hash(COOKIE).unwrap().starts_with("SAPISIDHASH "));
-        assert!(sapisid_hash("SID=1").is_none());
+    fn authorization_formats() {
+        assert!(authorization(COOKIE, 1).unwrap().starts_with("SAPISIDHASH 1_"));
+        assert!(!authorization(COOKIE, 1).unwrap().contains("1PHASH"));
+        assert!(authorization("SID=1", 1).is_none());
+        let a = authorization("SAPISID=fa; __Secure-1PAPISID=fb; __Secure-3PAPISID=fc", 7).unwrap();
+        let parts: Vec<&str> = a.split(' ').collect();
+        assert_eq!(parts.len(), 6, "{}", parts.len());
+        assert_eq!((parts[0], parts[2], parts[4]), ("SAPISIDHASH", "SAPISID1PHASH", "SAPISID3PHASH"));
+        assert!(parts[1] != parts[3] && parts[3] != parts[5]);
+    }
+
+    #[test]
+    fn identity_has_client_headers_and_context() {
+        let (h, ctx) = identity("2.2026.1", Some("FAKEvisitor"), "SAPISID=fa", 5);
+        let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("X-Youtube-Client-Name"), Some("1"));
+        assert_eq!(get("X-Youtube-Client-Version"), Some("2.2026.1"));
+        assert_eq!(get("X-Goog-Visitor-Id"), Some("FAKEvisitor"));
+        assert!(get("Authorization").unwrap().starts_with("SAPISIDHASH 5_"));
+        assert_eq!(ctx["client"]["visitorData"], "FAKEvisitor");
+        assert_eq!(ctx["client"]["clientName"], "WEB");
+        assert_eq!(ctx["client"]["clientVersion"], "2.2026.1");
+        let (h, ctx) = identity("2.2026.1", None, "SID=1", 5);
+        assert!(!h.iter().any(|(n, _)| *n == "X-Goog-Visitor-Id" || *n == "Authorization"));
+        assert!(ctx["client"].get("visitorData").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_shorts_is_an_empty_answer_not_a_format_change() {
+        let _g = serial();
+        let dir = tmp("shorts");
+        let reel = json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": [
+            {"richItemRenderer": {"content": {"reelItemRenderer": {"videoId": "s"}}}},
+            {"richItemRenderer": {"content": {"shortsLockupViewModel": {}}}}]}}})
+        .to_string();
+        let (base, _) = server(vec![reel]);
+        let (c, _) = catalog(&base, &dir);
+        assert!(c.home().unwrap().cards.is_empty());
     }
 }

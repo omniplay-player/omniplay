@@ -7,9 +7,11 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 106 | Y-LOGIN-BROWSER | swe | `src/youtube_login.rs`、`commands/login.rs` 的 youtube 分支 | 進行中（急件，swe-392，cargo，基底 origin/main）。只提供背景更新的函式，呼叫點在第 96 列恢復時接上 | #816 | — |
+| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | ready（lead：現在恢復，下一個 cargo 名額）：用 `--resume` 接續 swe-383（本機 commit 65e235c8），先合併 main 再繼續。驗收照決定 209 第 3 點與新的 REQ-YT-094。接上第 106 列 #816 的背景更新函式：`loggedOut=true` 先呼叫 1 次，失敗才改用未登入模式 | #781 | — |
+| 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | blocked（決定 209）：等第 96 列 #781 合併，從它的分支開工（同改 `browse_youtube.rs`）。sa 改 REQ-YT-065、094 並新增未登入模式的 REQ。順序：第 113 列 → 第 96 列 → 本列。Y-LOGIN-BROWSER 可以同時做 | #803 | 第 96 列合併 |
 | 120 | DEF-RELEASE-ARCH | py | `.github/workflows/build.yml`、`tools/release.py`、`tools/test_release.py`、`assets/linux/README.txt`、`docs/workflow/release.md`（出版驗收段落） | 進行中（高優先，swe-388，py，基底 origin/main）。決定 211。合併後才出 v0.20.2 | #811 | — |
 | 115 | DEF-YT-CATALOG-AUTH | swe | — | Merged（90442f70，PR #809）。qa 在 #784 留言 4 個值 | #804 | — |
-| 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | blocked（lead）：等 qa 用真實帳號重現與使用者回報。design-385 的名額已還，分支 DEF-YT-SEARCH-HIDDEN 保留 | #802 | qa 重現、使用者回報 |
+| 113 | DEF-YT-SEARCH-HIDDEN | design | `src/browse_youtube.rs`、`src/browse_home.rs`（上方列在 YouTube 模式的畫法）、`src/browse.rs`（YouTube 模式的焦點） | blocked（lead）：等 qa 用真實帳號重現與使用者回報。design-385 的名額已還，分支 DEF-YT-SEARCH-HIDDEN 保留。再開工時從 main 接續（lead） | #802 | qa 重現、使用者回報 |
 | 112 | DEF-YT-ADS-ROUTE | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`（只改必要的部分） | 進行中（高優先，swe-384，cargo，基底 origin/main）。`youtube_play.rs` 和第 95、96 列同檔：只改必要的部分，開 PR 前先合併 main。第 86 列 2b 排在本列之後 | #801 | — |
 | 117 | TD-SABR-REQ-FIELDS | py | `tools/sabr_req_fields.py`、`tools/test_sabr_req_fields.py`（新增） | 進行中（swe-387，py，基底 origin/main）。第 118 列的觀察工具 | #807 | — |
 | 118 | Y-ADS-OBS2 | qa | `docs/qa/Y-ADS-OBS2.md`（新增） | blocked：等第 117 列合併。lead 開 9337 的已登入測試視窗（`handoff/CREDENTIALS.md`）。2 部影片 `hSf_sSSortI`、`awUH8xkJlAw`，記錄廣告中的第 1～3 個與正片的第 1 個 SABR 請求，回答 lead `y-ads-obs2.md` 的 4 題。結果在 #759 留言 | #759 | 第 117 列合併 |
@@ -28,8 +30,6 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 89 | DEF-YT-ADS-SABR-CTX | swe | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs`（`parse_placements`、`count_ads`）、`ui.rs` 的播放迴圈 | PR #769 審查中（YouTube 優先第 1）。需 lead，review 風險高。合併後 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 #759 的 3 部影片 | #768 | Y-ADS-PLAY-2A 已合併 |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 89 列 DEF-YT-ADS-SABR-CTX（#768）合併，加上 qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片的 phase 結果（lead）。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737。和第 98 列同改 `youtube_open.rs`，第 98 列合併後開工 | #759 | 第 118 列 Y-ADS-OBS2 的結果與 lead 決定、第 112 列合併、第 98 列合併 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
-| 96 | DEF-YT-RELOGIN | swe | `src/browse_youtube.rs`、`src/browse_relogin.rs`、`src/youtube_play.rs` | 暫停（lead，急件 #802 優先）：swe-383 先 commit 目前的進度（不 push、不開 PR），coordinator 關 tab，名額給第 113 列。第 113 列合併後用 `--resume` 接續，先合併 main 再繼續。恢復時驗收照決定 209 第 3 點：登入失效時改用未登入模式並顯示提示，不開登入失效畫面（已在 #781 留言）。恢復時接上第 106 列 #816 的背景更新函式：`loggedOut=true` 先呼叫 1 次，失敗才改用未登入模式（lead，已在 #781 留言） | #781 | 第 113 列合併 |
-| 114 | Y-ANON | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs`、`src/youtube_bg.rs`（只在 PO token 的呼叫要改時） | blocked（決定 209）：等第 96 列 #781 合併，從它的分支開工（同改 `browse_youtube.rs`）。sa 改 REQ-YT-065、094 並新增未登入模式的 REQ。順序：第 113 列 → 第 96 列 → 本列。Y-LOGIN-BROWSER 可以同時做 | #803 | 第 96 列合併 |
 | 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | blocked（一般優先）：#809 已合併。和第 114 列 Y-ANON 同檔，排在它之後，或第 114 列 PASS 後從 `origin/Y-ANON` 開工 | #810 | 第 114 列 |
 | 92 | DEF-FLAKY-YT-TESTS | swe | `src/youtube_ads.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（測試部分） | PR #775（YouTube 優先，只改測試部分） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | `src/disney_play.rs`（1 個測試） | 進行中（swe-380，cargo，基底 origin/main）。和第 92 列不同檔 | #787 | — |
@@ -274,3 +274,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa #804）：DEF-YT-CATALOG-AUTH 判 Done。4 個值都是未登入，照驗收第 4 點是 cookie 失效，交 lead 處理重新登入。
 2026-12-25 pm（lead，#796 合併 f127d46c，REQ-MSV-081～087 已定）：第 106 列 Y-LOGIN-BROWSER #816 急件，移到最前面（#804 判定 cookie 失效，這是根本修正）。第 105 列 #817、第 107 列 #818、第 108 列 #819 ready。cargo 名額空出來依序派 106 → 105 → 107，design 派 108。v0.20.2 不為 #809 單獨出。
 2026-12-25 pm（lead）：第 113 列 #802 改 blocked，等 qa 重現與使用者回報，名額已還。空出的 cargo 名額先派第 106 列 #816。第 96 列 #781 是否現在恢復，已問 lead。
+2026-12-25 pm（lead）：第 96 列 #781 現在恢復，不等 #802（#802 沒有改 `browse_youtube.rs` 的 commit）。順序：第 106 列 #816（已派 swe-392）→ 第 96 列 #781 → 第 114 列 #803，3 列移到最前面。

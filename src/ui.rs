@@ -509,6 +509,8 @@ pub struct Player {
     pub(crate) ctxmenu: crate::context_menu::Host<()>,
     /// `close_at_end`: a trailer (UX-TRAILER-BTN) closes at its end, back to the details page.
     close_at_end: bool,
+    /// `set_plays_on`: the end goes on to the next video of the playlist (REQ-YT-092).
+    plays_on: bool,
 }
 
 impl Player {
@@ -612,6 +614,7 @@ impl Player {
             skip_via: "",
             ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
             close_at_end: false,
+            plays_on: false,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -649,6 +652,13 @@ impl Player {
     /// (`via` `ended`) instead of the post-play screen. Only the browse window's trailer sets it.
     pub fn close_at_end(&mut self) {
         self.close_at_end = true;
+    }
+
+    /// A YouTube video with a next one in its playlist (REQ-YT-092): at the end the player closes
+    /// (`via` `ended`) and the browse window starts that one. The playlist can come after the
+    /// start, so the browse window tells it on each frame.
+    pub fn set_plays_on(&mut self, on: bool) {
+        self.plays_on = on;
     }
 
     /// Show the retry button on the E123 screen (G7-RETRY). `since`: when the start of this
@@ -781,7 +791,7 @@ impl Player {
         self.speeds = speeds;
     }
 
-    /// Close for the next (`via` `next-video`) or previous video: the browse window starts it.
+    /// Close for the next (`via` `next-video`, or `ended` in a playlist) or previous video: the browse window starts it.
     /// The window keeps its fullscreen state, as for the next episode (REQ-UX-035).
     pub fn close_for_video(&mut self, via: &'static str) {
         eprintln!("[ui] t={:.3} back via={via} fullscreen={} (kept)", self.secs(Instant::now()), self.fullscreen);
@@ -1607,11 +1617,16 @@ pub(crate) enum EndStep {
     /// The last episode of a show in the browse window: back to the details page
     /// (REQ-BRW-022 [待觀察]).
     Close,
+    /// A YouTube video with a next one in its playlist: the browse window plays it at once
+    /// (REQ-YT-092).
+    PlayOn,
 }
 
 /// `has_next`: `None` for a movie, else whether the show has an episode after this one.
-pub(crate) fn end_step(embedded: bool, ended: bool, has_next: Option<bool>) -> EndStep {
+/// `plays_on`: `Player::set_plays_on`.
+pub(crate) fn end_step(embedded: bool, ended: bool, has_next: Option<bool>, plays_on: bool) -> EndStep {
     match (embedded && ended, has_next) {
+        (true, None) if plays_on => EndStep::PlayOn,
         (false, _) | (true, Some(true)) => EndStep::Stay,
         (true, None) => EndStep::PostPlay,
         (true, Some(false)) => EndStep::Close,
@@ -1662,7 +1677,7 @@ impl Player {
         // A trailer ends as the last episode does: back to the details page.
         let has_next = if self.close_at_end { Some(false) } else { self.next.as_ref().map(|n| n.has_next()) };
         let pos = self.view.position().unwrap_or(0.0);
-        match end_step(self.embedded, self.view.ended(), has_next) {
+        match end_step(self.embedded, self.view.ended(), has_next, self.plays_on) {
             EndStep::Stay => {}
             EndStep::PostPlay => {
                 self.post_play = Some(now);
@@ -1674,6 +1689,10 @@ impl Player {
                 let what = if self.close_at_end { "trailer" } else { "last episode" };
                 eprintln!("[ui] t={:.3} {what} ended pos={pos:.3}; back to the details page", self.secs(now));
                 self.close("ended");
+            }
+            EndStep::PlayOn => {
+                eprintln!("[ui] t={:.3} ended pos={pos:.3}; the next video of the playlist", self.secs(now));
+                self.close_for_video("ended");
             }
         }
     }
@@ -3139,7 +3158,7 @@ mod tests {
             None
         }
         fn ended(&self) -> bool {
-            false
+            self.pos >= 100.0
         }
         fn pause(&mut self, on: bool) {
             self.paused = on;
@@ -3630,12 +3649,47 @@ mod tests {
     fn end_of_title() {
         assert!(ad_blocks_seek(Some((1, 2))) && ad_blocks_seek(Some((2, 2))), "no seek in an ad");
         assert!(!ad_blocks_seek(None), "the video seeks as before");
-        assert_eq!(end_step(true, false, None), EndStep::Stay, "not at the end");
-        assert_eq!(end_step(true, true, None), EndStep::PostPlay, "movie");
-        assert_eq!(end_step(true, true, Some(true)), EndStep::Stay, "episode with a next one");
-        assert_eq!(end_step(true, true, Some(false)), EndStep::Close, "last episode");
-        assert_eq!(end_step(false, true, None), EndStep::Stay, "standalone movie");
-        assert_eq!(end_step(false, true, Some(false)), EndStep::Stay, "standalone episode");
+        assert_eq!(end_step(true, false, None, false), EndStep::Stay, "not at the end");
+        assert_eq!(end_step(true, true, None, false), EndStep::PostPlay, "movie");
+        assert_eq!(end_step(true, true, Some(true), false), EndStep::Stay, "episode with a next one");
+        assert_eq!(end_step(true, true, Some(false), false), EndStep::Close, "last episode");
+        assert_eq!(end_step(false, true, None, false), EndStep::Stay, "standalone movie");
+        assert_eq!(end_step(false, true, Some(false), false), EndStep::Stay, "standalone episode");
+        assert_eq!(end_step(true, true, None, true), EndStep::PlayOn, "a playlist video with a next one");
+        assert_eq!(end_step(true, false, None, true), EndStep::Stay, "not at the end");
+        assert_eq!(end_step(false, true, None, true), EndStep::Stay, "standalone");
+        assert_eq!(end_step(true, true, Some(false), true), EndStep::Close, "a trailer or the last episode");
+    }
+
+    /// REQ-YT-092: at the end a playlist video with a next one closes as `ended`, with no
+    /// post-play screen, and the window keeps its fullscreen state. Without a next one (the
+    /// last video, or no playlist) and for a movie the post-play screen comes, as before.
+    #[test]
+    fn a_playlist_video_ends_for_the_next_one() {
+        for full in [false, true] {
+            let mut w = Win::new(true);
+            w.p.set_plays_on(true);
+            if full {
+                w.key(Key::F);
+            }
+            w.key(Key::End);
+            for _ in 0..10 {
+                if w.playing() {
+                    w.frame(Vec::new());
+                }
+            }
+            assert_eq!(w.state, PlayerState::Closed("ended"));
+            assert!(w.p.post_play.is_none());
+            assert_eq!(w.fullscreen, full);
+        }
+        for youtube in [true, false] {
+            let mut w = Win::new(youtube);
+            w.key(Key::End);
+            for _ in 0..10 {
+                w.frame(Vec::new());
+            }
+            assert!(w.playing() && w.p.post_play.is_some());
+        }
     }
 
     /// Keys of the post-play screen: `Esc` and `Enter` go back, `Q` ends the program, the

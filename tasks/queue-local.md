@@ -41,17 +41,19 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | Done（qa：REQ-YT-120～122 PASS，`docs/qa/Y-WINDOWED-PLAY.md`）。review N1 在 XWayland FAIL，Netflix 離開全螢幕後記的大小和舊版不同，登錄第 171 列 DEF-WINDOW-FS-SIZE #909。真實影片的丟幀檢查 qa 之後補 | #889 | — |
 | 158 | Y-SCROLL-MOMENTUM | design | `src/browse_scroll.rs`（參數與曲線，Netflix 與 YouTube 一起生效） | In Progress（design-436，`../wt/Y-SCROLL-MOMENTUM-design-436/`，cargo，一般，基底 origin/main）：REQ-UX-099 已定，第 143 列已合併。和 #901、#893 都用 `browse_scroll.rs`，衝突時後合併的一方解。廣告各列有可派的時名額先給廣告 | #904 | — |
 | 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
-| 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | Merged（60af0cac，PR #901）。等 qa：真實 cookie，點 2 個標籤各自換內容，回到「全部」 | #892 | 第 143 列合併（合併前） |
+| 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | Done（qa PASS，`docs/qa/Y-HOME-CHIPS.md`）：驗收 1～5 的單元測試由 review 與 CI 驗過，6、7 qa PASS。決定 222 的播放檢查：登入 PASS；未登入 2 次在 SABR 前逾時（負載約 110），#901 沒有改 SABR，不擋 Done，qa 負載降下後補跑 | #892 | 第 143 列合併（合併前） |
 | 162 | UX-CSD-TITLEBAR | design | `src/app_window.rs`、`src/window_state.rs`、`src/browse_nav.rs`、`src/platform/windows.rs`、`src/browse.rs`、`src/browse_home.rs`、`src/theme.rs`、`docs/usage.md`（lead 在 #898 同意，不改 `src/ui.rs`） | In Progress（design-431，`../wt/UX-CSD-TITLEBAR-design-431/`，cargo，一般，決定 186）：第 157 列 PR #895 已 PASS（head 0d69304e），從 `origin/Y-WINDOWED-PLAY` 開工。PR 加 `merge:hold`，寫「等 #895」。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告。範圍先限選片畫面 | #898 | 第 157 列合併（合併前） |
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | Merged（6d83fac3，PR #896）。等 qa：逐格與影音同步（Netflix 要租約，暫停時前後各 3 次、播完 `license released`），YouTube 做 1 次；用低負載的機器量時間；決定 222 播放檢查 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | In Progress（design-440，`../wt/Y-BROWSE-PAGEKEYS-design-440/`，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | In Progress（swe-437，`../wt/DEF-YT-AUTOPLAY-BROWSE-swe-437/`，cargo，一般，決定 186）：#895 已合併，#896 已 PASS（`merge:hold` 的條件已滿足、等合併）。從 `origin/Y-HOTKEYS` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #896。廣告各列有可派的時名額先給廣告。#896 已合併（6d83fac3），`merge:hold` 的條件已滿足 | #897 | #896 合併（合併前） |
-| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | In Progress（swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
-| 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | blocked：REQ-FML-020、021 已定。等第 166 列的模型驗過修正後的協定。py 第 2 順位 | — | 第 166 列 |
+| 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | 審查中（PR #908，swe-434，`../wt/FORMAL-WORKFLOW-swe-434/`，py，基底 origin/main）：REQ-FML-001～006、010～017（473d9e98）。py 第 1 順位，可以和第 170 列同時做 | #902 | — |
+| 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | 進行中：swe-441（py），基底 `origin/FORMAL-WORKFLOW`（lead 准許）。PR 加 `merge:hold` 等 #908 合併。#908 審查中改了協定時，作者照新版再改 1 次 | #911 | 第 166 列合併（合併前） |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | In Progress（swe-438，`../wt/FORMAL-PLAYER-swe-438/`，py，基底 origin/main）：REQ-FML-001～006、040～044 已定（23d460fc）。py 第 4 順位，排在第 166、170 列之後 | #905 | — |
-| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | 審查中（PR #906，swe-435，`../wt/TD-CI-TLC-swe-435/`，py，基底 origin/main）：REQ-FML-001、002（473d9e98）。workflow 規則：不用 secrets、不用 `pull_request_target`、`permissions: contents: read` | #903 | — |
+| 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | In Progress（swe-439，`../wt/DEF-WINDOW-FS-SIZE-swe-439/`，cargo，決定 186）：PR #900（#898）已 PASS，從 `origin/UX-CSD-TITLEBAR` 開工，開工時合併 origin/main。PR 加 `merge:hold` 等 #900。廣告各列有可派的時名額先給廣告。2 個問題：XWayland 全螢幕中結束播放，選片畫面變成播放視窗大小；Netflix 離開全螢幕後記成全螢幕大小（#895 之後） | #909 | #900 合併（合併前） |
+| 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | pending：等 #907 合併後開工（#901 已合併）。lead 在 #905 選 b：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | #907 合併（第 158 列） |
+| 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | 進行中：swe-442（py），基底 `origin/main`。`c_return` 照 `return_trial`，播放還在執行時不歸還（REQ-FML-044） | #913 | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -497,3 +499,10 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（coordinator）：第 171 列 #909 派給 swe-439，基底 origin/UX-CSD-TITLEBAR。
 2026-12-26 pm（platform-merge）：第 160 列 #892 合併（60af0cac），等 qa。第 164 列 #893 改 ready，從 origin/main 開工。
 2026-12-26 pm（coordinator）：第 164 列 #893 派給 design-440。
+2026-12-26 pm：補單：第 170 列 #903 合併（1e17c6f1），判 Done。第 166 列 #902 開 PR #908。py 空 1 個：第 167 列等 #908 驗過協定，已問 lead 能不能先從 origin/FORMAL-WORKFLOW 開工。
+2026-12-26 pm（lead 准許）：第 167 列 TD-LOWLOAD-LOAD-FIRST 開 #911，改 ready，從 `origin/FORMAL-WORKFLOW` 開工，PR `merge:hold` 等 #908。
+2026-12-26 pm：第 167 列 #911 派給 swe-441，改進行中（基底 origin/FORMAL-WORKFLOW 已確認）。
+2026-12-26 pm（lead，#905 留言）：新增第 172 列 DEF-YT-CONT-REPEAT #912（cargo，等 #907 合併）與第 173 列 TD-NFLEASE-RETURN-CHECK #913（py，ready）。
+2026-12-26 pm：第 160 列 Y-HOME-CHIPS #892 Done（qa 驗收 6、7 PASS）。未登入播放檢查待 qa 低負載補跑。
+2026-12-26 pm：第 173 列 #913 派給 swe-442，改進行中。
+2026-12-26 pm（sa f313e400）：REQ-FML-011 補上限（持有鎖時不等外部條件，HeldMax = 1）。第 166 列 #908 照新版改，第 167 列 #914 確認持有鎖時沒有等待。

@@ -46,7 +46,7 @@
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
 | REQ-FML-010 | 沒有死結。任何狀態都有下一個 action，或是說明檔標出的正常結束狀態。 | TLC 的 deadlock 檢查打開，通過。 | FORMAL-WORKFLOW |
-| REQ-FML-011 | 拿到鎖之後等外部條件（負載低）時，不能無限持有鎖。2 種做法任選 1 種：先等條件再拿鎖，或持有鎖的等待有逾時。 | TLC 檢查通過：沒有 1 條路徑是「持有 nfperf.lock 而且一直在等負載」。 | FORMAL-WORKFLOW |
+| REQ-FML-011 | 持有鎖時不等外部條件（PR #908 review）。外部條件是負載，或別的角色的動作。持有鎖的時間只能是固定的短時間，和外部條件無關。例如拿到鎖後確認 1 次負載，不符合就放開鎖。`--wait` 這類「等外部條件的逾時」不算符合，因為逾時以前仍然一直拿著鎖。命令本身執行的時間不算在內，那是鎖的用途。模型寫成有上限的 invariant：持有鎖時，不符合的負載取樣最多 `HeldMax` 次，`HeldMax = 1`，而且 `HeldMax < WaitMax`。只檢查「不是永遠持有」不夠，TLC 找不到這個問題。 | TLC 的 invariant 檢查通過，模型設定是 `HeldMax = 1`。用「現在的協定」的模型設定時，TLC 回報這條違反（REQ-FML-017）。 | FORMAL-WORKFLOW |
 | REQ-FML-012 | review PASS 的 PR 最後會合併（liveness）。公平性假設寫在說明檔：platform-merge 的動作是 WF，CI 最後會完成，`merge:hold` 最後會拿掉。 | TLC 的 temporal property 檢查通過。 | FORMAL-WORKFLOW |
 | REQ-FML-013 | 同一個 PR 不合併 2 次。 | TLC 的 invariant 檢查通過。 | FORMAL-WORKFLOW |
 | REQ-FML-014 | 同一時間最多 1 個 Netflix 租約（`handoff/NETFLIX-SESSION.md`）。 | TLC 的 invariant 檢查通過。 | FORMAL-WORKFLOW |

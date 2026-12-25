@@ -29,22 +29,34 @@
 
 ### 出版驗收
 
-出版完成後，qa 用 Release 的檔案做下面的檢查（lead 決定 207）。結果寫在 `docs/qa/` 的報告，報告寫明版本。
+出版完成後，qa 用 Release 的檔案做下面的檢查（lead 決定 207、211）。結果寫在 `docs/qa/` 的報告，報告寫明版本。
 
-1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-linux.tar.gz`，解開到暫時的目錄。
-2. 用解開的 `omniplay` 播 1 部 YouTube 影片 15 秒。指令加 `tools/headless.sh` 字首。
-3. 播放要有畫面與聲音，結束碼是 0。
+Arch 版（本機是 CachyOS，實播）：
+
+1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-arch.tar.gz`，解開到暫時的目錄。
+2. 用暫時的 HOME 執行解開的 `install.sh`。
+3. 用安裝的 `omniplay` 播 1 部 YouTube 影片 15 秒。指令加 `tools/headless.sh` 字首。
+4. 播放要有畫面與聲音，結束碼是 0。
+
+Ubuntu 版（容器檢查，不實播）：
+
+1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-ubuntu.tar.gz`，解開到暫時的目錄。
+2. 在 podman 的 Ubuntu 容器內安裝 libav 與 WebKitGTK 4.1 的套件，檢查 3 項。
+3. `ldd omniplay` 與 `ldd omniplay-ytbg` 都沒有 `not found`。
+4. `omniplay --version` 印出版號。
+5. `omniplay-ytbg` 存在。
 
 失敗時，qa 通知 lead 與 pm。pm 把修正排在本機佇列最前面。
 
-### Release 的 4 個檔
+### Release 的 5 個檔
 
 | 檔名 | 來源（CI artifact） |
 |---|---|
-| `omniplay-vX.Y.Z-x86_64-linux.tar.gz` | `omniplay-linux-tar`：`omniplay` 與 `README.txt`，動態連結 Ubuntu 的 libav |
+| `omniplay-vX.Y.Z-x86_64-ubuntu.tar.gz` | `omniplay-linux-tar`：Ubuntu job 的產物，動態連結 Ubuntu 的 libav |
+| `omniplay-vX.Y.Z-x86_64-arch.tar.gz` | `omniplay-arch-tar`：arch job 的產物，動態連結 Arch 的 libav。內容和 Ubuntu 版相同 |
 | `omniplay-windows-X.Y.Z.exe` | `omniplay-windows` |
 | `omniplay-windows-X.Y.Z.zip` | `omniplay-windows-zip` |
-| `SHA256SUMS` | 上面 3 個檔的雜湊，共 3 行 |
+| `SHA256SUMS` | 上面 4 個檔的雜湊，共 4 行 |
 
 artifact 只保留 7 天。
 

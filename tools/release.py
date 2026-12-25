@@ -8,8 +8,8 @@ Usage (run from anywhere; operates on the main tree that contains this file):
                                          X.Y.Z must be greater than every v* final tag. Sets Cargo.toml version,
                                          commits it to main, tags, pushes main and the tag. It does not build:
                                          it waits (gh run watch, 60 minutes at most) for build.yml on the version
-                                         commit, downloads the Linux tar.gz and the Windows exe and zip, and attaches
-                                         them with SHA256SUMS to the GitHub Release (4 files).
+                                         commit, downloads the 2 Linux tar.gz (Ubuntu, Arch) and the Windows exe and zip,
+                                         and attaches them with SHA256SUMS to the GitHub Release (5 files).
                                          Run by platform-merge only.
   release.py attach vX.Y.Z               download the CI files of an existing tag and attach them to its Release
                                          (recovery after a publish that timed out or failed to download)
@@ -19,10 +19,11 @@ Releases are made on Linux only: on Windows every command is RELEASE FAIL before
 Env: RELEASE_PUBLISH=0 skips push and GitHub Release (for dry runs on a clone).
 
 Release files (names of the Release, not of the CI artifacts):
-  omniplay-<tag>-x86_64-linux.tar.gz   Linux binary and README.txt (CI artifact omniplay-linux-tar, Ubuntu libav)
+  omniplay-<tag>-x86_64-ubuntu.tar.gz  Linux binary and README.txt (CI artifact omniplay-linux-tar, Ubuntu libav)
+  omniplay-<tag>-x86_64-arch.tar.gz    Linux binary and README.txt (CI artifact omniplay-arch-tar, Arch libav)
   omniplay-windows-<version>.exe       CI artifact omniplay-windows
   omniplay-windows-<version>.zip       CI artifact omniplay-windows-zip
-  SHA256SUMS                           the 3 files above
+  SHA256SUMS                           the 4 files above
 """
 import hashlib
 import json
@@ -186,10 +187,11 @@ def recover(tag):
 
 
 def ci_files(v, commit, out, run_id=None):
-    """Download the files built by CI for `commit` (the artifacts omniplay-linux-tar, omniplay-windows,
-    omniplay-windows-zip of one run) and write omniplay-v<v>-x86_64-linux.tar.gz, omniplay-windows-<v>.exe,
+    """Download the files built by CI for `commit` (the artifacts omniplay-linux-tar, omniplay-arch-tar,
+    omniplay-windows, omniplay-windows-zip of one run) and write omniplay-v<v>-x86_64-ubuntu.tar.gz,
+    omniplay-v<v>-x86_64-arch.tar.gz, omniplay-windows-<v>.exe,
     omniplay-windows-<v>.zip and SHA256SUMS into `out`. Return (file paths, problems). Only downloads."""
-    names = [f"omniplay-v{v}-x86_64-linux.tar.gz", f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
+    names = [f"omniplay-v{v}-x86_64-ubuntu.tar.gz", f"omniplay-v{v}-x86_64-arch.tar.gz", f"omniplay-windows-{v}.exe", f"omniplay-windows-{v}.zip"]
     fix = recover(f"v{v}")
     if not PUBLISH:
         return [out / n for n in names] + [out / "SHA256SUMS"], []
@@ -210,16 +212,17 @@ def ci_files(v, commit, out, run_id=None):
         run_id = str(runs[0]["databaseId"])
     dl = out / "dl"
     dl.mkdir(parents=True, exist_ok=True)
-    r = gh("run", "download", run_id, "-n", "omniplay-linux-tar", "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-D", str(dl))
+    r = gh("run", "download", run_id, "-n", "omniplay-linux-tar", "-n", "omniplay-arch-tar", "-n", "omniplay-windows", "-n", "omniplay-windows-zip", "-D", str(dl))
     if r.returncode != 0:
         return [], [f"artifact download from run {run_id} failed (expired after 7 days?); {fix}"]
     tars = list((dl / "omniplay-linux-tar").glob("*.tar.gz"))
+    arch = list((dl / "omniplay-arch-tar").glob("*.tar.gz"))
     exe = dl / "omniplay-windows" / "omniplay.exe"
     zips = list((dl / "omniplay-windows-zip").glob("*.zip"))
-    if len(tars) != 1 or not exe.is_file() or len(zips) != 1:
-        return [], [f"run {run_id}: expected 1 tar.gz, omniplay.exe and 1 zip in the artifacts; {fix}"]
+    if len(tars) != 1 or len(arch) != 1 or not exe.is_file() or len(zips) != 1:
+        return [], [f"run {run_id}: expected 1 Ubuntu tar.gz, 1 Arch tar.gz, omniplay.exe and 1 zip in the artifacts; {fix}"]
     files = [out / n for n in names]
-    for src, dst in zip((tars[0], exe, zips[0]), files):
+    for src, dst in zip((tars[0], arch[0], exe, zips[0]), files):
         shutil.copy2(src, dst)
     sums = out / "SHA256SUMS"
     sums.write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files), encoding="utf-8")

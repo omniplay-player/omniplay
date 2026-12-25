@@ -6,8 +6,9 @@
 //!   "ttl_s":..., "innertube_context":{...}, "user_agent":"...", "player_js_url":"/s/player/..."}`
 //!   or `{"error":"<kind>"}`. Nothing else is written to stdout.
 //! - `--client-info`: loads `www.youtube.com` once, no stdin, no cookie. Prints one line
-//!   `{"user_agent":"...","client_version":"..."}` (the page's `ytcfg`
-//!   `INNERTUBE_CONTEXT_CLIENT_VERSION`; no `client_version` when the page has none) or
+//!   `{"user_agent":"...","client_version":"...","visitor_data":"..."}` (the page's `ytcfg`
+//!   `INNERTUBE_CONTEXT_CLIENT_VERSION` and `VISITOR_DATA`; a key is left out when the page has
+//!   none; the visitor data is never logged) or
 //!   `{"error":"<kind>"}` (Y-CLIENT-INFO, REQ-YT-020).
 //! - `--user-agent`: prints the engine's default User-Agent and exits. It reads no stdin, makes
 //!   no network request, reads no cookie and writes no file (REQ-YT-047).
@@ -48,9 +49,12 @@ const PO_PREFIX: &str = "havuokmhhs-";
 /// Async function body: the page's `INNERTUBE_CONTEXT_CLIENT_VERSION` or an empty string.
 const CLIENT_VERSION_JS: &str = r#"
 try {
-  const v = window.ytcfg && typeof ytcfg.get === 'function' ? ytcfg.get('INNERTUBE_CONTEXT_CLIENT_VERSION') : '';
-  return typeof v === 'string' ? v : '';
-} catch (e) { return ''; }
+  const get = (k) => {
+    const v = window.ytcfg && typeof ytcfg.get === 'function' ? ytcfg.get(k) : '';
+    return typeof v === 'string' ? v : '';
+  };
+  return JSON.stringify({ version: get('INNERTUBE_CONTEXT_CLIENT_VERSION'), visitor: get('VISITOR_DATA') });
+} catch (e) { return JSON.stringify({ version: '', visitor: '' }); }
 "#;
 
 /// JS function declaration: returns `{ wpc, candidates }`. Only names starting with `prefix` are
@@ -370,9 +374,13 @@ fn run_client_info() -> ! {
     std::process::exit(if done.ok.get() { 0 } else { 1 });
 }
 
-/// The reply of [`CLIENT_VERSION_JS`] is the value or an empty string. The value is logged as
-/// length and prefix only.
-fn on_client_info(done: &Done, version: &str, user_agent: &str) {
+/// The reply of [`CLIENT_VERSION_JS`] is a JSON text with `version` and `visitor`, each a value or
+/// an empty string. The values are logged as length (and, for the version, prefix) only.
+fn on_client_info(done: &Done, reply: &str, user_agent: &str) {
+    let v: serde_json::Value = serde_json::from_str(reply).unwrap_or_default();
+    let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let (version, visitor) = (field("version"), field("visitor"));
+    let version = version.as_str();
     if user_agent.is_empty() {
         return done.error("user_agent_unavailable");
     }
@@ -380,6 +388,10 @@ fn on_client_info(done: &Done, version: &str, user_agent: &str) {
     if !version.is_empty() {
         out["client_version"] = json!(version);
     }
+    if !visitor.is_empty() {
+        out["visitor_data"] = json!(visitor);
+    }
+    log(&format!("client_info: visitor_data len={}", visitor.len()));
     log(&format!("client_info: client_version len={} prefix={:?}", version.len(), version.chars().take(3).collect::<String>()));
     done.finish(out);
 }

@@ -406,10 +406,12 @@ impl Catalog {
     }
 
     fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
+        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info()?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref();
-        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The first request already has the page's `visitorData` from the helper; a later answer
+        // fills the slot only when the helper gave none.
+        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone().or(visitor_data);
         let (headers, context) = identity(&client_version, visitor.as_deref(), cookie, now_s());
         body["context"] = context;
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
@@ -472,7 +474,7 @@ fn authorization(cookie: &str, now: u64) -> Option<String> {
 /// The one place that makes the request identity, as `youtube_play.rs` does for `player`: the
 /// headers (without `User-Agent` and `Cookie`) and the `context` of the body. `visitor` is the
 /// page's `visitorData`, when known.
-fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
+pub(crate) fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
     let mut client = json!({"clientName": "WEB", "clientVersion": client_version, "hl": "zh-TW"});
     let mut h = vec![
         ("Content-Type", "application/json".to_string()),
@@ -1033,6 +1035,8 @@ mod tests {
         /// The `Cookie` and `Authorization` headers are in the request.
         cookie: bool,
         auth: bool,
+        /// The `X-Goog-Visitor-Id` header is in the request.
+        visitor_id: bool,
     }
 
     /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
@@ -1079,7 +1083,7 @@ mod tests {
                 let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
                 let lower = head.to_lowercase();
                 let has = |n: &str| lower.lines().any(|l| l.starts_with(n));
-                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:") });
+                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:"), visitor_id: has("x-goog-visitor-id:") });
                 let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
                 // `status:<code>` as a reply: an empty answer with that status.
                 let (code, reply) = match reply.strip_prefix("status:").and_then(|c| c.parse::<u16>().ok()) {
@@ -1380,6 +1384,26 @@ mod tests {
     /// REQ-YT-095 (1), (2), (3), (5): no cookie is the anonymous mode. Home and search are sent
     /// without `Cookie` and `Authorization`; subscriptions and playlists send nothing; the
     /// `visitorData` of the first answer goes into the later requests and not into the log.
+    /// The helper's `visitor_data` is in the first request (body and `X-Goog-Visitor-Id`), not in a log.
+    #[cfg(unix)]
+    #[test]
+    fn first_request_has_the_helper_visitor_data() {
+        let _g = serial();
+        let dir = tmp("firstvisitor");
+        let first = json!({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let (base, seen) = server(vec![first]);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let line = format!(r#"{{"user_agent":"{UA}","client_version":"{CV}","visitor_data":"FAKEvisitorFIRST"}}"#);
+        let cfg = Config { base_url: base, helper: helper_line(&dir, 0, &line), cookie: Some("SAPISID=FAKEsid".into()) };
+        let c = Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+        assert_eq!(ids(&c.home().unwrap()), ["h1"]);
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0].body["context"]["client"]["visitorData"], "FAKEvisitorFIRST");
+        assert!(s[0].visitor_id);
+        assert!(lines.lock().unwrap().iter().all(|l| !l.contains("FAKEvisitorFIRST")));
+    }
+
     #[cfg(unix)]
     #[test]
     fn anonymous_mode_sends_no_cookie_and_keeps_visitor_in_memory() {

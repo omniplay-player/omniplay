@@ -45,7 +45,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 162 | UX-CSD-TITLEBAR | design | `src/app_window.rs`、`src/window_state.rs`、`src/browse_nav.rs`、`src/platform/windows.rs`、`src/browse.rs`、`src/browse_home.rs`、`src/theme.rs`、`docs/usage.md`（lead 在 #898 同意，不改 `src/ui.rs`） | In Progress（design-431，`../wt/UX-CSD-TITLEBAR-design-431/`，cargo，一般，決定 186）：第 157 列 PR #895 已 PASS（head 0d69304e），從 `origin/Y-WINDOWED-PLAY` 開工。PR 加 `merge:hold`，寫「等 #895」。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告。範圍先限選片畫面 | #898 | 第 157 列合併（合併前） |
 | 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | Merged（6d83fac3，PR #896）。等 qa：逐格與影音同步（Netflix 要租約，暫停時前後各 3 次、播完 `license released`），YouTube 做 1 次；用低負載的機器量時間；決定 222 播放檢查 | #891 | 第 157 列合併（合併前） |
 | 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | In Progress（design-440，`../wt/Y-BROWSE-PAGEKEYS-design-440/`，cargo，一般，基底 origin/main）：REQ-PLAY-079 已定，同檔的第 160、161、143 列都已合併。廣告各列有可派的時名額先給廣告 | #893 | — |
-| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | Done（qa，`docs/qa/DEF-YT-AUTOPLAY-BROWSE.md`）：驗收 1～3、5 的單元測試由 review 與 CI 驗過；4、5 qa PASS；決定 222 播放檢查 PASS。驗收 6 改由第 174 列處理（帳號播放清單頁 `playlists=0`，不能實測） | #897 | #896 合併（合併前） |
+| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | Done（qa，`docs/qa/DEF-YT-AUTOPLAY-BROWSE.md`）：驗收 1～3、5 的單元測試由 review 與 CI 驗過；4、5 qa PASS；決定 222 播放檢查 PASS。驗收 6 記「不能驗證」（lead #897 留言：帳號播放清單頁 `playlists=0`，依驗收 1～5 判定）；`playlists=0` 由第 174 列觀察 | #897 | #896 合併（合併前） |
 | 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | Done（986abd1e，PR #908）：只有文件，驗收是 CI 的 TLC（`docs/formal/workflow.cfg`，含 REQ-FML-011 的 `HeldMax = 1`） | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | Done（15a1c254，PR #914）：只有工具，review 與 CI 驗過（#908 已先合併） | #911 | 第 166 列合併（合併前） |
 | 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | blocked：REQ-FML-030～036 已定（23d460fc）。等第 151 列 #874 與第 86 列 #869 合併。py 第 3 順位 | — | #874、#869 合併 |
@@ -54,7 +54,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | 審查 PASS（PR #917），`merge:hold` 等 #900 合併。#900 退回作者（design-431），合併後才合併本列 | #909 | #900 合併（合併前） |
 | 172 | DEF-YT-CONT-REPEAT | swe | `src/browse_youtube.rs`（`SecState::take_next`、`mod tests`） | 進行中（swe-443，cargo，lead 准許，決定 186）：從 `origin/Y-SCROLL-MOMENTUM` 開工，PR 加 `merge:hold` 等 #907 合併；#907 合併後作者合併 main 再送審。做法：記住這次載入已回應的 token，再收到時停止，log 照舊 `stop=same-token`；測試 t0、t1、t0 只送 t0、t1（REQ-FML-040、005） | #912 | 第 158 列合併（合併前） |
 | 173 | TD-NFLEASE-RETURN-CHECK | py（工具） | `tools/nflease.py`、它的測試 | Done（afd9bfe7，PR #916）：只有工具，review 與 CI 驗過 | #913 | — |
-| 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | 待 qa 觀察（只看，不改帳號）：網頁版媒體庫有沒有播放清單（含「稍後觀看」「喜歡的影片」），和 omniplay 的 `page=playlists playlists=0` 比較。網頁版有、omniplay 是 0 時，pm 登錄缺陷給 lead；之後在那個清單補做 #897 的驗收 6 | — | — |
+| 174 | Y-PLAYLISTS-OBS | qa | —（網頁版觀察，文件） | 待 qa 觀察（lead #897 留言）：qa 申請 9337（已登入的測試瀏覽器），只看網頁版媒體庫有沒有「稍後觀看」「喜歡的影片」或其他播放清單，記數量與名稱的種類，不點播放、不改帳號。網頁版有、`browse` 是 0：交 triage 開 DEF，修好後用那個清單補做 #897 驗收 6。網頁版也沒有：驗收 6 維持「不能驗證」 | — | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -512,3 +512,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm：第 172 列 #912 派給 swe-443，改進行中（基底 origin/Y-SCROLL-MOMENTUM 已確認）。
 2026-12-26 pm（platform-merge）：#916 合併（afd9bfe7），第 173 列 #913 Done。#900（第 162 列）與 #907（第 158 列）退回作者；第 171 列 PR #917 `merge:hold` 等 #900；第 172 列 #912 仍等 #907。
 2026-12-26 pm（qa）：第 165 列 #897 Done，驗收 6 移到新增的第 174 列 Y-PLAYLISTS-OBS。第 160 列 Y-HOME-CHIPS 未登入補跑 PASS。
+2026-12-26 pm（lead #897 留言）：#897 驗收 6 記「不能驗證」；第 174 列改用 9337 觀察，缺陷交 triage。

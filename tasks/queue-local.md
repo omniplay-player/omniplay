@@ -16,7 +16,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 80 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md` | 進行中（swe-366，py，基底 origin/main，含 #681 與 #744） | #739 | — |
 | 81 | X1-WIN-NF-AUDIO（合併 main） | swe | — | Merged（7029520c，PR #643）。實機 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
 | 82 | UX-DETAIL-DSN（CI 修正） | design | — | Merged（fb24451b，PR #697） | #686 | — |
-| 83 | TD-LINUX-DESKTOP | py | `build.yml`（linux job）、新 `install.sh`、`docs/usage.md` Linux 安裝段落 | ready：#648 已合併（bf2304b5），從 `origin/main` 開工（決定 206） | #752 | — |
+| 83 | TD-LINUX-DESKTOP | py | `build.yml`（linux job）、新 `install.sh`、`docs/usage.md` Linux 安裝段落 | 進行中（swe-367，py，基底 origin/main，含 #648）。驗收照 REQ-CLI-066 (1)～(3)，(4) 選做 | #752 | — |
 | 0 | UX-MOCKUP-MERGED | py（design） | — | Done（7f41ebe5） | #608 | — |
 | 1 | UX-NAV-GENRE-R3 | swe | — | Merged（ed96e02d），已 pick 043bc511，v0.19.0-rc.4 | #545 | — |
 | 2 | UX-NAV-SVC-SWITCH | design | — | Merged（e6a5e406） | #581 | — |

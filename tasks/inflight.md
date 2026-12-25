@@ -85,6 +85,9 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-363 | Y-ADS-PLAY | #737 | #757 | 已開 PR（head 322089c5）只含第 1 部分（解析、排程、回報、ad_break）；內文已改 Part of #737；lead 同意拆 PR，等 CI 後 review-3 審查（r757.md） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | w1A:p11X | swe-363 | Y-ADS-PLAY-2A | #758 | — | --resume 開發 2a（lead y-ads-play-2.md 第 1～4 節；基底 origin/Y-ADS-PLAY；2b 給 design，等 2a PASS） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | 本機 | （已關） | swe-364 | DEF-MAIN-WIN-CLIPPY | #760 | #761 | 已開 PR（head d1feba5d，只搬 monitors()），待 CI 與 platform 審查；合併後 windows job 失敗的 PR 由 platform-merge 合併 main | b9c31adf-7ae7-4797-b255-1a6a7b7c74d8 |
+| 本機 | w1A:p11Z | swe-365 | DEF-WIN-APPEND-QUOTA | #625 | — | 開發中（home 暫停改本機；CI windows job 驗；基底 origin/main） | 28de75f4-e3a8-4d68-ab47-8624de34f59d |
+| 本機 | w1A:p110 | swe-366（`py`） | DOC-WIN-REFRESH | #739 | — | 開發中（home 暫停改本機，文件；基底 origin/main） | 8641fc1e-ab81-4928-8144-7f3965039933 |
+| 本機 | w1A:p121 | swe-367（`py`） | TD-LINUX-DESKTOP | #752 | — | 開發中（決定 206；基底 origin/main） | 90e14e54-b421-40b5-8b06-c4d49cd08705 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

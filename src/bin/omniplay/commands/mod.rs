@@ -16,6 +16,7 @@ mod test_seek;
 mod test_subs;
 mod test_subs_render;
 mod test_video;
+mod yt_play;
 
 type Run = fn(&[String]) -> Result<()>;
 
@@ -40,6 +41,7 @@ const DEV: &[(&str, Run, &str)] = &[
     ("test-subs", test_subs::run, "[lang]  Sintel WebVTT: parse and print cues"),
     ("test-subs-render", test_subs_render::run, "<file|lang> [--at secs] [--from secs]  draw subtitles in a window"),
     ("test-video", test_video::run, "[secs]  Sintel 1080p: CDM decode -> wgpu window"),
+    ("yt-play", yt_play::run, "<video id> [secs] [--max-height <px>]  YouTube: play a video in the window (helper, player request, SABR)"),
 ];
 
 /// Help text: user commands, then the development commands.
@@ -103,7 +105,7 @@ mod tests {
             assert!(user.contains(&format!("  {n} ")), "{n}");
         }
         assert!(!user.contains("test-") && !user.contains("catalog"));
-        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || matches!(*n, "catalog" | "mfprobe")));
+        assert!(DEV.iter().all(|(n, _, _)| n.starts_with("test-") || matches!(*n, "catalog" | "mfprobe" | "yt-play")));
         assert!(DEV.iter().all(|(n, _, _)| dev.contains(&format!("  {n} "))));
         // REQ-DSN-033: `omniplay login --help` lists `--from-browser`.
         assert!(user.contains("--from-browser"));

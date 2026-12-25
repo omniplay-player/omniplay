@@ -1,0 +1,1551 @@
+//! YouTube playback control plane (Y-PLAY, REQ-YT-020, 021, 026, 027, 028).
+//!
+//! Steps of [`prepare`] (`docs/youtube/spec.md` section 5):
+//! 1. Read the cookie file. No cookie: stop, no request.
+//! 2. Run the helper `omniplay-ytbg` once ([`crate::youtube_bg`]): PO token, `INNERTUBE_CONTEXT`
+//!    and the engine's User-Agent. Every later request uses that User-Agent (REQ-YT-020, 021).
+//! 3. Load `base.js` from the `PLAYER_JS_URL` path the helper returns (cached in the user cache directory, never in the repo) for
+//!    `signatureTimestamp` and the `n` transform ([`crate::youtube_jsc`]).
+//! 4. `POST /youtubei/v1/player` with the helper's context and the PO token. `playabilityStatus`
+//!    other than `OK`: stop with the service's reason.
+//! 5. `adPlacements` not empty: stop before any SABR request (REQ-YT-028, until Y-ADS-PLAY).
+//! 6. Pick the formats ([`select_formats`]) and transform `n` in `serverAbrStreamingUrl`.
+//!
+//! The SABR loop (media plane) is [`crate::youtube_media`]. [`open`] joins both into an engine
+//! `Source`. Playback statistics ([`Stats`], sent by [`StatsReporter`]) follow `playbackTracking`
+//! with the engine's real position and state.
+//!
+//! The only client is the web client: no other client name exists in this module. Logs carry
+//! cookie names and count, token length and `ttl_s`; URLs go through
+//! [`crate::seek_index::url_for_log`]. `Debug` of every secret holder hides the values.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::time::Duration;
+
+use rand::Rng;
+use regex::Regex;
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+
+use crate::nfsource::{AudioSource, LicenseProvider, Source};
+use crate::playreport::Snapshot;
+use crate::seek_index::url_for_log;
+use crate::youtube_bg::{self, Cookie};
+use crate::youtube_jsc::{self, Solver};
+use crate::youtube_media::{SabrConfig, SabrMedia};
+use crate::youtube_sabr::{ClientInfo, FormatId};
+
+/// Text for `adPlacements` not empty (REQ-YT-028).
+pub const ADS_MSG: &str = "這部影片有廣告，播放器還不支援廣告";
+/// Text for a video without H.264 and AAC formats.
+pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
+/// Text for no cookie file.
+pub const NOT_LOGGED_IN_MSG: &str = "還沒登入 YouTube，先執行 omniplay login youtube";
+/// Text for a missing or failing helper.
+pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
+/// Text for protocol parse failures (decision 68 L5).
+pub const PROTOCOL_MSG: &str = youtube_jsc::ProtocolChanged::USER_MESSAGE;
+
+const ORIGIN: &str = "https://www.youtube.com";
+const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+/// Highest video height when the caller sets no limit.
+pub const DEFAULT_MAX_HEIGHT: u32 = 1080;
+/// The web client's numeric name for the `X-Youtube-Client-Name` header.
+const WEB_CLIENT_ID: &str = "1";
+/// Reported to the web client rule: the only `clientName` accepted in the helper's context.
+const WEB_CLIENT_NAME: &str = "WEB";
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The video id is not 11 characters of `A-Za-z0-9_-`.
+    BadVideoId,
+    /// No cookie file, or no cookie in it.
+    NotLoggedIn,
+    /// The helper could not run.
+    Helper(youtube_bg::Error),
+    /// An HTTP request failed. The text has a status code or an error kind, never a URL.
+    Http(String),
+    /// `playabilityStatus` is not `OK`. `reason` is the service's text for the user.
+    Playability { status: String, reason: String },
+    /// A field of a service response is missing or has the wrong type.
+    Protocol(&'static str),
+    /// The `n` transform or `base.js` parse failed.
+    Js(youtube_jsc::ProtocolChanged),
+    /// `adPlacements` is not empty (REQ-YT-028).
+    Ads,
+    /// No H.264 video or no AAC audio format.
+    NoFormat,
+    /// A cache file could not be written.
+    Cache(String),
+    /// The media connection could not start.
+    Media(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::BadVideoId => f.write_str("不是影片 id（11 個字元，只有英數字、- 與 _）"),
+            Error::NotLoggedIn => f.write_str(NOT_LOGGED_IN_MSG),
+            Error::Helper(youtube_bg::Error::Spawn(_)) => f.write_str(NO_HELPER_MSG),
+            Error::Helper(e) => write!(f, "YouTube 元件失敗：{e}"),
+            Error::Http(e) => write!(f, "YouTube 請求失敗：{e}"),
+            Error::Playability { status, reason } if reason.is_empty() => write!(f, "這部影片不能播放（{status}）"),
+            Error::Playability { reason, .. } => write!(f, "這部影片不能播放：{reason}"),
+            Error::Protocol(field) => write!(f, "{PROTOCOL_MSG}（{field}）"),
+            Error::Js(_) => f.write_str(PROTOCOL_MSG),
+            Error::Ads => f.write_str(ADS_MSG),
+            Error::NoFormat => f.write_str(NO_FORMAT_MSG),
+            Error::Cache(e) => write!(f, "無法寫入快取：{e}"),
+            Error::Media(e) => write!(f, "無法開始播放：{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<youtube_bg::Error> for Error {
+    fn from(e: youtube_bg::Error) -> Self {
+        Error::Helper(e)
+    }
+}
+
+impl From<youtube_jsc::ProtocolChanged> for Error {
+    fn from(e: youtube_jsc::ProtocolChanged) -> Self {
+        Error::Js(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP seam
+// ---------------------------------------------------------------------------
+
+/// One HTTP call. Tests replace it with a fake that records the requests.
+pub trait Http {
+    /// Returns the response body as text. A non-2xx status is an [`Error::Http`].
+    fn request(&self, method: &str, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<String, Error>;
+}
+
+/// The production implementation on `ureq`.
+pub struct UreqHttp {
+    agent: ureq::Agent,
+}
+
+impl UreqHttp {
+    pub fn new() -> Self {
+        UreqHttp {
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(10))
+                .timeout_read(Duration::from_secs(30))
+                .build(),
+        }
+    }
+}
+
+impl Default for UreqHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Http for UreqHttp {
+    fn request(&self, method: &str, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<String, Error> {
+        let mut req = self.agent.request(method, url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        let res = match body {
+            Some(b) => req.send_string(b),
+            None => req.call(),
+        };
+        let res = res.map_err(|e| Error::Http(crate::seek_index::http_error(e).to_string()))?;
+        res.into_string().map_err(|e| Error::Http(crate::seek_index::read_error(&e)))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Client identity
+// ---------------------------------------------------------------------------
+
+/// What every request needs: the engine's User-Agent, the cookie header and the helper's context.
+#[derive(Clone)]
+pub struct Client {
+    user_agent: String,
+    cookie_header: String,
+    sapisid: Option<String>,
+    context: Value,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Client {{ user_agent: <{} bytes>, cookie_header: <{} bytes>, context: <{}> }}", self.user_agent.len(), self.cookie_header.len(), self.context_kind())
+    }
+}
+
+impl Client {
+    pub fn new(user_agent: &str, cookies: &[Cookie], context: &Value) -> Result<Client, Error> {
+        let name = context.pointer("/client/clientName").and_then(Value::as_str);
+        if name != Some(WEB_CLIENT_NAME) {
+            return Err(Error::Protocol("INNERTUBE_CONTEXT.client.clientName"));
+        }
+        let find = |n: &str| cookies.iter().find(|c| c.name == n).map(|c| c.value.clone());
+        Ok(Client {
+            user_agent: user_agent.to_string(),
+            cookie_header: cookies.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; "),
+            sapisid: find("SAPISID").or_else(|| find("__Secure-3PAPISID")),
+            context: context.clone(),
+        })
+    }
+
+    fn context_kind(&self) -> &'static str {
+        if self.context.is_object() { "object" } else { "other" }
+    }
+
+    /// The engine's User-Agent: the only one this module sends (REQ-YT-020).
+    pub fn user_agent(&self) -> &str {
+        &self.user_agent
+    }
+
+    /// Headers for a request to `youtube.com`: identity, cookie, and (for innertube) the
+    /// `SAPISIDHASH` authorization the web client sends.
+    fn headers(&self, url: &str, innertube: bool, now_s: u64) -> Vec<(String, String)> {
+        let mut h = vec![("User-Agent".to_string(), self.user_agent.clone())];
+        if !is_youtube(url) {
+            return h;
+        }
+        if !self.cookie_header.is_empty() {
+            h.push(("Cookie".into(), self.cookie_header.clone()));
+        }
+        h.push(("Origin".into(), ORIGIN.into()));
+        if innertube {
+            h.push(("Content-Type".into(), "application/json".into()));
+            h.push(("X-Origin".into(), ORIGIN.into()));
+            h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
+            if let Some(v) = self.context.pointer("/client/clientVersion").and_then(Value::as_str) {
+                h.push(("X-Youtube-Client-Version".into(), v.into()));
+            }
+            if let Some(v) = self.context.pointer("/client/visitorData").and_then(Value::as_str) {
+                h.push(("X-Goog-Visitor-Id".into(), v.into()));
+            }
+            if let Some(s) = &self.sapisid {
+                h.push(("X-Goog-AuthUser".into(), "0".into()));
+                h.push(("Authorization".into(), sapisid_hash(s, now_s)));
+            }
+        }
+        h
+    }
+}
+
+fn is_youtube(url: &str) -> bool {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h == "www.youtube.com" || h == "youtube.com")).unwrap_or(false)
+}
+
+/// `SAPISIDHASH <ts>_<sha1("<ts> <SAPISID> <origin>")>`, the web client's authorization.
+fn sapisid_hash(sapisid: &str, now_s: u64) -> String {
+    let mut h = Sha1::new();
+    h.update(format!("{now_s} {sapisid} {ORIGIN}").as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("SAPISIDHASH {now_s}_{hex}")
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Cookies
+// ---------------------------------------------------------------------------
+
+/// Reads the cookie file written by `omniplay login youtube` (a `Cookie` header value).
+/// Missing file or no cookie: [`Error::NotLoggedIn`]. Values stay in memory only.
+pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
+    let text = std::fs::read_to_string(path).map_err(|_| Error::NotLoggedIn)?;
+    let cookies = parse_cookie_header(&text);
+    if cookies.is_empty() { Err(Error::NotLoggedIn) } else { Ok(cookies) }
+}
+
+/// `a=b; c=d` into cookies for `.youtube.com`.
+pub fn parse_cookie_header(header: &str) -> Vec<Cookie> {
+    header
+        .trim()
+        .split(';')
+        .filter_map(|p| p.split_once('='))
+        .map(|(n, v)| (n.trim(), v.trim()))
+        .filter(|(n, _)| !n.is_empty())
+        .map(|(n, v)| Cookie {
+            name: n.to_string(),
+            value: v.to_string(),
+            domain: ".youtube.com".into(),
+            path: "/".into(),
+            secure: true,
+            http_only: false,
+            expires: None,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Format selection
+// ---------------------------------------------------------------------------
+
+/// One chosen stream format. `last_modified` and `xtags` identify the format in SABR requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub itag: u32,
+    pub mime_type: String,
+    /// Full codec string, for example `avc1.640028` or `mp4a.40.2`.
+    pub codec: String,
+    /// Video only; 0 for audio.
+    pub height: u32,
+    pub bitrate: u64,
+    pub last_modified: Option<u64>,
+    pub xtags: Option<String>,
+}
+
+/// The pair for playback: H.264 video and AAC audio (the engine decodes only these).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub video: Selected,
+    pub audio: Selected,
+}
+
+/// MP4 `avc1` video up to `max_height` (highest one) and MP4 `mp4a.40.2` audio (highest bitrate,
+/// the default language track). No other codec is chosen: not VP9, AV1 or Opus. Without both
+/// kinds: [`Error::NoFormat`].
+pub fn select_formats(adaptive: &[Value], max_height: u32) -> Result<Selection, Error> {
+    let mut video: Option<Selected> = None;
+    let mut audio: Option<Selected> = None;
+    for f in adaptive {
+        let Some(s) = parse_format(f) else { continue };
+        if s.mime_type.starts_with("video/mp4") && s.codec.starts_with("avc1.") {
+            if s.height == 0 || s.height > max_height {
+                continue;
+            }
+            if video.as_ref().is_none_or(|b| (s.height, s.bitrate) > (b.height, b.bitrate)) {
+                video = Some(s);
+            }
+        } else if s.mime_type.starts_with("audio/mp4") && s.codec == "mp4a.40.2" {
+            // Dubbed tracks and DRC variants are not the default track.
+            if f.get("isDrc").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if f.pointer("/audioTrack/audioIsDefault").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            if audio.as_ref().is_none_or(|b| s.bitrate > b.bitrate) {
+                audio = Some(s);
+            }
+        }
+    }
+    match (video, audio) {
+        (Some(video), Some(audio)) => Ok(Selection { video, audio }),
+        _ => Err(Error::NoFormat),
+    }
+}
+
+static MIME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^([a-z]+/[a-z0-9]+)\s*;\s*codecs="([^",]+)"$"#).unwrap());
+
+fn parse_format(f: &Value) -> Option<Selected> {
+    let mime = f.get("mimeType")?.as_str()?;
+    let c = MIME_RE.captures(mime)?;
+    Some(Selected {
+        itag: u32::try_from(f.get("itag")?.as_u64()?).ok()?,
+        mime_type: c[1].to_string(),
+        codec: c[2].to_string(),
+        height: f.get("height").and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok()).unwrap_or(0),
+        bitrate: f.get("bitrate").and_then(Value::as_u64).unwrap_or(0),
+        last_modified: f.get("lastModified").and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64())),
+        xtags: f.get("xtags").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// player response
+// ---------------------------------------------------------------------------
+
+/// `playbackTracking` URLs. Both are optional: without them no statistics are sent.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Tracking {
+    pub playback_url: Option<String>,
+    pub watchtime_url: Option<String>,
+}
+
+impl fmt::Debug for Tracking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Tracking {{ playback: {}, watchtime: {} }}", self.playback_url.is_some(), self.watchtime_url.is_some())
+    }
+}
+
+/// What the `player` response gives.
+pub struct PlayerInfo {
+    pub selection: Selection,
+    /// `serverAbrStreamingUrl` before the `n` transform.
+    pub sabr_url: String,
+    pub tracking: Tracking,
+    /// `videoPlaybackUstreamerConfig`, decoded: SABR requests carry it unchanged.
+    pub ustreamer_config: Vec<u8>,
+    /// `videoDetails.lengthSeconds`; 0 when the response has none.
+    pub length_s: f64,
+}
+
+/// Bytes of a base64 text, URL-safe or standard alphabet, with or without padding.
+fn decode_b64(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use base64::alphabet::URL_SAFE;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose =
+        GeneralPurpose::new(&URL_SAFE, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true));
+    let t: String = text.chars().map(|c| match c {
+        '+' => '-',
+        '/' => '_',
+        c => c,
+    }).collect();
+    LENIENT.decode(t).ok().filter(|b| !b.is_empty())
+}
+
+/// Reads a `player` response: playability, ads, streaming data. Checks in this order, so an ad
+/// video stops before anything about streaming is read.
+pub fn parse_player(resp: &str, max_height: u32) -> Result<PlayerInfo, Error> {
+    let v: Value = serde_json::from_str(resp).map_err(|_| Error::Protocol("player response"))?;
+    let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).ok_or(Error::Protocol("playabilityStatus.status"))?;
+    if status != "OK" {
+        let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
+        return Err(Error::Playability { status: status.to_string(), reason: reason.to_string() });
+    }
+    match v.get("adPlacements") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(a)) if a.is_empty() => {}
+        Some(Value::Array(_)) => return Err(Error::Ads),
+        Some(_) => return Err(Error::Protocol("adPlacements")),
+    }
+    let sd = v.get("streamingData").filter(|s| s.is_object()).ok_or(Error::Protocol("streamingData"))?;
+    let sabr_url = sd.get("serverAbrStreamingUrl").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::Protocol("streamingData.serverAbrStreamingUrl"))?;
+    let formats = sd.get("adaptiveFormats").and_then(Value::as_array).ok_or(Error::Protocol("streamingData.adaptiveFormats"))?;
+    let selection = select_formats(formats, max_height)?;
+    let ustreamer_config = v
+        .pointer("/playerConfig/mediaCommonConfig/mediaUstreamerRequestConfig/videoPlaybackUstreamerConfig")
+        .and_then(Value::as_str)
+        .and_then(decode_b64)
+        .ok_or(Error::Protocol("videoPlaybackUstreamerConfig"))?;
+    let length_s = v
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(|l| l.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| l.as_f64()))
+        .filter(|l| l.is_finite() && *l > 0.0)
+        .unwrap_or(0.0);
+    let url_of = |p: &str| v.pointer(&format!("/playbackTracking/{p}/baseUrl")).and_then(Value::as_str).map(str::to_string);
+    Ok(PlayerInfo {
+        selection,
+        sabr_url: sabr_url.to_string(),
+        ustreamer_config,
+        length_s,
+        tracking: Tracking { playback_url: url_of("videostatsPlaybackUrl"), watchtime_url: url_of("videostatsWatchtimeUrl") },
+    })
+}
+
+/// The `player` request body (REQ-YT-027): the helper's context, the PO token in
+/// `serviceIntegrityDimensions.poToken`, and the `signatureTimestamp` of the loaded `base.js`.
+pub fn player_body(context: &Value, video_id: &str, po_token: &str, signature_timestamp: Option<u32>) -> Value {
+    let mut playback = json!({ "html5Preference": "HTML5_PREF_WANTS" });
+    if let Some(sts) = signature_timestamp {
+        playback["signatureTimestamp"] = json!(sts);
+    }
+    json!({
+        "context": context,
+        "videoId": video_id,
+        "playbackContext": { "contentPlaybackContext": playback },
+        "serviceIntegrityDimensions": { "poToken": po_token },
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// base.js and `n`
+// ---------------------------------------------------------------------------
+
+/// `base.js` of the page the engine loaded: the helper hands back `PLAYER_JS_URL` (a path, already
+/// checked by `youtube_bg`). Cached as `base-<id>.js` in `cache_dir`. The request carries the
+/// engine's User-Agent and no cookie. No other request finds the player version.
+fn load_base_js(http: &dyn Http, client: &Client, bg: &youtube_bg::PoTokens, cache_dir: &Path, log: fn(&str)) -> Result<String, Error> {
+    let ua = vec![("User-Agent".to_string(), client.user_agent.clone())];
+    let id = bg.player_id();
+    let url = format!("{ORIGIN}{}", bg.player_js_url);
+    let file = cache_dir.join(format!("base-{id}.js"));
+    if let Ok(src) = std::fs::read_to_string(&file) {
+        log(&format!("base.js player={id} cached len={}", src.len()));
+        return Ok(src);
+    }
+    let src = http.request("GET", &url, &ua, None)?;
+    log(&format!("base.js player={id} downloaded len={}", src.len()));
+    if let Err(e) = write_cache(cache_dir, &file, &src) {
+        // A cache failure does not stop playback.
+        log(&format!("base.js cache not written: {e}"));
+    }
+    Ok(src)
+}
+
+fn write_cache(dir: &Path, file: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).map_err(|e| format!("{:?}", e.kind()))?;
+    let tmp = dir.join(format!(".base-{}.tmp", std::process::id()));
+    let r = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&tmp, file));
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{:?}", e.kind()));
+    }
+    Ok(())
+}
+
+/// `url` with the value of its `n` query parameter replaced by `solve(old)`. Other parts of the
+/// URL stay byte for byte. A URL without `n` is returned as it is.
+pub fn transform_n(url: &str, solve: impl FnOnce(&str) -> Result<String, youtube_jsc::ProtocolChanged>) -> Result<String, Error> {
+    let Some(q) = url.find('?') else { return Ok(url.to_string()) };
+    let (head, query) = url.split_at(q + 1);
+    let (query, frag) = match query.find('#') {
+        Some(i) => query.split_at(i),
+        None => (query, ""),
+    };
+    let mut solve = Some(solve);
+    let mut out = Vec::new();
+    for pair in query.split('&') {
+        match pair.strip_prefix("n=") {
+            Some(raw) if solve.is_some() => {
+                let decoded: String = url::form_urlencoded::parse(format!("n={raw}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default();
+                let new = (solve.take().unwrap())(&decoded)?;
+                let enc: String = url::form_urlencoded::byte_serialize(new.as_bytes()).collect();
+                out.push(format!("n={enc}"));
+            }
+            _ => out.push(pair.to_string()),
+        }
+    }
+    Ok(format!("{head}{}{frag}", out.join("&")))
+}
+
+// ---------------------------------------------------------------------------
+// prepare
+// ---------------------------------------------------------------------------
+
+/// Everything the media plane (Y-PLAY-SABR) needs to start. `Debug` shows lengths only.
+pub struct Prepared {
+    pub video_id: String,
+    pub selection: Selection,
+    /// `serverAbrStreamingUrl` after the `n` transform.
+    pub sabr_url: String,
+    pub po_token: String,
+    pub ttl_s: u64,
+    pub tracking: Tracking,
+    pub client: Client,
+    /// `videoPlaybackUstreamerConfig`, decoded.
+    pub ustreamer_config: Vec<u8>,
+    /// Video length in seconds; 0 when not known.
+    pub length_s: f64,
+}
+
+impl fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Prepared {{ video_id: {:?}, selection: {:?}, sabr_url: {}, po_token: <{} bytes>, ttl_s: {}, tracking: {:?}, client: {:?}, ustreamer_config: <{} bytes>, length_s: {} }}",
+            self.video_id,
+            self.selection,
+            url_for_log(&self.sabr_url),
+            self.po_token.len(),
+            self.ttl_s,
+            self.tracking,
+            self.client,
+            self.ustreamer_config.len(),
+            self.length_s
+        )
+    }
+}
+
+/// How to run [`prepare`]. Tests give a fake helper, a fake `Http` and temporary paths.
+pub struct Config<'a> {
+    pub bg: youtube_bg::Config,
+    pub http: &'a dyn Http,
+    pub cookies_file: PathBuf,
+    pub cache_dir: PathBuf,
+    pub max_height: Option<u32>,
+    pub log: fn(&str),
+}
+
+/// Production paths: the helper next to the executable, `ureq`, the login cookie file and
+/// `<cache>/omniplay/youtube/`.
+pub fn default_cache_dir() -> PathBuf {
+    crate::platform::cache_home().join("omniplay").join("youtube")
+}
+
+pub fn log_stderr(line: &str) {
+    eprintln!("[youtube_play] {line}");
+}
+
+fn valid_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Runs steps 1 to 6 of the playback flow. No SABR request is sent here.
+pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
+    let log = cfg.log;
+    if !valid_video_id(video_id) {
+        return Err(Error::BadVideoId);
+    }
+    let cookies = load_cookies(&cfg.cookies_file)?;
+    let names: Vec<&str> = cookies.iter().map(|c| c.name.as_str()).collect();
+    log(&format!("cookies n={} names={names:?}", cookies.len()));
+
+    let bg = youtube_bg::fetch_with(&cfg.bg, &cookies, &[video_id])?;
+    let po_token = bg.token_for(video_id).ok_or(Error::Protocol("helper po_tokens"))?.to_string();
+    let client = Client::new(&bg.user_agent, &cookies, &bg.innertube_context)?;
+    drop(cookies);
+
+    let src = load_base_js(cfg.http, &client, &bg, &cfg.cache_dir, log)?;
+    let solver = Solver::from_base_js(&src)?;
+    let sts = Solver::signature_timestamp(&src);
+    drop(src);
+
+    let body = player_body(&bg.innertube_context, video_id, &po_token, sts).to_string();
+    let headers = client.headers(PLAYER_URL, true, now_s());
+    let resp = cfg.http.request("POST", PLAYER_URL, &headers, Some(&body))?;
+    log(&format!("player response len={}", resp.len()));
+    let info = parse_player(&resp, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT))?;
+    let (v, a) = (&info.selection.video, &info.selection.audio);
+    log(&format!("selected video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, a.itag, a.codec));
+
+    let sabr_url = transform_n(&info.sabr_url, |n| solver.n(n))?;
+    log(&format!("sabr url {}", url_for_log(&sabr_url)));
+    Ok(Prepared {
+        video_id: video_id.to_string(),
+        selection: info.selection,
+        sabr_url,
+        po_token,
+        ttl_s: bg.ttl_s,
+        tracking: info.tracking,
+        client,
+        ustreamer_config: info.ustreamer_config,
+        length_s: info.length_s,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Playback statistics
+// ---------------------------------------------------------------------------
+
+/// Player state in a watch-time report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayState {
+    Playing,
+    Paused,
+    Ended,
+}
+
+impl PlayState {
+    fn as_str(self) -> &'static str {
+        match self {
+            PlayState::Playing => "playing",
+            PlayState::Paused => "paused",
+            PlayState::Ended => "ended",
+        }
+    }
+}
+
+/// Seconds of playback before the first watch-time report.
+///
+/// No source in `docs/youtube/research*.md` gives the web client's report schedule. These two
+/// values are provisional (暫定，待觀察) [不確定] and must be checked against a qa observation of
+/// the web client (T-record); change them to the observed values then.
+pub const WATCHTIME_FIRST_S: f64 = 10.0;
+/// Seconds of playback between later watch-time reports (provisional, see above).
+pub const WATCHTIME_INTERVAL_S: f64 = 30.0;
+
+/// Playback statistics for one playback: the start ping and watch-time reports built from
+/// `playbackTracking` and the real position and state (spec section 3).
+pub struct Stats {
+    tracking: Tracking,
+    cpn: String,
+    reported_to: f64,
+}
+
+impl Stats {
+    pub fn new(tracking: Tracking) -> Stats {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut rng = rand::thread_rng();
+        let cpn = (0..16).map(|_| alphabet[rng.gen_range(0..alphabet.len())] as char).collect();
+        Stats { tracking, cpn, reported_to: 0.0 }
+    }
+
+    /// The client playback nonce of this playback.
+    pub fn cpn(&self) -> &str {
+        &self.cpn
+    }
+
+    /// URL of the start ping (position 0).
+    pub fn playback_url(&self) -> Option<String> {
+        add_params(self.tracking.playback_url.as_deref()?, &[("ver", "2".into()), ("cpn", self.cpn.clone()), ("cmt", "0".into())])
+    }
+
+    /// True when a watch-time report is due at media time `cmt` seconds.
+    pub fn watchtime_due(&self, cmt: f64) -> bool {
+        let next = if self.reported_to == 0.0 { WATCHTIME_FIRST_S } else { self.reported_to + WATCHTIME_INTERVAL_S };
+        cmt >= next
+    }
+
+    /// URL of the watch-time report from the last reported position to `cmt`, with the real
+    /// `state` and the video length `len_s`. The final report (`Ended`) has `final=1`.
+    pub fn watchtime_url(&mut self, cmt: f64, state: PlayState, len_s: f64) -> Option<String> {
+        let base = self.tracking.watchtime_url.as_deref()?;
+        let st = self.reported_to.min(cmt);
+        self.reported_to = cmt;
+        let mut p = vec![
+            ("ver", "2".to_string()),
+            ("cpn", self.cpn.clone()),
+            ("cmt", fmt_s(cmt)),
+            ("st", fmt_s(st)),
+            ("et", fmt_s(cmt)),
+            ("state", state.as_str().to_string()),
+            ("len", fmt_s(len_s)),
+        ];
+        if state == PlayState::Ended {
+            p.push(("final", "1".into()));
+        }
+        add_params(base, &p)
+    }
+}
+
+fn fmt_s(s: f64) -> String {
+    format!("{:.3}", s.max(0.0))
+}
+
+/// `base` with the query parameters in `params` set (an existing one with the same name is replaced).
+fn add_params(base: &str, params: &[(&str, String)]) -> Option<String> {
+    let mut u = url::Url::parse(base).ok()?;
+    let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| !params.iter().any(|(p, _)| p == k)).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    u.query_pairs_mut().clear().extend_pairs(keep.iter().map(|(k, v)| (k.as_str(), v.as_str()))).extend_pairs(params.iter().map(|(k, v)| (*k, v.as_str())));
+    Some(u.to_string())
+}
+
+/// Sends one statistics URL (a `GET`). A failure is logged and does not stop playback.
+pub fn send_stat(http: &dyn Http, client: &Client, url: &str, log: fn(&str)) {
+    let headers = client.headers(url, false, now_s());
+    match http.request("GET", url, &headers, None) {
+        Ok(_) => log(&format!("stats sent {}", url_for_log(url))),
+        Err(e) => log(&format!("stats failed {}: {e}", url_for_log(url))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Playback wiring (Y-PLAY-WIRE)
+// ---------------------------------------------------------------------------
+
+/// The license side of a YouTube `Source`: there is none. The engine plays the clear path
+/// (`path=clear`) only; a stream with an encryption signal in an init segment goes to the CDM
+/// path, which fails here (the service's protected path is not built; REQ-CLR-002).
+struct NoLicense;
+
+impl LicenseProvider for NoLicense {
+    fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!("這部影片有加密，播放器還不支援。"))
+    }
+    fn release(&mut self) -> bool {
+        true
+    }
+    fn clear_manifest(&self) -> bool {
+        true
+    }
+}
+
+fn format_id(s: &Selected) -> FormatId {
+    FormatId { itag: i32::try_from(s.itag).ok(), last_modified: s.last_modified, xtags: s.xtags.clone() }
+}
+
+/// What the SABR connection needs, from the prepared playback. The helper's context gives the
+/// `ClientInfo`; the PO token goes in as bytes (it is base64 text in the helper's output).
+pub fn sabr_config(p: &Prepared) -> Result<SabrConfig, Error> {
+    let c = |k: &str| p.client.context.pointer(&format!("/client/{k}")).and_then(Value::as_str).map(str::to_string);
+    let po_token = decode_b64(&p.po_token).ok_or(Error::Protocol("po_token"))?;
+    Ok(SabrConfig {
+        url: p.sabr_url.clone(),
+        ustreamer_config: p.ustreamer_config.clone(),
+        po_token: Some(po_token),
+        playback_cookie: None,
+        client: ClientInfo {
+            hl: c("hl"),
+            device_make: c("deviceMake"),
+            device_model: c("deviceModel"),
+            client_name: WEB_CLIENT_ID.parse().ok(),
+            client_version: c("clientVersion"),
+            os_name: c("osName"),
+            os_version: c("osVersion"),
+        },
+        video: format_id(&p.selection.video),
+        audio: format_id(&p.selection.audio),
+        headers: p.client.headers(&p.sabr_url, false, now_s()),
+    })
+}
+
+/// What the player needs to start: the engine source, and the sink of the playback statistics.
+pub struct Opened {
+    pub source: Source,
+    pub video: Selected,
+    pub audio: Selected,
+    pub reporter: Arc<StatsReporter>,
+}
+
+/// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
+/// before any SABR request (REQ-YT-028). `stats_http` sends the statistics requests on a
+/// thread of its own.
+pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>) -> Result<Opened, Error> {
+    let p = prepare(cfg, video_id)?;
+    let media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
+    let audio = vec![AudioSource { lang: "und".into(), name: "audio".into(), track: media.audio.clone() }];
+    let source = Source { name: "youtube".into(), video: media.video.clone(), video_alternates: Vec::new(), audio, pssh: Vec::new(), license: Box::new(NoLicense) };
+    let reporter = StatsReporter::start(Stats::new(p.tracking.clone()), p.length_s, stats_http, p.client.clone(), cfg.log);
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, reporter })
+}
+
+/// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
+/// the start ping at the first position, a watch-time report when one is due, and at once
+/// when the state changes (pause, resume), a seek happens, or playback ends. The position is
+/// the engine's own (`View::position`). Requests go out on a thread of its own, so a slow
+/// server never stops the player.
+pub struct StatsReporter {
+    state: Mutex<Reporting>,
+    tx: Mutex<Option<mpsc::Sender<String>>>,
+    done: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+struct Reporting {
+    stats: Stats,
+    len_s: f64,
+    started: bool,
+    finished: bool,
+    last: Option<(PlayState, u64)>,
+}
+
+/// How long `StatsReporter::finish` waits for the last requests.
+const FINISH_WAIT: Duration = Duration::from_secs(3);
+
+impl StatsReporter {
+    pub fn start(stats: Stats, len_s: f64, http: Arc<dyn Http + Send + Sync>, client: Client, log: fn(&str)) -> Arc<StatsReporter> {
+        let (tx, rx) = mpsc::channel::<String>();
+        let (done_tx, done_rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("yt-stats".into()).spawn(move || {
+            for url in rx {
+                send_stat(&*http, &client, &url, log);
+            }
+            let _ = done_tx.send(());
+        });
+        // No thread: the statistics are dropped, playback goes on.
+        let (tx, done) = if spawned.is_ok() { (Some(tx), Some(done_rx)) } else { (None, None) };
+        Arc::new(StatsReporter {
+            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None }),
+            tx: Mutex::new(tx),
+            done: Mutex::new(done),
+        })
+    }
+
+    /// The player state of one pass. No position yet (before the first frame): nothing.
+    pub fn observe(&self, s: Snapshot) {
+        let urls = self.urls(&s);
+        if urls.is_empty() {
+            return;
+        }
+        if let Some(tx) = &*self.tx.lock().unwrap_or_else(|e| e.into_inner()) {
+            for u in urls {
+                let _ = tx.send(u);
+            }
+        }
+    }
+
+    fn urls(&self, s: &Snapshot) -> Vec<String> {
+        let Some(pos) = s.position_s else { return Vec::new() };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.finished {
+            return Vec::new();
+        }
+        let state = if s.ended {
+            PlayState::Ended
+        } else if s.paused {
+            PlayState::Paused
+        } else {
+            PlayState::Playing
+        };
+        let mut out = Vec::new();
+        if !st.started {
+            st.started = true;
+            out.extend(st.stats.playback_url());
+        }
+        let changed = st.last != Some((state, s.seeks));
+        let first = st.last.is_none();
+        if (changed && !first) || st.stats.watchtime_due(pos) || state == PlayState::Ended {
+            let len = st.len_s;
+            out.extend(st.stats.watchtime_url(pos, state, len));
+        }
+        st.last = Some((state, s.seeks));
+        st.finished = state == PlayState::Ended;
+        out
+    }
+
+    /// Playback is over: send what is queued and wait for it, at most [`FINISH_WAIT`].
+    pub fn finish(&self) {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(done) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = done.recv_timeout(FINISH_WAIT);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    const FAKE_COOKIE: &str = "FAKEcookieVALUE-yplay-31d9";
+    const FAKE_SAPISID: &str = "FAKEsapisidVALUE-yplay-77ab";
+    const FAKE_TOKEN: &str = "FAKEpoTOKEN-bgproto-MnAbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    const FAKE_VISITOR: &str = "FAKEvisitorDATA-yplay-55e1";
+    const ID: &str = "dQw4w9WgXcQ";
+    /// `[1, 2, 3, 4]` as base64url.
+    const USTREAMER_B64: &str = "AQIDBA";
+    const BASE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/youtube/synthetic_a_base.js"));
+
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn capture(line: &str) {
+        LOG.lock().unwrap().push(line.to_string());
+    }
+
+    #[derive(Clone, Debug)]
+    struct Rec {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<String>,
+    }
+
+    /// Answers by URL part and records every request.
+    struct Fake {
+        player: String,
+        recs: Mutex<Vec<Rec>>,
+        base_js_downloads: Mutex<u32>,
+    }
+
+    impl Fake {
+        fn new(player: &str) -> Fake {
+            Fake { player: player.to_string(), recs: Mutex::new(Vec::new()), base_js_downloads: Mutex::new(0) }
+        }
+        fn recs(&self) -> Vec<Rec> {
+            self.recs.lock().unwrap().clone()
+        }
+    }
+
+    impl Http for Fake {
+        fn request(&self, method: &str, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<String, Error> {
+            self.recs.lock().unwrap().push(Rec { method: method.into(), url: url.into(), headers: headers.to_vec(), body: body.map(str::to_string) });
+            if url.ends_with("/base.js") {
+                *self.base_js_downloads.lock().unwrap() += 1;
+                Ok(BASE_JS.to_string())
+            } else if url.contains("/youtubei/v1/player") {
+                Ok(self.player.clone())
+            } else if url.contains("/api/stats/") {
+                Ok(String::new())
+            } else {
+                Err(Error::Http("HTTP 404".into()))
+            }
+        }
+    }
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/youtube")
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-yplay-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn fmt_json(itag: u32, mime: &str, h: u32, br: u64) -> Value {
+        json!({"itag": itag, "mimeType": mime, "height": h, "bitrate": br, "lastModified": "1766000000000000", "xtags": "x"})
+    }
+
+    fn avc(itag: u32, h: u32, br: u64) -> Value {
+        fmt_json(itag, "video/mp4; codecs=\"avc1.640028\"", h, br)
+    }
+    fn aac(itag: u32, br: u64) -> Value {
+        let mut v = fmt_json(itag, "audio/mp4; codecs=\"mp4a.40.2\"", 0, br);
+        v.as_object_mut().unwrap().remove("height");
+        v
+    }
+
+    fn player_json(status: &str, ads: Option<Value>, formats: Vec<Value>) -> String {
+        let mut v = json!({
+            "playabilityStatus": {"status": status, "reason": "請先登入"},
+            "streamingData": {
+                "serverAbrStreamingUrl": "https://rr1---sn-fake.googlevideo.com/videoplayback?sabr=1&n=ab%7Bc&sig=SECRETSIG&c=WEB",
+                "adaptiveFormats": formats,
+            },
+            "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {"videoPlaybackUstreamerConfig": USTREAMER_B64}}},
+            "videoDetails": {"lengthSeconds": "60"},
+            "playbackTracking": {
+                "videostatsPlaybackUrl": {"baseUrl": "https://www.youtube.com/api/stats/playback?docid=x&ei=y&cmt=99"},
+                "videostatsWatchtimeUrl": {"baseUrl": "https://www.youtube.com/api/stats/watchtime?docid=x&ei=y"},
+            },
+        });
+        if let Some(a) = ads {
+            v["adPlacements"] = a;
+        }
+        v.to_string()
+    }
+
+    fn good_formats() -> Vec<Value> {
+        vec![avc(137, 1080, 4_000_000), avc(136, 720, 2_000_000), avc(299, 1080, 6_000_000), avc(298, 1440, 9_000_000), aac(140, 130_000), aac(139, 48_000)]
+    }
+
+    struct Env {
+        dir: PathBuf,
+        cookies: PathBuf,
+        cache: PathBuf,
+    }
+
+    fn env(tag: &str) -> Env {
+        let dir = tmp(tag);
+        let cookies = dir.join("cookies");
+        std::fs::write(&cookies, format!("SID=abc; SAPISID={FAKE_SAPISID}; X={FAKE_COOKIE}")).unwrap();
+        Env { cache: dir.join("cache"), cookies, dir }
+    }
+
+    fn bg_cfg(mode: &str, rec: &Path) -> youtube_bg::Config {
+        youtube_bg::Config {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                fixtures().join("bgproto_fake_helper.sh").to_string_lossy().into_owned(),
+                mode.into(),
+                rec.to_string_lossy().into_owned(),
+                fixtures().to_string_lossy().into_owned(),
+            ],
+            timeout: Duration::from_secs(20),
+            kill_grace: Duration::from_secs(2),
+            log: capture,
+        }
+    }
+
+    fn cfg<'a>(e: &Env, http: &'a Fake, mode: &str) -> Config<'a> {
+        std::fs::create_dir_all(e.dir.join("rec")).unwrap();
+        Config { bg: bg_cfg(mode, &e.dir.join("rec")), http, cookies_file: e.cookies.clone(), cache_dir: e.cache.clone(), max_height: None, log: capture }
+    }
+
+    fn no_secret_in_log() {
+        let log = LOG.lock().unwrap();
+        for l in log.iter() {
+            for s in [FAKE_COOKIE, FAKE_SAPISID, FAKE_TOKEN, FAKE_VISITOR, "SECRETSIG"] {
+                assert!(!l.contains(s), "secret in log: {l}");
+            }
+        }
+    }
+
+    #[test]
+    fn selects_avc_up_to_1080_and_aac() {
+        let e = env("select");
+        let http = Fake::new(&player_json("OK", Some(json!([])), good_formats()));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        // 299 is the highest bitrate among the 1080 formats; 1440 is above the limit.
+        assert_eq!(p.selection.video.itag, 299);
+        assert_eq!(p.selection.video.height, 1080);
+        assert_eq!(p.selection.video.codec, "avc1.640028");
+        assert_eq!(p.selection.audio.itag, 140);
+        assert_eq!(p.selection.audio.codec, "mp4a.40.2");
+        assert_eq!(p.selection.video.last_modified, Some(1766000000000000));
+        assert_eq!(p.selection.video.xtags.as_deref(), Some("x"));
+        assert!(p.tracking.playback_url.is_some() && p.tracking.watchtime_url.is_some());
+        assert_eq!(p.ttl_s, 21600);
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn max_height_option_is_used() {
+        let sel = select_formats(&good_formats(), 720).unwrap();
+        assert_eq!(sel.video.itag, 136);
+        let sel = select_formats(&good_formats(), 2160).unwrap();
+        assert_eq!(sel.video.itag, 298);
+        assert_eq!(select_formats(&good_formats(), 360), Err(Error::NoFormat));
+    }
+
+    #[test]
+    fn same_user_agent_as_helper_on_every_request() {
+        let e = env("ua");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        let mut p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let mut stats = Stats::new(p.tracking.clone());
+        send_stat(&http, &p.client, &stats.playback_url().unwrap(), capture);
+        send_stat(&http, &p.client, &stats.watchtime_url(12.0, PlayState::Playing, 200.0).unwrap(), capture);
+        let want = youtube_bg::user_agent_with(&bg_cfg("ok", &e.dir.join("rec"))).unwrap();
+        let recs = http.recs();
+        // base.js, player, 2 stats.
+        assert_eq!(recs.len(), 4, "{:?}", recs.iter().map(|r| &r.url).collect::<Vec<_>>());
+        for r in &recs {
+            let ua: Vec<&str> = r.headers.iter().filter(|(k, _)| k == "User-Agent").map(|(_, v)| v.as_str()).collect();
+            assert_eq!(ua, [want.as_str()], "{}", r.url);
+        }
+        assert!(want.contains("Linux") && want.contains("Safari") && !want.contains("Chrome"));
+        assert_eq!(p.client.user_agent(), want);
+        p.po_token.clear();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn player_request_has_context_token_and_web_identity() {
+        let e = env("req");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let recs = http.recs();
+        let r = recs.iter().find(|r| r.url.contains("/youtubei/v1/player")).unwrap();
+        assert_eq!(r.method, "POST");
+        let body: Value = serde_json::from_str(r.body.as_deref().unwrap()).unwrap();
+        let fake: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("bgproto_ok.json")).unwrap()).unwrap();
+        assert_eq!(body["context"], fake["innertube_context"]);
+        assert_eq!(body["serviceIntegrityDimensions"]["poToken"], FAKE_TOKEN);
+        assert_eq!(body["videoId"], ID);
+        assert_eq!(body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"], 20114);
+        let h = |k: &str| r.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(h("X-Youtube-Client-Name").as_deref(), Some("1"));
+        assert_eq!(h("X-Youtube-Client-Version").as_deref(), Some("2.20261215.00.00"));
+        assert!(h("Authorization").unwrap().starts_with("SAPISIDHASH "));
+        assert!(h("Cookie").unwrap().contains("SAPISID="));
+        // The base.js request carries no cookie.
+        for r in recs.iter().filter(|r| !r.url.contains("/youtubei/")) {
+            assert!(!r.headers.iter().any(|(k, _)| k == "Cookie" || k == "Authorization"), "{}", r.url);
+        }
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn ads_stop_before_any_sabr_request() {
+        for ads in [json!([{"adPlacementRenderer": {}}]), json!([{}, {}])] {
+            let e = env("ads");
+            let http = Fake::new(&player_json("OK", Some(ads), good_formats()));
+            let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
+            assert_eq!(err, Error::Ads);
+            assert_eq!(err.to_string(), ADS_MSG);
+            assert!(http.recs().iter().all(|r| !r.url.contains("googlevideo.com")), "SABR request sent");
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+        // Empty list and missing field are no ads.
+        assert!(parse_player(&player_json("OK", Some(json!([])), good_formats()), 1080).is_ok());
+        assert!(parse_player(&player_json("OK", None, good_formats()), 1080).is_ok());
+        assert_eq!(parse_player(&player_json("OK", Some(json!("x")), good_formats()), 1080).err(), Some(Error::Protocol("adPlacements")));
+    }
+
+    #[test]
+    fn vp9_and_opus_only_is_not_supported() {
+        let e = env("novp9");
+        let fmts = vec![
+            fmt_json(248, "video/webm; codecs=\"vp9\"", 1080, 3_000_000),
+            fmt_json(399, "video/mp4; codecs=\"av01.0.08M.08\"", 1080, 2_000_000),
+            fmt_json(251, "audio/webm; codecs=\"opus\"", 0, 130_000),
+        ];
+        let http = Fake::new(&player_json("OK", None, fmts));
+        let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
+        assert_eq!(err, Error::NoFormat);
+        assert_eq!(err.to_string(), "這部影片沒有播放器支援的格式");
+        // H.264 without AAC is no pair either.
+        assert_eq!(select_formats(&[avc(137, 1080, 1)], 1080), Err(Error::NoFormat));
+        assert_eq!(select_formats(&[aac(140, 1)], 1080), Err(Error::NoFormat));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn login_required_shows_reason_and_stops() {
+        let e = env("login");
+        let http = Fake::new(&player_json("LOGIN_REQUIRED", None, vec![]));
+        let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
+        assert_eq!(err, Error::Playability { status: "LOGIN_REQUIRED".into(), reason: "請先登入".into() });
+        assert!(err.to_string().contains("請先登入"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn n_is_transformed_and_the_rest_of_the_url_is_kept() {
+        let e = env("n");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        assert_eq!(p.sabr_url, "https://rr1---sn-fake.googlevideo.com/videoplayback?sabr=1&n=Z3cba&sig=SECRETSIG&c=WEB");
+        // No n: unchanged. Solver error: ProtocolChanged text.
+        assert_eq!(transform_n("https://h/p?a=1", |_| panic!("not called")).unwrap(), "https://h/p?a=1");
+        assert_eq!(transform_n("https://h/p", |_| panic!("not called")).unwrap(), "https://h/p");
+        let limits = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/youtube/synthetic_limits_base.js"));
+        let s = Solver::from_base_js(limits).unwrap();
+        let err = transform_n("https://h/p?n=loop", |n| s.n(n)).unwrap_err();
+        assert_eq!(err.to_string(), "服務協定改變");
+        assert!(LOG.lock().unwrap().iter().all(|l| !l.contains("SECRETSIG")));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn base_js_is_cached_outside_the_repo() {
+        let e = env("cache");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        // Second run reads the cache file.
+        assert_eq!(*http.base_js_downloads.lock().unwrap(), 1);
+        assert!(e.cache.join("base-6a2b8527.js").exists());
+        assert!(!Path::new(env!("CARGO_MANIFEST_DIR")).join("base-6a2b8527.js").exists());
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn helper_gets_cookies_and_ids_only() {
+        let e = env("helper");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let stdin: Value = serde_json::from_str(&std::fs::read_to_string(e.dir.join("rec/stdin")).unwrap()).unwrap();
+        assert_eq!(stdin.as_object().unwrap().keys().collect::<Vec<_>>(), ["content_bindings", "cookies"]);
+        let argv = std::fs::read_to_string(e.dir.join("rec/argv")).unwrap();
+        assert!(!argv.contains(FAKE_COOKIE) && !argv.contains(FAKE_SAPISID));
+        // Log: start and end of the helper, token length, cookie names and count.
+        let log = LOG.lock().unwrap();
+        assert!(log.iter().any(|l| l.contains("start /bin/sh")));
+        assert!(log.iter().any(|l| l.contains("helper ended")));
+        assert!(log.iter().any(|l| l.contains(&format!("lens=[{}]", FAKE_TOKEN.len()))));
+        assert!(log.iter().any(|l| l.contains("cookies n=3") && l.contains("SAPISID")));
+        drop(log);
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn helper_failure_sends_no_youtube_request() {
+        let e = env("hfail");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        let err = prepare(&cfg(&e, &http, "error"), ID).unwrap_err();
+        assert!(matches!(err, Error::Helper(youtube_bg::Error::Helper(_))));
+        assert!(http.recs().is_empty());
+        let mut c = cfg(&e, &http, "ok");
+        c.bg.program = PathBuf::from("/nonexistent/omniplay-ytbg");
+        let err = prepare(&c, ID).unwrap_err();
+        assert_eq!(err.to_string(), NO_HELPER_MSG);
+        assert!(http.recs().is_empty());
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn no_cookie_stops_without_a_request() {
+        let e = env("nocookie");
+        let http = Fake::new("");
+        let mut c = cfg(&e, &http, "ok");
+        c.cookies_file = e.dir.join("missing");
+        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
+        std::fs::write(e.dir.join("empty"), "  \n").unwrap();
+        c.cookies_file = e.dir.join("empty");
+        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
+        assert!(http.recs().is_empty());
+        assert_eq!(prepare(&cfg(&e, &http, "ok"), "bad id!").err(), Some(Error::BadVideoId));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn broken_responses_name_the_field() {
+        assert_eq!(parse_player("{", 1080).err(), Some(Error::Protocol("player response")));
+        assert_eq!(parse_player("{}", 1080).err(), Some(Error::Protocol("playabilityStatus.status")));
+        assert_eq!(parse_player(r#"{"playabilityStatus":{"status":"OK"}}"#, 1080).err(), Some(Error::Protocol("streamingData")));
+        assert_eq!(
+            parse_player(r#"{"playabilityStatus":{"status":"OK"},"streamingData":{}}"#, 1080).err(),
+            Some(Error::Protocol("streamingData.serverAbrStreamingUrl"))
+        );
+        assert_eq!(
+            parse_player(r#"{"playabilityStatus":{"status":"OK"},"streamingData":{"serverAbrStreamingUrl":"u"}}"#, 1080).err(),
+            Some(Error::Protocol("streamingData.adaptiveFormats"))
+        );
+        assert_eq!(Error::Protocol("x").to_string(), "服務協定改變（x）");
+    }
+
+    #[test]
+    fn non_web_client_context_is_refused() {
+        for name in ["ANDROID", "IOS", "TVHTML5", ""] {
+            let ctx = json!({"client": {"clientName": name}});
+            assert_eq!(Client::new("ua", &[], &ctx).err(), Some(Error::Protocol("INNERTUBE_CONTEXT.client.clientName")));
+        }
+    }
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let cookies = parse_cookie_header(&format!("SAPISID={FAKE_SAPISID}; X={FAKE_COOKIE}"));
+        let ctx = json!({"client": {"clientName": "WEB", "visitorData": FAKE_VISITOR}});
+        let client = Client::new("UA", &cookies, &ctx).unwrap();
+        let p = Prepared {
+            video_id: ID.into(),
+            selection: select_formats(&good_formats(), 1080).unwrap(),
+            sabr_url: "https://h/videoplayback?sig=SECRETSIG&n=x".into(),
+            po_token: FAKE_TOKEN.into(),
+            ttl_s: 1,
+            tracking: Tracking { playback_url: Some("https://www.youtube.com/api/stats/playback?ei=SECRETSIG".into()), watchtime_url: None },
+            client: client.clone(),
+            ustreamer_config: vec![9; 7],
+            length_s: 60.0,
+        };
+        let all = format!("{p:?} {client:?} {cookies:?}");
+        for s in [FAKE_COOKIE, FAKE_SAPISID, FAKE_TOKEN, FAKE_VISITOR, "SECRETSIG"] {
+            assert!(!all.contains(s), "{s} in Debug");
+        }
+        assert!(all.contains("SAPISID"));
+    }
+
+    #[test]
+    fn stats_follow_tracking_and_real_state() {
+        let t = Tracking {
+            playback_url: Some("https://www.youtube.com/api/stats/playback?docid=x&ei=y&cmt=99".into()),
+            watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x&ei=y".into()),
+        };
+        let mut s = Stats::new(t);
+        assert_eq!(s.cpn().len(), 16);
+        let q = |u: &str| -> std::collections::HashMap<String, String> { url::Url::parse(u).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect() };
+        let p = q(&s.playback_url().unwrap());
+        assert_eq!((p["cmt"].as_str(), p["ver"].as_str(), p["docid"].as_str(), p["cpn"].as_str()), ("0", "2", "x", s.cpn()));
+        assert!(!s.watchtime_due(5.0));
+        assert!(s.watchtime_due(WATCHTIME_FIRST_S));
+        let w = q(&s.watchtime_url(10.4, PlayState::Playing, 213.0).unwrap());
+        assert_eq!((w["st"].as_str(), w["et"].as_str(), w["cmt"].as_str(), w["state"].as_str()), ("0.000", "10.400", "10.400", "playing"));
+        assert!(!w.contains_key("final"));
+        assert!(!s.watchtime_due(10.4 + WATCHTIME_INTERVAL_S - 1.0));
+        assert!(s.watchtime_due(10.4 + WATCHTIME_INTERVAL_S));
+        let w = q(&s.watchtime_url(20.0, PlayState::Paused, 213.0).unwrap());
+        assert_eq!((w["st"].as_str(), w["et"].as_str(), w["state"].as_str()), ("10.400", "20.000", "paused"));
+        let w = q(&s.watchtime_url(213.0, PlayState::Ended, 213.0).unwrap());
+        assert_eq!((w["state"].as_str(), w["final"].as_str(), w["len"].as_str()), ("ended", "1", "213.000"));
+        // No tracking URLs: nothing to send.
+        let mut none = Stats::new(Tracking::default());
+        assert!(none.playback_url().is_none() && none.watchtime_url(1.0, PlayState::Playing, 2.0).is_none());
+    }
+
+    #[test]
+    fn sapisid_hash_matches_the_known_formula() {
+        // sha1("1700000000 abc https://www.youtube.com")
+        let mut h = Sha1::new();
+        h.update(b"1700000000 abc https://www.youtube.com");
+        let want: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sapisid_hash("abc", 1_700_000_000), format!("SAPISIDHASH 1700000000_{want}"));
+    }
+
+    #[test]
+    fn cookie_header_parse() {
+        let c = parse_cookie_header("A=1; B=x=y ;; =z; C=");
+        assert_eq!(c.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect::<Vec<_>>(), [("A", "1"), ("B", "x=y"), ("C", "")]);
+        assert!(c.iter().all(|c| c.domain == ".youtube.com" && c.secure));
+    }
+
+    #[test]
+    fn base_js_url_comes_from_the_helper_and_no_iframe_api_request() {
+        let e = env("pjs");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let recs = http.recs();
+        let js = recs.iter().find(|r| r.url.ends_with("/base.js")).unwrap();
+        assert_eq!(js.url, "https://www.youtube.com/s/player/6a2b8527/player_ias.vflset/en_US/base.js");
+        assert!(recs.iter().all(|r| !r.url.contains("iframe_api")));
+        assert!(e.cache.join("base-6a2b8527.js").exists());
+        let _ = std::fs::remove_dir_all(&e.dir);
+        let _ = Instant::now();
+    }
+
+    /// REQ-YT-020: no other client name and no fixed User-Agent string in the source.
+    #[test]
+    fn source_has_no_other_client_or_fixed_user_agent() {
+        let src = include_str!("youtube_play.rs");
+        let code = src.split("#[cfg(all(test, unix))]").next().unwrap();
+        for bad in ["ANDROID", "IOS", "TVHTML5", "Mozilla/", "Chrome/"] {
+            let hits = code.lines().filter(|l| !l.trim_start().starts_with("//")).filter(|l| l.contains(bad)).count();
+            // The only mention is the refusal list in the test above, which is in the test part.
+            assert_eq!(hits, 0, "{bad}");
+        }
+    }
+
+    // ---- Y-PLAY-WIRE ----
+
+    #[test]
+    fn player_response_gives_ustreamer_config_and_length() {
+        let info = parse_player(&player_json("OK", None, good_formats()), 1080).unwrap();
+        assert_eq!(info.ustreamer_config, [1, 2, 3, 4]);
+        assert_eq!(info.length_s, 60.0);
+        // Standard alphabet and padding give the same bytes.
+        assert_eq!(decode_b64("AQIDBA=="), Some(vec![1, 2, 3, 4]));
+        assert_eq!(decode_b64("+/8"), Some(vec![0xfb, 0xff]));
+        let mut v: Value = serde_json::from_str(&player_json("OK", None, good_formats())).unwrap();
+        v["playerConfig"] = json!({});
+        assert_eq!(parse_player(&v.to_string(), 1080).err(), Some(Error::Protocol("videoPlaybackUstreamerConfig")));
+    }
+
+    #[test]
+    fn sabr_config_comes_from_the_prepared_playback() {
+        let e = env("sabrcfg");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let c = sabr_config(&p).unwrap();
+        assert_eq!(c.ustreamer_config, [1, 2, 3, 4]);
+        assert_eq!((c.video.itag, c.audio.itag), (Some(299), Some(140)));
+        assert_eq!(c.video.last_modified, Some(1766000000000000));
+        assert_eq!(c.client.client_name, Some(1));
+        assert_eq!(c.client.client_version.as_deref(), Some("2.20261215.00.00"));
+        assert_eq!(c.client.os_name.as_deref(), Some("X11"));
+        assert_eq!(c.client.hl.as_deref(), Some("en"));
+        assert!(c.po_token.as_ref().is_some_and(|t| !t.is_empty() && t.len() < FAKE_TOKEN.len()));
+        // The media host is not youtube.com: only the User-Agent goes along, no cookie.
+        assert_eq!(c.headers.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(), ["User-Agent"]);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    fn snap(pos: Option<f64>, paused: bool, ended: bool, seeks: u64) -> Snapshot {
+        Snapshot { position_s: pos, paused, ended, audio_track: 0, seeks }
+    }
+
+    fn param(url: &str, name: &str) -> Option<String> {
+        url::Url::parse(url).unwrap().query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+    }
+
+    fn stat_urls(http: &Fake) -> Vec<String> {
+        http.recs().into_iter().filter(|r| r.url.contains("/api/stats/")).map(|r| r.url).collect()
+    }
+
+    /// The start ping at the first position, a report when one is due and at each change of
+    /// state or seek, the final one at the end, nothing after it.
+    #[test]
+    fn reporter_follows_position_state_seek_and_end() {
+        let e = env("reporter");
+        let http = Arc::new(Fake::new(&player_json("OK", None, good_formats())));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let rep = StatsReporter::start(Stats::new(p.tracking.clone()), 60.0, http.clone(), p.client.clone(), capture);
+        rep.observe(snap(None, false, false, 0));
+        rep.observe(snap(Some(0.5), false, false, 0));
+        rep.observe(snap(Some(5.0), false, false, 0));
+        rep.observe(snap(Some(10.25), false, false, 0));
+        rep.observe(snap(Some(12.0), false, false, 0));
+        rep.observe(snap(Some(12.5), true, false, 0));
+        rep.observe(snap(Some(12.5), true, false, 0));
+        rep.observe(snap(Some(40.0), false, false, 1));
+        rep.observe(snap(Some(60.0), false, true, 1));
+        rep.observe(snap(Some(60.0), false, true, 1));
+        rep.finish();
+        let urls = stat_urls(&http);
+        let kinds: Vec<(&str, Option<String>, Option<String>)> = urls
+            .iter()
+            .map(|u| (if u.contains("/playback?") { "start" } else { "watch" }, param(u, "cmt"), param(u, "state")))
+            .collect();
+        let s = |a: &str| Some(a.to_string());
+        assert_eq!(
+            kinds,
+            [
+                ("start", s("0"), None),
+                ("watch", s("10.250"), s("playing")),
+                ("watch", s("12.500"), s("paused")),
+                ("watch", s("40.000"), s("playing")),
+                ("watch", s("60.000"), s("ended")),
+            ],
+            "{urls:?}"
+        );
+        assert_eq!(param(&urls[4], "final").as_deref(), Some("1"));
+        assert!(urls.iter().all(|u| param(u, "len").is_none_or(|l| l == "60.000")));
+        assert_eq!(param(&urls[1], "cpn"), param(&urls[0], "cpn"));
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// An ad video stops after the `player` request: no SABR request, no engine source.
+    #[test]
+    fn ad_video_sends_no_sabr_request() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        let e = env("ads");
+        let (url, seen) = serve(Sabr::default());
+        let mut v: Value = serde_json::from_str(&player_json("OK", Some(json!([{"adPlacementRenderer": {}}])), good_formats())).unwrap();
+        v["streamingData"]["serverAbrStreamingUrl"] = json!(url);
+        let http = Arc::new(Fake::new(&v.to_string()));
+        let err = open(&cfg(&e, &http, "ok"), ID, http.clone()).err();
+        assert_eq!(err, Some(Error::Ads));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(seen.lock().unwrap().is_empty(), "a SABR request was sent");
+        assert!(stat_urls(&http).is_empty());
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// From the entry (`open`: fake helper, fake `player` response, fake SABR server over the clear
+    /// Angel One files) through the engine to the first frame. The statistics carry the engine's
+    /// own position: after a seek and after a pause, the request's `cmt` is `View::position`.
+    /// Needs the network for the test files.
+    #[test]
+    fn open_plays_to_the_first_frame_and_reports_the_engine_position() {
+        use crate::engine::{Engine, Options};
+        use crate::youtube_media::tests::{Data, Fake as Sabr, load_file, serve};
+        let base = crate::trailer::CLEAR_BASE;
+        let ((vi, vs), (ai, asg)) = (load_file(&format!("{base}video_576p_1.5M_h264.mp4")), load_file(&format!("{base}audio_en_2c_128k_aac.mp4")));
+        let (url, seen) = serve(Sabr { per_response: 2, data: Some(Arc::new(Data { init: [vi, ai], segs: [vs, asg] })), ..Sabr::default() });
+        let e = env("play");
+        let formats = vec![avc(137, 576, 1_500_000), aac(140, 128_000)];
+        let mut v: Value = serde_json::from_str(&player_json("OK", None, formats)).unwrap();
+        v["streamingData"]["serverAbrStreamingUrl"] = json!(url);
+        let http = Arc::new(Fake::new(&v.to_string()));
+        let opened = open(&cfg(&e, &http, "ok"), ID, http.clone()).unwrap();
+        assert_eq!((opened.video.itag, opened.audio.itag), (137, 140));
+        let content = opened.source;
+        let (engine, mut view) = Engine::start(Options { limit_secs: f64::INFINITY, no_audio: true, inject_decode_err: Vec::new(), content }).unwrap();
+        let t0 = Instant::now();
+        let mut stage = 0;
+        let mut at = Vec::new();
+        let rep = opened.reporter.clone();
+        let observe = |view: &crate::engine::View, rep: &StatsReporter, seeks: u64| {
+            let pos = view.position();
+            rep.observe(snap(pos, view.is_paused(), view.ended(), seeks));
+            pos
+        };
+        while t0.elapsed() < Duration::from_secs(90) {
+            let tick = view.tick();
+            let Some(wait) = tick.wait else { break };
+            match (stage, view.position()) {
+                // First frame shown.
+                (0, Some(_)) => {
+                    at.push(observe(&view, &rep, 0).unwrap());
+                    view.seek(30.0);
+                    stage = 1;
+                }
+                (1, Some(p)) if p >= 30.0 => {
+                    at.push(observe(&view, &rep, 1).unwrap());
+                    view.pause(true);
+                    stage = 2;
+                }
+                (2, Some(_)) if view.is_paused() => {
+                    at.push(observe(&view, &rep, 1).unwrap());
+                    stage = 3;
+                }
+                _ => {}
+            }
+            if stage == 3 {
+                break;
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(40)));
+        }
+        let report = engine.finish();
+        rep.finish();
+        assert_eq!(report.error, None);
+        assert_eq!(stage, 3, "positions {at:?}");
+        let urls = stat_urls(&http);
+        assert_eq!(urls.len(), 3, "{urls:?}");
+        assert!(urls[0].contains("/playback?"));
+        assert_eq!(param(&urls[1], "cmt"), Some(format!("{:.3}", at[1])));
+        assert_eq!(param(&urls[1], "state").as_deref(), Some("playing"));
+        assert_eq!(param(&urls[2], "cmt"), Some(format!("{:.3}", at[2])));
+        assert_eq!(param(&urls[2], "state").as_deref(), Some("paused"));
+        assert!(at[1] >= 30.0, "{at:?}");
+        assert!(!seen.lock().unwrap().is_empty());
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+}

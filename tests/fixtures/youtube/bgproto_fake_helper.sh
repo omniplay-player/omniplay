@@ -8,6 +8,15 @@ fix=$3
 printf '%s\n' "$0" "$@" > "$rec/argv"
 env > "$rec/env"
 echo $$ > "$rec/pid"
+if [ "$4" = "--user-agent" ]; then
+  # --user-agent mode: no stdin, plain text line.
+  case $mode in
+    ok) echo 'FakeEngine/1.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15' ;;
+    silent) ;;
+    *) exit 3 ;;
+  esac
+  exit 0
+fi
 IFS= read -r line
 printf '%s\n' "$line" > "$rec/stdin"
 echo "fake helper: mode=$mode" >&2

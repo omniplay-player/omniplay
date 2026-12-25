@@ -81,7 +81,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-359 | X1-WIN-NF-AUDIO（合併 main，第 81 列） | #640 | #643 | 已合併 main（head 5c15caf3，MERGEABLE）；語意合併，lead 看過方向正確，審查重點 r643.md 已交 platform；重審走 rereview.py | 44cf08bf-855b-4ec6-9957-416f8c5a0e2a |
 | 本機 | （已關） | design-360 | UX-DETAIL-DSN（CI 修正，第 82 列） | #686 | #697 | CI 修正已推（head a741e089，MERGEABLE），等 CI 與 platform 審查；PASS 後照 browse.rs 鏈順序合併 | 6ec9e1f2-b668-49c4-bd22-1d598bc78e39 |
 | 本機 | （已關） | swe-361 | X1-WIN-NF-SUBS | #747 | #754 | 已開 PR（head 5dcb76fc，msl.rs WINDOWS_PROFILES 加 webvtt-lssdh-ios8），高風險，待 lead 審查重點；實機 REQ-XPL-034 (6) 等 home 恢復；#643 若再更新要先 merge | ad2e2a26-62e1-415a-8405-3e2794300d08 |
-| 本機 | w1A:p11V | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | — | 開發中（py，急；基底 origin/main） | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
+| 本機 | （已關） | swe-362 | DEF-WATCHDOG-HERDR-SOCK | #755 | #756 | 已開 PR（head ce36b6b6），待 platform 審查；合併後 platform-merge 做 daemon-reload 與失敗通知測試 | c0fd34f9-19f5-4d9c-ac05-8b385633bfaf |
 | 本機 | w1A:p11W | swe-363 | Y-ADS-PLAY | #737 | — | 開發中（基底 origin/main；高風險，PR 開了 lead 寫審查重點） | 4ce7135c-77d5-42cb-a365-cee2a5f0a8f2 |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |

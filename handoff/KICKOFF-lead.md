@@ -3837,3 +3837,12 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 6. 處理 part 46（重新取 `player`）先不做。正常的請求不會收到 part 46。
 7. #854 結案：由 #884 取代，判 Done，不再 Redo。
 8. #886 已合併（68f3c018），#899 不用再等它。作者合併 main 後，PR 照一般流程審查。#869 照舊 `merge:hold`，等 qa 看到廣告的分段。
+
+**決定 225：用 TLA+ 寫工作流、廣告、播放器的規格（2026-12-26，使用者要求，peer 轉達）**
+
+1. 任務依序是：FORMAL-WORKFLOW、TD-LOWLOAD-LOAD-FIRST、FORMAL-ADS、FORMAL-PLAYER、TD-CI-TLC。都是 py 任務，不佔 cargo 名額。
+2. 廣告實作仍是第 1 優先。FORMAL-ADS 排在 #874 與 #869 合併之後。
+3. 規格放 `docs/formal/`，每份附說明：對應的 REQ、抽象掉什麼、action 對應的函式。
+4. CI 只在 linux job 跑 TLC，`tla2tools.jar` 固定版本並比對 sha256，每份限時 5 分鐘。
+5. 已查 `tools/lowload.sh`：它先拿 nfperf.lock 再等負載，所以 2026-12-25 的 regress 一直排隊。修法先在模型驗過再改。
+6. 任務內容：`wt/lead-build/formal-tla.md`。

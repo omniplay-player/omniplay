@@ -362,3 +362,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm：第 140 列 #859 派 swe-415（cargo）。
 2026-12-25 pm：TD-LOGIN-LASTOK 與 -YT qa PASS（dba043b7），判 Done。Y-PROGRESSIVE-LOAD 分 2 個 design 任務：第 141 列 GRID #860、第 142 列 WATCH #861，#859 開 PR 後 ready。REQ 定案（sa d4b73ef1、97073a59）。
 2026-12-25 pm（lead `y-scroll-parity.md`，使用者需求）：新增第 143 列 Y-SCROLL-PARITY（design），排在第 141、142 列之後。等 sa 的 REQ 再開 issue。
+2026-12-25 pm：補單檢查：cargo 名額已滿；py 沒有任務（lead 決定不補，`pm-obs5-810.md`）。第 141、142 列等 #859 開 PR。

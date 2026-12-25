@@ -10,7 +10,8 @@
 |---|---|---|---|
 | Netflix | `~/.config/omniplay/netflix/`（舊路徑 `~/.config/nfplay/`） | omniplay 播放與瀏覽 | 長期保留 |
 | YouTube | `~/.cache/omniplay/yt-test/webkit/`（MiniBrowser，WebKitGTK 4.1） | R-youtube-free 的 T1 | 保留到 R-youtube-free 的重測做完，之後由 lead 刪除 |
-| YouTube | `~/.cache/omniplay/yt-test/chrome/`（Chrome） | R-youtube-free 的 T5～T7 | 同上 |
+| YouTube | `~/.cache/omniplay/yt-test/chrome/`（Chrome） | R-youtube-free 的 T5～T7；YouTube 的 T1～T6 觀察與 U2 取 cookie（決定 197） | 保留到 Y-ADS-PLAY 的實測做完，之後由 lead 刪除 |
+| YouTube | `~/.config/omniplay/youtube/`（omniplay 的 cookie，`omniplay login youtube`） | omniplay 的 YouTube 播放與選片 | 長期保留 |
 | Netflix 網頁版 | `~/.cache/omniplay/nf-web/chrome/`（Chrome，CDP `127.0.0.1:9336`，啟動時加 `--disable-extensions`） | UX-FLOW 的網頁版觀察（lead 決定 73） | 保留到 UX-FLOW 的觀察做完，之後由 lead 刪除 |
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
 
@@ -46,7 +47,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Disney+ | qa（`w1A:p8`） | DEF-DSN-EPNUM 驗收 2、3（`browse`，不播放），之後 O-AUD 5.2 節：CDP 9335 的瀏覽器（無頭，`--mute-audio`） | 18:51（租約，沒有延長）、20:06（瀏覽器） |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

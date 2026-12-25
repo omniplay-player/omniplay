@@ -117,6 +117,34 @@ lead 連續發租約。每批先做不播放的項目，再做要播放的項目
 
 第 2 批結果（2026-12-24，OBS-BATCH-2（`docs/qa/NF-OBS-BATCH2.md`，9df48511），租約 07:55 歸還）：第 70、21、30 項與第 28 項 O5、O6 做完。副作用交 lead：第 30 項 (c) 改了設定檔的 `playbackLanguage`，07:53 已改回；共播放 10 次，3 部原本沒有進度的電影現在有 10～20 秒的進度，離開播放頁沒有看到 license 釋放的請求（之後的播放都成功）。
 
+### Disney+ 詳細頁（UX-DETAIL-DSN，2026-12-24）
+
+Disney+ 網頁版（9336 測試瀏覽器，使用者已登入）。不播放。用 Disney+ 租約（向 lead 申請）。結果寫 `docs/qa/NF-OBS-DSN-DETAIL.md`，交 sa（REQ-UX-092～095 補格式）與 lead（第 80 項，決定 74）。觀察項目照 `docs/requirements/ux-flow.md` 第 3.1 節末。
+
+| # | 項目 | 來源 | 結果給誰 |
+|---|---|---|---|
+| 78 | 電影與影集各 1 部的詳細頁 `getPage` 回應：`releaseYearRange.startYear` 的型別、`metastringParts.audioVisual` 的結構與值、`ratingInfo.advisories[]` 的項目結構、`details` 容器 `credits[]` 的 `heading` 與順序、上映日期的欄位名稱。只記鍵名、型別與標記類的值（畫質標記、`heading`），不記片名以外的帳號資料 | ux-flow 第 3.1 節觀察項目 (1)，REQ-UX-092、093 | sa 2026-12-24 做完（`docs/qa/NF-OBS-DSN-DETAIL.md`，321e590c）：電影完成；影集 3 部被設定檔限制（`restriction`，沒有容器），`credits[]` 與 `standard_art` 沒有觀察到，補觀察要 lead 決定（換設定檔）。 |
+| 79 | 同 1 部電影：`getPage` 回應中 `style.name` 是 `standard_art` 的容器，`items[]` 是否已有卡片（記數量）。沒有卡片時，網頁版捲到這一區送的請求：路徑、方法、`operationName` 或路徑中的種類名稱，只記鍵名。不點卡片的海報 | ux-flow 第 3.1 節觀察項目 (2)，REQ-UX-094 | sa，lead（要用新的請求種類時） 2026-12-24 做完（電影）：`standard_art` 在 `getPage` 已有 8 張，捲動不送請求。影集未觀察。 |
+| 80 | 加入片單的請求：找 1 部 `personalization.userState.inWatchlist` 是 false 的片，按 `add-to-watchlist-button` 加入，再按 1 次移除。記錄 2 次請求的路徑、方法、本文的鍵名與型別，回應的狀態碼。不記值、id 與 header。結束時確認 `inWatchlist` 回到 false，片單和觀察前相同 | ux-flow 第 3.1 節觀察項目 (3)，REQ-UX-095 | lead（決定 74 判斷），sa 2026-12-24 做完：網頁版送 `POST /envelope`（事件，本文帶 `action_info_block`），不是 GraphQL。片單已還原。`event_type` 的值沒有記。交 lead（決定 74）。 |
+| 81 | 下次 Disney+ 觀察時順便做：用目前的設定檔（不切換）找 1 部看得到的影集，記錄詳細頁 `getPage` 的 `details` 容器 `credits[]`（`heading` 與順序）與 `standard_art` 容器的 `items[]` 數量。找不到就不補，記「沒有看得到的影集」 | lead 決定 196 第 2 點 | sa（REQ-UX-093、094） |
+
+### YouTube（T1～T6 的同一次，2026-12-25）
+
+2026-12-25 lead 已把 YT-OBS（T1～T6 與第 82～85 項）交給 qa。
+
+lead 開的 Chrome 測試視窗（YouTube 測試設定檔，使用者已登入免費帳號）。和 T1～T6 同一次做，不另外安排。只記 `browseId` 的字首與長度，不記播放清單 id 與帳號資料。結果交 sa（REQ-YT-045）與 lead。
+
+| # | 項目 | 來源 | 結果給誰 |
+|---|---|---|---|
+| 82 | 打開 1 個自己的播放清單：網頁送的 `POST /youtubei/v1/browse` 的 `browseId` 字首與長度（預期 `VL` 加播放清單 id） | REQ-YT-045（fdb96b56），lead `y-play-tech.md` 第 4 節 | sa，lead |
+| 83 | 列出自己的所有播放清單的頁面：網頁送的請求路徑與 `browseId` 字首、長度 | 同上 | sa，lead |
+| 84 | 網頁版播放 1 部沒有廣告的一般影片 2 分鐘：記錄 `/api/stats/watchtime` 每次送出的時間（從開始播放算起的秒數）。只記時間，不記參數值 | lead `yt-catalog-708-lead.md` 第 2 節 (2)（Y-PLAY 的 `WATCHTIME_FIRST_S=10`、`INTERVAL_S=30` 是暫定值） | lead，Y-PLAY-WIRE |
+| 85 | 和第 84 項同一次：網頁版送 `/api/stats/watchtime` 時有沒有帶 cookie。只記有或沒有，不記 cookie 的名稱與值 | lead `wt/lead-build/r713.md` B 第 4 點（Y-PLAY-WIRE 的統計請求現在只帶 User-Agent） | lead，Y-PLAY-WIRE（結果出來後照網頁版改） |
+| 86 | 下一次 omniplay 的 YouTube 實測時順便量（不是網頁版）：WebKitGTK 輔助程序執行中的 PSS 1 次（MiB，從指令輸出複製）。只量數字，不記網址與 token | REQ-YT-026（0ed55bcb） | sa，lead |
+
+- 第 82～85 項與 T1～T6 已做（`docs/qa/YT-OBS.md`，0639ecdb，2026-12-25）。82、83：sa 依結果定案 REQ-YT-045（7ce6a01b），Y-CATALOG 的程式已是 `FEplaylist_aggregation` 與 `VL`，不用另開修正。84、85：交 lead 判斷 Y-PLAY-WIRE 的統計要不要改（網頁版第 1 次 2～9 秒，之後間隔 10、10、13、40、40 秒，全部帶 cookie）。T2、T4、T6：交 lead 寫 Y-ADS-PLAY 的技術段落。
+- 第 86 項已做（`docs/qa/YT-FIRST.md` 最後一段，2026-12-25）：輔助程序合計 PSS 554.2、625.1 MiB（2 次，含 WebKit 子程序），播放器 254.4、256.8 MiB。sa 已記進 REQ-YT-026（387bf45d），輔助程序的上限 800 MiB（54e7caee），2 次都在上限內。
+
 ### 每次 Netflix 播放都看的項目
 
 - omniplay 播完回首頁時，log 有 `page update ... result=error` 就記 `kind=` 的值，通知 lead（DEF-HOME-UPDATEPAGE，lead `wt/lead-build/updatepage-kind-lead.md`）。

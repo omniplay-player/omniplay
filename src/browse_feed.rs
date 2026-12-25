@@ -139,7 +139,7 @@ impl Model {
                     .map(|mut row| {
                         row.rank = rank;
                         rank += 1;
-                        RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false }
+                        RowState { service, next: None, row, loading: false, failed: false, col: 0, left: 0, asked: None, end_wait: false, svc: Vec::new() }
                     })
                     .collect();
                 feed.rank = rank;

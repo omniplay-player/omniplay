@@ -219,6 +219,37 @@ def changelog_section(tag):
     return m.group(1).strip() if m else None
 
 
+def set_version(tree, v, who="release.py"):
+    """Write `version = "<v>"` into Cargo.toml of `tree`, refresh Cargo.lock (cargo update -w) and commit
+    both. Does nothing when the tree has no Cargo.toml or already has the version. Return True when it committed."""
+    toml = tree / "Cargo.toml"
+    if not toml.is_file():
+        return False
+    text = toml.read_text(encoding="utf-8")
+    new, n = re.subn(r'(?m)^version = "[^"]*"', f'version = "{v}"', text, count=1)
+    if n == 0:
+        die(f"{tilde(toml)} has no version line")
+    if new == text:
+        return False
+    toml.write_text(new, encoding="utf-8")
+    r = subprocess.run(["cargo", "update", "-w", "--offline"], cwd=tree, capture_output=True, **UTF8)
+    if r.returncode != 0:
+        git("checkout", "--", "Cargo.toml", cwd=tree)
+        die(f"cargo update -w failed in {tilde(tree)}: {tilde_text(r.stderr.strip())}")
+    files = ["Cargo.toml"] + (["Cargo.lock"] if (tree / "Cargo.lock").is_file() else [])
+    git("add", "--", *files, cwd=tree)
+    git("commit", "-q", "-m", f"{who}: version {v}", "--", *files, cwd=tree)
+    print(f"  version {v} committed in {tilde(tree)}")
+    return True
+
+
+def binary_version(binary):
+    """Version printed by `omniplay --version` ("omniplay X.Y.Z (<commit>)"), or None."""
+    r = subprocess.run([str(binary), "--version"], capture_output=True, **UTF8)
+    parts = r.stdout.split()
+    return parts[1] if r.returncode == 0 and len(parts) >= 2 else None
+
+
 def run(cmd, cwd, log):
     """Run cmd, append its output to log line by line; every line goes through tilde_text()
     (the log is committed to the public repo)."""
@@ -288,6 +319,11 @@ def cmd_cut(a):
         for sha in task_merges("main", task):
             git("revert", "--no-edit", "-m", "1", sha, cwd=p)
             print(f"  revert {task} {sha[:9]} (排除)")
+    set_version(p, v, "release")
+    x, y, _ = map(int, v.split("."))
+    if git("branch", "--show-current") != "main":
+        die("main tree is not on main; cannot commit the next -dev version")
+    set_version(ROOT, f"{x}.{y + 1}.0-dev", "release")
     print(f"RELEASE CUT v{v} at main {main[:9]}; worktree {tilde(p)}")
     print(f"  tasks: {' '.join(t for t in tasks_in(b, base) if t not in excluded) or '-'}")
 
@@ -340,6 +376,8 @@ def cmd_rc(a):
     if f"v{v}" in tags():
         die(f"v{v} is already final")
     p = worktree(v, b)
+    if not v.endswith(".0"):
+        set_version(p, v, "release")   # a fix version X.Y.Z (Z > 0): Cargo.toml follows the tag
     head = git("rev-parse", "HEAD", cwd=p)
     prev = rcs(v)
     if prev and git("rev-parse", f"{prev[-1]}^{{commit}}") == head:
@@ -360,6 +398,9 @@ def cmd_rc(a):
             f"**Task ID:** RELEASE-fail-{tag}\n**Assignee:** triage\n**Line:** {b} @ {head}\n"
             f"**Log:** {tilde(log)}\n**Background:** release.py rc 的 build 或 test 失敗。修正先進 main，再由 platform pick 到本線重出 rc。\n\n## Reply\n", encoding="utf-8")
         die(f"build/test failed on {b} @ {head[:9]}; log {tilde(log)}; triage {tilde(fail)}")
+    got = binary_version(p / "target/release" / BIN) if (p / "Cargo.toml").is_file() else v
+    if got != v:
+        die(f"{BIN} --version prints {got!r}, tag {tag} needs {v!r}; no tag made (fix Cargo.toml version on {b})")
     dest = install(tag, p / "target/release")
     links = link(dest, "-rc")
     install_desktop(lambda rel: (p / rel).read_bytes())

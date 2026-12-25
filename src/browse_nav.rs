@@ -74,7 +74,7 @@ impl NavState {
 /// An empty view state with one loading section per service of `services`.
 pub(crate) fn new_state(services: &[ServiceId], now: Instant) -> HomeState {
     let sections = services.iter().map(|&service| Section { service, load: Load::Loading, since: now, expired: None }).collect();
-    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), switch: None }
+    HomeState { sections, rows: Vec::new(), focus: 0, scroll: 0.0, top: 0, moved: false, view_h: crate::browse::VIEW_H, vis_cols: 5, row_h: crate::browse::ROW_H, grid_h: crate::browse::GRID_H, head: Default::default(), switch: None, mix: Default::default() }
 }
 
 impl Model {
@@ -145,7 +145,10 @@ impl Model {
         }
         let first = self.nav.tab != Some(kind) && self.nav.parked.get(&Some(kind)).is_none_or(|s| s.sections.is_empty());
         // A page of 2 services or more shows one at a time (UX-NAV-SVC-SWITCH).
-        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2;
+        // In merged mode 我的清單 is one list of the services with a filter, not the switch
+        // (UX-MERGED-LIST): every service is asked for at once.
+        let merged_list = kind == NavPage::My && self.view_mode == crate::browse_settings::ViewMode::Merged;
+        let multi = crate::browse_switch::has_switch(kind) && services.len() >= 2 && !merged_list;
         let selected = if multi { self.switch_first(kind, &services) } else { services[0] };
         if first {
             let mut state = new_state(&services, now);

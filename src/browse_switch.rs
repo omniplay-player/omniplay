@@ -356,22 +356,31 @@ pub struct SwitchOut {
 /// Draw the switch: a pill with one segment for each service, the selected one filled.
 /// `left`: the x of the pill. `focus`: the item with the keyboard focus.
 pub fn draw(ui: &mut egui::Ui, bar: Rect, left: f32, items: &[ServiceId], selected: ServiceId, focus: Option<ServiceId>) -> SwitchOut {
+    let labels: Vec<&str> = items.iter().map(|s| s.label()).collect();
+    let (hit, rects) = draw_pill(ui, bar, left, &labels, items.iter().position(|s| *s == selected), focus.and_then(|f| items.iter().position(|s| *s == f)), "service-switch");
+    SwitchOut { hit: hit.map(|i| items[i]), rects }
+}
+
+/// The pill with one segment for each of `labels` (plain text): the switch of the services, and
+/// the filter of the merged lists (UX-MERGED-LIST, `merge::ListFilter`). Returns the item
+/// clicked and the rectangle of each item.
+pub fn draw_pill(ui: &mut egui::Ui, bar: Rect, left: f32, labels: &[&str], selected: Option<usize>, focus: Option<usize>, salt: &'static str) -> (Option<usize>, Vec<Rect>) {
     use crate::theme::home::{BAR_BG_HOVER, BAR_BG_SELECTED, BAR_TEXT, BAR_TEXT_SELECTED};
     let font = FontId::proportional(st::FONT);
-    let widths: Vec<f32> = items.iter().map(|s| ui.fonts_mut(|f| f.layout_no_wrap(s.label().to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * st::PAD_X).collect();
+    let widths: Vec<f32> = labels.iter().map(|s| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + 2.0 * st::PAD_X).collect();
     let total: f32 = widths.iter().sum::<f32>() + st::GAP * widths.len().saturating_sub(1) as f32 + 2.0 * st::INSET;
     let top = bar.top() + (bar.height() - st::H) / 2.0;
     let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(total, st::H));
     let p = ui.painter_at(bar.expand(4.0));
     p.rect_filled(pill, st::RADIUS, BAR_BG_HOVER);
-    let mut out = SwitchOut { hit: None, rects: Vec::new() };
+    let (mut hit, mut rects) = (None, Vec::new());
     let mut x = pill.left() + st::INSET;
-    for (i, &s) in items.iter().enumerate() {
+    for (i, s) in labels.iter().enumerate() {
         let r = Rect::from_min_size(Pos2::new(x, pill.top() + st::INSET), Vec2::new(widths[i], st::H - 2.0 * st::INSET));
         x += widths[i] + st::GAP;
-        out.rects.push(r);
-        let resp = ui.interact(r, egui::Id::unique(("service-switch", i)), Sense::click());
-        let sel = s == selected;
+        rects.push(r);
+        let resp = ui.interact(r, egui::Id::unique((salt, i)), Sense::click());
+        let sel = selected == Some(i);
         let r_item = st::RADIUS - st::INSET;
         if sel {
             p.rect_filled(r, r_item, BAR_BG_SELECTED);
@@ -379,15 +388,15 @@ pub fn draw(ui: &mut egui::Ui, bar: Rect, left: f32, items: &[ServiceId], select
         } else if resp.hovered() {
             p.rect_filled(r, r_item, BAR_BG_SELECTED);
         }
-        p.text(r.center(), Align2::CENTER_CENTER, s.label(), font.clone(), if sel || resp.hovered() { BAR_TEXT_SELECTED } else { BAR_TEXT });
-        if focus == Some(s) {
+        p.text(r.center(), Align2::CENTER_CENTER, *s, font.clone(), if sel || resp.hovered() { BAR_TEXT_SELECTED } else { BAR_TEXT });
+        if focus == Some(i) {
             crate::browse_home::focus_ring(&p, r, r_item);
         }
         if resp.clicked() {
-            out.hit = Some(s);
+            hit = Some(i);
         }
     }
-    out
+    (hit, rects)
 }
 
 #[cfg(test)]

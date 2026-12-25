@@ -180,8 +180,10 @@ SWE_IDLE = 10 * 60
 RELEASE_QUIET = 60 * 60
 STALL_AFTER = 90 * 60
 LOCAL_SLOTS = CAP
+PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
 LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
+SWE_CWD_TASK = re.compile(r"[\\/]wt[\\/]([^\\/]+)-(?:swe|design)-\d+(?:[\\/]|$)")
 LOGIN_TAIL = 15  # only the last lines of the screen are checked, not the scrollback
 REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 
@@ -201,17 +203,40 @@ def heartbeat_stale(now=None, d=None):
     return f"WATCHDOG-STALE {int(age // 60)} min" if age > HEARTBEAT_MAX else None
 
 
-def queue_ready(path):
-    """Number of rows of a queue file whose status column (the 5th) starts with `ready`."""
-    n = 0
+def queue_rows(path):
+    """Rows of a queue file as [(task_id, role, status)]."""
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return 0
+        return []
+    rows = []
     for line in lines:
         c = [x.strip() for x in line.split("|")]
-        if len(c) > 6 and c[1].isdigit() and c[5].lower().startswith("ready"):
-            n += 1
+        if len(c) > 6 and c[1].isdigit():
+            rows.append((c[2], c[3], c[5]))
+    return rows
+
+
+def queue_ready(path):
+    """Number of rows of a queue file whose status column (the 5th) starts with `ready`."""
+    return sum(1 for _, _, st in queue_rows(path) if st.lower().startswith("ready"))
+
+
+def queue_ready_py(path):
+    """Number of `ready` rows whose role is py."""
+    return sum(1 for _, role, st in queue_rows(path) if role.lower() == "py" and st.lower().startswith("ready"))
+
+
+def count_py_swe(swe, path):
+    """Number of swe/design agents whose worktree (../wt/<TaskID>-swe-N) is a py row of the queue."""
+    py = {t for t, role, _ in queue_rows(path) if role.lower() == "py"}
+    n = 0
+    for a in swe:
+        for k in ("cwd", "foreground_cwd"):
+            m = SWE_CWD_TASK.search(a.get(k) or "")
+            if m:
+                n += m.group(1) in py
+                break
     return n
 
 
@@ -227,13 +252,18 @@ def plan(f, now, state, status_of):
                       + "。請執行 tools/pr_queue.py list"))
     if f["release_due"]:
         items.append(("release", f["roles"].get("platform-merge"), "最新 v* tag 之後 main 有新合併，main 的 CI 通過，60 分鐘內沒有新合併。請照決定 203 出版"))
-    if f["local_ready"] and f["swe_count"] < LOCAL_SLOTS:
-        items.append(("dispatch-local", f["roles"].get("coordinator"),
-                      f"本機佇列有 {f['local_ready']} 項 ready，swe 與 design 只有 {f['swe_count']}/{LOCAL_SLOTS}。請派工"))
+    # cargo and py slots are counted apart (AGENTS.md: cargo 2 + py 2). swe_count = cargo swe/design tabs, swe_py = py tabs.
+    ready_py, swe_py = f.get("ready_py", 0), f.get("swe_py", 0)
     free = LOCAL_SLOTS - f["swe_count"]
-    if free > 0 and f["local_ready"] < free:
+    free_py = PY_SLOTS - swe_py
+    if (f["local_ready"] and free > 0) or (ready_py and free_py > 0):
+        items.append(("dispatch-local", f["roles"].get("coordinator"),
+                      f"本機佇列有 {f['local_ready']} 項 cargo、{ready_py} 項 py ready，"
+                      f"swe 與 design 只有 cargo {f['swe_count']}/{LOCAL_SLOTS}、py {swe_py}/{PY_SLOTS}。請派工"))
+    if (free > 0 and f["local_ready"] < free) or (free_py > 0 and ready_py < free_py):
         items.append(("refill-local", f["roles"].get("pm"),
-                      f"本機佇列 ready 只有 {f['local_ready']} 項，本機空 {free} 個名額。請補單"))
+                      f"本機佇列 cargo ready {f['local_ready']} 項、空 {max(free, 0)} 個名額；"
+                      f"py ready {ready_py} 項、空 {max(free_py, 0)} 個名額。請補單"))
     if f["home_ready"] and f["win_lead"]:
         items.append(("dispatch-home", ("home", f["win_lead"]), f"home 佇列有 {f['home_ready']} 項 ready。請派工"))
     for n, pane in f["inprog"]:
@@ -299,7 +329,7 @@ def sh(cmd, timeout=60):
 def gather(roles, agents, swe, errors, now):
     """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
-         "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+         "ready_py": 0, "swe_py": 0, "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
@@ -309,7 +339,11 @@ def gather(roles, agents, swe, errors, now):
         f["review"] = [int(l.split()[0].lstrip("#")) for l in sh([*pq, "list"]).splitlines() if l.strip()]
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
         errors.append(f"pr_queue list: {e}")
-    f["local_ready"] = queue_ready(ROOT / "tasks/queue-local.md")
+    qlocal = ROOT / "tasks/queue-local.md"
+    f["ready_py"] = queue_ready_py(qlocal)
+    f["local_ready"] = max(0, queue_ready(qlocal) - f["ready_py"])
+    f["swe_py"] = count_py_swe(swe, qlocal)
+    f["swe_count"] = len(swe) - f["swe_py"]
     home_paused = paused("home")  # paused: no home queue check, no home pane read
     f["home_ready"] = 0 if home_paused else queue_ready(ROOT / "tasks/queue-home.md")
     main_age = None
@@ -328,7 +362,7 @@ def gather(roles, agents, swe, errors, now):
     try:
         prs = json.loads(sh(["gh", "pr", "list", "-R", REPO, "--state", "open", "--json", "updatedAt", "--limit", "100"]))
         quiet = all(now - parse_time(p["updatedAt"]) > STALL_AFTER for p in prs)
-        f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(f["local_ready"] or f["home_ready"])
+        f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(f["local_ready"] or f["ready_py"] or f["home_ready"])
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         errors.append(f"open PRs: {e}")
     try:

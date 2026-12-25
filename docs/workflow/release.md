@@ -27,6 +27,16 @@
 5. 工具不在本機 build。它用 `gh run watch` 等版號 commit 的 `build.yml` 跑完，最多等 60 分鐘。
 6. CI 成功後，工具下載 CI 的產物，附到 GitHub Release，最後印出版號、tag、Release 網址。platform-merge 通知 lead。
 
+### 出版驗收
+
+出版完成後，qa 用 Release 的檔案做下面的檢查（lead 決定 207）。結果寫在 `docs/qa/` 的報告，報告寫明版本。
+
+1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-linux.tar.gz`，解開到暫時的目錄。
+2. 用解開的 `omniplay` 播 1 部 YouTube 影片 15 秒。指令加 `tools/headless.sh` 字首。
+3. 播放要有畫面與聲音，結束碼是 0。
+
+失敗時，qa 通知 lead 與 pm。pm 把修正排在本機佇列最前面。
+
 ### Release 的 4 個檔
 
 | 檔名 | 來源（CI artifact） |

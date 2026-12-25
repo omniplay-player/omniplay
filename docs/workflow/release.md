@@ -79,6 +79,19 @@ artifact 只保留 7 天。
 
 `attach` 對沒有 `v*` tag 觸發的舊 tag 不做事，只印 `files skipped`。
 
+## 版號
+
+（決定 220，2026-12-25）
+
+1. 版號由 pm 決定，寫在 `docs/releases/next.md`。不問使用者，也不問唯讀分頁（決定 203）。
+2. platform-merge 出版時照 `next.md` 的版號出。`next.md` 沒寫版號時，platform-merge 照第 3 點自己選，出版後通知 pm。
+3. 選法：
+   - PATCH：上次出版後只有修正（DEF-*、TD-*）與文件。
+   - MINOR：有使用者看得到的新功能，例如新頁面、新的服務能力、新的登入方式。
+   - MAJOR：保留給 1.0，由 lead 決定。
+   - 有疑問時選 MINOR。
+4. 出版後，changelog 與 backlog 的版本欄照現行規則由 pm 補。
+
 ## 查詢
 
 | 想知道 | 指令 |

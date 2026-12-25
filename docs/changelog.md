@@ -2,6 +2,57 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.21.1
+
+YouTube 不登入也能用：沒有 cookie 時，首頁、搜尋、播放照常可以用。3 個服務都可以用專用的瀏覽器登入，設定裡有帳號中心。
+
+v0.21.0 沒有發布：它含 Y-ADS-REQ3，YouTube 影片都不能播。v0.21.1 撤回 Y-ADS-REQ3（DEF-YT-REVERT-855），其他內容和 v0.21.0 相同。
+
+### YouTube
+
+- 未登入模式（Y-ANON）：沒有 cookie 時，首頁、搜尋、播放照常可以用。訂閱與播放清單顯示「登入後可用」與「登入」按鈕。沒有 cookie 檔時不跑背景登入更新，不開瀏覽器。全新的訪客首頁只有提示，焦點在搜尋欄位。播過影片回到首頁時，重讀 1 次首頁。
+- 登入失效（DEF-YT-RELOGIN）：cookie 過期時提示 `omniplay login youtube`，不當機。
+- 續播（Y-RESUME）：從帳號的觀看位置繼續播。
+- 播放清單接著播（Y-AUTOPLAY-NEXT）：播放清單裡的影片播完後，接著播下一部。推薦影片不自動播。
+- 畫質選單（Y-QUALITY-MENU）：播放器選單可以手動選畫質。換畫質時從目前的位置接著播。
+- 漸進式載入（Y-PROGRESSIVE-LOAD-GRID）：首頁、訂閱、播放清單、搜尋結果先畫骨架卡片，資料到一批畫一批。縮圖晚一點補上，版面不移動。
+- 搜尋欄位在輸入法（fcitx5）開著時也收得到字（DEF-YT-SEARCH-IME）。
+- 選片與播放的請求共用同一套標頭（TD-YT-REQ-UNIFY）。log 寫首頁與搜尋每一步的時間（TD-YT-LOAD-TIME）。
+
+### 廣告
+
+- 有實際片頭廣告的影片仍然不能播，會顯示提示（見「已知問題」）。
+- 撤回開發用廣告階段（`OMNIPLAY_YT_ADS=1`）的請求修改 Y-ADS-REQ3（DEF-YT-REVERT-855）。這項修改讓服務不送影片的資料。
+
+### 登入
+
+- 用專用的瀏覽器登入（Y-LOGIN-BROWSER、NF-LOGIN-BROWSER、DSN-LOGIN-PROFILE）：
+  - `omniplay login youtube`、`omniplay login netflix` 不加參數時，開專用的瀏覽器登入。5 分鐘內沒有登入時，結束碼 1。
+  - Disney+ 的瀏覽器記住網頁的登入狀態。refresh token 失效時，先在背景試 1 次，網頁也要登入時才開視窗（DSN-LOGIN-REFRESH）。
+- 帳號中心（UX-ACCOUNT-HUB、TD-LOGIN-LASTOK）：browse 的設定裡，每個服務 1 列，顯示登入狀態、上次確認的時間與 1 個按鈕（「登入」「登出」或「重新登入」）。「上次確認」是最後 1 次請求成功的時間，記錄檔只有服務 id 與時間。
+- 沒有 Netflix 的登入資料時，browse 照常開啟，Netflix 的區塊顯示「登入」入口（DEF-NF-NO-LOGIN-EXIT）。之前一啟動就結束。
+
+### 開發工具
+
+- 看門狗：tab 已關閉時跳過（DEF-PATROL-PANE-GONE）。重開機後叫醒 idle 的角色（DEF-WATCHDOG-REBOOT）。
+- `tools/sabr_req_fields.py` 印出 f1 子欄位與 FormatId 的數值（TD-SABR-REQ-FIELDS2、TD-SABR-REQ-FIELDS3）。
+- AV1 解碼的小修正（TD-AV1-NITS）、格式與 clippy 清理（TD-FMT-CLEANUP）。
+
+### 已知問題
+
+- 有片頭廣告的 YouTube 影片還不能播，會顯示提示（Y-ADS-PLAY）。只有預測的影片照常播放。未登入時大多數影片有片頭廣告。
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版連續跳轉多次後播放中止（`0x80700016`，DEF-WIN-APPEND-QUOTA）。修正已完成，等實機驗收。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Y-ANON 第 2 次修正（播放時不跑背景更新）的 qa 驗收。
+- Y-QUALITY-MENU、Y-PROGRESSIVE-LOAD-GRID、Y-RESUME 的 qa 驗收。
+- 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
+
 ## v0.20.2
 
 Linux 版第 1 次附 Arch 版的 tar.gz，CachyOS 等 Arch 系的發行版可以直接執行。YouTube 可以選 1080p 以上的畫質。

@@ -267,7 +267,14 @@ pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
 
 /// [`load_cookies`] for playback: no file or no cookie is the anonymous mode (REQ-YT-095), an
 /// empty list. The helper then gets no cookie and the `player` request has no `Cookie` header.
+/// A cookie whose refresh failed (`youtube_login::is_dead`) is not sent either (REQ-YT-094/095).
 pub fn load_cookies_or_anon(path: &Path) -> Vec<Cookie> {
+    if let Ok(text) = std::fs::read_to_string(path)
+        && crate::youtube_login::is_dead(text.trim())
+    {
+        eprintln!("[youtube] play cookie=dead mode=anon");
+        return Vec::new();
+    }
     load_cookies(path).unwrap_or_default()
 }
 
@@ -685,7 +692,7 @@ pub struct Prepared {
     pub ads: Vec<crate::youtube_ads::Ad>,
     /// The caption tracks of the `player` response (Y-SUBS).
     pub caption_tracks: Vec<crate::youtube_subs::Track>,
-    /// The quality cap of this playback (the setting, or the default); sent in f38 and f72.
+    /// The quality cap of this playback (the setting, or the default).
     pub max_height: u32,
 }
 
@@ -824,11 +831,13 @@ pub struct Stats {
     cpn: String,
     reported_to: f64,
     reports: u32,
+    /// Where the playback begins (`start_at`). No report is sent before the position gets here.
+    start: f64,
 }
 
 impl Stats {
     pub fn new(tracking: Tracking) -> Stats {
-        Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0 }
+        Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0, start: 0.0 }
     }
 
     /// The playback begins at `pos` seconds (a resumed video): the first watch-time report
@@ -836,6 +845,7 @@ impl Stats {
     pub fn start_at(&mut self, pos: f64) {
         if self.reports == 0 {
             self.reported_to = pos.max(0.0);
+            self.start = self.reported_to;
         }
     }
 
@@ -863,6 +873,10 @@ impl Stats {
     /// `state` and the video length `len_s`. The final report (`Ended`) has `final=1`.
     pub fn watchtime_url(&mut self, cmt: f64, state: PlayState, len_s: f64) -> Option<String> {
         let base = self.tracking.watchtime_url.as_deref()?;
+        // A resumed playback still at 0 (the start seek is not done): no report of 0 to start.
+        if self.reports == 0 && cmt < self.start {
+            return None;
+        }
         let st = self.reported_to.min(cmt);
         self.reported_to = cmt;
         self.reports += 1;
@@ -952,12 +966,10 @@ pub fn sabr_config(p: &Prepared) -> Result<SabrConfig, Error> {
         headers: p.client.headers(&p.sabr_url, false, now_s()),
         video_id: Some(p.video_id.clone()),
         ads: p.ads.iter().map(|a| a.video_id.clone()).collect(),
-        max_height: p.max_height,
-        av1: crate::ffdec::av1_available(),
-        viewport: {
+        extra: crate::userenv::var(crate::userenv::YT_ABR).map_or_else(Default::default, |v| {
             let [w, h] = crate::theme::window_size();
-            Some((w.round() as i32, h.round() as i32))
-        },
+            crate::youtube_media::AbrExtra::parse(&v, p.max_height, crate::ffdec::av1_available(), (w.round() as i32, h.round() as i32))
+        }),
     })
 }
 
@@ -1062,6 +1074,8 @@ struct Reporting {
     started: bool,
     finished: bool,
     last: Option<(PlayState, u64)>,
+    /// The resume second the player seeks to after the first frame (None: the first position).
+    begin: Option<f64>,
 }
 
 /// How long `StatsReporter::finish` waits for the last requests.
@@ -1080,7 +1094,7 @@ impl StatsReporter {
         // No thread: the statistics are dropped, playback goes on.
         let (tx, done) = if spawned.is_ok() { (Some(tx), Some(done_rx)) } else { (None, None) };
         Arc::new(StatsReporter {
-            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None }),
+            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, begin: None }),
             tx: Mutex::new(tx),
             done: Mutex::new(done),
         })
@@ -1099,6 +1113,12 @@ impl StatsReporter {
         }
     }
 
+    /// The playback begins at `pos` seconds (a resumed video). The first snapshot is still at 0,
+    /// before the player seeks: no watch-time report is sent until the position gets to `pos`.
+    pub fn set_start(&self, pos: f64) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).begin = (pos > 0.0).then_some(pos);
+    }
+
     fn urls(&self, s: &Snapshot) -> Vec<String> {
         let Some(pos) = s.position_s else { return Vec::new() };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1115,7 +1135,8 @@ impl StatsReporter {
         let mut out = Vec::new();
         if st.last.is_none() {
             // The first position is where the playback begins (0, or the resume second).
-            st.stats.start_at(pos);
+            let begin = st.begin.unwrap_or(pos);
+            st.stats.start_at(begin);
         }
         if !st.started {
             st.started = true;
@@ -1797,6 +1818,71 @@ mod tests {
         let mut z = Stats::new(t);
         z.start_at(0.0);
         assert!(z.watchtime_url(10.0, PlayState::Playing, 797.0).unwrap().contains("st=0.000"));
+    }
+
+    /// A resumed playback at position 0 (before the start seek) sends no watch-time report.
+    #[test]
+    fn a_resumed_playback_sends_nothing_before_its_start() {
+        let t = Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x".into()) };
+        let mut s = Stats::new(t);
+        s.start_at(120.0);
+        assert!(s.watchtime_url(0.0, PlayState::Paused, 797.0).is_none());
+        let u = s.watchtime_url(120.0, PlayState::Playing, 797.0).unwrap();
+        assert!(u.contains("st=120.000"), "{u}");
+    }
+
+    fn cookie_file(name: &str, text: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("yplay-dead-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("cookies");
+        std::fs::write(&f, text).unwrap();
+        f
+    }
+
+    /// A reporter told to start at 120 s: the first snapshot is at 0; a state change there sends
+    /// nothing; after the seek the first report has `st=120`.
+    #[test]
+    fn reporter_resumed_at_120_sends_nothing_before_it() {
+        let e = env("resume");
+        let http = Arc::new(Fake::new(&player_json("OK", None, good_formats())));
+        let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+        let rep = StatsReporter::start(Stats::new(p.tracking.clone()), 600.0, http.clone(), p.client.clone(), capture);
+        rep.set_start(120.0);
+        rep.observe(snap(Some(0.0), false, false, 0));
+        rep.observe(snap(Some(0.0), true, false, 0));
+        rep.observe(snap(Some(0.0), false, false, 0));
+        rep.observe(snap(Some(120.0), true, false, 0));
+        rep.finish();
+        let watch: Vec<String> = stat_urls(&http).into_iter().filter(|u| u.contains("/watchtime?")).collect();
+        assert_eq!(watch.len(), 1, "{watch:?}");
+        assert_eq!(param(&watch[0], "st").as_deref(), Some("120.000"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn dead_cookie_is_not_used_for_playback() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let text = "SAPISID=a; __Secure-3PAPISID=b";
+        // The file ends with a newline; browse marks the trimmed text (`RealYt::cookie_text`).
+        let f = cookie_file("dead", &format!("{text}\n"));
+        crate::youtube_login::mark_dead(text);
+        let dead = load_cookies_or_anon(&f);
+        // A new cookie text (a new login) is used again.
+        std::fs::write(&f, "SAPISID=c; __Secure-3PAPISID=d").unwrap();
+        let fresh = load_cookies_or_anon(&f);
+        crate::youtube_login::clear_dead();
+        assert!(dead.is_empty());
+        assert_eq!(fresh.len(), 2);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn valid_cookie_and_no_file_for_playback() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::youtube_login::clear_dead();
+        let f = cookie_file("ok", "SAPISID=a; __Secure-3PAPISID=b");
+        assert_eq!(load_cookies_or_anon(&f).len(), 2);
+        assert!(load_cookies_or_anon(&f.with_file_name("none")).is_empty());
     }
 
     #[test]

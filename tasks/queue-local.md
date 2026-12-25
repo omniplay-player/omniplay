@@ -6,16 +6,25 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 137 | Y-ADS-REQ3 | swe | — | Merged（530a630b，PR #855）。qa 驗收（含第 132 列 #846 的 f18、f19） | #854 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 已開工（第 2 優先，design-418，基底 `origin/Y-ADS-REQ3` 3ce0ee84，決定 186）。qa 沒收到廣告分段時 lead 再決定要不要暫停。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。合併且 qa 片頭廣告 PASS 後立刻出版 | #759 | — |
+| 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | 審查中（PR #886，swe-426，`../wt/Y-ADS-REQ3B-swe-426/`，cargo，高優先，基底 origin/main，lead 決定 223）：`OMNIPLAY_YT_ABR` 分開開啟 viewport、f38、f72，解出 UMP part 46。qa 5 種設定各 1 次 | #884 | — |
+| 151 | Y-ADS-REQ4 | swe | `src/youtube_play.rs`（廣告的 `player` 請求）、`src/youtube_ads.rs`、`src/youtube_media.rs`、`src/youtube_sabr.rs`（需要時） | In Progress（swe-432，`../wt/Y-ADS-REQ4B-swe-432/`，分支 Y-ADS-REQ4B，cargo，最優先，lead `pm-ads-unhold-898.md`）：解除 hold，從 `origin/Y-ADS-REQ3B`（PR #886 已 PASS）開工（決定 186 的例外）。PR 加 `merge:hold` 等 #886。`OMNIPLAY_YT_ADS` 保留。#884 的 qa 結果出來後 lead 再看要不要補 f38、f72 | #874 | 第 155 列合併（合併前） |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | 審查中（PR #869，第 2 優先）。lead 決定 219：審查照常，PASS 後 `merge:hold`，等第 137 列的修正。驗收含未登入（REQ-YT-080 新版）。合併時關閉 #737。PR #869 review PASS（head 76bff7e2），`merge:hold`（決定 219）。不擋項目：第 152 列 #878、#864、#871 | #759 | — |
+| 148 | Y-ADS-UNLISTED | swe | `src/youtube_media.rs`、`src/youtube_ads.rs`、`src/youtube_play.rs`、`src/youtube_open.rs` | blocked（高優先，`agent:hold`，lead 決定 219）：PR #869 審查 PASS 後從 `origin/Y-ADS-PLAY-2B` 開工，但 hold 解除前不派。和第 114 列不同檔 | #871 | 第 86 列 PASS |
 | 145 | Y-ADS-MIDROLL | design | 同第 86 列（片中廣告） | 暫緩（lead 決定 218）：blocked，等觀察到實際的片中廣告。OBS6 試 5 部都只有預測。名額先給第 86 列 2b 與第 114 列 #803 | #864 | 觀察到實際片中廣告 |
+| 161 | DEF-YT-HOME-MORE | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | 審查中（PR #894，swe-428，`../wt/DEF-YT-HOME-MORE-swe-428/`，cargo，高優先，基底 origin/main，lead `pm-yt-home-more-fix.md`）：triage 根因是 `last_token` 取到標籤列的 token。和 #879（PR #881）、#863（PR #885）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #888 | — |
+| 154 | DEF-YT-REVERT-855 | swe | 只有 revert commit（`git revert -m 1 530a630b`） | Done（qa PASS：`yt-play aqz-KE-bpKQ 20` 登入與未登入都結束碼 0、有畫面）。可以出 v0.21.1 | #880 | — |
+| 152 | Y-ADS-2B-FOLLOW | swe | `src/youtube_play.rs`、`src/youtube_ads.rs`、`src/bin/omniplay/ui.rs` | pending：PR #869 合併後、第 151 列 #874 合併後才可以派（同檔） | #878 | #869 合併、#874 合併 |
+| 153 | TD-YT-YTBG-PREWARM | swe | `src/browse_youtube.rs`、`src/bin/omniplay-ytbg/main.rs` | Merged（5a7b3ad9，PR #881）。等 qa 量測：3 s 與 10 s 點 YouTube 分頁，到 first-card 都在 2.5 s 以內，各 3 次 | #879 | — |
+| 147 | DEF-WATCHDOG-REBOOT | py | — | Merged（306692cc，PR #870）。CI 的單元測試是驗收；下次重開機時確認 `REBOOT <btime> prompted=<n>` | #868 | — |
+| 137 | Y-ADS-REQ3 | swe | — | Redo 改由第 155 列 Y-ADS-REQ3B #884 處理（lead 決定 223），本列 hold | #854 | 第 155 列 qa |
+| 149 | Y-ADS-OBS7 | qa | — | Done（qa，`docs/qa/Y-ADS-OBS7.md`，#759 留言）：3 部各 5 次，共 15 次都沒有片頭廣告，廣告階段的 f16、網址、media header 都沒有資料。lead 決定第 137 列的下一步 | #759 | — |
 | 146 | Y-ADS-OBS6 | qa | — | Done（qa 0aec4ec7，`docs/qa/Y-ADS-OBS6.md`，#759 留言）：試 5 部，都沒有播出片中廣告。每部在廣告位置 T 前約 10 s 送 1 次 `player/ad_break`，回應只有 `adPlacementRenderer` 加 `clientForecastingAdRenderer`；SABR 路徑不變，沒有 `SABR_SEEK`。廣告影音怎麼送來仍未觀察到。lead 決定第 145 列的做法 | #759 | — |
-| 114 | Y-ANON | swe | `src/youtube_login.rs`（`refresh_once` 的判斷） | 已開工（第 2 次 Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead 技術段落在 #803 留言）：沒有 cookie 檔的判斷移到 `refresh_once`，只改 `youtube_login.rs`。第 135 列 #850 等本列 PASS | #803 | — |
-| 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | ready（qa，lead 已交）。winni 22:00 以後，`query user` 閒置 5 分鐘以上，可用記憶體 4 GB 以上；不符合時延後 30 分鐘再查。home 暫停中，由本機 qa 從 Linux 主機 `ssh winni` 執行（做法同 `docs/qa/X1-WIN-T0.md`）。下載 v0.20.2 的 zip 與 `SHA256SUMS` 比對，`--version`，暫時的 `APPDATA`、`LOCALAPPDATA` 開 `browse --fake` 20 s。不播 Netflix，不登入。結果寫 `docs/qa/v0.20.2-windows.md`，在 `docs/qa/v0.20.2.md` 加連結 | — | winni 22:00 以後 |
+| 114 | Y-ANON | swe | — | Done（第 2 次 Redo，7e81a36a，PR #867）。qa：背景更新、首頁 3 項 PASS；播放與回首頁重新載入在 revert 後補驗 PASS（`docs/qa/Y-ANON.md`） | #803 | — |
+| 144 | WIN-V0202-ACCEPT | qa | —（winni 實機，經 ssh） | Done（qa PASS，`docs/qa/v0.20.2-windows.md`，2026-12-25 23:46～23:49）：SHA256 相同，`--version` 是 `0.20.2 (446d18c0)`，`browse --fake` 開得起來。lead 把可用記憶體條件放寬到 2 GB | — | winni 22:00 以後 |
 | 138 | Y-ANON-OBS | qa | — | Done（qa 1e81ed8b，`docs/qa/Y-ANON-OBS.md`，#803 留言）：全新未登入訪客第 1 次首頁只有提示（0 部）；播 1 部 30 s 後首頁約 40 部（richItem 43、44），重新載入也有；首頁 3 次都沒有 `/youtubei/v1/browse` 請求，內容在頁面的 `ytInitialData`。lead 判斷播過影片後要不要重新載入首頁 | #803 | — |
 | 139 | DEF-NF-NO-LOGIN-EXIT | swe | — | Done（c96be206，PR #857，qa 7ae1de89） | #856 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
-| 132 | Y-ADS-REQ2 | swe | — | Redo 併進第 137 列 #854（lead，#854 留言）：f18、f19 改在 `SabrConfig` 開播前設定，yt-play 不經 `quality_hook`。本列不另開工，qa 驗 #854 時一起驗 | #846 | 第 137 列 |
+| 132 | Y-ADS-REQ2 | swe | — | Redo 併進第 137 列：qa（`docs/qa/Y-ADS-REQ3.md`）的 f18、f19 從第 1 個請求起就有，這項 PASS。第 137 列整體 FAIL | #846 | 第 137 列 |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
 | 134 | Y-ADS-OBS4 | qa | — | Done（qa 6687b80a，`docs/qa/Y-ADS-OBS4.md`，#759 留言）：f38 是每個影片編碼 1 項（代號 2、4、8 加最大高寬與 fps）、2 項音訊、f4（249、350）、f5=3；送出廣告的請求上限是 1080p30，其他請求是正片最高畫質；f72 的 f2、f5 是同一個高度上限；f79 固定。lead 決定 #846 的 f38 | #759 | — |
 | 129 | TD-SABR-REQ-FIELDS2 | py | — | Merged（1770623e，PR #841） | #840 | — |
@@ -24,10 +33,20 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 140 | TD-YT-LOAD-TIME | swe | `src/browse_youtube.rs`、`src/youtube_catalog.rs`、`src/youtube_bg.rs`（只加 log 行） | 審查中（PR #862）。lead 選 a（`reply-862.md`）：量測改成合併後由 qa 做（main 的 release build、真實 cookie，首頁 3 次、搜尋 1 次，每次新啟動 browse），結果寫 `docs/qa/TD-YT-LOAD-TIME.md`，在 #859 留言 | #859 | — |
+| 140 | TD-YT-LOAD-TIME | swe | — | Done（qa 量測 `docs/qa/TD-YT-LOAD-TIME.md`，lead 判 Done）。後續第 153 列 TD-YT-YTBG-PREWARM | #859 | — |
 | 141 | Y-PROGRESSIVE-LOAD-GRID | design | — | Merged（8f5f11fc，PR #865）。design 文件 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` 是第 142 列的樣式依據 | #860 | — |
-| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | 審查中（PR #866，design-417）。骨架樣式要照 `docs/design/Y-PROGRESSIVE-LOAD-GRID.md`（已合併） | #861 | — |
-| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | blocked：REQ-YT-110～112 已定。第 141 列已合併；等第 142 列 PASS 後從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工（決定 186），2 列都合併時用 `origin/main`。排在 Y-ADS 各列之後 | #863 | 第 141、142 列 PASS |
+| 142 | Y-PROGRESSIVE-LOAD-WATCH | design | `src/browse_youtube_watch.rs`、`docs/design/Y-PROGRESSIVE-LOAD-WATCH.md` | Merged（37fecf65，PR #866）。等 qa 驗收 | #861 | — |
+| 143 | Y-SCROLL-PARITY | design | `src/browse_youtube.rs`、`src/browse_youtube_watch.rs` 的捲動處理、`src/browse_scroll.rs`（只加 `Scroller` 的 enum 值） | 審查中（PR #885，`merge:hold` 等 #866）。#866 已合併（37fecf65），hold 的條件已滿足：PR PASS 後由 platform-merge 拿掉 `merge:hold` 合併。In Progress（design-425，`../wt/Y-SCROLL-PARITY-design-425/`，cargo，一般，lead `pm-863-early.md`，決定 186 的例外）：不等第 142 列 PASS，現在從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 開工。#866 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #866」，#866 合併進 main 後才合併。#866 沒合併時改從 origin/main 重建。排在第 154 列 revert 之後。和第 153 列 #879（PR #881）同改 `browse_youtube.rs`，衝突時後合併的一方解 | #863 | 第 142 列合併（合併前） |
+| 156 | DEF-YT-TITLE-GLYPH | design | browse 字型設定所在的檔（PR 內文寫出） | 審查中（PR #890，design-427，`../wt/DEF-YT-TITLE-GLYPH-design-427/`，cargo，一般優先，基底 origin/main，lead `yt-windowed-play.md` 第 2 節）：找出缺字碼位，補字型 fallback，不用服務專用字型 | #887 | — |
+| 157 | Y-WINDOWED-PLAY | design | YouTube 播放視窗的狀態與按鍵處理（設計文件列出） | review PASS（PR #895，head 0d69304e），等 platform-merge 合併（要 regress）。合併後 qa 用 `browse` 驗，另做 review N1 的 XWayland 測試。design-429，`../wt/Y-WINDOWED-PLAY-design-429/`，cargo，一般優先，基底 origin/main）：REQ-YT-120～122（460bb723）。使用者決定排在 v0.21.1 與廣告之後，廣告各列目前 hold 或在跑，名額空時可以派。只改 YouTube | #889 | — |
+| 158 | Y-SCROLL-MOMENTUM | design | `src/browse_scroll.rs`（參數與曲線，Netflix 與 YouTube 一起生效） | blocked：REQ-UX-099（1d031cc1）已定。等第 143 列 #863 合併。排在 v0.21.1 與廣告各列之後（lead `scroll-momentum.md`） | — | 第 143 列合併 |
+| 159 | Y-HOME-CHIPS-OBS | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-HOME-CHIPS-OBS.md`）：已登入時標籤列在 `richGridRenderer.header.feedFilterChipBarRenderer`，18～21 個；點標籤是用標籤的 token 送續載（`reloadContinuationItemsCommand`）。未登入的全新設定檔沒有標籤列。含 DEF-YT-HOME-MORE 的記錄項目 | — | — |
+| 160 | Y-HOME-CHIPS | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | blocked：REQ-YT-130～132 已定（lead 確認）。等第 161 列 #888 與第 143 列 #863 合併後從 origin/main 開工（同檔）。排在廣告各列之後 | #892 | 第 161、143 列合併 |
+| 162 | UX-CSD-TITLEBAR | design | `src/app_window.rs`、`src/window_state.rs`、`src/browse_nav.rs`、`src/platform/windows.rs`、`src/browse.rs`、`src/browse_home.rs`、`src/theme.rs`、`docs/usage.md`（lead 在 #898 同意，不改 `src/ui.rs`） | In Progress（design-431，`../wt/UX-CSD-TITLEBAR-design-431/`，cargo，一般，決定 186）：第 157 列 PR #895 已 PASS（head 0d69304e），從 `origin/Y-WINDOWED-PLAY` 開工。PR 加 `merge:hold`，寫「等 #895」。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告。範圍先限選片畫面 | #898 | 第 157 列合併（合併前） |
+| 163 | Y-HOTKEYS | design | 播放器的按鍵處理（REQ 後由 lead 定）、`docs/usage.md` 第 6 節 | review PASS（PR #896，`merge:hold` 等 #895）。合併要 regress，qa 驗逐格與影音同步（Netflix 要租約），用低負載的機器量時間。design-430，`../wt/Y-HOTKEYS-design-430/`，cargo，一般，lead `pm-891-early.md`，決定 186 的例外）：不等 PR #895 PASS，從 `origin/Y-WINDOWED-PLAY` 開工。#895 有新 head 時合併進本分支。PR 加 `merge:hold`，寫「等 #895」，#895 合併進 main 後才合併。#895 沒合併時改從 origin/main 重建。廣告各列解除 hold 時名額先給廣告 | #891 | 第 157 列合併（合併前） |
+| 164 | Y-BROWSE-PAGEKEYS | design | 選片畫面的按鍵處理（REQ 後由 lead 定） | blocked：REQ-PLAY-079（603a51ca）已定。等第 161 列 #888 與第 143 列 #863 合併後從 origin/main 開工（同改 `browse_youtube.rs`）。排在第 163 列之後 | #893 | 第 161、143 列合併 |
+| 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | blocked：等 PR #895、#896 合併（同改 `src/ui.rs`），之後從 origin/main 開工。選片視窗的 YouTube 播放清單播到底不接著播（REQ-YT-092） | #897 | #895、#896 合併 |
+| 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -58,15 +77,15 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 119 | TD-YT-REQ-UNIFY | swe | — | Merged（4aca5b66，PR #853） | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
 | 103 | DEF-FLAKY-DSN-WAIT | swe | — | Merged（998b5d51） | #787 | — |
-| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | design：`docs/design/Y-QUALITY-MENU.md`、控制列的 UI 檔；swe：`src/youtube_media.rs`（`begin(target_us)`） | swe 部分 Merged（a4cb21c4，PR #830），qa 驗收照舊。design 部分 PR #836 和 main 衝突，退回 design-401 合併 main（#782 暫改 in-progress） | #782 | — |
+| 97 | Y-QUALITY-MENU | design（加 swe，lead 定） | — | Done（swe 部分 a4cb21c4 PR #830，design 部分 84426f65 PR #836）。qa 驗收 4 PASS（`docs/qa/Y-QUALITY-MENU.md`） | #782 | — |
 | 98 | Y-AUTOPLAY-NEXT | swe | — | Merged（c855f64e） | #797 | — |
 | 99 | Y-RESUME | swe | — | Merged（15268fd3，PR #851）。PR 內文沒有查真實帳號首頁與訂閱有沒有 `startTimeSeconds`，交 qa 驗收時記錄；都沒有時 pm 另開觀看紀錄頁（先做示意稿，決定 198） | #798 | — |
-| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | blocked（一般優先）：lead 技術段落與補的 1 項在 #850 留言。和第 114 列 Y-ANON 第 2 次 Redo 同改 `youtube_login.rs`，不併入（lead `pm-anon-redo2.md`）。第 114 列 PASS 後從 `origin/Y-ANON` 開工（決定 186），已合併時用 `origin/main` | #850 | 第 114 列 PASS |
+| 135 | TD-YT-PLAY-DEAD | swe | `src/youtube_login.rs`、`src/browse_youtube.rs`（`RealYt`）、`src/youtube_play.rs`（`load_cookies_or_anon`、`Stats` 的續播 watchtime） | Merged（869179a6，PR #872）。等 qa 驗收 | #850 | — |
 | 91 | DEF-RELEASE-GH-R | py | — | Merged（9c8bdc96），v0.20.0 已出版 | #772 | — |
 | 90 | TD-CLOSED-AGENTS-LOCAL | py | — | Merged（fbb5b593） | #770 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | PR #764 review PASS，`merge:hold`：home 恢復，win-lead 實機驗收（home 第 9 列）後 platform-merge 拿掉 hold | #625 | #643 已合併 |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs`、`mfdash.rs`、`mfplay.rs`（lead 擴大） | Merged（d8be40ad，PR #764） | #625 | #643 已合併 |
 | 77 | TD-WIN-SWITCH-AUDIO | swe | — | 移回 `tasks/queue-home.md` 第 27 列（home 恢復，win-lead 派） | #732 | — |
-| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 review PASS，`merge:hold`：home 恢復，win-lead 用租約實機驗收（home 第 13 列）後 platform-merge 拿掉 hold | #747 | X1-WIN-NF-AUDIO（PASS） |
+| 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 88 | TD-MERGE-HOLD | py | — | Merged（b6b433ff） | #766 | — |
 | 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | — | Merged（70ecefbd） | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | — | Merged（35577f61） | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
@@ -392,3 +411,61 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 0aec4ec7）：第 146 列 Y-ADS-OBS6 結束，判 Done（5 部都沒有實際的片中廣告）。第 145 列 #864 的做法交 lead。
 2026-12-25 pm（lead 決定 218）：第 145 列 #864 暫緩。2b 補 1 條規則在 #759 留言。
 2026-12-25 pm（sa c9884754）：REQ-YT-080 照決定 218 改好，第 86 列 2b 驗收照新版。REQ-YT-083 記 Y-ADS-MIDROLL blocked。
+2026-12-25 pm（platform-merge）：#862 TD-YT-LOAD-TIME 合併（c7bbd12c），交 qa 量測。
+2026-12-25 pm：補單檢查：cargo、py 都沒有 ready 的項目。第 144 列狀態改成「已交 qa」，不再被算成 ready 的 cargo。審查中：#866、#867、#836。
+2026-12-25 pm（lead `def-watchdog-reboot.md`）：新增第 147 列 DEF-WATCHDOG-REBOOT #868（py，ready，高優先）。
+2026-12-25 pm：第 147 列 #868 派 swe-419（py）。
+2026-12-25 pm（lead `pm-ads-unlisted.md`）：PR #869（2b）沒有實作決定 218，新增第 148 列 Y-ADS-UNLISTED #871（cargo，高優先，#869 PASS 後從它的分支開工）。
+2026-12-25 pm（platform-merge）：#867 Y-ANON 第 2 次 Redo（7e81a36a）、#836 Y-QUALITY-MENU design 部分（84426f65）合併，都交 qa。第 135 列 #850 照 lead `pm-anon-redo2.md`（#803 合併後從 origin/main）改成 ready。
+2026-12-25 pm：第 135 列 #850 派 swe-420（cargo）。
+2026-12-25 pm（qa `docs/qa/Y-ADS-REQ3.md`）：第 137 列 Y-ADS-REQ3 FAIL，判 Redo。#846 的 f18、f19 符合。做法交 lead。2b（PR #869）與第 148 列建在本列上，lead 一起判斷。
+2026-12-25 pm（lead 決定 219）：不接受 298。新增第 149 列 Y-ADS-OBS7（qa）。第 86 列 PR #869 PASS 後 `merge:hold`，第 148 列 #871 `agent:hold`。v0.20.3 出版暫時達不到。
+2026-12-25 pm（platform-merge）：#870 DEF-WATCHDOG-REBOOT 合併（306692cc）。
+2026-12-25 pm（lead `td-version-rule.md`，決定 220）：新增第 150 列 TD-VERSION-RULE #873（py，只改文件）。v0.21.0 出版期間開的 issue，出版完成後才 commit。
+2026-12-25 pm（qa）：第 149 列 Y-ADS-OBS7 結束，15 次都沒有片頭廣告，判 Done。結果交 lead。v0.21.0 出版期間收到，出版完成後才 commit。
+2026-12-25 pm：第 140 列 Done，新增第 153 列 TD-YT-YTBG-PREWARM #879（lead `td-yt-client-info-fast.md`）。PR #869 PASS 的不擋項目登錄第 152 列 Y-ADS-2B-FOLLOW #878（pending），`ad_break` 提前送歸 #864，未知廣告項目歸 #871。
+2026-12-25 pm（coordinator）：第 153 列 #879 派給 swe-422。
+2026-12-25 pm（lead 決定 221，`y-ads-req4.md`）：新增第 151 列 Y-ADS-REQ4 #874（cargo，最優先）。第 137 列的 Redo 改由它處理。v0.21.0 出版期間開的 issue，出版完成後才 commit。
+2026-12-25 pm（coordinator）：第 151 列 #874 派給 swe-421。
+2026-12-25 pm（qa）：#803 第 2 次 Redo 背景更新 PASS，播放項目與 #782 驗收 4 因 #855 之後的 YouTube 播放失敗暫停，不判 Redo。v0.21.0 已發布，含這個問題，changelog 補已知問題。修正合併後出 v0.21.1。
+2026-12-25 pm（lead 決定 222）：新增第 154 列 DEF-YT-REVERT-855 #880（cargo，最優先）。第 151 列 #874 加 `agent:hold`，第 137 列 #854 Redo（hold，等 lead 技術段落）。v0.21.0 保持 Draft，revert 合併、qa 確認可以播之後出 v0.21.1。
+2026-12-25 pm（coordinator）：第 154 列 #880 派給 swe-423。
+2026-12-25 pm（coordinator）：第 150 列 #873 派給 swe-424。第 152 列的狀態文字改掉「ready」，避免補單統計算進去。
+2026-12-25 pm（qa）：第 144 列 WIN-V0202-ACCEPT PASS，判 Done。
+2026-12-25 pm（lead `pm-863-early.md`）：第 143 列 Y-SCROLL-PARITY #863 改 ready，從 `origin/Y-PROGRESSIVE-LOAD-WATCH` 先開工，PR `merge:hold` 等 #866。
+2026-12-25 pm（coordinator）：第 143 列 #863 派給 design-425，基底 origin/Y-PROGRESSIVE-LOAD-WATCH。
+2026-12-25 pm（platform-merge）：第 154 列 #880 合併（54045310）。changelog 的 v0.21.0 段落改成 v0.21.1，backlog 版本欄 0.21.0 改成 0.21.1。qa PASS 後出版。
+2026-12-25 pm（qa）：第 154 列 #880 PASS，判 Done。通知 platform-merge 出 v0.21.1。#803 的播放項目、#782 驗收 4 可以補驗。
+2026-12-25 pm（lead 決定 223）：新增第 155 列 Y-ADS-REQ3B #884（cargo，高優先）。第 137 列 Redo 改由它處理；第 151 列 #874 等它的 qa 結果。
+2026-12-25 pm（coordinator）：第 155 列 #884 派給 swe-426。
+2026-12-26 pm（qa）：第 114 列 Y-ANON（#803）與第 97 列 Y-QUALITY-MENU（#782）PASS，判 Done。qa 另報：播放中按 `q` 後 browse 停在 `[browse] stopping`，已交 lead。
+2026-12-26 pm（lead `yt-windowed-play.md`，使用者需求）：新增第 156 列 DEF-YT-TITLE-GLYPH #887（design，一般）與第 157 列 Y-WINDOWED-PLAY（等 sa REQ，排在 v0.21.1 與廣告之後）。
+2026-12-26 pm（lead `scroll-momentum.md`，使用者補充）：新增第 158 列 Y-SCROLL-MOMENTUM（design，等 sa 改 REQ-UX-068、069 與 #863 合併）。
+2026-12-26 pm（coordinator）：第 156 列 #887 派給 design-427。
+2026-12-26 pm（lead、triage）：DEF-BROWSE-QUIT-HANG 不是缺陷，backlog 改 Closed，不開任務。
+2026-12-26 pm（lead `y-home-chips.md`，使用者需求）：新增第 159 列 Y-HOME-CHIPS-OBS（qa）與第 160 列 Y-HOME-CHIPS（design，blocked）。
+2026-12-26 pm（lead `def-yt-home-more.md`，使用者回報）：新增第 161 列 DEF-YT-HOME-MORE（高優先，等 triage）。
+2026-12-26 pm（lead `ux-csd-titlebar.md`，使用者需求）：新增第 162 列 UX-CSD-TITLEBAR（design，blocked，排在 Y-WINDOWED-PLAY 之後）。
+2026-12-26 pm（lead `pm-yt-home-more-fix.md`）：第 161 列 DEF-YT-HOME-MORE 開修正 issue #888，改 ready。
+2026-12-26 pm（sa 460bb723、1d031cc1）：第 157 列 Y-WINDOWED-PLAY 開 issue #889，改 ready。第 158 列 REQ-UX-099 已定，等 #863 合併。第 162 列 REQ-UX-100～102 已定，等第 157 列。
+2026-12-26 pm（coordinator）：第 161 列 #888 派給 swe-428。
+2026-12-26 pm（lead `y-hotkeys.md`，使用者需求）：新增第 163 列 Y-HOTKEYS（blocked，等 sa REQ，排在 Y-WINDOWED-PLAY 之後）。
+2026-12-26 pm（qa）：第 159 列 Y-HOME-CHIPS-OBS 判 Done，結果交 sa 寫 Y-HOME-CHIPS 的 REQ。
+2026-12-26 pm（coordinator）：第 157 列 #889 派給 design-429。
+2026-12-26 pm（sa 3445680e、5d0b1b84）：第 163 列 Y-HOTKEYS REQ-PLAY-072～078、第 160 列 Y-HOME-CHIPS REQ-YT-130～132 已寫，等 lead 確認 sa 的預設。
+2026-12-26 pm（使用者重申）：Y-ADS-PLAY 第 1 優先。表格最前依序是第 155 列 #884、第 151 列 #874、第 86 列 #869、第 148 列 #871、第 145 列 #864。第 161 列 DEF-YT-HOME-MORE 與其他 YouTube 項目在後，名額不夠時廣告先派。
+2026-12-26 pm（lead `reply-hotkeys-chips.md`）：第 163 列 Y-HOTKEYS 開 #891、第 160 列 Y-HOME-CHIPS 開 #892（都 blocked 在前提）。選片畫面的 Page Up、Page Down、Home、End 另開第 164 列 Y-BROWSE-PAGEKEYS（等 sa REQ），和播放畫面的按鍵分開，避免和 #888、#863 同檔。
+2026-12-26 pm（sa 10156430、603a51ca）：第 164 列 Y-BROWSE-PAGEKEYS REQ-PLAY-079 已定，開 #893（blocked 在前提）。
+2026-12-26 pm：補單檢查：沒有可派的項目。第 155、161、153、156、150 列已開 PR，狀態改成審查中。#891 等 #889 PASS，#892、#893 等 #888 與 #863 合併，#874、#871 hold，#864 暫緩。py 照 lead 決定空著。
+2026-12-26 pm：補單檢查：合併了 #881（第 153 列）、#883（第 150 列 Done）、#866（第 142 列）、#764、#754。第 143 列 #863 的 hold 條件滿足。本機 cargo 仍沒有可派的項目（#892、#893 等 #888 與 #863 合併）。home 第 31、32 列改 ready。
+2026-12-26 pm：補單檢查：沒有可派的項目。第 135 列 #850 合併（869179a6），第 157 列 #889 開 PR #895。已問 lead 第 163 列 #891 能不能先從 origin/Y-WINDOWED-PLAY 開工。
+2026-12-26 pm（lead `pm-891-early.md`）：第 163 列 Y-HOTKEYS #891 改 ready，從 `origin/Y-WINDOWED-PLAY` 先開工，PR `merge:hold` 等 #895。
+2026-12-26 pm（coordinator）：第 163 列 #891 派給 design-430，基底 origin/Y-WINDOWED-PLAY。
+2026-12-26 pm：PR #895 Y-WINDOWED-PLAY PASS。review 的 N2 與 4 個設計選擇照 PR 的做法接受，sa 在 REQ-YT-120、121 補 3 句（`pm-895-choices.md`）。
+2026-12-26 pm（design-430，PR #896）：第 163 列開 PR #896（merge:hold）。新增第 165 列 DEF-YT-AUTOPLAY-BROWSE #897（既有缺陷，等 #895、#896 合併）。
+2026-12-26 pm（coordinator，看門狗 UNDERUSED）：第 162 列 UX-CSD-TITLEBAR 開 #898，改 ready，從 `origin/Y-WINDOWED-PLAY` 開工（#895 已 PASS，決定 186）。主要檔案由 pm 依 REQ 列出，已請 lead 確認。
+2026-12-26 pm（coordinator）：第 162 列 #898 派給 design-431，基底 origin/Y-WINDOWED-PLAY。
+2026-12-26 pm（lead `pm-ads-unhold-898.md`）：第 151 列 #874 解除 hold，改 ready，從 `origin/Y-ADS-REQ3B` 開工。#871、#864、#854 維持。第 162 列主要檔案 lead 確認並補 `src/browse.rs`。
+2026-12-26 pm（coordinator）：第 151 列 #874 派給 swe-432（分支 Y-ADS-REQ4B），基底 origin/Y-ADS-REQ3B。swe-421 的舊 worktree 不再使用。
+2026-12-26 pm（lead #898 留言、sa 13efb1bc）：第 162 列主要檔案加 `browse_home.rs`、`theme.rs`、`docs/usage.md`。REQ-UX-101 (h) 改成全螢幕照畫導覽列（不畫 3 個按鈕），選片畫面 `F` 切換。
+2026-12-26 pm：PR #896 Y-HOTKEYS PASS。review 建議 1（全螢幕 Shift+N 後 Esc 或開始失敗不離開全螢幕）同改 `src/ui.rs`，併進第 165 列 #897。建議 2 不開任務。

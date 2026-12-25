@@ -470,6 +470,8 @@ pub struct Player {
     reopening: bool,
     /// The video formats of the playing video and how to pick one (Y-QUALITY-MENU). None: no menu.
     quality: Option<QualityHook>,
+    /// The itag picked in the quality menu (None: automatic).
+    pub(crate) quality_pick: Option<u32>,
     /// The screen size last given to `QualityHook::viewport`.
     viewport_sent: Option<(i32, i32)>,
     /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
@@ -585,6 +587,7 @@ impl Player {
             reopening: false,
             ad_stage: None,
             quality: None,
+            quality_pick: None,
             viewport_sent: None,
             stage_done: false,
             closed_fs: false,
@@ -1290,6 +1293,7 @@ impl Player {
                     "audio" => self.open_menu(MenuKind::Audio),
                     "panel" => self.toggle_panel("script"),
                     "speed" => self.open_menu(MenuKind::Speed),
+                    "quality" => self.open_menu(MenuKind::Quality),
                     _ => eprintln!("[ui] script: unknown menu {arg}"),
                 },
                 "seek" => match arg.parse::<f64>() {
@@ -1360,7 +1364,7 @@ impl Player {
     fn keys(&mut self) {
         let pass_start = Instant::now();
         let pressed = |k: Key| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A, Key::S];
+        let keys = [Key::Space, Key::K, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::M, Key::F, Key::Escape, Key::C, Key::Q, Key::Enter, Key::A, Key::S, Key::H];
         let hit: Vec<Key> = keys.into_iter().filter(|k| pressed(*k)).collect();
         if !hit.is_empty() {
             self.last_move = pass_start;
@@ -1388,6 +1392,8 @@ impl Player {
                 Key::A => self.toggle_panel("A"),
                 // Playback speed menu (UX-SPEED, REQ-UX-025, 051).
                 Key::S => self.open_menu(MenuKind::Speed),
+                // Quality menu (Y-QUALITY-MENU, REQ-YT-091): only when there is a choice.
+                Key::H if self.quality_choices().len() >= 2 => self.open_menu(MenuKind::Quality),
                 Key::Q if self.embedded => self.close("Q"),
                 Key::Q => {
                     eprintln!("[ui] t={:.3} quit via=Q", self.secs(Instant::now()));
@@ -2775,6 +2781,7 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 /// - `menu=subs` / `menu=audio`: open the audio and subtitle panel on that column (or close it,
 ///   when it is open on that column). `menu=panel`: open or close it, like its button.
 ///   `menu=speed`: open or close the speed menu, like its button (UX-SPEED).
+///   `menu=quality`: open or close the quality menu, like its button (Y-QUALITY-MENU).
 /// - `sub=<lang>` / `sub=off`: pick that subtitle menu item (the last match), like a click.
 /// - `seek=<secs>`: seek there, like a click on the progress bar (logged `via=click`).
 /// - `track=<lang>`: pick that audio menu item, like a click (logged `via=script`).

@@ -117,6 +117,8 @@ pub mod part {
     pub const FORMAT_INITIALIZATION_METADATA: u32 = 42;
     pub const SABR_REDIRECT: u32 = 43;
     pub const SABR_ERROR: u32 = 44;
+    /// GV `ump_part_id.proto:26`. Only logged ([`super::reload_log`]).
+    pub const RELOAD_PLAYER_RESPONSE: u32 = 46;
     /// GV `protos/video_streaming/ump_part_id.proto:37`.
     pub const SABR_CONTEXT_UPDATE: u32 = 57;
     pub const STREAM_PROTECTION_STATUS: u32 = 58;
@@ -863,6 +865,9 @@ pub enum Event {
     CuepointList(Vec<AdCuepoint>),
     SabrContextUpdate(SabrContextUpdate),
     SabrContextSendingPolicy(SabrContextSendingPolicy),
+    /// `RELOAD_PLAYER_RESPONSE`: the log line with the fields of the part, no content. Nothing
+    /// is done with it (decision 223).
+    ReloadPlayerResponse(String),
     /// A part type that this module does not decode. Only the type and the
     /// size are kept.
     Skipped {
@@ -969,6 +974,11 @@ impl ResponseReader {
             part::SABR_CONTEXT_SENDING_POLICY => {
                 Event::SabrContextSendingPolicy(decode(&p.data, "SabrContextSendingPolicy")?)
             }
+            part::RELOAD_PLAYER_RESPONSE => {
+                let line = reload_log(&p.data);
+                eprintln!("{line}");
+                Event::ReloadPlayerResponse(line)
+            }
             kind => {
                 let name = if kind == part::SNACKBAR_MESSAGE { " SNACKBAR_MESSAGE" } else { "" };
                 eprintln!(
@@ -995,6 +1005,55 @@ impl ResponseReader {
         }
         Ok(id)
     }
+}
+
+/// The top-level fields of a protobuf message: (number, wire type, value bytes). None: not a
+/// valid message.
+fn wire_fields(mut b: &[u8]) -> Option<Vec<(u32, &'static str, &[u8])>> {
+    use prost::encoding::{decode_key, decode_varint, WireType};
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let (n, wt) = decode_key(&mut b).ok()?;
+        let (name, len) = match wt {
+            WireType::Varint => {
+                let mut rest = b;
+                decode_varint(&mut rest).ok()?;
+                ("varint", b.len() - rest.len())
+            }
+            WireType::SixtyFourBit => ("fixed64", 8),
+            WireType::ThirtyTwoBit => ("fixed32", 4),
+            WireType::LengthDelimited => ("bytes", usize::try_from(decode_varint(&mut b).ok()?).ok()?),
+            WireType::StartGroup | WireType::EndGroup => return None,
+        };
+        let (value, rest) = b.split_at_checked(len)?;
+        out.push((n, name, value));
+        b = rest;
+    }
+    Some(out)
+}
+
+/// The log line of a `RELOAD_PLAYER_RESPONSE` part: number, type and length in bytes of each
+/// field, never a value (field 1.1 is a token). Only field 1 is opened, because GV
+/// `reload_player_response.proto` says it is a message (`ReloadPlaybackParams`); any other
+/// bytes field may be text, whose bytes must not be read as field numbers.
+fn reload_log(data: &[u8]) -> String {
+    let Some(top) = wire_fields(data) else {
+        return format!("sabr reload_player_response fields=? (not a message, {} bytes)", data.len());
+    };
+    let (mut nums, mut detail) = (Vec::new(), Vec::new());
+    let mut add = |n: String, t: &str, len: usize| {
+        detail.push(format!("{n}:{t}:{len}"));
+        nums.push(n);
+    };
+    for (n, t, v) in top {
+        add(n.to_string(), t, v.len());
+        if (n, t) == (1, "bytes") {
+            for (m, t, v) in wire_fields(v).unwrap_or_default() {
+                add(format!("1.{m}"), t, v.len());
+            }
+        }
+    }
+    format!("sabr reload_player_response fields={} detail={}", nums.join(","), detail.join(","))
 }
 
 fn cuepoints(l: &CuepointList) -> Result<Vec<AdCuepoint>> {
@@ -1311,6 +1370,30 @@ mod tests {
         assert_eq!(e.field, "MediaHeader");
         assert!(matches!(e.cause, Cause::Decode(_)));
         assert!(e.to_string().contains("MediaHeader"), "{e}");
+    }
+
+    /// Decision 223: part 46 gives one line with field numbers, types and lengths, no content.
+    #[test]
+    fn reload_player_response_logs_fields_without_content() {
+        // f1 { f1: "synthetic-reload-token" }, f2: 300 (varint), f3: "synthetic-text", f4: fixed32.
+        let token = b"synthetic-reload-token";
+        let mut body = vec![0x0a, token.len() as u8 + 2, 0x0a, token.len() as u8];
+        body.extend_from_slice(token);
+        body.extend_from_slice(&[0x10, 0xac, 0x02, 0x1a, 14]);
+        body.extend_from_slice(b"synthetic-text");
+        body.extend_from_slice(&[0x25, 1, 2, 3, 4]);
+        let mut d = Vec::new();
+        write_part(&mut d, part::RELOAD_PLAYER_RESPONSE, &body);
+        write_part(&mut d, 47, &[1]);
+        for chunk in [1, d.len()] {
+            let ev = parse_in_chunks(&d, chunk).unwrap();
+            let line = "sabr reload_player_response fields=1,1.1,2,3,4 detail=1:bytes:24,1.1:bytes:22,2:varint:2,3:bytes:14,4:fixed32:4";
+            assert_eq!(ev, [Event::ReloadPlayerResponse(line.into()), Event::Skipped { kind: 47, size: 1 }]);
+            assert!(!format!("{ev:?}").contains("synthetic"));
+        }
+        // An empty part and bytes that are no message are not an error either.
+        assert_eq!(reload_log(&[]), "sabr reload_player_response fields= detail=");
+        assert_eq!(reload_log(b"\x0a\x7fsecret"), "sabr reload_player_response fields=? (not a message, 8 bytes)");
     }
 
     #[test]

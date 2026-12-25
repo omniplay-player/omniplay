@@ -1531,6 +1531,8 @@ pub mod player_menu {
     pub const ITEM_W: f32 = 180.0;
     /// Width of one speed menu item (UX-SPEED): `✓ 1.25 倍` and its margins.
     pub const SPEED_ITEM_W: f32 = 120.0;
+    /// Width of one quality menu item (Y-QUALITY-MENU): `✓ 1080p` and its margins.
+    pub const QUALITY_ITEM_W: f32 = 120.0;
     /// Height of one column item (also the column head and the "台灣用語" switch).
     pub const ITEM_H: f32 = 28.0;
     /// Stroke width of the panel frame (also in the list height limit).

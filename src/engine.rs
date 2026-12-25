@@ -121,7 +121,7 @@ const EXPIRY_MARGIN_S: f64 = 60.0;
 /// The reopen after an expired license failed, or found the license expired again
 /// (DEF-PAUSE-EXPIRE 3.3).
 pub const EXPIRED_MESSAGE: &str = "播放授權已過期，重新取得失敗。請關閉視窗後重新播放。";
-const UNSET: i64 = i64::MIN;
+const UNSET: i64 = nfsource::CLOCK_UNSET;
 /// Repaint wait returned by `View::tick` while paused or ended: nothing changes until input.
 const PAUSED_WAIT: Duration = Duration::from_secs(3600);
 /// Download retries after a network error, and the wait before each (REQ-PLAY-081).
@@ -382,7 +382,7 @@ struct Shared {
     service: Option<&'static str>,
     /// The clock in µs (`View::last_clock`), for the provider's next server request
     /// (`SegmentProvider::position`). UNSET until the clock has a value.
-    play_us: AtomicI64,
+    play_us: Arc<AtomicI64>,
 }
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
@@ -536,7 +536,7 @@ impl Shared {
             decoded_any: AtomicBool::new(false),
             fetched: [AtomicBool::new(false), AtomicBool::new(false)],
             service: None,
-            play_us: AtomicI64::new(UNSET),
+            play_us: Arc::new(AtomicI64::new(UNSET)),
         }
     }
     /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): record the first
@@ -1160,6 +1160,11 @@ impl Stopper {
     pub fn stop(&self) {
         self.0.interrupted.store(true, Ordering::SeqCst);
         self.0.wake();
+    }
+
+    /// The network error that paused the downloads (read only; DEF-YT-SEEK-SABR).
+    pub fn net_error(&self) -> Option<String> {
+        self.0.net_error.lock().unwrap().clone()
     }
 }
 
@@ -2405,6 +2410,7 @@ fn download_job(
     // A provider (SABR) starts its server request at the target of this job.
     let provider = nfsource::provider_of(url);
     if let Some(p) = &provider {
+        p.set_clock(sh.play_us.clone());
         p.begin((target != UNSET).then_some(target));
     }
     // The target is a presentation time; the sidx times are media times (G7-AV).

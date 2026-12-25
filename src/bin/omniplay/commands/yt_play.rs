@@ -14,7 +14,32 @@ use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
 use omniplay::youtube_play::{self, Config, UreqHttp};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// At the deadline: note the network error that paused the downloads (if any), then stop.
+/// A paused engine does not reach its own limit, so this ends the run (DEF-YT-SEEK-SABR).
+fn at_deadline(net_error: Option<String>, paused: &Mutex<Option<String>>, stop: impl FnOnce()) {
+    *paused.lock().unwrap_or_else(|e| e.into_inner()) = net_error;
+    stop();
+}
+
+/// Call `f` after `after` of wall-clock time. The thread ends with the process.
+fn spawn_deadline(after: Duration, f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        f();
+    });
+}
+
+/// The result of the run: a fatal engine error, or a pause by a network error at the
+/// deadline, is an error (exit code 1, with the reason). A normal end is `Ok` (exit code 0).
+fn run_result(last_error: Option<String>, paused: Option<String>) -> Result<()> {
+    match (last_error, paused) {
+        (Some(e), _) => bail!("playback stopped: {e}"),
+        (None, Some(p)) => bail!("playback paused at the deadline: {p}"),
+        (None, None) => Ok(()),
+    }
+}
 
 const USAGE: &str = "usage: omniplay yt-play <video id> [secs] [--max-height <px>]";
 
@@ -92,6 +117,14 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(1);
         }
     };
+    let paused: Arc<Mutex<Option<String>>> = Arc::default();
+    if let Some(secs) = a.secs {
+        let (stopper, paused) = (engine.stopper(), paused.clone());
+        spawn_deadline(Duration::from_secs(secs), move || {
+            eprintln!("[yt-play] {secs} s deadline: stop");
+            at_deadline(stopper.net_error(), &paused, || stopper.stop());
+        });
+    }
     let cfg = ui::Config {
         title: "omniplay yt-play".into(),
         bar_title: ui::BarTitle::movie("YouTube"),
@@ -126,10 +159,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let res = ui::run_retry(Session { engine, view, cfg, report: Some(report) }, Instant::now(), retry);
     reporter.finish();
     res?;
-    if let Some(e) = last_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        bail!("playback stopped: {e}");
-    }
-    Ok(())
+    let (e, p) = (last_error.lock().unwrap_or_else(|e| e.into_inner()).take(), paused.lock().unwrap_or_else(|e| e.into_inner()).take());
+    run_result(e, p)
 }
 
 #[cfg(test)]
@@ -138,6 +169,28 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn deadline_stops_a_paused_run_with_exit_code_1_and_the_reason() {
+        let paused = Arc::new(Mutex::new(None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p2, t) = (paused.clone(), Instant::now());
+        // The same wiring as `run`: the timer calls `at_deadline` with the engine's net error.
+        spawn_deadline(Duration::from_millis(100), move || at_deadline(Some("網路中斷".into()), &p2, || tx.send(()).unwrap()));
+        rx.recv_timeout(Duration::from_secs(5)).expect("the deadline stops the run");
+        assert!(t.elapsed() >= Duration::from_millis(100));
+        let e = run_result(None, paused.lock().unwrap().take()).unwrap_err();
+        assert!(format!("{e:#}").contains("網路中斷"), "{e:#}");
+    }
+
+    #[test]
+    fn deadline_in_a_normal_run_is_exit_code_0() {
+        let paused = Mutex::new(Some("old".to_string()));
+        at_deadline(None, &paused, || {});
+        assert!(run_result(None, paused.lock().unwrap().take()).is_ok());
+        // A fatal engine error still wins.
+        assert!(run_result(Some("x".into()), None).is_err());
     }
 
     #[test]

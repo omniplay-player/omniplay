@@ -143,6 +143,7 @@ lead 開的 Chrome 測試視窗（YouTube 測試設定檔，使用者已登入�
 | 86 | 下一次 omniplay 的 YouTube 實測時順便量（不是網頁版）：WebKitGTK 輔助程序執行中的 PSS 1 次（MiB，從指令輸出複製）。只量數字，不記網址與 token | REQ-YT-026（0ed55bcb） | sa，lead |
 
 - 第 82～85 項與 T1～T6 已做（`docs/qa/YT-OBS.md`，0639ecdb，2026-12-25）。82、83：sa 依結果定案 REQ-YT-045（7ce6a01b），Y-CATALOG 的程式已是 `FEplaylist_aggregation` 與 `VL`，不用另開修正。84、85：交 lead 判斷 Y-PLAY-WIRE 的統計要不要改（網頁版第 1 次 2～9 秒，之後間隔 10、10、13、40、40 秒，全部帶 cookie）。T2、T4、T6：交 lead 寫 Y-ADS-PLAY 的技術段落。
+- 第 86 項已做（`docs/qa/YT-FIRST.md` 最後一段，2026-12-25）：輔助程序合計 PSS 554.2、625.1 MiB（2 次，含 WebKit 子程序），播放器 254.4、256.8 MiB。sa 已記進 REQ-YT-026（387bf45d），輔助程序的上限 800 MiB（54e7caee），2 次都在上限內。
 
 ### 每次 Netflix 播放都看的項目
 

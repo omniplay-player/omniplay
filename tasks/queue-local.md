@@ -19,7 +19,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 126 | Y-ADS-REQ | swe | — | Merged（856b8809，PR #831）。qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片，結果在 #759 留言 | #829 | — |
 | 106 | Y-LOGIN-BROWSER | swe | — | Merged（a3401fda） | #816 | — |
 | 96 | DEF-YT-RELOGIN | swe | — | Merged（da5633fa，PR #821） | #781 | — |
-| 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | ready（Redo，cargo，基底 origin/main，lead `y-anon-redo.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求。範圍在 #803 pm 留言。和第 99、135 列同檔，lead 指定 origin/main，有衝突時後合併的一方解 | #803 | — |
+| 114 | Y-ANON | swe | `src/browse_youtube.rs`（沒有 cookie 檔時不背景更新）、`src/youtube_catalog.rs`（拿掉 `FEtrending`） | 已開工（Redo，swe-406 用 `--resume` 接續，先合併 origin/main，lead `y-anon-redo.md`）：沒有 cookie 檔時不跑背景更新；拿掉熱門頁的請求。範圍在 #803 pm 留言。和第 99、135 列同檔，有衝突時後合併的一方解 | #803 | — |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
 | 125 | DSN-LOGIN-REFRESH | swe | — | Done（00617be5，PR #842，qa 676eff2e） | #828 | — |
@@ -346,3 +346,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead `y-anon-redo.md`）：第 114 列 Y-ANON Redo 改成 ready（2 項修正合成 1 個）。新增第 138 列 Y-ANON-OBS（qa）與第 139 列 DEF-NF-NO-LOGIN-EXIT #856（cargo）。3 項可以同時做。
 2026-12-25 pm：第 139 列 #856 派 swe-414（cargo）。
 2026-12-25 pm（platform-merge）：#853 TD-YT-REQ-UNIFY 合併（4aca5b66）。
+2026-12-25 pm：第 114 列 Y-ANON Redo 由 swe-406 用 `--resume` 接續。

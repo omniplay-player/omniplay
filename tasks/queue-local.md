@@ -6,7 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | ready（cargo，高優先，基底 origin/main，決定 215）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行，lead 指定基底 origin/main。有衝突時後合併的一方合併 main 後解 | #854 | — |
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | 已開工（swe-413，cargo，高優先，基底 origin/main，含 #849）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行；有衝突時後合併的一方合併 main 後解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | — | Merged（525751ca，PR #849）。qa 用 `OMNIPLAY_YT_ADS=1` 播 3 部影片驗收。f38、f72 另開 Y-ADS-REQ3 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
@@ -338,3 +338,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（qa 6b5d8c2d）：第 136 列 Y-ADS-OBS5 完成，判 Done。結果交 lead 寫 Y-ADS-REQ3 的技術段落。9337 已歸還。
 2026-12-25 pm（platform-merge）：#849 Y-ADS-REQ2（525751ca）、#852 TD-LOGIN-LASTOK-YT（61c52c21）合併。Y-ADS-REQ2 交 qa 驗收。
 2026-12-25 pm（lead 決定 215，`y-ads-req3.md`）：新增第 137 列 Y-ADS-REQ3 #854（cargo，ready，高優先）。第 86 列 2b 等它的 qa 結果。
+2026-12-25 pm：第 137 列 #854 派 swe-413（cargo）。

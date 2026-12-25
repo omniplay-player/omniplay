@@ -14,7 +14,20 @@ use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
 use omniplay::youtube_play::{self, Config, UreqHttp};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The wall-clock deadline of `[secs]` is this much later than `secs`: the engine's own limit
+/// counts time of the picture and ends a normal run first (start-up takes a few seconds).
+const DEADLINE_GRACE: Duration = Duration::from_secs(3);
+
+/// Call `stop` after `after` of wall-clock time. A paused engine does not reach its own
+/// limit, so this ends the run (DEF-YT-SEEK-SABR). The thread ends with the process.
+fn spawn_deadline(after: Duration, stop: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        stop();
+    });
+}
 
 const USAGE: &str = "usage: omniplay yt-play <video id> [secs] [--max-height <px>]";
 
@@ -92,6 +105,13 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(1);
         }
     };
+    if let Some(secs) = a.secs {
+        let stopper = engine.stopper();
+        spawn_deadline(Duration::from_secs(secs) + DEADLINE_GRACE, move || {
+            eprintln!("[yt-play] {secs} s deadline: stop");
+            stopper.stop();
+        });
+    }
     let cfg = ui::Config {
         title: "omniplay yt-play".into(),
         bar_title: ui::BarTitle::movie("YouTube"),
@@ -138,6 +158,15 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn deadline_fires_without_the_engine() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = Instant::now();
+        spawn_deadline(Duration::from_millis(100), move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(5)).expect("the deadline fires");
+        assert!(t.elapsed() >= Duration::from_millis(100));
     }
 
     #[test]

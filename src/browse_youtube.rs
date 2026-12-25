@@ -1413,10 +1413,16 @@ impl Yt {
         }
     }
 
+    /// The rectangle of the search field in the heading line of the main area `main`.
+    pub(crate) fn field_rect(main: Rect) -> Rect {
+        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
+        Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H))
+    }
+
     /// The search field in the heading line of the search page.
     fn draw_field(&mut self, ui: &mut egui::Ui, main: Rect) {
-        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
-        let r = Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H));
+        let r = Self::field_rect(main);
+        let w = r.width();
         ui.painter().rect_filled(r, st::NAV_RADIUS, st::SEARCH_BG);
         if self.editing {
             ui.painter().rect_stroke(r, st::NAV_RADIUS, Stroke::new(1.0, st::NAV_TEXT), StrokeKind::Inside);
@@ -1628,6 +1634,63 @@ mod tests {
         // A page seen before is shown again without a request.
         y.pick_nav(0);
         assert_eq!(spy.calls().len(), 4);
+    }
+
+    /// DEF-YT-SEARCH-HIDDEN: the search field has a rectangle in the window, with a width and a
+    /// height, from the narrowest window to a wide one.
+    #[test]
+    fn search_field_is_inside_the_window() {
+        for (w, h) in [(720.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let area = Rect::from_min_max(Pos2::new(0.0, 80.0), window.max);
+            let main = Rect::from_min_max(Pos2::new(area.left() + st::NAV_W, area.top()), area.max);
+            let r = Yt::field_rect(main);
+            assert!(r.width() > 0.0 && r.height() > 0.0, "{w}x{h}: {r:?}");
+            assert!(window.contains_rect(r), "{w}x{h}: {r:?}");
+        }
+    }
+
+    /// DEF-YT-SEARCH-HIDDEN: an input method (fcitx5) commits the text as `Ime::Commit`, not as
+    /// `Text`; the field takes it, so `Enter` sends the term.
+    #[test]
+    fn search_field_takes_an_ime_commit() {
+        use egui::{Event, ImeEvent, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        let frame = |y: &mut Yt, events: Vec<Event>| {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        };
+        // The first frames give the field the focus.
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Preedit { text: "ce".into(), active_range_chars: None })]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Commit("測試".into()))]);
+        assert_eq!(y.query, "測試");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
+    }
+
+    /// DEF-YT-SEARCH-IME: without an input method the keys come as `Text` events; they enter the
+    /// field too, then `Enter` sends the term.
+    #[test]
+    fn search_field_takes_text_events() {
+        use egui::{Event, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![], vec![Event::Text("a".into())], vec![Event::Text("b".into())]] {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        }
+        assert_eq!(y.query, "ab");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
     }
 
     /// Open the playlist `PLfake4` (3 videos) at card `i`, and let the watch page answer.

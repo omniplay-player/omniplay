@@ -34,7 +34,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 121 | DEF-PATROL-TEST | py | — | Closed（不用改：TD-PATROL-FOLLOWUP 的 4efd584b 已修好，swe-396 在 main 驗證 43 個測試通過） | #822 | — |
 | 128 | DEF-PATROL-PANE-GONE | py | `tools/patrol.py`、`tools/test_patrol.py` | 進行中（swe-402，py，基底 origin/main） | #837 | — |
 | 122 | TD-FMT-CLEANUP | py | — | Merged（6464954d） | #824 | — |
-| 123 | DOC-YT-LOGIN-USAGE | py | `docs/usage.md`（YouTube 登入段、Disney+ 登入段的設定檔位置） | ready（py，從 `origin/main` 開工）：#820（a3401fda）、#827（9492d543）都已合併 | #823 | — |
+| 123 | DOC-YT-LOGIN-USAGE | py | `docs/usage.md`（YouTube 登入段、Disney+ 登入段的設定檔位置） | 進行中（swe-403，py，基底 origin/main，含 #820、#827） | #823 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
 | 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：等第 126 列 Y-ADS-REQ（#829，PR #831）合併，qa 用 `OMNIPLAY_YT_ADS=1` 重跑 3 部影片（lead 決定 212）。第 98 列已合併（c855f64e），從 `origin/main` 開工。範圍已加選片畫面的廣告階段、片中 `ad_break`、略過按鈕、轉址 cookie 測試。合併時關閉 #737 | #759 | 第 126 列合併與 qa 重跑 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |

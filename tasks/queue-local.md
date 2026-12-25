@@ -6,6 +6,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
+| 137 | Y-ADS-REQ3 | swe | `proto/youtube/sabr.proto`、`src/youtube_media.rs`、`src/youtube_open.rs` 與 `src/youtube_play.rs`（只改傳畫質上限與 AV1 能不能解的那幾行） | ready（cargo，高優先，基底 origin/main，決定 215）。`youtube_play.rs` 和第 99、119 列同檔，只改傳參數的幾行，lead 指定基底 origin/main。有衝突時後合併的一方合併 main 後解 | #854 | — |
 | 136 | Y-ADS-OBS5 | qa | — | Done（qa 6b5d8c2d，`docs/qa/Y-ADS-OBS5.md`，#759 留言）：影片代號 2=avc1、4=VP9、8=AV1，音訊 1=AAC、3=Opus。只宣告 avc1 與 AAC 時仍有片頭廣告，格式 135 加 140（omniplay 能解）；加宣告 AV1 時廣告是 397 或 396 加 140。lead 寫 Y-ADS-REQ3 | #759 | — |
 | 132 | Y-ADS-REQ2 | swe | — | Merged（525751ca，PR #849）。qa 用 `OMNIPLAY_YT_ADS=1` 播 3 部影片驗收。f38、f72 另開 Y-ADS-REQ3 | #846 | — |
 | 133 | TD-SABR-REQ-FIELDS3 | py | — | Merged（b09481f3，PR #848） | #847 | — |
@@ -43,7 +44,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 122 | TD-FMT-CLEANUP | py | — | Merged（6464954d） | #824 | — |
 | 123 | DOC-YT-LOGIN-USAGE | py | — | Merged（7468ddca，PR #839） | #823 | — |
 | 89 | DEF-YT-ADS-SABR-CTX | swe | — | Done（7b7bfb67，lead 判定） | #768 | — |
-| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工（`y-ads-obs3.md`）。第 130 列 Y-ADS-OBS3 已完成，等 lead 依它寫的修正任務合併、qa 重跑看到廣告的畫面後才開工 | #759 | 修正任務合併、qa 看到廣告畫面 |
+| 86 | Y-ADS-PLAY-2B | design | `src/player_bar.rs`、`src/player_skip.rs`、`src/theme.rs`、`src/youtube_open.rs`、`PingSender` 所在的檔（另拿掉停止規則與 `OMNIPLAY_YT_ADS`、片中 `ad_break`） | blocked：lead 判斷不開工。等第 137 列 Y-ADS-REQ3 合併、qa 收到廣告的分段並看到畫面，lead 另外通知 pm 後才開工 | #759 | 第 137 列合併、qa 看到廣告畫面 |
 | 95 | Y-FORMATS | swe | — | Merged（a38804f7，PR #794） | #780 | — |
 | 119 | TD-YT-REQ-UNIFY | swe | `src/youtube_bg.rs`、`src/bin/omniplay-ytbg/main.rs`、`src/youtube_catalog.rs`、`src/youtube_play.rs` | 已開工（swe-412，cargo，基底 origin/main）。lead 准許和第 99 列 #798 並行：後合併的一方合併 main 後解衝突，不是機械式衝突時退回作者 | #810 | — |
 | 92 | DEF-FLAKY-YT-TESTS | swe | — | Merged（ecbec949） | #774 | — |
@@ -336,3 +337,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（lead #850 留言）：第 135 列補 1 項：續播時位置未到開始位置前不送 watchtime。PR #851 照現在的範圍審查。
 2026-12-25 pm（qa 6b5d8c2d）：第 136 列 Y-ADS-OBS5 完成，判 Done。結果交 lead 寫 Y-ADS-REQ3 的技術段落。9337 已歸還。
 2026-12-25 pm（platform-merge）：#849 Y-ADS-REQ2（525751ca）、#852 TD-LOGIN-LASTOK-YT（61c52c21）合併。Y-ADS-REQ2 交 qa 驗收。
+2026-12-25 pm（lead 決定 215，`y-ads-req3.md`）：新增第 137 列 Y-ADS-REQ3 #854（cargo，ready，高優先）。第 86 列 2b 等它的 qa 結果。

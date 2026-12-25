@@ -587,6 +587,97 @@ class Trial(unittest.TestCase):
         self.assertFalse(mmark.exists())
         self.assertEqual(e.state()["holder"]["task"], "USER-BROWSE")
 
+    def test_07b_main_return_running(self):
+        """REQ-FML-044: `return` is refused while the main playback runs (both services); the state file is unchanged."""
+        for svc, name in ((), "lease.json"), (("--service", "disney"), "lease-disney.json"):
+            with self.subTest(file=name):
+                e = self.env("t7b-" + name, trial=False, ub_minutes=None)
+                self.assertEqual(e.run("grant", "QA-R", A, *svc, admin=True)[0], 0)
+                f, mpid, mark = e.dir / "state" / name, e.dir / "m.pid", e.dir / "m.mark"
+                p = self.bg(e, ["run", *svc, "--", *self.fake(e, f"pid={mpid}", "wait=30", f"mark={mark}")], A)
+                child = self.wait_pid(mpid)
+                try:
+                    for _ in range(100):  # the wrapper records the pid just after the start
+                        if json.loads(f.read_text()).get("running_pid"):
+                            break
+                        time.sleep(0.05)
+                    before = f.read_bytes()
+                    rc, out, _ = e.run("return", *svc)
+                    self.assertEqual(rc, 1, out)
+                    self.assertTrue(out.startswith(f"LEASE FAIL the playback is still running (pid {child}; QA-R "), out)
+                    self.assertEqual(f.read_bytes(), before)
+                    self.assertFalse(any("歸還" in m for m in e.messages()))
+                    self.assertFalse(mark.exists())  # return sends no signal
+                finally:
+                    os.kill(child, signal.SIGINT)
+                    p.communicate(timeout=30)
+                self.assertEqual(e.run("return", *svc), (0, "returned QA-R\n", ""))
+                self.assertNotIn("holder", json.loads(f.read_text()))
+
+    def test_07c_main_return_wrapper_gone(self):
+        """REQ-FML-044: the wrapper is killed: refused while the player lives, returned after it ends or when
+        its pid belongs to another process."""
+        for reuse in (False, True):
+            with self.subTest(reuse=reuse):
+                e = self.env(f"t7c-{reuse}", trial=False, ub_minutes=None)
+                self.assertEqual(e.run("grant", "QA-R", A, admin=True)[0], 0)
+                f, mpid = e.dir / "state/lease.json", e.dir / "m.pid"
+                p = self.bg(e, ["run", "--", *self.fake(e, f"pid={mpid}", "wait=30")], A)
+                child = self.wait_pid(mpid)
+                try:
+                    for _ in range(100):
+                        if e.state().get("running_pid"):
+                            break
+                        time.sleep(0.05)
+                    p.kill()
+                    p.communicate(timeout=10)
+                    before = f.read_bytes()
+                    rc, out, _ = e.run("return")
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"still running (pid {child};", out)
+                    self.assertEqual(f.read_bytes(), before)
+                    if reuse:  # the pid lives, but it is not the recorded process
+                        f.write_text(json.dumps({**e.state(), "running_start": 1}))
+                        self.assertEqual(e.run("return"), (0, "returned QA-R\n", ""))
+                finally:
+                    os.kill(child, signal.SIGINT)
+                if not reuse:
+                    for _ in range(100):
+                        if start_time(child) is None:
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(e.run("return"), (0, "returned QA-R\n", ""))
+                self.assertFalse({"holder", "running", "running_pid", "running_start"} & e.state().keys())
+
+    def test_07d_main_return_holder_changed(self):
+        """Review #916: lead revokes (and grants to another pane) while `return` runs: the new lease stays."""
+        import fcntl
+        for new in (None, {"task": "QA-NEW", "pane": B}):
+            with self.subTest(new=new):
+                e = self.env(f"t7d-{bool(new)}", trial=False, ub_minutes=None)
+                self.assertEqual(e.run("grant", "QA-R", A, admin=True)[0], 0)
+                f, sl = e.dir / "state/lease.json", e.dir / "state/state.lock"
+                with open(sl, "a") as lk:  # `return` passes its first checks, then waits here
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                    p = self.bg(e, ["return"], A)
+                    for _ in range(200):
+                        if any(os.path.realpath(x) == str(sl) for x in Path(f"/proc/{p.pid}/fd").iterdir()):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        p.kill()
+                        self.fail("return did not reach state.lock")
+                    st = e.state()
+                    holder = st.pop("holder")
+                    if new:
+                        st["holder"] = {**holder, **new}
+                    f.write_text(json.dumps(st))
+                    before, told = f.read_bytes(), e.messages()
+                out, _ = p.communicate(timeout=30)
+                self.assertEqual((p.returncode, out), (1, "LEASE FAIL you do not hold the lease any more; nothing changed\n"))
+                self.assertEqual(f.read_bytes(), before)
+                self.assertEqual(e.messages(), told)
+
     def test_08_pid_reuse(self):
         """(8) The trial wrapper died; the recorded pid now names another process: it gets no signal."""
         e = self.env("t8")

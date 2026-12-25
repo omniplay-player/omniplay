@@ -11,7 +11,8 @@ one license at a time. The leases of 2 services may exist at the same time (REQ-
                                            home, same conditions as --self; marked "coordinator", lead is told
   nflease.py revoke [reason] [--service S] (lead only)  take the lease back; a running playback gets SIGINT (license released)
   nflease.py run [--service S] -- <command...>  (holder)  run one playback of the service under its lock
-  nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead
+  nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead; refused while
+                                           the playback runs (REQ-FML-044)
 
 Trial slot (REQ-MSV-032, lead decision 90, issue #214; per service: lead decision 98, issue #229):
 a 2nd lease of the service, off by default. Every command below also takes --service disney.
@@ -603,9 +604,20 @@ def c_return(a):
         die(f"the lease is used on home; lead runs: nflease.py collect{opt()}")
     if not h or h["pane"] != ME:
         die("you do not hold the lease")
-    d.pop("holder")
-    d.pop("unreleased", None)
-    save(d)
+    with open(path("lease.lock"), "a") as lk:  # held to the end of the update: no `run` starts in between
+        free = lock(lk, wait=False)
+        d = load()
+        pid, st = d.get("running_pid"), d.get("running_start")
+        # The wrapper may be gone while its player still runs (same process: the start time matches).
+        if not free or (pid and st is not None and start_time(pid) == st):
+            die(f"the playback is still running (pid {pid or '?'}; {d.get('running') or 'starting'}); wait for it to end (or lead revokes it)")
+
+        def give_back(d):
+            if d.get("holder") != h:  # revoked (and maybe granted to another pane) since the first check
+                die("you do not hold the lease any more; nothing changed")
+            for k in ("holder", "unreleased", "running", "running_pid", "running_start"):
+                d.pop(k, None)
+        update(give_back)
     print(f"returned {h['task']}")
     prompt(NOTIFY["lead"], f"{S['label']} 歸還 {h['task']}（{h['pane']}）。{' '.join(a)}")
 
@@ -686,7 +698,7 @@ def c_run(a):
     # Own process group: a terminal Ctrl-C reaches only this wrapper, which forwards it once.
     # (Without this the child got SIGINT twice, and a second Ctrl-C skips the license release.)
     p = subprocess.Popen(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    update(lambda d: d.__setitem__("running_pid", p.pid))
+    update(lambda d: d.update(running_pid=p.pid, running_start=start_time(p.pid)))
     ts = [threading.Thread(target=pump, args=(p.stdout, sys.stdout)),
           threading.Thread(target=pump, args=(p.stderr, sys.stderr))]
     for t in ts:
@@ -705,6 +717,7 @@ def c_run(a):
     def fin(d):
         d.pop("running", None)
         d.pop("running_pid", None)
+        d.pop("running_start", None)
         d["last_end"] = time.time()
         if bad:
             d["unreleased"] = note

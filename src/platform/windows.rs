@@ -276,6 +276,113 @@ pub fn monitors() -> Vec<crate::window_state::Monitor> {
     out
 }
 
+/// The maximize button of the app's own title bar (UX-CSD-TITLEBAR, REQ-UX-100): Windows 11
+/// shows the snap layouts when the hit test of the window says `HTMAXBUTTON` under the mouse.
+/// Windows sends the mouse there as messages of the frame, which winit does not pass on, so the
+/// hover and the click of this one button are handled here. The rest of the top bar needs
+/// nothing: `StartDrag` of egui is a press on `HTCAPTION`.
+#[cfg(windows)]
+pub mod snap {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+    use std::sync::{Mutex, OnceLock};
+
+    use eframe::egui;
+    use eframe::egui_wgpu::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, HTMAXBUTTON, IsZoomed, PostMessageW, SC_MAXIMIZE, SC_RESTORE, SetWindowLongPtrW, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        WM_NCMOUSEMOVE, WM_SYSCOMMAND, WNDPROC,
+    };
+
+    const WM_NCMOUSELEAVE: u32 = 0x02A2;
+
+    /// The window procedure of winit.
+    static OLD: AtomicIsize = AtomicIsize::new(0);
+    /// The button in pixels of the client area: left, top, right, bottom. None: not shown.
+    static BUTTON: Mutex<Option<[i32; 4]>> = Mutex::new(None);
+    static HOVER: AtomicBool = AtomicBool::new(false);
+    static PRESSED: AtomicBool = AtomicBool::new(false);
+    static CTX: OnceLock<egui::Context> = OnceLock::new();
+
+    /// Put the hit test in front of the window procedure of `window`. Once per process.
+    pub fn install(window: &impl HasWindowHandle, ctx: &egui::Context) {
+        let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) else { return };
+        if CTX.set(ctx.clone()).is_err() {
+            return;
+        }
+        // SAFETY: a window of this process and thread; `proc` passes every other message to the
+        // procedure it replaces.
+        let old = unsafe { SetWindowLongPtrW(HWND(h.hwnd.get() as *mut _), GWLP_WNDPROC, proc as *const () as isize) };
+        OLD.store(old, Relaxed);
+    }
+
+    /// Where the button is now. True: the mouse is on it.
+    pub fn set(button: Option<[i32; 4]>) -> bool {
+        *BUTTON.lock().unwrap_or_else(|e| e.into_inner()) = button;
+        button.is_some() && HOVER.load(Relaxed)
+    }
+
+    fn hover(on: bool) {
+        if !on {
+            PRESSED.store(false, Relaxed);
+        }
+        if HOVER.swap(on, Relaxed) != on
+            && let Some(c) = CTX.get()
+        {
+            c.request_repaint();
+        }
+    }
+
+    /// The screen position in `lp` is on the button.
+    fn on_button(hwnd: HWND, lp: LPARAM) -> bool {
+        let Some([l, t, r, b]) = *BUTTON.lock().unwrap_or_else(|e| e.into_inner()) else { return false };
+        let mut p = POINT { x: i32::from(lp.0 as i16), y: i32::from((lp.0 >> 16) as i16) };
+        // SAFETY: `p` is alive during the call.
+        unsafe { ScreenToClient(hwnd, &mut p) }.as_bool() && (l..r).contains(&p.x) && (t..b).contains(&p.y)
+    }
+
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let max = wp.0 == HTMAXBUTTON as usize;
+        match msg {
+            WM_NCHITTEST if on_button(hwnd, lp) => return LRESULT(HTMAXBUTTON as isize),
+            WM_NCMOUSEMOVE => {
+                hover(max);
+                if max {
+                    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: hwnd, dwHoverTime: 0 };
+                    // SAFETY: `t` has its size set.
+                    let _ = unsafe { TrackMouseEvent(&mut t) };
+                }
+            }
+            WM_NCMOUSELEAVE => hover(false),
+            // Not to `DefWindowProcW`: it draws the old button of the system.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if max => {
+                PRESSED.store(true, Relaxed);
+                return LRESULT(0);
+            }
+            WM_NCLBUTTONUP if max => {
+                if PRESSED.swap(false, Relaxed) {
+                    // SAFETY: messages to this window.
+                    unsafe {
+                        let c = if IsZoomed(hwnd).as_bool() { SC_RESTORE } else { SC_MAXIMIZE };
+                        let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
+                    }
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        // SAFETY: `OLD` is the procedure `SetWindowLongPtrW` gave back; 0 only during `install`.
+        unsafe {
+            match OLD.load(Relaxed) {
+                0 => DefWindowProcW(hwnd, msg, wp, lp),
+                old => CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(old), hwnd, msg, wp, lp),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

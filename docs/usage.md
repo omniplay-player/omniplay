@@ -1162,9 +1162,9 @@ echo '{"netflix":{"profile":"FAKEPRF-A1"},"disney":{"profile":"fake"}}' > $XDG_C
 - 鍵盤：焦點移到「瀏覽」，按 `Enter` 開啟選單。用上、下方向鍵選項目，按 `Enter` 開啟。按 `Esc` 關閉選單，頁面不變。
 - 視窗放寬到全部放得下時，選單關閉，「瀏覽」不顯示。
 - 選單開著時，方向鍵、`Enter`、`Esc` 以外的按鍵先關閉選單，再執行原本的動作。例如按 `/`，選單關閉，再開啟搜尋頁。開啟搜尋頁、設定檔選單、移除或加入服務的畫面時，選單也關閉。在搜尋頁的輸入框打字時，選單也關閉。
-- 視窗寬度的下限是 468 點：「瀏覽」、搜尋、設定檔，加上左右邊界，與「返回」、「加入服務」中較寬的一個。視窗不能縮到比下限窄。
+- 視窗寬度的下限是 616 點：「瀏覽」、搜尋、設定檔、3 個視窗按鈕，加上左右邊界，與「返回」、「加入服務」中較寬的一個。視窗不能縮到比下限窄。
 - 頂端列的分配改變時，log 記錄 `bar room=<點數> shown=<頂端列的項目> menu=<選單的項目>`。開啟選單時記錄 `menu=browse open items=<項目>`，關閉時記錄 `menu=browse close via=<原因>`。
-- 測試時，用 `NFVIEW_UI_SCRIPT` 的 `size=<寬>,<高>` 改變視窗大小。例如 `2:size=700,720`。寬度小於下限時，程式改用下限，stderr 印 `script: size width <寬> below the least width, 468`。
+- 測試時，用 `NFVIEW_UI_SCRIPT` 的 `size=<寬>,<高>` 改變視窗大小。例如 `2:size=700,720`。寬度小於下限時，程式改用下限，stderr 印 `script: size width <寬> below the least width, 616`。
 
 #### 頂端列的頁面
 
@@ -2156,10 +2156,16 @@ OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
 | 下方向鍵 | 在頂端列：焦點移到主打區或第 1 排。在主打區：焦點移到第 1 排。 |
 | 左方向鍵、右方向鍵 | 在頂端列：選項目。在主打區：選「播放」或「更多資訊」。在詳細頁：換季。 |
 | 上方向鍵、下方向鍵 | 在詳細頁：移動選集的焦點。見 4.13 節。 |
+| `Page Up`、`Page Down` | 往上、往下捲動 1 個可視高度。焦點移到畫面內同一欄的卡片。 |
+| `Home` | 捲動到頂端。焦點移到第 1 列。 |
+| `End` | 捲動到底端。焦點移到已經載入的最後 1 列。有下一頁時，程式載入下一頁。 |
 | `F5` | 重新讀取這一頁失敗的部分：首頁的分區、詳細頁、搜尋的服務組。其他分區或組有內容時也有作用。 |
 | `Q` | 結束程式 |
 
 - 在搜尋頁的輸入框輸入文字時，左方向鍵、右方向鍵、`/`、`Q`、`L` 只作用在輸入框。
+- `Page Up`、`Page Down`、`Home`、`End` 用在首頁、頂端列的頁面與類型頁。YouTube 的首頁、訂閱頁、播放清單頁、搜尋結果與觀看頁也可以用。
+- 在 YouTube 的觀看頁，這 4 個按鍵捲動焦點框所在的那一邊。沒有焦點框時，捲動游標所在的那一邊。
+- 輸入框使用中時，`Home`、`End` 移動輸入框的游標，`Page Up`、`Page Down` 不捲動頁面。
 - 設定檔選單開啟時，方向鍵移動焦點，`Enter` 選擇。`Esc` 關閉切換選單，`Q` 結束程式。PIN 輸入框開啟時，數字鍵輸入 PIN，`Backspace` 刪除 1 個數字。`Enter` 送出，`Esc` 取消。
 - 移除服務的確認畫面開啟時，上方向鍵、下方向鍵換服務。`Enter` 移除，`Esc` 取消。
 - 加入服務的畫面開啟時，上方向鍵、下方向鍵移動焦點。`Enter` 加回，`Esc` 關閉。
@@ -2347,6 +2353,26 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 
 `buffered=` 是已緩衝到的時間（秒）。值是影片與音訊中較小的 1 個，沒有音訊時只看影片。還沒有資料時是 `buffered=none`，例如剛跳轉或剛換音軌。進度列用 rgb(211, 211, 211) 畫出 0 到這個時間的部分。
 
+## 選片視窗的標題列
+
+選片視窗沒有系統標題列（REQ-UX-100 到 102）。標題列的功能在上方的導覽列：
+
+| 動作 | 結果 |
+|---|---|
+| 拖曳導覽列的空白處 | 移動視窗 |
+| 雙擊導覽列的空白處 | 最大化與還原切換 |
+| 點右端的 3 個按鈕 | 最小化、最大化（或還原）、關閉 |
+| 拖曳視窗的邊緣或角落 | 改變視窗大小。播放畫面也可以用 |
+| 按 `F` | 切換全螢幕與視窗。輸入框有焦點時是打字 |
+| 按 `Alt+F4` | 結束 omniplay |
+
+- 鍵盤的焦點從設定檔按 `→`，移到 3 個按鈕。按 `Enter` 執行。
+- 全螢幕時沒有 3 個按鈕，不能拖曳與雙擊。用 `F` 回到視窗，或用 `Alt+F4`、`Q` 結束。
+- 最大化時不能拖曳邊緣。
+- 視窗管理器仍然畫系統標題列時，程式不畫 3 個按鈕。這時用系統標題列操作。
+- `play` 與 `test-play` 的視窗照舊用系統標題列。
+- log：開啟時印 `[ui] window decorations=<client 或 server> platform=<wayland、x11 或 windows>`。設 `NFVIEW_UI_LAYOUT=1` 時，另外印 `[ui] window move start`、`[ui] window toggle maximize`、`[ui] window resize start edge=<邊緣>` 與 `[ui] layout window-buttons focus=<按鈕> items=<按鈕的矩形>`。
+
 ## 視窗狀態記憶
 
 選片畫面與播放畫面各自記住視窗狀態，下次開啟時還原（REQ-UX-096 到 098）。狀態存在 `settings.json` 的 `window` 欄位，其他欄位不變：
@@ -2364,6 +2390,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
 
 - YouTube 影片用 `window.player` 的大小與位置，開在一般視窗，不開在全螢幕。`state` 是 `maximized` 時開成最大化。YouTube 播放中切換全螢幕，不寫入檔案。還原的 log 在 `state=` 後面有 `service=youtube`（REQ-YT-120、122）。
+- 離開全螢幕後，視窗回到全螢幕前的大小，程式才記錄大小。播放畫面直接開在全螢幕時，回到 `window.player` 的大小。等待期間只記 `state`。超過 1.5 秒沒有回到原本的大小時，記目前的大小，log 印 `[ui] window size after fullscreen: <寬>x<高>, want <寬>x<高>, recorded as it is`。目前的大小等於全螢幕的大小時不記，這行的結尾是 `fullscreen size not recorded`。
 - 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
 - 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。
 - 位置和每個螢幕的可用區域的交集都小於 100×100 時，視窗放到主螢幕中央，大小不變。比可用區域大的視窗縮到可用區域。log 印 `[ui] window offscreen, move to primary`。目前只有 Windows 取得螢幕清單。Linux 的 X11 照記住的位置還原，log 印 `[ui] window offscreen check skipped (no monitor list)`。

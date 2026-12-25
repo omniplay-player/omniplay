@@ -77,6 +77,7 @@ pub mod userenv;
 pub mod video_out;
 pub mod youtube_bg;
 pub mod youtube_jsc;
+pub mod youtube_jsc_worker;
 pub mod youtube_login;
 pub mod youtube_media;
 pub mod youtube_play;

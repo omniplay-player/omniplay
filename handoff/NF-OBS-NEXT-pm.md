@@ -140,6 +140,7 @@ lead 開的 Chrome 測試視窗（YouTube 測試設定檔，使用者已登入�
 | 83 | 列出自己的所有播放清單的頁面：網頁送的請求路徑與 `browseId` 字首、長度 | 同上 | sa，lead |
 | 84 | 網頁版播放 1 部沒有廣告的一般影片 2 分鐘：記錄 `/api/stats/watchtime` 每次送出的時間（從開始播放算起的秒數）。只記時間，不記參數值 | lead `yt-catalog-708-lead.md` 第 2 節 (2)（Y-PLAY 的 `WATCHTIME_FIRST_S=10`、`INTERVAL_S=30` 是暫定值） | lead，Y-PLAY-WIRE |
 | 85 | 和第 84 項同一次：網頁版送 `/api/stats/watchtime` 時有沒有帶 cookie。只記有或沒有，不記 cookie 的名稱與值 | lead `wt/lead-build/r713.md` B 第 4 點（Y-PLAY-WIRE 的統計請求現在只帶 User-Agent） | lead，Y-PLAY-WIRE（結果出來後照網頁版改） |
+| 86 | 下一次 omniplay 的 YouTube 實測時順便量（不是網頁版）：WebKitGTK 輔助程序執行中的 PSS 1 次（MiB，從指令輸出複製）。只量數字，不記網址與 token | REQ-YT-026（0ed55bcb） | sa，lead |
 
 - 第 82～85 項與 T1～T6 已做（`docs/qa/YT-OBS.md`，0639ecdb，2026-12-25）。82、83：sa 依結果定案 REQ-YT-045（7ce6a01b），Y-CATALOG 的程式已是 `FEplaylist_aggregation` 與 `VL`，不用另開修正。84、85：交 lead 判斷 Y-PLAY-WIRE 的統計要不要改（網頁版第 1 次 2～9 秒，之後間隔 10、10、13、40、40 秒，全部帶 cookie）。T2、T4、T6：交 lead 寫 Y-ADS-PLAY 的技術段落。
 

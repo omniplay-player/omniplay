@@ -4,9 +4,12 @@
 //! `POST /youtubei/v1/browse`, `/search` and `/next` (REQ-YT-047). No telemetry, no write
 //! request.
 //!
-//! - The User-Agent comes from the helper `omniplay-ytbg --user-agent`. It runs once per
-//!   process and the value stays in memory. No helper or a failed helper: no request is sent
-//!   and the error is `Error::NotInstalled`. The code has no fixed User-Agent string.
+//! - The User-Agent and `clientVersion` come from the helper `omniplay-ytbg --client-info`
+//!   (the web page's own values, Y-CLIENT-INFO). It runs once per process and the values stay
+//!   in memory. No helper or a failed helper: no request is sent and the error is
+//!   `Error::NotInstalled`. No `clientVersion` from the page: no request is sent and the error
+//!   is `Error::ProtocolChanged("clientVersion")`. The code has no fixed User-Agent or
+//!   `clientVersion` string and reads neither from the environment or the command line.
 //! - The login cookie is read by `Config::production` and sent as a header. Its value is never
 //!   written to a log line or an error.
 //! - A bad answer is `Error::ProtocolChanged(<field>)`. The field name only, never a value.
@@ -18,10 +21,10 @@
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::youtube_bg::{self, ClientInfo};
 use crate::service::{Profile, ProfileError, Secret};
 
 /// The shown text when the helper is missing or fails (REQ-YT-047).
@@ -39,7 +42,6 @@ pub const BROWSE_PLAYLISTS: &str = "FEplaylist_aggregation";
 pub const PLAYLIST_PREFIX: &str = "VL";
 /// The widest thumbnail that is taken when there is one (REQ-YT-041).
 const THUMB_MAX_WIDTH: u64 = 720;
-const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One video card (REQ-YT-041).
@@ -174,10 +176,7 @@ pub fn switch_profile(_id: &str, _pin: Option<Secret>) -> Result<(), ProfileErro
 pub struct Config {
     /// `https://www.youtube.com` in production, a fake server in tests.
     pub base_url: String,
-    /// `INNERTUBE_CONTEXT.client.clientVersion` from the web page's `ytcfg` (research 2.4). Not
-    /// written in code.
-    pub client_version: String,
-    /// The helper that prints the User-Agent with `--user-agent`.
+    /// The helper that prints the User-Agent and `clientVersion` with `--client-info`.
     pub helper: PathBuf,
     /// The value of the `Cookie` header. None: not logged in.
     pub cookie: Option<String>,
@@ -185,14 +184,13 @@ pub struct Config {
 
 impl Config {
     /// The production setting: the saved login cookie and the helper next to the executable.
-    pub fn production(client_version: &str) -> Config {
+    pub fn production() -> Config {
         let cookie = std::fs::read_to_string(crate::youtube_login::cookies_file())
             .ok()
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
         Config {
             base_url: ORIGIN.to_string(),
-            client_version: client_version.to_string(),
             helper: crate::youtube_bg::helper_path(),
             cookie,
         }
@@ -203,7 +201,7 @@ type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct Catalog {
     cfg: Config,
-    ua: Mutex<Option<String>>,
+    info: Mutex<Option<ClientInfo>>,
     agent: ureq::Agent,
     log: Log,
     /// The last `watch` answer, so `related` of the same video sends no second request.
@@ -219,7 +217,7 @@ impl Catalog {
 
     pub fn with_log(cfg: Config, log: Log) -> Catalog {
         let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
-        Catalog { cfg, ua: Mutex::new(None), agent, log, last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
+        Catalog { cfg, info: Mutex::new(None), agent, log, last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
     /// The home recommendations (REQ-YT-042).
@@ -295,23 +293,28 @@ impl Catalog {
         cards_page(&body, c.kind, c.kind == Kind::Search, &self.log).map(Some)
     }
 
-    /// The User-Agent: the helper runs once, the value stays in memory (REQ-YT-047).
-    fn user_agent(&self) -> Res<String> {
-        let mut slot = self.ua.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ua) = slot.as_ref() {
-            return Ok(ua.clone());
+    /// The page identity: the helper runs once, the values stay in memory (REQ-YT-047).
+    fn client_info(&self) -> Res<ClientInfo> {
+        let mut slot = self.info.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(info) = slot.as_ref() {
+            return Ok(info.clone());
         }
-        let ua = helper_user_agent(&self.cfg.helper).ok_or(Error::NotInstalled)?;
-        *slot = Some(ua.clone());
-        Ok(ua)
+        let cfg = youtube_bg::Config { program: self.cfg.helper.clone(), ..youtube_bg::Config::default() };
+        let info = youtube_bg::client_info_with(&cfg).map_err(|e| {
+            (self.log)(&format!("[youtube] helper failed: {e}"));
+            Error::NotInstalled
+        })?;
+        *slot = Some(info.clone());
+        Ok(info)
     }
 
     fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ua = self.user_agent()?;
+        let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
+        let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref().ok_or(Error::NotLoggedIn)?;
         body["context"] = json!({ "client": {
             "clientName": "WEB",
-            "clientVersion": self.cfg.client_version,
+            "clientVersion": client_version,
             "hl": "zh-TW",
         }});
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
@@ -333,42 +336,6 @@ impl Catalog {
             Err(_) => Err(Error::Network),
         }
     }
-}
-
-/// Run `helper --user-agent` and take its one line. None: no helper, a non-zero exit, a time
-/// out or no output.
-fn helper_user_agent(helper: &PathBuf) -> Option<String> {
-    let mut tries = 0;
-    let mut child = loop {
-        match Command::new(helper).arg("--user-agent").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-            Ok(c) => break c,
-            // ETXTBSY: another thread forked while the file was still open for writing.
-            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) && tries < 10 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => return None,
-        }
-    };
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < HELPER_TIMEOUT => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    if !status.success() {
-        return None;
-    }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    let line = out.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.to_string())
 }
 
 /// `SAPISIDHASH <time>_<sha1 of "<time> <SAPISID> <origin>">` (research 2.2). None when the
@@ -801,11 +768,29 @@ mod tests {
         d
     }
 
-    /// A fake helper: prints `UA` for `--user-agent` and counts its runs in `runs`.
+    /// Writing a fake helper and starting it must not overlap with another test's fork
+    /// (ETXTBSY): each test that starts a fake helper holds this lock for its whole run.
+    #[cfg(unix)]
+    static HELPER_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        HELPER_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(unix)]
+    const CV: &str = "9.9.test";
+
+    /// A fake helper: prints the `--client-info` line and counts its runs in `runs`.
     #[cfg(unix)]
     fn helper(dir: &std::path::Path, code: i32) -> PathBuf {
+        helper_line(dir, code, &format!(r#"{{"user_agent":"{UA}","client_version":"{CV}"}}"#))
+    }
+
+    #[cfg(unix)]
+    fn helper_line(dir: &std::path::Path, code: i32, line: &str) -> PathBuf {
         let p = dir.join("fake-helper");
-        let script = format!("#!/bin/sh\necho x >> '{}'\n[ \"$1\" = --user-agent ] || exit 9\necho '{UA}'\nexit {code}\n", dir.join("runs").display());
+        let script = format!("#!/bin/sh\necho x >> '{}'\n[ \"$1\" = --client-info ] || exit 9\necho '{line}'\nexit {code}\n", dir.join("runs").display());
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
@@ -820,7 +805,7 @@ mod tests {
     fn catalog(base: &str, dir: &std::path::Path) -> (Catalog, Arc<Mutex<Vec<String>>>) {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let l = lines.clone();
-        let cfg = Config { base_url: base.to_string(), client_version: "9.9.test".into(), helper: helper(dir, 0), cookie: Some(COOKIE.into()) };
+        let cfg = Config { base_url: base.to_string(), helper: helper(dir, 0), cookie: Some(COOKIE.into()) };
         (Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()))), lines)
     }
 
@@ -866,6 +851,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn home_cards_five_fields_in_order() {
+        let _g = serial();
         let dir = tmp("home");
         let (base, seen) = server(vec![grid(vec![video("aaa"), video("bbb"), video("ccc")])]);
         let (c, _) = catalog(&base, &dir);
@@ -884,6 +870,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn subscriptions_browse_id() {
+        let _g = serial();
         let dir = tmp("subs");
         let (base, seen) = server(vec![grid(vec![video("s1"), video("s2")])]);
         let (c, _) = catalog(&base, &dir);
@@ -903,6 +890,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn skips_live_shorts_members_and_logs() {
+        let _g = serial();
         let dir = tmp("skip");
         let mut live = video("live1");
         live["thumbnailOverlays"] = json!([{"thumbnailOverlayTimeStatusRenderer": {"style": "LIVE"}}]);
@@ -919,6 +907,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn search_takes_videos_only() {
+        let _g = serial();
         let dir = tmp("search");
         let body = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [
             {"videoRenderer": video("v1")},
@@ -940,6 +929,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn playlists_and_one_playlist() {
+        let _g = serial();
         let dir = tmp("pl");
         let list = json!({"contents": [{"gridPlaylistRenderer": {"playlistId": "PLtest", "title": {"runs": [{"text": "mine"}]}, "videoCountText": {"runs": [{"text": "1,234"}, {"text": " videos"}]}}}]}).to_string();
         let items = json!({"contents": {"playlistVideoListRenderer": {"contents": [
@@ -958,6 +948,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn related_and_continuation() {
+        let _g = serial();
         let dir = tmp("next");
         let compact = |id: &str| json!({"compactVideoRenderer": {"videoId": id, "title": {"simpleText": "t"}, "longBylineText": {"runs": [{"text": "ch"}]}, "lengthText": {"simpleText": "3:21"}, "thumbnail": thumbs(&[168, 336])}});
         let first = json!({"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [{"videoSecondaryInfoRenderer": {}}]}}, "secondaryResults": {"secondaryResults": {"results": [compact("r1"), compact("r2"), token("TOK1")]}}}}}).to_string();
@@ -982,6 +973,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_three_paths_one_helper_run_same_user_agent_no_cookie_in_log() {
+        let _g = serial();
         let dir = tmp("paths");
         let g = grid(vec![video("a"), token("T")]);
         let w = watch_old();
@@ -1000,6 +992,7 @@ mod tests {
             assert!(["/youtubei/v1/browse", "/youtubei/v1/search", "/youtubei/v1/next"].contains(&r.path.as_str()), "{}", r.path);
             assert_eq!(r.ua, UA);
             assert_eq!(r.body["context"]["client"]["clientName"], "WEB");
+            assert_eq!(r.body["context"]["client"]["clientVersion"], CV);
         }
         assert_eq!(runs(&dir), 1, "the helper runs once");
         assert!(lines.lock().unwrap().iter().all(|l| !l.contains("fakesecretvalue")));
@@ -1008,24 +1001,45 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_helper_or_failed_helper_sends_nothing() {
+        let _g = serial();
         let (base, seen) = server(vec![grid(vec![video("a")])]);
         let dir = tmp("nohelper");
-        let missing = Config { base_url: base.clone(), client_version: "1".into(), helper: dir.join("none"), cookie: Some(COOKIE.into()) };
+        let missing = Config { base_url: base.clone(), helper: dir.join("none"), cookie: Some(COOKIE.into()) };
         let err = Catalog::new(missing).home().unwrap_err();
         assert_eq!(err, Error::NotInstalled);
         assert_eq!(err.to_string(), "YouTube 元件沒有安裝");
         let dir2 = tmp("failhelper");
-        let failing = Config { base_url: base, client_version: "1".into(), helper: helper(&dir2, 3), cookie: Some(COOKIE.into()) };
+        let failing = Config { base_url: base, helper: helper(&dir2, 3), cookie: Some(COOKIE.into()) };
         assert_eq!(Catalog::new(failing).home().unwrap_err(), Error::NotInstalled);
         assert!(seen.lock().unwrap().is_empty());
     }
 
     #[cfg(unix)]
     #[test]
+    fn helper_without_client_version_sends_nothing() {
+        let _g = serial();
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        for (i, line) in [format!(r#"{{"user_agent":"{UA}"}}"#), format!(r#"{{"user_agent":"{UA}","client_version":""}}"#)].iter().enumerate() {
+            let dir = tmp(&format!("nocv{i}"));
+            let cfg = Config { base_url: base.clone(), helper: helper_line(&dir, 0, line), cookie: Some(COOKIE.into()) };
+            let c = Catalog::new(cfg);
+            let err = c.home().unwrap_err();
+            assert_eq!(err, Error::ProtocolChanged("clientVersion".into()));
+            assert!(err.to_string().contains("clientVersion"));
+            // The answer is kept: asking again does not start the helper again.
+            assert_eq!(c.home().unwrap_err(), err);
+            assert_eq!(runs(&dir), 1);
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn no_cookie_sends_nothing() {
+        let _g = serial();
         let dir = tmp("nocookie");
         let (base, seen) = server(vec![grid(vec![])]);
-        let cfg = Config { base_url: base, client_version: "1".into(), helper: helper(&dir, 0), cookie: None };
+        let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
         assert_eq!(Catalog::new(cfg).home().unwrap_err(), Error::NotLoggedIn);
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -1033,6 +1047,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn broken_answers_are_protocol_changed_with_the_field() {
+        let _g = serial();
         let dir = tmp("broken");
         let mut no_id = video("x");
         no_id.as_object_mut().unwrap().remove("videoId");
@@ -1093,6 +1108,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn watch_old_shape() {
+        let _g = serial();
         let dir = tmp("watch-old");
         let (base, seen) = server(vec![watch_old()]);
         let (c, lines) = catalog(&base, &dir);
@@ -1115,6 +1131,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn watch_new_shape() {
+        let _g = serial();
         let dir = tmp("watch-new");
         let (base, _) = server(vec![watch_new()]);
         let (c, _) = catalog(&base, &dir);
@@ -1128,6 +1145,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn watch_without_chapters_or_comments() {
+        let _g = serial();
         let dir = tmp("watch-none");
         let body = json!({"contents": {"twoColumnWatchNextResults": {
             "results": {"results": {"contents": [{"videoSecondaryInfoRenderer": {}}]}},
@@ -1149,6 +1167,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn watch_then_related_sends_one_request() {
+        let _g = serial();
         let dir = tmp("watch-related");
         let (base, seen) = server(vec![watch_old()]);
         let (c, _) = catalog(&base, &dir);
@@ -1162,6 +1181,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn comments_old_shape_pages() {
+        let _g = serial();
         let dir = tmp("comments-old");
         let thread = |a: &str, t: &str| json!({"commentThreadRenderer": {"comment": {"commentRenderer": {
             "authorText": {"simpleText": a}, "contentText": {"runs": [{"text": t}]}, "publishedTimeText": {"runs": [{"text": "2 days ago"}]}, "voteCount": {"simpleText": "5"}}},
@@ -1192,6 +1212,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn comments_new_shape() {
+        let _g = serial();
         let dir = tmp("comments-new");
         let thread = |k: &str| json!({"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentKey": k}}}});
         let payload = |k: &str, a: &str, t: &str| json!({"entityKey": k, "payload": {"commentEntityPayload": {"key": k,
@@ -1214,6 +1235,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn one_bad_card_is_dropped_all_bad_is_an_error() {
+        let _g = serial();
         let dir = tmp("drop");
         let mut bad = video("bad");
         bad.as_object_mut().unwrap().remove("lengthText");

@@ -9,7 +9,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 87 | DEF-MAIN-WIN-CLIPPY | py（名額） | `src/platform/windows.rs`（只搬移） | 進行中（swe-364，py 名額，基底 origin/main）。CI 驗收。合併後 #756、#757 等 PR 由 platform-merge 合併 main 再跑 CI | #760 | — |
 | 84 | DEF-WATCHDOG-HERDR-SOCK | py | `tools/systemd/omniplay-watchdog.service`、`omniplay-watchdog-fail.service`、`docs/workflow/hooks.md` | 進行中（swe-362，py，基底 origin/main，含 acf8d3fa）。合併後 platform-merge 做 daemon-reload 與失敗通知測試 | #755 | TD-AUTOFLOW-WATCHDOG 已合併 |
 | 75 | TD-AUTOFLOW-WATCHDOG | py | — | Merged（acf8d3fa）。安裝後失敗通知測試失敗，修正見第 84 列 | #745 | — |
-| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | ready（home 暫停期間改排本機）：#643 已合併，從 `origin/main` 開工。程式用 CI 的 windows job 驗收，實機等 home 恢復。和第 77 列同檔，先派本列 | #625 | #643 已合併 |
+| 76 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | 進行中（swe-365，cargo，基底 origin/main，含 #643）。程式用 CI 的 windows job 驗收，實機等 home 恢復。第 77 列等本列 PASS | #625 | #643 已合併 |
 | 77 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia` | blocked（home 全部暫停期間改排本機（lead 急，使用者要求））：和第 76 列同檔，不同時派。#625 PASS 後從 `origin/DEF-WIN-APPEND-QUOTA` 開工（決定 186）。驗收方式同第 76 列 | #732 | 第 76 列 |
 | 78 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | PR #754 已開。#643 已合併（7029520c），PR 要合併 main。review PASS 後保留不合併：合併前要 win-lead 在 home 恢復後用租約實機驗收 REQ-XPL-034 (6)（決定 190 第 3 點）。review 風險高（lead 寫審查重點） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 79 | DOC-0200-USAGE（修正） | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | — |

@@ -93,7 +93,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 17 | UX-MERGED-MODE | design | — | Merged（6b7ff487），0.20.0 | #613 | — |
 | 18 | UX-MERGED-HOME | design | `src/browse*.rs`、`gen-disney.py`、`docs/usage.md` | PR #665 重審 PASS（head ee145206）。0.21.0，等 0.20.0 切線；合併順序 #618 → #665 → #684 → #667 | #614 | #613、#612 |
 | 19 | UX-MERGED-LIST | design | `src/browse.rs`、`src/browse_nav.rs`、`gen-disney.py` | PR #684 review PASS（head 0e31c9ed）。0.21.0，等 0.20.0 切線；合併順序 #618 → #665 → #684 → #667 | #615 | #613、#614 |
-| 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 review PASS（head 8c82d85d）。0.21.0，等 0.20.0 切線；排在 #684 之後合併，合併前再合併 main | #616 | #613 |
+| 20 | UX-MERGED-PAGES | design | `src/browse*.rs`、`docs/usage.md` | PR #667 和 main 衝突（`src/browse.rs`、`docs/usage.md`，不是機械式衝突），platform-merge 退回 design-305。作者把 main 合併進分支、解衝突、`cargo check`，再 `issue.py pr`，platform 重審（range-diff） | #616 | #613 |
 | 21 | TD-TEST-TWTERMS-SPEED | swe | — | Merged（d68b28c7） | #617 | — |
 | 22 | UX-SKIP-NF | swe | — | Merged（53810fce） | #619 | — |
 | 23 | UX-RELOGIN-VISIBLE-R2 | design | — | Merged（63dc754e） | #565 | — |
@@ -166,3 +166,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-to-merge-23）：#728 PASS，第 74 列 TD-PR-QUEUE-RISK #740 改 ready。#724 第 2 次 FAIL（只差內文）、#729 FAIL，都退回作者。
 2026-12-25 pm：第 74 列 TD-PR-QUEUE-RISK #740 派 swe-354（pm 確認 worktree 含 origin/TD-PR-QUEUE）。
 2026-12-25 pm：#724 PASS（head 3a6d2691）。第 70、71、72 列已經從這個 head 開工，pm 確認 3 個 worktree 都含它，作者不用再 merge。
+2026-12-25 pm：第 20 列 UX-MERGED-PAGES #667 和 main 衝突，platform-merge 退回作者（main 已合併 #684、#696、#706、#710、#712，都改 `src/browse.rs`）。

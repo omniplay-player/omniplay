@@ -136,6 +136,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p164 | swe-413 | Y-ADS-REQ3 | #854 | #855 | lead 範圍補 1 項（SabrConfig.viewport）退回，--resume 修正中（舊 head 06d9ee50） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
 | 本機 | （已關） | swe-414 | DEF-NF-NO-LOGIN-EXIT | #856 | #857 | 已開 PR，待 platform 審查；測試用假 connect 函式（config_dir() 走全域路徑，無法指到暫時目錄） | 91406409-1a68-4be5-98f0-8b81bcb2e0ef |
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | 已開 PR，待 platform 審查（youtube 測試 240 個過）；量測（首頁 3 次、搜尋 1 次）沒做，tab 無法操作 headless 視窗，待 lead 或 qa 實測取 step=1～7；和 #858 同改 browse_youtube.rs、youtube_catalog.rs（只加 log 行與 1 個欄位），沒確認衝突 | eb594598-0f60-416c-aef1-fc198acd2e9d |
+| 本機 | w1A:p166 | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | — | 開工中（design，cargo，origin/main）；#861 等下一個 cargo 名額 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |

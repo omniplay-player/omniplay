@@ -14,6 +14,7 @@
 - 版號：PATCH 0.21.1。v0.21.0 在 GitHub 保持 Draft，不發布。tag 與 Draft 都不刪。
 - 內容：v0.21.0 的全部內容，加 DEF-YT-REVERT-855（#880，revert #855，54045310）。changelog 的段落已改成 v0.21.1，Y-ADS-REQ3 的項目已移除。
 - 出版條件：revert 合併後，qa 用 `yt-play aqz-KE-bpKQ 20` 確認可以播（有登入與未登入各 1 次，結束碼 0，有畫面）。
+- 出版驗收：PASS（qa `docs/qa/v0.21.1.md`，2026-12-26）。Arch 版安裝與實播 YouTube 15 s 通過，Ubuntu 版 `ldd`、`--version`、`omniplay-ytbg` 通過。
 
 ## 持續出版的規則（pm，2026-12-25，決定 203）
 

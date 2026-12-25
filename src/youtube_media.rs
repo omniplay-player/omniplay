@@ -107,7 +107,7 @@ pub struct SabrConfig {
     pub video_id: Option<String>,
     /// `externalVideoId` of the pre-roll ads, in play order (Y-ADS-PLAY). Each gets its own pair
     /// of tracks in [`SabrMedia::ads`]. A segment whose `video_id` is neither an ad nor the video
-    /// is dropped (REQ-YT-080).
+    /// stops an ad stage, and is dropped in the video stage (REQ-YT-080).
     pub ads: Vec<String>,
     /// Extra fields of every request (`OMNIPLAY_YT_ABR`). Default: none.
     pub extra: AbrExtra,
@@ -1050,6 +1050,12 @@ impl Inner {
                 if let Some(line) = headers.next(|| header_line(self.video_class(&st, h.video_id.as_deref()), itag, &self.placement(&st, &h, itag, is_init, stream, pending.is_some()))) {
                     eprintln!("{line}");
                 }
+                if st.active >= 2 && self.video_class(&st, h.video_id.as_deref()) == "unknown" {
+                    // It may be an ad that is not in the list. Dropping it could start the video
+                    // without that ad (issue #925; playing it is Y-ADS-UNLISTED).
+                    eprintln!("[youtube_media] ads stop: unknown-video segment");
+                    return Err(Stop::Fatal(crate::youtube_play::ADS_MSG.into()));
+                }
                 drop(st);
                 let id = h.header_id.unwrap_or(0) as u8;
                 open.insert(id, Open { stream, pending, init: is_init, num: h.segment_num.unwrap_or(0), data: Vec::new() });
@@ -1118,7 +1124,7 @@ impl Inner {
 
     /// The stream of a header: the video's format by itag, or the format of the ad whose id the
     /// header names (an ad's formats are known only when the server sends them). A segment of any
-    /// other `video_id` is dropped (REQ-YT-080). The second value is an ad init segment of a format
+    /// other `video_id` gets no stream (REQ-YT-080); `apply` stops an ad stage for it. The second value is an ad init segment of a format
     /// whose kind (video or audio) the handler type of the segment tells later.
     fn route(&self, st: &mut State, h: &MediaHeader, itag: Option<i32>, is_init: bool) -> (Option<usize>, Option<(usize, FormatId)>) {
         let by_itag = |st: &State, p: usize| (2 * p..2 * p + 2).find(|&k| st.s[k].format.itag.is_some() && st.s[k].format.itag == itag);
@@ -2114,25 +2120,38 @@ pub(crate) mod tests {
         m.close_all();
     }
 
+    /// The server names a video that is neither an ad nor the video.
+    fn other_video_media() -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
+        let (url, seen) = serve(Fake { progs: vec![prog("someOtherVid", [301, 302], 3)], ..Fake::default() });
+        (SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap(), seen)
+    }
+
+    /// Before the video starts it may be an ad that is not in the list: the play stops (no ad is
+    /// left out), and the video does not start.
     #[test]
     fn a_segment_of_another_video_is_not_played_as_an_ad() {
-        // The server names a video that is neither an ad nor the video.
-        let fake = Fake { progs: vec![prog("someOtherVid", [301, 302], 3)], ..Fake::default() };
-        let (url, seen) = serve(fake);
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
-        let a = provider_of(&m.ads[0].0.url).unwrap();
-        let t = std::thread::spawn({
-            let a = a.clone();
-            move || a.load().map(|_| ())
-        });
-        wait_for("two responses", || seen.lock().unwrap().len() >= 2);
+        let (m, seen) = other_video_media();
+        let e = provider_of(&m.ads[0].0.url).unwrap().load().unwrap_err();
+        assert_eq!(fatal_of(&e).as_deref(), Some(crate::youtube_play::ADS_MSG));
+        assert_eq!(seen.lock().unwrap().len(), 1, "no other request");
         {
             let st = m.inner.lock();
-            assert!(st.s[2].init.is_none() && st.s[3].init.is_none() && st.s[2].format.itag.is_none(), "nothing of the other video is kept");
-            assert!(st.s[0].init.is_none(), "and none of it is the video");
+            assert!(st.s.iter().all(|s| s.init.is_none() && s.segs.is_empty()), "nothing of the other video is kept");
         }
+        let e = provider_of(&m.video.url).unwrap().load().unwrap_err();
+        assert_eq!(fatal_of(&e).as_deref(), Some(crate::youtube_play::ADS_MSG));
         m.close_all();
-        assert!(t.join().unwrap().is_err());
+    }
+
+    /// In the video stage such a segment is dropped, and the play does not stop because of it.
+    #[test]
+    fn a_segment_of_another_video_is_dropped_in_the_video_stage() {
+        let (m, seen) = other_video_media();
+        let e = provider_of(&m.video.url).unwrap().load().unwrap_err();
+        assert!(fatal_of(&e).is_none() && format!("{e:#}").contains("no data the tracks need"), "{e:#}");
+        assert_eq!(seen.lock().unwrap().len(), IDLE_RESPONSES as usize);
+        assert!(m.inner.lock().s.iter().all(|s| s.init.is_none() && s.segs.is_empty()));
+        m.close_all();
     }
 
     #[test]

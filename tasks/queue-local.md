@@ -391,3 +391,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-25 pm（platform-merge）：#855 Y-ADS-REQ3 合併（530a630b），交 qa 驗收。v0.20.3 等 2b 合併與 qa 片頭廣告 PASS（含未登入）後出版，pm 屆時寫 changelog。
 2026-12-25 pm（qa 0aec4ec7）：第 146 列 Y-ADS-OBS6 結束，判 Done（5 部都沒有實際的片中廣告）。第 145 列 #864 的做法交 lead。
 2026-12-25 pm（lead 決定 218）：第 145 列 #864 暫緩。2b 補 1 條規則在 #759 留言。
+2026-12-25 pm（sa c9884754）：REQ-YT-080 照決定 218 改好，第 86 列 2b 驗收照新版。REQ-YT-083 記 Y-ADS-MIDROLL blocked。

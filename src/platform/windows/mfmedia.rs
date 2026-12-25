@@ -259,9 +259,52 @@ pub fn event(m: Msg, ppp: f32) -> Option<Event> {
     })
 }
 
+/// The least client area of the player window, in logical pixels.
+const MIN_CLIENT: (u32, u32) = (640, 360);
+
+/// [`MIN_CLIENT`] in the pixels of a window at `dpi`.
+pub fn min_client(dpi: u32) -> (i32, i32) {
+    let px = |v: u32| (v * dpi.max(96) / 96) as i32;
+    (px(MIN_CLIENT.0), px(MIN_CLIENT.1))
+}
+
+/// The window rectangle `[left, top, right, bottom]` inside `work`: moved, and shrunk only
+/// when it is larger than `work`.
+pub fn fit_into(window: [i32; 4], work: [i32; 4]) -> [i32; 4] {
+    let axis = |from: i32, to: i32, low: i32, high: i32| {
+        let len = (to - from).min(high - low);
+        let from = from.clamp(low, high - len);
+        (from, from + len)
+    };
+    let (left, right) = axis(window[0], window[2], work[0], work[2]);
+    let (top, bottom) = axis(window[1], window[3], work[1], work[3]);
+    [left, top, right, bottom]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_stays_in_the_work_area() {
+        // 1920x1080 at 125 %, a taskbar of 60 px.
+        let work = [0, 0, 1920, 1020];
+        // The lower edge is off the screen: moved up, the size stays.
+        assert_eq!(fit_into([130, 130, 1746, 1069], work), [130, 81, 1746, 1020]);
+        assert_eq!(fit_into([100, 50, 900, 600], work), [100, 50, 900, 600]);
+        // Larger than the work area: shrunk to it.
+        assert_eq!(fit_into([-8, -8, 1928, 1048], work), work);
+        // A second monitor left of the first one.
+        assert_eq!(fit_into([-2000, 900, -1200, 1500], [-1920, 0, 0, 1040]), [-1920, 440, -1120, 1040]);
+    }
+
+    #[test]
+    fn minimum_size_follows_the_dpi() {
+        assert_eq!(min_client(96), (640, 360));
+        assert_eq!(min_client(120), (800, 450));
+        // `GetDpiForWindow` gives 0 for a window that is gone.
+        assert_eq!(min_client(0), (640, 360));
+    }
 
     fn msg(msg: u32, wparam: usize, lparam: isize) -> Msg {
         Msg { msg, wparam, lparam, modifiers: Modifiers::NONE }

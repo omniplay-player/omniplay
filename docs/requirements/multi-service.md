@@ -339,6 +339,16 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-YT-104 | 觀看頁（REQ-YT-066）分區載入。按卡片進入時，標題、頻道名稱、縮圖用卡片已有的資料立刻畫出。播放器區在播放開始前顯示縮圖與載入標示。說明、章節、推薦清單各自先放骨架，`next` 的回應到了就換成內容，不等播放開始。推薦清單的縮圖照 REQ-YT-103。留言照 REQ-YT-069，按下才載入。等回應時顯示 3 列骨架。 | `cargo test` 用假的 source，`player` 延遲 3 s，`next` 延遲 1 s：進頁後第 1 個畫面有標題與頻道名稱，說明與推薦是骨架。1 s 後推薦有卡片，播放器仍在載入。按下「留言」，留言延遲 2 s：期間有 3 列骨架，之後換成留言。qa 用 main 的 browse 開 1 部影片：標題在播放開始前出現（截圖）。 | Y-PROGRESSIVE-LOAD |
 | REQ-YT-105 | 漸進式載入只改畫面。請求的種類、數量與時機照現有的規則（REQ-YT-047、069）。不為了骨架或縮圖多送請求。快取只放不含登入狀態的資料，例如 User-Agent、用戶端版本。`visitorData` 照 REQ-YT-095 只放記憶體，不快取。上次的首頁結果可以用現有的目錄快取（不含 cookie），用不用由 lead 決定。 | `cargo test`：同一組假回應，進首頁、搜尋 1 次、開 1 個觀看頁，`/youtubei/v1/` 請求的路徑與數量和改版前相同。review 檢查：新增的快取檔沒有 cookie、`visitorData`、PO token 的欄位。 | Y-PROGRESSIVE-LOAD |
 
+### 12.10 捲動和 Netflix 瀏覽頁一致（Y-SCROLL-PARITY）
+
+來源是使用者需求，lead 整理在 `wt/lead-build/y-scroll-parity.md`（2026-12-25）。現況：Netflix 的瀏覽頁用 `src/browse_scroll.rs`（REQ-UX-068、069）。YouTube 的頁面自己記捲動位置，收到滾輪就直接加減，沒有動畫，也沒有甩動。觀看頁也是自己處理。本節只改捲動，不改版面、焦點規則與載入（REQ-YT-101～104）。
+
+| REQ-ID | 需求 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-110 | YouTube 的捲動共用 Netflix 瀏覽頁的實作與參數，不另寫一套。範圍：首頁、訂閱頁、播放清單頁與 1 個播放清單的影片格、搜尋結果、觀看頁。觀看頁有 2 個各自捲動的區：左邊（播放器下面的說明與留言）與右邊（推薦清單），游標所在的區捲動。捲動改用 `browse_scroll.rs` 的 `ScrollAnim` 與 `Flick`。參數照 REQ-UX-068、069，不另訂數值：滾輪 1 格 120 個邏輯像素，200 ms 內停下，連續轉時目標累加、速度連續，加速度 ≤ 20000 px/s²，沒有慣性。拖曳與觸控板照 REQ-UX-069：6 個邏輯像素的門檻，放開前 100 ms 的速度低於每秒 200 個邏輯像素時不滑動，超過時 2 秒內停下，到兩端停下不回彈。YouTube 的頁面都只有直向捲動，沒有排的橫向捲動。`browse_scroll.rs` 只在需要新的捲動種類時，加 1 個 `Scroller` 的值與它的單位，不改參數與曲線。設 `NFVIEW_UI_LAYOUT=1` 時，log 照 REQ-UX-068 印 `[ui] scroll <種類> pos=<位置> target=<目標>`，拖曳與甩動照 REQ-UX-069 印 `[ui] drag` 與 `[ui] fling`。格狀頁與搜尋結果的種類是 `page`。觀看頁 2 區的種類名稱由 design 寫在設計文件。 | 假資料：`tests/fixtures/browse` 的 YouTube 首頁、搜尋結果、播放清單與觀看頁的留言、推薦清單，各至少 3 個畫面高。不夠時 design 補。執行 `tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse`，設 `NFVIEW_UI_LAYOUT=1`，用 `NFVIEW_UI_SCRIPT` 切到 YouTube 分頁後操作。在首頁、搜尋結果、播放清單的影片格、觀看頁左邊、觀看頁右邊，各重跑下面的驗收，條件與數值和原條目相同：REQ-UX-068 (1)、(4)、(5)、(8)，REQ-UX-069 (1)、(2)、(4)、(5)、(6)、(8) 的直向、(9) 的 (2) 與 (4)、(12) 的 (a)～(e) 與 (g)。原條目寫「開啟詳細頁」的地方，換成開啟 YouTube 的播放頁（REQ-YT-066），log 是播放頁開啟的那行。觀看頁：游標在左邊時只有左邊捲動，右邊的 `pos` 不變，反過來也一樣。review 檢查：`browse_youtube.rs` 與 `browse_youtube_watch.rs` 沒有自己把滾輪量直接加到捲動位置的程式，`browse_scroll.rs` 的參數與曲線沒有改。 | Y-SCROLL-PARITY |
+| REQ-YT-111 | 鍵盤與遙控器的方向鍵。焦點移動讓頁面捲動時（焦點進入畫面），照 REQ-UX-068 (c) 用動畫捲動，時間照 REQ-UX-068 的按鍵時間（暫定 200 ms）。方向鍵移動焦點的規則照現有的 YouTube 頁面，不改。觀看頁展開留言時，下鍵讓左邊往下捲的那段也用同一個動畫。方向鍵不產生甩動，log 沒有 `fling`。遙控器送的方向鍵和鍵盤相同。 | 同 REQ-YT-110 的假資料與指令。(1) 首頁按下鍵，讓焦點移到畫面外的列：頁面平滑捲動，條件照 REQ-UX-068 (3)，焦點卡片完整在畫面內。(2) 搜尋結果做 1 次，結果相同。(3) 觀看頁展開留言，按下鍵 3 次：左邊平滑捲動，`pos` 只往下變化，每次在 200 ms 內停下。(4) 3 個情況的 log 都沒有 `fling`。 | Y-SCROLL-PARITY |
+| REQ-YT-112 | 捲動和 YouTube 頁面其他行為的關係：(a) 載入下一頁（REQ-YT-062、063、069）的判斷用畫面目前的位置（`pos`），不用動畫的目標。(b) 下一頁的卡片加到下面時，`pos` 與 `target` 都不變，動畫不中斷（REQ-YT-102）。(c) 上方列變黑（REQ-STY-002）用目前的位置判斷，和 Netflix 相同。(d) 拖曳超過 6 個邏輯像素後放開，不開啟卡片，不按按鈕。(e) 換頁或開播放頁時，進行中的動畫與甩動停止。回到原本的頁時，位置照現有的規則，不重播動畫。 | 同 REQ-YT-110 的假資料與指令。(1) 首頁快速撥動到下一頁的觸發位置：送出 1 個下一頁的請求。下一頁到達的前後，相鄰 2 行 `[ui] scroll page` 的 `pos` 沒有跳動，`target` 不變。(2) 從頂端往下 1 格：`pos` 大於 0 的第 1 個畫格，上方列變黑。(3) 在卡片上拖 10 px 後放開：沒有開啟播放頁，log 有 `drag`。(4) 撥動中按 `Enter` 開播放頁：之後沒有這一頁的 `[ui] scroll page` 行。 | Y-SCROLL-PARITY |
+
 ## 13. 整合介面（合併／拆開模式）
 
 來源是 lead 決定 188（使用者勾選示意稿 UX-MOCKUP-MERGED，勾選紀錄 `UX-MOCKUP-MERGED-20261224-134837.json`）。示意稿與資料來源見 `docs/design/UX-MOCKUP-MERGED.md`（PR #609）。排序資料的查證見 `docs/triage/UX-MERGED-DATA.md`。
@@ -454,3 +464,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | 登入改用專用瀏覽器設定檔 | 3 個服務都用 `~/.config/omniplay/<服務>/browser/` 開 Chrome、Chromium 或 Edge 登入。Netflix、YouTube 經 `Network.getCookies` 只讀這個服務的網域，Disney+ 照舊用 PKCE。過期時先背景更新，失敗才提示。另做帳號中心。貼上方式只當備用，畫面不提示（REQ-MSV-080～087） | lead 決定 208 |
 | YouTube 的登入改成選用 | 沒有 cookie 時用未登入模式，首頁、搜尋、播放照常。登入只解鎖訂閱、播放清單、觀看紀錄、續播、年齡限制與會員影片。cookie 失效時背景更新失敗就改用未登入模式，顯示不擋畫面的提示，不開登入失效畫面。訪客識別只放記憶體（REQ-YT-065、094、095） | lead 決定 209 |
 | YouTube 漸進式載入 | 先量首頁 7.3 s 的組成，只加 log（REQ-YT-100）。再改畫面：先畫骨架卡片，1 個回應畫 1 批，縮圖先放預留框，觀看頁分區載入。只改畫面，不改請求。第 1 版沒有頻道頁，改用訂閱與播放清單頁（REQ-YT-100～105） | 使用者需求，lead（`wt/lead-build/y-progressive-load.md`） |
+| YouTube 捲動和 Netflix 一致 | YouTube 的格狀頁、搜尋結果與觀看頁改用 `browse_scroll.rs` 的動畫與甩動，參數照 REQ-UX-068、069，不另訂數值。方向鍵的捲動也用動畫。觀看頁左右 2 區各自捲動（REQ-YT-110～112） | 使用者需求，lead（`wt/lead-build/y-scroll-parity.md`） |

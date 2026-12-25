@@ -71,7 +71,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 66 | Y-JSC-EJS | swe | `src/youtube_jsc.rs`、`vendor/yt-dlp-ejs/`、`tests/fixtures/youtube/` | PR #724 審查中（swe-346 已交 PR，風險高，lead 寫審查重點）。0.21.0，切線後排 #720 之後合併 | #722 | #720 第 3 輪 push |
 | 67 | Y-JSC-ISOLATE | swe | `src/youtube_jsc.rs`、新的子程序執行檔（lead 定） | blocked：YT-FIRST 播出後 lead 寫技術段落（需 lead，決定 201）。開工分支依 Y-JSC-EJS 的狀態定。0.21.0 | 待開 | YT-FIRST、Y-JSC-EJS |
 | 68 | TD-PR-QUEUE | py | 新 `tools/pr_queue.py`、`tools/issue.py`（`notify()`） | 進行中（swe-348，py，基底 origin/main，急） | #726 | — |
-| 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | ready，**急**（決定 203）。基底 `origin/main`（#648 先合併時用新的 main） | #727 | — |
+| 69 | TD-RELEASE-CONTINUOUS | py | `tools/release.py`、`tools/test_release.py` | 進行中（swe-349，py，基底 origin/main，急） | #727 | — |
 | 70 | Y-UI-WATCH-PLAY | design | 播放頁的檔（lead 定） | blocked：lead 的技術段落與開工分支（需 lead） | 待開 | Y-UI-WATCH（PASS） |
 | 44 | TD-AGENT-TAB-MACHINE | py | — | Cancelled（決定 194 補充 2，mxl、x1 不使用） | #671 | — |
 | 33 | TD-CI-RELEASE-LINUX | py | — | 移到 `tasks/queue-home.md` 第 16 列（決定 194 補充 2） | #655 | #650、#648 PASS、#661 |

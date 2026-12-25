@@ -56,6 +56,11 @@ pub struct Card {
     pub views: String,
     /// The upload time text as the service shows it. Empty when the answer has none.
     pub published: String,
+    /// The second the web page resumes at (`startTimeSeconds` of the card). None: no resume
+    /// (REQ-YT-093).
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100 (`startPercent`). None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -65,9 +70,42 @@ pub struct Chapter {
     pub start_secs: u64,
 }
 
+/// One video of the playlist panel of a watch answer (REQ-YT-092).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+}
+
+/// Where a video is in its playlist: `contents.twoColumnWatchNextResults.playlist.playlist`
+/// (REQ-YT-092). `items` is the part of the list that the answer has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistPos {
+    /// From 0.
+    pub current_index: usize,
+    pub total: usize,
+    pub infinite: bool,
+    pub items: Vec<PlaylistItem>,
+}
+
+impl PlaylistPos {
+    /// The video after `current`: only when `current_index + 1 < total` and the list has it.
+    /// A mix (`isInfinite`) has no end: it gives no next.
+    pub fn next_after(&self, current: &str) -> Option<&PlaylistItem> {
+        if self.infinite || self.current_index + 1 >= self.total {
+            return None;
+        }
+        let at = self.items.iter().position(|i| i.video_id == current)?;
+        self.items.get(at + 1)
+    }
+}
+
 /// The watch page data of one video (REQ-YT-071).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchInfo {
+    /// None: the answer has no playlist panel.
+    pub playlist: Option<PlaylistPos>,
     /// Plain text. A link keeps its text only.
     pub description: String,
     /// Empty when the video has no chapters.
@@ -134,13 +172,18 @@ pub struct CardPage {
     pub next: Option<Continuation>,
     /// The service answered with no card and says the watch history is off.
     pub history_off: bool,
+    /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
+    pub logged_out: bool,
+    /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
+    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` is then empty.
+    pub nudge: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The helper is missing or failed. No request was sent.
     NotInstalled,
-    /// No login cookie. No request was sent.
+    /// The page needs the login (subscriptions, playlists). No request was sent.
     NotLoggedIn,
     Network,
     Http(u16),
@@ -152,7 +195,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotInstalled => f.write_str(NOT_INSTALLED_MSG),
-            Error::NotLoggedIn => f.write_str("youtube: not logged in (run `omniplay login youtube`)"),
+            Error::NotLoggedIn => f.write_str("youtube: needs a login (run `omniplay login youtube`)"),
             Error::Network => f.write_str("youtube: network error"),
             Error::Http(c) => write!(f, "youtube: http {c}"),
             Error::ProtocolChanged(field) => write!(f, "youtube: unexpected response, field {field}"),
@@ -180,7 +223,8 @@ pub struct Config {
     pub base_url: String,
     /// The helper that prints the User-Agent and `clientVersion` with `--client-info`.
     pub helper: PathBuf,
-    /// The value of the `Cookie` header. None: not logged in.
+    /// The value of the `Cookie` header. None: the anonymous mode (REQ-YT-095): no `Cookie` and
+    /// no `Authorization` in any request.
     pub cookie: Option<String>,
 }
 
@@ -221,17 +265,37 @@ impl Catalog {
 
     pub fn with_log(cfg: Config, log: Log) -> Catalog {
         let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+        log(if cfg.cookie.is_some() { "youtube mode=login" } else { "youtube mode=anon" });
         Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
     /// The home recommendations (REQ-YT-042).
+    ///
+    /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
+    /// card) the page has `nudge` set and no other request is sent: the service answers the
+    /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
-        cards_page(&body, Kind::Browse, false, &self.log)
+        let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
+            return Ok(page);
+        }
+        (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
+        page.nudge = true;
+        Ok(page)
+    }
+
+    /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
+    /// when the answer has none. Nothing of the answer is kept or logged.
+    pub fn logged_out(&self) -> Res<Option<bool>> {
+        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| protocol("json"))?;
+        Ok(logged_out(&v))
     }
 
     /// The videos of the subscribed channels (REQ-YT-044).
     pub fn subscriptions(&self) -> Res<CardPage> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_SUBSCRIPTIONS }))?;
         cards_page(&body, Kind::Browse, false, &self.log)
     }
@@ -244,12 +308,14 @@ impl Catalog {
 
     /// The playlists of the account (REQ-YT-045).
     pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
         playlists_of(&body)
     }
 
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
     pub fn playlist(&self, id: &str) -> Res<CardPage> {
+        self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
         cards_page(&body, Kind::Browse, false, &self.log)
     }
@@ -267,7 +333,16 @@ impl Catalog {
     /// Description, chapters, related cards and the comment token of a video: one `next`
     /// request (REQ-YT-071).
     pub fn watch(&self, video_id: &str) -> Res<WatchInfo> {
-        let body = self.send(Kind::Next, json!({ "videoId": video_id }))?;
+        self.watch_in(video_id, None)
+    }
+
+    /// `watch` of a video opened from the playlist `playlist`: the request has its `playlistId`
+    /// and the answer has the playlist panel (REQ-YT-092).
+    pub fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchInfo> {
+        let body = match playlist {
+            Some(l) => self.send(Kind::Next, json!({ "videoId": video_id, "playlistId": l }))?,
+            None => self.send(Kind::Next, json!({ "videoId": video_id }))?,
+        };
         let info = watch_of(&body, &self.log)?;
         (self.log)(&format!(
             "[youtube] watch chapters={} related={} comments={}",
@@ -297,13 +372,19 @@ impl Catalog {
         cards_page(&body, c.kind, c.kind == Kind::Search, &self.log).map(Some)
     }
 
+    /// Subscriptions and playlists need the login: in the anonymous mode no request is sent
+    /// (REQ-YT-095).
+    fn need_login(&self) -> Res<()> {
+        if self.cfg.cookie.is_some() { Ok(()) } else { Err(Error::NotLoggedIn) }
+    }
+
     /// The page identity: the helper runs once, the values stay in memory (REQ-YT-047).
-    fn remember_visitor(&self, body: &str) {
+    fn remember_visitor(&self, body: Option<&Value>) {
         let mut slot = self.visitor.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             return;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(v) = body {
             *slot = v.pointer("/responseContext/visitorData").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         }
     }
@@ -323,14 +404,19 @@ impl Catalog {
     }
 
     fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
+        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info()?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
-        let cookie = self.cfg.cookie.as_deref().ok_or(Error::NotLoggedIn)?;
-        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cookie = self.cfg.cookie.as_deref();
+        // The first request already has the page's `visitorData` from the helper; a later answer
+        // fills the slot only when the helper gave none.
+        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone().or(visitor_data);
         let (headers, context) = identity(&client_version, visitor.as_deref(), cookie, now_s());
         body["context"] = context;
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
-        let mut req = self.agent.post(&url).set("User-Agent", &ua).set("Cookie", cookie);
+        let mut req = self.agent.post(&url).set("User-Agent", &ua);
+        if let Some(c) = cookie {
+            req = req.set("Cookie", c);
+        }
         for (k, v) in &headers {
             req = req.set(k, v);
         }
@@ -342,7 +428,13 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
-                self.remember_visitor(&text);
+                let parsed = serde_json::from_str::<Value>(&text).ok();
+                self.remember_visitor(parsed.as_ref());
+                // A logged-in answer (`loggedOut` is not true): the last check time of the account
+                // hub. The anonymous mode and a `loggedOut` answer write nothing (decision 209).
+                if cookie.is_some() && parsed.as_ref().is_some_and(|v| !signed_out(v)) {
+                    crate::login_lastok::record(crate::service::ServiceId::YouTube);
+                }
                 Ok(text)
             }
             Err(ureq::Error::Status(code, _)) => {
@@ -386,7 +478,7 @@ fn authorization(cookie: &str, now: u64) -> Option<String> {
 /// The one place that makes the request identity, as `youtube_play.rs` does for `player`: the
 /// headers (without `User-Agent` and `Cookie`) and the `context` of the body. `visitor` is the
 /// page's `visitorData`, when known.
-fn identity(client_version: &str, visitor: Option<&str>, cookie: &str, now: u64) -> (Vec<(&'static str, String)>, Value) {
+pub(crate) fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
     let mut client = json!({"clientName": "WEB", "clientVersion": client_version, "hl": "zh-TW"});
     let mut h = vec![
         ("Content-Type", "application/json".to_string()),
@@ -399,7 +491,7 @@ fn identity(client_version: &str, visitor: Option<&str>, cookie: &str, now: u64)
         client["visitorData"] = json!(v);
         h.push(("X-Goog-Visitor-Id", v.to_string()));
     }
-    if let Some(auth) = authorization(cookie, now) {
+    if let Some(auth) = cookie.and_then(|c| authorization(c, now)) {
         h.push(("X-Goog-AuthUser", "0".to_string()));
         h.push(("Authorization", auth));
     }
@@ -540,7 +632,7 @@ fn card(r: &Value) -> Res<Card> {
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
     let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
     let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs: None, progress_pct: None })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -620,7 +712,13 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     let thumbnail = best.1.to_string();
     let views = lockup_part(r, 1, 0).unwrap_or_default();
     let published = lockup_part(r, 1, 1).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
+    let progress_pct = r
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .and_then(|o| o.iter().find_map(|v| v.pointer("/thumbnailOverlayProgressBarViewModel/startPercent")?.as_u64()))
+        .map(|p| p.min(100) as u8);
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -628,6 +726,10 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
     log_shape(&root, log);
     let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
+    if signed_out(&root) {
+        log("[youtube] service=youtube logged_out=1");
+        page.logged_out = true;
+    }
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
     Ok(page)
 }
@@ -635,6 +737,12 @@ fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPa
 /// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
 /// every call (`send`), so the answer has these texts in zh-TW only.
 const HISTORY_OFF_TEXTS: [&str; 3] = ["觀看紀錄已關閉", "觀看紀錄已暫停", "已關閉觀看紀錄"];
+
+/// The not-logged-in signal of an answer: `responseContext.mainAppWebResponseContext.loggedOut`
+/// is true (REQ-YT-094). Only the boolean is read.
+pub fn signed_out(root: &Value) -> bool {
+    root.pointer("/responseContext/mainAppWebResponseContext/loggedOut").and_then(Value::as_bool) == Some(true)
+}
 
 /// The `loggedOut` value: the first boolean of that key.
 pub(crate) fn logged_out(v: &Value) -> Option<bool> {
@@ -730,7 +838,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -816,9 +924,30 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false },
     };
-    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root) })
+    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
+}
+
+/// The playlist panel of a `next` answer. None: no panel, or no `currentIndex` and `totalVideos`.
+fn playlist_of(root: &Value) -> Option<PlaylistPos> {
+    let p = root.get("contents")?.get("twoColumnWatchNextResults")?.get("playlist")?.get("playlist")?;
+    let num = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| n as usize);
+    let (current_index, total) = (num("currentIndex")?, num("totalVideos")?);
+    let items = p
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(|c| c.get("playlistPanelVideoRenderer"))
+                .filter_map(|r| {
+                    let video_id = r.get("videoId").and_then(Value::as_str)?.to_string();
+                    Some(PlaylistItem { video_id, title: r.get("title").and_then(text).unwrap_or_default(), channel: r.get("shortBylineText").and_then(text).unwrap_or_default() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(PlaylistPos { current_index, total, infinite: p.get("isInfinite").and_then(Value::as_bool).unwrap_or(false), items })
 }
 
 /// One page of comments. Two shapes: `commentThreadRenderer.comment.commentRenderer`, and
@@ -913,6 +1042,11 @@ mod tests {
         path: String,
         ua: String,
         body: Value,
+        /// The `Cookie` and `Authorization` headers are in the request.
+        cookie: bool,
+        auth: bool,
+        /// The `X-Goog-Visitor-Id` header is in the request.
+        visitor_id: bool,
     }
 
     /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
@@ -957,7 +1091,9 @@ mod tests {
                     .find_map(|l| l.to_lowercase().starts_with("user-agent:").then(|| l[11..].trim().to_string()))
                     .unwrap_or_default();
                 let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
-                log.lock().unwrap().push(Seen { path, ua, body });
+                let lower = head.to_lowercase();
+                let has = |n: &str| lower.lines().any(|l| l.starts_with(n));
+                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:"), visitor_id: has("x-goog-visitor-id:") });
                 let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
                 // `status:<code>` as a reply: an empty answer with that status.
                 let (code, reply) = match reply.strip_prefix("status:").and_then(|c| c.parse::<u16>().ok()) {
@@ -1081,7 +1217,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into() }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1255,15 +1391,139 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// TD-LOGIN-LASTOK-YT: a logged-in answer records the time of YouTube; a `loggedOut` answer
+    /// and the anonymous mode write nothing; the file has only the id and the time.
     #[cfg(unix)]
     #[test]
-    fn no_cookie_sends_nothing() {
+    fn logged_in_answer_records_last_ok_and_logged_out_or_anon_does_not() {
         let _g = serial();
-        let dir = tmp("nocookie");
-        let (base, seen) = server(vec![grid(vec![])]);
+        let dir = tmp("lastok");
+        let p = dir.join(crate::login_lastok::FILE);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = Some(p.clone()));
+        let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}}).to_string();
+        let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}, "contents": {}}).to_string();
+        let (base, _) = server(vec![out.clone()]);
+        let (c, _) = catalog(&base, &dir);
+        let _ = c.home();
+        assert!(!p.exists(), "loggedOut answer");
+        let (base, _) = server(vec![inn.clone()]);
+        let anon = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(|_: &str| {}));
+        let _ = anon.home();
+        assert!(!p.exists(), "anonymous mode");
+        let (base, _) = server(vec![inn]);
+        let (c, _) = catalog(&base, &dir);
+        let _ = c.home();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys.len(), 2, "{text}");
+        assert!(v["youtube"].as_u64().unwrap() > 1_700_000_000 && v["version"] == 1);
+        crate::login_lastok::TEST_PATH.with(|t| *t.borrow_mut() = None);
+    }
+
+    /// REQ-YT-095 (1), (2), (3), (5): no cookie is the anonymous mode. Home and search are sent
+    /// without `Cookie` and `Authorization`; subscriptions and playlists send nothing; the
+    /// `visitorData` of the first answer goes into the later requests and not into the log.
+    /// The helper's `visitor_data` is in the first request (body and `X-Goog-Visitor-Id`), not in a log.
+    #[cfg(unix)]
+    #[test]
+    fn first_request_has_the_helper_visitor_data() {
+        let _g = serial();
+        let dir = tmp("firstvisitor");
+        let first = json!({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let (base, seen) = server(vec![first]);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let line = format!(r#"{{"user_agent":"{UA}","client_version":"{CV}","visitor_data":"FAKEvisitorFIRST"}}"#);
+        let cfg = Config { base_url: base, helper: helper_line(&dir, 0, &line), cookie: Some("SAPISID=FAKEsid".into()) };
+        let c = Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+        assert_eq!(ids(&c.home().unwrap()), ["h1"]);
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0].body["context"]["client"]["visitorData"], "FAKEvisitorFIRST");
+        assert!(s[0].visitor_id);
+        assert!(lines.lock().unwrap().iter().all(|l| !l.contains("FAKEvisitorFIRST")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn anonymous_mode_sends_no_cookie_and_keeps_visitor_in_memory() {
+        let _g = serial();
+        let dir = tmp("anon");
+        let first = json!({"responseContext": {"visitorData": "FAKEvisitorVALUE"}, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let search = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}]}}}}}).to_string();
+        let (base, seen) = server(vec![first, search]);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
         let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
-        assert_eq!(Catalog::new(cfg).home().unwrap_err(), Error::NotLoggedIn);
-        assert!(seen.lock().unwrap().is_empty());
+        let c = Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+        assert_eq!(ids(&c.home().unwrap()), ["h1"]);
+        assert_eq!(ids(&c.search("x").unwrap()), ["s1"]);
+        assert_eq!(c.subscriptions().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(c.playlists().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(c.playlist("PL1").unwrap_err(), Error::NotLoggedIn);
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 2, "no request for the pages that need the login");
+        assert_eq!(s[0].path, "/youtubei/v1/browse");
+        assert_eq!(s[1].path, "/youtubei/v1/search");
+        assert!(s.iter().all(|r| !r.cookie && !r.auth));
+        assert!(s[0].body["context"]["client"].get("visitorData").is_none());
+        assert_eq!(s[1].body["context"]["client"]["visitorData"], "FAKEvisitorVALUE");
+        let lines = lines.lock().unwrap();
+        assert!(lines.iter().any(|l| l == "youtube mode=anon"));
+        assert!(lines.iter().all(|l| !l.contains("FAKEvisitorVALUE")));
+        drop(lines);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let t = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&t).contains("FAKEvisitorVALUE"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cookie_goes_out_as_before_and_the_log_says_login() {
+        let _g = serial();
+        let dir = tmp("login-mode");
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let (c, lines) = catalog(&base, &dir);
+        c.home().unwrap();
+        assert!(seen.lock().unwrap().iter().all(|r| r.cookie && r.auth));
+        assert!(lines.lock().unwrap().iter().any(|l| l == "youtube mode=login"));
+    }
+
+    /// The home without a recommendation: a nudge only, or no card. The text is shown and no
+    /// other request is sent (no trending page).
+    #[cfg(unix)]
+    #[test]
+    fn anonymous_home_without_recommendation_sends_one_request() {
+        let _g = serial();
+        let nudge = json!({"contents": {"richGridRenderer": {"contents": [{"feedNudgeRenderer": {}}]}}}).to_string();
+        let empty = json!({"contents": {"richGridRenderer": {"contents": []}}}).to_string();
+        for (name, home, fallback) in [("nudge", nudge, "nudge"), ("empty", empty, "empty")] {
+            let dir = tmp(name);
+            let (base, seen) = server(vec![home]);
+            let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+            let l = lines.clone();
+            let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+            let page = c.home().unwrap();
+            assert!(page.nudge && page.cards.is_empty(), "{name}");
+            let s = seen.lock().unwrap();
+            assert_eq!(s.len(), 1, "{name}: the home only");
+            assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
+            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback}")), "{name}");
+        }
+    }
+
+    /// A home with cards has no fallback.
+    #[cfg(unix)]
+    #[test]
+    fn home_with_cards_has_no_fallback() {
+        let _g = serial();
+        let dir = tmp("nofallback");
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
+        let page = Catalog::new(cfg).home().unwrap();
+        assert!(!page.nudge);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// The 4 kinds of answer: cards, empty from the service, unreadable, HTTP error. The log
@@ -1318,6 +1578,21 @@ mod tests {
         json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
     }
 
+    /// REQ-YT-093: the resume second and the progress bar of a lockup card.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_resume_and_progress() {
+        let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
+        l["rendererContext"] = json!({"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 430}}}}});
+        l["contentImage"]["thumbnailViewModel"]["overlays"].as_array_mut().unwrap().push(json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 54}}));
+        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (Some(430), Some(54), 797));
+        let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct), (None, None));
+    }
+
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is
     /// skipped and logged with its kind; items of no known renderer are an error.
     #[cfg(unix)]
@@ -1341,7 +1616,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into() }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));
@@ -1574,7 +1849,7 @@ mod tests {
 
     #[test]
     fn identity_has_client_headers_and_context() {
-        let (h, ctx) = identity("2.2026.1", Some("FAKEvisitor"), "SAPISID=fa", 5);
+        let (h, ctx) = identity("2.2026.1", Some("FAKEvisitor"), Some("SAPISID=fa"), 5);
         let get = |k: &str| h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("X-Youtube-Client-Name"), Some("1"));
         assert_eq!(get("X-Youtube-Client-Version"), Some("2.2026.1"));
@@ -1583,8 +1858,10 @@ mod tests {
         assert_eq!(ctx["client"]["visitorData"], "FAKEvisitor");
         assert_eq!(ctx["client"]["clientName"], "WEB");
         assert_eq!(ctx["client"]["clientVersion"], "2.2026.1");
-        let (h, ctx) = identity("2.2026.1", None, "SID=1", 5);
+        let (h, ctx) = identity("2.2026.1", None, Some("SID=1"), 5);
         assert!(!h.iter().any(|(n, _)| *n == "X-Goog-Visitor-Id" || *n == "Authorization"));
+        let (h, _) = identity("2.2026.1", None, None, 5);
+        assert!(!h.iter().any(|(n, _)| *n == "Authorization" || *n == "X-Goog-AuthUser"));
         assert!(ctx["client"].get("visitorData").is_none());
     }
 
@@ -1600,5 +1877,48 @@ mod tests {
         let (base, _) = server(vec![reel]);
         let (c, _) = catalog(&base, &dir);
         assert!(c.home().unwrap().cards.is_empty());
+    }
+
+    /// REQ-YT-094 (decision 209): `loggedOut` true in the response context keeps the cards and
+    /// sets `logged_out` (the first boolean elsewhere in the answer does not count).
+    #[test]
+    fn signed_out_signal() {
+        let out = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}, "contents": {}});
+        assert!(signed_out(&out));
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string()));
+        let page = cards_page(&out.to_string(), Kind::Browse, false, &log).unwrap();
+        assert!(page.logged_out);
+        assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] service=youtube logged_out=1"));
+        let inn = json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}});
+        assert!(!signed_out(&inn) && !signed_out(&json!({"loggedOut": true})));
+        assert!(!cards_page(&inn.to_string(), Kind::Browse, false, &log).unwrap().logged_out);
+    }
+
+    fn panel(index: u64, total: u64, infinite: bool, ids: &[&str]) -> Value {
+        let items: Vec<Value> = ids.iter().map(|i| json!({"playlistPanelVideoRenderer": {"videoId": i, "title": {"simpleText": format!("t-{i}")}, "shortBylineText": {"runs": [{"text": "ch"}]}}})).collect();
+        json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"currentIndex": index, "totalVideos": total, "isInfinite": infinite, "contents": items}}}}})
+    }
+
+    #[test]
+    fn playlist_panel_gives_the_next_video_until_the_last() {
+        let ids = ["a", "b", "c"];
+        let p = playlist_of(&panel(0, 3, false, &ids)).unwrap();
+        assert_eq!((p.current_index, p.total, p.infinite), (0, 3, false));
+        assert_eq!(p.next_after("a").map(|i| (i.video_id.as_str(), i.title.as_str(), i.channel.as_str())), Some(("b", "t-b", "ch")));
+        let p = playlist_of(&panel(1, 3, false, &ids)).unwrap();
+        assert_eq!(p.next_after("b").map(|i| i.video_id.as_str()), Some("c"));
+        let last = playlist_of(&panel(2, 3, false, &ids)).unwrap();
+        assert!(last.next_after("c").is_none(), "the last video has no next");
+        let mix = playlist_of(&panel(0, 3, true, &ids)).unwrap();
+        assert!(mix.next_after("a").is_none(), "a mix has no end and no next");
+    }
+
+    #[test]
+    fn no_playlist_panel_means_no_playlist() {
+        assert!(playlist_of(&json!({"contents": {"twoColumnWatchNextResults": {"results": {}}}})).is_none());
+        let no_index = json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"totalVideos": 3}}}}});
+        assert!(playlist_of(&no_index).is_none());
     }
 }

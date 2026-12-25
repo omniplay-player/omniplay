@@ -75,6 +75,7 @@ use crate::browse_nav::{NavState, Tab};
 use crate::browse_notify as notify;
 use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
+use crate::browse_accounts as acct;
 use crate::browse_settings as bset;
 use crate::{nfsource, ui};
 use crate::theme::browse::{
@@ -2630,6 +2631,9 @@ pub struct Model {
     pub play_unattended: u32,
     /// The re-login screen, when open (M5).
     pub relogin: Option<Relogin>,
+    /// Services whose expired-login bar the user closed with 「稍後」: no bar for them until the
+    /// next start (REQ-MSV-085).
+    pub bar_later: Vec<ServiceId>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
@@ -2780,6 +2784,7 @@ impl Model {
             next_failed: None,
             play_unattended: 0,
             relogin: None,
+            bar_later: Vec::new(),
             play_when_ready: None,
             reprofile: Vec::new(),
             card_close: false,
@@ -3489,6 +3494,21 @@ impl Model {
         g.since = now;
         self.log(now, format!("relogin reload search service={} term_len={}", service.name(), term.chars().count()));
         self.send(Job::Search { service, term }, true);
+    }
+
+    /// 「稍後」 on the expired-login bar of `service`: the bar goes away for this run (REQ-MSV-085).
+    pub fn bar_later(&mut self, service: ServiceId) {
+        if !self.bar_later.contains(&service) {
+            self.bar_later.push(service);
+        }
+        if self.home.head.bar == Some(service) {
+            self.home.head.bar = None;
+        }
+    }
+
+    /// The expired-login bar of the section is on the screen (not closed with 「稍後」).
+    fn bar_on(&self, sec: &Section) -> bool {
+        sec.expired.is_some() && !self.bar_later.contains(&sec.service)
     }
 
     /// The `L` key on the home page: the re-login screen of the focused row's service when it
@@ -5357,7 +5377,7 @@ pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
             }
             // An expired section has the bar under its title, with or without rows; the bar also
             // says what a status line would (UX-RELOGIN-VISIBLE).
-            if sec.expired.is_some() {
+            if m.bar_on(sec) {
                 seq.push(Line::Expired(si));
             }
             // A grid page: the tab bar is under the title, also while the tab has no card.
@@ -5394,7 +5414,7 @@ fn merged_page_lines(m: &Model) -> Vec<Line> {
         if h.head.feeds.contains_key(&sec.service) || range.is_empty() || sec.expired.is_some() {
             own.push(Line::Title(si));
         }
-        if sec.expired.is_some() {
+        if m.bar_on(sec) {
             own.push(Line::Expired(si));
         }
         if range.is_empty() && sec.expired.is_none() {
@@ -6225,6 +6245,9 @@ struct App {
     upd: crate::update::Updater,
     /// The settings screen (UX-MERGED-MODE), when open.
     settings_ui: Option<bset::Screen>,
+    /// The account hub (UX-ACCOUNT-HUB), when open, and the logout that runs for it.
+    accounts_ui: Option<acct::Hub>,
+    logout_rx: Option<(ServiceId, std::sync::mpsc::Receiver<Result<(), String>>)>,
     /// The transition to the next episode (REQ-UX-035).
     flow: Flow,
     /// The home tile under the mouse and its card (UX-CARD, `hover_card`).
@@ -6420,6 +6443,8 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 set,
                 upd: crate::update::Updater::start(wake_for_update),
                 settings_ui: None,
+                accounts_ui: None,
+                logout_rx: None,
                 flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, ..Flow::default() },
                 hover: None,
                 card_rect: None,
@@ -7114,6 +7139,13 @@ impl App {
             self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
+        // A YouTube video of a playlist that played to its end: the next one starts at once
+        // (REQ-YT-092). No count down. Esc and errors do not go on.
+        if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
+            self.say(now, "youtube playlist autoplay");
+            self.yt_logs(now);
+            self.yt_take_play(now);
+        }
         if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
@@ -7490,13 +7522,89 @@ impl App {
                     eprintln!("[update] switch not saved: settings.json cannot be written");
                 }
             }
+            Some(bset::Action::OpenAccounts) => {
+                self.settings_ui = None;
+                self.open_accounts();
+            }
             None => {}
+        }
+    }
+
+    /// The rows of the account hub, read from the files of the services now.
+    fn account_rows(&self) -> Vec<acct::Row> {
+        acct::rows(&acct::Dirs::current(), |s| self.model.expired_section(s))
+    }
+
+    /// Open the account hub (UX-ACCOUNT-HUB, REQ-MSV-086).
+    fn open_accounts(&mut self) {
+        self.accounts_ui = Some(acct::Hub::open(self.account_rows(), acct::now(), acct::local_offset()));
+    }
+
+    /// What the account hub asked for: back to the settings, the login of a service (its re-login
+    /// screen), or a logout on its own thread (it may wait up to 5 s for the browser to close).
+    fn accounts_act(&mut self, a: Option<acct::Action>, now: Instant) {
+        match a {
+            Some(acct::Action::Back) => {
+                self.accounts_ui = None;
+                self.open_settings();
+            }
+            Some(acct::Action::Login(s)) => {
+                self.accounts_ui = None;
+                eprintln!("[accounts] login service={}", s.name());
+                self.model.open_relogin(s, None, now);
+            }
+            Some(acct::Action::Logout(s)) => {
+                eprintln!("[accounts] logout start service={}", s.name());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = self.ctx.clone();
+                // After the files are gone the service drops the login it holds in memory
+                // (Netflix, Disney+). YouTube reads its cookie file for each request.
+                let reload = self.auth.get(&s).map(|a| a.reload.clone());
+                std::thread::spawn(move || {
+                    let r = acct::logout(&acct::Dirs::current(), s, &acct::close_own_browser, acct::LOGOUT_WAIT, &|| {
+                        if let Some(f) = &reload {
+                            f();
+                        }
+                    });
+                    let _ = tx.send(r);
+                    ctx.request_repaint();
+                });
+                self.logout_rx = Some((s, rx));
+            }
+            None => {}
+        }
+    }
+
+    /// The end of a logout: the rows are read again, a failure shows its reason.
+    fn accounts_poll(&mut self) {
+        let Some((s, rx)) = self.logout_rx.as_ref() else { return };
+        let Ok(r) = rx.try_recv() else { return };
+        let s = *s;
+        self.logout_rx = None;
+        eprintln!("[accounts] logout end service={} ok={}", s.name(), r.is_ok());
+        let rows = self.account_rows();
+        if let Some(h) = self.accounts_ui.as_mut() {
+            h.done(s, r, rows);
+        }
+    }
+
+    /// Keys of the account hub.
+    fn accounts_input(&mut self, now: Instant) {
+        let keys = [(Key::ArrowUp, acct::Key::Up), (Key::ArrowDown, acct::Key::Down), (Key::ArrowLeft, acct::Key::Left), (Key::ArrowRight, acct::Key::Right), (Key::Enter, acct::Key::Enter), (Key::Escape, acct::Key::Esc)];
+        let hit: Vec<acct::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
+        for k in hit {
+            let a = self.accounts_ui.as_mut().and_then(|h| h.key(k));
+            self.accounts_act(a, now);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Q)) {
+            eprintln!("[browse] quit via=Q");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     /// Keys of the settings screen.
     fn settings_input(&mut self) {
-        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update)];
+        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
         let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
         for k in hit {
             let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
@@ -7757,6 +7865,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
             && !self.ctxmenu.is_open()
@@ -8084,8 +8193,12 @@ impl App {
         }
         // A full-screen menu (profiles, with its PIN box) or dialog takes the keys: the 瀏覽 menu
         // closes, whatever opened the screen (review F3 of #271).
-        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() {
+        if self.profiles.menu.is_some() || self.set.dialog.is_some() || self.settings_ui.is_some() || self.accounts_ui.is_some() {
             self.model.menu_close("dialog", now);
+        }
+        if self.accounts_ui.is_some() {
+            self.accounts_input(now);
+            return;
         }
         if self.settings_ui.is_some() {
             self.settings_input();
@@ -8418,6 +8531,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && !self.ctxmenu.is_open()
             && self.model.page() == PageKind::Home
@@ -9090,6 +9204,7 @@ impl App {
         let mut clicked = None;
         let mut retry = false;
         let mut relogin = None;
+        let mut later = None;
         let mut switch = None;
         let mut remove = None;
         let mut arrow = None;
@@ -9192,17 +9307,31 @@ impl App {
                     p.rect_filled(bar, EXPIRED_RADIUS, EXPIRED_BG);
                     p.rect_stroke(bar, EXPIRED_RADIUS, Stroke::new(1.0, EXPIRED_EDGE), StrokeKind::Inside);
                     let cy = bar.center().y;
-                    let t = p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy), Align2::LEFT_CENTER, "登入已失效", FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
-                    let note = match sec.expired {
-                        Some(Expired { fetched: Some(t) }) => format!("目錄取得時間 {}", catalog_cache::local_text(t)),
-                        _ if self.model.rows_of(sec.service).is_empty() => format!("請重新登入 {}", sec.service.label()),
-                        _ => String::new(),
-                    };
-                    if !note.is_empty() {
-                        p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                    let mut right = bar.right() - EXPIRED_PAD;
+                    if browse_relogin::has_background_refresh(sec.service) {
+                        // After a failed background update (REQ-MSV-085): 2 lines, 2 buttons.
+                        let [l1, l2] = browse_relogin::expired_lines(sec.service);
+                        p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy - 11.0), Align2::LEFT_CENTER, l1, FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
+                        p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy + 11.0), Align2::LEFT_CENTER, l2, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                        let lb = Rect::from_min_size(Pos2::new(right - 80.0, cy - EXPIRED_BUTTON.y / 2.0), Vec2::new(80.0, EXPIRED_BUTTON.y));
+                        if ui.put(lb, egui::Button::new(egui::RichText::new(browse_relogin::BAR_LATER).size(FONT_RELOGIN_BUTTON))).clicked() {
+                            later = Some(sec.service);
+                        }
+                        right = lb.left() - 12.0;
+                    } else {
+                        let t = p.text(Pos2::new(bar.left() + EXPIRED_PAD, cy), Align2::LEFT_CENTER, "登入已失效", FontId::proportional(FONT_EXPIRED_TITLE), Color32::WHITE);
+                        let note = match sec.expired {
+                            Some(Expired { fetched: Some(t) }) => format!("目錄取得時間 {}", catalog_cache::local_text(t)),
+                            _ if self.model.rows_of(sec.service).is_empty() => format!("請重新登入 {}", sec.service.label()),
+                            _ => String::new(),
+                        };
+                        if !note.is_empty() {
+                            p.text(Pos2::new(t.right() + 16.0, cy), Align2::LEFT_CENTER, note, FontId::proportional(FONT_EXPIRED_NOTE), DIM);
+                        }
                     }
-                    let b = Rect::from_min_size(Pos2::new(bar.right() - EXPIRED_PAD - EXPIRED_BUTTON.x, cy - EXPIRED_BUTTON.y / 2.0), EXPIRED_BUTTON);
-                    if ui.put(b, egui::Button::new(egui::RichText::new("重新登入（L）").size(FONT_RELOGIN_BUTTON))).clicked() {
+                    let (bw, label) = if browse_relogin::has_background_refresh(sec.service) { (100.0, browse_relogin::BAR_RELOGIN) } else { (EXPIRED_BUTTON.x, "重新登入（L）") };
+                    let b = Rect::from_min_size(Pos2::new(right - bw, cy - EXPIRED_BUTTON.y / 2.0), Vec2::new(bw, EXPIRED_BUTTON.y));
+                    if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_RELOGIN_BUTTON))).clicked() {
                         relogin = Some(sec.service);
                     }
                     // The keyboard focus on the button (Up from the first row of the section).
@@ -9513,6 +9642,9 @@ impl App {
         if retry {
             self.model.retry("click", now);
         }
+        if let Some(s) = later {
+            self.model.bar_later(s);
+        }
         if let Some(s) = relogin {
             self.model.open_relogin(s, None, now);
         }
@@ -9720,6 +9852,7 @@ impl App {
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
             && self.settings_ui.is_none()
+            && self.accounts_ui.is_none()
             && self.model.relogin.is_none()
             && self.model.nav.menu.is_none()
     }
@@ -9962,6 +10095,15 @@ impl eframe::App for App {
                 }
             }
             self.sync_profiles(now);
+        } else if self.accounts_ui.is_some() {
+            // The account hub (UX-ACCOUNT-HUB), full screen like the settings screen.
+            self.accounts_poll();
+            if let Some(h) = self.accounts_ui.as_mut()
+                && let Some(hit) = acct::draw(ui, full, h)
+            {
+                let a = h.hit(hit);
+                self.accounts_act(a, now);
+            }
         } else if let Some(sc) = self.settings_ui {
             // The settings screen (UX-MERGED-MODE), full screen like the profile menu.
             let a = bset::draw(ui, full, &sc, self.model.view_mode);
@@ -10579,6 +10721,8 @@ mod tests {
             set: ServiceSet::load(&[ServiceId::Netflix], std::env::temp_dir().join("browse-start-app-none/services.json")),
             upd: crate::update::Updater::inert(),
             settings_ui: None,
+            accounts_ui: None,
+            logout_rx: None,
             flow: Flow::default(),
             hover: None,
             card_rect: None,
@@ -14382,7 +14526,7 @@ mod tests {
         use crate::browse_youtube_watch::Watch;
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
-        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None };
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         let mut w = Watch::open(src, Arc::new(|| {}), false, card);
         w.poll();
@@ -16416,6 +16560,13 @@ mod tests {
         assert!(matches!(after[at + 1].0, Line::Row(_)));
         assert_eq!(after[at + 1].1 - after[at].1, EXPIRED_BAR_H);
         assert_eq!(after.len(), before.len() + 1);
+        // REQ-MSV-085: 「稍後」 takes the bar away, for this run; the other lines stay.
+        m.bar_later(ds);
+        assert_eq!(lines(&m).len(), before.len());
+        assert!(!lines(&m).iter().any(|(l, _)| matches!(l, Line::Expired(_))));
+        m.bar_later(ds);
+        assert_eq!(m.bar_later, [ds]);
+        m.bar_later.clear();
         // No rows (start, no cache): the bar, and no status line.
         let dir = m5_dir("barnorows");
         let (srcs, _d, auth) = m5_setup(&dir, Arc::new(AtomicBool::new(false)));

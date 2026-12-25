@@ -3,8 +3,10 @@
 
 用法：python3 -I tools/sabr_req_fields.py < body.b64
 
-只印欄位編號、wire type、長度、深度。數值只印 3 種：
-格式 id 的 itag、player_time_ms、欄位 21 與 24 底下的欄位編號。
+只印欄位編號、wire type、長度、深度。數值只印這幾種：
+格式 id 的 itag、lmt、xtags 長度，f1（ClientAbrState）直接子欄位的
+varint、i32、i64 數值（player_time_ms 照舊），欄位 21 與 24 底下的欄位編號，
+f1.f38、f72、f79 底下的子欄位樹（數值欄位印數值，len 只印長度）。
 bytes 與字串欄位只印長度，不印內容（cookie、token、ad_cpns、PO token）。
 """
 import base64
@@ -28,6 +30,8 @@ KNOWN_MESSAGES = {
 }
 # 這些頂層欄位的內容未知，只遞迴印出欄位編號。
 EXPLORE_ROOTS = {21, 24}
+# f1 底下這些欄位遞迴印子欄位樹：varint、i32、i64 印數值，len 只印長度。
+VALUE_TREE_PATHS = {(1, 38), (1, 72), (1, 79)}
 MAX_DEPTH = 16
 
 
@@ -63,12 +67,12 @@ def parse(buf):
         elif wire == 1:
             if pos + 8 > len(buf):
                 raise ValueError("protobuf truncated")
-            out.append((num, wire, None, 8))
+            out.append((num, wire, int.from_bytes(buf[pos:pos + 8], "little"), 8))
             pos += 8
         elif wire == 5:
             if pos + 4 > len(buf):
                 raise ValueError("protobuf truncated")
-            out.append((num, wire, None, 4))
+            out.append((num, wire, int.from_bytes(buf[pos:pos + 4], "little"), 4))
             pos += 4
         elif wire == 2:
             n, pos = read_varint(buf, pos)
@@ -94,6 +98,21 @@ def walk_explore(buf, path, depth, lines):
             walk_explore(payload, sub, depth + 1, lines)
 
 
+def walk_values(buf, depth, lines):
+    """f1.f38、f72、f79 底下：數值欄位印數值，len 欄位只印長度。"""
+    for num, wire, payload, length in parse(buf):
+        text = "  " * depth + "f%d %s len=%d" % (num, WIRE_NAMES[wire], length)
+        if wire != 2:
+            text += " value=%d" % payload
+        lines.append(text)
+        if wire == 2 and payload and depth < MAX_DEPTH:
+            try:
+                parse(payload)
+            except ValueError:
+                continue
+            walk_values(payload, depth + 1, lines)
+
+
 def render(buf):
     lines = []
     _render(buf, (), 0, lines)
@@ -107,13 +126,25 @@ def _render(buf, path, depth, lines):
         text = "  " * depth + "f%d %s len=%d" % (num, WIRE_NAMES[wire], length)
         if wire == 0 and num == 1 and path in format_paths:
             text += " itag=%d" % payload
+        elif wire == 0 and num == 2 and path in format_paths:
+            text += " lmt=%d" % payload
+        elif wire == 2 and num == 3 and path in format_paths:
+            text += " xtags_len=%d" % length
         elif wire == 0 and num == 28 and path == (1,):
             text += " player_time_ms=%d" % payload
+        elif wire != 2 and path == (1,):
+            text += " value=%d" % payload
         lines.append(text)
         if wire != 2 or depth >= MAX_DEPTH:
             continue
         if not path and num in EXPLORE_ROOTS:
             walk_explore(payload, sub, depth + 1, lines)
+        elif sub in VALUE_TREE_PATHS:
+            try:
+                parse(payload)
+            except ValueError:
+                continue
+            walk_values(payload, depth + 1, lines)
         elif sub in KNOWN_MESSAGES:
             try:
                 parse(payload)

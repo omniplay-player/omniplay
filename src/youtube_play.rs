@@ -27,7 +27,6 @@ use std::time::Duration;
 use rand::Rng;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 
 use crate::nfsource::{AudioSource, LicenseProvider, Source};
 use crate::playreport::Snapshot;
@@ -41,8 +40,8 @@ use crate::youtube_sabr::{ClientInfo, FormatId};
 pub const ADS_MSG: &str = "這部影片有廣告，播放器還不支援廣告";
 /// Text for a video without H.264 and AAC formats.
 pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
-/// Text for no cookie file.
-pub const NOT_LOGGED_IN_MSG: &str = "還沒登入 YouTube，先執行 omniplay login youtube";
+/// Text for a `player` answer that asks for a login (`LOGIN_REQUIRED`, REQ-YT-095): playback stops.
+pub const NOT_LOGGED_IN_MSG: &str = "YouTube 要求登入才能播放這部影片，可以先執行 omniplay login youtube";
 /// Text for a missing or failing helper.
 pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
 /// Text for protocol parse failures (decision 68 L5).
@@ -177,7 +176,6 @@ impl Http for UreqHttp {
 pub struct Client {
     user_agent: String,
     cookie_header: String,
-    sapisid: Option<String>,
     context: Value,
 }
 
@@ -193,11 +191,9 @@ impl Client {
         if name != Some(WEB_CLIENT_NAME) {
             return Err(Error::Protocol("INNERTUBE_CONTEXT.client.clientName"));
         }
-        let find = |n: &str| cookies.iter().find(|c| c.name == n).map(|c| c.value.clone());
         Ok(Client {
             user_agent: user_agent.to_string(),
             cookie_header: cookies.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; "),
-            sapisid: find("SAPISID").or_else(|| find("__Secure-3PAPISID")),
             context: context.clone(),
         })
     }
@@ -231,20 +227,18 @@ impl Client {
         if !self.cookie_header.is_empty() {
             h.push(("Cookie".into(), self.cookie_header.clone()));
         }
-        h.push(("Origin".into(), ORIGIN.into()));
-        h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
-        if let Some(v) = self.context.pointer("/client/clientVersion").and_then(Value::as_str) {
-            h.push(("X-Youtube-Client-Version".into(), v.into()));
-        }
+        let version = self.context.pointer("/client/clientVersion").and_then(Value::as_str);
         if innertube {
-            h.push(("Content-Type".into(), "application/json".into()));
-            h.push(("X-Origin".into(), ORIGIN.into()));
-            if let Some(v) = self.context.pointer("/client/visitorData").and_then(Value::as_str) {
-                h.push(("X-Goog-Visitor-Id".into(), v.into()));
-            }
-            if let Some(s) = &self.sapisid {
-                h.push(("X-Goog-AuthUser".into(), "0".into()));
-                h.push(("Authorization".into(), sapisid_hash(s, now_s)));
+            // The one header maker, shared with the catalog: `SAPISIDHASH`, `SAPISID1PHASH`, `SAPISID3PHASH`.
+            let visitor = self.context.pointer("/client/visitorData").and_then(Value::as_str);
+            let cookie = (!self.cookie_header.is_empty()).then_some(self.cookie_header.as_str());
+            let (ident, _) = crate::youtube_catalog::identity(version.unwrap_or(""), visitor, cookie, now_s);
+            h.extend(ident.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v)));
+        } else {
+            h.push(("Origin".into(), ORIGIN.into()));
+            h.push(("X-Youtube-Client-Name".into(), WEB_CLIENT_ID.into()));
+            if let Some(v) = version {
+                h.push(("X-Youtube-Client-Version".into(), v.into()));
             }
         }
         h
@@ -253,14 +247,6 @@ impl Client {
 
 fn is_youtube(url: &str) -> bool {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h == "www.youtube.com" || h == "youtube.com")).unwrap_or(false)
-}
-
-/// `SAPISIDHASH <ts>_<sha1("<ts> <SAPISID> <origin>")>`, the web client's authorization.
-fn sapisid_hash(sapisid: &str, now_s: u64) -> String {
-    let mut h = Sha1::new();
-    h.update(format!("{now_s} {sapisid} {ORIGIN}").as_bytes());
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("SAPISIDHASH {now_s}_{hex}")
 }
 
 fn now_s() -> u64 {
@@ -277,6 +263,12 @@ pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
     let text = std::fs::read_to_string(path).map_err(|_| Error::NotLoggedIn)?;
     let cookies = parse_cookie_header(&text);
     if cookies.is_empty() { Err(Error::NotLoggedIn) } else { Ok(cookies) }
+}
+
+/// [`load_cookies`] for playback: no file or no cookie is the anonymous mode (REQ-YT-095), an
+/// empty list. The helper then gets no cookie and the `player` request has no `Cookie` header.
+pub fn load_cookies_or_anon(path: &Path) -> Vec<Cookie> {
+    load_cookies(path).unwrap_or_default()
 }
 
 /// `a=b; c=d` into cookies for `.youtube.com`.
@@ -508,6 +500,19 @@ pub fn parse_player_with(resp: &str, max_height: u32, log: fn(&str)) -> Result<P
 pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool) -> Result<PlayerInfo, Error> {
     let v: Value = serde_json::from_str(resp).map_err(|_| Error::Protocol("player response"))?;
     let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).ok_or(Error::Protocol("playabilityStatus.status"))?;
+    if status == "LOGIN_REQUIRED" {
+        log("service=youtube logged_out=1 status=LOGIN_REQUIRED");
+        return Err(Error::NotLoggedIn);
+    }
+    if status == "OK" && crate::youtube_catalog::signed_out(&v) {
+        // Playback goes on (the web page plays logged out too, REQ-YT-094); the signal is logged and the update runs in the background.
+        log("service=youtube logged_out=1 status=OK");
+        // The same one-try refresher as the browse window; playback does not wait for it.
+        #[cfg(not(test))]
+        std::thread::spawn(|| {
+            let _ = crate::youtube_login::refresh_once();
+        });
+    }
     if status != "OK" {
         let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
         return Err(Error::Playability { status: status.to_string(), reason: reason.to_string() });
@@ -732,9 +737,10 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     if !valid_video_id(video_id) {
         return Err(Error::BadVideoId);
     }
-    let cookies = load_cookies(&cfg.cookies_file)?;
+    let cookies = load_cookies_or_anon(&cfg.cookies_file);
     let names: Vec<&str> = cookies.iter().map(|c| c.name.as_str()).collect();
     log(&format!("cookies n={} names={names:?}", cookies.len()));
+    log(if cookies.is_empty() { "youtube mode=anon" } else { "youtube mode=login" });
 
     let bg = youtube_bg::fetch_with(&cfg.bg, &cookies, &[video_id])?;
     let po_token = bg.token_for(video_id).ok_or(Error::Protocol("helper po_tokens"))?.to_string();
@@ -820,6 +826,14 @@ pub struct Stats {
 impl Stats {
     pub fn new(tracking: Tracking) -> Stats {
         Stats { tracking, cpn: random_cpn(), reported_to: 0.0, reports: 0 }
+    }
+
+    /// The playback begins at `pos` seconds (a resumed video): the first watch-time report
+    /// starts there, not at 0.
+    pub fn start_at(&mut self, pos: f64) {
+        if self.reports == 0 {
+            self.reported_to = pos.max(0.0);
+        }
     }
 
     /// The client playback nonce of this playback.
@@ -1090,6 +1104,10 @@ impl StatsReporter {
             PlayState::Playing
         };
         let mut out = Vec::new();
+        if st.last.is_none() {
+            // The first position is where the playback begins (0, or the resume second).
+            st.stats.start_at(pos);
+        }
         if !st.started {
             st.started = true;
             out.extend(st.stats.playback_url());
@@ -1443,12 +1461,12 @@ mod tests {
     }
 
     #[test]
-    fn login_required_shows_reason_and_stops() {
+    fn login_required_is_not_logged_in_and_stops() {
         let e = env("login");
         let http = Fake::new(&player_json("LOGIN_REQUIRED", None, vec![]));
         let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
-        assert_eq!(err, Error::Playability { status: "LOGIN_REQUIRED".into(), reason: "請先登入".into() });
-        assert!(err.to_string().contains("請先登入"));
+        assert_eq!(err, Error::NotLoggedIn);
+        assert_eq!(err.to_string(), NOT_LOGGED_IN_MSG);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1517,18 +1535,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
+    /// REQ-YT-095 (4), (6): no cookie file is the anonymous mode. The helper gets an empty
+    /// cookie list (its engine store is always ephemeral), the `player` request has no
+    /// `Cookie` and no `Authorization`, and `LOGIN_REQUIRED` stops after the first request.
     #[test]
-    fn no_cookie_stops_without_a_request() {
+    fn no_cookie_file_plays_in_anonymous_mode() {
         let e = env("nocookie");
-        let http = Fake::new("");
+        let http = Fake::new(&player_json("OK", None, good_formats()));
         let mut c = cfg(&e, &http, "ok");
         c.cookies_file = e.dir.join("missing");
-        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
+        prepare(&c, ID).unwrap();
+        let stdin: Value = serde_json::from_str(&std::fs::read_to_string(e.dir.join("rec/stdin")).unwrap()).unwrap();
+        assert_eq!(stdin["cookies"], json!([]));
+        let recs = http.recs();
+        let r = recs.iter().find(|r| r.url.contains("/youtubei/v1/player")).unwrap();
+        assert!(!r.headers.iter().any(|(k, _)| k == "Cookie" || k == "Authorization"));
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "youtube mode=anon"));
         std::fs::write(e.dir.join("empty"), "  \n").unwrap();
         c.cookies_file = e.dir.join("empty");
-        assert_eq!(prepare(&c, ID).err(), Some(Error::NotLoggedIn));
-        assert!(http.recs().is_empty());
+        prepare(&c, ID).unwrap();
         assert_eq!(prepare(&cfg(&e, &http, "ok"), "bad id!").err(), Some(Error::BadVideoId));
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn anonymous_login_required_stops_with_one_player_request() {
+        let e = env("anonlogin");
+        let http = Fake::new(&player_json("LOGIN_REQUIRED", None, vec![]));
+        let mut c = cfg(&e, &http, "ok");
+        c.cookies_file = e.dir.join("missing");
+        let err = prepare(&c, ID).unwrap_err();
+        assert_eq!(err, Error::NotLoggedIn);
+        assert!(err.to_string().contains("登入"));
+        assert_eq!(http.recs().iter().filter(|r| r.url.contains("/youtubei/v1/player")).count(), 1);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1654,12 +1694,17 @@ mod tests {
     }
 
     #[test]
-    fn sapisid_hash_matches_the_known_formula() {
-        // sha1("1700000000 abc https://www.youtube.com")
-        let mut h = Sha1::new();
-        h.update(b"1700000000 abc https://www.youtube.com");
-        let want: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(sapisid_hash("abc", 1_700_000_000), format!("SAPISIDHASH 1700000000_{want}"));
+    fn innertube_headers_use_the_catalog_maker_with_1p_and_3p() {
+        let cookies = parse_cookie_header("SAPISID=FAKEa; __Secure-1PAPISID=FAKEb; __Secure-3PAPISID=FAKEc; X=1");
+        let ctx = json!({"client": {"clientName": "WEB", "clientVersion": "2.1", "visitorData": FAKE_VISITOR}});
+        let c = Client::new("UA", &cookies, &ctx).unwrap();
+        let h = c.headers("https://www.youtube.com/youtubei/v1/player", true, 1_700_000_000);
+        let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let auth = get("Authorization").unwrap();
+        assert!(auth.starts_with("SAPISIDHASH 1700000000_") && auth.contains(" SAPISID1PHASH ") && auth.contains(" SAPISID3PHASH "), "{} bytes", auth.len());
+        assert_eq!(get("X-Goog-Visitor-Id").as_deref(), Some(FAKE_VISITOR));
+        let (want, _) = crate::youtube_catalog::identity("2.1", Some(FAKE_VISITOR), Some(c.cookie_header.as_str()), 1_700_000_000);
+        assert_eq!(auth, want.iter().find(|(k, _)| *k == "Authorization").unwrap().1);
     }
 
     #[test]
@@ -1730,6 +1775,19 @@ mod tests {
     }
 
     // ---- Y-PLAY-WIRE ----
+
+    /// REQ-YT-093: a playback that begins at 120 s reports `st=120`, not `st=0`.
+    #[test]
+    fn a_resumed_playback_reports_from_its_start() {
+        let t = Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?docid=x".into()) };
+        let mut s = Stats::new(t.clone());
+        s.start_at(120.0);
+        let u = s.watchtime_url(125.0, PlayState::Playing, 797.0).unwrap();
+        assert!(u.contains("st=120.000") && u.contains("et=125.000"), "{u}");
+        let mut z = Stats::new(t);
+        z.start_at(0.0);
+        assert!(z.watchtime_url(10.0, PlayState::Playing, 797.0).unwrap().contains("st=0.000"));
+    }
 
     #[test]
     fn player_response_gives_ustreamer_config_and_length() {

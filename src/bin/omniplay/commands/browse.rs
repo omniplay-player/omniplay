@@ -369,6 +369,37 @@ struct DisneyLazy {
     browse: Arc<BrowseProfile>,
 }
 
+/// An error that can say "the login expired".
+trait ExpiredErr {
+    fn expired(&self) -> bool;
+}
+
+impl ExpiredErr for CatalogError {
+    fn expired(&self) -> bool {
+        matches!(self, CatalogError::NotLoggedIn(_))
+    }
+}
+
+impl ExpiredErr for PageError {
+    fn expired(&self) -> bool {
+        matches!(self, PageError::Failed(e) if e.expired())
+    }
+}
+
+impl ExpiredErr for ProfileError {
+    fn expired(&self) -> bool {
+        matches!(self, ProfileError::Failed(e) if e.expired())
+    }
+}
+
+/// `first` said "login expired": run `again` (the catalog made again) and take its result.
+fn retry_expired<T, E: ExpiredErr>(first: Result<T, E>, again: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    match first {
+        Err(e) if e.expired() => again(),
+        r => r,
+    }
+}
+
 impl DisneyLazy {
     fn new(login: PathBuf, browse: Arc<BrowseProfile>) -> DisneyLazy {
         DisneyLazy { login, catalog: Mutex::new(None), browse }
@@ -376,7 +407,20 @@ impl DisneyLazy {
 
     /// Re-login (M5): make the catalog again at the next request (it reads the login data file).
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        omniplay::disney_login_browser::reset_refresh();
         *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// One request. When it says "login expired" after the catalog was made (the refresh token
+    /// ended during the run), the catalog is dropped and made again, which runs the background
+    /// update once per run; on success the request goes out again (REQ-MSV-084, REQ-DSN-031).
+    fn call<T, E: From<CatalogError> + ExpiredErr>(&self, f: impl Fn(&DisneyCatalog) -> Result<T, E>) -> Result<T, E> {
+        let run = || -> Result<T, E> { f(&*self.catalog()?) };
+        retry_expired(run(), || {
+            *self.catalog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            run()
+        })
     }
 
     fn catalog(&self) -> Res<Arc<DisneyCatalog>> {
@@ -384,7 +428,10 @@ impl DisneyLazy {
         if let Some(c) = &*g {
             return Ok(c.clone());
         }
-        let c = Arc::new(disney_connect(&self.login).map_err(|e| {
+        // Login expired: one background update (no window), then the request again
+        // (REQ-MSV-084). A failure is the expired state (REQ-MSV-085).
+        let first = disney_connect(&self.login);
+        let c = Arc::new(omniplay::netflix::retry_after_refresh(first, disney_auth::is_login_expired, omniplay::disney_login_browser::background_refresh, || disney_connect(&self.login)).map_err(|e| {
             // Names and statuses only (the errors of `disney_auth` carry no token).
             eprintln!("[disney] catalog start failed: {e:#}");
             if disney_auth::is_login_expired(&e) { CatalogError::NotLoggedIn("disney") } else { CatalogError::Network }
@@ -396,45 +443,45 @@ impl DisneyLazy {
 
 impl Source for DisneyLazy {
     fn home(&self, rows: usize, per_row: usize) -> Res<cat::Home> {
-        self.catalog()?.home(rows, per_row)
+        self.call(|c| c.home(rows, per_row))
     }
     fn row_op(&self, old: &cat::Row, from: u32, rows: usize, per_row: usize) -> Res<cat::RowOutcome> {
-        self.catalog()?.row_op(old, from, rows, per_row)
+        self.call(|c| c.row_op(old, from, rows, per_row))
     }
     fn details(&self, id: &str) -> Res<cat::Details> {
-        self.catalog()?.details(id)
+        self.call(|c| c.details(id))
     }
     fn seasons(&self, show_id: &str) -> Res<Vec<cat::Season>> {
-        self.catalog()?.seasons(show_id)
+        self.call(|c| c.seasons(show_id))
     }
     fn episodes(&self, season_id: &str, from: u32) -> Res<cat::Page<cat::Episode>> {
-        self.catalog()?.episodes(season_id, from)
+        self.call(|c| c.episodes(season_id, from))
     }
     fn search(&self, term: &str, from: u32) -> Res<cat::Page<cat::TitleRef>> {
-        self.catalog()?.search(term, from)
+        self.call(|c| c.search(term, from))
     }
     fn continue_watching(&self) -> Res<Option<cat::Row>> {
-        self.catalog()?.continue_watching()
+        self.call(|c| c.continue_watching())
     }
     fn profiles(&self) -> Result<Vec<Profile>, ProfileError> {
-        let list = self.catalog()?.profiles()?;
+        let list = self.call(|c| c.profiles())?;
         self.browse.set_list(list.iter().map(|p| p.id.clone()).collect());
         Ok(list)
     }
     fn detail_more(&self, id: &str) -> Res<cat::DetailMore> {
-        self.catalog()?.detail_more(id)
+        self.call(|c| c.detail_more(id))
     }
     fn card_modal(&self, id: &str) -> Res<Option<cat::DetailModal>> {
-        self.catalog()?.card_modal(id)
+        self.call(|c| c.card_modal(id))
     }
     fn person(&self, id: u64) -> Result<cat::PersonPage, PageError> {
-        self.catalog().map_err(PageError::Failed)?.person(id)
+        self.call(|c| c.person(id))
     }
     fn genre(&self, id: u64, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
-        self.catalog().map_err(PageError::Failed)?.genre(id, rows, per_row)
+        self.call(|c| c.genre(id, rows, per_row))
     }
     fn genre_more(&self, more: &cat::GenreMore, rows: usize, per_row: usize) -> Result<cat::GenrePage, PageError> {
-        self.catalog().map_err(PageError::Failed)?.genre_more(more, rows, per_row)
+        self.call(|c| c.genre_more(more, rows, per_row))
     }
     /// `pin` is moved on; when the catalog cannot start, it is dropped (zeroed) here.
     fn switch_profile(&self, id: &str, pin: Option<Secret>) -> Result<(), ProfileError> {
@@ -447,14 +494,14 @@ impl Source for DisneyLazy {
         disney_catalog::PAGES.to_vec()
     }
     fn page(&self, kind: NavPage, rows: usize, per_row: usize) -> std::result::Result<cat::Home, PageError> {
-        self.catalog()?.page(kind, rows, per_row)
+        self.call(|c| c.page(kind, rows, per_row))
     }
     /// UX-NAV-DSN-GRID: 電影 and 影集 are grid pages with tabs.
     fn grid(&self, kind: NavPage) -> std::result::Result<disney_grid::GridPage, PageError> {
-        self.catalog()?.grid(kind)
+        self.call(|c| c.grid(kind))
     }
     fn grid_set(&self, tab: &disney_grid::GridSetRef, after: Option<&str>) -> Res<disney_grid::GridSet> {
-        self.catalog()?.grid_set(tab, after)
+        self.call(|c| c.grid_set(tab, after))
     }
 }
 
@@ -679,8 +726,8 @@ impl NetflixLogin {
         }
         let live = match connect() {
             Ok(l) => Ok(l),
-            Err(e) if Self::not_logged_in(&e) => {
-                eprintln!("[browse] service=netflix login expired at the start");
+            Err(e) if Self::not_logged_in(&e) || Self::no_login_file(&e) => {
+                eprintln!("[browse] service=netflix not logged in at the start");
                 Err(CatalogError::NotLoggedIn(ServiceId::Netflix.name()))
             }
             Err(e) => return Err(e),
@@ -690,9 +737,25 @@ impl NetflixLogin {
 
     fn connect() -> Result<Arc<NetflixLive>> {
         let cookies = Cookies::load()?;
-        let site = msl::shared(Site::fetch(&cookies)?);
+        // Login expired: one background update with the dedicated profile, then the request again
+        // (REQ-MSV-084). A failure is the expired state (REQ-MSV-085).
+        let site = netflix::retry_after_refresh(
+            Site::fetch(&cookies),
+            Self::not_logged_in,
+            || netflix::background_refresh(&cookies),
+            || Site::fetch(&cookies),
+        )?;
+        // A request worked: the last check time of the account hub (TD-LOGIN-LASTOK).
+        omniplay::login_lastok::record(omniplay::service::ServiceId::Netflix);
+        let site = msl::shared(site);
         let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
         Ok(Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) }))
+    }
+
+    /// `Cookies::load` found no login data file: not logged in, not a program error.
+    /// A file that exists but cannot be parsed stays an error.
+    fn no_login_file(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn not_logged_in(e: &anyhow::Error) -> bool {
@@ -701,6 +764,8 @@ impl NetflixLogin {
 
     /// Re-login: a new login from the login data file. A failure keeps no old login.
     fn reload(&self) {
+        // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
+        netflix::reset_refresh();
         let live = self.reconnect();
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
     }
@@ -893,6 +958,29 @@ fn disney_connect(login: &Path) -> Result<DisneyCatalog> {
 
 #[cfg(test)]
 mod tests {
+    /// REQ-MSV-084, REQ-DSN-031: a request that says "login expired" after the catalog was made
+    /// goes out again once, when the catalog is made again (fake connect, no browser).
+    #[test]
+    fn expired_request_goes_out_again() {
+        use std::cell::Cell;
+        let made = Cell::new(0);
+        let again = || {
+            made.set(made.get() + 1);
+            Ok::<_, CatalogError>("data")
+        };
+        let nli = || Err::<&str, _>(CatalogError::NotLoggedIn("disney"));
+        assert_eq!(retry_expired(nli(), again), Ok("data"));
+        assert_eq!(made.get(), 1);
+        // Another error, or success: no second try.
+        assert_eq!(retry_expired(Err::<&str, _>(CatalogError::Network), again), Err(CatalogError::Network));
+        assert_eq!(retry_expired(Ok::<_, CatalogError>("ok"), again), Ok("ok"));
+        assert_eq!(made.get(), 1);
+        // The retry says it again (the background update was tried): the error stays.
+        assert_eq!(retry_expired(nli(), nli), Err(CatalogError::NotLoggedIn("disney")));
+        assert!(PageError::Failed(CatalogError::NotLoggedIn("disney")).expired() && !PageError::Unsupported.expired());
+        assert!(ProfileError::from(CatalogError::NotLoggedIn("disney")).expired() && !ProfileError::WrongPin.expired());
+    }
+
     use super::*;
     use omniplay::disney_auth::{Secret, Tokens};
     use omniplay::platform::windows;
@@ -1201,10 +1289,30 @@ mod tests {
         Err(msl::SiteError::NotLoggedIn("test".into()).into())
     }
 
+    fn connect_no_file() -> Result<Arc<NetflixLive>> {
+        // Same shape as `Cookies::load` with no cookies.json.
+        Err(anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)).context("read cookies.json"))
+    }
+    fn connect_bad_json() -> Result<Arc<NetflixLive>> {
+        Err(serde_json::from_slice::<serde_json::Value>(b"{").unwrap_err().into())
+    }
+
+    /// DEF-NF-NO-LOGIN-EXIT: no cookies.json is "not logged in"; a broken file is still an error.
+    #[test]
+    fn missing_cookies_file_is_not_logged_in() {
+        let nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+        assert!(matches!(&*nf.live.lock().unwrap(), Some(Err(CatalogError::NotLoggedIn("netflix")))));
+        assert!(NetflixLogin::start_with(true, connect_bad_json).is_err());
+    }
+
+    /// Serializes the tests that call `NetflixLogin::reload` (it clears a global flag).
+    static RELOAD_LOCK: Mutex<()> = Mutex::new(());
+
     /// TD-MSV-LAZY: Netflix removed at the start, no connect. Added back: the first call
     /// connects once; "not logged in" is kept (re-login screen, M5) until a reload.
     #[test]
     fn netflix_removed_no_connect_until_used() {
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let n = || EXPIRED_CALLS.load(Ordering::SeqCst);
         let nf = NetflixLogin::start_with(false, connect_expired).unwrap();
         assert_eq!(n(), 0);
@@ -1224,6 +1332,23 @@ mod tests {
         assert_eq!(n(), 1);
         nf.reload();
         assert_eq!(n(), 2);
+    }
+
+    /// REQ-MSV-084: the Netflix reload (a re-login) clears the once-per-expiry flag of the
+    /// background update; it is the Netflix one, not the Disney+ one.
+    #[test]
+    fn netflix_reload_resets_the_refresh_flag() {
+        // Own connect (no shared counter); `RELOAD_LOCK`: the flag is global, so the tests that
+        // call `reload` run one at a time.
+        fn connect_own() -> Result<Arc<NetflixLive>> {
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nf = NetflixLogin::start_with(false, connect_own).unwrap();
+        netflix::mark_refresh_tried();
+        assert!(netflix::refresh_tried());
+        nf.reload();
+        assert!(!netflix::refresh_tried());
     }
 
     /// A network failure at the first use stays not started: the next call connects again.

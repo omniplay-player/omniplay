@@ -93,6 +93,8 @@ pub enum Key {
     Esc,
     /// `U`: the 檢查新版 switch.
     Update,
+    /// `A`: the account hub (UX-ACCOUNT-HUB).
+    Accounts,
 }
 
 /// What a key or a click asked for.
@@ -102,6 +104,8 @@ pub enum Action {
     Close,
     /// The 檢查新版 switch was pressed.
     ToggleUpdate,
+    /// The 帳號中心 button was pressed (UX-ACCOUNT-HUB, REQ-MSV-086).
+    OpenAccounts,
 }
 
 impl Screen {
@@ -114,6 +118,7 @@ impl Screen {
         match k {
             Key::Esc => Some(Action::Close),
             Key::Update if self.update_on.is_some() => Some(Action::ToggleUpdate),
+            Key::Accounts => Some(Action::OpenAccounts),
             Key::Left if self.choice => {
                 self.focus = ViewMode::Merged;
                 None
@@ -162,9 +167,6 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, s: &Screen, current: ViewMode) -> Opt
         y += OPTION.y + 20.0;
         p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, "合併：各服務的內容混在同一頁。拆開：每個服務各自一區。", FontId::proportional(FONT_KEYS), DIM);
         y += 48.0;
-    } else if s.update_on.is_none() {
-        p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, "只有 1 個服務，沒有可設定的項目。", FontId::proportional(FONT_BODY), DIM);
-        y += 56.0;
     }
     // Windows only: the switch of the update check (X1-WIN-AUTOUPDATE, REQ-XPL-037).
     if let Some(on) = s.update_on {
@@ -181,6 +183,19 @@ pub fn draw(ui: &mut egui::Ui, area: Rect, s: &Screen, current: ViewMode) -> Opt
         p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, "開：啟動後每 24 小時查 1 次新版。U：開關", FontId::proportional(FONT_KEYS), DIM);
         y += 48.0;
     }
+    // The account hub (UX-ACCOUNT-HUB): always there, whatever the services in the window.
+    p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, "登入與登出", FontId::proportional(FONT_BODY), FG);
+    y += 48.0;
+    let r = Rect::from_center_size(Pos2::new(cx, y + OPTION.y / 2.0), OPTION);
+    let resp = ui.interact(r, egui::Id::unique("accounts-open"), Sense::click());
+    p.rect_filled(r, ITEM_RADIUS, if resp.hovered() { egui::Color32::from_gray(65) } else { ITEM_BG });
+    p.text(r.center(), Align2::CENTER_CENTER, "帳號中心", FontId::proportional(FONT_BUTTON), FG);
+    if resp.clicked() {
+        act = Some(Action::OpenAccounts);
+    }
+    y += OPTION.y + 20.0;
+    p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, "A：開啟", FontId::proportional(FONT_KEYS), DIM);
+    y += 48.0;
     let r = Rect::from_center_size(Pos2::new(cx, y + CLOSE.y / 2.0), CLOSE);
     let resp = ui.interact(r, egui::Id::unique("view-mode-close"), Sense::click());
     p.rect_filled(r, ITEM_RADIUS, if resp.hovered() { egui::Color32::from_gray(65) } else { ITEM_BG });
@@ -254,6 +269,7 @@ mod tests {
         assert!(!one.choice);
         assert_eq!(one.key(Key::Right), None);
         assert_eq!(one.key(Key::Enter), Some(Action::Close));
+        assert_eq!(one.key(Key::Accounts), Some(Action::OpenAccounts));
         // The update switch: only when the screen has the row.
         assert_eq!(one.key(Key::Update), None);
         one.update_on = Some(true);

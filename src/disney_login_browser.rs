@@ -46,6 +46,9 @@ pub const PASSKEY_PAGE_HOST: &str = "www.disneyplus.com";
 pub const PASSKEY_PAGE_PATH: &str = "/identity/login/passkey";
 /// How long to wait for the `code` (REQ-DSN-030 (4)).
 pub const CODE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the no-window try of an interactive login may take. The background update of
+/// REQ-MSV-084 (DSN-LOGIN-REFRESH) keeps 30 s.
+pub const HEADLESS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The CDP methods this program sends (REQ-DSN-030 (3), (4)).
 pub const ALLOWED_METHODS: &[&str] = &["Target.setDiscoverTargets", "Target.createTarget", "Target.closeTarget", "Browser.close"];
 
@@ -270,26 +273,100 @@ impl Fallback {
 
 /// Where the CDP connection comes from. The real one is `System`; tests give a fake.
 pub trait Connector {
-    fn connect(&self, cdp: Option<&str>) -> Result<Box<dyn Cdp>, Fallback>;
+    /// `headless`: the background try without a window (only for a browser this program starts).
+    fn connect(&self, cdp: Option<&str>, headless: bool) -> Result<Box<dyn Cdp>, Fallback>;
+    /// The profile of the old temporary login browser, removed once the fixed one is used
+    /// (decision 208). `None`: nothing to remove.
+    fn old_profile(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// `--cdp` address, or the system browser.
 pub struct System;
 
 impl Connector for System {
-    fn connect(&self, cdp: Option<&str>) -> Result<Box<dyn Cdp>, Fallback> {
+    fn connect(&self, cdp: Option<&str>, headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
         if let Some(addr) = cdp {
             return WsCdp::connect(addr).map(|c| Box::new(c) as Box<dyn Cdp>).map_err(|_| Fallback::Cdp);
         }
-        launch_system()
+        launch_system(headless)
+    }
+    fn old_profile(&self) -> Option<std::path::PathBuf> {
+        Some(crate::platform::cache_home().join("omniplay").join("login-chrome"))
     }
 }
 
-fn launch_system() -> Result<Box<dyn Cdp>, Fallback> {
+/// The fixed login profile `<config>/omniplay/disney/browser/` (mode 700, kept after the login).
+fn launch_system(headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
     let bin = login_browser::find_browser().map_err(|_| Fallback::NoBrowser)?;
     let profile = login_browser::profile_dir("disney");
-    let c = login_browser::launch(&bin, &profile, false).map_err(|_| Fallback::NoBrowser)?;
+    let c = login_browser::launch(&bin, &profile, headless).map_err(|_| Fallback::NoBrowser)?;
     Ok(Box::new(login_browser::Guarded::new(c, ALLOWED_METHODS, None)))
+}
+
+/// Remove the old temporary profile if it is there. Logs `removed old profile` (no path).
+fn remove_old_profile(c: &dyn Connector, log: &dyn Fn(&str)) {
+    // A relative path (no `HOME`) would point into the current directory: never remove it.
+    let Some(old) = c.old_profile().filter(|p| p.is_absolute()) else { return };
+    let Ok(meta) = old.symlink_metadata() else { return };
+    let removed = if meta.is_dir() {
+        std::fs::remove_dir_all(&old).is_ok()
+    } else if meta.file_type().is_symlink() {
+        std::fs::remove_file(&old).is_ok()
+    } else {
+        false
+    };
+    if removed {
+        log("[disney] login browser removed old profile");
+    }
+}
+
+/// 1 try: connect, wait for the `code`, end the browser. `Err(Fallback)`: no `code`.
+fn attempt(c: &dyn Connector, cdp: Option<&str>, headless: bool, url: &str, state: &str, timeout: Duration, log: &dyn Fn(&str)) -> Result<Result<Secret, Wait>, Fallback> {
+    let mut conn = c.connect(cdp, headless)?;
+    let quiet = |_: &str| {};
+    let r = wait_for_code(conn.as_mut(), url, state, timeout, if headless { &quiet } else { log });
+    conn.finish();
+    Ok(r)
+}
+
+/// How long the background update of REQ-MSV-084 may take.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Set after the first background update of this run; cleared by a re-login (REQ-MSV-084).
+static REFRESH_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A re-login happened: the next expiry may be updated in the background again.
+pub fn reset_refresh() {
+    REFRESH_TRIED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The background update of an expired refresh token, once per run (REQ-MSV-084, REQ-DSN-031):
+/// 1 PKCE try in the fixed profile without a window, then the token request. `true`: the login
+/// file has new tokens.
+pub fn background_refresh() -> bool {
+    crate::netflix::once(&REFRESH_TRIED, || {
+        let log = |l: &str| eprintln!("{l}");
+        refresh_with(&disney_auth::NetHttp::new(), &System, &disney_auth::login_file(), disney_auth::unix_now, REFRESH_TIMEOUT, &log)
+    })
+}
+
+/// The update with a given transport, connector, file, clock and timeout. Logs step names and
+/// `ok` values only.
+pub fn refresh_with(http: &dyn Http, c: &dyn Connector, path: &Path, now: fn() -> u64, timeout: Duration, log: &dyn Fn(&str)) -> bool {
+    let pkce = Pkce::new();
+    let code = match attempt(c, None, true, &pkce.auth_url(), &pkce.state, timeout, log) {
+        Ok(Ok(code)) => code,
+        _ => {
+            log("[disney] background refresh step=code ok=0");
+            return false;
+        }
+    };
+    log("[disney] background refresh step=code ok=1");
+    let ok = disney_auth::exchange_code(http, &code, &pkce.verifier, path, now).is_ok();
+    log(&format!("[disney] background refresh step=token ok={}", u8::from(ok)));
+    ok
 }
 
 /// `omniplay login disney [--cdp <host:port>]`.
@@ -303,7 +380,33 @@ pub fn login(cdp: Option<&str>) -> Result<()> {
 pub fn login_with(http: &dyn Http, c: &dyn Connector, p: &mut dyn Prompt, path: &Path, now: fn() -> u64, cdp: Option<&str>, timeout: Duration, log: &dyn Fn(&str)) -> Result<()> {
     let pkce = Pkce::new();
     let url = pkce.auth_url();
-    let browsed = match c.connect(cdp) {
+    remove_old_profile(c, log);
+    // The web may be logged in already (the fixed profile): try without a window first.
+    let mut early = None;
+    if cdp.is_none() {
+        p.info("正在檢查網頁的登入狀態…");
+        match attempt(c, None, true, &url, &pkce.state, timeout.min(HEADLESS_TIMEOUT), log) {
+            Ok(Ok(code)) => {
+                log("[disney] login browser headless ok=1");
+                early = Some(code);
+            }
+            Ok(Err(Wait::State)) => {
+                log(&step("code", false));
+                bail!("Disney+: 登入頁的 state 和這次登入不同，沒有送出。請重新執行 omniplay login disney。");
+            }
+            Ok(Err(_)) => log("[disney] login browser headless ok=0"),
+            Err(Fallback::NoBrowser) => {
+                log(&step("open", false));
+                log(&fallback_line("no-browser"));
+                early = Some(paste(p, &url, &pkce.state)?);
+            }
+            Err(_) => log("[disney] login browser headless ok=0"),
+        }
+    }
+    let browsed = if let Some(code) = early {
+        Ok(code)
+    } else {
+        match c.connect(cdp, false) {
         Err(f) => {
             log(&step("open", false));
             Err(f)
@@ -324,6 +427,7 @@ pub fn login_with(http: &dyn Http, c: &dyn Connector, p: &mut dyn Prompt, path: 
                 Err(Wait::Timeout) => Err(Fallback::Timeout),
                 Err(Wait::Cdp) => Err(Fallback::Cdp),
             }
+        }
         }
     };
     let code = match browsed {
@@ -608,7 +712,7 @@ mod tests {
     }
     struct FillConn(std::rc::Rc<RefCell<FakeCdp>>, RefCell<Option<Option<String>>>, Option<fn() -> Fallback>);
     impl Connector for FillConn {
-        fn connect(&self, cdp: Option<&str>) -> Result<Box<dyn Cdp>, Fallback> {
+        fn connect(&self, cdp: Option<&str>, _headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
             *self.1.borrow_mut() = Some(cdp.map(str::to_string));
             match self.2 {
                 Some(f) => Err(f()),
@@ -709,6 +813,162 @@ mod tests {
             assert_eq!(h.seen.borrow().len(), 1);
             assert!(path.exists());
         }
+    }
+
+    /// A connector that records `(cdp, headless)` of each call, makes `profile` (the fixed profile)
+    /// and hands out the fakes in order. `old` is the old temporary profile.
+    struct Seq {
+        fakes: RefCell<VecDeque<std::rc::Rc<RefCell<FakeCdp>>>>,
+        calls: RefCell<Vec<(Option<String>, bool)>>,
+        profile: std::path::PathBuf,
+        old: std::path::PathBuf,
+    }
+    impl Connector for Seq {
+        fn connect(&self, cdp: Option<&str>, headless: bool) -> Result<Box<dyn Cdp>, Fallback> {
+            self.calls.borrow_mut().push((cdp.map(str::to_string), headless));
+            std::fs::create_dir_all(&self.profile).unwrap();
+            let f = self.fakes.borrow_mut().pop_front().expect("a fake per connect");
+            Ok(Box::new(StateFill(f)))
+        }
+        fn old_profile(&self) -> Option<std::path::PathBuf> {
+            Some(self.old.clone())
+        }
+    }
+
+    fn seq(name: &str, fakes: Vec<FakeCdp>) -> Seq {
+        let base = dir(name);
+        let old = base.join(".cache/omniplay/login-chrome");
+        std::fs::create_dir_all(old.join("Default")).unwrap();
+        Seq { fakes: RefCell::new(fakes.into_iter().map(|f| std::rc::Rc::new(RefCell::new(f))).collect()), calls: RefCell::new(vec![]), profile: base.join(".config/omniplay/disney/browser"), old }
+    }
+
+    fn run_seq(s: &Seq, name: &str, timeout: Duration) -> (Result<()>, Vec<String>) {
+        let logs = RefCell::new(Vec::new());
+        let h = http(200, ok_answer());
+        let mut term = Term::new(None);
+        let path = s.profile.parent().unwrap().join(format!("{name}.json"));
+        let res = login_with(&h, s, &mut term, &path, now, None, timeout, &|l| logs.borrow_mut().push(l.to_string()));
+        (res, logs.into_inner())
+    }
+
+    /// Decision 208: the profile is `disney/browser/`, not a temporary directory.
+    #[test]
+    fn profile_args_use_the_fixed_dir_and_headless() {
+        let p = login_browser::profile_dir("disney");
+        assert!(p.ends_with("omniplay/disney/browser"), "{p:?}");
+        let a = login_browser::browser_args(&p, true);
+        assert!(a.contains(&format!("--user-data-dir={}", p.display())));
+        assert!(a.contains(&"--headless=new".to_string()));
+        assert!(!a.contains(&"--new-window".to_string()));
+    }
+
+    /// The web is logged in: the 1st try is headless and ends the login. 1 connect, no window.
+    /// The fixed profile is still there afterwards.
+    #[test]
+    fn logged_in_web_finishes_in_the_background() {
+        let s = seq("bg", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let (res, logs) = run_seq(&s, "bg", Duration::from_secs(5));
+        res.unwrap();
+        assert_eq!(*s.calls.borrow(), [(None, true)]);
+        assert!(logs.contains(&"[disney] login browser headless ok=1".to_string()), "{logs:?}");
+        assert!(s.profile.is_dir());
+    }
+
+    /// REQ-MSV-084: a `code` in the no-window try gives new tokens; 1 headless connect; the logs
+    /// have step names and ok values only.
+    #[test]
+    fn refresh_with_code_updates_the_tokens() {
+        let s = seq("rf1", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let h = http(200, ok_answer());
+        let logs = RefCell::new(Vec::new());
+        let path = s.profile.parent().unwrap().join("rf1.json");
+        assert!(refresh_with(&h, &s, &path, now, Duration::from_secs(5), &|l| logs.borrow_mut().push(l.to_string())));
+        assert_eq!(*s.calls.borrow(), [(None, true)]);
+        assert_eq!(h.seen.borrow().len(), 1);
+        assert!(path.exists());
+        let logs = logs.into_inner();
+        assert_eq!(logs, ["[disney] background refresh step=code ok=1", "[disney] background refresh step=token ok=1"]);
+        assert!(logs.iter().all(|l| !l.contains(FAKE_CODE) && !l.contains(NEW_ACCESS) && !l.contains(NEW_REFRESH)));
+    }
+
+    /// No `code` before the timeout: false, no token request, no window.
+    #[test]
+    fn refresh_without_code_fails() {
+        let s = seq("rf2", vec![FakeCdp::new(vec![])]);
+        let h = http(200, ok_answer());
+        let logs = RefCell::new(Vec::new());
+        let path = s.profile.parent().unwrap().join("rf2.json");
+        assert!(!refresh_with(&h, &s, &path, now, Duration::from_millis(60), &|l| logs.borrow_mut().push(l.to_string())));
+        assert_eq!(*s.calls.borrow(), [(None, true)]);
+        assert!(h.seen.borrow().is_empty());
+        assert!(!path.exists());
+        assert_eq!(logs.into_inner(), ["[disney] background refresh step=code ok=0"]);
+    }
+
+    /// 1 try per run; a re-login (`reset_refresh`) allows 1 more.
+    #[test]
+    fn refresh_runs_once_until_reset() {
+        let tried = std::sync::atomic::AtomicBool::new(false);
+        let mut n = 0;
+        assert!(!crate::netflix::once(&tried, || { n += 1; false }));
+        assert!(!crate::netflix::once(&tried, || { n += 1; true }));
+        assert_eq!(n, 1);
+        tried.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(crate::netflix::once(&tried, || { n += 1; true }));
+        assert_eq!(n, 2);
+    }
+
+    /// The web needs a login: the headless try ends without a `code`, then a window opens.
+    #[test]
+    fn web_login_needed_opens_a_window() {
+        let s = seq("win", vec![FakeCdp::new(vec![]), FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let (res, logs) = run_seq(&s, "win", Duration::from_millis(80));
+        res.unwrap();
+        assert_eq!(*s.calls.borrow(), [(None, true), (None, false)]);
+        assert!(logs.contains(&"[disney] login browser headless ok=0".to_string()), "{logs:?}");
+        assert!(s.profile.is_dir());
+    }
+
+    /// No `HOME`: the old profile path is relative. Nothing in the current directory is removed.
+    #[test]
+    fn relative_old_profile_is_not_removed() {
+        let mut s = seq("rel", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let rel = std::path::PathBuf::from(format!("omniplay-rel-old-{}", std::process::id()));
+        std::fs::create_dir_all(&rel).unwrap();
+        s.old = rel.clone();
+        let (res, logs) = run_seq(&s, "rel", Duration::from_secs(5));
+        let kept = rel.is_dir();
+        let _ = std::fs::remove_dir_all(&rel);
+        res.unwrap();
+        assert!(kept);
+        assert!(!logs.iter().any(|l| l.ends_with("removed old profile")), "{logs:?}");
+    }
+
+    /// The old profile as a symlink: only the link goes.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_old_profile_removes_only_the_link() {
+        let s = seq("sym", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        let target = s.old.parent().unwrap().join("target-keep");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::remove_dir_all(&s.old).unwrap();
+        std::os::unix::fs::symlink(&target, &s.old).unwrap();
+        let (res, _) = run_seq(&s, "sym", Duration::from_secs(5));
+        res.unwrap();
+        assert!(s.old.symlink_metadata().is_err());
+        assert!(target.is_dir());
+    }
+
+    /// The old temporary profile is removed and logged once; the fixed one stays.
+    #[test]
+    fn old_profile_is_removed() {
+        let s = seq("old", vec![FakeCdp::new(vec![nav("T1", &passkey(FAKE_CODE, "{STATE}"))])]);
+        assert!(s.old.is_dir());
+        let (res, logs) = run_seq(&s, "old", Duration::from_secs(5));
+        res.unwrap();
+        assert!(!s.old.exists());
+        assert_eq!(logs.iter().filter(|l| l.ends_with("removed old profile")).count(), 1, "{logs:?}");
+        assert!(logs.iter().all(|l| !l.contains("login-chrome") && !l.contains('/')));
     }
 
     /// Reads the state from the printed authorization URL and pastes a URL with it.

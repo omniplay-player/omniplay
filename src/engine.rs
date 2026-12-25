@@ -750,6 +750,24 @@ fn load_hls(url: &str) -> Result<Indexed> {
     load_hls_with(&testcontent::agent(), url)
 }
 
+/// True when the first trak of `moov` has handler type `vide` (hdlr). Unlike
+/// `video_info(..).is_ok()`, an encrypted AV1 init segment still counts as video.
+fn moov_is_video(moov: &[u8]) -> bool {
+    fn child<'a>(b: &'a [u8], t: &[u8; 4]) -> Option<&'a [u8]> {
+        let mut o = 0;
+        while o + 8 <= b.len() {
+            let n = u32::from_be_bytes(b[o..o + 4].try_into().ok()?) as usize;
+            if n < 8 || o + n > b.len() { return None; }
+            if &b[o + 4..o + 8] == t { return Some(&b[o + 8..o + n]); }
+            o += n;
+        }
+        None
+    }
+    let hdlr = child(moov, b"moov").and_then(|m| child(m, b"trak")).and_then(|t| child(t, b"mdia")).and_then(|m| child(m, b"hdlr"));
+    // hdlr payload: version/flags (4), pre_defined (4), handler_type (4)
+    hdlr.is_some_and(|h| h.len() >= 12 && &h[8..12] == b"vide")
+}
+
 fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     let p = hls::parse_media(&hls::fetch_text(agent, url)?, url).with_context(|| format!("media playlist {}", seek_index::url_for_log(url)))?;
     if let hls::Protection::Unsupported(r) = hls::combine(p.key_sets.iter().map(|s| hls::key_set_protection(s))) {
@@ -777,7 +795,7 @@ fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
     let first = &maps[p.segments[0].map.unwrap_or(0)];
     let fragments = hls_fragments(&p, first.origin)?;
     let ranged = p.segments.iter().filter(|s| s.range.is_some()).count();
-    let stream = if mp4::video_info(&first.moov).is_ok() { "video" } else { "audio" };
+    let stream = if moov_is_video(&first.moov) { "video" } else { "audio" };
     eprintln!(
         "[engine] hls {}: {} segments ({} with EXT-X-BYTERANGE, {} after EXT-X-DISCONTINUITY), {:.3}s, {} init segments {} bytes",
         seek_index::url_for_log(url).rsplit('/').next().unwrap_or(""),
@@ -3575,7 +3593,7 @@ impl Dec for cdm::Cdm {
 /// (no avcC). The pictures it gives out wait in `out`; one goes back per call, as the CDM does.
 #[derive(Default)]
 struct Libav {
-    dec: Option<crate::ffdec::H264>,
+    dec: Option<crate::ffdec::VideoDec>,
     /// `av1C` of the open track (AV1); empty for H.264.
     av1c: Vec<u8>,
     out: VecDeque<cdm::VideoFrame>,
@@ -3588,7 +3606,7 @@ impl Libav {
         self.dec = None;
         self.out.clear();
         self.drained = false;
-        self.dec = Some(if self.av1c.is_empty() { crate::ffdec::H264::new(&[], 0)? } else { crate::ffdec::H264::new_av1(&self.av1c, 0)? });
+        self.dec = Some(if self.av1c.is_empty() { crate::ffdec::VideoDec::new_h264(&[], 0)? } else { crate::ffdec::VideoDec::new_av1(&self.av1c, 0)? });
         Ok(())
     }
 }
@@ -3941,6 +3959,39 @@ fn movie_duration_us(moov: &[u8]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypted_av1_init_is_video_and_fails() {
+        fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(t);
+            v.extend_from_slice(body);
+            v
+        }
+        let hdlr = |kind: &[u8; 4]| {
+            let mut b = vec![0; 8];
+            b.extend_from_slice(kind);
+            b.extend([0; 13]);
+            bx(b"hdlr", &b)
+        };
+        let moov = |kind: &[u8; 4], entry: &[u8]| {
+            let mut stsd = vec![0; 8];
+            stsd.extend(entry);
+            let mdia = [bx(b"mdhd", &[0u8; 24]), hdlr(kind), bx(b"minf", &bx(b"stbl", &bx(b"stsd", &stsd)))].concat();
+            bx(b"moov", &bx(b"trak", &bx(b"mdia", &mdia)))
+        };
+        let mut e = vec![0; 78];
+        e[24..26].copy_from_slice(&3840u16.to_be_bytes());
+        e[26..28].copy_from_slice(&2160u16.to_be_bytes());
+        e.extend(bx(b"av1C", &[0x81, 0, 0, 0]));
+        let mut tenc = vec![0, 0, 0, 0, 0, 0, 1, 8];
+        tenc.extend([0x11; 16]);
+        e.extend(bx(b"sinf", &[bx(b"frma", b"av01"), bx(b"schi", &bx(b"tenc", &tenc))].concat()));
+        let enc = moov(b"vide", &bx(b"encv", &e));
+        assert!(moov_is_video(&enc));
+        assert!(mp4::video_info(&enc).is_err());
+        assert!(!moov_is_video(&moov(b"soun", &bx(b"mp4a", &[0; 28]))));
+    }
 
     /// Fake license provider: counts `license` and `release` calls.
     #[derive(Default)]

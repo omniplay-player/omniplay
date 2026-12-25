@@ -916,6 +916,10 @@ pub mod youtube {
     pub const THUMB_BG: Color32 = Color32::from_gray(38);
     /// The length and count badge on a thumbnail.
     pub const BADGE_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
+    /// The progress bar of a card picture: the watched part (neutral, REQ-BRW-072), the rest and the height.
+    pub const PROGRESS_DONE: Color32 = Color32::from_gray(225);
+    pub const PROGRESS_REST: Color32 = Color32::from_black_alpha(140);
+    pub const PROGRESS_H: f32 = 3.0;
     /// Channel, views and age lines, the summary, and the status text.
     pub const TEXT_DIM: Color32 = Color32::from_gray(160);
     /// The line under the heading of a page (none: the colour of the page).

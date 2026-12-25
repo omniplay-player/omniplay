@@ -251,6 +251,8 @@ pub fn user_agent_with(cfg: &Config) -> Result<String, Error> {
 pub struct ClientInfo {
     pub user_agent: String,
     pub client_version: Option<String>,
+    /// The page's `visitorData` (ytcfg `VISITOR_DATA`). In memory only: never written to a file or a log.
+    pub visitor_data: Option<String>,
 }
 
 /// `Debug` shows lengths only.
@@ -258,9 +260,10 @@ impl std::fmt::Debug for ClientInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ClientInfo {{ user_agent: <{} bytes>, client_version: {:?} }}",
+            "ClientInfo {{ user_agent: <{} bytes>, client_version: {:?}, visitor_data: {:?} }}",
             self.user_agent.len(),
-            self.client_version.as_ref().map(String::len)
+            self.client_version.as_ref().map(String::len),
+            self.visitor_data.as_ref().map(String::len)
         )
     }
 }
@@ -282,15 +285,16 @@ pub fn client_info_with(cfg: &Config) -> Result<ClientInfo, Error> {
         return Err(Error::BadOutput);
     }
     (c.log)(&format!(
-        "client_info user_agent len={} client_version len={:?} prefix={:?}",
+        "client_info user_agent len={} client_version len={:?} visitor_data len={:?} prefix={:?}",
         info.user_agent.len(),
         info.client_version.as_ref().map(String::len),
+        info.visitor_data.as_ref().map(String::len),
         info.client_version.as_ref().map(|v| v.chars().take(3).collect::<String>())
     ));
     Ok(info)
 }
 
-/// Parses the `--client-info` line: only `user_agent` and `client_version`, or only `error`.
+/// Parses the `--client-info` line: only `user_agent`, `client_version` and `visitor_data`, or only `error`.
 pub fn parse_client_info(line: &str) -> Result<ClientInfo, Error> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|_| Error::BadOutput)?;
     let obj = v.as_object().ok_or(Error::BadOutput)?;
@@ -301,18 +305,20 @@ pub fn parse_client_info(line: &str) -> Result<ClientInfo, Error> {
         }
         return Err(Error::Helper(kind.to_string()));
     }
-    if obj.keys().any(|k| k != "user_agent" && k != "client_version") {
+    if obj.keys().any(|k| k != "user_agent" && k != "client_version" && k != "visitor_data") {
         return Err(Error::BadOutput);
     }
     let clean = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
     let user_agent = obj.get("user_agent").and_then(Value::as_str).filter(|s| clean(s)).ok_or(Error::BadOutput)?;
-    let client_version = match obj.get("client_version") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) if clean(s) => Some(s.clone()),
-        Some(_) => return Err(Error::BadOutput),
+    let optional = |key: &str| match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) if clean(s) => Ok(Some(s.clone())),
+        Some(_) => Err(Error::BadOutput),
     };
-    Ok(ClientInfo { user_agent: user_agent.to_string(), client_version })
+    let client_version = optional("client_version")?;
+    let visitor_data = optional("visitor_data")?;
+    Ok(ClientInfo { user_agent: user_agent.to_string(), client_version, visitor_data })
 }
 
 impl Config {
@@ -799,21 +805,24 @@ mod tests {
         };
         let rec = rec_dir("ci");
         let script = format!(
-            "[ \"$1\" = --client-info ] || exit 9; printf '%s\\n' \"$@\" > '{rec}/argv'; echo '{{\"user_agent\":\"{FAKE_UA}\",\"client_version\":\"2.20260101.00.00\"}}'",
+            "[ \"$1\" = --client-info ] || exit 9; printf '%s\\n' \"$@\" > '{rec}/argv'; echo '{{\"user_agent\":\"{FAKE_UA}\",\"client_version\":\"2.20260101.00.00\",\"visitor_data\":\"FAKEvisitorCI-1\"}}'",
             rec = rec.display()
         );
         let info = client_info_with(&sh(&script)).unwrap();
         assert_eq!(info.user_agent, FAKE_UA);
         assert_eq!(info.client_version.as_deref(), Some("2.20260101.00.00"));
+        assert_eq!(info.visitor_data.as_deref(), Some("FAKEvisitorCI-1"));
+        assert!(!format!("{info:?}").contains("FAKEvisitorCI"), "Debug hides visitor_data");
         let argv = std::fs::read_to_string(rec.join("argv")).unwrap();
         assert_eq!(argv.trim(), "--client-info", "only the mode flag, no cookie or other argument");
         assert!(!format!("{info:?}").contains("2.2026"), "Debug shows lengths only");
         let _ = std::fs::remove_dir_all(&rec);
         // No clientVersion: the info still comes back, with None.
         let no_cv = format!("echo '{{\"user_agent\":\"{FAKE_UA}\"}}'");
-        assert_eq!(client_info_with(&sh(&no_cv)).unwrap().client_version, None);
+        let info = client_info_with(&sh(&no_cv)).unwrap();
+        assert_eq!((info.client_version, info.visitor_data), (None, None));
         // Parser rules.
-        for bad in ["", "[1]", "{}", r#"{"user_agent":""}"#, r#"{"user_agent":"u","x":1}"#, r#"{"user_agent":"u","client_version":3}"#, r#"{"user_agent":"u\n","client_version":"1"}"#] {
+        for bad in ["", "[1]", "{}", r#"{"user_agent":""}"#, r#"{"user_agent":"u","x":1}"#, r#"{"user_agent":"u","client_version":3}"#, r#"{"user_agent":"u","visitor_data":3}"#, r#"{"user_agent":"u\n","client_version":"1"}"#] {
             assert_eq!(parse_client_info(bad), Err(Error::BadOutput), "{bad}");
         }
         assert_eq!(parse_client_info(r#"{"error":"load_failed"}"#), Err(Error::Helper("load_failed".into())));

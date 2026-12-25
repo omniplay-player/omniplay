@@ -32,10 +32,19 @@ use std::sync::{Arc, Mutex};
 
 pub type Res<T> = Result<T, Error>;
 
-/// The text of a page that has no login (REQ-YT-065 (1)).
-pub const NOT_LOGGED_IN: &str = "尚未登入 YouTube";
-/// The command that logs in, under the text above.
-pub const LOGIN_HINT: &str = "請執行：omniplay login youtube";
+/// The text of a page that needs the login: subscriptions, playlists (REQ-YT-065 (1), REQ-YT-095).
+pub const NOT_LOGGED_IN: &str = "登入後可用";
+/// The line under the text above; the 登入 button is under the line.
+pub const LOGIN_HINT: &str = "首頁、搜尋與播放不用登入";
+/// The button of the text above: the browser login (REQ-MSV-081).
+pub const LOGIN_BUTTON: &str = "登入";
+/// The home has no recommendation of its own (REQ-YT-095): the text above the trending cards.
+pub const NUDGE: &str = "這裡沒有推薦，可以先搜尋";
+/// The notice above the page when the refresh of the login failed (REQ-YT-094). It does not
+/// cover the cards.
+pub const LOGIN_EXPIRED: &str = "登入已失效，可以重新登入";
+pub const RELOGIN_BUTTON: &str = "重新登入";
+const NOTICE_H: f32 = 40.0;
 /// The protocol changed (REQ-YT-065 (3)).
 pub const PROTOCOL_CHANGED: &str = "服務協定改變";
 /// A page with no card (REQ-YT-065 (4)).
@@ -70,12 +79,16 @@ pub struct YtCard {
     pub published: Option<String>,
     /// The description summary of a search row.
     pub summary: Option<String>,
+    /// The second a card of the web page resumes at (REQ-YT-093). None: from 0.
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100. None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 impl From<yc::Card> for YtCard {
     fn from(c: yc::Card) -> YtCard {
         let some = |t: String| Some(t).filter(|t| !t.is_empty());
-        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None }
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct }
     }
 }
 
@@ -96,11 +109,15 @@ pub struct Page {
     pub next: Option<Continuation>,
     /// No card, and the service says the watch history is off.
     pub history_off: bool,
+    /// The answer says `loggedOut` (REQ-YT-094). The cards are shown as they are.
+    pub logged_out: bool,
+    /// The home has no recommendation of its own: `NUDGE` is shown, `cards` are the trending ones.
+    pub nudge: bool,
 }
 
 impl From<yc::CardPage> for Page {
     fn from(p: yc::CardPage) -> Page {
-        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off }
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out, nudge: p.nudge }
     }
 }
 
@@ -118,9 +135,30 @@ pub trait YtSource: Send + Sync {
     fn watch(&self, _video_id: &str) -> Res<WatchData> {
         Err(Error::NotInstalled)
     }
+    /// `watch` of a video opened from the playlist `playlist` (REQ-YT-092): the answer has the
+    /// playlist panel. A source without playlists answers as `watch`.
+    fn watch_in(&self, video_id: &str, _playlist: Option<&str>) -> Res<WatchData> {
+        self.watch(video_id)
+    }
     /// One page of comments (Y-UI-WATCH). Sent only after the user opened the comments.
     fn comments(&self, _token: &str) -> Res<CommentsData> {
         Err(Error::NotInstalled)
+    }
+    /// The file whose change means a new login (REQ-YT-094). None: no check.
+    fn login_file(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Refresh the login once, on the calling (worker) thread (REQ-MSV-084). Ok: ask the page
+    /// again. Err: the login is expired. The program has 1 try (`youtube_login::refresh_once`).
+    fn refresh_login(&self) -> Res<()> {
+        Err(Error::NotLoggedIn)
+    }
+    /// Start the browser login (`omniplay login youtube`). Does not block.
+    fn start_login(&self) {}
+    /// A cookie file with a cookie exists. Without it `loggedOut` is the anonymous mode, not an
+    /// expired login (REQ-YT-094): no refresh runs.
+    fn has_cookie(&self) -> bool {
+        true
     }
 }
 
@@ -129,12 +167,16 @@ pub trait YtSource: Send + Sync {
 
 /// `youtube_catalog::Catalog` with the login cookie of `omniplay login youtube`.
 ///
-/// No cookie file: `Error::NotLoggedIn` at once, no helper run and no request (REQ-YT-065 (1)).
+/// No cookie file: the anonymous mode (REQ-YT-095). Home and search send no cookie; subscriptions
+/// and playlists are `Error::NotLoggedIn` at once, with no request (REQ-YT-065 (1)). A cookie
+/// whose refresh failed (REQ-YT-094) is not used either, until the file has other text.
 /// The catalog is made again when the cookie text changed (a login while the window runs).
 pub struct RealYt {
     cookie_file: PathBuf,
     helper: PathBuf,
-    cur: Mutex<Option<(String, Arc<yc::Catalog>)>>,
+    cur: Mutex<Option<(Option<String>, Arc<yc::Catalog>)>>,
+    /// The cookie text whose refresh failed: it is dead, so the mode is anonymous.
+    dead: Mutex<Option<String>>,
 }
 
 impl RealYt {
@@ -142,23 +184,28 @@ impl RealYt {
     /// A page without a `clientVersion` says 服務協定改變 and sends no request. The value is never
     /// taken from the environment (it is part of the identity, REQ-YT-020).
     pub fn production() -> RealYt {
-        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None) }
+        RealYt { cookie_file: crate::youtube_login::cookies_file(), helper: crate::youtube_bg::helper_path(), cur: Mutex::new(None), dead: Mutex::new(None) }
     }
 
     /// For tests: the files are given.
     pub fn with(cookie_file: PathBuf, helper: PathBuf) -> RealYt {
-        RealYt { cookie_file, helper, cur: Mutex::new(None) }
+        RealYt { cookie_file, helper, cur: Mutex::new(None), dead: Mutex::new(None) }
+    }
+
+    fn cookie_text(&self) -> Option<String> {
+        std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
     }
 
     fn catalog(&self) -> Res<Arc<yc::Catalog>> {
-        let cookie = std::fs::read_to_string(&self.cookie_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).ok_or(Error::NotLoggedIn)?;
+        let dead = self.dead.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cookie = self.cookie_text().filter(|c| dead.as_deref() != Some(c.as_str()));
         let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, cat)) = cur.as_ref()
             && *c == cookie
         {
             return Ok(cat.clone());
         }
-        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), helper: self.helper.clone(), cookie: Some(cookie.clone()) };
+        let cfg = yc::Config { base_url: yc::ORIGIN.to_string(), helper: self.helper.clone(), cookie: cookie.clone() };
         let cat = Arc::new(yc::Catalog::new(cfg));
         *cur = Some((cookie, cat.clone()));
         Ok(cat)
@@ -166,6 +213,31 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn refresh_login(&self) -> Res<()> {
+        let before = self.cookie_text();
+        match crate::youtube_login::refresh_once() {
+            Ok(_) => {
+                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(())
+            }
+            Err(_) => {
+                *self.dead.lock().unwrap_or_else(|e| e.into_inner()) = before;
+                Err(Error::NotLoggedIn)
+            }
+        }
+    }
+    fn start_login(&self) {
+        let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(["login", "youtube"]).spawn());
+        if res.is_err() {
+            eprintln!("[youtube] relogin cannot start the login command");
+        }
+    }
+    fn login_file(&self) -> Option<PathBuf> {
+        Some(self.cookie_file.clone())
+    }
+    fn has_cookie(&self) -> bool {
+        self.cookie_text().is_some()
+    }
     fn home(&self) -> Res<Page> {
         self.catalog()?.home().map(Page::from)
     }
@@ -184,12 +256,15 @@ impl YtSource for RealYt {
     }
     fn more(&self, next: &Continuation) -> Res<Page> {
         let cat = self.catalog()?;
-        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false };
-        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false }))
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false, nudge: false };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false }))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
-        let w = self.catalog()?.watch(video_id)?;
-        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments })
+        self.watch_in(video_id, None)
+    }
+    fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
+        let w = self.catalog()?.watch_in(video_id, playlist)?;
+        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments, playlist: w.playlist })
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         let c = self.catalog()?.comments(token)?;
@@ -201,7 +276,8 @@ impl YtSource for RealYt {
 // The fake source
 
 /// The variable that makes every call of the fake fail: `notlogged`, `notinstalled`, `protocol`,
-/// `network`, or `empty` (every page has no card).
+/// `network`, or `empty` (every page has no card). `anon`: the pages of the account need the
+/// login. `nudge` and `nudge-cards`: the home has the text 「這裡沒有推薦」.
 pub const FAKE_STATE_ENV: &str = "NFVIEW_FAKE_YT_STATE";
 /// The home file of the fake (`FakeYt::load` needs it).
 pub const FAKE_HOME: &str = "youtube-home.json";
@@ -242,6 +318,11 @@ impl FakeYt {
         }
     }
 
+    /// The pages of the account in the state `anon`: the login is needed (REQ-YT-095).
+    fn account(&self) -> Res<()> {
+        if self.state.as_deref() == Some("anon") { Err(Error::NotLoggedIn) } else { Ok(()) }
+    }
+
     fn read(&self, name: &str) -> Res<serde_json::Value> {
         let text = std::fs::read_to_string(self.dir.join(name)).map_err(|_| Error::ProtocolChanged(name.to_string()))?;
         serde_json::from_str(&text).map_err(|_| Error::ProtocolChanged(name.to_string()))
@@ -253,7 +334,7 @@ impl FakeYt {
 
     fn page(&self, name: &str) -> Res<Page> {
         if self.gate()? {
-            return Ok(Page { cards: Vec::new(), next: None, history_off: false });
+            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false });
         }
         let v = self.read(name)?;
         self.page_of(&v)
@@ -275,6 +356,8 @@ impl FakeYt {
                     views: text(c, "views"),
                     published: text(c, "published"),
                     summary: text(c, "summary"),
+                    resume_secs: c.get("resume").and_then(|n| n.as_u64()),
+                    progress_pct: c.get("progress").and_then(|n| n.as_u64()).map(|p| p.min(100) as u8),
                 })
             })
             .collect();
@@ -286,18 +369,30 @@ impl FakeYt {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
         let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
-        Ok(Page { cards, next, history_off: false })
+        Ok(Page { cards, next, history_off: false, logged_out: false, nudge: false })
     }
 }
 
 impl YtSource for FakeYt {
+    /// `youtube-cookies.txt` of the fake directory: touch it to log in again.
+    fn login_file(&self) -> Option<PathBuf> {
+        Some(self.dir.join("youtube-cookies.txt"))
+    }
+    /// The states `nudge` (no card) and `nudge-cards` (the cards of the file) show the text of
+    /// REQ-YT-095.
     fn home(&self) -> Res<Page> {
-        self.page(FAKE_HOME)
+        match self.state.as_deref() {
+            Some("nudge") => Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: true }),
+            Some("nudge-cards") => self.page(FAKE_HOME).map(|p| Page { nudge: true, ..p }),
+            _ => self.page(FAKE_HOME),
+        }
     }
     fn subscriptions(&self) -> Res<Page> {
+        self.account()?;
         self.page("youtube-subscriptions.json")
     }
     fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+        self.account()?;
         if self.gate()? {
             return Ok(Vec::new());
         }
@@ -312,6 +407,7 @@ impl YtSource for FakeYt {
             .collect())
     }
     fn playlist(&self, id: &str) -> Res<Page> {
+        self.account()?;
         let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !safe {
             return Err(Error::ProtocolChanged("playlist id".into()));
@@ -329,6 +425,9 @@ impl YtSource for FakeYt {
         self.page(&format!("youtube-more-{}.json", next.token))
     }
     fn watch(&self, video_id: &str) -> Res<WatchData> {
+        self.watch_in(video_id, None)
+    }
+    fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
         self.gate()?;
         let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !safe(video_id) {
@@ -347,7 +446,13 @@ impl YtSource for FakeYt {
             None => Vec::new(),
         };
         let comments = Some(text("comments")).filter(|t| !t.is_empty());
-        Ok(WatchData { description: text("description"), chapters, related, comments })
+        // The playlist panel only for a video opened from a playlist, as the service answers.
+        let playlist = playlist.and_then(|_| v.get("playlist")).and_then(|p| {
+            let num = |k: &str| p.get(k).and_then(|n| n.as_u64()).map(|n| n as usize);
+            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new() })).collect();
+            Some(yc::PlaylistPos { current_index: num("index")?, total: num("total")?, infinite: p.get("infinite").and_then(|b| b.as_bool()).unwrap_or(false), items })
+        });
+        Ok(WatchData { description: text("description"), chapters, related, comments, playlist })
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         self.gate()?;
@@ -450,6 +555,8 @@ struct SecState {
     lists: Vec<YtPlaylist>,
     next: Option<Continuation>,
     history_off: bool,
+    /// The home has no recommendation of its own (`Page::nudge`).
+    nudge: bool,
     /// The next page is on its way.
     more: bool,
     /// The next page failed: it is asked for again with F5 only.
@@ -462,7 +569,7 @@ struct SecState {
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, history_off: false, nudge: false, more: false, more_failed: false, focus: 0, scroll: 0.0, reveal: false }
     }
 
     fn len(&self, sec: &Sec) -> usize {
@@ -576,13 +683,26 @@ pub struct Yt {
     /// A key moved the focus (no ring before it, as the home page, REQ-STY-010); a click clears it.
     pub keyed: bool,
     threads: bool,
+    /// The cookie file of `omniplay login youtube`. A page that failed with not-logged-in starts
+    /// a check of its modification time every 2 s (REQ-YT-094, REQ-MSV-040).
+    login_file: Option<PathBuf>,
+    login_watch: Option<crate::browse_relogin::Watch>,
+    /// The refresh ran once (the first `loggedOut`): the program tries it only once.
+    refresh_started: bool,
+    /// The refresh failed: the notice with the 重新登入 button is shown (REQ-YT-094).
+    pub login_notice: bool,
+    rtx: Sender<bool>,
+    rrx: Receiver<bool>,
 }
 
 impl Yt {
     pub fn new(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>) -> Yt {
         let (tx, rx) = channel();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true }
+        let login_file = source.login_file();
+        let (rtx, rrx) = channel();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, rtx, rrx }
     }
+
 
     /// Tests: requests run on the calling thread (`poll` then has the reply at once).
     #[cfg(test)]
@@ -696,6 +816,8 @@ impl Yt {
     pub fn poll(&mut self) -> bool {
         let mut changed = self.watch.as_mut().is_some_and(|w| w.poll());
         self.pump_watch();
+        let mut logged_out = false;
+        let mut nudge = false;
         while let Ok(r) = self.rx.try_recv() {
             let Some(s) = self.secs.get_mut(&r.sec).filter(|s| s.rev == r.rev) else {
                 self.log(format!("youtube reply dropped page={}", r.sec.name()));
@@ -715,6 +837,9 @@ impl Yt {
                     s.load = Load::Ready;
                     s.next = p.next;
                     s.history_off = p.history_off;
+                    s.nudge = p.nudge;
+                    nudge |= p.nudge && r.sec == Sec::Home;
+                    logged_out |= p.logged_out;
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = p.cards;
                 }
@@ -739,14 +864,92 @@ impl Yt {
             }
             self.log(line);
         }
+        if logged_out && !self.refresh_started {
+            if self.source.has_cookie() {
+                self.start_refresh();
+            } else {
+                self.refresh_started = true;
+                self.log("youtube logged_out=1 refresh skip=no-cookie".into());
+            }
+        }
+        // The home has nothing of its own: the focus goes to the search field, once for a reply
+        // (`Esc` comes back to the home with the text and the trending cards).
+        if nudge && self.cur == Sec::Home && !self.editing && self.watch.is_none() {
+            self.open_search();
+        }
+        while let Ok(ok) = self.rrx.try_recv() {
+            changed = true;
+            if ok {
+                self.log("relogin refresh ok service=youtube".into());
+                self.request(self.cur.clone(), false);
+            } else {
+                self.log("relogin refresh failed service=youtube".into());
+                self.login_notice = true;
+            }
+        }
+        changed |= self.check_login();
         changed
+    }
+
+    /// The first `loggedOut`: refresh the login once on a worker thread (REQ-YT-094).
+    fn start_refresh(&mut self) {
+        self.refresh_started = true;
+        self.log("youtube logged_out=1 refresh start".into());
+        let (source, tx, wake) = (self.source.clone(), self.rtx.clone(), self.wake.clone());
+        let work = move || {
+            let _ = tx.send(source.refresh_login().is_ok());
+            wake();
+        };
+        if self.threads {
+            std::thread::spawn(work);
+        } else {
+            work();
+        }
+    }
+
+    /// The 重新登入 button: the browser login, and the cookie file is checked for a change.
+    pub fn relogin_clicked(&mut self) {
+        self.log("relogin start service=youtube".into());
+        self.source.start_login();
+    }
+
+    /// Not-logged-in pages: check the cookie file; when it changed, ask these pages again.
+    /// The check stops when no page is in that state. Log lines: service and signal only.
+    fn check_login(&mut self) -> bool {
+        let expired: Vec<Sec> = self.secs.iter().filter(|(_, s)| s.load == Load::Failed(Fail::NotLoggedIn)).map(|(k, _)| k.clone()).collect();
+        let Some(file) = self.login_file.clone() else { return false };
+        if expired.is_empty() && !self.login_notice {
+            if self.login_watch.take().is_some() {
+                self.log("relogin watch stopped service=youtube".into());
+            }
+            return false;
+        }
+        if self.login_watch.is_none() {
+            let wake = self.wake.clone();
+            self.login_watch = Some(crate::browse_relogin::Watch::start(crate::service::ServiceId::YouTube, file, crate::browse_relogin::CHECK_EVERY, wake));
+            self.log(format!("relogin watch service=youtube every_s={}", crate::browse_relogin::CHECK_EVERY.as_secs()));
+            return false;
+        }
+        if !self.login_watch.as_ref().is_some_and(|w| w.take_changed()) {
+            return false;
+        }
+        self.log("relogin reload service=youtube".into());
+        self.login_notice = false;
+        let mut secs = expired;
+        if !secs.contains(&self.cur) {
+            secs.push(self.cur.clone());
+        }
+        for sec in secs {
+            self.request(sec, false);
+        }
+        true
     }
 
     // ---- the watch page (Y-UI-WATCH) ----
 
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
-    fn open_watch(&mut self, card: YtCard) {
-        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+    fn open_watch(&mut self, card: YtCard, list: Option<String>) {
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None);
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.watch = Some(w);
@@ -783,7 +986,7 @@ impl Yt {
                 KeyOut::None
             }
             watch::Out::Open(c) => {
-                self.open_watch(c);
+                self.open_watch(c, None);
                 KeyOut::None
             }
         }
@@ -795,10 +998,29 @@ impl Yt {
         self.watch.as_mut().and_then(|w| w.take_play())
     }
 
-    /// The playing position, for the chapters of the watch page.
+    /// A play ended by itself (REQ-YT-092): the watch page of the next video of the playlist
+    /// replaces this one and asks to play it at once, without a count down. False: not a
+    /// playlist, the last video, or no watch page: the page stays as it is.
+    pub fn autoplay_next(&mut self) -> bool {
+        let Some(mut w) = self.watch.as_ref().and_then(|w| w.next_in_playlist()) else { return false };
+        w.bar_focus = self.bar_focus;
+        w.keyed = self.keyed;
+        self.opened = Some(w.card.video_id.clone());
+        self.watch = Some(w);
+        self.pump_watch();
+        true
+    }
+
+    /// The playing position, for the chapters of the watch page. Called once when a play ends:
+    /// a home that is the nudge text is asked for once more, as the service recommends from the
+    /// visitor's play (Y-ANON-OBS). The home that has cards is not asked again.
     pub fn set_position(&mut self, secs: f64) {
         if let Some(w) = self.watch.as_mut() {
             w.set_position(secs);
+        }
+        if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
+            self.log("youtube home reload after=play".into());
+            self.request(Sec::Home, false);
         }
     }
 
@@ -980,7 +1202,9 @@ impl Yt {
                 let id = c.video_id.clone();
                 let card = c.clone();
                 self.opened = Some(id);
-                self.open_watch(card);
+                // A video of a playlist page plays on in the list (REQ-YT-092).
+                let list = if let Sec::Playlist(l) = &cur { Some(l.clone()) } else { None };
+                self.open_watch(card, list);
             }
         }
     }
@@ -1026,6 +1250,7 @@ impl Yt {
             Load::Loading => Some((LOADING, "")),
             Load::Failed(f) => Some(f.text()),
             Load::Ready if s.len(&self.cur) == 0 && self.cur == Sec::Search => Some((NO_RESULT, "")),
+            Load::Ready if s.len(&self.cur) == 0 && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
             Load::Ready if s.len(&self.cur) == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
@@ -1107,6 +1332,16 @@ pub(crate) fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
     p.galley(r.min + Vec2::new(st::BADGE_PAD_X, st::BADGE_PAD_Y), g, Color32::WHITE);
 }
 
+/// The watched share on the lower edge of a card picture (REQ-YT-093).
+pub(crate) fn progress_bar(p: &egui::Painter, thumb: Rect, pct: Option<u8>) {
+    let Some(pct) = pct.filter(|p| *p > 0) else { return };
+    let h = st::PROGRESS_H;
+    let bar = Rect::from_min_size(Pos2::new(thumb.left(), thumb.bottom() - h), Vec2::new(thumb.width(), h));
+    p.rect_filled(bar, 0.0, st::PROGRESS_REST);
+    let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * f32::from(pct) / 100.0, h));
+    p.rect_filled(done, 0.0, st::PROGRESS_DONE);
+}
+
 /// The picture box: the texture, or a grey box while it loads.
 pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
     match tex {
@@ -1125,13 +1360,35 @@ impl Yt {
         } else {
             p.text(Pos2::new(main.left() + st::PAD, main.top() + st::HEAD_H / 2.0), Align2::LEFT_CENTER, self.heading(), FontId::proportional(st::FONT_HEAD), Color32::WHITE);
         }
-        let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
+        let mut body = Rect::from_min_max(Pos2::new(main.left(), main.top() + st::HEAD_H), main.max);
+        if self.login_notice {
+            let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), NOTICE_H));
+            p.rect_filled(strip, 0.0, st::SEARCH_BG);
+            p.text(Pos2::new(main.left() + st::PAD, strip.center().y), Align2::LEFT_CENTER, LOGIN_EXPIRED, FontId::proportional(st::FONT_HINT), Color32::WHITE);
+            let btn = Rect::from_center_size(Pos2::new(strip.right() - st::PAD - 50.0, strip.center().y), Vec2::new(100.0, NOTICE_H - 10.0));
+            if ui.put(btn, egui::Button::new(RELOGIN_BUTTON)).clicked() {
+                self.relogin_clicked();
+            }
+            body.min.y += NOTICE_H;
+        }
+        if cur == Sec::Home && self.status().is_none() && self.secs.get(&cur).is_some_and(|s| s.nudge) {
+            let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), NOTICE_H));
+            p.rect_filled(strip, 0.0, st::SEARCH_BG);
+            p.text(Pos2::new(main.left() + st::PAD, strip.center().y), Align2::LEFT_CENTER, NUDGE, FontId::proportional(st::FONT_HINT), Color32::WHITE);
+            body.min.y += NOTICE_H;
+        }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
-            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF { st::TEXT_DIM } else { Color32::WHITE };
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == HISTORY_OFF || text == NUDGE { st::TEXT_DIM } else { Color32::WHITE };
             p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
             if !hint.is_empty() {
                 p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
+            }
+            if self.secs.get(&cur).is_some_and(|s| s.load == Load::Failed(Fail::NotLoggedIn)) {
+                let btn = Rect::from_center_size(Pos2::new(c.x, c.y + 64.0), Vec2::new(100.0, NOTICE_H - 6.0));
+                if ui.put(btn, egui::Button::new(LOGIN_BUTTON)).clicked() {
+                    self.relogin_clicked();
+                }
             }
             self.layout_line = Some(format!("[ui] layout youtube page={} status={}", cur.name(), text));
             return;
@@ -1183,6 +1440,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
+                    progress_bar(&bp, thumb, c.progress_pct);
                     let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
                     let mut ty = y + 2.0;
                     ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
@@ -1208,6 +1466,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
+                    progress_bar(&bp, thumb, c.progress_pct);
                     let mut ty = y + mt.thumb_h + st::TEXT_TOP;
                     let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                     ty += h.max(st::TITLE_LINE_H) + 3.0;
@@ -1254,10 +1513,16 @@ impl Yt {
         }
     }
 
+    /// The rectangle of the search field in the heading line of the main area `main`.
+    pub(crate) fn field_rect(main: Rect) -> Rect {
+        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
+        Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H))
+    }
+
     /// The search field in the heading line of the search page.
     fn draw_field(&mut self, ui: &mut egui::Ui, main: Rect) {
-        let w = (main.width() - 2.0 * st::PAD).clamp(80.0, st::SEARCH_MAX_W);
-        let r = Rect::from_min_size(Pos2::new(main.left() + st::PAD, main.top() + (st::HEAD_H - st::SEARCH_H) / 2.0), Vec2::new(w, st::SEARCH_H));
+        let r = Self::field_rect(main);
+        let w = r.width();
         ui.painter().rect_filled(r, st::NAV_RADIUS, st::SEARCH_BG);
         if self.editing {
             ui.painter().rect_stroke(r, st::NAV_RADIUS, Stroke::new(1.0, st::NAV_TEXT), StrokeKind::Inside);
@@ -1338,6 +1603,13 @@ mod tests {
         fn more(&self, next: &Continuation) -> Res<Page> {
             self.note(format!("more:{}", next.token));
             self.inner.more(next)
+        }
+        fn watch(&self, id: &str) -> Res<WatchData> {
+            self.watch_in(id, None)
+        }
+        fn watch_in(&self, id: &str, playlist: Option<&str>) -> Res<WatchData> {
+            self.note(format!("watch:{id}:{}", playlist.unwrap_or("-")));
+            self.inner.watch_in(id, playlist)
         }
     }
 
@@ -1464,6 +1736,127 @@ mod tests {
         assert_eq!(spy.calls().len(), 4);
     }
 
+    /// DEF-YT-SEARCH-HIDDEN: the search field has a rectangle in the window, with a width and a
+    /// height, from the narrowest window to a wide one.
+    #[test]
+    fn search_field_is_inside_the_window() {
+        for (w, h) in [(720.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let area = Rect::from_min_max(Pos2::new(0.0, 80.0), window.max);
+            let main = Rect::from_min_max(Pos2::new(area.left() + st::NAV_W, area.top()), area.max);
+            let r = Yt::field_rect(main);
+            assert!(r.width() > 0.0 && r.height() > 0.0, "{w}x{h}: {r:?}");
+            assert!(window.contains_rect(r), "{w}x{h}: {r:?}");
+        }
+    }
+
+    /// DEF-YT-SEARCH-HIDDEN: an input method (fcitx5) commits the text as `Ime::Commit`, not as
+    /// `Text`; the field takes it, so `Enter` sends the term.
+    #[test]
+    fn search_field_takes_an_ime_commit() {
+        use egui::{Event, ImeEvent, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        let frame = |y: &mut Yt, events: Vec<Event>| {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        };
+        // The first frames give the field the focus.
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Preedit { text: "ce".into(), active_range_chars: None })]);
+        frame(&mut y, vec![Event::Ime(ImeEvent::Commit("測試".into()))]);
+        assert_eq!(y.query, "測試");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
+    }
+
+    /// DEF-YT-SEARCH-IME: without an input method the keys come as `Text` events; they enter the
+    /// field too, then `Enter` sends the term.
+    #[test]
+    fn search_field_takes_text_events() {
+        use egui::{Event, RawInput};
+        let (mut y, spy) = yt(None);
+        y.open_search();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let main = Rect::from_min_max(Pos2::new(220.0, 80.0), screen.max);
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![], vec![Event::Text("a".into())], vec![Event::Text("b".into())]] {
+            let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| y.draw_field(ui, main));
+            out.textures_delta.clear();
+        }
+        assert_eq!(y.query, "ab");
+        y.submit();
+        assert_eq!(spy.calls().last().map(String::as_str), Some("search"));
+    }
+
+    /// Open the playlist `PLfake4` (3 videos) at card `i`, and let the watch page answer.
+    fn open_fake4(i: usize) -> (Yt, Arc<Spy>) {
+        let (mut y, spy) = yt(None);
+        y.show(Sec::Playlist("PLfake4".into()));
+        y.poll();
+        y.activate(i);
+        y.poll();
+        y.watch.as_mut().unwrap().poll();
+        (y, spy)
+    }
+
+    /// The end of a play (`Yt::autoplay_next`), then the page answers: the video that the page
+    /// asks to play, and whether it went on.
+    fn end_of_play(y: &mut Yt) -> Option<String> {
+        if !y.autoplay_next() {
+            return None;
+        }
+        let w = y.watch.as_mut().unwrap();
+        let id = w.take_play().map(|(id, start)| {
+            assert_eq!(start, 0);
+            id
+        });
+        w.poll();
+        id
+    }
+
+    /// REQ-YT-092 (1): from the first video, the next two follow one after the other, at once
+    /// and with no count down; the end of the third stops on its watch page.
+    #[test]
+    fn a_playlist_goes_on_to_the_next_video_until_the_last() {
+        let (mut y, spy) = open_fake4(0);
+        assert_eq!(spy.calls().last().unwrap(), "watch:vid-090:PLfake4");
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-091"));
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-092"));
+        assert_eq!(y.opened.as_deref(), Some("vid-092"));
+        assert_eq!(&spy.calls()[spy.calls().len() - 2..], ["watch:vid-091:PLfake4", "watch:vid-092:PLfake4"]);
+        // The last video ended: no new play, no new request, the watch page stays.
+        let n = spy.calls().len();
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-092");
+    }
+
+    /// REQ-YT-092 (3): from the second video (`currentIndex` 1) the third follows.
+    #[test]
+    fn a_playlist_started_at_the_second_video_plays_the_third() {
+        let (mut y, _) = open_fake4(1);
+        assert_eq!(end_of_play(&mut y).as_deref(), Some("vid-092"));
+        assert_eq!(end_of_play(&mut y), None);
+    }
+
+    /// REQ-YT-092 (4): a video from the home page, a search or the related column does not go on.
+    #[test]
+    fn a_video_outside_a_playlist_does_not_go_on() {
+        let (mut y, spy) = yt(None);
+        y.activate(0);
+        y.poll();
+        y.watch.as_mut().unwrap().poll();
+        assert!(spy.calls().last().unwrap().ends_with(":-"));
+        let n = spy.calls().len();
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
+    }
+
     /// REQ-YT-063: the search of the YouTube pages sends the `search` request and nothing else.
     #[test]
     fn search_asks_youtube_only() {
@@ -1510,6 +1903,39 @@ mod tests {
         assert_eq!(y.status(), Some((LOADING, "")));
     }
 
+    /// REQ-YT-095 (1), (3) at the page: in the anonymous mode the home has cards, the pages of
+    /// the account say 登入後可用 and the 登入 button starts the browser login.
+    #[test]
+    fn anonymous_mode_pages() {
+        let (mut y, _) = yt(Some("anon"));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        y.pick_nav(1);
+        y.poll();
+        assert_eq!(y.status(), Some((NOT_LOGGED_IN, LOGIN_HINT)));
+        assert_eq!(NOT_LOGGED_IN, "登入後可用");
+        y.pick_nav(2);
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Playlists), Some(Load::Failed(Fail::NotLoggedIn)));
+        y.relogin_clicked();
+        assert!(y.logs.iter().any(|l| l == "relogin start service=youtube"));
+    }
+
+    /// The home without a recommendation: the text, the trending cards under it, the focus in
+    /// the search field once; `Esc` comes back to the home.
+    #[test]
+    fn home_nudge_text_and_search_focus() {
+        for (state, cards) in [("nudge", false), ("nudge-cards", true)] {
+            let (mut y, _) = yt(Some(state));
+            y.poll();
+            assert_eq!(y.cur, Sec::Search, "{state}");
+            assert!(y.editing, "{state}");
+            y.key(Key::Esc);
+            assert_eq!(y.cur, Sec::Home);
+            assert_eq!(y.cards_of(&Sec::Home).is_empty(), !cards, "{state}");
+            assert_eq!(y.status(), if cards { None } else { Some((NUDGE, "")) }, "{state}");
+        }
+    }
+
     /// F5 asks a failed page again; the reply of an older request is dropped.
     #[test]
     fn retry_and_stale_replies() {
@@ -1533,16 +1959,230 @@ mod tests {
         d
     }
 
-    /// REQ-YT-065 (1) and (2) at the source: no cookie file is `NotLoggedIn` before any helper or
-    /// request; a cookie and no helper is `NotInstalled`.
+
+    /// A source that is not logged in until `logged` is set; its login file is in a temp dir.
+    struct Relog {
+        inner: FakeYt,
+        file: PathBuf,
+        logged: std::sync::atomic::AtomicBool,
+    }
+    impl YtSource for Relog {
+        fn home(&self) -> Res<Page> {
+            if self.logged.load(std::sync::atomic::Ordering::SeqCst) { self.inner.home() } else { Err(Error::NotLoggedIn) }
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn login_file(&self) -> Option<PathBuf> {
+            Some(self.file.clone())
+        }
+    }
+
+    /// REQ-YT-094 (3): a not-logged-in page does not end the program; a new cookie file
+    /// (modification time) reloads the page within 3 s. Only a temp directory is touched.
+    #[test]
+    fn login_expired_reloads_on_cookie_change() {
+        let dir = tmp("relogin");
+        let file = dir.join("cookies.txt");
+        let src = Arc::new(Relog { inner: FakeYt::load(&fixtures()).unwrap(), file: file.clone(), logged: false.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Failed(Fail::NotLoggedIn)));
+        assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        src.logged.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(&file, "SID=x\n").unwrap();
+        let t = std::time::Instant::now();
+        while y.load_of(&Sec::Home) != Some(Load::Ready) && t.elapsed() < std::time::Duration::from_secs(3) {
+            y.poll();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready), "{:?}", y.logs);
+        assert!(y.logs.iter().any(|l| l == "relogin reload service=youtube"));
+        y.poll();
+        assert!(y.logs.iter().any(|l| l == "relogin watch stopped service=youtube"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A source whose home answers `loggedOut` with cards. `refresh_ok`: the refresh result.
+    struct LoggedOut {
+        inner: FakeYt,
+        refresh_ok: bool,
+        cookie: bool,
+        homes: std::sync::atomic::AtomicUsize,
+        refreshes: std::sync::atomic::AtomicUsize,
+    }
+    impl YtSource for LoggedOut {
+        fn home(&self) -> Res<Page> {
+            self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.home().map(|mut p| {
+                p.logged_out = true;
+                p
+            })
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn login_file(&self) -> Option<PathBuf> {
+            Some(tmp("logged-out").join("cookies.txt"))
+        }
+        fn has_cookie(&self) -> bool {
+            self.cookie
+        }
+        fn refresh_login(&self) -> Res<()> {
+            self.refreshes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.refresh_ok { Ok(()) } else { Err(Error::NotLoggedIn) }
+        }
+    }
+
+    fn logged_out_yt(refresh_ok: bool) -> (Yt, Arc<LoggedOut>) {
+        logged_out_yt_with(refresh_ok, true)
+    }
+
+    fn logged_out_yt_with(refresh_ok: bool, cookie: bool) -> (Yt, Arc<LoggedOut>) {
+        let src = Arc::new(LoggedOut { inner: FakeYt::load(&fixtures()).unwrap(), refresh_ok, cookie, homes: 0.into(), refreshes: 0.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        (y, src)
+    }
+
+    /// REQ-YT-094 (decision 209): `loggedOut` and a failed refresh: the cards stay, the notice
+    /// shows, no login-expired page. The refresh runs once.
+    #[test]
+    fn logged_out_refresh_failed_shows_notice_with_cards() {
+        let (mut y, src) = logged_out_yt(false);
+        y.poll();
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert!(y.login_notice);
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        y.request(Sec::Home, false);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
+    }
+
+    /// A source whose first home is the nudge text and whose later homes have cards.
+    struct Nudge {
+        inner: FakeYt,
+        homes: std::sync::atomic::AtomicUsize,
+    }
+    impl YtSource for Nudge {
+        fn home(&self) -> Res<Page> {
+            if self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: true, nudge: true })
+            } else {
+                self.inner.home()
+            }
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn has_cookie(&self) -> bool {
+            false
+        }
+    }
+
+    /// Y-ANON Redo 3: the home is the nudge text; a play ends: the home is asked once more and
+    /// has cards. A home with cards is not asked again at the next end of a play.
+    #[test]
+    fn nudge_home_is_reloaded_once_after_a_play() {
+        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert!(y.cards_of(&Sec::Home).is_empty());
+        assert_eq!(y.cur, Sec::Search, "the focus went to the search field");
+        y.set_position(12.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(y.cards_of(&Sec::Home).len() >= 3);
+        assert_eq!(y.logs.iter().filter(|l| *l == "youtube home reload after=play").count(), 1);
+        y.set_position(30.0);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2, "a home with cards is not asked again");
+    }
+
+    /// REQ-YT-094: no cookie file is not an expired login. `loggedOut` runs no refresh and shows
+    /// no notice; with a cookie file the refresh runs once.
+    #[test]
+    fn logged_out_without_a_cookie_file_runs_no_refresh() {
+        let (mut y, src) = logged_out_yt_with(false, false);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!y.login_notice);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert!(y.logs.iter().any(|l| l == "youtube logged_out=1 refresh skip=no-cookie"), "{:?}", y.logs);
+        let (mut y, src) = logged_out_yt_with(false, true);
+        y.poll();
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(y.login_notice);
+    }
+
+    /// A good refresh: no notice, the page is asked for once more.
+    #[test]
+    fn logged_out_refresh_ok_rereads_once() {
+        let (mut y, src) = logged_out_yt(true);
+        y.poll();
+        y.poll();
+        assert!(!y.login_notice);
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(src.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+    }
+
+    /// REQ-YT-065 (1) and (2) at the source: no cookie file is the anonymous mode: the account
+    /// pages are `NotLoggedIn` before any helper or request, home and search need the helper; a
+    /// cookie and no helper is `NotInstalled`.
     #[test]
     fn real_source_states() {
         let dir = tmp("real");
         let missing_helper = dir.join("no-such-helper");
         let none = RealYt::with(dir.join("no-cookie"), missing_helper.clone());
-        assert_eq!(none.home().unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.subscriptions().unwrap_err(), Error::NotLoggedIn);
         assert_eq!(none.playlists().unwrap_err(), Error::NotLoggedIn);
-        assert_eq!(none.search("x").unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.playlist("PL1").unwrap_err(), Error::NotLoggedIn);
+        assert_eq!(none.home().unwrap_err(), Error::NotInstalled);
+        assert_eq!(none.search("x").unwrap_err(), Error::NotInstalled);
         let cookie = dir.join("cookies.txt");
         std::fs::write(&cookie, "SID=x\n").unwrap();
         let no_helper = RealYt::with(cookie.clone(), missing_helper);

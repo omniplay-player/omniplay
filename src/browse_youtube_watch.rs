@@ -17,7 +17,7 @@
 use crate::browse_home;
 use crate::browse_youtube::{badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
-use crate::youtube_catalog::{Chapter, Comment};
+use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ pub struct WatchData {
     pub related: Vec<YtCard>,
     /// The token of the first comment page. None: no comment section.
     pub comments: Option<String>,
+    /// The playlist panel (REQ-YT-092). None: the video was not opened from a playlist.
+    pub playlist: Option<PlaylistPos>,
 }
 
 /// One page of comments (REQ-YT-072).
@@ -107,6 +109,10 @@ pub struct Watch {
     rx: Receiver<Reply>,
     /// The card that was opened: title, channel, picture and length show before the answer.
     pub card: YtCard,
+    /// The playlist that the video was opened from (REQ-YT-092). None: home, search, related.
+    list: Option<String>,
+    /// Where the video is in `list`: the last answer's panel, or the one of the video before.
+    plist: Option<PlaylistPos>,
     pub info: Info,
     pub data: Option<WatchData>,
     info_rev: u64,
@@ -148,9 +154,22 @@ pub struct Watch {
     pub layout_line: Option<String>,
 }
 
+/// The second a card resumes at (REQ-YT-093). None: from 0, because the card has no position,
+/// the length is unknown, or the position is within 5 s of the end.
+pub fn resume_start(c: &YtCard) -> Option<u64> {
+    let s = c.resume_secs?;
+    (c.length_secs > 0 && s > 0 && s + 5 <= c.length_secs).then_some(s)
+}
+
 impl Watch {
     /// Open the watch page of `card`: asks for the page data at once, for no comment.
     pub fn open(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard) -> Watch {
+        Watch::open_in(source, wake, threads, card, None, None)
+    }
+
+    /// `open` of a video of the playlist `list`. `plist`: the panel of the video before, kept
+    /// until this video's own answer comes (REQ-YT-092).
+    pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>) -> Watch {
         let (tx, rx) = channel();
         let mut w = Watch {
             source,
@@ -159,6 +178,8 @@ impl Watch {
             tx,
             rx,
             card,
+            list,
+            plist,
             info: Info::Loading,
             data: None,
             info_rev: 0,
@@ -191,6 +212,10 @@ impl Watch {
             layout_line: None,
         };
         w.logs.push(format!("youtube open video={}", w.card.video_id));
+        if let Some(s) = resume_start(&w.card) {
+            w.pos = s as f64;
+            w.logs.push(format!("youtube resume start={s}"));
+        }
         w.request_info();
         w
     }
@@ -207,9 +232,9 @@ impl Watch {
         self.info_rev += 1;
         self.info = Info::Loading;
         self.logs.push("youtube watch request".into());
-        let (source, tx, wake, rev, id) = (self.source.clone(), self.tx.clone(), self.wake.clone(), self.info_rev, self.card.video_id.clone());
+        let (source, tx, wake, rev, id, list) = (self.source.clone(), self.tx.clone(), self.wake.clone(), self.info_rev, self.card.video_id.clone(), self.list.clone());
         self.run(move || {
-            let res = source.watch(&id);
+            let res = source.watch_in(&id, list.as_deref());
             let _ = tx.send(Reply::Info { rev, res });
             wake();
         });
@@ -244,6 +269,9 @@ impl Watch {
                     match res {
                         Ok(d) => {
                             self.logs.push(format!("youtube watch reply chapters={} related={} comments={}", d.chapters.len(), d.related.len(), d.comments.is_some()));
+                            if d.playlist.is_some() {
+                                self.plist = d.playlist.clone();
+                            }
                             self.data = Some(d);
                             self.info = Info::Ready;
                             self.ask_first_comments();
@@ -337,6 +365,21 @@ impl Watch {
         let s = self.pos.max(0.0) as u32;
         self.logs.push(format!("youtube play request start={s}"));
         self.play = Some((self.card.video_id.clone(), s));
+    }
+
+    /// The page of the next video of the playlist, to play at once when this one ended
+    /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
+    /// page keeps the playlist and the panel, with the index moved to the next video.
+    pub fn next_in_playlist(&self) -> Option<Watch> {
+        let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
+        let n = p.next_after(&self.card.video_id)?;
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let moved = PlaylistPos { current_index: p.current_index + 1, ..p.clone() };
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
+        w.logs.push(format!("youtube playlist next video={} index={}", w.card.video_id, p.current_index + 1));
+        w.pos = 0.0;
+        w.play_now();
+        Some(w)
     }
 
     /// A play request waits for the window.
@@ -923,12 +966,20 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {
+        open_card_in(card(id), state)
+    }
+
+    fn open_card(c: YtCard) -> (Watch, Arc<Spy>) {
+        open_card_in(c, None)
+    }
+
+    fn open_card_in(c: YtCard, state: Option<&str>) -> (Watch, Arc<Spy>) {
         let spy = Spy::new(state);
-        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, card(id));
+        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, c);
         w.poll();
         (w, spy)
     }
@@ -1033,6 +1084,20 @@ mod tests {
         assert_eq!(w.current_chapter(), Some(2));
         w.set_position(5000.0);
         assert_eq!(w.current_chapter(), Some(3));
+    }
+
+    #[test]
+    fn a_card_position_sets_the_start_and_the_end_zone_does_not() {
+        let at = |resume: Option<u64>| {
+            let c = YtCard { length_secs: 797, resume_secs: resume, ..card("vid-001") };
+            let (mut w, _) = open_card(c);
+            w.activate(Item::Player);
+            w.take_play()
+        };
+        assert_eq!(at(Some(430)), Some(("vid-001".to_string(), 430)));
+        assert_eq!(at(None), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(794)), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(792)), Some(("vid-001".to_string(), 792)));
     }
 
     #[test]
@@ -1184,7 +1249,7 @@ mod tests {
 
     #[test]
     fn the_states_of_a_failed_page() {
-        for (state, text) in [("notlogged", "尚未登入 YouTube"), ("notinstalled", "YouTube 元件沒有安裝"), ("protocol", "服務協定改變"), ("network", "無法連線 YouTube")] {
+        for (state, text) in [("notlogged", "登入後可用"), ("notinstalled", "YouTube 元件沒有安裝"), ("protocol", "服務協定改變"), ("network", "無法連線 YouTube")] {
             let (mut w, spy) = open("vid-001", Some(state));
             assert!(matches!(w.info, Info::Failed(_)), "{state}");
             let t = settle(&mut w);
@@ -1233,7 +1298,7 @@ mod tests {
             Err(Error::Network)
         }
         fn watch(&self, _: &str) -> Res<WatchData> {
-            Ok(WatchData { description: String::new(), chapters: Vec::new(), related: Vec::new(), comments: Some("t".into()) })
+            Ok(WatchData { description: String::new(), chapters: Vec::new(), related: Vec::new(), comments: Some("t".into()), playlist: None })
         }
         fn comments(&self, _: &str) -> Res<CommentsData> {
             match &self.comments {

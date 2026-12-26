@@ -4331,3 +4331,31 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    5. 目錄、詳細頁、搜尋、繼續觀看：各開 1 個任務。
 4. `handoff/CREDENTIALS.md` 已加 Apple TV 的位置。
 5. lead 的 L2、L4 判斷照 `wt/lead-build/r1024.md` 第 4 節。
+
+**決定 257：review 改用 `claude -p`（2026-12-27，使用者決定，第 1 批）**
+
+1. 第 1 批：review-1～4 改用非互動的 `claude -p`。platform 用新的 `tools/review_run.py start <PR>` 在背景起程序，不再開關 review tab。
+2. 權限：`--permission-mode dontAsk`，加允許清單（只讀與 `issue.py review`），`--disallowedTools Edit,Write,NotebookEdit,AskUserQuestion`。cwd 是主 tree。時間上限 45 分鐘。
+3. 結果：`--output-format json` 存在本機。`review_run.py` 用結束碼、JSON 與 PR 上有沒有判定，分成 PASS、FAIL、NO_VERDICT、ERROR，通知 platform。session id 記到 `handoff/closed-agents.md`，重審用 `--resume`。
+4. watchdog 改看 review 程序與鎖檔，不看 herdr tab。名額照舊 4 個。
+5. 第 2 批（py 任務的 swe、triage）：第 1 批審完 5 個 PR 都沒有 ERROR 與 NO_VERDICT 後再做，lead 另寫技術段落。
+6. 任務 TD-REVIEW-CLAUDE-P（swe，py，高優先）。全文：`wt/lead-build/claude-p-review.md`。
+
+**決定 257 補充 1：`claude -p` 用 API key（2026-12-27，使用者「要用 api key 唷」）**
+
+1. `-p` 的角色用 Anthropic API key。互動 tab 照舊用訂閱登入。
+2. key 存在 `~/.config/omniplay/claude-p/api-key`（700／600）。使用者在 kdialog 輸入，值不進對話、log、GitHub。
+3. `review_run.py` 只在起 `claude -p` 時把 key 放進那個程序的 `ANTHROPIC_API_KEY`，並拿掉 OAuth 的環境變數。
+4. 費用：每次記 `total_cost_usd`，`status` 列當日合計。上限的建議是每次 3 美元、每日 30 美元，由使用者決定，先照建議值做成可以改的設定。
+5. 全文：`wt/lead-build/claude-p-review.md` 第 4 節。
+
+**決定 257 補充 2：API key 的位置（2026-12-27，使用者）**
+
+1. key 在 `~/.config/claude-oauth/api.token`（使用者的 claude-oauth 工具，600／700）。`review_run.py` 直接讀這個檔，不另存。補充 1 第 2 點的位置作廢。
+2. 不改 `~/.claude.json`。卡在 API key 的確認時算 `ERROR`，lead 再決定。
+3. `-p` 只在本機跑。
+
+**決定 257 補充 3：`claude -p` 不設費用上限（2026-12-27，使用者「暫時不用設上限。 剛開始使用」）**
+
+1. 不加 `--max-budget-usd`，不設每日上限。
+2. 照舊記每次的 `total_cost_usd`，`status` 列當日合計。上限之後由使用者決定。

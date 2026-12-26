@@ -17,6 +17,7 @@
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
 | Apple TV | `~/.cache/omniplay/appletv-test/chrome/`（Chrome，CDP `127.0.0.1:9339`，啟動時加 `--disable-extensions`） | APPLETV-OBS 與 R-APPLETV 的 T1～T4 觀察（決定 250、254、256） | 保留到 Apple TV 的第 1 個播放任務驗收完，之後由 lead 刪除 |
 | Apple TV | `~/.config/omniplay/appletv/`（omniplay 的登入狀態）與 `~/.config/omniplay/appletv/browser/`（專用的 Chrome，沒有 CDP 埠，決定 208 的做法） | omniplay 的 Apple TV 登入與播放（決定 256） | 長期保留。登入任務合併後才建立 |
+| Anthropic API key | `~/.config/claude-oauth/api.token`（使用者的 claude-oauth 工具的 `api` profile，檔案 600，目錄 700） | `claude -p` 的角色（決定 257 補充 1）。只由 `tools/review_run.py` 在起程序時讀 | 長期保留 |
 
 新增位置時，lead 先更新這張表。目錄權限設成 700。
 
@@ -50,7 +51,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Apple TV（CDP 9339，已登入，無頭，`--mute-audio`） | qa（APPLETV-OBS4） | R-APPLETV 第 11 節的 T1～T4。`/tw`，只播 1 部正片 30 s，租約 `--service appletv`。只記欄位名稱、型別、長度與是否相同。不記 cookie、token、license、key 的值，不截圖 | 1 小時，或做完通知 lead 歸還 |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

@@ -57,7 +57,7 @@ import json, os, sys
 from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
 assert sys.argv[1:3] == ["pr", "view"], sys.argv
-print(json.dumps({"state": (d / "state").read_text(), "body": "text\n\nCloses #77", "comments": json.loads((d / "comments").read_text())}))
+print(json.dumps({"state": (d / "state").read_text(), "body": "text\n\nCloses #77", "headRefOid": "a" * 40, "comments": json.loads((d / "comments").read_text())}))
 '''
 FAKE_HERDR = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -81,7 +81,7 @@ class ReviewRun(unittest.TestCase):
         for p in (self.tree / "tools/hooks", self.home, self.fake / "bin"):
             p.mkdir(parents=True)
         shutil.copy(TOOLS / "review_run.py", self.tree / "tools")
-        for f in ("notify_roles.py", "roles.json"):
+        for f in ("notify_roles.py", "roles.json", "review_guard.py"):
             shutil.copy(TOOLS / "hooks" / f, self.tree / "tools/hooks")
         subprocess.run(["git", "init", "-q", str(self.tree)], check=True)
         for name, text in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH), ("herdr", FAKE_HERDR)):
@@ -134,7 +134,7 @@ class ReviewRun(unittest.TestCase):
     def finish(self):
         """Wait for the end of all runs; the newest JSON and the prompts sent by herdr."""
         self.until(lambda: list(self.runs.glob("slot-*.lock")) and not self.slots())
-        newest = max(self.runs.glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+        newest = max(self.runs.glob("[0-9]*.json"), key=lambda p: p.stat().st_mtime_ns)
         return json.loads(newest.read_text(encoding="utf-8")), self.prompts()
 
     def prompts(self):
@@ -203,14 +203,21 @@ class ReviewRun(unittest.TestCase):
         self.assertTrue(a[1].startswith("請執行 issue #77 的審查"))
         self.assertIn("python3 tools/issue.py review 5 PASS|FAIL --body-file - <<'EOF'", a[1])
         opt = dict(zip(a[2::2], a[3::2]))
+        self.assertEqual(opt["--model"], "opus")
         self.assertEqual(opt["--output-format"], "json")
         self.assertEqual(opt["--permission-mode"], "dontAsk")
         self.assertEqual(opt["--setting-sources"], "project")
         self.assertEqual(opt["--disallowedTools"], "Edit,Write,NotebookEdit,AskUserQuestion")
         self.assertEqual(opt["--allowedTools"].split(","), [
             "Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)", "Bash(gh issue view:*)",
-            "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(rg:*)", "Bash(python3 tools/rereview.py:*)",
+            "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(python3 tools/rereview.py:*)",
             "Bash(python3 tools/issue.py review:*)"])
+        hook, = json.loads(Path(opt["--settings"]).read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertNotIn("matcher", hook)
+        for path, deny in ((self.key, True), (self.tree / "tools/review_run.py", False)):
+            r = subprocess.run(hook["hooks"][0]["command"], shell=True, capture_output=True, encoding="utf-8",
+                               input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(path)}, "cwd": str(self.tree)}))
+            self.assertEqual((r.returncode, "deny" in r.stdout), (0, deny), r.stderr)
         self.assertEqual(Path(c["cwd"]), self.tree)
         self.assertTrue(c["key_ok"])
         self.assertFalse(c["oauth"])
@@ -248,11 +255,29 @@ class ReviewRun(unittest.TestCase):
         self.assertIn("stderr [redacted]", text)
         self.assertFalse(KEY in text, "the key was written")  # no assertNotIn: it would print the text
 
+    def test_every_allowed_bash_prefix_is_in_the_guard(self):
+        sys.path[:0] = [str(TOOLS), str(TOOLS / "hooks")]
+        import review_guard
+        import review_run
+        self.assertEqual({p[5:-3] for p in review_run.ALLOWED if p.startswith("Bash(")},
+                         {*review_guard.PREFIXES, "python3 tools/issue.py review"})
+
+    def test_pr_head_is_fetched_without_a_ref(self):
+        git = ["git", "-C", str(self.tree)]
+        subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run([*git, "update-ref", "refs/pull/5/head", "HEAD"], check=True)
+        subprocess.run([*git, "remote", "add", "origin", str(self.tree)], check=True)
+        refs = subprocess.run([*git, "for-each-ref"], capture_output=True).stdout
+        self.assertEqual(self.start().stderr, "")
+        self.finish()
+        self.assertIn(f"git diff origin/main...{HEAD} -- <檔>", self.claude()["argv"][1])
+        self.assertEqual(subprocess.run([*git, "for-each-ref"], capture_output=True).stdout, refs)
+
     def test_brief(self):
-        (self.d / "r5.md").write_text("x", encoding="utf-8")
+        (self.d / "r5.md").write_text("第 1 點 {x}", encoding="utf-8")
         self.start(5, "--brief", "r5.md")
         self.finish()
-        self.assertIn(str(self.d / "r5.md"), self.claude()["argv"][1])
+        self.assertIn("第 1 點 {x}", self.claude()["argv"][1])
         self.start(5, "--brief", "missing.md", code=1)
 
     def test_closed_pr(self):

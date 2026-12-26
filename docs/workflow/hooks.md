@@ -34,11 +34,23 @@ Windows 上 `display_guard.py` 的差別：
 | hook 或情況 | `-p` 下的行為 |
 |---|---|
 | `display_guard.py`、`rm_guard.py` | 照常執行 |
+| `review_guard.py` | 只有審查用。`review_run.py` 用 `--settings` 載入，不在 `.claude/settings.json` |
 | `stop_guard.py` | 照常執行。提示由「請執行 issue #N」開始，沒有用 `tools/issue.py` 回報時擋下 1 次 |
 | `ask_guard.py` | 用不到。`AskUserQuestion` 在 `--disallowedTools` |
 | 停在權限提示（`notify.py`） | 不會發生。`--permission-mode dontAsk` 直接拒絕清單以外的工具。`review_run.py` 讀 JSON 的 `permission_denials`，在通知寫出被拒的工具名稱 |
 | 審查結束、沒有判定、出錯 | `review_run.py` 判斷結果並通知 platform |
 | 審查的背景程序當掉或太久 | `patrol.py` 通知 platform |
+
+`review_guard.py` 的規則。repo 是公開的，PR 的內容可能夾帶給審查者的指示：
+
+- `Read`、`Grep`、`Glob`：解析 `..` 與 symlink 後，路徑不在主 tree 之內就拒絕。
+- `Bash`：只放行審查清單的指令。
+  - 拒絕重新導向、管線、`;`、`&`、反引號、`$`、反斜線、大括號與換行。
+  - 拒絕 `--output`、`--pre`、`--ext-diff`、`--textconv`、`--no-index` 與它們的縮寫，以及 `-c`。
+  - 拒絕主 tree 以外的路徑，以及 `gh` 參數裡的 `env`（`--jq` 可以印出環境變數）。
+- heredoc 只放行 `python3 tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。
+- 檢查失敗時拒絕。拒絕的原因不寫路徑。
+- 允許清單加新的 Bash 指令時，`review_run.py` 的 `ALLOWED` 與 `review_guard.py` 的 `PREFIXES` 要一起改。
 
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 

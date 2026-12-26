@@ -74,8 +74,14 @@ FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
+prs = json.loads((d / "prs").read_text())  # {number: [state, merge commit]}
+if sys.argv[1:3] == ["pr", "view"]:
+    state, commit = prs[sys.argv[3]]
+    print(json.dumps({"state": state, "mergeCommit": commit and {"oid": commit}}))
+    sys.exit()
 assert sys.argv[1:3] == ["issue", "view"], sys.argv
-print(json.dumps({"title": (d / "title").read_text(), "comments": json.loads((d / "comments").read_text())}))
+print(json.dumps({"title": (d / "title").read_text(), "comments": json.loads((d / "comments").read_text()),
+                  "closedByPullRequestsReferences": [{"number": int(n)} for n in prs]}))
 '''
 FAKE_HERDR = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -96,7 +102,7 @@ if [ "$1" = yt-play ]; then
     echo "shown=480"
     exit "$(cat "$FAKE_DIR/play-exit")"
 fi
-echo "omniplay 1.2.3 (abc1234)"
+echo "omniplay 1.2.3 ($(cat "$FAKE_DIR/commit"))"
 """
 
 
@@ -127,6 +133,8 @@ class QaRun(unittest.TestCase):
         self.git("config", "user.email", "t@example.com")
         self.git("add", "tools")
         self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.put(commit=self.base[:8], prs=json.dumps({"5": ["MERGED", self.base]}))
         self.put(mode="PASS", title="[TD-X] x", comments="[]", report="# TD-X 驗收\n\n**qa-p：** PASS\n", status=self.status("199.49"), **{"status-exit": "0", "play-exit": "0"})
         self.runs = self.home / ".cache/omniplay/qa-runs"
         drop = ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY", "GH_CONFIG_DIR", "NF_HEADLESS")
@@ -249,6 +257,34 @@ class QaRun(unittest.TestCase):
                 self.assertFalse((self.d / "usage").exists(), "a usage row without a run")
                 time.sleep(1.1)
 
+    def no_claude(self, why):
+        res, text = self.result()
+        self.assertEqual(res, "NO_VERDICT")
+        self.assertIn("執行檔太舊", text)
+        self.assertIn(why, text)
+        self.assertFalse((self.fake / "order").exists(), "claude or the display was started")
+        self.assertFalse((self.d / "usage").exists(), "a usage row without a run")
+        time.sleep(1.1)  # the run directory is named after the second
+
+    def test_old_player_does_not_start_claude(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "merged")
+        merged = self.git("rev-parse", "HEAD")
+        self.put(prs=json.dumps({"5": ["MERGED", self.base], "6": ["MERGED", merged]}))
+        self.no_claude("PR #6")
+        self.put(commit="0" * 8)
+        self.no_claude("PR #5")
+        self.put(commit="unknown")
+        self.no_claude("--version")
+        self.git("commit", "-q", "--allow-empty", "-m", "later")
+        self.put(commit=self.git("rev-parse", "--short=8", "HEAD"))
+        self.assertEqual(self.result()[0], "PASS")
+
+    def test_no_merged_pr_does_not_start_claude(self):
+        for prs in ({}, {"5": ["OPEN", None], "6": ["CLOSED", None]}):
+            with self.subTest(prs):
+                self.put(prs=json.dumps(prs))
+                self.no_claude("找不到 issue #77 合併的 PR")
+
     # ---- command and environment ----
 
     def test_command(self):
@@ -256,7 +292,8 @@ class QaRun(unittest.TestCase):
         a = self.claude()["argv"]
         self.assertEqual(a[0], "-p")
         self.assertTrue(a[1].startswith("請執行 issue #77 的合併後實測（TD-X）"))
-        self.assertIn("omniplay 1.2.3 (abc1234)", a[1])
+        self.assertIn(f"omniplay 1.2.3 ({self.base[:8]})", a[1])
+        self.assertNotIn("不留言", a[1])
         self.assertIn(f"python3 tools/issue.py comment 77 --role qa --body-file {self.run_dir}/work/report.md", a[1])
         opt = dict(zip(a[2::2], a[3::2]))
         self.assertEqual((opt["--model"], opt["--output-format"], opt["--permission-mode"], opt["--setting-sources"]),
@@ -280,8 +317,14 @@ class QaRun(unittest.TestCase):
                           "XDG_CACHE_HOME": f"{home}/.cache", "XDG_STATE_HOME": f"{home}/.local/state"})
         self.assertEqual((env["QA_GUARD_ISSUE"], env["NF_HEADLESS"], env["GH_CONFIG_DIR"], env["OTHER_VAR"]),
                          ("77", "nftest-qa", f"{self.home}/.config/gh", "kept"))
-        self.assertFalse({"OMNIPLAY_YT_ABR", "NFVIEW_UI_LAYOUT", "NF_HEADLESS_X11"} & set(env))
+        self.assertFalse({"OMNIPLAY_YT_ABR", "NF_HEADLESS_X11"} & set(env))
         self.assertEqual((self.fake / "player-home").read_text(encoding="utf-8").strip(), str(home))
+
+    def test_only_the_listed_test_variables_stay(self):
+        self.result(NFPLAY_MAX_HEIGHT="720", OMNIPLAY_FOO="1", OMNIPLAY_NO_AUDIO="1")
+        env = self.claude()["env"]
+        self.assertEqual({k: v for k, v in env.items() if k.startswith(("NFPLAY_", "NFVIEW_", "OMNIPLAY_"))},
+                         {"OMNIPLAY_NO_AUDIO": "1", "NFVIEW_UI_LAYOUT": "1"})
 
     def test_the_hook_accepts_the_environment_of_claude(self):
         self.result()
@@ -322,7 +365,7 @@ class QaRun(unittest.TestCase):
         # A socket path has at most 107 bytes: bind with a relative one.
         kwin = self.fake / "bin/dbus-run-session"
         kwin.write_text(kwin.read_text(encoding="utf-8").replace("s = socket", "os.chdir(os.environ['XDG_RUNTIME_DIR'])\ns = socket"), encoding="utf-8")
-        (self.tree / "target/release/omniplay").write_text(names % "player-names" + "print('omniplay 1.2.3 (abc1234)')\n", encoding="utf-8")
+        (self.tree / "target/release/omniplay").write_text(names % "player-names" + f"print('omniplay 1.2.3 ({self.base[:8]})')\n", encoding="utf-8")
         res, _ = self.result("headless", XDG_RUNTIME_DIR=str(run), CLAUDE_CODE_OAUTH_TOKEN="fake")
         self.assertEqual(res, "NO_VERDICT")
         self.assertIn("ANTHROPIC_API_KEY", (self.fake / "claude-names").read_text(encoding="utf-8").split())
@@ -497,7 +540,7 @@ class QaRun(unittest.TestCase):
         text = self.release()
         self.assertEqual(len(re.findall(r"^PASS sha256 ", text, re.M)), 4)
         for line in ("PASS SHA256SUMS 剛好是 4 個檔", "PASS Arch 版 install.sh 裝到暫時的 HOME，結束碼 0", "PASS Arch 版 ldd omniplay-ytbg，結束碼 0，not found 0 個",
-                     "PASS Arch 版 --version：omniplay 1.2.3 (abc1234)", "未執行（要容器）"):
+                     f"PASS Arch 版 --version：omniplay 1.2.3 ({self.base[:8]})", "未執行（要容器）"):
             self.assertIn(line, text)
         self.assertEqual((self.fake / "player-home").read_text(encoding="utf-8").strip(), f"{self.run_dir}/work/release/home")
         self.assertFalse((self.home / ".local/bin").exists())

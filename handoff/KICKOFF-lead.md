@@ -3935,3 +3935,12 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 3. VP9：開 Y-ADS-AD-FORMAT（需 lead，cargo）。用正片的規則，從廣告的 `adaptiveFormats` 選影片格式，放進廣告請求的 f17。任務內容：`wt/lead-build/y-ads-ad-format.md`。
 4. `ad2 not listed`：log 是 `slotType=SLOT_TYPE_IN_PLAYER`、`triggerEvent=SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED`。這是廣告 1 開始時顯示的介面（徽章、剩餘時間、按鈕），不是另一則廣告。照現在的做法不列入，不另做。
 5. #932 由 pm 判 Redo。Redo 的內容是上面第 2、3 點。#869 照舊 `merge:hold`，條件改成 Y-ADS-AD-FORMAT 與 OBS11 後的修正都驗收 PASS，以及 TD-ADS-BREAK-KEYS 合併。出版不等。
+
+**決定 234：`ad_break` 照網頁送，拿掉片頭的位置 0 請求（2026-12-26，Y-ADS-OBS11 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS11.md`。網頁不為片頭送 `ad_break`，只為片中位置送。內文用 `getAdBreakUrl` 的 `token` 當 `params`，沒有 `videoId`。
+2. 取代決定 231 第 3 點的片頭部分：片頭只有預測、`playerVars` 沒有片頭廣告時，直接播正片，不送 `ad_break`。網頁的做法相同，所以不算跳過廣告。
+3. `ad_break` 的內文只送 omniplay 有真實值的鍵：`context`、`params`、`breakIndex`、`breakPositionMs`、`clientPlaybackNonce`、`currentMediaTimeMs`、`getAdBreakContext.isSabr`、`signatureTimestamp`。瀏覽器環境的鍵（`adSignalsInfoString`、畫面大小）不填假值（決定 56）。
+4. 任務 Y-ADS-BREAK-PARAMS（#932 Redo 第 1 件）：`wt/lead-build/y-ads-break-params.md`。從 `origin/Y-ADS-AD-FORMAT` 開工，PR 加 `merge:hold` 等 #937。
+5. 還是回 HTTP 500 時，lead 安排觀察 `context.client` 的鍵，和 omniplay 比較。
+6. #869 照舊 `merge:hold`。出版不等。

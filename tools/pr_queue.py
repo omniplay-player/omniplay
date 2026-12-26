@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
@@ -28,7 +28,7 @@ PLATFORM_PANE = "w1A:pC"
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})")
 # Table of docs/process/autoflow.md section 4 point 4. Under src/ the file name may sit at any depth.
-# The table row "new dependency" needs the content of Cargo.toml: see adds_dependency().
+# The table row "new dependency or source" needs the content of the DEP_FILE files: see adds_dependency().
 HIGH_RISK = re.compile(
     r"^(src/(?:.*/)?[^/]*(auth|login|cdm|license|msl|drm|decrypt)[^/]*"
     r"|src/platform/windows/(mfplay|mfcontent|mfnetflix)\.rs"
@@ -39,7 +39,10 @@ HIGH_RISK = re.compile(
     r"|tools/hooks/.*"
     r"|tools/(issue|review_run|patrol|release|agent_[^/]*)\.py"
     r"|\.github/workflows/.*)$", re.I)
+DEP_FILE = re.compile(r"(^|/)(Cargo\.toml|Cargo\.lock|\.cargo/config(\.toml)?)$")
 DEP_TABLES = ("dependencies", "build-dependencies", "dev-dependencies")
+SOURCE_KEYS = ("git", "path", "registry", "branch", "rev", "tag")
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 CI_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 FIELDS = "number,title,isDraft,mergeable,headRefOid,baseRefName,labels,body,files,statusCheckRollup,comments"
 
@@ -125,31 +128,73 @@ def urgent_issues():
     return out
 
 
-def dependencies(text):
-    """Package names in the dependency tables of a Cargo.toml, the [target.*] ones included."""
-    doc = tomllib.loads(text)
-    return {spec.get("package", name) if isinstance(spec, dict) else name
-            for table in (doc, *doc.get("target", {}).values())
+def dependencies(doc):
+    """{(package, source)} of the dependency tables of a parsed Cargo.toml, the [target.*] and [workspace] ones included.
+    source holds the SOURCE_KEYS of the entry; it is empty for crates.io. The version is not part of it."""
+    return {(spec.get("package", name), tuple((k, spec[k]) for k in SOURCE_KEYS if k in spec))
+            for table in (doc, doc.get("workspace", {}), *doc.get("target", {}).values())
             for key in DEP_TABLES
-            for name, spec in table.get(key, {}).items()}
+            for name, spec in ((n, s if isinstance(s, dict) else {}) for n, s in table.get(key, {}).items())}
+
+
+def member_names(pr, lock_path, read_head):
+    """Package names of the workspace that owns this Cargo.lock: its own package, and the members whose Cargo.toml
+    is in the PR. A member that is new in the lock but not in the PR is not found, so lead looks at it."""
+    root = PurePosixPath(lock_path).parent
+    doc = read_head(str(root / "Cargo.toml"))
+    names = {doc.get("package", {}).get("name")}
+    globs = [root / g for g in doc.get("workspace", {}).get("members", [])]
+    for f in (PurePosixPath(f["path"]) for f in pr["files"]):
+        if f.name == "Cargo.toml" and any(len(f.parent.parts) == len(g.parts) and f.parent.match(str(g)) for g in globs):
+            names.add(read_head(str(f)).get("package", {}).get("name"))
+    return names
 
 
 def adds_dependency(pr, path):
-    """True when the head's Cargo.toml names a package that the base's does not.
+    """True when the PR adds a package or changes where a package comes from. path matches DEP_FILE:
+    - Cargo.toml: a new package, a new source of a known package, or a change of [patch] or [replace].
+    - Cargo.lock: a new package that is not from crates.io and is not a workspace member.
+    - .cargo/config.toml: a change of [patch], [source] or [registries].
+    A new version from the same source is not a new dependency.
     True also when a file cannot be read (e.g. a new Cargo.toml), so that lead looks at it."""
-    def names(ref):
-        return dependencies(gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/{path}?ref={ref}"))
+    def read(ref, path=path):
+        return tomllib.loads(gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/{path}?ref={ref}"))
+
+    def read_or_none(ref):
+        try:
+            return read(ref)
+        except RuntimeError as e:
+            if "HTTP 404" in str(e):
+                return None
+            raise
+
+    def changed(head, base, tables):
+        return any(head.get(t) != base.get(t) for t in tables)
+
     try:
-        return bool(names(pr["headRefOid"]) - names(pr.get("baseRefName") or "main"))
-    except (RuntimeError, tomllib.TOMLDecodeError) as e:
-        print(f"pr_queue: PR #{pr['number']} {path} not read, taken as high risk: {e}", file=sys.stderr)
+        head_ref, base_ref = pr["headRefOid"], pr.get("baseRefName") or "main"
+        name = path.rsplit("/", 1)[-1]
+        if name == "Cargo.toml":
+            head, base = read(head_ref), read(base_ref)
+            return bool(dependencies(head) - dependencies(base)) or changed(head, base, ("patch", "replace"))
+        if name == "Cargo.lock":
+            head, base = ({(p["name"], p.get("source")) for p in read(ref).get("package", [])} for ref in (head_ref, base_ref))
+            new = {(n, src) for n, src in head - base if src != CRATES_IO}
+            return any(src for _, src in new) or (
+                bool(new) and not {n for n, _ in new} <= member_names(pr, path, lambda p: read(head_ref, p)))
+        head, base = read_or_none(head_ref), read_or_none(base_ref)     # a new or deleted config is normal
+        if head is None and base is None:
+            raise RuntimeError("not in head or base")
+        return changed(head or {}, base or {}, ("patch", "source", "registries"))
+    except (RuntimeError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError) as e:
+        print(f"pr_queue: PR #{pr['number']} {path} not read, taken as high risk: {e!r}", file=sys.stderr)
         return True
 
 
 def is_high_risk(pr):
     paths = [f["path"] for f in pr.get("files") or []]
     return (any(HIGH_RISK.match(p) for p in paths)
-            or any(adds_dependency(pr, p) for p in paths if p.rsplit("/", 1)[-1] == "Cargo.toml"))
+            or any(adds_dependency(pr, p) for p in paths if DEP_FILE.search(p)))
 
 
 def waiting(prs, urgent=frozenset(), lead_dir=None):

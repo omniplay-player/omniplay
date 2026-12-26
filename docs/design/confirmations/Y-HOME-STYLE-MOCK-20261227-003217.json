@@ -1,0 +1,79 @@
+{
+  "project": "netflix-home-style",
+  "mockup": "Y-HOME-STYLE-MOCK",
+  "from": "designer",
+  "page": "/p/netflix-home-style/Y-HOME-STYLE-MOCK.html",
+  "title": "Y-HOME-STYLE-MOCK YouTube 首頁示意稿（5 版）",
+  "items": [
+    {
+      "key": "version",
+      "label": "1. 版本",
+      "type": "single",
+      "selected": [
+        {
+          "value": "V3",
+          "label": "3 左圖右文"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "mix_layout",
+      "label": "混用：卡片的排法",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_chips",
+      "label": "混用：標籤列的位置與交界",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_nav",
+      "label": "混用：首頁、訂閱、播放清單的位置",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "mix_text",
+      "label": "混用：文字的大小與行數",
+      "type": "single",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "avatar",
+      "label": "2. 回應有頭像欄位時",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "畫頭像（建議）"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "other",
+      "label": "3. 備註（選填）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    }
+  ],
+  "submittedAt": "2026-12-26T16:32:17.931Z",
+  "notified": [
+    {
+      "name": "designer",
+      "ok": true
+    },
+    {
+      "name": "lead",
+      "ok": true
+    }
+  ]
+}

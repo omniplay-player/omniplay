@@ -640,6 +640,10 @@ fn usable_keys() {
     with_algorithm.splice(32..32, [0x08, 1]);
     assert_eq!(pssh_key_id(&with_algorithm), Some(&[7; 16][..]));
     assert_eq!(pssh_key_id(&pssh(7)[..40]), None);
+    // Long enough, but the first field is another one (tag 0x1a).
+    let mut other_form = pssh(7);
+    other_form[32] = 0x1a;
+    assert_eq!(pssh_key_id(&other_form), None);
     let key = |pssh| LicenseKey { uri: String::new(), pssh };
     let got = |n: u8, st| (vec![n; 16], st);
     let two = [key(pssh(3)), key(pssh(7))];
@@ -647,8 +651,12 @@ fn usable_keys() {
     // 2 usable keys, but not the one of the audio.
     assert!(!all_usable(&two, &[got(3, 0), got(9, 0), got(7, 2)]));
     // A key without a known id: the number of usable keys decides.
-    let unknown = [key(pssh(3)), key(Vec::new())];
-    assert!(all_usable(&unknown, &[got(3, 0), got(9, 0)]) && !all_usable(&unknown, &[got(3, 0)]));
+    for form in [Vec::new(), other_form] {
+        let unknown = [key(pssh(3)), key(form)];
+        assert!(all_usable(&unknown, &[got(3, 0), got(9, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0), got(9, 2)]));
+    }
 }
 
 /// REQ-ATV-023 (5), 027 (2): HTTP 200 with `status` -1002 for the audio key.

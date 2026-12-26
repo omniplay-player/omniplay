@@ -483,6 +483,8 @@ pub struct Player {
     pub(crate) speeds: &'static [f64],
     /// The new speed shown in the middle of the video, and since when (`player_keys`).
     pub(crate) speed_note: Option<(f64, Instant)>,
+    /// The seek hint (UX-SEEK-FEEDBACK).
+    seekfx: crate::player_seekfx::SeekFx,
     /// Direction of the last frame step (`player_keys`).
     pub(crate) step_dir: bool,
     /// `take_video_step`.
@@ -638,6 +640,7 @@ impl Player {
             windowed: false,
             speeds: &crate::atempo::SPEEDS,
             speed_note: None,
+            seekfx: Default::default(),
             step_dir: true,
             video_step: None,
             closed: None,
@@ -1167,13 +1170,15 @@ impl Player {
             eprintln!("[ui] t={:.3} seek blocked via={via} reason=ad", self.secs(Instant::now()));
             return;
         }
-        let from = self.view.position().unwrap_or(0.0);
+        let before = self.view.position();
+        let from = before.unwrap_or(0.0);
         self.view.seek(t);
         self.seeks += 1;
         self.kick = true;
         let now = Instant::now();
         self.seek_frame = Some(now);
         self.seek_cue = self.sel.is_some().then_some(now);
+        self.seekfx.seeked(via, t, before, self.view.position(), now);
         let target = self.view.position().unwrap_or(t);
         eprintln!("[ui] t={:.3} seek via={via} target={target:.3} from={from:.3}", self.secs(Instant::now()));
     }
@@ -2247,6 +2252,8 @@ impl Player {
             None
         };
         self.log_layout(bar, rects.as_deref(), sub_area);
+        // After the bar, so a press of its 10 s buttons shows in this frame.
+        let seekfx = self.seekfx.draw(ui, area, now, self.layout_log);
         self.draw_next(area);
         self.draw_skip(area);
         self.context_frame(&video_resp, area, &controls, now);
@@ -2286,7 +2293,7 @@ impl Player {
         if let Some(d) = self.report.as_ref().and_then(PlayReport::wake_in) {
             wait = wait.min(d);
         }
-        if let Some(d) = speed_note {
+        for d in [speed_note, seekfx].into_iter().flatten() {
             wait = wait.min(d);
         }
         if let Some(d) = self.next_wake() {
@@ -3456,6 +3463,8 @@ pub(crate) mod tests {
         /// A focused text field next to the player.
         text: Option<String>,
         state: PlayerState,
+        /// Size when not in fullscreen.
+        size: Vec2,
     }
 
     const WIN: Vec2 = Vec2::new(1000.0, 700.0);
@@ -3486,13 +3495,13 @@ pub(crate) mod tests {
             if youtube {
                 p.set_windowed();
             }
-            let mut w = Win { ctx, p, fullscreen: false, maximized: false, moves: 0, t: 0.0, text: None, state: PlayerState::Running };
+            let mut w = Win { ctx, p, fullscreen: false, maximized: false, moves: 0, t: 0.0, text: None, state: PlayerState::Running, size: WIN };
             w.frame(vec![Event::PointerMoved(Pos2::new(500.0, 300.0))]);
             w
         }
 
         fn size(&self) -> Vec2 {
-            if self.fullscreen { Vec2::new(1920.0, 1080.0) } else { WIN }
+            if self.fullscreen { Vec2::new(1920.0, 1080.0) } else { self.size }
         }
 
         fn frame(&mut self, events: Vec<Event>) {
@@ -3601,6 +3610,81 @@ pub(crate) mod tests {
             }
             assert!(w.p.view.is_paused() && w.playing());
         }
+    }
+
+    /// UX-SEEK-FEEDBACK, in the 800×513 window of `docs/qa/UX-SEEK-OBS.md`: the hint of the keys
+    /// and the bar buttons, paused, with and without the control bar (REQ-UX-103, 105).
+    #[test]
+    fn seek_hint_of_keys_and_buttons() {
+        for youtube in [true, false] {
+            let mut w = Win::new(youtube);
+            w.size = Vec2::new(800.0, 513.0);
+            w.paused_at(20.0);
+            w.key(Key::ArrowRight);
+            assert_eq!(w.p.seekfx.line(), "[ui] seekfx rect=680,227,60x60 text=+10 秒");
+            assert!(w.p.view.is_paused() && (w.pos() - 30.0).abs() < 1e-6);
+            w.key(Key::ArrowLeft);
+            assert_eq!(w.p.seekfx.line(), "[ui] seekfx rect=60,227,60x60 text=−10 秒");
+            for name in ["fwd10", "back10"] {
+                w.p.seekfx.age(2000);
+                w.frame(Vec::new());
+                assert_eq!(w.p.seekfx.shown(), None, "gone");
+                w.click(w.control(name));
+                assert_eq!(w.p.seekfx.shown(), Some(if name == "fwd10" { "+10 秒" } else { "−10 秒" }));
+            }
+            // Playing, the mouse still for long: the bar is hidden. A key shows it again, so the
+            // second press has the bar.
+            w.p.view.pause(false);
+            w.p.seekfx.age(2000);
+            w.p.last_move = Instant::now() - Duration::from_secs(60);
+            w.frame(Vec::new());
+            assert!(!w.p.bar_shown);
+            w.p.seek_to(w.pos() + 10.0, "right");
+            w.p.last_move = Instant::now() - Duration::from_secs(60);
+            w.frame(Vec::new());
+            assert!(!w.p.bar_shown);
+            let hidden = w.p.seekfx.line().to_string();
+            assert!(hidden.contains("rect=680,227,60x60"), "{hidden}");
+            w.p.seekfx.age(2000);
+            w.frame(Vec::new());
+            w.key(Key::L);
+            assert!(w.p.bar_shown);
+            assert_eq!(w.p.seekfx.line(), hidden);
+        }
+    }
+
+    /// REQ-UX-105 (2) to (4): the jumps, and no hint for a drag of the progress bar and in an ad.
+    #[test]
+    fn seek_hint_of_jumps_drag_and_ad() {
+        let mut w = Win::new(true);
+        for (from, key, want) in [(20.0, Key::Num5, "+30 秒"), (80.0, Key::Home, "−1:20"), (50.0, Key::Home, "−50 秒")] {
+            w.paused_at(from);
+            w.key(key);
+            assert_eq!(w.p.seekfx.shown(), Some(want));
+        }
+        w.p.seekfx.age(2000);
+        w.frame(Vec::new());
+
+        w.paused_at(20.0);
+        let from = w.control("track");
+        let b = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let to = from + Vec2::new(100.0, 0.0);
+        w.frame(vec![Event::PointerMoved(from)]);
+        w.frame(vec![b(from, true)]);
+        w.frame(vec![Event::PointerMoved(to)]);
+        assert!(w.p.drag.is_some() && w.p.seekfx.shown().is_none());
+        w.frame(vec![b(to, false)]);
+        assert!(w.pos() > 50.0 && w.p.seekfx.shown().is_none(), "{}", w.pos());
+
+        w.p.set_ad_stage(1, 1);
+        w.paused_at(20.0);
+        for k in [Key::ArrowRight, Key::L, Key::Num5] {
+            w.key(k);
+            assert!((w.pos() - 20.0).abs() < 1e-6 && w.p.seekfx.shown().is_none(), "{k:?}");
+        }
+        w.p.seek_to(50.0, "timestamp");
+        w.frame(Vec::new());
+        assert!(w.p.seekfx.shown().is_none());
     }
 
     /// REQ-PLAY-072 (4): with a menu open, and with the focus in a text field, no key seeks,

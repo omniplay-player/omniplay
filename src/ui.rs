@@ -748,6 +748,13 @@ impl Player {
         self.view.error().or_else(|| self.view.net_error()).map(|m| ad_error_text(&m))
     }
 
+    /// The user skipped this ad while it was paused: the video starts paused
+    /// (`docs/design/Y-ADS-PLAY.md`). An ad that ended was not paused. The player pauses the video
+    /// itself at a mid-roll break: that does not count.
+    pub(crate) fn skipped_paused(&self) -> bool {
+        self.ad_stage.is_some() && self.stage_done && self.view.is_paused()
+    }
+
     /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
     pub fn end_ad_stage(&mut self, via: &str) {
         if self.ad_stage.is_some() && !self.stage_done {
@@ -2456,6 +2463,8 @@ struct Retrying {
     /// The start that runs is the reopen: the subtitle choice to carry (audio: the same track
     /// index, set in the start work).
     reopen_start: Option<crate::player_next::NextTracks>,
+    /// The next stage starts paused (`Player::skipped_paused`).
+    start_paused: bool,
 }
 
 /// Open the playback window of `first` (its start began at `since`) and run until it closes.
@@ -2512,6 +2521,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
                 ctx: cc.egui_ctx.clone(),
                 reopened: false,
                 reopen_start: None,
+                start_paused: false,
             }))
         }),
     );
@@ -2549,6 +2559,7 @@ impl Retrying {
         let Some(next) = self.r.next_stage.clone() else { return };
         let Stage::Playing(mut p, engine) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
         let script = p.take_script();
+        self.start_paused = p.skipped_paused();
         drop(p);
         (self.r.set_stopper)(None);
         self.join_pending();
@@ -2676,6 +2687,9 @@ impl Retrying {
                     p.set_stage_over(o);
                 }
                 p.report = st.report;
+                if std::mem::take(&mut self.start_paused) {
+                    p.view.pause(true);
+                }
                 self.stage = Stage::Playing(Box::new(p), st.engine);
             }
             (Ok(st), None) => {
@@ -3677,6 +3691,25 @@ pub(crate) mod tests {
             assert_eq!((w.state, run.phase()), (PlayerState::Running, Phase::Ad), "net={net}");
             assert_eq!(w.p.ad_error(), Some(crate::youtube_ads::AD_FAILED_MSG), "net={net}: the error stays for the caller");
         }
+    }
+
+    /// `docs/design/Y-ADS-PLAY.md` section 4, point 5: a skip while the ad is paused starts the video
+    /// paused, a skip while it plays does not. The pause of the player at a mid-roll break is not the user's.
+    #[test]
+    fn a_skip_keeps_the_pause() {
+        for paused in [true, false] {
+            let (mut w, _, _) = ad_past_its_skip_time();
+            if paused {
+                w.key(Key::K);
+            }
+            assert!(!w.p.skipped_paused(), "the ad is not over");
+            w.key(Key::Enter);
+            assert_eq!((w.state, w.p.skipped_paused()), (PlayerState::NextStage, paused));
+        }
+        let mut w = Win::new(true);
+        w.p.set_stage_over(Arc::new(AtomicBool::new(true)));
+        w.frame(Vec::new());
+        assert!(w.state == PlayerState::NextStage && w.p.view.is_paused() && !w.p.skipped_paused());
     }
 
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,

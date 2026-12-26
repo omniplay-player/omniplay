@@ -30,4 +30,5 @@ PROPERTIES
     FailureStops
     BreakHolds
     ForecastPlaysOn
+    NoLateStartAsk
     VideoStarts

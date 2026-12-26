@@ -3,8 +3,8 @@
 - 規格：`docs/formal/ads.tla`。
 - 模型設定：`docs/formal/ads.cfg`。它用修正後的 2 個行為。CI 執行它。
 - main 現在的行為：`docs/formal/ads-current.cfg.txt`。預期違反 REQ-FML-030 與 033，CI 不執行它。
-- 需求：`docs/requirements/formal.md` 的 REQ-FML-001～006、REQ-FML-030～036。REQ-FML-033 只含 (a)，034 用 5fa9af77 的文字。
-- 決定：lead 決定 225。建模的範圍見 `wt/lead-build/lead-formal-ads.md`。
+- 需求：`docs/requirements/formal.md` 的 REQ-FML-001～006、REQ-FML-030～036。REQ-FML-033 只含 (a)，034 含 (a)～(d)（aab5d4e0 的文字）。
+- 決定：lead 決定 225、240。建模的範圍見 `wt/lead-build/lead-formal-ads.md`。
 - 對照的程式：f80684d9（Y-ADS-PLAY-2B 合併後）。
 
 ## 1. 結論
@@ -18,7 +18,7 @@
 main 和 REQ 有 2 個不一致：
 
 1. 清單沒有列出的片頭廣告：正片階段丟掉它的分段，再播正片（`Unlisted = "drop"`）。Y-ADS-UNLISTED（#871）會修正。
-2. 廣告失敗後，使用者按 `Enter` 略過，正片會開始播（`NextChecksError = FALSE`）。這是新發現，還沒有修正任務。
+2. 廣告失敗後，使用者按 `Enter` 略過，正片會開始播（`NextChecksError = FALSE`）。修正任務是 DEF-YT-AD-FAIL-SKIP（#954，lead 決定 240）。
 
 其他部分照 main 的狀態機寫，性質都通過。第 6.4 節列出讀程式時看到、但不在模型裡的差異。
 
@@ -32,7 +32,7 @@ main 和 REQ 有 2 個不一致：
 java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$(mktemp -d)" -config docs/formal/ads.cfg docs/formal/ads.tla
 ```
 
-結果是 381464 個不同的狀態，本機用 29 s。CI 的 TLC 步驟會自動找到 `ads.cfg`，不用改 workflow 檔。
+結果是 381708 個不同的狀態，本機用 31 s。CI 的 TLC 步驟會自動找到 `ads.cfg`，不用改 workflow 檔。
 
 重現反例（TLC 只讀副檔名是 `.cfg` 的檔，所以先複製）：
 
@@ -58,11 +58,13 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | REQ-FML-034 | 同一個時間位置最多詢問 1 次 | `AskOnce` | REQ-YT-083 |
 | REQ-FML-034 | 有答案以前，不給超過這個位置的分段 | `BreakHolds` | REQ-YT-083 |
 | REQ-FML-034 (c) | 只有預測時照常播放 | `ForecastPlaysOn` | REQ-YT-083 |
+| REQ-FML-034 (d) | 正片階段才出現的片頭位置不詢問 | `NoLateStartAsk` | REQ-YT-083、決定 240 |
 | REQ-FML-035 | 正片最後會開始播 | `VideoStarts` | REQ-YT-080 |
 | REQ-FML-036 | 廣告期間不能跳轉 | `SeekBlockedInAd` | REQ-YT-081 |
 
 - `TypeOK` 檢查變數的型別，沒有對應的 REQ。
-- `BreakHolds` 與 `ForecastPlaysOn` 比較 1 個步驟的前後，所以列在 `PROPERTIES`。它們是安全性質，不需要公平性假設。
+- `BreakHolds`、`ForecastPlaysOn`、`NoLateStartAsk` 比較 1 個步驟的前後，所以列在 `PROPERTIES`。它們是安全性質，不需要公平性假設。
+- `NoLateStartAsk` 從正片階段開始檢查，比 (d) 的「正片開始播以後」早。程式在這 2 個時間都不詢問。
 - 只有 `FailureStops` 與 `VideoStarts` 是 liveness。
 - `watched`、`pressed`、`asks`、`broken`、`started`、`late` 記錄發生的事，給性質使用。只有 2 個也用在 action 的條件：`UnlistedAd` 讀 `pressed`（第 6.1 節），`PlayVideo` 與 `SeekVideo` 讀 `started`。
 - `SeekBlockedInAd` 檢查廣告的位置等於播放過的長度。跳轉改變位置時，2 個值就不同。
@@ -80,7 +82,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | 正片 | 3 個分段，從 0 或 2 開始。片中位置是 1、2，各自可有可無 |
 | 軌 | 影片與聲音合成 1 個。同一個位置有 2 個軌在等時，`Answer::Asked` 擋住第 2 次詢問，模型用 `asked` 狀態代表 |
 | `player` 回應 | 只寫結果：可以播的廣告清單、不能播、只有預測、片頭的位置 |
-| 重新取得回應 | 最多 1 次（程式是 2 次）。廣告階段只換 1 則廣告，正片階段只加 1 個片中位置。則數不同或取得失敗算 `FatalStop` |
+| 重新取得回應 | 最多 1 次（程式是 2 次）。廣告階段只換 1 則廣告，正片階段只加 1 個片中位置，或出現片頭的位置。則數不同或取得失敗算 `FatalStop` |
 | 正片的分段 | 廣告期間最多先收 1 個。跳轉後不重收 |
 | 起點與片中位置 | 正片階段開始時才選。這樣狀態較少，廣告階段不使用它們 |
 | 解碼失敗 | 廣告播到最後時，錯誤與「播完」可以在同一輪出現。模型允許 `AdDecodeFails` 之後發生 `AdEnd` |
@@ -123,6 +125,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | action | 對應 |
 |---|---|
 | `ReloadBreak` | `src/youtube_play.rs` 的 `Reload::run`，`src/youtube_ads.rs` 的 `MidrollGate::add` |
+| `ReloadStart` | `src/youtube_play.rs` 的 `Reload::run`（log 是 `new break before the video: not asked for`） |
 | `RecvVideo` | `src/youtube_media.rs` 的 `finish_segment`。廣告期間放進 `ahead` |
 | `GiveVideo` | `src/youtube_ads.rs` 的 `GatedTrack::segment` 與 `MidrollGate::pass`，`src/youtube_media.rs` 的 `SabrTrack::segment` |
 | `Ask` | `MidrollGate::pass` 把 `Answer::None` 改成 `Answer::Asked`，再呼叫 `AdBreaks::ask` |
@@ -187,7 +190,9 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 
 `State::fatal`（SSAP、格式不支援、清單不合）沒有這個問題。連線記住錯誤，下 1 個 engine 載入時也會失敗。
 
-建議的修正：開始下一個階段前，檢查上 1 個 engine 的錯誤與網路錯誤。有錯誤時停止。
+`yt-play` 的錯誤畫面 3 s 後關閉（`ERROR_EXIT_AFTER`），所以要在這段時間按 `Enter`。選片畫面沒有這個限制。
+
+修正任務是 DEF-YT-AD-FAIL-SKIP（#954）。做法是開始下一個階段前，檢查上 1 個 engine 的錯誤與網路錯誤。有錯誤時停止。
 這個反例來自模型與讀程式，沒有用執行檔重現。Rust 測試（REQ-FML-005）放在修正任務，因為現在的程式不會通過它。
 
 ### 6.3 故意錯誤的設定
@@ -203,6 +208,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | 廣告期間的跳轉改變位置 | `SeekBlockedInAd` |
 | 重新取得回應時，換掉正在播的廣告 | `SeekBlockedInAd` |
 | 重新取得回應後，清掉已有的答案 | `AskOnce` |
+| 正片階段重新取得回應後，詢問片頭的位置 | `NoLateStartAsk` |
 | 沒有答案就給超過片中位置的分段 | `BreakHolds` |
 | 只有預測時也停止 | `ForecastPlaysOn` |
 | 拿掉 `AdWatch` 的公平性 | liveness（`FailureStops` 或 `VideoStarts`） |
@@ -210,11 +216,12 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 
 ### 6.4 模型沒有寫的差異
 
-下面 3 點來自讀程式，不是 TLC 的反例。它們要由 lead 判斷：
+下面 2 點來自讀程式，不是 TLC 的反例。lead 決定 240 已經處理：
 
-1. 選片畫面，廣告的分段收不到：`watch_ad` 停止 engine，播放器用 `ended` 關閉，`end_play` 沒有顯示 `AD_FAILED_MSG`。播放清單有下一部時，`end_play` 會接著播下一部，因為 `finish_engine` 不把網路錯誤算成失敗。REQ-YT-084 要求提示錯誤。
-2. 回應有 2 個片頭的位置，而且時間相同時，`prepare` 會各問 1 次。`MidrollGate::add` 會去掉相同的片中位置，片頭沒有這個檢查（REQ-FML-034）。還沒有觀察到這種回應。
-3. 正片階段重新取得的回應第 1 次出現片頭的位置時，`Reload::run` 只寫 log，不詢問。這時正片可能還沒有給 engine 任何分段。
+1. 選片畫面，廣告的分段收不到：`watch_ad` 停止 engine，播放器用 `ended` 關閉，`end_play` 沒有顯示 `AD_FAILED_MSG`。播放清單有下一部時，`end_play` 會接著播下一部，因為 `finish_engine` 不把網路錯誤算成失敗。REQ-YT-084 要求提示錯誤。由 DEF-YT-AD-FAIL-SKIP（#954）修正。
+2. 回應有 2 個片頭的位置，而且時間相同時，`prepare` 會各問 1 次。`MidrollGate::add` 會去掉相同的片中位置，片頭沒有這個檢查（REQ-FML-034）。還沒有觀察到這種回應。由 Y-ADS-2B-FOLLOW（#878）修正。
+
+正片階段重新取得的回應第 1 次出現片頭的位置時，程式不詢問。lead 決定 240 第 3 點 (c) 維持現狀，因為片頭廣告的時間已過。模型用 `ReloadStart` 與 `NoLateStartAsk` 檢查它（REQ-FML-034 (d)）。
 
 ## 7. 公平性假設
 

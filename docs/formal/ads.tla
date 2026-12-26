@@ -208,6 +208,11 @@ ReloadBreak(b) ==       \* the new response has break b; an answer stays
     /\ ans' = [ans EXCEPT ![b] = IF @ = "absent" THEN "new" ELSE @]
     /\ UNCHANGED <<stage, adVars, fatal, unl, videoVars, watched, pressed, asks, broken, started, late>>
 
+ReloadStart ==          \* the new response has a break before the video: it is not asked for
+    /\ stage = "video" /\ ~fatal /\ reloads < MaxReloads
+    /\ reloads' = reloads + 1
+    /\ UNCHANGED <<stage, adVars, fatal, unl, videoVars, ans, watched, pressed, asks, broken, started, late>>
+
 -----------------------------------------------------------------------------
 (* The video. src/youtube_ads.rs MidrollGate, GatedTrack *)
 
@@ -273,6 +278,7 @@ Next ==
     \/ AdMissing \/ AdWatch \/ AdStopped \/ AdDecodeFails \/ FatalStop \/ UnlistedAd
     \/ \E n \in AdIds, s \in SkipTimes : ReloadAd(n, s)
     \/ \E b \in BreakPos : ReloadBreak(b)
+    \/ ReloadStart
     \/ RecvVideo \/ GiveVideo \/ Ask \/ MidAnswers \/ PlayVideo \/ VideoEnd
     \/ \E p \in 0..(VideoLen - 1) : SeekVideo(p)
     \/ Leave \/ Done
@@ -325,6 +331,9 @@ BreakHolds == [][ stage = "video" /\ GiveVideo => \A b \in BreakPos : b <= vnext
 ForecastPlaysOn ==
     /\ [][ \A b \in BreakPos : AnswerForecast(b) => stage' = "video" /\ broken' = broken ]_vars
     /\ [][ AnswerStart(<<>>) => stage' = "next" /\ phase' = "content" /\ broken' = broken ]_vars
+
+(* (d): from the video stage on, the break before the video is not asked for *)
+NoLateStartAsk == [][ stage = "video" \/ started => asks'[0] = asks[0] ]_vars
 
 (* REQ-FML-035 *)
 VideoStarts == <>(started \/ broken \/ stage = "over")

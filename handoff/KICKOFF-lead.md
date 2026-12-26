@@ -4200,3 +4200,21 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 不顯示時版面不留空位。推薦清單照順序接上下一個項目。
    - 判斷用 renderer 名稱，例如 `adSlotRenderer`。不認得的項目照一般項目處理，不因為像廣告就拿掉。
 4. 以後要顯示時，另寫 REQ，lead 另做決定。
+
+**決定 249：播放視窗建立失敗時用 `catch_unwind` 接 egui 的 panic（2026-12-26，PR #996，TD-POPUP-WINDOW-FAIL）**
+
+1. 准作者的做法。lead 原本的做法（檢查 `POPUP_INPUT`）走不到：eframe 0.38 建立視窗失敗時不執行 closure，egui 0.38 的 `show_viewport_immediate` 接著在 `out.expect(...)` panic。
+2. 依據（lead 讀了 egui 0.38.0 `context.rs` 的 `show_viewport_immediate` 與 eframe 0.38.1 的 `render_immediate_viewport`）：
+   - panic 在 renderer 回來之後才發生。這時 egui 的 `write` 已經結束，沒有拿著的鎖。子視窗的 pass 沒有開始。
+   - eframe 的 `shared.borrow_mut()` 在 renderer 回來前已經釋放。`IMMEDIATE_VIEWPORT_RENDERER` 的 `borrow()` 在 unwind 時正常釋放。
+   - 只留下 2 項狀態：`viewports` 的這個 id 標成 used，`viewport_parents` 多 1 筆。下一個畫面不再呼叫 `show_viewport_immediate` 時，egui 照一般流程清掉沒有用的 viewport。
+   - 所以在這個位置 unwind，主視窗的 Context 沒有不一致。
+3. 條件：
+   - `catch_unwind` 只包 `show_viewport_immediate` 這 1 個呼叫，不包其他程式。
+   - 只接訊息含 `the user callback was never called` 的 panic。其他 panic 用 `resume_unwind` 往外送。
+   - 接到後走 `popup_open_failed`：結束播放，顯示錯誤，不重試（REQ-YT-142 (h)）。
+   - 之後的畫面不再送命令給這個 viewport id。
+   - 程式碼註解寫明 3 件事：依據的 egui 版本是 0.38，`Cargo.toml` 不可以設 `panic = "abort"`，升級 egui 時要重看。
+4. 測試：用測試用的 immediate viewport renderer，不執行 closure，觸發 egui 本身的 panic，不用自己造的 panic。egui 升級後訊息改了，測試會失敗，這是預期的。
+5. stderr 的預設 panic 訊息：可以接受。不改全域的 panic hook，因為其他執行緒的 panic 也經過它。log 接著有 `[ui] player window open failed`。
+6. 不改用 deferred viewport：這只為了很少發生的情況，改動太大（決定 247 第 1 點）。

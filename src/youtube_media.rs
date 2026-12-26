@@ -740,6 +740,17 @@ impl State {
         self.conns.len() > 1
     }
 
+    /// A segment of a video that no list names stops the play now (REQ-FML-030). Not after the user
+    /// skipped the pre-roll break: it belongs to that break, also before a track of the video loads.
+    /// That skip says nothing about the ads of a mid-roll break.
+    fn unlisted_stops(&self) -> bool {
+        let skipped = self.skipped.load(std::sync::atomic::Ordering::SeqCst);
+        match self.active / 2 {
+            0 => !self.video_given && !skipped,
+            p => p > self.prerolls || !skipped,
+        }
+    }
+
     fn clear_backoff(&mut self) {
         self.conns.iter_mut().for_each(|c| c.backoff = None);
     }
@@ -1262,8 +1273,7 @@ impl Inner {
                 if let Some(line) = headers.next(|| header_line(self.video_class(&st, h.video_id.as_deref()), itag, &self.placement(&st, &h, itag, is_init, stream, pending.is_some()))) {
                     eprintln!("{line}");
                 }
-                let video_next = st.video_given || st.skipped.load(std::sync::atomic::Ordering::SeqCst);
-                if (st.active >= 2 || !video_next) && self.video_class(&st, h.video_id.as_deref()) == "unknown" {
+                if st.unlisted_stops() && self.video_class(&st, h.video_id.as_deref()) == "unknown" {
                     // It may be an ad that is not in the list. Dropping it could start the video
                     // without that ad (issue #925, decision 245).
                     self.log_line(unlisted_line(h.video_id.as_deref().unwrap_or("")));
@@ -1337,7 +1347,8 @@ impl Inner {
 
     /// The stream of a header: the video's format by itag, or the format of the ad whose id the
     /// header names (an ad's formats are known only when the server sends them). A segment of any
-    /// other `video_id` gets no stream (REQ-YT-080); `apply` stops for it before the video starts. The second value is an ad init segment of a format
+    /// other `video_id` gets no stream (REQ-YT-080); `apply` may stop for it
+    /// ([`State::unlisted_stops`]). The second value is an ad init segment of a format
     /// whose kind (video or audio) the handler type of the segment tells later.
     fn route(&self, st: &mut State, h: &MediaHeader, itag: Option<i32>, is_init: bool) -> (Option<usize>, Option<(usize, FormatId)>) {
         let by_itag = |st: &State, p: usize| (2 * p..2 * p + 2).find(|&k| st.s[k].format.itag.is_some() && st.s[k].format.itag == itag);
@@ -2509,6 +2520,48 @@ pub(crate) mod tests {
         v.segment(0).unwrap().unwrap();
         assert!(m.inner.lock().video_given);
         m.close_all();
+    }
+
+    /// The parts of 1 segment of [`OTHER`], as the connection thread applies them.
+    fn apply_unlisted(m: &SabrMedia) -> Result<(), Stop> {
+        let req = Req { epoch: m.inner.lock().epoch, serial: 1, stream: 1, url: String::new(), headers: Vec::new(), body: Vec::new(), player_ms: 0, fields: String::new() };
+        let (mut open, mut headers) = (HashMap::new(), HeaderLog::default());
+        let h = MediaHeader { header_id: Some(1), video_id: Some(OTHER.into()), itag: Some(301), segment_num: Some(1), ..Default::default() };
+        for ev in [Event::MediaHeader(h), Event::Media { header_id: 1, data: vec![0; 8] }, Event::MediaEnd { header_id: 1 }] {
+            m.inner.apply(ev, &req, &mut open, &mut headers)?;
+        }
+        Ok(())
+    }
+
+    /// REQ-FML-030, its exception: between the skip of a pre-roll ad and the first load of the
+    /// video, the segment is dropped and the video plays. Without the skip the play stops. A skip of
+    /// the pre-roll ads does not count for an ad of a mid-roll break.
+    #[test]
+    fn an_unlisted_segment_between_a_skip_and_the_video_is_dropped() {
+        for skip in [true, false] {
+            let (ad_url, _) = serve(Fake { progs: vec![prog(AD1, [301, 302], 3)], ..Fake::default() });
+            let fake = Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+            let (m, _) = other_ad_media(fake, vec![ad(AD1, &ad_url, 301, vec![fid(302)])]);
+            let skipped = Arc::new(AtomicBool::new(false));
+            m.set_skipped(skipped.clone());
+            play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+            skipped.store(skip, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(m.inner.lock().active / 2, 1, "no track of the video has loaded");
+            let r = apply_unlisted(&m);
+            if !skip {
+                assert!(matches!(r, Err(Stop::Fatal(t)) if t == crate::youtube_play::ADS_MSG));
+                m.close_all();
+                continue;
+            }
+            assert!(r.is_ok() && stop_lines(&m).is_empty());
+            // Before the last track closes: that ends the connection.
+            let (mid_url, _) = serve(Fake { progs: vec![prog(AD2, [303, 304], 2)], ..Fake::default() });
+            let mid = m.ad_adder().add(&[ad(AD2, &mid_url, 303, vec![fid(304)])]).unwrap();
+            play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
+            provider_of(&mid[0].0.url).unwrap().load().unwrap();
+            assert!(matches!(apply_unlisted(&m), Err(Stop::Fatal(_))), "an ad of a mid-roll break plays");
+            m.close_all();
+        }
     }
 
     fn dropped_in_the_video_stage(m: SabrMedia, seen: Arc<Mutex<Vec<Seen>>>) {

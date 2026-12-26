@@ -2561,6 +2561,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// The engine has all fragments of a video when a break at 30 s is added whose answer is a stop
+    /// (decision 242). The gate, the clock of the engine (at 28 s) and the URL of the track.
+    #[cfg(not(windows))]
+    pub(crate) fn late_stop() -> (Arc<MidrollGate>, Arc<AtomicI64>, String) {
+        let (_, p, url, _, clock, gate) = gated(&[], BreakVerdict::Stop);
+        clock.store(28_000_000, Ordering::Relaxed);
+        for i in 0..20 {
+            assert!(p.segment(i).unwrap().is_some());
+        }
+        gate.add(&at(&[30_000]));
+        let t0 = Instant::now();
+        while !gate.stops_at(30_000) {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the break is not asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (gate, clock, url)
+    }
+
     /// Ads that nobody plays, or that the receiver cannot play, stop the video before the
     /// fragment that holds the break.
     #[test]

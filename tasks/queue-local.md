@@ -58,7 +58,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 235 | APPLETV-OBS2B | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/APPLETV-OBS2.md` 第 8 節）：非無頭的 Chrome 也是 `status=-1002`，沒有發 license。無頭模式不是原因。依決定 254，Linux 判不可行，lead 寫最後的判定並告訴使用者 | — | — |
 | 236 | Y-HOME-STYLE-MOCK | designer（只有文件） | `docs/design/Y-HOME-STYLE-MOCK.html` | 進行中（designer-492，基底 origin/main，只有文件，不佔 cargo 名額，決定 198，lead `y-home-style-mock.md`，使用者要求）：YouTube「推薦影片」頁 5 個示意稿，版面有實質差異，每版 1 句取捨。畫出標籤列與第 1 列的交界、卡片進度條、展開卡。頻道頭像先問 lead。mockup-confirm 表單，做完 `xdg-open`。使用者送出後交 sa 寫 REQ，實作排在 #1008 合併後。第 237 列的第 2 點（標籤列下緣硬切）由本列的示意稿處理 | #1012 | — |
 | 237 | Y-HOME-LOOK-QA | qa | —（實測，文件） | Done（qa `docs/qa/Y-HOME-LOOK-QA.md`，eca866e8）：3 點都不是缺陷，不交 triage。(1) 灰色方塊是左側導覽「首頁」的底色，照 `docs/design/Y-UI.md` 第 3.1 節。(2) 標籤列下緣硬切有重現，但設計沒有規定樣式，已交 designer-492 在第 236 列的示意稿處理。(3)「節目」沒有重現，是截圖範圍造成的 | — | — |
-| 238 | TD-OVERLAY-MENU-CLOSE | design | `src/ui.rs`、`docs/design/Y-OVERLAY-PLAY.md`（「／」的寫法） | Merged（PR #1017，8b7baeb8，0.25.0）：等 qa（REQ-YT-152 (k)、(5b)：選單開著時點展開卡外面只關選單，選片畫面不動；標題列 × 第 1 下就結束）。PASS 判 Done，FAIL 判 Redo | #1015 | — |
+| 238 | TD-OVERLAY-MENU-CLOSE | design | `src/ui.rs`、`docs/design/Y-OVERLAY-PLAY.md`（「／」的寫法） | Done（PR #1017，8b7baeb8，0.25.0；qa `docs/qa/TD-OVERLAY-MENU-CLOSE.md`：決定 222 與第 1、2 項通過） | #1015 | — |
 | 239 | TD-MENU-OUTSIDE-CLICK | design | `src/context_menu.rs` | 進行中（design-497，基底 origin/main，lead `lead-1018-early.md` 同意先開工：只改 `context_menu.rs`，標題列範圍由呼叫端給，PR 等 #1017 合併後開；design，cargo，低優先，lead `lead-1017-obs.md` 第 2 點）：右鍵選單開著時，外面的左鍵與右鍵都只關閉選單，不傳給下面；標題列按鈕照 REQ-YT-152 (i)。sa 補 REQ-UX 的右鍵選單那條。。2026-12-27 #1017 合併（8b7baeb8），可以合併 main 後開 PR | #1018 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
 | 185 | Y-ADS-SLOT-CONFIG | swe | `src/youtube_ads.rs`（`parse_ad` 讀 `playerVars`）、`src/youtube_play.rs`（拿掉廣告的 `player` 請求）、`src/youtube_media.rs`（每個串流各自的狀態）、`src/youtube_sabr.rs`（需要時） | Done（6f16d97a，PR #931；qa `docs/qa/Y-ADS-SLOT-CONFIG.md`）：驗收 4 PASS。驗收 3：20 次中 1 次有片頭廣告，廣告播放成功（`ad1` itag 140、160，210942 bytes，`ad stage over via=ended`），正片接著播，結束碼 0；`has no player_response` 0 次。另 2 項交 lead：(1) 其他 19 次 `forecast_only=1 real=0` 時 `ads stop: preroll is empty`，停在 `ADS_MSG`，結束碼 1；(2) `ad2` 仍是 no video id | #930 | — |
@@ -675,3 +675,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm：第 239 列 #1018 派給 design-497，改進行中（基底 origin/main 已確認）。
 2026-12-27 pm（lead、qa）：第 232 列 #1010 Done。
 2026-12-27 pm（platform-merge）：第 238 列 #1015 合併（8b7baeb8），等 qa。第 239 列 #1018 可以開 PR。
+2026-12-27 pm（qa）：第 238 列 #1015 Done。

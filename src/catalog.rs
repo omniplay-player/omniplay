@@ -8115,7 +8115,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cookies.json");
-        std::fs::write(&file, r#"{"NetflixId":"FAKE-OLD-1","SecureNetflixId":"FAKE-OLD-2","nfvdid":"FAKE-KEEP","extra":[1,2]}"#).unwrap();
+        // The session of `cookies()`: a file with other values is not overwritten.
+        std::fs::write(&file, json!({"NetflixId": COOKIE_VAL, "SecureNetflixId": COOKIE_VAL, "nfvdid": "FAKE-KEEP", "extra": [1, 2]}).to_string()).unwrap();
         (dir, file)
     }
 
@@ -8154,7 +8155,7 @@ mod tests {
         // The log has names only: no value, no path.
         let logs = t.logs.lock().unwrap().join("\n");
         assert!(logs.contains("NetflixId SecureNetflixId updated"), "{logs}");
-        for bad in [NEW_NID, NEW_SNID, "FAKE-OLD", "FAKE-KEEP", dir.to_str().unwrap(), "cookies.json"] {
+        for bad in [NEW_NID, NEW_SNID, COOKIE_VAL, "FAKE-KEEP", dir.to_str().unwrap(), "cookies.json"] {
             assert!(!logs.contains(bad), "{bad} in log: {logs}");
         }
         let _ = std::fs::remove_dir_all(&dir);

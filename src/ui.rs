@@ -3514,6 +3514,27 @@ mod tests {
         assert_eq!(w.state, PlayerState::Closed("next"));
     }
 
+    /// Design `Y-ADS-PLAY.md` section 2: with a subtitle to pick, `C` picks it outside an ad and
+    /// does nothing in an ad; `A` and the right-click menu open no panel in an ad.
+    #[test]
+    fn c_and_a_do_nothing_in_an_ad_even_with_a_subtitle() {
+        let mut w = Win::new(true);
+        w.p.subs.push(SubSource { lang: "en".into(), forced: false, src: SubSrc::Text(SubText::new(|| Ok("WEBVTT\n".into()))) });
+        w.p.order = vec![0];
+        w.key(Key::C);
+        assert_eq!(w.p.sel, Some(0), "outside an ad C picks the subtitle");
+        w.key(Key::C);
+        assert_eq!(w.p.sel, None);
+        w.p.set_ad_stage(1, 1);
+        w.key(Key::C);
+        assert_eq!(w.p.sel, None, "C does nothing in an ad");
+        w.key(Key::A);
+        assert!(w.p.menu.is_none(), "A opens no panel in an ad");
+        w.p.context_pick("tracks", Instant::now());
+        assert!(w.p.menu.is_none() && w.p.sel.is_none());
+        assert!(w.p.context_items().iter().all(|i| i.code != "tracks"));
+    }
+
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,
     /// fullscreen and `Q` work.
     #[test]

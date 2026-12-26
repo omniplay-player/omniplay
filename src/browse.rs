@@ -135,7 +135,8 @@ const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue`,
 /// `list` or `all`) started between `from` and `to` after the source was created fail with
 /// `CatalogError::Network` (the error `Catalog` returns after its 3 retries). `play` is not in
-/// `all`: a playback started in it says that the login expired (`FakeSource::play_gate`).
+/// `all`: a playback started in it says that the login expired (`FakeSource::play_gate`). So is
+/// `license`: a playback that runs in it loses its login (`FakeSource::license_gate`).
 /// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
 /// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
 #[derive(Debug, Clone, PartialEq)]
@@ -1002,6 +1003,17 @@ impl FakeSource {
             return Err(CatalogError::NotLoggedIn(self.service.name()));
         }
         Ok(())
+    }
+
+    /// A window of op `license` is open: the license of the playback that runs says "log in
+    /// again" (DEF-NF-MIDPLAY-RELOGIN, `LicenseLogin::fail`). Not part of `all`.
+    pub fn license_gate(&self) -> bool {
+        let at = self.t0.elapsed();
+        let hit = self.fail.iter().any(|f| f.op == "license" && at >= f.from && at < f.to);
+        if hit {
+            eprintln!("[fake] license login expired (injected) at {:.3}s", at.as_secs_f64());
+        }
+        hit
     }
 
     /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
@@ -2376,6 +2388,9 @@ pub struct Relogin {
     pub from: ReloginFrom,
     /// The title the user picked (None: the "重新登入" button). It plays after the login.
     pub title: Option<TitleRef>,
+    /// What to play of `title`, and from which second: the playback that the expired login
+    /// stopped (DEF-NF-MIDPLAY-RELOGIN). None: as the play button of the details page.
+    pub resume: Option<(TitleKey, u32)>,
     /// A check (reload, then home) is running.
     pub checking: bool,
     /// The line under the command.
@@ -2652,6 +2667,8 @@ pub struct Model {
     pub bar_later: Vec<ServiceId>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// `Relogin::resume` of the title of `play_when_ready`. Taken by the start (`App::next_start`).
+    pub play_at: Option<(TitleKey, u32)>,
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
     /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
     reprofile: Vec<ServiceId>,
@@ -2802,6 +2819,7 @@ impl Model {
             relogin: None,
             bar_later: Vec::new(),
             play_when_ready: None,
+            play_at: None,
             reprofile: Vec::new(),
             card_close: false,
             card_open: None,
@@ -3391,11 +3409,17 @@ impl Model {
 
     /// A playback start of `service` said "login expired" (DEF-NF-205000, lead decision 2): its
     /// sections show the bar, and the re-login screen opens at once with `title`, which plays
-    /// after a good re-login (REQ-MSV-043).
-    fn play_login_expired(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+    /// after a good re-login (REQ-MSV-043). `resume`: `Relogin::resume`.
+    fn play_login_expired(&mut self, service: ServiceId, title: Option<TitleRef>, resume: Option<(TitleKey, u32)>, now: Instant) {
         self.mark_expired(service, "play", now);
         self.sync_expired();
+        if self.relogin.is_some() {
+            return;
+        }
         self.open_relogin(service, title, now);
+        if let Some(r) = self.relogin.as_mut().filter(|r| r.title.is_some()) {
+            r.resume = resume;
+        }
     }
 
     /// The title `k` as the details page or the home has it.
@@ -3497,7 +3521,7 @@ impl Model {
         }
         let id = title.as_ref().map_or("-".to_string(), |t| t.id.clone());
         self.log(now, format!("relogin open service={} id={id} from={from:?}", service.name()));
-        self.relogin = Some(Relogin { service, from, title, checking: false, status: RELOGIN_WAIT.into() });
+        self.relogin = Some(Relogin { service, from, title, resume: None, checking: false, status: RELOGIN_WAIT.into() });
     }
 
     /// A reply of the details page or of a search said "not logged in" (DEF-RELOGIN-DETAIL,
@@ -3622,8 +3646,8 @@ impl Model {
                     }
                     _ => {}
                 }
-                let picked = closed.and_then(|x| x.title);
-                if let Some(t) = picked {
+                let picked = closed.and_then(|x| x.title.map(|t| (t, x.resume)));
+                if let Some((t, resume)) = picked {
                     // The title as the new home gives it (the cache has no kind), else as picked.
                     let range = self.rows_of(service);
                     let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
@@ -3632,6 +3656,7 @@ impl Model {
                     }
                     self.open_details(service, t, now);
                     self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
+                    self.play_at = resume;
                 }
             }
             Err(e) => {
@@ -3655,8 +3680,28 @@ impl Model {
         if ready {
             self.play_when_ready = None;
             self.log(now, "relogin play picked title");
-            self.request_play(None, now);
+            match self.play_at.as_ref().map(|(id, _)| id.clone()) {
+                Some(id) => self.request_play_id(id, now),
+                None => self.request_play(None, now),
+            }
         }
+    }
+
+    /// Play `id` of the details page: its movie, or an episode, also one that is not in the
+    /// season the page shows.
+    fn request_play_id(&mut self, id: TitleKey, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
+        let title = d.key.clone();
+        let ep = d.episodes.iter().position(|e| key(title.service, &e.id) == id);
+        if id == title || ep.is_some() {
+            return self.request_play(ep, now);
+        }
+        self.play_unattended = 0;
+        if self.play_refused(title.service, now) {
+            return;
+        }
+        self.log(now, format!("play request id={} title={}", id.id, title.id));
+        self.play = Some(PlayReq { id, title, trailer: false });
     }
 
     /// Row `index` of the rows of `service`, and its index in `home.rows`.
@@ -5182,6 +5227,7 @@ impl Model {
                 self.anim.pop_origin();
                 self.details = None;
                 self.play_when_ready = None;
+                self.play_at = None;
                 // The details page under it (UX-DETAIL-SIMILAR) comes back as it was.
                 if self.stack.last() == Some(&PageKind::Details) {
                     self.details_resume(now);
@@ -6034,6 +6080,33 @@ pub fn retry_work<E: Send + 'static, T, X: From<String>>(
     }
 }
 
+/// The background update of a login: true when it worked, and the next start uses the new login.
+pub type RefreshLogin = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The login of the Netflix licenses (DEF-NF-MIDPLAY-RELOGIN).
+#[derive(Clone)]
+pub struct LicenseLogin {
+    /// Runs on the start worker. The caller limits it to once per run.
+    pub refresh: RefreshLogin,
+    /// `browse --fake`: the license of the playback that runs says "log in again" now. Asked
+    /// only while that playback holds a license.
+    pub fail: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// The start after a license said "log in again" (`App::login_play`): `refresh`, then `start`.
+/// No `refresh` (the play was started again before), or it failed: the login is expired.
+fn login_work<T>(refresh: Option<RefreshLogin>, start: impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static {
+    move |cancelled| {
+        if !refresh.is_some_and(|f| f()) {
+            return Err(StartError { msg: crate::netflix::LOGIN_EXPIRED.into(), expired: true });
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        start(cancelled)
+    }
+}
+
 /// A start has finished (review F1): set the stopper first, then check for Ctrl-C. A Ctrl-C
 /// whose handler ran before the stopper was set saw none to stop; this check sees it. One that
 /// runs after `set_stopper` stops the engine through the stopper. Returns true when the
@@ -6449,6 +6522,11 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// `Options::license_login`.
+    license_login: Option<LicenseLogin>,
+    /// The play request started again after a license said "log in again" (`App::login_play`): no
+    /// second time.
+    login_used: bool,
     /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
     yt_start: Option<(TitleKey, u32)>,
     /// While a stage after a mid-roll break starts: where the video goes on, in seconds.
@@ -6882,6 +6960,8 @@ pub struct Options {
     /// service of the home (`Services`), so its opener is here. None: a YouTube play shows
     /// `NOT_WIRED`.
     pub youtube_opener: Option<Opener>,
+    /// Netflix: what to do when the license of a playback says "log in again". None: its message.
+    pub license_login: Option<LicenseLogin>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -7012,7 +7092,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 settings_ui: None,
                 accounts_ui: None,
                 logout_rx: None,
-                flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, ..Flow::default() },
+                flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, license_login: opts.license_login, ..Flow::default() },
                 hover: None,
                 card_rect: None,
                 card_closing: None,
@@ -7595,6 +7675,7 @@ impl App {
         }
         self.attempt = 1;
         self.reopen = Reopened::default();
+        self.flow.login_used = false;
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
         self.say(now, format!("play prepare id={}", req.log_id()));
         self.next_start(&req, now);
@@ -7754,7 +7835,8 @@ impl App {
     /// `playreport::next_start` with the postplay data of the episode before, as far as it has
     /// come (no wait, REQ-UX-036). One log line. Another play: no next start.
     fn next_start(&mut self, req: &PlayReq, now: Instant) {
-        self.flow.next_start = None;
+        // After a re-login: where the expired login stopped it (DEF-NF-MIDPLAY-RELOGIN).
+        self.flow.next_start = self.model.play_at.take().filter(|(k, _)| *k == req.id);
         self.flow.carry = None;
         let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
@@ -7998,6 +8080,57 @@ impl App {
         }
     }
 
+    /// The license of the Netflix title that plays said "log in again" (`netflix::license_error`).
+    fn license_expired(&self) -> bool {
+        let (Mode::Playing(p), Some(l)) = (&self.mode, &self.flow.license_login) else { return false };
+        if p.req.id.service != ServiceId::Netflix || p.req.trailer {
+            return false;
+        }
+        let view = &p.player.view;
+        view.error().is_some_and(|m| crate::netflix::is_login_expired_message(&m)) || (p.license.0.load(Ordering::SeqCst) == LICENSE_GOT && l.fail.as_ref().is_some_and(|f| f()))
+    }
+
+    /// `license_expired`: the playback stops (its license released once), the login is updated in
+    /// the background, and the title starts again where it stopped with the same audio and
+    /// subtitles, once per play request. No update, or the second time: the re-login screen with
+    /// the title and the position (`play_failed`). The loading screen shows meanwhile; `Esc`
+    /// cancels.
+    fn login_play(&mut self, now: Instant) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
+        let Playing { mut player, engine, req, report, license, audio_langs, .. } = *p;
+        // Before the first frame: the position this start asked for.
+        let start_s = match player.view.position().filter(|s| *s > 0.0) {
+            Some(s) => reopen_start_s(Some(s)),
+            None => self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id).map_or_else(|| self.model.play_title(&req).start_s, |(_, s)| *s),
+        };
+        let carry = player.carry(&audio_langs);
+        // Leaves fullscreen.
+        player.close("login");
+        self.restore = player.take_fs_restore();
+        drop(player);
+        self.starting.store(true, Ordering::SeqCst);
+        interrupt::set_stopper(None);
+        set_style(&self.ctx);
+        let again = !std::mem::replace(&mut self.flow.login_used, true);
+        let refresh = self.flow.license_login.as_ref().filter(|_| again).map(|l| l.refresh.clone());
+        self.say(now, format!("play login expired id={} start_s={start_s} refresh={again}", req.log_id()));
+        // `start_work` and `play_failed` take the position of this request.
+        self.flow.next_start = Some((req.id.clone(), start_s));
+        self.flow.carry = Some((req.id.clone(), carry));
+        let (t0, id) = (self.t0, req.log_id().to_string());
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &id, "login");
+        };
+        let msg = no_service_msg(&req);
+        let start = self.start_work(&req);
+        let work = login_work(refresh, move |c: &AtomicBool| match start {
+            Some(s) => s(c),
+            None => Err(msg.into()),
+        });
+        self.spawn_start(req, now, retry_work((engine, report, license), finish, work));
+    }
+
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
@@ -8061,9 +8194,10 @@ impl App {
         if expired {
             // Before the details of a direct play go. A trailer: only the login, no title to play.
             let title = if req.trailer { None } else { self.model.title_item(&req.title) };
+            let resume = self.flow.next_start.take().filter(|(k, _)| *k == req.id);
             self.transit_back("login expired", now);
             self.model.after_direct(now);
-            return self.model.play_login_expired(req.id.service, title, now);
+            return self.model.play_login_expired(req.id.service, title, resume, now);
         }
         if self.flow.transit.is_some() {
             return self.transit_fail(msg, now);
@@ -8586,6 +8720,8 @@ impl App {
         for s in std::mem::take(&mut self.profiles.ready) {
             self.model.profile_settled(s);
             self.model.load_service(s, now);
+            // Its details came before the flow was over: no later reply starts it.
+            self.model.play_if_waiting(now);
         }
         for s in std::mem::take(&mut self.profiles.changed) {
             self.model.profile_settled(s);
@@ -11459,6 +11595,10 @@ impl eframe::App for App {
         let pointer = self.overlay_frame(frame, now);
         // The engine finish of a play that ended took a while.
         now = Instant::now();
+        // Before the player draws its error screen.
+        if self.license_expired() {
+            self.login_play(now);
+        }
         if !self.overlay()
             && let Mode::Playing(p) = &mut self.mode
         {
@@ -12507,6 +12647,39 @@ mod tests {
         app.sync_profiles(Instant::now());
         assert_eq!(logged(&app, "login file replaced"), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// DEF-NF-MIDPLAY-RELOGIN: the details of the picked title came before the profile flow was
+    /// over: the title plays when the flow ends, without a key. Both services.
+    #[test]
+    fn picked_title_plays_when_the_profile_flow_ends_last() {
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            let src: Arc<dyn Source> = Arc::new(if service == ServiceId::Disney { disney_fake() } else { fake() });
+            let srcs = Sources::from([(service, src.clone())]);
+            let (mut app, item) = expired_app(service, None);
+            // The Disney+ fake has no profiles, the service has: the profiles of the Netflix fake.
+            app.profile_worker = profile::Worker::new(Sources::from([(service, Arc::new(fake()) as Arc<dyn Source>)]), Arc::new(|| {}));
+            let dir = std::env::temp_dir().join(format!("omniplay-relogin-play-{}-{}", service.name(), std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.profiles = Profiles::new(&[service], dir.join("services.json"));
+            sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+            app.profiles.key(profile::MenuKey::Enter);
+            sync_until(&mut app, "chosen", |a| a.profiles.current(service).is_some() && a.profiles.menu.is_none());
+            let t = Instant::now();
+            let k = TitleKey::new(service, &item.id);
+            app.model.play_login_expired(service, Some(item), None, t);
+            app.model.relogin_check("mtime", t);
+            app.model.relogin_done(service, src.home(HOME_ROWS, PER_ROW), t);
+            app.sync_profiles(t);
+            assert!(app.model.profile_wait.contains(&service));
+            settle_all(&mut app.model, &srcs, t);
+            assert!(app.model.play.is_none() && app.model.play_when_ready.is_some(), "{service:?}: waits for the flow");
+            sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
+            assert_eq!(app.model.play.as_ref().map(|r| r.title.clone()), Some(k), "{service:?}");
+            assert!(app.model.play_when_ready.is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
@@ -18420,6 +18593,179 @@ mod tests {
         app.play_failed(PlayReq { id: k.clone(), title: k, trailer: false }, anyhow::Error::from(CatalogError::NotLoggedIn("netflix")), t);
         assert!(app.flow.transit.is_none() && app.model.notice.is_none());
         assert_eq!(app.model.relogin.as_ref().and_then(|r| r.title.as_ref()).map(|x| x.id.clone()), Some(item.id));
+    }
+
+    // ---- DEF-NF-MIDPLAY-RELOGIN: a license says "log in again" during a playback ----
+
+    /// Title `id` of `item` plays at second 42 in an app with a ready home. The background update
+    /// gives `works`. The log has a line for each update and each open; the opener says `opener`.
+    fn license_app(id: Option<&str>, works: bool, opener: &'static str) -> (App, TitleRef, PlayReq, Arc<Mutex<Vec<String>>>) {
+        let (mut app, item) = expired_app(ServiceId::Netflix, None);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (l, o) = (log.clone(), log.clone());
+        app.flow.license_login = Some(LicenseLogin {
+            refresh: Arc::new(move || {
+                l.lock().unwrap().push("refresh".into());
+                works
+            }),
+            fail: None,
+        });
+        app.services.get_mut(&ServiceId::Netflix).unwrap().opener = Some(Arc::new(move |k: &TitleKey| {
+            o.lock().unwrap().push(format!("open {}", k.id));
+            Err(if opener == "expired" { CatalogError::NotLoggedIn("netflix").into() } else { anyhow!(opener) })
+        }));
+        let title = TitleKey::new(ServiceId::Netflix, &item.id);
+        let req = PlayReq { id: TitleKey::new(ServiceId::Netflix, id.unwrap_or(&item.id)), title, trailer: false };
+        license_plays(&mut app, &req, Some(crate::netflix::LOGIN_EXPIRED));
+        (app, item, req, log)
+    }
+
+    /// `req` plays at second 42 with the engine error `error`.
+    fn license_plays(app: &mut App, req: &PlayReq, error: Option<&str>) {
+        let media = ui::tests::FakeMedia::default();
+        media.fails.lock().unwrap().fatal = error.map(str::to_string);
+        play_stage(app, no_segments_stage(None, None), Some(media), ad_state(None, None, VecDeque::new()));
+        let p = playing(app);
+        p.req = req.clone();
+        p.ads = None;
+        p.player.view.seek(42.7);
+    }
+
+    /// Test 1, the order: the engine that played is finished (1 release), 1 update, 1 new start.
+    /// Test 2: the update failed, or there is none: nothing starts.
+    #[test]
+    fn license_expired_releases_then_updates_then_starts() {
+        for (update, want) in [(Some(true), &["start 2", "finish 2", "release 2", "refresh", "start 3"][..]), (Some(false), &["start 2", "finish 2", "release 2", "refresh"]), (None, &["start 2", "finish 2", "release 2"])] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let first = fake_start(2, &log).unwrap();
+            let (l, r) = (log.clone(), log.clone());
+            let refresh = update.map(|ok| -> RefreshLogin {
+                Arc::new(move || {
+                    r.lock().unwrap().push("refresh".into());
+                    ok
+                })
+            });
+            let work = retry_work(first, fake_finish, login_work(refresh, move |_| fake_start(3, &l).map_err(StartError::from)));
+            let r = work(&AtomicBool::new(false));
+            assert_eq!(*log.lock().unwrap(), want);
+            assert_eq!(r.err().map(|e| e.expired), (update != Some(true)).then_some(true));
+        }
+        // `Esc` during the update: nothing starts.
+        let c = Arc::new(AtomicBool::new(false));
+        let f = c.clone();
+        let refresh: RefreshLogin = Arc::new(move || {
+            f.store(true, Ordering::SeqCst);
+            true
+        });
+        let r = login_work::<()>(Some(refresh), |_| panic!("no start"))(&c);
+        assert!(!r.unwrap_err().expired);
+    }
+
+    /// Test 1: 1 update, then 1 new start of the same title at the second where it stopped.
+    #[test]
+    fn license_expired_starts_again_where_it_stopped() {
+        let (mut app, _, req, log) = license_app(None, true, "boom");
+        assert!(app.license_expired());
+        app.login_play(Instant::now());
+        assert_eq!(app.flow.next_start, Some((req.id.clone(), 42)));
+        assert!(app.flow.login_used && !app.license_expired());
+        poll_until_ended(&mut app);
+        assert_eq!(*log.lock().unwrap(), ["refresh".to_string(), format!("open {}", req.id.id)]);
+        // The new start failed for another reason: its notice.
+        assert_eq!(app.model.notice.clone().unwrap().0, "無法播放：boom");
+        assert!(app.model.relogin.is_none());
+        // Its login is refused too: the screen, with the position.
+        let (mut app, item, req, log) = license_app(None, true, "expired");
+        app.login_play(Instant::now());
+        poll_until_ended(&mut app);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        let r = app.model.relogin.clone().unwrap();
+        assert_eq!((r.title.map(|t| t.id), r.resume), (Some(item.id), Some((req.id, 42))));
+    }
+
+    /// Tests 2 and 3: the update failed, or the play was started again before: the re-login screen
+    /// with the title and the position, the bar, no new start.
+    #[test]
+    fn license_expired_opens_relogin() {
+        for used in [false, true] {
+            let (mut app, item, req, log) = license_app(None, used, "boom");
+            app.flow.login_used = used;
+            app.login_play(Instant::now());
+            poll_until_ended(&mut app);
+            let want: &[&str] = if used { &[] } else { &["refresh"] };
+            assert_eq!(*log.lock().unwrap(), want, "used={used}");
+            let r = app.model.relogin.clone().expect("the re-login screen");
+            assert_eq!((r.service, r.title.map(|t| t.id), r.resume), (ServiceId::Netflix, Some(item.id), Some((req.id, 42))));
+            assert!(app.model.expired(ServiceId::Netflix).is_some() && app.model.notice.is_none());
+            // A new play of the user may start again once more.
+            app.model.relogin_cancel(Instant::now());
+            app.start_play(req_of(&app), Instant::now());
+            assert!(!app.flow.login_used && app.flow.next_start.is_none());
+            poll_until_ended(&mut app);
+        }
+    }
+
+    /// The first title of the home.
+    fn req_of(app: &App) -> PlayReq {
+        let id = &app.model.home.rows[0].row.items[0].id;
+        play_req(id, id)
+    }
+
+    /// Test 4: another error, no error, a trailer: the playback stays as it was.
+    #[test]
+    fn other_license_errors_stay_on_the_player() {
+        let (mut app, _, req, _) = license_app(None, true, "boom");
+        for e in [None, Some(crate::netflix::E123_MESSAGE), Some("無法取得播放授權"), Some(engine::EXPIRED_MESSAGE)] {
+            license_plays(&mut app, &req, e);
+            assert!(!app.license_expired(), "{e:?}");
+        }
+        license_plays(&mut app, &PlayReq { trailer: true, ..req.clone() }, Some(crate::netflix::LOGIN_EXPIRED));
+        assert!(!app.license_expired());
+        // Test 5: the fail window of the fake, without an engine error.
+        license_plays(&mut app, &req, None);
+        app.flow.license_login.as_mut().unwrap().fail = Some(Arc::new(|| true));
+        assert!(!app.license_expired(), "no license yet");
+        playing(&mut app).license.0.store(LICENSE_GOT, Ordering::SeqCst);
+        assert!(app.license_expired());
+        app.end_play("Esc");
+        assert!(!app.license_expired());
+    }
+
+    /// REQ-MSV-043: a good re-login plays the same episode from the second where it stopped, also
+    /// when the details page does not show its season.
+    #[test]
+    fn relogin_after_license_expired_plays_from_the_position() {
+        for listed in [true, false] {
+            let (mut app, _) = expired_app(ServiceId::Netflix, None);
+            let (nf, t, srcs) = (ServiceId::Netflix, Instant::now(), netflix(Arc::new(fake())));
+            let show = app.model.home.rows.iter().flat_map(|r| r.row.items.iter()).find(|t| t.kind == Kind::Show).unwrap().clone();
+            app.model.open_details(nf, show.clone(), t);
+            settle_all(&mut app.model, &srcs, t);
+            let ep = if listed { app.model.details.as_ref().unwrap().episodes.last().unwrap().id.clone() } else { "999999".into() };
+            app.model.back_now(t);
+            app.model.play_login_expired(nf, Some(show.clone()), Some((TitleKey::new(nf, &ep), 42)), t);
+            app.model.relogin_check("button", t);
+            settle_all(&mut app.model, &srcs, t);
+            assert!(app.model.relogin.is_none());
+            app.model.profile_wait.clear();
+            app.model.play_if_waiting(t);
+            let req = app.model.play.take().expect("a play request");
+            assert_eq!((req.id.id.as_str(), req.title.id.as_str()), (ep.as_str(), show.id.as_str()), "listed={listed}");
+            app.next_start(&req, t);
+            assert_eq!(app.flow.next_start, Some((req.id, 42)));
+            assert_eq!(app.model.play_at, None);
+        }
+    }
+
+    /// `--fake-fail license:..`: only its window, not `all`.
+    #[test]
+    fn fake_license_window() {
+        let mut f = fake();
+        for (w, want) in [("all:0:3600", false), ("license:0:3600", true), ("license:3000:3600", false)] {
+            f.fail = vec![FakeFail::parse(w).unwrap()];
+            assert_eq!(f.license_gate(), want, "{w}");
+            assert_eq!(f.play_gate(), Ok(()));
+        }
     }
 
     /// The fail window `play` (`--fake-fail play:..`): an expired login; `all` does not cover it.

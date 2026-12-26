@@ -16,7 +16,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use url::Url;
 
-use crate::disney_auth::{Secret, USER_AGENT};
+use crate::disney_auth::Secret;
+use crate::web_ua;
 
 const WEB: &str = "https://tv.apple.com/";
 const ORIGIN: &str = "https://tv.apple.com";
@@ -71,7 +72,7 @@ impl Headers {
     /// left to the HTTP library.
     pub fn account(&self) -> Vec<(&'static str, String)> {
         let mut h = self.media();
-        h.push(("sec-ch-ua", sec_ch_ua()));
+        h.push(("sec-ch-ua", web_ua::sec_ch_ua().to_string()));
         let fixed = [("origin", ORIGIN), ("accept-language", "en-US"), ("sec-fetch-dest", "empty"), ("sec-fetch-mode", "cors"), ("sec-fetch-site", "cross-site")];
         h.extend(fixed.map(|(k, v)| (k, v.to_string())));
         h
@@ -95,25 +96,15 @@ impl Headers {
     }
 }
 
-/// The browser's general headers (names from APPLETV-OBS2). Linux Chrome in both values.
+/// The browser's general headers (names from APPLETV-OBS2). The values are of the real
+/// browser family and operating system (`web_ua`, REQ-XPL-025).
 fn browser_headers() -> Vec<(&'static str, String)> {
     vec![
         ("accept", "*/*".to_string()),
-        ("user-agent", USER_AGENT.to_string()),
+        ("user-agent", web_ua::user_agent().to_string()),
         ("sec-ch-ua-mobile", "?0".to_string()),
-        ("sec-ch-ua-platform", "\"Linux\"".to_string()),
+        ("sec-ch-ua-platform", web_ua::sec_ch_ua_platform().to_string()),
     ]
-}
-
-/// The major version of Chrome in a User-Agent.
-fn chrome_major(ua: &str) -> &str {
-    ua.split("Chrome/").nth(1).and_then(|v| v.split('.').next()).unwrap_or("")
-}
-
-/// `sec-ch-ua` with the version of `USER_AGENT` (REQ-XPL-025: the real browser family).
-fn sec_ch_ua() -> String {
-    let v = chrome_major(USER_AGENT);
-    format!("\"Chromium\";v=\"{v}\", \"Google Chrome\";v=\"{v}\"")
 }
 
 /// HTTP client of the service. The web token lives in this value, not in a file.
@@ -426,8 +417,8 @@ mod tests {
             for n in ["cookie", "authorization", "media-user-token"] {
                 assert!(header(h, n).is_none(), "{n}");
             }
-            assert!(header(h, "user-agent").unwrap().contains("Linux"));
-            assert_eq!(header(h, "sec-ch-ua-platform"), Some("\"Linux\""));
+            assert_eq!(header(h, "user-agent"), Some(web_ua::user_agent()));
+            assert_eq!(header(h, "sec-ch-ua-platform"), Some(web_ua::sec_ch_ua_platform()));
         }
     }
 
@@ -536,16 +527,15 @@ mod tests {
             ("origin", "https://tv.apple.com"),
             ("referer", "https://tv.apple.com/"),
             ("sec-ch-ua-mobile", "?0"),
-            ("sec-ch-ua-platform", "\"Linux\""),
+            ("user-agent", web_ua::user_agent()),
+            ("sec-ch-ua", web_ua::sec_ch_ua()),
+            ("sec-ch-ua-platform", web_ua::sec_ch_ua_platform()),
             ("sec-fetch-dest", "empty"),
             ("sec-fetch-mode", "cors"),
             ("sec-fetch-site", "cross-site"),
         ] {
             assert_eq!(header(&q[0], k), Some(v), "{k}");
         }
-        let major = chrome_major(header(&q[0], "user-agent").unwrap());
-        assert!(major.parse::<u32>().is_ok());
-        assert_eq!(header(&q[0], "sec-ch-ua").unwrap().matches(&format!("v=\"{major}\"")).count(), 2);
     }
 
     /// REQ-ATV-011 (a): no region is an error, never a default. Only 401 asks for a refresh.

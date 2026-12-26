@@ -25,6 +25,12 @@ FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
+if sys.argv[1:] == ["status"]:
+    with open(d / "status-calls", "a") as f:
+        f.write("x")
+    print((d / "status").read_text())
+    print("stderr sk-ant-fake-for_tests", file=sys.stderr)
+    sys.exit(int((d / "status-exit").read_text()))
 mode = (d / "mode").read_text()
 (d / "claude.json").write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "sid": os.getsid(0),
     "key": "ANTHROPIC_API_KEY" in os.environ, "note": os.environ.get("CLAUDE_API_NOTE"), "other": os.environ.get("OTHER_VAR"),
@@ -96,13 +102,17 @@ class ReviewRun(unittest.TestCase):
             f = self.fake / "bin" / name
             f.write_text(text, encoding="utf-8")
             f.chmod(0o755)
-        self.put(mode="PASS", state="OPEN", comments="[]")
+        self.put(mode="PASS", state="OPEN", comments="[]", status=self.status("199.49"), **{"status-exit": "0"})
         self.runs = self.home / ".cache/omniplay/review-runs"
         self.log = self.tree / "handoff/closed-agents.md"
         env = {k: v for k, v in os.environ.items() if k not in ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME")
                and not k.startswith(("GIT_", "REVIEW_RUN_"))}
         self.env = dict(env, HOME=str(self.home), PATH=f"{self.fake / 'bin'}:{env['PATH']}", FAKE_DIR=str(self.fake),
                         REVIEW_RUN_CLAUDE=str(self.fake / "bin/claude"), API_USAGE_FILE=str(self.d / "usage/usage.jsonl"), OTHER_VAR="kept")
+
+    def status(self, left):
+        """The line of `claude-api status`."""
+        return f"本期 2026-12-27～2027-01-19：已用 $0.51／$200，剩 ${left}，還有 23 天，平均每天要用 $8.67"
 
     def put(self, **files):
         for k, v in files.items():
@@ -198,6 +208,39 @@ class ReviewRun(unittest.TestCase):
         self.assertEqual(res, "ERROR")
         self.assertIn("逾時", text)
 
+    # ---- budget (decision 263) ----
+
+    def not_started(self, reason, status, code="0"):
+        for f in ("herdr", "status-calls"):
+            (self.fake / f).unlink(missing_ok=True)
+        self.put(status=status, **{"status-exit": code})
+        res, text = self.result("PASS")
+        self.assertEqual(res, "ERROR")
+        self.assertIn(reason, text)
+        self.assertEqual((self.fake / "status-calls").read_text(), "x")
+        self.assertFalse((self.fake / "claude.json").exists(), "claude was started")
+        self.assertFalse((self.d / "usage").exists(), "a usage row without a run")
+        written = text + "".join(p.read_text(encoding="utf-8") for p in self.runs.iterdir())
+        self.assertIn(f"review_run: {reason}", written)
+        for secret in (KEY, "本期", "$200"):
+            self.assertFalse(secret in written, "the output of status was written")
+
+    def test_too_little_money_does_not_start_claude(self):
+        for left in ("1.99", "0.00", "-3.10"):
+            with self.subTest(left):
+                self.not_started("API 剩餘金額不足 $2", self.status(left))
+
+    def test_unknown_budget_does_not_start_claude(self):
+        for name, status, code in (("exit code", self.status("199.49"), "1"), ("no amount", "本期 $200", "0"), ("empty", "", "0"),
+                                   ("other format", self.status("1,999.00"), "0"), ("two amounts", self.status("9.00") * 2, "0")):
+            with self.subTest(name):
+                self.not_started("讀不到 API 預算", status, code)
+
+    def test_two_dollars_start_claude(self):
+        self.put(status=self.status("2.00"))
+        self.assertEqual(self.result("PASS")[0], "PASS")
+        self.assertEqual((self.fake / "status-calls").read_text(), "x")
+
     # ---- command, key, process ----
 
     def test_command_environment_and_cwd(self):
@@ -253,7 +296,7 @@ class ReviewRun(unittest.TestCase):
         self.start(REVIEW_RUN_CLAUDE="")
         rec, prompts = self.finish()
         self.assertEqual(rec["review_run"]["result"], "ERROR")
-        self.assertIn("結束碼 127", prompts[0][-1])
+        self.assertIn("讀不到 API 預算", prompts[0][-1])
 
     def test_status_reads_only_todays_review_rows(self):
         f = self.home / ".local/state/claude-api/ledger.tsv"

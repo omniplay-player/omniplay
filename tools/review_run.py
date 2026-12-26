@@ -9,7 +9,8 @@ cwd = main tree) runs claude for at most 45 min, then sorts the run into one of 
 session id to handoff/closed-agents.md (name review-pr<PR>) and prompts platform:
   PASS, FAIL    claude ended well and a new verdict (`tools/issue.py review`) is on the PR
   NO_VERDICT    claude ended well, no new verdict
-  ERROR         exit code not 0 (124 = timeout), is_error, no JSON, or the PR could not be read
+  ERROR         exit code not 0 (124 = timeout), is_error, no JSON, or the PR could not be read; also when claude
+                was not started: `claude-api status` shows less than $2 left, or no amount (decision 263)
 --resume continues the last session of this PR in closed-agents.md (review after a fix).
 Exit codes of start: 0 started, 1 other error, 2 all slots used, 3 this PR is being reviewed.
 
@@ -24,7 +25,7 @@ the cost to its ledger, which `status` reads. This file never reads the key. Whe
 example, no key) the result is ERROR.
 Each claude run also adds 1 line to the API usage ledger shared by the projects, $API_USAGE_FILE (default
 ~/Projects/netflix-linux-poc/api-usage/usage.jsonl; format: FORMAT.md in that directory).
-Tests: $REVIEW_RUN_CLAUDE replaces claude-api, $REVIEW_RUN_TIMEOUT the 2700 s.
+Tests: $REVIEW_RUN_CLAUDE replaces claude-api (also its `status`), $REVIEW_RUN_TIMEOUT the 2700 s.
 """
 import argparse
 import contextlib
@@ -59,6 +60,7 @@ USAGE = Path(os.environ.get("API_USAGE_FILE") or Path.home() / "Projects/netflix
 SLOTS = 4
 TIMEOUT = 2700
 MODEL = "haiku"  # decided by the user
+MIN_LEFT = 2.0  # USD; with less left on the API key no claude is started (decision 263)
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 # Decision 257, section 1.1: a new entry needs lead's agreement, and Bash also a change of tools/hooks/review_guard.py.
 ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)",
@@ -66,6 +68,7 @@ ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "
            "Bash(python3 tools/rereview.py:*)", "Bash(python3 tools/issue.py review:*)")
 DISALLOWED = ("Edit", "Write", "NotebookEdit", "AskUserQuestion")
 API_KEY = re.compile(r"sk-ant-[\w-]+")
+LEFT = re.compile(r"剩 \$(-?\d+\.\d\d)(?![\d.])")  # in the line of `claude-api status`
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* [0-9a-f]{40}")
 
 # "請執行 issue #N" at the start makes the Stop hook ask for the issue.py report (tools/hooks/stop_guard.py).
@@ -229,10 +232,14 @@ def guard_settings(root):
     tmp.replace(path)  # a running review never sees half a file
 
 
+def claude_api():
+    return os.environ.get("REVIEW_RUN_CLAUDE") or str(CLAUDE_API)
+
+
 def claude_cmd(prompt, session):
     """claude-api adds `-p` itself."""
     return ["timeout", "--kill-after=30", os.environ.get("REVIEW_RUN_TIMEOUT") or str(TIMEOUT),
-            os.environ.get("REVIEW_RUN_CLAUDE") or str(CLAUDE_API), *(["--resume", session] if session else []), prompt,
+            claude_api(), *(["--resume", session] if session else []), prompt,
             "--model", MODEL, "--output-format", "json", "--permission-mode", "dontAsk",
             # Without the user's own settings: their allow rules would widen this list, and their herdr
             # hook would register this session on the pane of platform. The project's hooks still run.
@@ -297,6 +304,18 @@ def die_with_parent():
     ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG: no claude is left without its slot
 
 
+def budget_problem():
+    """Why claude must not start, None when enough money is left. The output of `status` is never shown."""
+    try:
+        r = subprocess.run([claude_api(), "status"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **UTF8)
+    except (OSError, subprocess.TimeoutExpired):
+        return "讀不到 API 預算，沒有起審查"
+    left = LEFT.findall(r.stdout)
+    if r.returncode != 0 or len(left) != 1:
+        return "讀不到 API 預算，沒有起審查"
+    return f"API 剩餘金額不足 ${MIN_LEFT:g}，沒有起審查" if float(left[0]) < MIN_LEFT else None
+
+
 def run_claude(job):
     """(exit code, stdout, stderr). The output passes through unnamed files: a pipe would stay open as long
     as a grandchild of a killed claude lives, and text that looks like an API key must not reach a named file."""
@@ -348,10 +367,15 @@ def c_run(_):
     pr, notes, rc, out, verdict, read_ok = job["pr"], [], None, "", None, False
     try:
         old = {i for i, _ in retry(lambda: verdicts(pr))}
-        rc, out, err = run_claude(job)
-        sys.stderr.write(err)
-        new = [v for i, v in retry(lambda: verdicts(pr)) if i not in old]
-        verdict, read_ok = (new[-1] if new else None), True
+        problem = budget_problem()
+        if problem:
+            print(f"review_run: {problem}", file=sys.stderr)
+            notes.append(problem)
+        else:
+            rc, out, err = run_claude(job)
+            sys.stderr.write(err)
+            new = [v for i, v in retry(lambda: verdicts(pr)) if i not in old]
+            verdict, read_ok = (new[-1] if new else None), True
     except Exception as e:  # every end is reported to platform
         print(f"review_run: {type(e).__name__}: {e}", file=sys.stderr)
         notes.append(f"{type(e).__name__}，見同名的 .log")

@@ -92,6 +92,15 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    6. 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    7. 架構：改 3 個以上主要檔案的共用介面。例如 `nfsource::LicenseProvider`、`engine.rs` 的結構、`ServiceId` 以外的跨服務 trait。
    8. Windows 受保護播放與 YouTube 沙箱（見第 4 節第 4 點）。
+
+   不是高風險（pm 照 REQ 寫 issue 內文直接派，不用 lead 的技術段落）：
+
+   - UI、版面、樣式。
+   - 目錄、搜尋、詳細頁、繼續觀看等選片功能，條件是只用現有的登入 header 與 cookie 允許清單，不新增登入狀態的處理。
+   - 觀察之後的一般功能、log、文件、測試、重構（單一模組內）。
+   - 新增模組（swe 自己新增檔案與 `src/lib.rs` 的清單行，照字母序）。
+   - `ServiceId` 加 1 個值、`match` 加分支這類機械式改動。
+
 4. 其他任務由 pm 照 REQ 的驗收條件直接開 issue（`AGENTS.md` 的派工內容範本）。swe 有技術疑問時，在 issue 留言問 lead。等回覆時不停工，先做能做的部分。
 5. 0.x 的修正（release 分支要 pick 的）排在最前面。
 6. swe 做到一半碰到第 3 點的範圍時，停止那個部分，在 issue 留言通知 lead 與 pm。其他部分照做。
@@ -138,7 +147,12 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
    - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
-   - 新增相依套件：`Cargo.toml` 的 `[dependencies]` 有新的套件。`[build-dependencies]`、`[dev-dependencies]` 與 `[target.*]` 底下的相依套件也算。只改版本不算。`pr_queue.py` 讀不到 `Cargo.toml` 時當成高風險。
+   - 新增相依套件或改套件的來源。只改版本號（同名、同來源）不算。`pr_queue.py` 讀不到檔案時當成高風險。符合下面任何 1 項就算：
+     - `Cargo.toml` 的相依套件表有新的套件。`[build-dependencies]`、`[dev-dependencies]`、`[workspace.dependencies]` 與 `[target.*]` 底下的表也算。
+     - `Cargo.toml` 的現有套件在任何 1 個表改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。
+     - `Cargo.toml` 的 `[patch]` 或 `[replace]` 有變更。
+     - `Cargo.lock` 有新的套件，來源不是 crates.io，也不是 workspace 的成員。
+     - `.cargo/config.toml` 有任何變更。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 起審查前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。工具給審查者的提示寫明「你是審查者，不是作者」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
@@ -164,7 +178,7 @@ python3 -I tools/review_run.py status
 
 - `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `haiku`（使用者決定），cwd 是主 tree，時間上限 45 分鐘。關掉 platform 的 tab 不影響審查。
 - 重審時加 `--resume`，接續這個 PR 上一次的 session。
-- 審查用 API key 計費，經 `~/.local/bin/claude-api` 執行，不用 OAuth token。`review_run.py` 不讀 key。目前不設費用上限。
+- 審查用 API key 計費，經 `~/.local/bin/claude-api` 執行，不用 OAuth token。`review_run.py` 不讀 key。目前不設費用上限。剩餘金額低於 $2 時，`review_run.py` 不起審查，結果是 `ERROR`，platform 改開 review tab（決定 263）。
 - 審查者只能讀主 tree 裡的檔，由 `tools/hooks/review_guard.py` 檢查（`docs/workflow/hooks.md`）。`--brief` 的內容由工具放進提示。
 - `status` 列出 4 個名額，以及當日每次的費用與合計。費用讀 `claude-api` 的帳本（`~/.local/state/claude-api/ledger.tsv`）中 `review PR#` 開頭的列。逾時或失敗的審查不在帳本裡。
 - 每次 `claude` 結束後，工具也追加 1 行到 2 個專案共用的用量帳本 `~/Projects/netflix-linux-poc/api-usage/usage.jsonl`。格式見同一目錄的 `FORMAT.md`。環境變數 `API_USAGE_FILE` 可以改路徑。拿不到的數字寫 `null`。

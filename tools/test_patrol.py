@@ -31,6 +31,9 @@ def setUpModule():
     unittest.addModuleCleanup(p.stop)
     tmp = tempfile.TemporaryDirectory()  # never the real slots of tools/review_run.py
     unittest.addModuleCleanup(tmp.cleanup)
+    e = mock.patch.dict(os.environ, {"NF_CRED_TEST_DIR": tmp.name})  # never the real records of tools/cred_browser.py
+    e.start()
+    unittest.addModuleCleanup(e.stop)
     r = mock.patch.object(patrol.review_run, "RUNS", Path(tmp.name))
     r.start()
     unittest.addModuleCleanup(r.stop)
@@ -881,6 +884,104 @@ class ReviewRuns(unittest.TestCase):
         text = out.buffer.getvalue().decode("utf-8")
         self.assertIn("CLOSEABLE-TAB swe-5", text)
         self.assertNotIn("nf-review-2", text)
+
+
+class CredBrowser(unittest.TestCase):
+    """TD-CRED-BROWSER (#1049): browsers of tools/cred_browser.py past their time. No browser runs here."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name).resolve()
+        for p in (mock.patch.object(patrol, "STATE_DIR", d / "watchdog"), mock.patch.dict(os.environ, {"NF_CRED_TEST_DIR": str(d)})):
+            p.start()
+            self.addCleanup(p.stop)
+        (d / "watchdog").mkdir()
+        self.records, self.cache = d / ".local/state/omniplay/cred-browser", d / ".cache/omniplay"
+        self.records.mkdir(parents=True)
+        self.sent, self.closed, self.refuse = [], [], None
+
+    def record(self, expires, port=9337, holder="w1A:pD"):
+        e = {"name": "youtube", "port": port, "pid": 99, "profile": str(self.cache / "yt-test/chrome"), "holder": holder,
+             "task": "T-1", "start": int(NOW) - 7200, "expires": int(expires)}
+        (self.records / f"{port}.json").write_text(json.dumps(e), encoding="utf-8")
+
+    def act(self, now, qa="idle", lead="idle"):
+        def fake(cmd, timeout=60):
+            if cmd[0] == "herdr" and "prompt" in cmd:
+                self.sent.append((cmd[3], cmd[-1]))
+                return ""
+            if cmd[0] == "herdr":
+                return ""
+            raise RuntimeError("down")
+
+        def close(port, when):
+            if self.refuse:
+                raise patrol.cred_browser.Refused(self.refuse)
+            self.closed.append((port, when))
+            (self.records / f"{port}.json").unlink()
+
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "REMOTE_LINES", []), \
+                mock.patch.object(patrol, "queue_ready", lambda p: 0), mock.patch.object(patrol, "PY_SLOTS", 0), \
+                mock.patch.object(patrol, "LOCAL_SLOTS", 0), mock.patch.object(patrol, "read_btime", lambda: None), \
+                mock.patch.object(patrol.cred_browser, "close_expired", close), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            patrol.run_act(ROLES, [ag("w1A:pD", qa), ag("w1A:p8", lead)], [], now=now)
+
+    def test_holder_and_lead_are_told_once(self):
+        self.record(NOW)
+        self.act(NOW - 60)
+        self.assertEqual(self.sent, [])
+        self.act(NOW + 60, qa="working")  # the holder works in the browser: told all the same
+        self.act(NOW + 20 * 60)
+        self.assertEqual([p for p, _ in self.sent], ["w1A:pD", "w1A:p8"])
+        self.assertIn("youtube 9337 T-1", self.sent[0][1])
+        self.assertEqual(self.closed, [])
+        self.record(NOW + 3600)  # extended
+        self.act(NOW + 40 * 60)
+        self.assertEqual((len(self.sent), self.closed, patrol.load_state()["told"]), (2, [], {}))
+        self.act(NOW + 3660)
+        self.assertEqual(len(self.sent), 4)
+
+    def test_blocked_pane_waits(self):
+        self.record(NOW)
+        self.act(NOW + 60, qa="blocked")
+        self.assertEqual([p for p, _ in self.sent], ["w1A:p8"])
+        self.act(NOW + 120)
+        self.assertEqual([p for p, _ in self.sent], ["w1A:p8", "w1A:pD"])
+
+    def test_lead_as_holder_gets_one_prompt(self):
+        self.record(NOW, holder="w1A:p8")
+        self.act(NOW + 60)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_closed_after_30_min(self):
+        self.record(NOW)
+        self.act(NOW + 30 * 60 - 1)
+        self.assertEqual(self.closed, [])
+        self.act(NOW + 30 * 60)
+        self.assertEqual(self.closed, [(9337, NOW + 30 * 60)])
+
+    def test_paused_closes_nothing(self):
+        self.record(NOW)
+        (patrol.STATE_DIR / "paused-local").touch()
+        self.act(NOW + 3600)
+        self.assertEqual((self.sent, self.closed), ([], []))
+
+    def test_refused_close_tells_lead_once(self):
+        self.record(NOW)
+        self.refuse = "pid 99 的 cmdline 不符"
+        for t in (1800, 2400, 9000):
+            self.act(NOW + t)
+        failed = [(p, t) for p, t in self.sent if "關閉失敗" in t]
+        self.assertEqual([p for p, _ in failed], ["w1A:p8"])
+        self.assertIn("pid 99", failed[0][1])
+
+    def test_bad_record_is_not_used(self):
+        self.record(NOW, port=9336)  # name and port do not fit
+        self.act(NOW + 3600)
+        self.assertEqual((self.sent, self.closed), ([], []))
+        self.assertEqual(len(patrol.cred_browser.entries()[1]), 1)
 
 
 class LoginRe(unittest.TestCase):

@@ -641,6 +641,22 @@ pub struct OpenError {
     pub expired: bool,
 }
 
+/// The service refused the login of a site or handshake request: `msl::is_reauth`, the website
+/// says "not logged in", or HTTP 401 or 403. Not a network error, a timeout or HTTP 5xx.
+pub fn is_login_refused(e: &anyhow::Error) -> bool {
+    if msl::is_reauth(e) {
+        return true;
+    }
+    // The status is only in the text: `Site::fetch_as` and `msl::http_post`.
+    let refused = |m: &str| regex::Regex::new(r"^(site request: \S+: status code (401|403)\b|handshake request: HTTP (401|403):)").unwrap().is_match(m);
+    match e.downcast_ref::<msl::SiteError>() {
+        Some(msl::SiteError::NotLoggedIn(_)) => true,
+        Some(msl::SiteError::Other(m)) => refused(m),
+        Some(msl::SiteError::Network(_)) => false,
+        None => refused(&e.to_string()),
+    }
+}
+
 /// Message for the user when the Netflix login is no longer valid.
 pub const LOGIN_EXPIRED: &str = "登入已失效。請執行 omniplay login netflix 重新登入。";
 
@@ -926,6 +942,12 @@ pub fn is_e123_message(shown: &str) -> bool {
     shown == E123_MESSAGE
 }
 
+/// The error of a playback (`View::error`) is the expired login (`license_error`,
+/// DEF-NF-MIDPLAY-RELOGIN).
+pub fn is_login_expired_message(shown: &str) -> bool {
+    shown == LOGIN_EXPIRED
+}
+
 fn license_message(full: &str) -> &'static str {
     if is_e123(full) {
         E123_MESSAGE
@@ -1093,6 +1115,36 @@ mod tests {
         assert!(!e.expired && e.message.starts_with("無法取得影片資訊。"));
         assert_eq!(license_error(reauth()).to_string(), LOGIN_EXPIRED);
         assert_eq!(license_error(other()).to_string(), license_message("m"));
+        // DEF-NF-MIDPLAY-RELOGIN: `browse` knows it by the text the engine shows.
+        assert!(is_login_expired_message(&format!("{:#}", license_error(reauth().context("license request")))));
+        assert!(!is_login_expired_message(&license_error(other()).to_string()) && !is_login_expired_message(E123_MESSAGE));
+    }
+
+    /// DEF-NF-MIDPLAY-RELOGIN (lead): only a refused login, by the errors `Site::fetch_from` gives
+    /// for a local server, and the handshake text.
+    #[test]
+    fn login_refused_is_not_a_network_error() {
+        use std::io::{Read, Write};
+        for (status, want) in [(Some(401), true), (Some(403), true), (Some(404), false), (Some(500), false), (Some(503), false), (None, false)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/browse", l.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]);
+                // None: the connection closes without an answer.
+                if let Some(n) = status {
+                    let _ = write!(s, "HTTP/1.1 {n} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            });
+            let e = Site::fetch_from(&ureq::agent(), &url, &Cookies::new("a".into(), "b".into(), None)).err().unwrap();
+            server.join().unwrap();
+            assert_eq!(is_login_refused(&e.into()), want, "{status:?}");
+        }
+        assert!(is_login_refused(&msl::SiteError::NotLoggedIn("x".into()).into()));
+        assert!(is_login_refused(&anyhow::Error::from(msl::MslError::Reauth { internal: None, msg: "m".into() }).context("MSL handshake")));
+        for (m, want) in [("handshake request: HTTP 401: x", true), ("handshake request: HTTP 403: ", true), ("handshake request: HTTP 500: HTTP 401: x", false), ("handshake request timed out: io", false)] {
+            assert_eq!(is_login_refused(&anyhow!(m)), want, "{m}");
+        }
     }
 
     #[test]

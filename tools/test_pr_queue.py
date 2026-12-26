@@ -138,7 +138,7 @@ class HighRisk(unittest.TestCase):
 
     def test_not_risky(self):
         for path in ("src/lib.rs", "src/platform/windows/mfdash.rs", "src/bin/omniplay/commands/browse.rs",
-                     "docs/auth/spec.md", "tools/test_issue.py", "tools/pr_queue.py", "Cargo.lock"):
+                     "docs/auth/spec.md", "tools/test_issue.py", "tools/pr_queue.py"):
             self.assertFalse(self.risk(path), path)
 
 
@@ -170,6 +170,83 @@ class NewDependency(unittest.TestCase):
     def test_unreadable_is_high_risk(self):
         self.assertTrue(self.risk(self.BASE, base=None))
         self.assertTrue(self.risk("not toml ["))
+
+    def files_risk(self, head, base, changed=None):
+        """head and base map path to text. changed is the file list of the PR (default: every path)."""
+        def fake(*a):
+            path, ref = a[-1].split("/contents/", 1)[1].rsplit("?ref=", 1)
+            text = {H1: head, "main": base}[ref].get(path)
+            if text is None:
+                raise RuntimeError("gh api: Not Found (HTTP 404)")
+            return text
+        paths = changed or sorted(head.keys() | base.keys())
+        with mock.patch.object(pq, "gh", fake), contextlib.redirect_stderr(io.StringIO()):
+            return pq.is_high_risk(pr(1, files=[{"path": p} for p in paths]))
+
+    def test_source_change(self):
+        url = 'url = "2"'
+        for spec in ('git = "https://x/url"', 'path = "../url"', 'version = "2", registry = "mine"'):
+            self.assertTrue(self.risk(self.BASE.replace(url, "url = { %s }" % spec)), spec)
+        git = self.BASE.replace(url, 'url = { git = "https://x/url", %s }')
+        for key in ("branch", "rev", "tag"):
+            old, new = f'{key} = "a"', f'{key} = "b"'
+            self.assertTrue(self.risk(git % new, base=git % old), new)
+            self.assertFalse(self.risk(git % old, base=git % old), old)
+        self.assertTrue(self.risk(self.BASE, base=git % 'rev = "a"'))                 # back to crates.io is a change too
+        self.assertTrue(self.risk(self.BASE.replace('libc = "0.2"', 'libc = { git = "https://x/libc" }')))   # [target.*]
+        self.assertTrue(self.risk(self.BASE + '[workspace.dependencies]\nrand = "0.8"\n'))
+        self.assertTrue(self.risk(self.BASE + '[patch.crates-io]\nurl = { path = "../url" }\n'))
+
+    def test_source_change_with_same_package_in_other_table(self):
+        base = self.BASE + '[dev-dependencies]\nurl = { git = "https://x/url", rev = "a" }\n'
+        self.assertTrue(self.risk(self.BASE + '[dev-dependencies]\nurl = "2"\n', base=base))
+        self.assertFalse(self.risk(base.replace('url = "2"', 'url = "2.5"'), base=base))
+        base = self.BASE + '[target.\'cfg(windows)\'.dependencies]\nlibc = { git = "https://x/libc" }\n'
+        self.assertTrue(self.risk(base.replace('{ git = "https://x/libc" }', '"0.2"'), base=base))      # 2 [target.*] tables
+
+    @staticmethod
+    def lock(*pkgs):
+        return "version = 4\n" + "".join(
+            f'[[package]]\nname = "{n}"\nversion = "{v}"\n' + (f'source = "{src}"\n' if src else "") for n, v, src in pkgs)
+
+    def lock_risk(self, head, base):
+        toml = {"Cargo.toml": '[package]\nname = "app"\n'}
+        return self.files_risk({**toml, "Cargo.lock": self.lock(*head)}, {**toml, "Cargo.lock": self.lock(*base)}, ["Cargo.lock"])
+
+    def test_lock(self):
+        io_, mine, git = pq.CRATES_IO, "registry+https://mine/index", "git+https://x/url?rev=a#a"
+        base = [("app", "1.0.0", None), ("url", "2.0.0", io_), ("own", "1.0.0", mine)]
+        for add in (("evil", "1.0.0", mine), ("evil", "1.0.0", git), ("evil", "1.0.0", None),
+                    ("url", "2.0.0", git), ("url", "2.0.0", None)):
+            self.assertTrue(self.lock_risk([*base, add], base), add)
+        moved = ("url", "2.0.0", "git+https://x/url?branch=a#b")                      # only the commit differs
+        self.assertTrue(self.lock_risk([moved], [("url", "2.0.0", "git+https://x/url?branch=a#a")]))
+        self.assertFalse(self.lock_risk([*base, ("idna", "1.0.0", io_)], base))       # indirect package from crates.io
+        self.assertFalse(self.lock_risk([("app", "1.1.0", None), ("url", "2.1.0", io_), ("own", "1.1.0", mine)], base))
+        self.assertFalse(self.lock_risk([("app", "1.0.0", None)], [("old", "1.0.0", None)]))   # the root package itself
+
+    def test_lock_workspace_member(self):
+        root = '[package]\nname = "app"\n[workspace]\nmembers = ["crates/*"]\n'
+        old, new = '[package]\nname = "old"\n', '[package]\nname = "new"\n'
+        base = {"Cargo.toml": root, "Cargo.lock": self.lock(("app", "1", None), ("old", "1", None)),
+                "crates/a/Cargo.toml": old, "other/a/Cargo.toml": old}
+        head = {**base, "Cargo.lock": self.lock(("app", "1", None), ("new", "1", None))}
+        self.assertFalse(self.files_risk({**head, "crates/a/Cargo.toml": new}, base))
+        self.assertTrue(self.files_risk({**head, "other/a/Cargo.toml": new}, base))   # not a member
+        self.assertTrue(self.files_risk({**head, "crates/a/Cargo.toml": new}, base, ["Cargo.lock"]))   # member's file not in the PR
+
+    def test_cargo_config(self):
+        build, patch = '[build]\njobs = 4\n', '[patch.crates-io]\nurl = { path = "x" }\n'
+        source, registries = '[source.crates-io]\nreplace-with = "x"\n', '[registries.x]\nindex = "https://x"\n'
+        for path in (".cargo/config.toml", "tools/macos/probe/.cargo/config.toml", ".cargo/config"):
+            for text in (build, patch, source, registries):
+                self.assertTrue(self.files_risk({path: text}, {}), text)              # new file
+                self.assertTrue(self.files_risk({}, {path: text}), text)              # deleted file
+                self.assertTrue(self.files_risk({path: "[env]\n" + text}, {path: "[env]\n"}), text)
+
+    def test_odd_shape_is_high_risk(self):
+        self.assertTrue(self.risk("dependencies = 3"))
+        self.assertTrue(self.risk(self.BASE.replace('"2"', "{ git = [] }")))
 
     def test_gh_api_has_no_repo_flag(self):
         done = subprocess.CompletedProcess([], 0, "", "")

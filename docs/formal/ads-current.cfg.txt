@@ -1,0 +1,33 @@
+\* The ads as main has them on 2026-12-26 (f80684d9). It violates REQ-FML-030 and 033 (docs/formal/ads.md
+\* section 6). CI does not run it: the name does not end in .cfg.
+CONSTANTS
+    None = None
+    MaxAds = 2
+    AdLen = 2
+    VideoLen = 3
+    SkipTimes = {None, 1}
+    BreakPos = {1, 2}
+    Starts = {0, 2}
+    MaxReloads = 1
+    Unlisted = "drop"
+    NextChecksError = FALSE
+
+SPECIFICATION Spec
+CHECK_DEADLOCK TRUE
+
+INVARIANTS
+    TypeOK
+    VideoAfterAds
+    UnlistedIsAnAd
+    NoAdLeftOut
+    SkipAfterItsTime
+    NoAdAfterSkip
+    NoVideoAfterFailure
+    AskOnce
+    SeekBlockedInAd
+
+PROPERTIES
+    FailureStops
+    BreakHolds
+    ForecastPlaysOn
+    VideoStarts

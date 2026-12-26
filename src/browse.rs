@@ -21388,6 +21388,32 @@ mod tests {
         assert_eq!(ids(&m), ["netflix-0", "netflix-1", "appletv-0", "disney-0"]);
     }
 
+    /// REQ-MSV-074: 2 services, a card already shown (Netflix's first), then more of both: the
+    /// shown card keeps its place, the new ones follow, one of each service in turn.
+    #[test]
+    fn merged_search_two_services_keep_the_shown_card() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        m.open_search(t);
+        m.search_edit("x".into(), t);
+        m.tick(t + DEBOUNCE);
+        let answer = |m: &mut Model, s: ServiceId, ids: &[&str]| {
+            let items = ids.iter().map(|i| TitleRef { id: i.to_string(), kind: Kind::Show, title: "x".into(), poster: None, runtime_s: None, bookmark_s: None, logo: None }).collect();
+            let g = m.search.groups.iter_mut().find(|g| g.service == s).unwrap();
+            (g.results, g.load) = (items, Load::Ready);
+        };
+        let ids = |m: &Model| search_cards(m).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        answer(&mut m, ServiceId::Netflix, &["N0"]);
+        m.search_sync();
+        assert_eq!(ids(&m), ["N0"]);
+        m.search.since = Some(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        answer(&mut m, ServiceId::Netflix, &["N0", "N1"]);
+        answer(&mut m, ServiceId::Disney, &["D0", "D1"]);
+        m.search_sync();
+        assert_eq!(ids(&m), ["N0", "D0", "N1", "D1"]);
+    }
+
     /// Keys of the search page: Down from the field to the filter, right, Enter, Down to the
     /// results; Up from the first row to the filter.
     #[test]

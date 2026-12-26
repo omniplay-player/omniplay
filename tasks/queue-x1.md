@@ -28,6 +28,8 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 |---|---|---|---|---|---|---|
 | 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | ready（x1，win-lead 派，決定 235）：#754、#732 都已合併，從 origin/main 開工 | #876 | — |
 | 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | ready（x1，win-lead 派，決定 235）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔 | #877 | — |
+| 33 | DEF-WIN-LOGIN-10053 | swe | 登入流程的錯誤處理（lead 定） | pending（需 lead 定 Scope）：`login netflix` 沒登入就關視窗，印原始 OS 錯誤 10053（#792）；改成看得懂的訊息、結束碼不是 0 | — | lead 定 Scope |
+| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfdash.rs` 等（lead 定） | pending（需 lead）：#764 之後跳轉恢復 1.1～1.7 s 變 2.4～3.1 s（#625），保留規則要不要改由 lead 決定 | — | lead 決定 |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235） | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
@@ -91,3 +93,4 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 2026-12-26 pm：第 9、13、27 列已合併（#764、#754、#875）。第 31 列 #876、第 32 列 #877 改 ready。
 2026-12-26 pm（lead `home-pause.md`，使用者要求）：home 暫停。第 31、32 列（原本可派）與第 29、27、12 列（等實機驗收）改暫停，不改派到 winni。恢復由 lead 通知。本機照常。
 2026-12-26 pm（lead 決定 235）：由 `tasks/queue-home.md` 併成本檔。第 31、32 列改 ready（x1）；第 29、27、12 列的實機驗收改在 x1。第 10、18 列照舊暫停，由 win-lead 判斷能不能在 x1 做。
+2026-12-26 pm（win-lead #534 交接）：新增第 33 列 DEF-WIN-LOGIN-10053、第 34 列 TD-WIN-SEEK-RECOVERY（都等 lead）。第 31 列 #876、第 32 列 #877 早已登錄。

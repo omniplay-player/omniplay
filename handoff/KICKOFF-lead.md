@@ -3925,3 +3925,13 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 2. #869 的 hold 條件加上 TD-ADS-BREAK-KEYS 合併。#869 合併後廣告的處理變成預設，這 2 項要先修好。
 3. 第 3 項（片尾的 `ad_break` 超過 3 s 時沒有 log）：只影響 log，不改。
 4. 任務內容：`wt/lead-build/td-ads-break-keys.md`。
+
+**決定 233：Y-ADS-BREAKS 驗收 3 FAIL 的後續（2026-12-26）**
+
+1. 依據：qa `docs/qa/Y-ADS-BREAKS.md`。
+   - 只有預測時，`ad_break`（位置 0）6 次都回 HTTP 500，停在 `ADS_MSG`。
+   - 有片頭廣告的 10 次中，8 次是服務送來 VP9（itag 278），omniplay 不支援，停止。成功的 2 次是 itag 160。
+2. HTTP 500：omniplay 的請求內容沒有照網頁的寫。開 Y-ADS-OBS11（qa，9337），記網頁 `ad_break` 請求的參數、鍵與 header。lead 依結果寫修正。任務內容：`wt/lead-build/y-ads-obs11.md`。
+3. VP9：開 Y-ADS-AD-FORMAT（需 lead，cargo）。用正片的規則，從廣告的 `adaptiveFormats` 選影片格式，放進廣告請求的 f17。任務內容：`wt/lead-build/y-ads-ad-format.md`。
+4. `ad2 not listed`：log 是 `slotType=SLOT_TYPE_IN_PLAYER`、`triggerEvent=SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED`。這是廣告 1 開始時顯示的介面（徽章、剩餘時間、按鈕），不是另一則廣告。照現在的做法不列入，不另做。
+5. #932 由 pm 判 Redo。Redo 的內容是上面第 2、3 點。#869 照舊 `merge:hold`，條件改成 Y-ADS-AD-FORMAT 與 OBS11 後的修正都驗收 PASS，以及 TD-ADS-BREAK-KEYS 合併。出版不等。

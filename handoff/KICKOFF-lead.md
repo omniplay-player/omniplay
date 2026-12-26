@@ -3903,3 +3903,18 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 4. 只在 `OMNIPLAY_YT_ADS=1` 時有影響。失敗時顯示 `ADS_MSG` 並停止，不跳過廣告。
 5. 風險：omniplay 的 `player` 回應可能沒有 `player_response`。驗收時出現就另開任務，改從 watch 頁取。
 6. 任務內容：`wt/lead-build/y-ads-slot-config.md`。出版不等，#869 照舊 `merge:hold`。
+
+**決定 231：片頭廣告第 1 次播成功，接著做 Y-ADS-BREAKS（2026-12-26，Y-ADS-SLOT-CONFIG 驗收）**
+
+1. 依據：qa `docs/qa/Y-ADS-SLOT-CONFIG.md`。
+   - 有片頭廣告的 1 次：廣告 1 播完（140 與 160，210942 bytes），正片接著播，結束碼 0。第 2 個廣告請求有 cookie 與 context。
+   - 其他 19 次沒有片頭廣告：`forecast_only=1 real=0 unknown=<N>`，停在 `ADS_MSG`。
+2. 判斷：
+   - #930 的做法正確。驗收 3 要 3 次廣告，只有 1 次。lead 接受 1 次，因為廣告出現的次數由服務決定。
+   - 19 次的停止不是 #930 造成的。`count_ads` 把 `adBreakServiceRenderer`（片中與片尾的位置）算成 `unknown`，照 REQ-YT-028 停止。main 上沒有設定 `OMNIPLAY_YT_ADS` 時也一樣。
+3. 下一步：Y-ADS-BREAKS（需 lead，cargo）。只在 `OMNIPLAY_YT_ADS=1` 時生效：
+   - 片頭沒有廣告時，先送 `ad_break`，再照回應決定。
+   - 片中位置到達時送 `ad_break`。有實際廣告時，照 REQ-YT-083 第 1 版停止。
+   - 任務內容：`wt/lead-build/y-ads-breaks.md`。
+4. `ad2 not listed` 的項目，renderer 是徽章、剩餘時間、資訊等廣告介面，可能是廣告 1 的介面，不是另一則廣告。Y-ADS-BREAKS 加 log 記 `slotType` 與 `triggerEvent`，lead 依記錄判斷。在那之前只在 `OMNIPLAY_YT_ADS=1` 時有影響。
+5. #869（預設開啟廣告）照舊 `merge:hold`。條件改成 Y-ADS-BREAKS 驗收 PASS。理由：#869 合併後，這個做法變成預設，沒有片頭廣告的影片要能照常播放。出版不等。

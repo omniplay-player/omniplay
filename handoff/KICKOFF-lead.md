@@ -4169,3 +4169,20 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - #967 的路徑 log 保留。
    - 和 #878 同檔、不同函式，准同時做。有衝突時由後合併的一方合併 main。
 5. 合併後 qa 重跑 #864 第 2 項（`ykSHce1y3xQ` 已登入，播 230 s，最多 5 次）。
+
+**決定 246 補充 1：PR #973 的 2 個解讀與 `playerResponse`（2026-12-26）**
+
+1. 只有 `playerVars` 或 `player_response`、沒有 `instreamVideoAdRenderer` 的 ABOVE_FEED 項目：算不認得，停止。准。理由：沒有可以解析的廣告 renderer，播放器播不了。不能播的廣告停止，不略過（決定 240）。
+2. `known_key` 加 `player_response`：准。清單只有固定的鍵名。
+3. 駝峰寫法 `playerResponse` 也算能在播放器播的鍵。
+   - 理由：多算 1 個鍵只會多停止，不會略過廣告。少算時，帶影片的項目會照橫幅略過。
+   - 目前沒有觀察到這個鍵，所以不另開任務。併進 TD-YT-UNLISTED-NOWAIT（同檔 `src/youtube_ads.rs`）：`is_player_key` 加 `playerResponse`，`known_key` 的清單也加，再加 1 個測試（ABOVE_FEED 項目只有 `playerResponse`：停止）。
+
+**決定 247：Y-POPUP-PLAY 的播放視窗用 egui 的 immediate viewport（2026-12-26，REQ-YT-140～145）**
+
+1. 播放視窗用 `ctx.show_viewport_immediate`，id 固定。不用 deferred viewport：deferred 要把播放器的狀態改成 `Arc<Mutex<_>>`，改動大很多。
+2. 不新增 `Mode`。YouTube 的 `Waiting`、`Starting`、`Playing` 就是播放視窗開著。這時主視窗照 `Mode::Browse` 畫選片畫面。
+3. 播放器的按鍵與視窗命令在播放視窗的 closure 裡執行。在主視窗執行的命令用 `send_viewport_cmd_to`。
+4. log 的關閉原因改成 `via=<x|wm|q|backspace|esc|back|quit>`。`wm` 是系統的關閉要求，因為 `Alt`+`F4` 和工作列的關閉分不開。
+5. 驗收加 CPU 量測：多 15% 以內，丟幀數多 1% 以內。超過時 lead 決定退回或另開 deferred viewport 的任務。
+6. 技術段落在 `wt/lead-build/y-popup-play-tech.md`。

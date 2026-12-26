@@ -1,4 +1,4 @@
-\* The ads as main has them on 2026-12-26 (a45d4a25): the same values as ads.cfg, all properties hold.
+\* The ads as main has them on 2026-12-26 (6af63b38): the same values as ads.cfg, all properties hold.
 \* CI does not run it: the name does not end in .cfg.
 CONSTANTS
     None = None
@@ -21,6 +21,7 @@ INVARIANTS
     TypeOK
     VideoAfterAds
     UnlistedStops
+    DropsOnlyAfterSkip
     SkipAfterItsTime
     NoAdAfterSkip
     NoVideoAfterFailure

@@ -129,6 +129,7 @@ class HighRisk(unittest.TestCase):
                      "tools/hooks/rm_guard.py",
                      "tools/issue.py",  # workflow tools
                      "tools/review_run.py",
+                     "tools/qa_run.py",
                      "tools/patrol.py",
                      "tools/agent_tab.py",
                      "tools/agent_close.py",

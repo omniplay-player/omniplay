@@ -17,6 +17,8 @@
 # Streams are named "nf-headless" so WirePlumber does not store test volume/mute under the real app name
 # (e.g. "PipeWire ALSA [omniplay]", which the user's omniplay-rc also uses).
 set -euo pipefail
+# omniplay and KWin need no key. KWin stays in the background with its environment, and other agents use it too.
+unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN
 X11=${NF_HEADLESS_X11:-0}
 IME=${NF_HEADLESS_IME:-}
 case "$IME" in ""|fcitx5) ;; *) echo "HEADLESS FAIL NF_HEADLESS_IME must be fcitx5" >&2; exit 1 ;; esac

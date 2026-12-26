@@ -4,10 +4,12 @@
 //!   `avc1` variants with `HDCP-LEVEL=NONE` are kept (REQ-ATV-022).
 //! - Region (REQ-ATV-010, 011): always the region of the account. The region part of the URL of
 //!   the user is not used. No table of countries and `sf` values.
-//! - Steps (`open`): login data, account region, the movie page (its embedded JSON has the common
-//!   parameters of the catalog API, `page_params`), `uts/v3/movies/<id>` (`assets`), the master
-//!   playlist (tokens, no cookie), the media playlists (at most 4 cookies, only to the hosts that
-//!   the master playlist names).
+//! - Steps (`open`): login data, account region, the movie page, the assets of the movie, the
+//!   master playlist (tokens, no cookie), the media playlists (at most 4 cookies, only to the hosts
+//!   that the master playlist names).
+//! - The assets (`Service::find_assets`, APPLETV-OBS7): from the JSON embedded in the movie page
+//!   (`page_assets`), as the web client does when it loads the page. Only when the page has none:
+//!   `uts/v3/movies/<id>` with the common parameters from the page (`page_params`).
 //! - Those 4 cookies come from the login data and from `Set-Cookie` of the movie page and the
 //!   master playlist. They stay in the memory of this process (`PlaylistCookies`).
 //! - The engine reads the media playlists again without cookies, so their texts stay in memory
@@ -98,17 +100,22 @@ pub struct Movie {
     name: String,
     /// `umc.cmc.<id>`.
     pub id: String,
+    /// `ctx_agid` of the URL of the user. Never made up: without it the parameter is not sent.
+    ctx_agid: Option<String>,
 }
 
 /// The movie of a `tv.apple.com` URL: `/<region>/movie/<name>/umc.cmc.<id>`. The region part is not
-/// kept (REQ-ATV-011 (b)). `None`: no title URL. `Some(Err)`: an episode or a show (`MOVIE_ONLY`).
+/// kept (REQ-ATV-011 (b)), and of the query only `ctx_agid`. `None`: no title URL. `Some(Err)`: an episode or a show (`MOVIE_ONLY`).
 pub fn parse_url(url: &Url) -> Option<Result<Movie, &'static str>> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str() != Some("tv.apple.com") {
         return None;
     }
     let (_, kind, name, id) = title_path(url)?;
     match kind {
-        "movie" => Some(Ok(Movie { name: name.to_string(), id: id.to_string() })),
+        "movie" => {
+            let ctx_agid = url.query_pairs().find(|(k, v)| k == "ctx_agid" && !v.is_empty()).map(|(_, v)| v.into_owned());
+            Some(Ok(Movie { name: name.to_string(), id: id.to_string(), ctx_agid }))
+        }
         "episode" | "show" => Some(Err(MOVIE_ONLY)),
         _ => None,
     }
@@ -129,7 +136,7 @@ fn title_path(url: &Url) -> Option<(&str, &str, &str, &str)> {
 /// known, so they are found by name: the object that has all of them, else for each name the
 /// only value it has in the page. An error names what is missing, never a value.
 fn page_params(html: &str) -> Result<Vec<(&'static str, String)>> {
-    let docs = script_json(html);
+    let docs = script_json(html, 1);
     let mut objects = Vec::new();
     docs.iter().for_each(|d| collect_objects(d, &mut objects));
     if let Some(o) = objects.iter().find(|o| PARAMS.iter().all(|n| scalar(o.get(*n)).is_some())) {
@@ -152,16 +159,30 @@ fn page_params(html: &str) -> Result<Vec<(&'static str, String)>> {
     Ok(out)
 }
 
-/// The first JSON value of each `<script>` of `html` (a JSON script, or `name = {...}`).
-fn script_json(html: &str) -> Vec<Value> {
-    html.split("<script")
-        .skip(1)
-        .filter_map(|s| {
-            let body = s.split_once('>')?.1.split("</script").next()?;
-            let json = &body[body.find(['{', '['])?..];
-            serde_json::Deserializer::from_str(json).into_iter::<Value>().next()?.ok()
-        })
-        .collect()
+/// The JSON values of each `<script>` of `html` (a JSON script, or `name = {...}`). Only the
+/// first `max` brackets outside of a value are tried per script.
+fn script_json(html: &str, max: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    for s in html.split("<script").skip(1) {
+        let Some((_, body)) = s.split_once('>') else { continue };
+        let mut rest = body.split("</script").next().unwrap_or("");
+        for _ in 0..max {
+            let Some(at) = rest.find(['{', '[']) else { break };
+            rest = &rest[at..];
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            let value = values.next();
+            let end = values.byte_offset();
+            match value {
+                Some(Ok(v)) => {
+                    out.push(v);
+                    rest = &rest[end..];
+                }
+                // Program text: the next bracket.
+                _ => rest = &rest[1..],
+            }
+        }
+    }
+    out
 }
 
 fn collect_objects<'a>(v: &'a Value, out: &mut Vec<&'a serde_json::Map<String, Value>>) {
@@ -195,17 +216,60 @@ struct Assets {
     is_external: Value,
 }
 
-/// The assets of the movie in a `uts/v3/movies/<id>` answer: the playable of the subscription
-/// channel, else the first one with a playlist. `playables` is a list or an object by id.
-fn assets(answer: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
-    let all: Vec<(&str, &Value)> = match answer.pointer("/data/playables") {
+/// The entries of `playables` with a playlist, with their ids. It is a list or an object by id.
+fn playables(v: Option<&Value>) -> Vec<(&str, &Value)> {
+    let all: Vec<(&str, &Value)> = match v {
         Some(Value::Array(a)) => a.iter().map(|p| (p.get("id").and_then(Value::as_str).unwrap_or(""), p)).collect(),
         Some(Value::Object(o)) => o.iter().map(|(k, p)| (k.as_str(), p)).collect(),
         _ => Vec::new(),
     };
-    let playable: Vec<_> = all.into_iter().filter(|(_, p)| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).collect();
-    let (_, p) = playable.iter().find(|(id, _)| id.starts_with(CHANNEL)).or(playable.first()).ok_or_else(|| shown("這部影片沒有可以播放的內容"))?;
-    let a = &p["assets"];
+    all.into_iter().filter(|(_, p)| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).collect()
+}
+
+/// The playable of the subscription channel, else the first one.
+fn choose<'a>(list: &[(&str, &'a Value)]) -> Option<&'a Value> {
+    list.iter().find(|(id, _)| id.starts_with(CHANNEL)).or(list.first()).map(|(_, p)| *p)
+}
+
+/// The assets of the movie in a `uts/v3/movies/<id>` answer.
+fn api_assets(answer: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
+    let list = playables(answer.pointer("/data/playables"));
+    assets(choose(&list).ok_or_else(|| shown("這部影片沒有可以播放的內容"))?, allowed)
+}
+
+/// The assets of the movie `id` in the JSON of its page. The place of the JSON is not known, so
+/// `playables` is found by name. An entry is taken only when it is of this movie: the title that
+/// the entry names, else the title that the object around `playables` names. `None`: no such entry.
+fn page_assets(html: &str, id: &str, allowed: fn(&Url) -> bool) -> Option<Result<Assets>> {
+    let docs = script_json(html, usize::MAX);
+    let mut objects = Vec::new();
+    docs.iter().for_each(|d| collect_objects(d, &mut objects));
+    let (mut found, mut own) = (0, Vec::new());
+    for o in objects {
+        let list = playables(o.get("playables"));
+        found += list.len();
+        let around = names_title(o, id);
+        own.extend(list.into_iter().filter(|(key, p)| {
+            let entry = p.as_object().and_then(|p| names_title(p, id));
+            entry.or((*key == id).then_some(true)).or(around) == Some(true)
+        }));
+    }
+    eprintln!("[appletv] page playables={found} of this movie={}", own.len());
+    choose(&own).map(|p| assets(p, allowed))
+}
+
+/// Whether the titles (`umc.cmc.<id>`) that `o` names, in its own fields or as `content.id`, are
+/// all `id`. `None`: it names no title.
+fn names_title(o: &serde_json::Map<String, Value>, id: &str) -> Option<bool> {
+    let content = o.get("content").and_then(|c| c.get("id"));
+    let mut titles = o.values().chain(content).filter_map(Value::as_str).filter(|s| s.starts_with("umc.cmc.")).peekable();
+    titles.peek()?;
+    Some(titles.all(|t| t == id))
+}
+
+/// The `assets` of a playable.
+fn assets(playable: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
+    let a = &playable["assets"];
     let url = |name: &str| {
         let u = a.get(name).and_then(Value::as_str).and_then(|u| Url::parse(u).ok());
         // The tokens go to these addresses: only the service's own hosts.
@@ -429,16 +493,28 @@ impl Service {
         bail!("movie page: too many redirects")
     }
 
+    /// The assets of `m` and where they are from: `page` (its HTML), else `api`.
+    fn find_assets(&self, agent: &ureq::Agent, m: &Movie, html: &str, api_headers: &HeaderList) -> Result<(Assets, &'static str)> {
+        match page_assets(html, &m.id, self.allowed) {
+            Some(Ok(a)) => return Ok((a, "page")),
+            Some(Err(e)) => eprintln!("[appletv] page: {e:#}"),
+            None => {}
+        }
+        let params = page_params(html)?;
+        eprintln!("[appletv] page parameters: {}", params.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
+        Ok((self.movie(agent, m, &params, api_headers)?, "api"))
+    }
+
     /// `GET uts/v3/movies/<id>`.
     fn movie(&self, agent: &ureq::Agent, m: &Movie, params: &[(&str, String)], headers: &HeaderList) -> Result<Assets> {
         let mut url = self.web.join(&format!("/api/uts/v3/movies/{}", m.id))?;
-        url.query_pairs_mut().extend_pairs(params);
+        url.query_pairs_mut().extend_pairs(params).extend_pairs(m.ctx_agid.iter().map(|v| ("ctx_agid", v)));
         let a = send(agent, &url, headers, None)?;
         if a.status == 404 {
             return Err(shown(NOT_IN_REGION));
         }
         let v: Value = serde_json::from_slice(&ok_body(a, "movie data")?).map_err(|_| anyhow!("movie data: not JSON"))?;
-        assets(&v, self.allowed)
+        api_assets(&v, self.allowed)
     }
 
     /// The engine source of `m`. `dir`: the login data. `refresh`: the background login update.
@@ -455,12 +531,16 @@ impl Service {
         let general = without_tokens(headers.media());
 
         let plain = agent(Duration::from_secs(20)).build();
+        let cookie = ("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES));
         let mut web = general.clone();
-        web.push(("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES)));
+        web.push(cookie.clone());
         let mut cookies = PlaylistCookies::from_login(&c);
-        let params = page_params(&self.page(&plain, m, &region, &web, &mut cookies)?)?;
-        eprintln!("[appletv] page parameters: {}", params.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
-        let a = self.movie(&plain, m, &params, &web)?;
+        let html = self.page(&plain, m, &region, &web, &mut cookies)?;
+        // The same site: a cookie and no `origin` (APPLETV-OBS7 section 2.1).
+        let mut api = headers.media();
+        api.push(cookie);
+        let (a, from) = self.find_assets(&plain, m, &html, &api)?;
+        eprintln!("[appletv] assets from={from}");
 
         let master_url = with_region(a.hls.clone(), &region)?;
         let answer = send(&plain, &master_url, &headers.media(), None)?;

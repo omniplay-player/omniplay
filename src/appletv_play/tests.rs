@@ -162,7 +162,7 @@ impl Server {
         assert_eq!((source.name.as_str(), source.pssh.clone()), (ID, pssh(3)));
         let m = hls::parse_master(&master(), &format!("{}/hls/playlist.m3u8", self.base))?;
         let (t, kept) = s.tracks(m, Vec::new(), PlaylistCookies::from_login(&c))?;
-        let a = assets(&movie(&self.base, Some("TW")), |_| true)?;
+        let a = api_assets(&movie(&self.base, Some("TW")), |_| true)?;
         Ok((AppleLicense::new(&a, client.headers(&c.user_token())?.license(), &t.keys, t.audio_key, kept), t))
     }
 
@@ -334,7 +334,10 @@ fn err(r: Result<impl Sized>) -> String {
 fn urls() {
     let p = |u: &str| parse_url(&Url::parse(u).unwrap());
     let m = p("https://tv.apple.com/tw/movie/%E5%BD%B1/umc.cmc.1abc?x=1").unwrap().unwrap();
-    assert_eq!((m.name.as_str(), m.id.as_str()), ("%E5%BD%B1", ID));
+    assert_eq!((m.name.as_str(), m.id.as_str(), m.ctx_agid), ("%E5%BD%B1", ID, None));
+    let ctx = |q: &str| p(&format!("https://tv.apple.com/tw/movie/a/umc.cmc.1abc?{q}")).unwrap().unwrap().ctx_agid;
+    assert_eq!(ctx("x=1&ctx_agid=123456a7&y=2").as_deref(), Some("123456a7"));
+    assert_eq!(ctx("ctx_agid="), None);
     for k in ["episode", "show"] {
         assert_eq!(p(&format!("https://tv.apple.com/tw/{k}/a/umc.cmc.1abc")), Some(Err(MOVIE_ONLY)));
     }
@@ -384,8 +387,12 @@ fn requests_of_open() {
     }
     for q in [page, api] {
         assert!(q.header("cookie").unwrap().contains("itua=login-itua"));
-        assert!(q.header("authorization").is_none());
+        assert!(q.header("origin").is_none());
     }
+    // APPLETV-OBS7: the page has only cookies, the API has the 2 tokens too.
+    assert!(page.header("authorization").is_none() && page.header("media-user-token").is_none());
+    assert!(api.header("authorization") == Some(&bearer) && api.header("media-user-token") == Some(USER));
+    assert!(!api.path().contains("ctx_agid"));
     let master = &s.requests("/hls/playlist.m3u8")[0];
     assert!(master.path().ends_with("&cc=TW"));
     assert!(master.header("cookie").is_none());
@@ -409,6 +416,76 @@ fn requests_of_open() {
     drop(source);
     hls::fetch_text(&a, &url).unwrap();
     assert_eq!(s.requests("/sub/").len(), 5);
+}
+
+/// A page with the parameters and `docs` in a script after some program text.
+fn page_with(docs: &Value) -> String {
+    page(&PARAMS) + &format!("<script>if (a[0]) {{ b(); }} x.y({{}}, {docs});</script>")
+}
+
+/// The channel's entry of `movie` with `more` fields.
+fn entry(base: &str, more: Value) -> Value {
+    let mut p = movie(base, Some("TW"))["data"]["playables"]["tvs.sbd.4000:X:1"].clone();
+    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    p
+}
+
+/// APPLETV-OBS7: the assets are in the movie page, so the API gets no request.
+#[test]
+fn assets_from_page() {
+    let d = login("frompage", &[]);
+    // The page is made before its server has an address: the playlists are on another server.
+    let files = Fake::default().serve();
+    let list = json!({"tvs.sbd.4000:X:1": entry(&files.base, json!({}))});
+    let named = json!([entry(&files.base, json!({"id": "tvs.sbd.4000:X:1", "canonicalId": ID}))]);
+    let by_content = page_with(&json!([{"data": {"content": {"id": ID}, "playables": list}}]));
+    for html in [
+        // The parameters of the API are not necessary.
+        by_content.replace("sf", "no"),
+        by_content,
+        page_with(&json!({"id": ID, "playables": list})),
+        page_with(&json!({"a": {"playables": named}})),
+    ] {
+        let s = Fake { page: (200, html.clone()), ..Fake::default() }.serve();
+        s.open(&d.0).unwrap();
+        assert!(s.requests("/api/uts/").is_empty());
+        assert!(!files.requests("/hls/playlist.m3u8").is_empty());
+        let (a, from) = s.service().find_assets(&ureq::agent(), &movie_ref(), &html, &Vec::new()).unwrap();
+        assert_eq!((a.hls.as_str(), from), (format!("{}/hls/playlist.m3u8?id=SECRETQUERY&cc=TW", files.base).as_str(), "page"));
+    }
+}
+
+/// No assets in the page: the API, with `ctx_agid` only when the URL of the user has it.
+#[test]
+fn assets_from_api() {
+    let s = Fake::default().serve();
+    let mut m = movie_ref();
+    for ctx in [None, Some("123456a7")] {
+        m.ctx_agid = ctx.map(String::from);
+        let (_, from) = s.service().find_assets(&ureq::agent(), &m, &page(&PARAMS), &Vec::new()).unwrap();
+        assert_eq!(from, "api");
+        let q = s.requests("/api/uts/").pop().unwrap();
+        assert_eq!(q.path().contains("&ctx_agid=123456a7"), ctx.is_some());
+        assert_eq!(q.path().contains("ctx_agid"), ctx.is_some());
+    }
+}
+
+/// `playables` of another title, or of no known title, are not taken from the page.
+#[test]
+fn assets_of_another_title() {
+    let other = "umc.cmc.2def";
+    let b = "http://127.0.0.1:1";
+    let none = |docs: Value| page_assets(&page_with(&docs), ID, |_| true).is_none();
+    let list = json!({"tvs.sbd.4000:Y:1": entry(b, json!({}))});
+    assert!(none(json!({"content": {"id": other}, "playables": list})));
+    assert!(none(json!({"playables": list, "x": {"id": ID}})));
+    // The entry names its title: it wins over the object around it.
+    assert!(none(json!({"content": {"id": ID}, "playables": [entry(b, json!({"canonicalId": other}))]})));
+    // This movie, but without a playlist.
+    assert!(none(json!({"id": ID, "playables": {"tvs.sbd.4000:Y:1": {"canonicalId": ID}}})));
+    let both = json!({"playables": [entry("http://127.0.0.1:2", json!({"canonicalId": other})), entry(b, json!({"canonicalId": ID}))]});
+    let a = page_assets(&page_with(&both), ID, |_| true).unwrap().unwrap();
+    assert_eq!(a.hls.port(), Some(1));
 }
 
 /// REQ-ATV-022: the largest `avc1` with `HDCP-LEVEL=NONE` and AAC of 459 variants.
@@ -520,7 +597,7 @@ fn allowed_hosts() {
     let ok = |u: &str| service_host(&Url::parse(u).unwrap());
     assert!(ok("https://play-edge.itunes.apple.com/x") && ok("https://tv.apple.com/"));
     assert!(!ok("http://tv.apple.com/") && !ok("https://apple.com.example.com/") && !ok("https://evilapple.com/"));
-    assert!(assets(&movie("https://example.invalid", None), service_host).is_err());
+    assert!(api_assets(&movie("https://example.invalid", None), service_host).is_err());
 }
 
 // ---------------------------------------------------------------- license and release

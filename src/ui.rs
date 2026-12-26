@@ -5,8 +5,8 @@
 //! comes from: the caller gives the subtitle sources and audio track names (`Config`).
 //! G7 `nfview play` uses the same screen.
 //! `Player` is the screen itself; `run` puts it in its own window. `nfview browse` (B3-PLAY)
-//! puts it in the browse window (YouTube: in a second window) instead (`Player::new(.., embedded = true)`): there `Esc`
-//! (not in fullscreen, not for YouTube: `set_windowed`) and `Q` go back to the browse page, and the end of play closes only
+//! puts it in the browse window (YouTube: in the play overlay on the browse page, `set_windowed`)
+//! instead (`Player::new(.., embedded = true)`): there `Esc` (not in fullscreen) and `Q` go back to the browse page, and the end of play closes only
 //! the player (`PlayerState::Closed`). The caller stops the engine in both cases.
 //! The control bar is in `player_bar.rs`, the audio and subtitle menus in `player_menu.rs`
 //! (TD-UI-PLAYER-SPLIT); both add methods to `Player`.
@@ -25,9 +25,8 @@ use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
-use crate::theme::browse::TOP_BAR;
 use crate::theme::player::{
-    BAR_BG, E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
+    E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
 };
 use crate::media::Media;
 use crate::video_out::VideoOut;
@@ -451,8 +450,12 @@ pub struct Player {
     /// How often `chapter_bar` was made.
     #[cfg(test)]
     pub(crate) chapter_builds: u32,
-    /// The title bar of the player window (`set_title_bar`, docs/design/Y-POPUP-PLAY.md).
-    title_bar: crate::app_window::Chrome,
+    /// The play overlay fills the main window's content area (`set_overlay`).
+    overlay_max: bool,
+    /// The size of the picture area in the play overlay once it does not grow (`set_overlay`).
+    overlay_size: Vec2,
+    /// What the player asks of the play overlay (`take_overlay_ask`).
+    overlay_ask: Option<OverlayAsk>,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
     script: VecDeque<(Duration, String)>,
     /// Pointer events of `move=` and `tap=` actions, one group per frame (`raw_input`).
@@ -472,8 +475,9 @@ pub struct Player {
     net_seen: bool,
     /// In the browse window (B3-PLAY), not in a window of its own.
     embedded: bool,
-    /// A YouTube video (`set_windowed`, REQ-YT-121): while it plays, `Esc` only closes a menu or
-    /// leaves fullscreen, and `Backspace` goes back as `Q` does.
+    /// A YouTube video in the play overlay (`set_windowed`, REQ-YT-150): the browse window owns the
+    /// size of the overlay and the fullscreen (`set_overlay`, `take_overlay_ask`), and `Backspace`
+    /// goes back as `Q` does.
     pub(crate) windowed: bool,
     /// The speeds of the speed menu and keys (`atempo::SPEEDS`, or a YouTube video's).
     pub(crate) speeds: &'static [f64],
@@ -538,6 +542,15 @@ pub struct Player {
     close_at_end: bool,
     /// `set_plays_on`: the end goes on to the next video of the playlist (REQ-YT-092).
     plays_on: bool,
+}
+
+/// A change of the play overlay (`Player::take_overlay_ask`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAsk {
+    /// Fullscreen, or back to the look before.
+    Fullscreen(bool),
+    /// From maximized back to the card.
+    Card,
 }
 
 impl Player {
@@ -609,7 +622,9 @@ impl Player {
             chapter_bar: None,
             #[cfg(test)]
             chapter_builds: 0,
-            title_bar: Default::default(),
+            overlay_max: false,
+            overlay_size: Vec2::ZERO,
+            overlay_ask: None,
             inject: VecDeque::new(),
             script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
             clock_seen: false,
@@ -863,7 +878,7 @@ impl Player {
         self.start_loading = true;
     }
 
-    /// A YouTube video in the player window (Y-POPUP-PLAY): see `windowed`.
+    /// A YouTube video in the play overlay (Y-OVERLAY-PLAY): see `windowed`.
     pub fn set_windowed(&mut self) {
         self.windowed = true;
         self.set_speeds(&crate::atempo::SPEEDS_YOUTUBE);
@@ -879,69 +894,24 @@ impl Player {
         }
     }
 
-    /// The player window has no system title bar (`client`): the top of the video is one.
-    pub fn set_title_bar(&mut self, client: bool) {
-        self.title_bar.set_decorated(!client);
-    }
-
-    /// The title bar in the playback area `area`. None: not in this window, or in fullscreen.
-    fn title_rect(&self, area: Rect) -> Option<Rect> {
-        (self.windowed && self.title_bar.client() && !self.fullscreen).then(|| Rect::from_min_size(area.min, Vec2::new(area.width(), TOP_BAR)))
-    }
-
-    /// The colour of the title bar, from the control bar colour down to nothing: the window
-    /// buttons (drawn by the browse window) can be seen on a bright picture.
-    fn paint_title_bar(&self, ui: &egui::Ui, area: Rect) {
-        let Some(r) = self.title_rect(area) else { return };
-        let mut m = egui::Mesh::default();
-        for (p, c) in [(r.left_top(), BAR_BG), (r.right_top(), BAR_BG), (r.right_bottom(), Color32::TRANSPARENT), (r.left_bottom(), Color32::TRANSPARENT)] {
-            m.colored_vertex(p, c);
+    /// How the play overlay shows this player, on each frame: over the whole window
+    /// (`fullscreen`), over the content area (`max`), or as a card. `size`: the picture area, the
+    /// full one while the card grows.
+    pub fn set_overlay(&mut self, fullscreen: bool, max: bool, size: Vec2) {
+        if self.fullscreen != fullscreen || self.overlay_max != max {
+            self.last_move = Instant::now();
         }
-        m.add_triangle(0, 1, 2);
-        m.add_triangle(0, 2, 3);
-        ui.painter().add(m);
+        (self.fullscreen, self.overlay_max, self.overlay_size) = (fullscreen, max, size);
     }
 
-    /// The free part of the title bar, as the top bar of the browse window (REQ-UX-101 (a),
-    /// (b)): a drag moves the window, a double click maximizes or restores it. After the video,
-    /// before the buttons that are above it. Not with a menu open: the press closes that.
-    fn title_bar_input(&mut self, ui: &egui::Ui, area: Rect) {
-        use crate::app_window::{BarAct, BarFrame};
-        let Some(r) = self.title_rect(area).filter(|_| self.menu.is_none()) else { return };
-        let resp = ui.interact(r, Id::unique("player-title-bar"), Sense::click());
-        let (on, double_clicked) = (resp.is_pointer_button_down_on(), resp.double_clicked());
-        let f = self.ctx.input(|i| BarFrame {
-            pressed: (on && i.pointer.primary_pressed()).then(|| i.pointer.press_origin()).flatten(),
-            held: i.pointer.primary_down().then(|| i.pointer.latest_pos()).flatten(),
-            gone: i.events.iter().any(|e| matches!(e, Event::PointerGone)),
-            double_clicked,
-        });
-        match self.title_bar.bar_input(f) {
-            Some(BarAct::Move) => {
-                if self.layout_log {
-                    eprintln!("[ui] window move start");
-                }
-                self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                // The window system keeps the release: without this one egui holds the button down.
-                if let Some(pos) = f.held {
-                    self.inject.push_back(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
-                    self.ctx.request_repaint();
-                }
-            }
-            Some(BarAct::ToggleMaximize) => {
-                if self.layout_log {
-                    eprintln!("[ui] window toggle maximize");
-                }
-                let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
-            }
-            None => {}
-        }
+    /// The change of the overlay that the user asked for in the player, once.
+    pub fn take_overlay_ask(&mut self) -> Option<OverlayAsk> {
+        self.overlay_ask.take()
     }
 
-    /// The window buttons of the player window show: with the control bar, and on every screen
-    /// that has none.
-    pub fn window_buttons_shown(&self) -> bool {
+    /// The buttons on the maximized overlay show: with the control bar, and on every screen that
+    /// has none.
+    pub fn overlay_buttons_shown(&self) -> bool {
         self.bar_shown || self.start_loading || self.post_play.is_some() || self.view.error().is_some()
     }
 
@@ -1339,6 +1309,12 @@ impl Player {
 
     pub(crate) fn toggle_fullscreen(&mut self, via: &'static str) {
         let target = !self.fullscreen;
+        if self.windowed {
+            eprintln!("[ui] t={:.3} overlay fullscreen={target} via={via}", self.secs(Instant::now()));
+            self.overlay_ask = Some(OverlayAsk::Fullscreen(target));
+            self.ctx.request_repaint();
+            return;
+        }
         self.fs_req = Some((Instant::now(), target, via));
         // See `watch_geometry`: X11 restores the saved client area after the exit.
         if target && self.x11 {
@@ -1578,8 +1554,9 @@ impl Player {
     pub(crate) fn escape_key(&mut self) {
         if self.fullscreen {
             self.toggle_fullscreen("Esc");
-        } else if self.windowed && !self.start_loading && !self.stopped_on_error() {
-            // The loading screen and the error screen keep `Esc` = back: nothing plays there.
+        } else if self.windowed && self.overlay_max {
+            self.overlay_ask = Some(OverlayAsk::Card);
+            self.ctx.request_repaint();
         } else if self.embedded {
             self.close("Esc");
         } else if self.e123() {
@@ -1608,6 +1585,9 @@ impl Player {
 
     /// Track the real fullscreen state and log each change with its latency.
     fn watch_fullscreen(&mut self, now: Instant) {
+        if self.windowed {
+            return; // `set_overlay`
+        }
         let (fs, inner, outer) = self.ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().inner_rect, i.viewport().outer_rect));
         let size = self.ctx.input(|i| i.viewport_rect().size());
         if fs == self.fullscreen {
@@ -1870,14 +1850,16 @@ impl Player {
         }
         let keys = [Key::Escape, Key::Enter, Key::Q];
         let hit = keys.into_iter().find(|k| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k)));
-        // `Backspace` closes the player window on every screen (REQ-YT-142 (b)).
+        if self.windowed && hit == Some(Key::Escape) && (self.fullscreen || self.overlay_max) {
+            return self.escape_key();
+        }
+        // `Backspace` closes the play overlay on every screen (REQ-YT-152 (e)).
         let back = self.windowed && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
         if let Some(via) = hit.and_then(post_play_key).or(back.then_some("Backspace")) {
             self.leave_post_play(via, now);
             return;
         }
         ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::BLACK);
-        self.title_bar_input(ui, ui.max_rect());
         if draw_back_to_browse(ui) {
             self.leave_post_play("post-play-click", now);
             return;
@@ -1897,7 +1879,7 @@ impl Player {
 }
 
 /// The "返回瀏覽" button at the top left of `ui` (the post-play screen, and the error screen of the
-/// player window). True: clicked.
+/// play overlay). True: clicked.
 pub fn draw_back_to_browse(ui: &egui::Ui) -> bool {
     let area = ui.max_rect();
     let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(FONT_POST_PLAY), Color32::WHITE);
@@ -1961,7 +1943,7 @@ impl Player {
 
     fn step(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) -> PlayerState {
         if let Some(tell) = self.quality.as_ref().and_then(|q| q.viewport.as_ref()) {
-            let size = ui.ctx().content_rect().size();
+            let size = if self.windowed { self.overlay_size } else { ui.ctx().content_rect().size() };
             let now = (size.x.round() as i32, size.y.round() as i32);
             if now.0 > 0 && now.1 > 0 && self.viewport_sent != Some(now) {
                 self.viewport_sent = Some(now);
@@ -2054,8 +2036,8 @@ impl Player {
         }
     }
 
-    /// Embedded player: back to the browse page. Leaves fullscreen first, but not in the player
-    /// window (`windowed`), which goes or keeps its state for the next video.
+    /// Embedded player: back to the browse page. Leaves fullscreen first, but not in the play
+    /// overlay (`windowed`), which goes or keeps its state for the next video.
     pub(crate) fn close(&mut self, via: &'static str) {
         if self.fullscreen && !self.windowed {
             self.toggle_fullscreen(via);
@@ -2078,7 +2060,7 @@ impl Player {
             return None;
         }
         let (saved, entry) = self.fs_saved.take()?;
-        Some(FsRestore { saved, entry, since: Instant::now(), last: None, sized: false })
+        Some(FsRestore::leave((saved, entry)))
     }
 
     fn pass(&mut self, ui: &mut egui::Ui, rs: Option<&egui_wgpu::RenderState>) {
@@ -2129,7 +2111,9 @@ impl Player {
         self.log_events(now);
         self.watch_state(now);
         self.watch_fullscreen(now);
-        if self.ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. }))) {
+        // The mouse on the page next to the overlay does not show the control bar.
+        let here = |i: &egui::InputState| !self.windowed || i.pointer.latest_pos().is_some_and(|p| ui.max_rect().contains(p));
+        if self.ctx.input(|i| here(i) && i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. }))) {
             self.last_move = now;
         }
         self.run_script(now);
@@ -2169,8 +2153,6 @@ impl Player {
         }
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
             let msg = self.error_text(msg);
-            self.paint_title_bar(ui, area);
-            self.title_bar_input(ui, area);
             if self.e123() {
                 // E123 with the retry button (G7-RETRY).
                 self.draw_e123(ui, &msg, now);
@@ -2190,11 +2172,7 @@ impl Player {
         if self.start_loading {
             paint_loading(ui, area, false);
         }
-        let title = show_bar || self.start_loading;
         let show_bar = show_bar && !self.start_loading;
-        if title {
-            self.paint_title_bar(ui, area);
-        }
         let bar = bar_rect(area);
         let mut sub_area = None;
         let vrect = self.video.video_rect(area);
@@ -2239,7 +2217,7 @@ impl Player {
         }
 
         // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar. The
-        // player window has none: its × closes it (REQ-YT-142 (e)).
+        // play overlay has none: its × closes it (REQ-YT-152 (e)).
         let back = (self.embedded && !self.windowed).then(|| back_rect(area));
 
         // Video area: single click = pause (after the double-click wait), double click =
@@ -2252,6 +2230,8 @@ impl Player {
                 VideoAction::CloseMenu => self.close_menu("click-outside"),
                 VideoAction::Fullscreen => self.toggle_fullscreen("double-click"),
                 VideoAction::Pause(c) => self.toggle_pause("click", c),
+                // The overlay stays where it is, and so does the window under it.
+                VideoAction::StartDrag | VideoAction::DragSkipped if self.windowed => {}
                 VideoAction::StartDrag => {
                     eprintln!("[ui] t={:.3} window drag start", self.secs(now));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -2260,9 +2240,6 @@ impl Player {
             }
         }
 
-        if title {
-            self.title_bar_input(ui, area);
-        }
         let rects = if show_bar {
             Some(self.draw_bar(ui, bar, back))
         } else {
@@ -2930,6 +2907,17 @@ pub struct FsRestore {
 }
 
 impl FsRestore {
+    /// The window goes to fullscreen from the client area `cur`: what `leave` needs later.
+    /// `pending`: the restore of the exit before, not done yet (`fs_save`).
+    pub fn enter(pending: Option<&FsRestore>, cur: Option<Rect>) -> Option<(Rect, Pos2)> {
+        fs_save(pending.is_some(), pending.map(|r| (r.saved, r.entry)), cur)
+    }
+
+    /// The window leaves the fullscreen of `enter`.
+    pub fn leave((saved, entry): (Rect, Pos2)) -> FsRestore {
+        FsRestore { saved, entry, since: Instant::now(), last: None, sized: false }
+    }
+
     /// The window changes to `s`, whose state and size were asked for (DEF-WINDOW-FS-SIZE). Only
     /// the position is left to do here, in the size of `s`; None when `s` has a position too, or
     /// is not a normal window.
@@ -3456,7 +3444,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The embedded player in a window that follows its fullscreen commands (REQ-YT-121).
+    /// The embedded player in a window, or a play overlay, that follows what it asks for.
     struct Win {
         ctx: egui::Context,
         p: Player,
@@ -3513,6 +3501,9 @@ pub(crate) mod tests {
             let v = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
             (v.fullscreen, v.maximized) = (Some(self.fullscreen), Some(self.maximized));
             self.p.raw_input(&mut raw);
+            if self.p.windowed {
+                self.p.set_overlay(self.fullscreen, self.maximized, self.size());
+            }
             let (p, state, text) = (&mut self.p, &mut self.state, &mut self.text);
             let mut out = self.ctx.run_ui(raw, |ui| {
                 *state = p.update_over(ui);
@@ -3521,7 +3512,13 @@ pub(crate) mod tests {
                 }
             });
             out.textures_delta.clear();
+            match self.p.take_overlay_ask() {
+                Some(OverlayAsk::Fullscreen(on)) => self.fullscreen = on,
+                Some(OverlayAsk::Card) => self.maximized = false,
+                None => {}
+            }
             for c in &out.viewport_output[&egui::ViewportId::ROOT].commands {
+                assert!(!self.p.windowed || matches!(c, egui::ViewportCommand::SetTheme(_)), "the overlay sends no window command: {c:?}");
                 match c {
                     egui::ViewportCommand::Fullscreen(on) => self.fullscreen = *on,
                     egui::ViewportCommand::Maximized(on) => self.maximized = *on,
@@ -3884,7 +3881,7 @@ pub(crate) mod tests {
         assert_eq!(w.state, PlayerState::Closed("Q"));
     }
 
-    /// REQ-YT-121 (1), (2): `F`, the button and a double click go to fullscreen and back; `Esc`
+    /// REQ-YT-151 (d): `F`, the button and a double click go to fullscreen and back; `Esc`
     /// only leaves fullscreen.
     #[test]
     fn youtube_fullscreen_and_esc() {
@@ -3915,20 +3912,21 @@ pub(crate) mod tests {
         assert_eq!(w.size(), WIN);
     }
 
-    /// REQ-YT-121 (3): in the window `Esc` does nothing, the play goes on.
+    /// REQ-YT-152 (d): one step for each `Esc`: fullscreen, maximized, then the card closes.
     #[test]
-    fn youtube_esc_in_the_window_does_nothing() {
+    fn youtube_esc_goes_back_one_step() {
         let mut w = Win::new(true);
-        let mut pos = w.p.view.position();
-        for _ in 0..3 {
-            w.key(Key::Escape);
-            assert!(w.playing() && !w.fullscreen);
-            assert!(w.p.view.position() > pos);
-            pos = w.p.view.position();
-        }
+        w.maximized = true;
+        w.key(Key::F);
+        w.key(Key::Escape);
+        assert!(!w.fullscreen && w.maximized && w.playing());
+        w.key(Key::Escape);
+        assert!(!w.maximized && w.playing());
+        w.key(Key::Escape);
+        assert_eq!(w.state, PlayerState::Closed("Esc"));
     }
 
-    /// REQ-YT-121 (4): `Esc` closes an open menu first, also in fullscreen.
+    /// REQ-YT-152 (d): `Esc` closes an open menu first, also in fullscreen.
     #[test]
     fn youtube_esc_closes_the_menu_first() {
         for (open, full) in [(Key::A, false), (Key::S, false), (Key::A, true), (Key::S, true)] {
@@ -4024,50 +4022,20 @@ pub(crate) mod tests {
         assert_eq!(w.p.chapter_builds, n + 3);
     }
 
-    /// The title bar of the player window: a drag moves it, a double click maximizes and
-    /// restores, one click does not pause. Not in fullscreen and not under a system title bar.
+    /// A press that moves on the picture of the overlay does not move the window, and is no click.
     #[test]
-    fn title_bar_of_the_player_window() {
-        let at = Pos2::new(300.0, 40.0);
+    fn a_drag_in_the_overlay_moves_nothing() {
         let mut w = Win::new(true);
-        w.p.set_title_bar(true);
-        for on in [true, false] {
-            w.click(at);
-            w.click(at);
-            assert!(w.maximized == on && !w.fullscreen);
-            w.t += 2.0;
-        }
-        w.click(at);
+        let at = Pos2::new(300.0, 300.0);
+        w.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        w.frame(vec![Event::PointerMoved(at + Vec2::new(40.0, 0.0))]);
+        w.frame(vec![Event::PointerButton { pos: at + Vec2::new(40.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
         std::thread::sleep(DOUBLE_CLICK);
         w.frame(Vec::new());
-        assert!(!w.p.view.is_paused());
-        w.t += 2.0;
-        let press = |pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
-        w.frame(vec![press(at)]);
-        w.frame(vec![Event::PointerMoved(at + Vec2::new(4.0, 0.0))]);
-        assert_eq!(w.moves, 0);
-        w.frame(vec![Event::PointerMoved(at + Vec2::new(20.0, 0.0))]);
-        w.frame(Vec::new());
-        assert_eq!(w.moves, 1);
-        assert!(!w.ctx.input(|i| i.pointer.any_down()), "the release is ours");
-        // A menu: the press only closes it.
-        w.t += 2.0;
-        w.key(Key::A);
-        w.click(at);
-        assert!(w.p.menu.is_none() && w.moves == 1 && !w.maximized);
-        for client in [true, false] {
-            let mut w = Win::new(true);
-            w.p.set_title_bar(client);
-            if client {
-                w.key(Key::F);
-            }
-            w.click(at);
-            w.click(at);
-            assert!(!w.maximized && w.fullscreen != client, "the double click of the video");
-        }
+        assert!(w.moves == 0 && !w.p.view.is_paused());
     }
 
-    /// REQ-YT-121 (5), REQ-YT-142 (e): `Q` and `Backspace` end the play, in the window and in
+    /// REQ-YT-152 (e): `Q` and `Backspace` end the play, in the card and in
     /// fullscreen. There is no back button.
     #[test]
     fn youtube_back_ways() {
@@ -4081,12 +4049,12 @@ pub(crate) mod tests {
                 assert!(w.p.last_layout.contains(" play=") && !w.p.last_layout.contains(" back="));
                 w.key(key);
                 assert_eq!(w.state, PlayerState::Closed(via));
-                assert_eq!(w.fullscreen, full, "the window goes, or the next video keeps it");
+                assert_eq!(w.fullscreen, full, "the overlay goes, or the next video keeps it");
             }
         }
     }
 
-    /// REQ-YT-121 (6b): a focused text field gets `Backspace`; the play goes on.
+    /// REQ-YT-152 (g): a focused text field gets `Backspace`; the play goes on.
     #[test]
     fn youtube_backspace_in_a_text_field() {
         let mut w = Win::new(true);
@@ -4095,7 +4063,7 @@ pub(crate) mod tests {
         w.frame(Vec::new());
         w.key(Key::Backspace);
         assert_eq!(w.text.as_deref(), Some("a"));
-        // REQ-YT-142 (5): `Q` is typed.
+        // `Q` is typed.
         w.frame(vec![Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("q".into())]);
         assert_eq!(w.text.as_deref(), Some("aq"));
         assert!(w.playing());

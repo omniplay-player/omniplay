@@ -498,6 +498,21 @@ pub mod home {
     pub const CARD_SHADOW_BLUR: u8 = 10;
 }
 
+/// The play overlay of YouTube (`docs/design/Y-OVERLAY-PLAY.md` section 2). Its colours, buttons
+/// and text lines are the ones of the open card (`home::CARD_*`).
+pub mod overlay {
+    /// The video width over the window width, and its limits.
+    pub const VIDEO_W: f32 = 0.6;
+    pub const VIDEO_MIN_W: f32 = 640.0;
+    pub const VIDEO_MAX_W: f32 = 1152.0;
+    /// The part under the video: the buttons and 3 text lines.
+    pub const INFO_H: f32 = 145.0;
+    /// The least space between the card and the edges of the content area.
+    pub const MARGIN: f32 = 24.0;
+    /// The buttons on the maximized overlay: the space to its top right corner.
+    pub const MAX_BTN_EDGE: f32 = 16.0;
+}
+
 pub mod detail {
     use eframe::egui::Color32;
 

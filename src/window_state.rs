@@ -120,16 +120,13 @@ pub struct WindowState {
 pub enum Which {
     Browse,
     Player,
-    /// The player window of a YouTube video (Y-POPUP-PLAY, REQ-YT-141). It uses the player
-    /// entry, but never opens in fullscreen and never records fullscreen.
-    YouTube,
 }
 
 impl Which {
     pub fn as_str(self) -> &'static str {
         match self {
             Which::Browse => "browse",
-            Which::Player | Which::YouTube => "player",
+            Which::Player => "player",
         }
     }
 }
@@ -138,31 +135,16 @@ impl WindowState {
     pub fn get(&self, w: Which) -> Option<&Screen> {
         match w {
             Which::Browse => Some(&self.browse),
-            Which::Player | Which::YouTube => self.player.as_ref(),
+            Which::Player => self.player.as_ref(),
         }
     }
 
     fn slot(&mut self, w: Which) -> &mut Screen {
         match w {
             Which::Browse => &mut self.browse,
-            // A new player entry starts from the browse one; the player window has its own size.
+            // A new player entry starts from the browse one.
             Which::Player => self.player.get_or_insert(self.browse),
-            Which::YouTube => self.player.get_or_insert_default(),
         }
-    }
-
-    /// The screen to open `w` with. None: leave the window as it is. YouTube: a normal window in
-    /// the player's size (without a player entry: the default size), or maximized when the player
-    /// entry is maximized (REQ-YT-141).
-    fn open_with(&self, w: Which) -> Option<Screen> {
-        if w != Which::YouTube {
-            return self.get(w).copied();
-        }
-        let state = match self.player {
-            Some(Screen { state: State::Maximized, .. }) => State::Maximized,
-            _ => State::Normal,
-        };
-        Some(Screen { state, ..self.player.unwrap_or_default() })
     }
 
     /// Read from the `window` key. No key: Ok(None). Not valid: Err.
@@ -245,8 +227,7 @@ pub fn env_size_set() -> bool {
 
 /// The `window restore` line.
 pub fn log_restore(which: Which, s: &Screen, source: Source) {
-    let service = if which == Which::YouTube { " service=youtube" } else { "" };
-    eprintln!("[ui] window restore screen={} state={}{service} size={}x{} pos={} source={}", which.as_str(), s.state.as_str(), s.w, s.h, s.pos_text(), source.as_str());
+    eprintln!("[ui] window restore screen={} state={} size={}x{} pos={} source={}", which.as_str(), s.state.as_str(), s.w, s.h, s.pos_text(), source.as_str());
 }
 
 // ------------------------------------------------------------------ delayed write
@@ -473,10 +454,7 @@ impl Core {
     /// Record what the window shows.
     fn record(&mut self, which: Which, snap: &Snapshot, now: Instant) -> bool {
         self.change(which, now, |slot| {
-            // YouTube: the fullscreen of the other services stays in the entry (REQ-YT-122).
-            if which != Which::YouTube || slot.state != State::Fullscreen {
-                slot.state = snap.state();
-            }
+            slot.state = snap.state();
             if snap.state() == State::Normal {
                 if let Some((w, h)) = snap.inner {
                     slot.w = (w.round() as i64).clamp(1, SIDE_MAX) as u32;
@@ -528,6 +506,10 @@ pub struct Tracker {
     fs_size: Option<(f32, f32)>,
     /// `settling` is an exit from fullscreen on the same screen.
     leaving: bool,
+    /// The fullscreen is the one of the play overlay (`overlay_fullscreen`): not recorded.
+    overlay: bool,
+    /// The overlay asked to leave it.
+    overlay_left: Option<Instant>,
     monitors: Vec<Monitor>,
 }
 
@@ -546,6 +528,8 @@ impl Tracker {
             windowed: None,
             fs_size: None,
             leaving: false,
+            overlay: false,
+            overlay_left: None,
             monitors: monitors(),
         }
     }
@@ -559,24 +543,15 @@ impl Tracker {
         lock(&self.core).ws
     }
 
-    /// The tracker of the player window, which is open next to the browse window, and the state to
-    /// open it with (None: the environment size). Both trackers change the one copy of the state;
-    /// a change that waits is written by either.
-    pub fn popup(&self, now: Instant) -> (Tracker, Option<Screen>) {
-        let mut t = Tracker {
-            core: self.core.clone(),
-            cur: Which::YouTube,
-            baseline: None,
-            settling: None,
-            resized: false,
-            in_fullscreen: false,
-            windowed: None,
-            fs_size: None,
-            leaving: false,
-            monitors: self.monitors.clone(),
-        };
-        let s = t.switch(Which::YouTube, now);
-        (t, s)
+    /// The play overlay puts the window in fullscreen (`on`), or takes it out again. That
+    /// fullscreen is not recorded (REQ-YT-151 (e)): from now until the window is back as it was.
+    pub fn overlay_fullscreen(&mut self, on: bool, now: Instant) {
+        if on {
+            self.overlay = true;
+            self.overlay_left = None;
+        } else if self.overlay {
+            self.overlay_left = Some(now);
+        }
     }
 
     /// Take the snapshot of a frame. True when the state changed (a write is waiting).
@@ -585,6 +560,11 @@ impl Tracker {
         let mut core = lock(&self.core);
         if core.off || snap.minimized || which != self.cur {
             return false;
+        }
+        if self.settling.is_none() && !self.in_fullscreen && !snap.fullscreen && self.overlay_left.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE_MAX) {
+            // The window system never did what the overlay asked for.
+            self.overlay = false;
+            self.overlay_left = None;
         }
         if self.leaving && snap.fullscreen {
             // In fullscreen again before the exit was done: `windowed` stays.
@@ -595,8 +575,8 @@ impl Tracker {
             if snap.fullscreen {
                 self.in_fullscreen = true;
                 self.fs_size = snap.inner;
-                if which == Which::YouTube {
-                    return false; // not recorded (REQ-YT-122)
+                if self.overlay {
+                    return false;
                 }
             } else if std::mem::take(&mut self.in_fullscreen) {
                 // Out of fullscreen: only the state is recorded now. The window can keep its
@@ -606,7 +586,7 @@ impl Tracker {
                 self.resized = false;
                 self.leaving = true;
                 if !reached(&want, &snap) {
-                    return which != Which::YouTube && core.change(which, now, |s| s.state = want.state);
+                    return !self.overlay && core.change(which, now, |s| s.state = want.state);
                 }
             }
         }
@@ -621,7 +601,12 @@ impl Tracker {
             if !snap.fullscreen {
                 self.windowed = Some(snap);
             }
-            if !std::mem::take(&mut self.leaving) || which == Which::YouTube {
+            let left = std::mem::take(&mut self.leaving);
+            if left && std::mem::take(&mut self.overlay) {
+                self.overlay_left = None;
+                return false;
+            }
+            if !left {
                 return false;
             }
             if !ok {
@@ -678,11 +663,13 @@ impl Tracker {
         self.in_fullscreen = false;
         self.windowed = None;
         self.leaving = false;
+        self.overlay = false;
+        self.overlay_left = None;
         let core = lock(&self.core);
         if core.off {
             return None;
         }
-        let s = core.ws.open_with(to)?;
+        let s = *core.ws.get(to)?;
         drop(core);
         let s = place_screen(s, &self.monitors);
         log_restore(to, &s, Source::Settings);
@@ -1011,10 +998,8 @@ mod tests {
         assert_eq!(back.state, State::Maximized);
     }
 
-    // ---- Y-WINDOWED-PLAY (REQ-YT-120 to 122) ----
-
     /// A tracker with these entries, on the browse screen.
-    fn yt_tracker(name: &str, browse: State, player: Option<Screen>) -> (Tracker, PathBuf) {
+    fn tracker_with(name: &str, browse: State, player: Option<Screen>) -> (Tracker, PathBuf) {
         let p = tmp(name);
         let state = WindowState { browse: Screen { state: browse, ..Screen::default() }, player };
         write(&p, &state).unwrap();
@@ -1029,118 +1014,50 @@ mod tests {
         Snapshot { fullscreen: true, ..snap(1920.0, 1080.0) }
     }
 
-    /// REQ-YT-120: normal, whatever the browse screen and the fullscreen of the other services
-    /// say; only a remembered maximized player opens maximized. The other services as before.
-    #[test]
-    fn youtube_opens_in_a_normal_window() {
-        let t0 = Instant::now();
-        for (browse, entry, want) in [
-            (State::Normal, player(State::Normal, 900, 600), (State::Normal, 900, 600)),
-            (State::Fullscreen, player(State::Normal, 900, 600), (State::Normal, 900, 600)),
-            (State::Maximized, player(State::Fullscreen, 900, 600), (State::Normal, 900, 600)),
-            (State::Normal, player(State::Maximized, 900, 600), (State::Maximized, 900, 600)),
-            (State::Fullscreen, None, (State::Normal, 1280, 720)),
-            (State::Maximized, None, (State::Normal, 1280, 720)),
-        ] {
-            let (mut t, _) = yt_tracker("yt-open", browse, entry);
-            let s = t.switch(Which::YouTube, t0).expect("a state for YouTube");
-            assert_eq!((s.state, s.w, s.h), want, "browse={browse:?} player={entry:?}");
-            assert_eq!(t.switch(Which::Browse, t0).unwrap().state, browse, "back");
-            assert_eq!(t.switch(Which::Player, t0), entry, "the other services");
-        }
-    }
+    // ---- Y-OVERLAY-PLAY (REQ-YT-151 (b), (e)) ----
 
-    /// REQ-YT-122 (1): a resize to 900x600 is written once, and is the size of the next play.
+    /// The fullscreen of the play overlay writes nothing, from a normal and from a maximized
+    /// window, also when the window has its fullscreen size for a moment after the exit. After it,
+    /// a resize and a fullscreen of the browse window are recorded again.
     #[test]
-    fn youtube_resize_is_remembered() {
-        let t0 = Instant::now();
-        let (mut t, p) = yt_tracker("yt-size", State::Normal, None);
-        t.switch(Which::YouTube, t0);
-        t.observe(Which::YouTube, snap(1280.0, 720.0), t0);
-        assert_eq!(read(&p).0.player, None);
-        assert!(t.observe(Which::YouTube, snap(1000.0, 650.0), t0));
-        assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
-        assert!(!t.write_due(t0 + Duration::from_millis(999)));
-        assert!(t.write_due(t0 + WRITE_DELAY));
-        assert!(!t.write_due(t0 + WRITE_DELAY * 3));
-        let e = read(&p).0.player.unwrap();
-        assert_eq!((e.state, e.w, e.h), (State::Normal, 900, 600));
-        t.switch(Which::Browse, t0);
-        let s = t.switch(Which::YouTube, t0).unwrap();
-        assert_eq!((s.state, s.w, s.h), (State::Normal, 900, 600));
-    }
-
-    /// A resize while Netflix is remembered in fullscreen: the size changes, the state stays.
-    /// Without that, a maximized YouTube window is remembered.
-    #[test]
-    fn youtube_keeps_the_fullscreen_of_the_other_services() {
+    fn the_fullscreen_of_the_overlay_is_not_recorded() {
         let t0 = Instant::now();
         let max = Snapshot { maximized: true, ..snap(1920.0, 1040.0) };
-        for (entry, want) in [(State::Fullscreen, State::Fullscreen), (State::Normal, State::Maximized)] {
-            let (mut t, _) = yt_tracker("yt-keep", State::Normal, player(entry, 1000, 700));
-            t.switch(Which::YouTube, t0);
-            t.observe(Which::YouTube, snap(1000.0, 700.0), t0);
-            assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
-            t.observe(Which::YouTube, max, t0);
-            let e = t.state().player.unwrap();
-            assert_eq!((e.state, e.w, e.h), (want, 900, 600));
-        }
-    }
-
-    /// REQ-YT-122 (2): fullscreen on, off, and a close in fullscreen write nothing, also when the
-    /// window has its fullscreen size for a moment after the exit.
-    #[test]
-    fn youtube_fullscreen_is_not_recorded() {
-        let t0 = Instant::now();
-        for entry in [None, player(State::Normal, 1280, 720), player(State::Fullscreen, 1280, 720)] {
-            let (mut t, p) = yt_tracker("yt-fs", State::Normal, entry);
-            let before = std::fs::read(&p).unwrap();
-            t.switch(Which::YouTube, t0);
-            for s in [snap(1280.0, 720.0), full(), full(), snap(1920.0, 1080.0), snap(1280.0, 720.0), full()] {
-                assert!(!t.observe(Which::YouTube, s, t0), "{entry:?} {s:?}");
+        for (state, before) in [(State::Normal, snap(1280.0, 720.0)), (State::Maximized, max)] {
+            let (mut t, p) = tracker_with("overlay-fs", state, None);
+            let file = std::fs::read(&p).unwrap();
+            t.observe(Which::Browse, before, t0);
+            for _ in 0..2 {
+                t.overlay_fullscreen(true, t0);
+                for s in [before, full(), full()] {
+                    assert!(!t.observe(Which::Browse, s, t0), "{s:?}");
+                }
+                t.overlay_fullscreen(false, t0);
+                for s in [full(), snap(1920.0, 1080.0), before] {
+                    assert!(!t.observe(Which::Browse, s, t0), "{s:?}");
+                }
             }
-            t.switch(Which::Browse, t0);
             t.flush();
-            assert_eq!(t.state().player, entry);
-            assert_eq!(std::fs::read(&p).unwrap(), before);
+            assert_eq!(std::fs::read(&p).unwrap(), file);
+            assert!(t.observe(Which::Browse, snap(900.0, 600.0), t0));
+            assert!(t.observe(Which::Browse, full(), t0));
+            let b = t.state().browse;
+            assert_eq!((b.state, b.w, b.h), (State::Fullscreen, 900, 600));
         }
     }
 
-    /// REQ-YT-141 (1), (2): next to the browse window. Without an entry the default size, whatever
-    /// the browse window has. The resize is written once, by the browse tracker when the player
-    /// window is gone, and leaves the browse entry as it is.
+    /// The window system did not go to fullscreen for the overlay: a later fullscreen is the
+    /// user's own.
     #[test]
-    fn popup_records_next_to_the_browse_window() {
+    fn a_fullscreen_that_never_came_is_forgotten() {
         let t0 = Instant::now();
-        let p = tmp("popup");
-        let browse = Screen { state: State::Maximized, w: 1000, h: 700, x: Some(10), y: Some(20) };
-        let state = WindowState { browse, player: None };
-        write(&p, &state).unwrap();
-        let mut t = Tracker::new(&Startup { state, source: Source::Settings, off: false }, p.clone());
-        let (mut pop, s) = t.popup(t0);
-        assert_eq!(s, Some(Screen::default()));
-        assert!(!pop.observe(Which::YouTube, snap(1280.0, 720.0), t0));
-        assert!(pop.observe(Which::YouTube, snap(900.0, 600.0), t0));
-        assert!(!pop.write_due(t0 + Duration::from_millis(999)));
-        drop(pop);
-        assert!(t.write_due(t0 + WRITE_DELAY));
-        assert!(!t.write_due(t0 + WRITE_DELAY * 3));
-        let ws = read(&p).0;
-        assert_eq!((ws.browse, ws.player.map(|e| (e.state, e.w, e.h))), (browse, Some((State::Normal, 900, 600))));
-        assert_eq!(t.popup(t0).1.map(|s| (s.state, s.w, s.h)), Some((State::Normal, 900, 600)));
-    }
-
-    /// After fullscreen a resize by the user is recorded again.
-    #[test]
-    fn youtube_resize_after_fullscreen_is_recorded() {
-        let t0 = Instant::now();
-        let (mut t, _) = yt_tracker("yt-after", State::Normal, None);
-        t.switch(Which::YouTube, t0);
-        for s in [snap(1280.0, 720.0), full(), snap(1280.0, 720.0)] {
-            t.observe(Which::YouTube, s, t0);
-        }
-        assert!(t.observe(Which::YouTube, snap(900.0, 600.0), t0));
-        assert_eq!(t.state().player.map(|e| (e.w, e.h)), Some((900, 600)));
+        let (mut t, _) = tracker_with("overlay-none", State::Normal, None);
+        let s = snap(1280.0, 720.0);
+        t.observe(Which::Browse, s, t0);
+        t.overlay_fullscreen(true, t0);
+        t.overlay_fullscreen(false, t0);
+        t.observe(Which::Browse, s, t0 + SETTLE_MAX);
+        assert!(t.observe(Which::Browse, full(), t0 + SETTLE_MAX));
     }
 
     // ---- DEF-WINDOW-FS-SIZE ----
@@ -1151,7 +1068,7 @@ mod tests {
     fn player_size_after_fullscreen_is_the_one_from_before() {
         let t0 = Instant::now();
         for entry in [State::Normal, State::Fullscreen] {
-            let (mut t, p) = yt_tracker("fs-esc", State::Normal, player(entry, 1000, 650));
+            let (mut t, p) = tracker_with("fs-esc", State::Normal, player(entry, 1000, 650));
             t.switch(Which::Player, t0);
             if entry == State::Normal {
                 t.observe(Which::Player, snap(1000.0, 650.0), t0);
@@ -1181,7 +1098,7 @@ mod tests {
     fn exit_without_the_size_from_before() {
         let t0 = Instant::now();
         for (shown, want) in [((1920.0, 1080.0), (1000, 650)), ((1100.0, 700.0), (1100, 700))] {
-            let (mut t, _) = yt_tracker("fs-late", State::Normal, player(State::Normal, 1000, 650));
+            let (mut t, _) = tracker_with("fs-late", State::Normal, player(State::Normal, 1000, 650));
             t.switch(Which::Player, t0);
             t.observe(Which::Player, snap(1000.0, 650.0), t0);
             t.observe(Which::Player, full(), t0);
@@ -1197,22 +1114,20 @@ mod tests {
     #[test]
     fn browse_size_after_a_play_closed_in_fullscreen() {
         let t0 = Instant::now();
-        for which in [Which::Player, Which::YouTube] {
-            let (mut t, p) = yt_tracker("fs-close", State::Normal, player(State::Normal, 900, 600));
-            t.switch(which, t0);
-            t.observe(which, snap(900.0, 600.0), t0);
-            t.observe(which, full(), t0);
-            let s = t.switch(Which::Browse, t0).unwrap();
-            assert_eq!((s.state, s.w, s.h), (State::Normal, 1280, 720));
-            for s in [full(), snap(1920.0, 1080.0), snap(900.0, 600.0)] {
-                assert!(!t.observe(Which::Browse, s, t0));
-            }
-            assert_eq!(t.missed_size(&snap(900.0, 600.0)), Some((1280, 720)));
-            assert!(!t.observe(Which::Browse, snap(1280.0, 720.0), t0));
-            t.flush();
-            let b = read(&p).0.browse;
-            assert_eq!((b.state, b.w, b.h), (State::Normal, 1280, 720));
+        let (mut t, p) = tracker_with("fs-close", State::Normal, player(State::Normal, 900, 600));
+        t.switch(Which::Player, t0);
+        t.observe(Which::Player, snap(900.0, 600.0), t0);
+        t.observe(Which::Player, full(), t0);
+        let s = t.switch(Which::Browse, t0).unwrap();
+        assert_eq!((s.state, s.w, s.h), (State::Normal, 1280, 720));
+        for s in [full(), snap(1920.0, 1080.0), snap(900.0, 600.0)] {
+            assert!(!t.observe(Which::Browse, s, t0));
         }
+        assert_eq!(t.missed_size(&snap(900.0, 600.0)), Some((1280, 720)));
+        assert!(!t.observe(Which::Browse, snap(1280.0, 720.0), t0));
+        t.flush();
+        let b = read(&p).0.browse;
+        assert_eq!((b.state, b.w, b.h), (State::Normal, 1280, 720));
     }
 
     /// Wayland: the viewport has no rectangles. The size comes from the content, no position.
@@ -1220,12 +1135,12 @@ mod tests {
     fn frame_records_the_size_without_window_rectangles() {
         use eframe::egui;
         let t0 = Instant::now();
-        let (mut t, _) = yt_tracker("yt-frame", State::Normal, None);
+        let (mut t, _) = tracker_with("yt-frame", State::Normal, None);
         let ctx = egui::Context::default();
         for w in [1280.0, 1280.0, 900.0, 900.0] {
             let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(w, 600.0 + (w - 900.0) * 120.0 / 380.0)));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
-                t.frame(ui.ctx(), Which::YouTube, t0);
+                t.frame(ui.ctx(), Which::Player, t0);
             });
             out.textures_delta.clear();
         }
@@ -1238,13 +1153,13 @@ mod tests {
     #[test]
     fn size_is_asked_again_after_the_fullscreen_exit() {
         let t0 = Instant::now();
-        let (mut t, _) = yt_tracker("yt-again", State::Fullscreen, player(State::Normal, 900, 600));
-        t.switch(Which::YouTube, t0);
+        let (mut t, _) = tracker_with("yt-again", State::Fullscreen, player(State::Normal, 900, 600));
+        t.switch(Which::Player, t0);
         assert_eq!(t.missed_size(&full()), None);
         assert_eq!(t.missed_size(&snap(1280.0, 720.0)), Some((900, 600)));
         assert_eq!(t.missed_size(&snap(1280.0, 720.0)), None);
         t.switch(Which::Browse, t0);
-        t.switch(Which::YouTube, t0);
+        t.switch(Which::Player, t0);
         assert_eq!(t.missed_size(&snap(900.0, 600.0)), None);
     }
 

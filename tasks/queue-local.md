@@ -64,7 +64,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 241 | Y-HOME-AVATAR-OBS | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-HOME-AVATAR-OBS.md`）：路徑和 lead 推測的相同（`metadata.lockupMetadataViewModel.image.decoratedAvatarViewModel.avatar.avatarViewModel.image.sources[].url`）。影片卡片 36/36 有頭像（68x68，1 筆 source），播放清單與廣告的卡片沒有。已轉 sa 寫 REQ | — | — |
 | 242 | Y-HOME-STYLE | design | `src/youtube_catalog.rs`（頭像）、`src/browse_youtube.rs`（版面、標籤、捲動對齊）、`docs/design/Y-HOME-STYLE.md` | 進行中（design-503，#1021 已合併，design，cargo，lead `lead-home-style-v3.md`）：YouTube 首頁改成示意稿第 3 版「左圖右文」，回應有頭像欄位時畫頭像（只用回應裡的欄位，不另外送請求，REQ-YT-105）。需求 REQ-YT-180～183（第 12.17 節），lead 確認 181 (e)、182 (a)（150 ms 後對齊，200 ms 內，有新輸入時停下）與 183 (e)。`youtube_catalog.rs` 與 `browse_youtube.rs` 和第 240 列同檔時照決定 192 排 | #1023 | 第 240 列 #1021（PR #1025）合併（同檔，決定 192，lead 不給例外）（已達成，79f130ef） |
 | 243 | APPLETV-OBS3 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/APPLETV-OBS3.md`，決定 254 補充 4）：`/tw` 的網址能拿到 license。OBS2 被拒的原因是區域（US 網址對 TW 帳號） | — | — |
-| 244 | TD-WATCHDOG-TIMEOUT | swe | `tools/systemd/omniplay-watchdog.service` | 進行中（swe-499，基底 origin/main，py，本機，lead 決定 255 第 3 節、決定 241 補充第 2 點）：home 恢復，`TimeoutStartSec` 120 改成 240，只改這 1 行，PR 內文寫理由 | #1026 | — |
+| 244 | TD-WATCHDOG-TIMEOUT | swe | `tools/systemd/omniplay-watchdog.service` | Done（PR #1028，4af03c3b，只有工具，不用 qa；swe-499，基底 origin/main，py，本機，lead 決定 255 第 3 節、決定 241 補充第 2 點）：home 恢復，`TimeoutStartSec` 120 改成 240，只改這 1 行，PR 內文寫理由 | #1026 | — |
 | 245 | TD-MENU-CLOSE-ON-RESIZE | design | `src/context_menu.rs` | 進行中（design-500，基底 origin/main（含 #1018 ed0ba06d），design，cargo，低優先，lead `lead-1020-obs.md`）：右鍵選單開著時視窗大小改變就關閉選單（`reason=resize`）。`Host` 記下開選單時的大小，每個畫格比較，不改 `ui.rs`、`browse.rs` 與 `edge_resize` 的順序。sa 已補 REQ-UX-073（`reason=resize`，驗收 (5c)）。和第 239 列同檔，排在它合併後 | #1027 | — |
 | 246 | TD-CDM-MULTISESSION | swe | `src/cdm.rs` | 進行中（swe-502，lead 的技術段落與審查重點已在 issue，swe，cargo，高風險，lead `r1024.md` 第 3 節第 1 點）：`Cdm` 支援多個 session（各自 id、各自更新與關閉，結束時全部關閉），Netflix 與 Disney+ 的行為不變。用公開測試內容做回歸，合併前本機跑 regress。不連 Apple TV，可以在 U1 回答前做。 | #1031 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
@@ -707,3 +707,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（coordinator）：第 246 列 #1031 派 swe-502。
 2026-12-27 pm（coordinator）：第 242 列 #1023 派 design-503。
 2026-12-27 pm（qa）：第 240 列 #1021 qa 通過，Done。
+2026-12-27 pm（platform-merge）：第 244 列 #1026 合併（4af03c3b），只有工具，Done。

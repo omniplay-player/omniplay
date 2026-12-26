@@ -633,6 +633,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Only the files of Apple TV go. The 4 services are named here: `services` (and so `fill`) has
+    /// only 2 of them on Windows.
+    #[test]
+    fn logout_appletv_keeps_other_services() {
+        let d = tmp("logout-atv");
+        let dirs = Dirs::under(&d);
+        let others = [ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube];
+        for s in others.into_iter().chain([ServiceId::AppleTv]) {
+            std::fs::create_dir_all(dirs.browser(s).join("Default")).unwrap();
+            std::fs::write(dirs.browser(s).join("Default/Cookies"), "x").unwrap();
+            std::fs::write(dirs.login_file(s), "fake").unwrap();
+        }
+        let (login, browser) = (d.join("appletv/cookies.json"), d.join("appletv/browser"));
+        assert!(login.exists() && browser.exists());
+        let reloads = std::cell::Cell::new(0);
+        logout(&dirs, ServiceId::AppleTv, &|_| panic!("no lock: nothing to close"), Duration::from_millis(200), &|| reloads.set(reloads.get() + 1)).unwrap();
+        assert_eq!(reloads.get(), 1);
+        assert!(!login.exists() && !browser.exists());
+        for s in others {
+            assert!(dirs.login_file(s).exists() && dirs.browser(s).join("Default/Cookies").exists(), "{s:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A session cookie write has the lock: the logout waits, then deletes the file. A write after
     /// the logout does not make it again.
     #[test]

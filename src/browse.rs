@@ -6028,6 +6028,8 @@ const NEXT_VIDEO: &str = "next-video";
 const PREV_VIDEO: &str = "prev-video";
 /// `end_play` way of the player window when the browse window plays another video (REQ-YT-143).
 const REPLACE: &str = "replace";
+/// Close way of the player window when the window system did not open it (REQ-YT-142 (h)).
+const OPEN_FAILED: &str = "error";
 
 fn video_step(via: &str) -> Option<bool> {
     match via {
@@ -6518,9 +6520,16 @@ fn popup_via(via: &str) -> &'static str {
         "Backspace" => "backspace",
         "Esc" => "esc",
         "exit" | "Ctrl-C" => "quit",
+        OPEN_FAILED => "error",
         // The back buttons, the right-click menu, and a play of another service.
         _ => "back",
     }
+}
+
+/// The panic of `Context::show_viewport_immediate` when the backend did not call the ui.
+fn no_window_panic(e: &(dyn std::any::Any + Send)) -> bool {
+    let text = e.downcast_ref::<&str>().copied().or_else(|| e.downcast_ref::<String>().map(String::as_str));
+    text.is_some_and(|t| t.contains("the user callback was never called"))
 }
 
 /// What the raw input of the player window goes through before egui sees it: `raw_input_hook` is
@@ -6991,9 +7000,36 @@ impl App {
         if let Some(s) = &self.pop.style {
             ctx.set_global_style(s.clone());
         }
-        ctx.show_viewport_immediate(player_id(), window, |ui, _| self.popup_ui(ui, frame, now));
+        // eframe does not call the ui when the window could not be made, and egui panics on that.
+        // - Read in egui 0.38: the panic is the `out.expect(...)` of `show_viewport_immediate`. No lock
+        //   is held there (only a shared borrow of the renderer, which the unwind gives back).
+        // - `Cargo.toml` must not set `panic = "abort"`: the panic could not be caught and the
+        //   program would end.
+        // - On an egui update, read this code and the test `no_player_window_ends_the_play_once` again.
+        let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.show_viewport_immediate(player_id(), window, |ui, _| self.popup_ui(ui, frame, now))));
         ctx.set_global_style(browse);
+        if let Err(e) = shown {
+            // Any other panic is a bug and goes on.
+            if !no_window_panic(e.as_ref()) {
+                std::panic::resume_unwind(e);
+            }
+            self.popup_open_failed(POPUP_INPUT.take().and_then(|i| i.play));
+        }
         self.popup_sync(now);
+    }
+
+    /// The player window could not be made: the play ends as when the window closes, and is not
+    /// tried again (REQ-YT-142 (h)). `play`: what `popup_frame` took out of the mode.
+    fn popup_open_failed(&mut self, play: Option<Box<Playing>>) {
+        popup_log("open failed".into());
+        if let Some(p) = play {
+            self.mode = Mode::Playing(p);
+        }
+        self.popup_close(OPEN_FAILED, Instant::now());
+        // The error of an ad (`end_play`) would open the window again.
+        self.pop.failed = None;
+        // The engine finish can take a while: the notice has its full time.
+        self.model.notice = Some(("無法開啟播放視窗".into(), Instant::now()));
     }
 
     fn popup_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, now: Instant) {
@@ -7025,6 +7061,8 @@ impl App {
         if let Mode::Playing(p) = &mut self.mode {
             // The playlist panel can come after the start (REQ-YT-092).
             p.player.set_plays_on(self.model.nav.yt.as_ref().is_some_and(|y| y.can_autoplay()));
+            p.player.set_chapters(self.model.nav.yt.as_ref().map_or(&[], |y| y.playing_chapters(&p.req.id.id)));
+            p.player.set_title_bar(self.pop.chrome.client());
             let state = p.player.update(ui, frame);
             buttons = p.player.window_buttons_shown();
             match state {
@@ -16438,11 +16476,13 @@ mod tests {
             browse: Sim,
             /// None: not open.
             player: Rc<RefCell<Option<Sim>>>,
-            /// The windows opened.
+            /// The windows opened, or tried while `broken`.
             opened: Rc<RefCell<u32>>,
             clock: Rc<RefCell<f64>>,
             /// The opener waits while it is set, then fails.
             hold: Arc<AtomicBool>,
+            /// The window system makes no player window: its ui does not run.
+            broken: Rc<std::cell::Cell<bool>>,
         }
 
         impl Two {
@@ -16473,9 +16513,14 @@ mod tests {
                 let player: Rc<RefCell<Option<Sim>>> = Default::default();
                 let opened: Rc<RefCell<u32>> = Default::default();
                 let clock: Rc<RefCell<f64>> = Default::default();
-                let (p, o, c) = (player.clone(), opened.clone(), clock.clone());
+                let broken: Rc<std::cell::Cell<bool>> = Default::default();
+                let (p, o, c, b) = (player.clone(), opened.clone(), clock.clone(), broken.clone());
                 app.ctx.set_embed_viewports(false);
                 egui::Context::set_immediate_viewport_renderer(move |ctx, mut v| {
+                    if b.get() {
+                        *o.borrow_mut() += 1;
+                        return;
+                    }
                     let raw = {
                         let mut p = p.borrow_mut();
                         let w = p.get_or_insert_with(|| {
@@ -16489,7 +16534,7 @@ mod tests {
                     let mut out = ctx.run_ui(raw, |ui| (v.viewport_ui_cb)(ui));
                     out.textures_delta.clear();
                 });
-                let mut t = Two { app, browse: Sim { size: BROWSE, ..Default::default() }, player, opened, clock, hold: Arc::default() };
+                let mut t = Two { app, browse: Sim { size: BROWSE, ..Default::default() }, player, opened, clock, hold: Arc::default(), broken };
                 t.frame();
                 t
             }
@@ -16505,6 +16550,7 @@ mod tests {
                 self.browse.take(&out.viewport_output[&ViewportId::ROOT].commands);
                 let mut p = self.player.borrow_mut();
                 match out.viewport_output.get(&player_id()) {
+                    Some(_) if self.broken.get() => {}
                     Some(v) => p.as_mut().unwrap().take(&v.commands),
                     None => *p = None,
                 }
@@ -16771,6 +16817,32 @@ mod tests {
                     t.app.join_pending();
                 }
             }
+        }
+
+        /// REQ-YT-067: the player gets the chapters when they come, also after the start, keeps them
+        /// when the page is left, and gets those of the next video.
+        #[test]
+        fn the_player_gets_the_chapters() {
+            let mut t = Two::new();
+            t.play(0);
+            let data = t.yt().watch.as_mut().unwrap().data.take();
+            t.frame();
+            assert!(playing(&mut t.app).player.chapters.is_empty());
+            let mut data = data.unwrap();
+            data.chapters = [0, 40].map(|s| crate::youtube_catalog::Chapter { title: format!("{s}"), start_secs: s, thumbnail: None }).to_vec();
+            let want = data.chapters.clone();
+            t.yt().watch.as_mut().unwrap().data = Some(data);
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want);
+            t.yt().leave();
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want);
+            t.yt().activate(1);
+            t.yt().poll();
+            t.yt().watch.as_mut().unwrap().data.as_mut().unwrap().chapters = want[..1].to_vec();
+            t.play_shown();
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want[..1]);
         }
 
         /// REQ-YT-143: another video in the same window, in fullscreen too. The old play is over first.
@@ -17122,6 +17194,56 @@ mod tests {
             t.app.cancel_start("Esc", Instant::now());
             t.app.join_pending();
             assert_eq!((*t.opened.borrow(), t.log().len()), (1, 1));
+        }
+
+        /// REQ-YT-142 (7): the window system makes no player window. The play is over, with one try
+        /// and the error in the browse window: while the video loads, plays, and in an ad (its end
+        /// pings go out), also one with an error of its own.
+        #[test]
+        fn no_player_window_ends_the_play_once() {
+            for case in ["loading", "playing", "ad", "ad error"] {
+                let pings: Arc<Pings> = Arc::default();
+                let run = ad_run_of(1, pings.clone());
+                let media = ui::tests::FakeMedia::default();
+                let alive = Arc::downgrade(&media.alive);
+                let mut t = if case == "loading" { Two::new() } else { Two::of(yt_app()) };
+                t.broken.set(true);
+                match case {
+                    "loading" => {
+                        drop(media);
+                        t.yt().activate(0);
+                        t.yt().poll();
+                        t.yt().watch.as_mut().unwrap().play_now();
+                        t.app.start_test_play();
+                        assert!(matches!(t.app.mode, Mode::Starting(_)));
+                    }
+                    "playing" => play_stage(&mut t.app, no_segments_stage(None, Some(alive.clone())), Some(media), ad_state(None, None, VecDeque::new())),
+                    _ => {
+                        let ads = ad_state(Some(run.clone()), Some((1, 1)), VecDeque::from([no_segments_stage(None, None)]));
+                        ads.failed.store(case == "ad error", Ordering::SeqCst);
+                        play_stage(&mut t.app, no_segments_stage(Some((1, 1)), Some(alive.clone())), Some(media), ads);
+                        play_5_s(&run);
+                    }
+                }
+                t.frames(5);
+                assert!(matches!(t.app.mode, Mode::Browse) && !t.app.popup() && t.app.browsing(), "{case}");
+                assert!(alive.upgrade().is_none(), "{case}: the engine is finished");
+                assert!(POPUP_INPUT.with_borrow(Option::is_none), "{case}");
+                assert_eq!(t.app.model.notice.as_ref().map(|n| n.0.as_str()), Some("無法開啟播放視窗"), "{case}");
+                assert_eq!(t.log(), ["open service=youtube", "open failed", "close via=error"], "{case}");
+                assert_eq!(*t.opened.borrow(), 1, "{case}: no second try");
+                assert!(!t.browse.closed && !t.open(), "{case}");
+                t.hold.store(false, Ordering::SeqCst);
+                t.app.join_pending();
+                if case == "ad" {
+                    let end = Instant::now() + Duration::from_secs(10);
+                    while pings.0.lock().unwrap().len() < 2 {
+                        assert!(Instant::now() < end, "no end ping");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert_eq!(*pings.0.lock().unwrap(), ["start-1", "close-1"]);
+                }
+            }
         }
 
         /// A play of Netflix from the browse window: YouTube is over first (one play at a time).

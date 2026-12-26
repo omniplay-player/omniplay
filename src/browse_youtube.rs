@@ -1202,6 +1202,11 @@ impl Yt {
         self.kept.as_ref().or(self.watch.as_ref().filter(|w| self.playing.as_ref().is_none_or(|p| *p == w.card.video_id)))
     }
 
+    /// The chapters of the video `id` that plays (REQ-YT-067). Empty: none, or not known yet.
+    pub fn playing_chapters(&self, id: &str) -> &[crate::youtube_catalog::Chapter] {
+        self.playing_watch().filter(|w| w.card.video_id == id).and_then(|w| w.data.as_ref()).map_or(&[], |d| &d.chapters)
+    }
+
     /// The play is over and no other one follows (the player window closed).
     pub fn play_over(&mut self) {
         self.playing = None;
@@ -2939,6 +2944,27 @@ mod tests {
         assert_eq!(end_of_play(&mut y), None);
         assert_eq!(spy.calls().len(), n);
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-092");
+    }
+
+    /// REQ-YT-067: the chapters of the video that plays, after its page was left too. Empty for
+    /// another video, and until the answer comes.
+    #[test]
+    fn chapters_of_the_video_that_plays() {
+        let (mut y, _) = open_fake4(0);
+        let ch = vec![crate::youtube_catalog::Chapter { title: "開場".into(), start_secs: 0, thumbnail: None }];
+        let w = y.watch.as_mut().unwrap();
+        w.play_now();
+        let mut data = w.data.take().unwrap();
+        assert_eq!(y.take_play().unwrap().0, "vid-090");
+        assert!(y.playing_chapters("vid-090").is_empty(), "no answer yet");
+        data.chapters = ch.clone();
+        y.watch.as_mut().unwrap().data = Some(data);
+        assert_eq!(y.playing_chapters("vid-090"), ch);
+        y.leave();
+        assert_eq!(y.playing_chapters("vid-090"), ch);
+        assert!(y.playing_chapters("vid-091").is_empty());
+        y.play_over();
+        assert!(y.playing_chapters("vid-090").is_empty());
     }
 
     /// REQ-YT-144, 145: the first video of a playlist plays, the user leaves its page and opens the

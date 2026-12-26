@@ -1,5 +1,5 @@
-\* The ads as main has them on 2026-12-26 (c3ae2f81). It violates REQ-FML-033 (c) only (docs/formal/ads.md
-\* section 6.3). CI does not run it: the name does not end in .cfg.
+\* The ads as main has them on 2026-12-26 (76bb8ec1): the same values as ads.cfg, all properties hold.
+\* CI does not run it: the name does not end in .cfg.
 CONSTANTS
     None = None
     MaxAds = 2
@@ -9,9 +9,9 @@ CONSTANTS
     BreakPos = {1, 2}
     Starts = {0, 2}
     MaxReloads = 1
-    Unlisted = "play"
+    Unlisted = "stop"
     NextChecksError = TRUE
-    StopAtBreak = FALSE
+    StopAtBreak = TRUE
 
 SPECIFICATION Spec
 CHECK_DEADLOCK TRUE
@@ -19,6 +19,7 @@ CHECK_DEADLOCK TRUE
 INVARIANTS
     TypeOK
     VideoAfterAds
+    UnlistedStops
     SkipAfterItsTime
     NoAdAfterSkip
     NoVideoAfterFailure
@@ -28,7 +29,6 @@ INVARIANTS
     SeekBlockedInAd
 
 PROPERTIES
-    UnlistedIsAnAd
     NoAdLeftOut
     FailureStops
     VideoWaits

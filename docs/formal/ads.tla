@@ -17,18 +17,19 @@ CONSTANTS
     BreakPos,        \* positions of mid-roll breaks, each > 0 and < VideoLen
     Starts,          \* where the video starts (0, or a resume position)
     MaxReloads,      \* RELOAD_PLAYER_RESPONSE answered in 1 playback
-    Unlisted,        \* an ad that no list names, before the video. "drop": not played. "play": 1 more ad
+    Unlisted,        \* a segment of a video that no list names, before the video. "stop": the play
+                     \* stops. "drop": the segment is dropped
     NextChecksError, \* TRUE: no next stage after an ad whose engine has an error
     StopAtBreak      \* TRUE: a break that stops the play stops it at its position, also when the
                      \* engine has segments after it. FALSE: at the next segment that the engine takes
 
-ASSUME /\ Unlisted \in {"drop", "play"} /\ NextChecksError \in BOOLEAN /\ StopAtBreak \in BOOLEAN
+ASSUME /\ Unlisted \in {"stop", "drop"} /\ NextChecksError \in BOOLEAN /\ StopAtBreak \in BOOLEAN
        /\ BreakPos \subseteq 1..(VideoLen - 1) /\ Starts \subseteq 0..(VideoLen - 1)
        /\ SkipTimes \subseteq (0..AdLen) \cup {None}
 
 VARIABLES
     stage,     \* open | askstart | next | ad | video | error (the message is shown) | over
-    ads,       \* the ads in play order: the skip time, and whether a list named the ad
+    ads,       \* the ads in play order, each with its skip time
     idx,       \* the ad that plays, or the next one
     phase,     \* AdPlayer: ad | content
     pos,       \* the position of the ad's engine
@@ -36,14 +37,15 @@ VARIABLES
     err,       \* the engine of this ad: none | net | decode
     failed,    \* the watch thread of the ad stage saw the network error
     fatal,     \* State::fatal of the connection: no track gets anything after it
-    unl,       \* an ad that no list names: none | due (the service sends it before the video) | sent
+    unl,       \* a segment of a video that no list names stops the play: before | over (the video
+               \* has started, or the user skipped the pre-roll ads). seen: one came in "before"
     vgot,      \* segments of the video that arrived (also during an ad)
     vnext,     \* the next segment that the video's engine takes
     vpos,      \* the position of the video
     ans,       \* mid-roll breaks: unread | absent | new | asked | playon | ads | stop
     brk,       \* the mid-roll break whose ads are in `ads`, until the video goes on; or None
     reloads,
-    (* what happened, for the properties; the guards read only `pressed` and `started` *)
+    (* what happened, for the properties; the guards read only `started` *)
     watched,   \* how much of each ad of `ads` played
     pressed,   \* ads of `ads` where the user pressed the skip button
     asks,      \* asks of ad_break by position; 0 is the break before the video
@@ -57,9 +59,9 @@ videoVars == <<vgot, vnext, vpos>>
 midVars == <<brk, bad>>
 vars == <<stage, adVars, fatal, unl, videoVars, ans, reloads, watched, pressed, asks, broken, started, late, midVars>>
 
-AdIds == 1..(MaxAds + 1)          \* 1 more for the ad that no list names
-Ads == [skip : SkipTimes, listed : BOOLEAN]
-Lists == UNION {[1..n -> [skip : SkipTimes, listed : {TRUE}]] : n \in 0..MaxAds}
+AdIds == 1..MaxAds
+Ads == [skip : SkipTimes]
+Lists == UNION {[1..n -> Ads] : n \in 0..MaxAds}
 Live == stage \in {"ad", "video"}
 
 -----------------------------------------------------------------------------
@@ -68,7 +70,7 @@ Live == stage \in {"ad", "video"}
 Init ==
     /\ stage = "open" /\ ads = <<>> /\ idx = 1 /\ phase = "content" /\ pos = 0 /\ got = 0
     /\ err = "none" /\ failed = FALSE /\ fatal = FALSE
-    /\ unl \in {"none", "due"} /\ vgot = 0 /\ vnext = 0 /\ vpos = 0
+    /\ unl = "before" /\ vgot = 0 /\ vnext = 0 /\ vpos = 0
     /\ ans = [b \in BreakPos |-> "unread"] /\ reloads = 0
     /\ watched = [n \in AdIds |-> 0] /\ pressed = {} /\ asks = [p \in BreakPos \cup {0} |-> 0]
     /\ broken = FALSE /\ started = FALSE /\ late = FALSE
@@ -79,7 +81,7 @@ End ==
     /\ stage' = "over"
     /\ ads' = <<>> /\ idx' = 1 /\ phase' = "content" /\ pos' = 0 /\ got' = 0
     /\ err' = "none" /\ failed' = FALSE /\ fatal' = FALSE
-    /\ unl' = "none" /\ vgot' = 0 /\ vnext' = 0 /\ vpos' = 0
+    /\ unl' = "before" /\ vgot' = 0 /\ vnext' = 0 /\ vpos' = 0
     /\ ans' = [b \in BreakPos |-> "unread"] /\ reloads' = 0
     /\ watched' = [n \in AdIds |-> 0] /\ pressed' = {} /\ asks' = [p \in BreakPos \cup {0} |-> 0]
     /\ broken' = FALSE /\ started' = FALSE /\ late' = FALSE
@@ -161,12 +163,13 @@ CanSkip == phase = "ad" /\ ads[idx].skip # None /\ pos >= ads[idx].skip
 
 (* The button, or Enter. Main does not take a skip once the engine has an error (Player::ad_error).
    The model does: it stands for a skip just before the error, which is seen when the engine is
-   finished. NextStage stops both. *)
+   finished. NextStage stops both. After a skip of the pre-roll ads the video is next (`unl`). *)
 Skip ==
     /\ stage \in {"ad", "error"} /\ idx <= Len(ads) /\ CanSkip
     /\ stage' = "next" /\ phase' = "content" /\ pressed' = pressed \cup {idx}
     /\ idx' = Len(ads) + 1
-    /\ UNCHANGED <<ads, pos, got, err, failed, fatal, unl, videoVars, ans, reloads, watched, asks, broken, started, late, midVars>>
+    /\ unl' = IF unl = "before" /\ brk = None THEN "over" ELSE unl
+    /\ UNCHANGED <<ads, pos, got, err, failed, fatal, videoVars, ans, reloads, watched, asks, broken, started, late, midVars>>
 
 (* A seek during an ad (drag, arrow keys, digits) is blocked: nothing changes *)
 SeekAd ==
@@ -204,15 +207,13 @@ FatalStop ==
     /\ fatal' = TRUE /\ Stop
     /\ UNCHANGED <<adVars, unl, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
 
-(* A segment of a video that is neither the video nor a listed ad, before the video *)
+(* A segment of a video that is neither the video nor a listed ad (decision 245). It stops the play
+   before the video starts, and in each ad stage. At other times it is dropped: nothing changes. *)
 UnlistedAd ==
-    /\ Live /\ ~fatal /\ unl = "due"
-    /\ unl' = "sent" /\ ads' = Append(ads, [skip |-> None, listed |-> FALSE])
-    /\ CASE stage = "ad" -> fatal' = TRUE /\ Stop /\ UNCHANGED <<idx, phase>>
-         [] stage = "video" /\ Unlisted = "play" /\ pressed = {} ->
-                stage' = "next" /\ idx' = Len(ads) + 1 /\ phase' = "ad" /\ UNCHANGED <<fatal, broken, midVars>>
-         [] stage = "video" /\ (Unlisted = "drop" \/ pressed # {}) -> UNCHANGED <<stage, idx, phase, fatal, broken, midVars>>
-    /\ UNCHANGED <<pos, got, err, failed, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
+    /\ Live /\ ~fatal /\ (stage = "ad" \/ unl = "before")
+    /\ unl' = IF unl = "before" THEN "seen" ELSE unl
+    /\ IF Unlisted = "stop" THEN fatal' = TRUE /\ Stop ELSE UNCHANGED <<stage, fatal, broken>>
+    /\ UNCHANGED <<adVars, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
 
 -----------------------------------------------------------------------------
 (* RELOAD_PLAYER_RESPONSE. src/youtube_play.rs Reload, src/youtube_media.rs replace_ads *)
@@ -244,7 +245,7 @@ ReloadStart ==          \* the new response has a break before the video: it is 
 (* The video. src/youtube_ads.rs MidrollGate, GatedTrack *)
 
 RecvVideo ==            \* during an ad it is kept (`ahead`), not given; 1 segment is enough for that
-    /\ Live /\ ~fatal /\ unl # "due" /\ vgot < (IF stage = "ad" THEN 1 ELSE VideoLen)
+    /\ Live /\ ~fatal /\ vgot < (IF stage = "ad" THEN 1 ELSE VideoLen)
     /\ vgot' = vgot + 1
     /\ UNCHANGED <<stage, adVars, fatal, unl, vnext, vpos, ans, reloads, watched, pressed, asks, broken, started, late, midVars>>
 
@@ -254,9 +255,10 @@ First(s) == CHOOSE b \in s : \A c \in s : b <= c
 GiveVideo ==            \* the engine gets segment vnext. With the first one the ads before it are done
     /\ stage = "video" /\ ~fatal /\ vnext < vgot /\ Held = {}
     /\ vnext' = vnext + 1 /\ started' = TRUE /\ late' = (late \/ broken)
+    /\ unl' = IF unl = "before" THEN "over" ELSE unl
     /\ IF started THEN UNCHANGED <<ads, idx, watched, pressed>>
        ELSE ads' = <<>> /\ idx' = 1 /\ watched' = [n \in AdIds |-> 0] /\ pressed' = {}
-    /\ UNCHANGED <<stage, phase, pos, got, err, failed, fatal, unl, vgot, vpos, ans, reloads, asks, broken, midVars>>
+    /\ UNCHANGED <<stage, phase, pos, got, err, failed, fatal, vgot, vpos, ans, reloads, asks, broken, midVars>>
 
 SendAsk(b) ==
     /\ ans[b] = "new"
@@ -268,8 +270,8 @@ AtHeld == stage = "video" /\ ~fatal /\ vnext < VideoLen /\ Held # {} /\ vpos + 1
 
 Ask == AtHeld /\ SendAsk(First(Held))
 
-AskAhead(b) ==          \* the position comes near the break; not while another break is not over
-    /\ stage = "video" /\ ~fatal /\ vpos + 1 = b
+AskAhead(b) ==          \* the position is near the break or past it; not while another break is not over
+    /\ stage = "video" /\ ~fatal /\ vpos + 1 >= b
     /\ \A c \in BreakPos : ans[c] \notin {"asked", "ads"}
     /\ SendAsk(b)
 
@@ -300,7 +302,7 @@ BreakStops ==
 
 (* The video is at a break with ads, or a seek went past it: its engine ends, the ads l are next *)
 BreakAds(l) ==
-    /\ stage = "video" /\ ~fatal /\ unl # "due" /\ Reached("ads") # {} /\ l # <<>>
+    /\ stage = "video" /\ ~fatal /\ Reached("ads") # {} /\ l # <<>>
     /\ brk' = First(Reached("ads"))
     /\ stage' = "next" /\ ads' = l /\ idx' = 1 /\ phase' = "ad"
     /\ watched' = [n \in AdIds |-> 0] /\ pressed' = {} /\ started' = FALSE
@@ -346,7 +348,7 @@ Next ==
 
 Fairness ==
     /\ WF_vars(Opens) /\ WF_vars(Answers) /\ WF_vars(NextStage)
-    /\ WF_vars(RecvAd) /\ WF_vars(UnlistedAd) /\ WF_vars(RecvVideo)     \* the service delivers
+    /\ WF_vars(RecvAd) /\ WF_vars(RecvVideo)     \* the service delivers
     /\ WF_vars(PlayAd) /\ WF_vars(AdEnd) /\ WF_vars(AdWatch) /\ WF_vars(AdStopped)
     /\ WF_vars(GiveVideo) /\ WF_vars(Asks) /\ WF_vars(MidAnswers)
     /\ WF_vars(BreakStops) /\ WF_vars(MidAds) /\ WF_vars(PlayVideo) /\ WF_vars(VideoEnd)
@@ -358,11 +360,11 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
     /\ stage \in {"open", "askstart", "next", "ad", "video", "error", "over"}
-    /\ Len(ads) <= MaxAds + 1 /\ \A n \in 1..Len(ads) : ads[n] \in Ads
-    /\ idx \in 1..(MaxAds + 2) /\ phase \in {"ad", "content"}
+    /\ Len(ads) <= MaxAds /\ \A n \in 1..Len(ads) : ads[n] \in Ads
+    /\ idx \in 1..(MaxAds + 1) /\ phase \in {"ad", "content"}
     /\ pos \in 0..AdLen /\ got \in 0..AdLen /\ pos <= got
     /\ err \in {"none", "net", "decode"} /\ failed \in BOOLEAN /\ fatal \in BOOLEAN
-    /\ unl \in {"none", "due", "sent"}
+    /\ unl \in {"before", "seen", "over"}
     /\ vgot \in 0..VideoLen /\ vnext \in 0..VideoLen /\ vpos \in 0..VideoLen
     /\ ans \in [BreakPos -> {"unread", "absent", "new", "asked", "playon", "ads", "stop"}]
     /\ brk \in BreakPos \cup {None} /\ bad \subseteq BreakPos /\ reloads \in 0..MaxReloads
@@ -377,11 +379,12 @@ SeekStep == \E p \in 0..(VideoLen - 1) : SeekVideo(p)
 
 (* REQ-FML-030 *)
 VideoAfterAds == started => stage # "ad" /\ phase = "content"
-FirstSegment == ~started /\ started'
-UnlistedIsAnAd == [][ FirstSegment => \A n \in 1..Len(ads) : ads[n].listed \/ Over(n) ]_vars
+(* With NoVideoAfterFailure: no segment of the video is given after it *)
+UnlistedStops == unl = "seen" => broken
 
 (* REQ-FML-031 *)
-NoAdLeftOut == [][ FirstSegment => \A n \in 1..Len(ads) : ads[n].listed => Over(n) ]_vars
+FirstSegment == ~started /\ started'
+NoAdLeftOut == [][ FirstSegment => \A n \in 1..Len(ads) : Over(n) ]_vars
 
 (* REQ-FML-032 *)
 SkipAfterItsTime == \A n \in pressed : ads[n].skip # None /\ watched[n] >= ads[n].skip

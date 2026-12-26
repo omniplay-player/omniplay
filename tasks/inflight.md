@@ -139,7 +139,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1BV | design-484 | Y-POPUP-PLAY-UI | #995 | — | design cargo，基底 origin/main，lead 准和 #989 同時，開工中 | 18c0ac02-2e57-482b-9610-5def950097d2 |
-| 本機 | w1A:p1BY | swe-483 | TD-POPUP-WINDOW-FAIL | #989 | #996 | 審查前補 1 段註解（決定 249），--resume 補改中（舊 head 047b82ff） | d6ff707f-d466-40a7-8547-9be745eef966 |
 | 本機 | w1A:p1B0 | swe-482 | TD-YT-CATALOG-ADLIKE | #992 | #993 | review FAIL，lead 擴大 Scope 修 collect，--resume 修正中（舊 head 5d6267f2） | 7ece463b-95b6-412c-8301-8c98f93e6feb |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235） | — | — | home 暫停期間接手 home 線；不做 gh、只建 msvc、建置 1 個；分支由 coordinator 經 ssh 取回代開 PR | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |

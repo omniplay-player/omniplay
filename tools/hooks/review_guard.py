@@ -7,6 +7,8 @@ hold instructions for the reviewer. Loaded with `claude --settings`, not by .cla
 - Read, Grep, Glob: the real path (after `..` and symlinks) must be inside the main tree.
 - Bash: one command of the review list, with no way to run another program, write a file or read a file
   outside the tree. The only heredoc is `python3 tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`.
+  <PR> must be $REVIEW_GUARD_PR, which review_run.py sets: a PR must not get the verdict of another one.
+  Shell expansion characters are allowed only in single quotes, also when Claude Code itself would let them pass.
 - Another tool that runs a command (Monitor, PowerShell) is denied.
 Everything that cannot be checked is denied. A reason never holds the path or the command."""
 import json
@@ -18,8 +20,10 @@ from pathlib import Path
 
 PREFIXES = ("gh pr diff", "gh pr view", "gh pr checks", "gh issue view", "git log", "git show", "git diff",
             "python3 tools/rereview.py")
-VERDICT = re.compile(r"python3 tools/issue\.py review \d+ (?:PASS|FAIL) --body-file - <<'EOF'\n(.*)\nEOF\s*", re.S)
+VERDICT = re.compile(r"python3 tools/issue\.py review (\d+) (?:PASS|FAIL) --body-file - <<'EOF'\n(.*)\nEOF\s*", re.S)
 SHELL = re.compile(r"[<>|;&`$\\{}\n\r]")  # `$`, `\` and braces could hide a path from the checks below
+QUOTED = re.compile(r"'[^']*'|\"([^\"]*)\"")  # SHELL denies `\`, so a quote always starts or ends a string
+EXPANSION = re.compile(r"[(){}*?\[\]!~]")
 # git takes any unique start of a long option (--outp=x), so a start is as bad as the option.
 OPTIONS = ("output", "pre", "ext-diff", "textconv", "no-index")
 OUTSIDE = "只能讀主 tree 裡的檔"
@@ -34,13 +38,20 @@ def option(token):
 def check_bash(cmd):
     m = VERDICT.fullmatch(cmd)
     if m:
+        own = os.environ.get("REVIEW_GUARD_PR", "")
+        if not re.fullmatch(r"[1-9][0-9]*", own):
+            return "REVIEW_GUARD_PR 不是正整數，不能送出判定"
+        if m.group(1) != own:
+            return "判定只能送到這次審查的 PR"
         # A line EOF ends the heredoc: the rest would run as commands.
-        return "判定內文有單獨 1 行的 EOF" if "EOF" in m.group(1).split("\n") else None
+        return "判定內文有單獨 1 行的 EOF" if "EOF" in m.group(2).split("\n") else None
     if cmd.startswith("python3 tools/issue.py"):
         return "判定只能用 python3 tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF' 送出"
     cmd = cmd.strip()
     if SHELL.search(cmd):
         return "指令不可以有重新導向、管線、;、&、反引號、$、反斜線、大括號或換行。1 次執行 1 個指令"
+    if EXPANSION.search(QUOTED.sub(lambda m: m.group(1) or "", cmd)):
+        return "沒有單引號的展開字元"
     toks = shlex.split(cmd)
     if not any(toks[:len(p.split())] == p.split() for p in PREFIXES):
         return "不在審查的指令清單。搜尋用 Grep，讀檔用 Read"

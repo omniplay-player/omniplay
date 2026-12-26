@@ -27,7 +27,8 @@ from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
 mode = (d / "mode").read_text()
 (d / "claude.json").write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "sid": os.getsid(0),
-    "key": "ANTHROPIC_API_KEY" in os.environ, "note": os.environ.get("CLAUDE_API_NOTE"), "other": os.environ.get("OTHER_VAR")}))
+    "key": "ANTHROPIC_API_KEY" in os.environ, "note": os.environ.get("CLAUDE_API_NOTE"), "other": os.environ.get("OTHER_VAR"),
+    "guard_pr": os.environ.get("REVIEW_GUARD_PR")}))
 if mode == "nokey":
     print("claude-api: no key file", file=sys.stderr); sys.exit(1)
 if mode == "wait":
@@ -225,6 +226,7 @@ class ReviewRun(unittest.TestCase):
         self.assertFalse(c["key"])  # claude-api sets it
         self.assertEqual(c["note"], "review PR#5")
         self.assertEqual(c["other"], "kept")
+        self.assertEqual(c["guard_pr"], "5")
         self.assertNotEqual(c["sid"], os.getsid(0))
 
     def test_default_time_limit(self):

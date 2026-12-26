@@ -26,6 +26,7 @@ case and with `\\` or `/`. There is no headless display: a command that opens a 
 to `ps_scan`, which refuses what it cannot read for sure.
 `nflease.py receive` / `withdraw` are refused on Windows (TD-NFLEASE-WIN): only lead's machine sends
 them, over ssh. The lease message there asks for a lease on the issue (home cannot prompt lead's pane).
+A browser started on a profile of tools/cred_browser.py is refused (`cred_browser`, lead decision 261; Linux).
 A CR (`\r\n` or alone) is a line break before any parsing (TD-HOOKS-PS-EDGE): PowerShell ends a statement there.
 Tests: python3 -I -B tools/hooks/test_display_guard.py"""
 import json
@@ -1147,13 +1148,64 @@ def lead_only_call(cmd, tool, depth=0):
     return False
 
 
+# --- The logged-in test browsers (lead decision 261, issue #1049) ---
+
+# The profiles of tools/cred_browser.py SERVICES (change both), also as a part of a path: `cd .../yt-test`.
+CRED_PROFILE = re.compile(r"(?<![\w-])(nf-web|yt-test|appletv-test|anon-[\d$*?{\[][^\s/]*)(?![\w-])")
+# A browser as a whole word, or inside a longer one (`python3 -c "..."`). A bare `chrome` counts only as
+# `chrome`, `./chrome` or in /opt/google: it is also the last part of each profile path.
+BROWSER_WORD = re.compile(r"(\./|/opt/\S*/)?chrome|(\S*/)?chrome_netflix\.py")
+BROWSER_TEXT = re.compile(r"(?<![\w-])(google-chrome|chromium)|/opt/google/chrome|chrome_netflix\.py")
+CRED_MSG = ("登入的測試瀏覽器只能用 tools/cred_browser.py 開（lead 決定 261）：`python3 -I tools/cred_browser.py open "
+            "<netflix|youtube|anon|appletv> --task <TaskID>`，要播放時加 `--play`，用完執行 `close <埠>`。"
+            "不可直接用這些設定檔啟動 Chrome。只是文字被誤判時，改用 Write 工具寫檔。")
+
+
+def text_only(toks):
+    """True for a simple command that starts nothing it is given: `no_exec` (git only when `git_runs` is
+    False), tools/issue.py, `herdr agent prompt`."""
+    if first_word(toks) == "git":
+        return not git_runs(toks[[t.rsplit("/", 1)[-1] for t in toks].index("git") + 1:])
+    return (no_exec(toks) or OLD_TEXT_ONLY.match(" ".join(toks) + " ") is not None
+            or (first_word(toks) == "herdr" and toks[1:3] == ["agent", "prompt"]))
+
+
+def starts_browser(cmd, depth=0):
+    """True when cmd runs a browser, or gives any program (`$CHROME`) a --user-data-dir."""
+    for text, bodies in readings(cmd):
+        subs = substitutions(text) + [x for b, quoted in bodies if not quoted for x in substitutions(b, False)]
+        if depth < 3 and any(starts_browser(inner, depth + 1) for inner, _, _ in subs):
+            return True
+        for toks in segments(text):
+            if not text_only(toks) and any("--user-data-dir" in t or BROWSER_WORD.fullmatch(t) or BROWSER_TEXT.search(t) for t in toks):
+                return True
+        # A heredoc body may be a script or prose: the option, or a line that starts with a browser.
+        if bodies and not (depth == 0 and inert_bodies(cmd)):
+            for body, _ in bodies:
+                if "--user-data-dir" in body:
+                    return True
+                for toks in (line.split() for line in re.split(r"[;&|\n]+", body)):
+                    word = next((t for t in toks if not ASSIGN.match(t) and not WRAPPER.match(t.rsplit("/", 1)[-1])), "")
+                    if BROWSER_WORD.fullmatch(word) or BROWSER_TEXT.search(word):
+                        return True
+    return False
+
+
+def cred_browser(cmd, cwd):
+    """True when the command starts a browser and names a profile of tools/cred_browser.py (or runs in one)."""
+    named = f"{cmd}\n{cwd or ''}"
+    return any(CRED_PROFILE.search(t) for t in (named, re.sub(r"[`'\"\\]", "", named))) and starts_browser(cmd)
+
+
 def decide(cmd, cwd, root, tool="Bash"):
-    """None (allow) or (kind, reason) with kind "lease" or "display". The stricter of the parser
+    """None (allow) or (kind, reason) with kind "lease", "display" or "cred". The stricter of the parser
     (`scan`) and main's old regex rules (`old_rules`, Netflix only). Windows: `win_scan`, and the
     idle rule in place of headless.sh."""
     cmd = cmd.replace("\r\n", "\n").replace("\r", "\n")  # a CR alone ends a PowerShell statement too
     if WINDOWS and "nflease" in cmd.lower() and lead_only_call(cmd, tool):
         return "lease", "nflease.py receive／withdraw 只由 lead 的本機經 ssh 呼叫，home 上的 agent 不可執行。查狀態用 nflease.py status。"
+    if not WINDOWS and cred_browser(cmd, cwd):
+        return "cred", CRED_MSG
     if WINDOWS:
         window, lease = win_scan(cmd, tool)
     else:
@@ -1191,7 +1243,7 @@ def decide(cmd, cwd, root, tool="Bash"):
 
 
 # On a hook error (TD-HOOKS-PS-EDGE, lead): refuse a command that may open a window or play, allow the rest.
-RISKY = re.compile(r"omniplay|nfview|nfplay|test-|mfprobe|headless", re.I)
+RISKY = re.compile(r"omniplay|nfview|nfplay|test-|mfprobe|headless|chrom|user-data-dir", re.I)
 
 
 def main():

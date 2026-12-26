@@ -49,9 +49,13 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 ## 目前交接
 
-| 服務 | 交給 | 內容 | 期限 |
-|---|---|---|---|
-| — | — | — | — |
+登入的測試瀏覽器（埠 9336～9339）由使用的角色自己開關（決定 261）。這 4 個瀏覽器不照上方「申請與歸還」的「其他服務」步驟。
+
+- 查看目前交接：`python3 -I tools/cred_browser.py status`。輸出列出服務、埠、TaskID、持有者與期限。本檔不再記錄。
+- 開啟：`python3 -I tools/cred_browser.py open <netflix|youtube|anon|appletv> --task <TaskID>`。要播放時加 `--play`，Netflix 與 Apple TV 要先領租約。
+- 關閉：`python3 -I tools/cred_browser.py close <埠>`。租約歸還後，瀏覽器不會自動關閉。
+- 工具的規則：`docs/workflow/hooks.md` 的「登入的測試瀏覽器」。
+- 向 lead 申請：新服務的第 1 次登入、重新登入、Disney+（埠 9335），以及規則以外的例外。
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

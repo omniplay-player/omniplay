@@ -10,11 +10,13 @@
                             not checked on Windows (needs ps and /proc); says so on stderr
   REVIEW-RUN PR #N <why>    a review of tools/review_run.py runs > 50 min, or its process is gone but its lock file
                             still names it (--act tells platform once per run)
+  CRED-BROWSER <port> ...   a logged-in test browser of tools/cred_browser.py is past its time (--act: the holder and
+                            lead are told once; closed 30 min after the expiry), or its record is unusable
   WATCHDOG-STALE <min>      the heartbeat of `patrol.py --act` is older than 15 min (timer not running)
   REBOOT <btime> prompted=<n>  --act: the machine rebooted since the last heartbeat; n idle panes were told to resume
   OK      nothing to do
 --act: also prompts the role that owns a waiting job (decision 205, docs/workflow/hooks.md). Only panes that
-are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
+are idle or done get a prompt (the CRED-BROWSER one also a working pane); one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
 ~/.cache/omniplay/watchdog). A file paused-<machine> there (paused-home, paused-x1) stops all
 action on that machine. The remote lines are REMOTE_LINES; a line without a queue file is skipped.
 Exit code 1 when herdr or gh failed. herdr on a remote machine is tried twice per run; a run where both
@@ -36,6 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))  # python -I leaves it out
+import cred_browser
 import review_run
 
 WS = os.environ.get("NF_WORKSPACE", "w1A")
@@ -162,6 +165,17 @@ def review_runs(now=None):
     return out
 
 
+def cred_expired(now=None):
+    """Records of the logged-in test browsers that are past their time (decision 261)."""
+    now = time.time() if now is None else now
+    return [e for e in cred_browser.entries()[0] if now > e["expires"]]
+
+
+def cred_key(e, what):
+    """Names one expiry of one browser: an extension or a new browser has another key."""
+    return f"cred-{e['port']}-{e['start']}-{e['expires']}-{what}"
+
+
 def main():
     act = "--act" in sys.argv[1:]
     for stream in (sys.stdout, sys.stderr):
@@ -182,6 +196,9 @@ def main():
     found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")
               and "review" not in l.split()[1]]  # reviews run in review_run.py (decision 257), not in tabs
     found += [f"REVIEW-RUN {text}" for _, text in review_runs()]
+    found += [f"CRED-BROWSER {e['port']} {e['name']} {e['task']} {e['holder']} expired {int((time.time() - e['expires']) // 60)} min ago"
+              for e in cred_expired()]
+    found += [f"CRED-BROWSER {text}" for text in cred_browser.entries()[1]]
     found += hung_tests()
     stale = heartbeat_stale()
     if stale:
@@ -308,6 +325,10 @@ def plan(f, now, state, status_of):
                       + "。請執行 tools/pr_queue.py list"))
     for key, text in f.get("review_runs", []):
         items.append((key, f["roles"].get("platform"), f"review_run：{text}。請執行 tools/review_run.py status，再決定重跑或改用 review tab"))
+    for e in f.get("cred", []):
+        text = (f"CRED 過期：{e['name']} {e['port']} {e['task']} {e['holder']}。持有者用完請執行 tools/cred_browser.py close {e['port']}，"
+                f"還要用時執行 extend {e['port']} --minutes N。過期 {cred_browser.CLOSE_AFTER // 60} 分鐘後 patrol 會關閉它")
+        items += [(cred_key(e, "expired"), pane, text) for pane in dict.fromkeys((e["holder"], f["roles"].get("lead")))]
     if f["release_due"]:
         items.append(("release", f["roles"].get("platform-merge"), "最新 v* tag 之後 main 有新合併，main 的 CI 通過，60 分鐘內沒有新合併。請照決定 203 出版"))
     # cargo and py slots are counted apart (AGENTS.md: cargo 2 + py 2). swe_count = cargo swe/design tabs, swe_py = py tabs.
@@ -344,7 +365,8 @@ def plan(f, now, state, status_of):
         full = f"{target[0]}:{target[1]}:{key}"
         if full in state.get("told", {}) or now - state["sent"].get(full, 0) < COOLDOWN:
             continue
-        if status_of(target) not in ("idle", "done"):
+        # The holder of a browser is often working in it, and it is closed soon: that prompt does not wait.
+        if status_of(target) not in (("idle", "done", "working") if key.startswith("cred-") else ("idle", "done")):
             continue
         out.append((full, target, text))
     return out
@@ -456,7 +478,8 @@ def gather(roles, agents, swe, errors, now, state):
     """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty.
     state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
-         "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": [], "review_runs": review_runs(now)}
+         "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": [], "review_runs": review_runs(now),
+         "cred": cred_expired(now)}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
@@ -545,6 +568,28 @@ def parse_time(s):
     return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
 
 
+def close_cred(expired, lead, now, state, lead_status):
+    """Close the browsers that expired CLOSE_AFTER ago; cred_browser.py makes the checks and tells the holder and
+    lead. When it refuses (e.g. another process has the pid), lead is told once per expiry."""
+    for e in expired:
+        if now - e["expires"] < cred_browser.CLOSE_AFTER or paused(""):
+            continue
+        try:
+            cred_browser.close_expired(e["port"], now)
+            print(f"CRED-BROWSER closed {e['port']} {e['name']} {e['task']}")
+        except (cred_browser.Refused, OSError) as x:
+            why = redact(str(x))
+            print(f"patrol --act: cred_browser close {e['port']}: {why}", file=sys.stderr)
+            full = f":{lead}:{cred_key(e, 'closefail')}"
+            if not lead or full in state["told"] or lead_status not in ("idle", "done", "working"):
+                continue
+            try:
+                sh(herdr_cmd("", "agent", "prompt", lead, f"CRED 關閉失敗：{e['name']} {e['port']} {e['task']} {e['holder']}：{why}"), timeout=15)
+                state["told"][full] = now
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as x2:
+                print(f"patrol --act: prompt {lead}: {redact(str(x2))}", file=sys.stderr)
+
+
 def run_act(roles, agents, swe, now=None):
     now = time.time() if now is None else now
     errors = []
@@ -560,7 +605,7 @@ def run_act(roles, agents, swe, now=None):
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
     f = gather(roles, agents, swe, errors, now, state)
     remote = {m: r["status"] for m, r in f["remote"].items()}
-    keys = [k for k, _ in f["review_runs"]]
+    keys = [k for k, _ in f["review_runs"]] + [cred_key(e, what) for e in f["cred"] for what in ("expired", "closefail")]
     state["told"] = {k: t for k, t in state["told"].items() if k.endswith(tuple(keys))}  # solved problems are forgotten
     status_of = lambda t: (remote.get(t[0], {}) if t[0] else local).get(t[1])
     sent = 0
@@ -573,6 +618,7 @@ def run_act(roles, agents, swe, now=None):
             sent += 1
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             errors.append(f"prompt {target[1]}: {e}")
+    close_cred(f["cred"], roles.get("lead"), now, state, local.get(roles.get("lead")))
     booted = 0
     for key, target, text in boot_plan(now, state, btime, hb_prev, local, remote):
         try:

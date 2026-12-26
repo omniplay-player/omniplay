@@ -25,6 +25,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
@@ -940,6 +941,12 @@ struct Reload {
     /// The ads came from `ad_break`: a new `player` response does not have them.
     ads_from_break: bool,
     run: Option<Arc<crate::youtube_ads::AdRun>>,
+    /// The first response had a break before the video.
+    start: bool,
+    /// Gets the mid-roll breaks of the new response.
+    gate: Arc<crate::youtube_ads::MidrollGate>,
+    /// Ask for the break after the video.
+    end: Arc<AtomicBool>,
 }
 
 impl Reload {
@@ -957,6 +964,15 @@ impl Reload {
         let placements = v.get("adPlacements").and_then(Value::as_array).map_or(0, Vec::len);
         log(&format!("reload n={n} playabilityStatus={status} adPlacements={placements}"));
         let mut info = parse_player_ads(&resp, self.max_height, log, true)?;
+        // Before the video goes on: no fragment passes a new break without an answer (decision 232).
+        let new_mid = self.gate.add(&info.breaks.mid_ms);
+        let new_end = info.breaks.end && !self.end.swap(true, Ordering::Relaxed);
+        if new_mid > 0 || new_end {
+            log(&format!("reload n={n} new breaks mid={new_mid} end={}", u8::from(new_end)));
+        }
+        if info.breaks.start && !self.start {
+            log(&format!("reload n={n} new break before the video: not asked for, the play has started"));
+        }
         // From the cache; the solver of `prepare` (a child process) is not kept for this.
         let src = load_base_js(&*self.http, &self.client, &self.seed.bg, &self.cache_dir, log)?;
         let solver = Solver::from_base_js_cached(&src, &self.cache_dir)?;
@@ -1241,9 +1257,12 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
     let mut p = prepare(cfg, video_id)?;
     let mut media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
     let breaks = AdBreaks { client: p.client.clone(), video_id: p.video_id.clone(), cpn: p.cpn.clone(), log: cfg.log };
-    if !p.breaks.mid_ms.is_empty() {
-        let (b, http) = (breaks.clone(), stats_http.clone());
-        let gate = Arc::new(crate::youtube_ads::MidrollGate::new(&p.breaks.mid_ms, Box::new(move |i, ms| b.ask(&*http, i, ms).0)));
+    let (b, http) = (breaks.clone(), stats_http.clone());
+    let gate = Arc::new(crate::youtube_ads::MidrollGate::new(&p.breaks.mid_ms, Box::new(move |i, ms| b.ask(&*http, i, ms).0)));
+    let end = Arc::new(AtomicBool::new(p.breaks.end));
+    // Only with `Config::ads`; also without a break now, a reload may add one.
+    let ads_on = p.reload.is_some();
+    if ads_on {
         let wrap = |t| gate.wrap(t).ok_or_else(|| Error::Media("no provider for a track".into()));
         // `media` owns the gated tracks: `close_all` closes them, and they close the ones inside.
         (media.video, media.audio) = (wrap(&media.video)?, wrap(&media.audio)?);
@@ -1272,15 +1291,17 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
         Arc::new(crate::youtube_ads::AdRun::new(p.ads.clone(), &random_cpn(), sender, cfg.log))
     });
     if let Some(seed) = p.reload.take() {
-        let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone() };
+        let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone(), start: p.breaks.start, gate: gate.clone(), end: end.clone() };
         media.set_reloader(Box::new(move |n, token| r.run(n, token)));
     }
     let reporter = StatsReporter::start(Stats::with_cpn(p.tracking.clone(), p.cpn.clone()), p.length_s, stats_http.clone(), p.client.clone(), cfg.log);
-    if p.breaks.end {
-        let (index, pos_ms) = (p.breaks.mid_ms.len() as u32 + 1, (p.length_s * 1000.0) as u64);
+    if ads_on {
+        let pos_ms = (p.length_s * 1000.0) as u64;
         // The video is over: the answer goes to the log only.
         reporter.set_on_end(Box::new(move || {
-            breaks.ask(&*stats_http, index, pos_ms);
+            if end.load(Ordering::Relaxed) {
+                breaks.ask(&*stats_http, gate.end_index(), pos_ms);
+            }
         }));
     }
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
@@ -1591,6 +1612,71 @@ mod tests {
         assert!(cpn.is_some() && bodies.into_iter().all(|b| b == cpn));
         opened.media.close_all();
         let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// Decision 232: the reload comes with the first request of the video. A new mid-roll position
+    /// is asked for once and holds the fragments; the same positions are asked for once as before.
+    /// A new break after the video is asked for at the end, a new one before the video is not.
+    #[test]
+    fn a_reload_adds_its_new_breaks_and_does_not_ask_again_for_the_old() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        use std::sync::atomic::AtomicI64;
+        let mid = |ms: &str| placement("MILLISECONDS", ms, "adBreakServiceRenderer");
+        let (start, end) = (placement("START", "0", "adBreakServiceRenderer"), placement("END", "-1", "adBreakServiceRenderer"));
+        let slot = r#"{"adSlots":[{"adSlotRenderer":{}}]}"#;
+        type Case<'a> = (Vec<Value>, Vec<Value>, Option<&'a str>, &'a [(u64, &'a str)]);
+        let cases: [Case; 4] = [
+            (vec![mid("4000")], vec![mid("4000"), mid("10000")], None, &[(1, "4000"), (2, "10000")]),
+            (vec![mid("4000")], vec![mid("4000")], None, &[(1, "4000")]),
+            // No break in the first response.
+            (vec![], vec![start, mid("4000"), end], None, &[(1, "4000"), (2, "60000")]),
+            // The new break is in the fragment the reload was for, and has an ad.
+            (vec![], vec![mid("1000")], Some(slot), &[(1, "1000")]),
+        ];
+        for (i, (old, new, answer, want)) in cases.into_iter().enumerate() {
+            let (old_url, _) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
+            let (new_url, _) = serve(sabr_40_s());
+            let player = |url: &str, items: Vec<Value>| {
+                let mut v: Value = serde_json::from_str(&breaks_player(url)).unwrap();
+                v["adPlacements"] = json!(items);
+                v.to_string()
+            };
+            let e = env(&format!("reloadbreaks{i}"));
+            let fake = Fake::new(&player(&old_url, old));
+            fake.reloaded.lock().unwrap().push_back(player(&new_url, new));
+            fake.ad_breaks.lock().unwrap().extend(answer.map(|a| Some(a.to_string())));
+            let http = Arc::new(fake);
+            let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+            let clock = Arc::new(AtomicI64::new(crate::nfsource::CLOCK_UNSET));
+            let tracks = [&opened.source.video, &opened.source.audio[0].track].map(|t| crate::nfsource::provider_of(&t.url).unwrap());
+            for t in &tracks {
+                t.load().unwrap();
+                t.set_clock(clock.clone());
+                t.begin(None);
+            }
+            if answer.is_some() {
+                let err = tracks[0].segment(0).unwrap_err();
+                assert_eq!(crate::engine::start_error_text(&err, "hint"), crate::youtube_ads::MIDROLL_MSG);
+            } else {
+                for n in 0..8 {
+                    clock.store(n * 2_000_000 + 1, Ordering::Relaxed);
+                    for t in &tracks {
+                        assert!(t.segment(n as usize).unwrap().is_some());
+                    }
+                }
+                opened.reporter.observe(snap(Some(60.0), false, true, 0));
+            }
+            opened.reporter.finish();
+            let asked = ad_break_requests(&http);
+            assert_eq!(asked.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(), want, "case {i}");
+            opened.media.close_all();
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+        let log = LOG.lock().unwrap().clone();
+        for line in ["reload n=1 new breaks mid=1 end=1", "reload n=1 new break before the video: not asked for, the play has started"] {
+            assert!(log.iter().any(|l| l == line), "{line}");
+        }
+        no_secret_in_log();
     }
 
     /// The `ad_break` before the video has a playable ad: it is a stage in front of the video, and

@@ -769,31 +769,30 @@ pub enum BreakVerdict {
     Stop,
 }
 
-/// The items of an `ad_break` response as `parse_placements` reads them.
-fn ad_break_items(v: &Value) -> Value {
-    json!({"adPlacements": v.get("playerAds"), "adSlots": v.get("adSlots")})
+/// The items of an `ad_break` response: `playerAds`, `adPlacements` and `adSlots`. None: the
+/// response is not a JSON object, or one of the 3 has a value that is not a list.
+fn ad_break_items(resp: &str) -> Option<Vec<Value>> {
+    let v = serde_json::from_str::<Value>(resp).ok().filter(Value::is_object)?;
+    let mut items = Vec::new();
+    for list in ["playerAds", "adPlacements", "adSlots"].iter().filter_map(|k| v.get(k)) {
+        items.extend(list.as_array()?.iter().cloned());
+    }
+    Some(items)
 }
 
 /// Reads an `ad_break` response with the rule of REQ-YT-028: only `clientForecastingAdRenderer`
 /// items are a forecast. A response without items (`adThrottled: true`) means no ad; items count
-/// also beside `adThrottled`. A response that is not a JSON object stops (better to stop than to
-/// skip an ad).
+/// also beside `adThrottled`. A response that cannot be read ([`ad_break_items`]) stops (better to
+/// stop than to skip an ad).
 pub fn ad_break_verdict(resp: &str) -> BreakVerdict {
-    let Some(v) = serde_json::from_str::<Value>(resp).ok().filter(Value::is_object) else { return BreakVerdict::Stop };
-    let v = ad_break_items(&v);
-    let lists: Vec<&Value> = ["adPlacements", "adSlots"].iter().map(|k| &v[*k]).filter(|l| !l.is_null()).collect();
-    if lists.iter().any(|l| !l.is_array()) {
-        return BreakVerdict::Stop;
-    }
-    let items: Vec<Value> = lists.into_iter().filter_map(Value::as_array).flatten().cloned().collect();
+    let Some(items) = ad_break_items(resp) else { return BreakVerdict::Stop };
     let AdCounts { real, unknown, breaks, .. } = count_ads(&items);
     if real + unknown + breaks > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
 }
 
 /// The ads of an `ad_break` response for the break before the video.
 pub fn ad_break_placements(resp: &str) -> Placements {
-    let v = serde_json::from_str::<Value>(resp).unwrap_or(Value::Null);
-    parse_placements(&ad_break_items(&v), true)
+    parse_placements(&json!({"adPlacements": ad_break_items(resp)}), true)
 }
 
 /// A break is asked for when the play position is this close to the first fragment it holds. The
@@ -832,8 +831,10 @@ pub type AskBreak = Box<dyn Fn(u32, u64) -> BreakVerdict + Send + Sync>;
 /// after `ad_break` said there is no ad. Fragments are whole, so the one that holds the break
 /// waits too, and the request goes out when the play position comes near that fragment. An answer
 /// is kept: each break is asked for once, also after a seek back. A real ad, or a request that
-/// failed, ends the play with [`MIDROLL_MSG`].
+/// failed, ends the play with [`MIDROLL_MSG`]. [`MidrollGate::add`] adds the breaks of a repeated
+/// `player` response.
 pub struct MidrollGate {
+    /// In order of the position, each position once.
     breaks: Mutex<Vec<Midroll>>,
     cv: Condvar,
     ask: AskBreak,
@@ -842,8 +843,32 @@ pub struct MidrollGate {
 impl MidrollGate {
     /// `at_ms`: the positions. The break index counts from 1 (0 is the break before the video).
     pub fn new(at_ms: &[u64], ask: AskBreak) -> MidrollGate {
-        let breaks = at_ms.iter().zip(1..).map(|(ms, index)| Midroll { at_ms: *ms, index, answer: Answer::None }).collect();
-        MidrollGate { breaks: Mutex::new(breaks), cv: Condvar::new(), ask }
+        let gate = MidrollGate { breaks: Mutex::default(), cv: Condvar::new(), ask };
+        gate.add(at_ms);
+        gate
+    }
+
+    /// Adds the positions that are not there yet and gives their number. A break that is there
+    /// keeps its answer. The breaks not asked for yet get their index in the new order.
+    pub fn add(&self, at_ms: &[u64]) -> usize {
+        let mut st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
+        let before = st.len();
+        for ms in at_ms {
+            if let Err(i) = st.binary_search_by_key(ms, |b| b.at_ms) {
+                st.insert(i, Midroll { at_ms: *ms, index: 0, answer: Answer::None });
+            }
+        }
+        for (b, index) in st.iter_mut().zip(1..) {
+            if b.answer == Answer::None {
+                b.index = index;
+            }
+        }
+        st.len() - before
+    }
+
+    /// The index of a break after the video.
+    pub fn end_index(&self) -> u32 {
+        self.breaks.lock().unwrap_or_else(|e| e.into_inner()).len() as u32 + 1
     }
 
     /// `t` behind the gate. None: `t` has no provider.
@@ -868,7 +893,10 @@ impl MidrollGate {
                     drop(st);
                     let verdict = (self.ask)(index, at_ms);
                     st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
-                    st[i].answer = Answer::Got(verdict);
+                    // `add` may have moved it.
+                    if let Some(b) = st.iter_mut().find(|b| b.at_ms == at_ms) {
+                        b.answer = Answer::Got(verdict);
+                    }
                     self.cv.notify_all();
                 }
                 _ => st = self.cv.wait_timeout(st, GATE_POLL).unwrap_or_else(|e| e.into_inner()).0,
@@ -949,7 +977,9 @@ impl SegmentProvider for GatedTrack {
         if !self.gate.pass(end_us, due)? {
             return Ok(None);
         }
-        self.inner.segment(i)
+        let segment = self.inner.segment(i)?;
+        // A repeated `player` request while the fragment was on its way may have added a break.
+        Ok(if self.gate.pass(end_us, due)? { segment } else { None })
     }
 
     fn close(&self) {
@@ -1311,8 +1341,28 @@ mod tests {
         assert_eq!(ad_break_verdict("not json"), BreakVerdict::Stop);
         assert_eq!(ad_break_verdict("[]"), BreakVerdict::Stop);
         assert_eq!(ad_break_verdict(r#"{"adSlots":{}}"#), BreakVerdict::Stop);
+        assert_eq!(ad_break_verdict(r#"{"adPlacements":[{"adPlacementRenderer":{"renderer":{"instreamVideoAdRenderer":{}}}}]}"#), BreakVerdict::Stop);
+        assert_eq!(ad_break_verdict(r#"{"adPlacements":[{"x":{"clientForecastingAdRenderer":{}}}]}"#), BreakVerdict::PlayOn);
+        // A key with a value that is not a list stops, also beside a forecast.
+        for key in ["playerAds", "adPlacements", "adSlots"] {
+            for value in ["{}", "null", "\"x\""] {
+                assert_eq!(ad_break_verdict(&format!(r#"{{"{key}":{value}}}"#)), BreakVerdict::Stop, "{key} {value}");
+            }
+        }
+        assert_eq!(ad_break_verdict(r#"{"playerAds":[{"x":{"clientForecastingAdRenderer":{}}}],"adPlacements":{}}"#), BreakVerdict::Stop);
         // An ad beside `adThrottled` is not skipped.
         assert_eq!(ad_break_verdict(r#"{"adThrottled":true,"adSlots":[{"adSlotRenderer":{}}]}"#), BreakVerdict::Stop);
+    }
+
+    /// The ads of all 3 lists are read; with a list that cannot be read, none is.
+    #[test]
+    fn ad_break_placements_reads_the_3_lists() {
+        let ad = |id| start_item(renderer(id, None, 10, "www.youtube.com"));
+        let mut resp = json!({"playerAds": [ad("adAAAAAAAA1")], "adPlacements": [ad("adBBBBBBBB2")], "adSlots": []});
+        let ids = |v: &Value| ad_break_placements(&v.to_string()).preroll.into_iter().map(|a| a.video_id).collect::<Vec<_>>();
+        assert_eq!(ids(&resp), ["adAAAAAAAA1", "adBBBBBBBB2"]);
+        resp["adSlots"] = json!({});
+        assert!(ids(&resp).is_empty());
     }
 
     #[test]
@@ -1343,6 +1393,12 @@ mod tests {
     type Asked = Arc<Mutex<Vec<(u32, u64)>>>;
 
     fn gated(at_ms: &[u64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>) {
+        let (five, p, url, asked, clock, _) = gated_with(at_ms, verdict);
+        (five, p, url, asked, clock)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn gated_with(at_ms: &[u64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>, Arc<MidrollGate>) {
         let (five, asked) = (Arc::new(Five(Mutex::default())), Asked::default());
         let a = asked.clone();
         let gate = Arc::new(MidrollGate::new(at_ms, Box::new(move |i, ms| {
@@ -1355,7 +1411,7 @@ mod tests {
         p.load().unwrap();
         p.set_clock(clock.clone());
         p.begin(None);
-        (five, p, t.url, asked, clock)
+        (five, p, t.url, asked, clock, gate)
     }
 
     /// Fragment `i` in a thread of its own; it must still wait after 200 ms.
@@ -1419,6 +1475,85 @@ mod tests {
         let h = held(&p, 18);
         close_provider(&url);
         assert!(h.join().unwrap().unwrap().is_none());
+    }
+
+    /// Decision 232: the union of the positions. An answer stays; a new position is asked for once,
+    /// also when it is before the play position.
+    #[test]
+    fn added_breaks_are_asked_for_once_and_answers_stay() {
+        let (_, p, url, asked, clock, gate) = gated_with(&[30_000], BreakVerdict::PlayOn);
+        clock.store(31_000_000, Ordering::Relaxed);
+        assert!(p.segment(6).unwrap().is_some());
+        assert_eq!(gate.add(&[30_000]), 0);
+        assert!(p.segment(6).unwrap().is_some());
+        assert_eq!(*asked.lock().unwrap(), [(1, 30_000)]);
+        assert_eq!((gate.add(&[60_000, 30_000, 10_000, 60_000]), gate.end_index()), (2, 4));
+        // 10 s is behind the play position: it is asked for before the next fragment.
+        clock.store(34_000_000, Ordering::Relaxed);
+        assert!(p.segment(7).unwrap().is_some());
+        assert_eq!(asked.lock().unwrap()[1..], [(1, 10_000)]);
+        clock.store(59_000_000, Ordering::Relaxed);
+        for i in [12, 13, 7] {
+            assert!(p.segment(i).unwrap().is_some());
+        }
+        assert_eq!(asked.lock().unwrap()[2..], [(3, 60_000)]);
+        close_provider(&url);
+    }
+
+    /// A break that comes while its fragment is on the way still holds this fragment.
+    #[test]
+    fn a_break_added_during_a_fragment_request_holds_the_fragment() {
+        struct AddsBreak(Five, Mutex<Option<Arc<MidrollGate>>>);
+        impl SegmentProvider for AddsBreak {
+            fn service(&self) -> &'static str {
+                "test"
+            }
+            fn load(&self) -> anyhow::Result<(Vec<u8>, SegIndex)> {
+                self.0.load()
+            }
+            fn begin(&self, _: Option<i64>) {}
+            fn position(&self, _: i64) {}
+            fn segment(&self, i: usize) -> anyhow::Result<Option<Arc<[u8]>>> {
+                if let Some(g) = self.1.lock().unwrap().take() {
+                    g.add(&[2_000]);
+                }
+                self.0.segment(i)
+            }
+            fn close(&self) {}
+        }
+        let gate = Arc::new(MidrollGate::new(&[], Box::new(|_, _| BreakVerdict::Stop)));
+        let inner = Arc::new(AddsBreak(Five(Mutex::default()), Mutex::new(Some(gate.clone()))));
+        let t = gate.wrap(&Track { url: register_provider(inner), sidx: None }).unwrap();
+        let p = provider_of(&t.url).unwrap();
+        p.load().unwrap();
+        p.begin(None);
+        assert_eq!(p.segment(0).unwrap_err().downcast_ref::<Fatal>().unwrap().0, MIDROLL_MSG);
+        close_provider(&t.url);
+    }
+
+    /// The breaks come while an answer is awaited: the answer goes to its own break.
+    #[test]
+    fn a_break_added_during_a_request_does_not_take_its_answer() {
+        let (go, wait) = mpsc::channel::<()>();
+        let (asked, wait) = (Asked::default(), Mutex::new(wait));
+        let a = asked.clone();
+        let gate = Arc::new(MidrollGate::new(&[30_000], Box::new(move |i, ms| {
+            a.lock().unwrap().push((i, ms));
+            wait.lock().unwrap().recv().unwrap();
+            if ms == 30_000 { BreakVerdict::PlayOn } else { BreakVerdict::Stop }
+        })));
+        let g = gate.clone();
+        let h = std::thread::spawn(move || g.pass(35_000_000, || Some(true)));
+        while asked.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(gate.add(&[10_000]), 1);
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(h.join().unwrap().unwrap_err().downcast_ref::<Fatal>().unwrap().0, MIDROLL_MSG);
+        assert_eq!(*asked.lock().unwrap(), [(1, 30_000), (1, 10_000)]);
+        let answers: Vec<_> = gate.breaks.lock().unwrap().iter().map(|b| (b.at_ms, b.answer)).collect();
+        assert_eq!(answers, [(10_000, Answer::Got(BreakVerdict::Stop)), (30_000, Answer::Got(BreakVerdict::PlayOn))]);
     }
 
     #[test]

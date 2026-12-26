@@ -5804,7 +5804,8 @@ mod tests {
     }
 
     /// A watch page that opens after the choice changed has the new choice, also when the source
-    /// still gives the old one (`browse --fake`): from a card, and from the video before.
+    /// still gives the old one (`browse --fake`): from a card, from
+    /// the video before and from a recommended video.
     #[test]
     fn a_new_watch_page_has_the_changed_members_only_choice() {
         let related = |w: Option<&watch::Watch>| w.unwrap().data.as_ref().unwrap().related.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>();
@@ -5822,6 +5823,12 @@ mod tests {
             assert!(y.step_video(true));
             y.poll();
             assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // A recommended video.
+            let out = y.watch.as_mut().unwrap().activate(watch::Item::Related(want.len() - 1));
+            y.apply_watch(out);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
             assert_eq!(related(y.watch.as_ref()), want);
             // The video plays over the page.
             let mut y = open();

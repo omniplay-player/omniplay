@@ -11,8 +11,9 @@
 //! subtitles. Keys of the browse window go to it too. `Q` and the end of the film are as on
 //! Linux: `Q` while playing goes back, the end shows the post-play screen, where `Q` ends the
 //! program. The audio menu has
-//! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). Fake subtitle
-//! entries exist for the test content only; a Netflix title has none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
+//! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). The subtitle
+//! menu has the subtitle tracks of a Netflix title (the test content: fake files).
+//! `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
 //!
 //! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` and `NFVIEW_WIN_PLAY_CLEAR`
 //! (`mfcontent::Test`).
@@ -226,6 +227,14 @@ impl Drop for FakeSubs {
     }
 }
 
+/// The subtitle menu entries after "關閉": the tracks of the title, then the fake files of the
+/// test content.
+fn sub_entries(mut subs: Vec<SubSource>, fakes: Fakes, duration: f64) -> Result<(FakeSubs, Vec<SubSource>)> {
+    let (files, fake) = FakeSubs::write(fakes.subs, duration)?;
+    subs.extend(fake);
+    Ok((files, subs))
+}
+
 fn clock(s: f64) -> String {
     format!("{:02}:{:02}", s as u64 / 60, s as u64 % 60)
 }
@@ -310,7 +319,7 @@ fn session(
     again: bool,
 ) -> Result<Outcome> {
     let stopped = || stop.load(Ordering::SeqCst);
-    let Some(Opened { media, pssh, inits, video, audio, level }) = content.open(at, again, step, &stopped)? else {
+    let Some(Opened { media, pssh, inits, video, audio, subs, level }) = content.open(at, again, step, &stopped)? else {
         return Ok(Outcome::Ended("stop"));
     };
     let duration = media.duration;
@@ -346,7 +355,7 @@ fn session(
     let mut last_at = at;
     let mut slept = false;
     // The screen is made and dropped in here: the UI layer goes before the player.
-    let r = screen(content.fakes(), req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
+    let r = screen(content.fakes(), subs, req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
         drive(content, req, &mut player, &mut view, &video, &audio, chosen, has_ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
     });
     // Stop and release first, then the CDM session (the drop of the player).
@@ -376,12 +385,12 @@ struct View {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep, tracks: Vec<String>, track: usize) -> Result<View> {
+fn screen(fakes: Fakes, subs: Vec<SubSource>, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep, tracks: Vec<String>, track: usize) -> Result<View> {
     let before = std::mem::replace(step, "建立畫面");
     let audio_count = tracks.len();
     let shared: Shared = Rc::new(RefCell::new(State { duration, speed: keep.speed.unwrap_or(1.0), tracks, track, ..State::default() }));
     let overlay = Overlay::new(player)?;
-    let (files, subs) = FakeSubs::write(fakes.subs, duration)?;
+    let (files, subs) = sub_entries(subs, fakes, duration)?;
     eprintln!("[mfplay] tracks audio={audio_count} subs={}", subs.len());
     let cfg = ui::Config {
         title: req.title.clone(),
@@ -632,6 +641,7 @@ fn drive(
 
 #[cfg(test)]
 mod tests {
+    use super::super::mfcontent::sub_sources;
     use super::*;
 
     /// A rebuild of the key session goes on with the chosen track, by name.
@@ -641,5 +651,27 @@ mod tests {
         assert_eq!(kept_audio(&names, None), 0);
         assert_eq!(kept_audio(&names, Some("日本語")), 2);
         assert_eq!(kept_audio(&names, Some("gone")), 0);
+    }
+
+    /// X1-WIN-NF-SUBS-UI: the menu has every subtitle track of the manifest (the screen adds
+    /// "關閉"), with no file; `browse --fake` keeps the fake files.
+    #[test]
+    fn subtitle_entries() {
+        let m = crate::nfsource::fake::manifest();
+        let t = crate::nfsource::from_manifest(&m, Some(mfdash::MAX_HEIGHT)).unwrap();
+        assert!(!t.texts.is_empty());
+        let (files, subs) = sub_entries(sub_sources(&t), Fakes::default(), 60.0).unwrap();
+        assert!(files.0.is_empty());
+        assert_eq!(subs.len(), t.texts.len());
+        for (s, x) in subs.iter().zip(&t.texts) {
+            assert_eq!((&s.lang, s.forced), (&x.lang, x.forced));
+            assert!(matches!(&s.src, SubSrc::Url(u) if *u == x.url));
+        }
+
+        let (files, subs) = sub_entries(Vec::new(), Test.fakes(), 60.0).unwrap();
+        let want: Vec<&str> = Test.fakes().subs.iter().map(|&(lang, _)| lang).collect();
+        assert_eq!(subs.iter().map(|s| s.lang.as_str()).collect::<Vec<_>>(), want);
+        assert_eq!(files.0.len(), want.len());
+        assert!(subs.iter().all(|s| matches!(&s.src, SubSrc::File(p) if p.is_file())));
     }
 }

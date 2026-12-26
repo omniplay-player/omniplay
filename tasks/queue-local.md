@@ -7,7 +7,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 155 | Y-ADS-REQ3B | swe | `proto/youtube/sabr.proto`、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_open.rs`、`src/youtube_play.rs`、`src/userenv.rs` | Done（qa PASS，`docs/qa/Y-ADS-REQ3B.md`）：UMP part 46 只在開 `f38` 時出現，每個回應都有，media 0 bytes。`viewport`、`f72` 正常播放。lead 依結果決定 f38、f72 怎麼送（第 151 列 #874、第 137 列 #854） | #884 | — |
-| 187 | TD-ADS-BREAK-KEYS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | Merged（PR #935）。合併後 qa 做決定 222 的播放檢查 | #934 | 第 186 列合併（合併前） |
+| 187 | TD-ADS-BREAK-KEYS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | Done（cb3ccfb5，PR #935）：驗收 1、2 由 CI 與審查確認；決定 222 檢查 PASS（登入 shown=1155、未登入 shown=1158，結束碼 0） | #934 | 第 186 列合併（合併前） |
 | 188 | Y-ADS-OBS11 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-ADS-OBS11.md`）：網頁不為片頭送 `ad_break`，7 個都是 `breakIndex=1` 的片中位置。內文沒有 `videoId`，有 `params`（等於 `getAdBreakUrl` 的 token）。等 lead 寫 #932 Redo 的第 1 件 | #932 | — |
 | 189 | Y-ADS-AD-FORMAT | swe | `src/youtube_ads.rs`（`parse_stream`）、`src/youtube_play.rs`、`src/youtube_media.rs` |PR #937（`merge:hold` 等 #935，#935 已合併，條件已滿足）。進行中（swe-452，cargo，最優先，需 lead，決定 233；lead 准許，決定 186 的例外）：從 `origin/TD-ADS-BREAK-KEYS` 開工，PR 加 `merge:hold` 等 #935；#935 審查改到同檔時，作者合併新的 head 再送審。廣告的影片格式用 `select_formats_with` 從 `playerVars` 的 `adaptiveFormats` 選，f17 帶選好的格式；選不到時 `unplayable`| #936 | 第 187 列合併（合併前） |
 | 190 | Y-ADS-BREAK-PARAMS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | 進行中（swe-453，cargo，最優先，需 lead，決定 234、186）：從 `origin/Y-ADS-AD-FORMAT` 開工，PR 加 `merge:hold` 等 #937。`ad_break` 的 `params` 用 `getAdBreakUrl` 的 `token`，`breakIndex`、`breakPositionMs` 用 `index`、`m_pos_ms`；拿掉片頭位置 0 的請求與 `videoId`；不填瀏覽器環境的假值 | #938 | 第 189 列合併（合併前） |
@@ -581,3 +581,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-26 pm（qa）：第 188 列 Y-ADS-OBS11 Done，等 lead 寫 HTTP 500 的修正。
 2026-12-26 pm（lead 決定 234）：新增第 190 列 Y-ADS-BREAK-PARAMS #938（cargo，ready，從 origin/Y-ADS-AD-FORMAT），#932 Redo 第 1 件。第 187 列 #935 已合併。
 2026-12-26 pm：第 190 列 #938 派給 swe-453，改進行中（基底 origin/Y-ADS-AD-FORMAT 已確認）。
+2026-12-26 pm（qa）：第 187 列 TD-ADS-BREAK-KEYS #934 Done。

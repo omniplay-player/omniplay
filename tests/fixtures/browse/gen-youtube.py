@@ -59,6 +59,8 @@ def put(name, data):
 # The last card of the first page has no channel picture: its text starts at the place of the picture.
 home = [face(card(n)) for n in range(1, 12)] + [card(12)]
 home.insert(5, {"id": "vid-bad", "title": "缺欄位的卡片", "channel": "-", "length": 60})
+# Members-only cards (UX-MEMBERS-DIM): shown only with `yt_members_only` = "dim" in settings.json.
+home.insert(2, {**face(card(700)), "id": "vid-m01", "members_only": True})
 # The chip bar (Y-HOME-CHIPS): 20 chips, the first one is the whole home. The cards of a chip are in
 # youtube-chips.json under its token; chip 2 has a next page, chip 20 has no cards (it fails).
 CHIPS = ["全部", "料理", "單車", "港口散步", "手作木工", "Quiet Lab", "露營", "老屋翻新", "咖啡", "陶藝", "市集", "鐵道",
@@ -85,7 +87,9 @@ put("youtube-playlist-PLfake2.json", {"cards": [card(n, ch=1) for n in range(60,
 # PLfake3: more than 3 screens of cards, to scroll (REQ-YT-110).
 put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in [*range(70, 82), *range(120, 132)]]})
 put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
-put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
+found = [card(n, summary=n % 3 != 2) for n in range(100, 110)]
+found.insert(1, {**card(701, summary=True), "id": "vid-m02", "members_only": True})
+put("youtube-search.json", {"cards": found, "next": "search2"})
 put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
 
 
@@ -122,7 +126,9 @@ first[1]["progress"] = 25
 put("youtube-channel-videos1.json", {"cards": first, "next": "channel1b"})
 put("youtube-more-channel1b.json", {"cards": of_channel(530, 30), "next": "channel1c"})
 put("youtube-more-channel1c.json", {"cards": of_channel(560, 6)})
-put("youtube-channel-videos0.json", {"cards": of_channel(600, 4)})
+few = of_channel(600, 4)
+few.insert(1, {**of_channel(702, 1)[0], "id": "vid-m03", "members_only": True})
+put("youtube-channel-videos0.json", {"cards": few})
 put("youtube-channel-lists1.json", {"playlists": lists(1, 30), "next": "channellists1b"})
 put("youtube-more-channellists1b.json", {"playlists": lists(31, 2)})
 put("youtube-channel-lists2.json", {"playlists": lists(1, 3)})
@@ -194,6 +200,8 @@ put("youtube-watch-vid-002.json", {
     "chapters": [],
     "related": related(40, 6),
 })
+others = related(60, 8)
+others["cards"].insert(1, {**card(703), "id": "vid-m04", "members_only": True})
 # The others: a 4 row description, no chapters, a comment section of one page.
 put("youtube-watch-default.json", {
     "description": "這支影片沒有專屬的假資料。\n說明有 4 行，00:39 是時間戳。\n連結只顯示文字：https://example.com/a\n第 4 行，02:24 也是時間戳。",
@@ -207,7 +215,7 @@ put("youtube-watch-default.json", {
     "comment_count": "4",
     "comment_sorts": sorts("c3"),
     "chapters": [],
-    "related": related(60, 8),
+    "related": others,
     "comments": "c3",
 })
 # The channel of vid-001 pinned a comment and wrote one.

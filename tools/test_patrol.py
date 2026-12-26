@@ -825,7 +825,7 @@ class ReviewRuns(unittest.TestCase):
                                                encoding="utf-8")
 
     def found(self):
-        with mock.patch.object(patrol.review_run, "start_ticks", lambda pid: 7):
+        with mock.patch.object(patrol.review_run.cr, "start_ticks", lambda pid: 7):
             return patrol.review_runs(NOW)
 
     def test_slow_and_crashed(self):
@@ -898,7 +898,7 @@ class QaRuns(unittest.TestCase):
         self.d = Path(tmp.name)
         self.sent, self.stopped, self.display_on, self.stop_rc = [], [], False, 0
         for p in (mock.patch.object(patrol.qa_run, "RUNS", self.d), mock.patch.object(patrol, "STATE_DIR", self.d),
-                  mock.patch.object(patrol.review_run, "start_ticks", lambda pid: 7),
+                  mock.patch.object(patrol.review_run.cr, "start_ticks", lambda pid: 7),
                   mock.patch.object(patrol.qa_run.subprocess, "run", self.run_cmd)):
             p.start()
             self.addCleanup(p.stop)

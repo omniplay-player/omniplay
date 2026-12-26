@@ -89,7 +89,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    3. 身分：User-Agent、`sec-ch-ua*`、ESN、裝置資訊、送給服務的身分欄位（例如 `bundleId`、`source`）。
    4. 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    5. 新服務的第 1 個播放路徑。
-   6. 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   6. 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    7. 架構：改 3 個以上主要檔案的共用介面。例如 `nfsource::LicenseProvider`、`engine.rs` 的結構、`ServiceId` 以外的跨服務 trait。
    8. Windows 受保護播放與 YouTube 沙箱（見第 4 節第 4 點）。
 
@@ -146,7 +146,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
    - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
-   - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   - 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    - 新增相依套件或改套件的來源。只改版本號（同名、同來源）不算。`pr_queue.py` 讀不到檔案時當成高風險。符合下面任何 1 項就算：
      - `Cargo.toml` 的相依套件表有新的套件。`[build-dependencies]`、`[dev-dependencies]`、`[workspace.dependencies]` 與 `[target.*]` 底下的表也算。
      - `Cargo.toml` 的現有套件在任何 1 個表改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。

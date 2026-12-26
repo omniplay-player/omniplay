@@ -128,6 +128,7 @@ class HighRisk(unittest.TestCase):
                      "tools/nflease.py",
                      "tools/hooks/rm_guard.py",
                      "tools/issue.py",  # workflow tools
+                     "tools/claude_run.py",
                      "tools/review_run.py",
                      "tools/qa_run.py",
                      "tools/patrol.py",

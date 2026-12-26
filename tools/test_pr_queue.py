@@ -197,6 +197,13 @@ class NewDependency(unittest.TestCase):
         self.assertTrue(self.risk(self.BASE + '[workspace.dependencies]\nrand = "0.8"\n'))
         self.assertTrue(self.risk(self.BASE + '[patch.crates-io]\nurl = { path = "../url" }\n'))
 
+    def test_source_change_with_same_package_in_other_table(self):
+        base = self.BASE + '[dev-dependencies]\nurl = { git = "https://x/url", rev = "a" }\n'
+        self.assertTrue(self.risk(self.BASE + '[dev-dependencies]\nurl = "2"\n', base=base))
+        self.assertFalse(self.risk(base.replace('url = "2"', 'url = "2.5"'), base=base))
+        base = self.BASE + '[target.\'cfg(windows)\'.dependencies]\nlibc = { git = "https://x/libc" }\n'
+        self.assertTrue(self.risk(base.replace('{ git = "https://x/libc" }', '"0.2"'), base=base))      # 2 [target.*] tables
+
     @staticmethod
     def lock(*pkgs):
         return "version = 4\n" + "".join(
@@ -212,6 +219,8 @@ class NewDependency(unittest.TestCase):
         for add in (("evil", "1.0.0", mine), ("evil", "1.0.0", git), ("evil", "1.0.0", None),
                     ("url", "2.0.0", git), ("url", "2.0.0", None)):
             self.assertTrue(self.lock_risk([*base, add], base), add)
+        moved = ("url", "2.0.0", "git+https://x/url?branch=a#b")                      # only the commit differs
+        self.assertTrue(self.lock_risk([moved], [("url", "2.0.0", "git+https://x/url?branch=a#a")]))
         self.assertFalse(self.lock_risk([*base, ("idna", "1.0.0", io_)], base))       # indirect package from crates.io
         self.assertFalse(self.lock_risk([("app", "1.1.0", None), ("url", "2.1.0", io_), ("own", "1.1.0", mine)], base))
         self.assertFalse(self.lock_risk([("app", "1.0.0", None)], [("old", "1.0.0", None)]))   # the root package itself
@@ -224,18 +233,16 @@ class NewDependency(unittest.TestCase):
         head = {**base, "Cargo.lock": self.lock(("app", "1", None), ("new", "1", None))}
         self.assertFalse(self.files_risk({**head, "crates/a/Cargo.toml": new}, base))
         self.assertTrue(self.files_risk({**head, "other/a/Cargo.toml": new}, base))   # not a member
+        self.assertTrue(self.files_risk({**head, "crates/a/Cargo.toml": new}, base, ["Cargo.lock"]))   # member's file not in the PR
 
     def test_cargo_config(self):
-        build = '[build]\njobs = 4\n'
+        build, patch = '[build]\njobs = 4\n', '[patch.crates-io]\nurl = { path = "x" }\n'
+        source, registries = '[source.crates-io]\nreplace-with = "x"\n', '[registries.x]\nindex = "https://x"\n'
         for path in (".cargo/config.toml", "tools/macos/probe/.cargo/config.toml", ".cargo/config"):
-            for add in ('[patch.crates-io]\nurl = { path = "x" }\n', '[source.crates-io]\nreplace-with = "x"\n',
-                        '[registries.x]\nindex = "https://x"\n'):
-                self.assertTrue(self.files_risk({path: build + add}, {path: build}), add)
-                self.assertTrue(self.files_risk({path: add}, {}), add)                # new file
-                self.assertTrue(self.files_risk({}, {path: add}), add)                # deleted file
-                self.assertFalse(self.files_risk({path: build + add}, {path: add}), add)
-            self.assertFalse(self.files_risk({path: build}, {}))
-            self.assertTrue(self.files_risk({}, {}, [path]))                          # cannot be read
+            for text in (build, patch, source, registries):
+                self.assertTrue(self.files_risk({path: text}, {}), text)              # new file
+                self.assertTrue(self.files_risk({}, {path: text}), text)              # deleted file
+                self.assertTrue(self.files_risk({path: "[env]\n" + text}, {path: "[env]\n"}), text)
 
     def test_odd_shape_is_high_risk(self):
         self.assertTrue(self.risk("dependencies = 3"))

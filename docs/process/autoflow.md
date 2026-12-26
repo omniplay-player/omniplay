@@ -149,10 +149,10 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    - 新增相依套件或改套件的來源。只改版本號（同名、同來源）不算。`pr_queue.py` 讀不到檔案時當成高風險。符合下面任何 1 項就算：
      - `Cargo.toml` 的相依套件表有新的套件。`[build-dependencies]`、`[dev-dependencies]`、`[workspace.dependencies]` 與 `[target.*]` 底下的表也算。
-     - `Cargo.toml` 的現有套件改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。
+     - `Cargo.toml` 的現有套件在任何 1 個表改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。
      - `Cargo.toml` 的 `[patch]` 或 `[replace]` 有變更。
      - `Cargo.lock` 有新的套件，來源不是 crates.io，也不是 workspace 的成員。
-     - `.cargo/config.toml` 的 `[patch]`、`[source]` 或 `[registries]` 有變更。
+     - `.cargo/config.toml` 有任何變更。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 起審查前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。工具給審查者的提示寫明「你是審查者，不是作者」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。

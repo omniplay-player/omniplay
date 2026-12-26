@@ -129,12 +129,14 @@ def urgent_issues():
 
 
 def dependencies(doc):
-    """{(package, source)} of the dependency tables of a parsed Cargo.toml, the [target.*] and [workspace] ones included.
-    source holds the SOURCE_KEYS of the entry; it is empty for crates.io. The version is not part of it."""
-    return {(spec.get("package", name), tuple((k, spec[k]) for k in SOURCE_KEYS if k in spec))
-            for table in (doc, doc.get("workspace", {}), *doc.get("target", {}).values())
+    """{(table, package, source)} of the dependency tables of a parsed Cargo.toml, the [target.*] and [workspace] ones
+    included. source holds the SOURCE_KEYS of the entry; it is empty for crates.io. The version is not part of it.
+    The table is part of it, because one package can have a different source in each table."""
+    parents = {"": doc, "workspace": doc.get("workspace", {}), **{f"target.{t}": v for t, v in doc.get("target", {}).items()}}
+    return {((parent, key), spec.get("package", name), tuple((k, spec[k]) for k in SOURCE_KEYS if k in spec))
+            for parent, tables in parents.items()
             for key in DEP_TABLES
-            for name, spec in ((n, s if isinstance(s, dict) else {}) for n, s in table.get(key, {}).items())}
+            for name, spec in ((n, s if isinstance(s, dict) else {}) for n, s in tables.get(key, {}).items())}
 
 
 def member_names(pr, lock_path, read_head):
@@ -152,40 +154,26 @@ def member_names(pr, lock_path, read_head):
 
 def adds_dependency(pr, path):
     """True when the PR adds a package or changes where a package comes from. path matches DEP_FILE:
-    - Cargo.toml: a new package, a new source of a known package, or a change of [patch] or [replace].
+    - Cargo.toml: a new package or a new source in a dependency table, or a change of [patch] or [replace].
     - Cargo.lock: a new package that is not from crates.io and is not a workspace member.
-    - .cargo/config.toml: a change of [patch], [source] or [registries].
+    - .cargo/config.toml: any change. It can replace a source, and also the compiler, the linker or the runner.
     A new version from the same source is not a new dependency.
     True also when a file cannot be read (e.g. a new Cargo.toml), so that lead looks at it."""
     def read(ref, path=path):
         return tomllib.loads(gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/{path}?ref={ref}"))
 
-    def read_or_none(ref):
-        try:
-            return read(ref)
-        except RuntimeError as e:
-            if "HTTP 404" in str(e):
-                return None
-            raise
-
-    def changed(head, base, tables):
-        return any(head.get(t) != base.get(t) for t in tables)
-
+    name = path.rsplit("/", 1)[-1]
+    if name not in ("Cargo.toml", "Cargo.lock"):
+        return True
     try:
         head_ref, base_ref = pr["headRefOid"], pr.get("baseRefName") or "main"
-        name = path.rsplit("/", 1)[-1]
         if name == "Cargo.toml":
             head, base = read(head_ref), read(base_ref)
-            return bool(dependencies(head) - dependencies(base)) or changed(head, base, ("patch", "replace"))
-        if name == "Cargo.lock":
-            head, base = ({(p["name"], p.get("source")) for p in read(ref).get("package", [])} for ref in (head_ref, base_ref))
-            new = {(n, src) for n, src in head - base if src != CRATES_IO}
-            return any(src for _, src in new) or (
-                bool(new) and not {n for n, _ in new} <= member_names(pr, path, lambda p: read(head_ref, p)))
-        head, base = read_or_none(head_ref), read_or_none(base_ref)     # a new or deleted config is normal
-        if head is None and base is None:
-            raise RuntimeError("not in head or base")
-        return changed(head or {}, base or {}, ("patch", "source", "registries"))
+            return bool(dependencies(head) - dependencies(base)) or any(head.get(t) != base.get(t) for t in ("patch", "replace"))
+        head, base = ({(p["name"], p.get("source")) for p in read(ref).get("package", [])} for ref in (head_ref, base_ref))
+        new = {(n, src) for n, src in head - base if src != CRATES_IO}
+        return any(src for _, src in new) or (
+            bool(new) and not {n for n, _ in new} <= member_names(pr, path, lambda p: read(head_ref, p)))
     except (RuntimeError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError) as e:
         print(f"pr_queue: PR #{pr['number']} {path} not read, taken as high risk: {e!r}", file=sys.stderr)
         return True

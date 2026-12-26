@@ -1447,15 +1447,15 @@ pub struct Opened {
 }
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
-/// before any SABR request (REQ-YT-028). With [`Config::ads`] the first SABR request goes out here:
-/// it tells whether an ad comes that no list names (decision 218). `stats_http` sends the statistics requests on a
+/// before any SABR request (REQ-YT-028). The first SABR request goes out when the engine
+/// loads a track, not here (decision 245). `stats_http` sends the statistics requests on a
 /// thread of its own, and a repeated `player` request ([`Reload`]).
 pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>) -> Result<Opened, Error> {
     open_sized(cfg, video_id, stats_http, None)
 }
 
 /// [`open`] for a player that knows its window: `viewport` (logical pixels) is f18 and f19 from
-/// request #1 on, which goes out here, before the player can call `SabrMedia::set_viewport`.
+/// request #1 on, also when that goes out before the player calls `SabrMedia::set_viewport`.
 pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>, viewport: Option<(i32, i32)>) -> Result<Opened, Error> {
     let mut p = prepare(cfg, video_id)?;
     let mut media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
@@ -1490,21 +1490,15 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
         (media.video, media.audio) = (wrap(&media.video)?, wrap(&media.audio)?);
     }
     let source = source("youtube".into(), media.video.clone(), media.audio.clone());
-    let run = ads_on.then(|| ad_run(p.ads.clone(), &stats_http, &p.client, cfg.log));
+    let stages = ad_stages(&media.ads);
+    let run = (!stages.is_empty()).then(|| ad_run(p.ads.clone(), &stats_http, &p.client, cfg.log));
     if let Some(seed) = p.reload.take() {
         let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone(), start: !p.breaks.start.is_empty(), gate: gate.clone(), end: end.clone() };
         media.set_reloader(Box::new(move |n, token| r.run(n, token)));
     }
     if let Some(run) = &run {
         media.set_skipped(run.skipped());
-        // After the reloader: request #1 may ask for a new `player` response.
-        for ad in media.find_unlisted() {
-            (cfg.log)(&format!("ad not listed: played before the video, length_ms={:?}, no skip button, no pings", ad.length_ms));
-            run.add_unlisted(ad.video_id, ad.length_ms);
-        }
     }
-    let stages = ad_stages(&media.ads);
-    let run = run.filter(|_| !stages.is_empty());
     if ads_on {
         // The video is over: the answer goes to the log only.
         reporter.set_on_end(Box::new(move |pos_s| {
@@ -2611,7 +2605,7 @@ mod tests {
         v["streamingData"]["serverAbrStreamingUrl"] = json!(main_url);
         let http = Arc::new(Fake::new(&v.to_string()));
         let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
-        assert_eq!((main_seen.lock().unwrap().len(), ad_seen.lock().unwrap().len()), (1, 0), "only request #1 before a track loads");
+        assert!(main_seen.lock().unwrap().is_empty() && ad_seen.lock().unwrap().is_empty(), "no SABR request before a track loads");
         crate::nfsource::provider_of(&opened.stages[0].source.video.url).unwrap().load().unwrap();
         let players = player_requests(&http);
         assert_eq!(players.len(), 1);
@@ -3861,12 +3855,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
-    /// REQ-YT-080, decision 218: no `adPlacements`, and the SABR stream sends another video first. `open`
-    /// gives it as a stage before the video, without a button; it sends no `pings` and no request
-    /// besides the `player` one, logged in or not.
+    /// REQ-YT-080, decision 245: no `adPlacements`, and the SABR stream sends another video first. `open`
+    /// sends no SABR request; the load of the video stops with `ADS_MSG`, logged in or not.
     #[test]
-    fn open_gives_a_stage_for_an_ad_that_no_list_names() {
-        use crate::youtube_ads::{Phase, SkipUi};
+    fn an_ad_that_no_list_names_stops_the_load_of_the_video() {
         use crate::youtube_media::tests::{Fake as Sabr, Prog, serve};
         for login in [true, false] {
             let prog = |id: &str, itags: [i32; 2]| Prog { video_id: id.into(), itags, count: 3, fim: true, corrupt_init: false, silent: false };
@@ -3880,36 +3872,24 @@ mod tests {
                 c.cookies_file = e.dir.join("missing");
             }
             let opened = open(&c, ID, http.clone()).unwrap();
-            assert_eq!(opened.stages.iter().map(|s| (s.n, s.m)).collect::<Vec<_>>(), [(1, 1)]);
-            let run = opened.run.clone().expect("an ad run");
+            assert!(opened.stages.is_empty() && opened.run.is_none());
             let sent = http.recs().len();
-            let (tracks, _) = start_tracks(&opened.stages[0].source);
-            for n in 0..3 {
-                run.observe(&snap(Some(n as f64 * 2.0), n == 1, false, 0));
-                assert_eq!(run.view().map(|v| (v.remaining_s, v.skip)), Some((Some(6 - 2 * n as u64), SkipUi::None)));
-                assert!(!run.skip());
-                for t in &tracks {
-                    assert!(t.segment(n).unwrap().is_some());
-                }
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(seen.lock().unwrap().is_empty(), "no SABR request before a track loads");
+            for t in [&opened.source.video, &opened.source.audio[0].track] {
+                assert_eq!(load_error(&t.url), ADS_MSG);
             }
-            tracks.iter().for_each(|t| t.close());
-            assert_eq!(run.phase(), Phase::Ad, "the video is not next before the ad is over");
-            assert!(!run.stage_ended());
-            run.finish();
-            assert_eq!(http.recs().len(), sent, "no pings and no statistics");
-            assert!(seen.lock().unwrap()[1..].iter().all(|r| r.video_ids.iter().all(|f| f.itag == Some(160))));
-            let (tracks, _) = start_tracks(&opened.source);
-            for t in &tracks {
-                assert!(t.segment(0).unwrap().is_some());
-            }
+            assert_eq!(seen.lock().unwrap().len(), 1);
             opened.media.close_all();
+            opened.reporter.finish();
+            assert_eq!(http.recs().len(), sent, "no pings and no statistics");
             no_secret_in_log();
             assert!(!LOG.lock().unwrap().iter().any(|l| l.contains("adUUUUUUUU9")));
             let _ = std::fs::remove_dir_all(&e.dir);
         }
     }
 
-    /// Request #1 goes out in `open`. The browse window gives its size, so f18 and f19 are in it as in
+    /// The browse window gives its size to `open_sized`, so f18 and f19 are in request #1 as in
     /// every later request; `yt-play` gives none and sends none.
     #[test]
     fn request_1_has_the_window_size_of_the_browse_window() {
@@ -3926,8 +3906,9 @@ mod tests {
                 None => open(&c, ID, http.clone()),
             }
             .unwrap();
+            assert!(seen.lock().unwrap().is_empty(), "no SABR request before a track loads");
+            crate::nfsource::provider_of(&opened.source.video.url).unwrap().load().unwrap();
             let r = seen.lock().unwrap().clone();
-            assert_eq!(r.len(), 1);
             assert_eq!((r[0].abr.client_viewport_width, r[0].abr.client_viewport_height), (size.map(|s| s.0), size.map(|s| s.1)));
             opened.media.close_all();
             let _ = std::fs::remove_dir_all(&e.dir);

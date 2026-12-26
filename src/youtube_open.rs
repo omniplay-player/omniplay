@@ -239,8 +239,8 @@ impl Drop for EngineEnd {
     }
 }
 
-/// The window size in logical pixels until the player tells the real one (Y-ADS-REQ2): request #1
-/// goes out in `youtube_play::open_sized`, before there is a player.
+/// The window size in logical pixels until the player tells the real one (Y-ADS-REQ2).
+/// `youtube_play::open_sized` gets it, so request #1, sent when the engine loads a track, has it.
 fn window_viewport() -> (i32, i32) {
     let [w, h] = crate::theme::window_size();
     (w.round() as i32, h.round() as i32)

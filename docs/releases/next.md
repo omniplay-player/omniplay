@@ -1,6 +1,16 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.23.1（pm，2026-12-26：v0.23.0 已出版，tag 2a1ca3e4；v0.22.0 之後沒有出 0.22.1）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR；0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
+
+## v0.24.0：YouTube 播放視窗等新功能（pm，2026-12-26，lead `lead-release-0240.md`）
+
+- 版號：MINOR 0.24.0（決定 220 第 3 點）。使用者在等 YouTube 另開播放視窗的版本。原本合併時記 0.23.1 的任務都改成 0.24.0，0.23.1 不出。
+- 內容：v0.23.0 之後合併進 main 的 28 個任務，見 `docs/changelog.md` 的 v0.24.0 段落。
+- 出版條件：qa 在要出版的 commit（main e6242090 之後，只多文件的 commit）做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。
+  1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
+  2. 選片畫面（`tools/headless.sh`）開 1 部 YouTube：開了播放視窗，選片視窗的頁面與捲動位置不變。
+- 已知問題與未驗證的項目照 changelog：#981 的廣告中畫面與時間戳跳過片中位置、#864 的未登入片中廣告與接著播 60 s、#976 的 CPU 還差 3 回合、#971 的開播時間重量、#983、#878 的實測。
+- 出版完成後，coordinator 照之前的安排通知唯讀分頁（版本與網址）。
 
 ## v0.23.0：含 PR #869（Y-ADS-PLAY-2B）的版本（pm，2026-12-26，已出版，tag 2a1ca3e4，platform `platform-869-postmerge.md`、lead r869-merge）
 

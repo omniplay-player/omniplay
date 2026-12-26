@@ -2,6 +2,74 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.24.0
+
+YouTube 改在另一個視窗播放。選片視窗留在原地，內容與捲動位置不變。觀看頁的版面改成和網頁版相同。片中廣告播完後，正片接著播。
+
+### YouTube 播放視窗
+
+- 點影片後，播放開在另一個視窗（播放視窗）。選片視窗的頁面、捲動位置與焦點不變（Y-POPUP-PLAY）。播放中可以照常捲動、換頁、搜尋。
+- 同時只有 1 個播放視窗。播放中再選另一部，換掉播放視窗的內容，不開第 2 個視窗。
+- 播放視窗記住上次的大小，最大化時照最大化開啟。Wayland 只記大小。播放視窗的全螢幕不影響選片視窗。
+- 關閉播放視窗只結束播放：標題列的 ×、`Alt`+`F4`、`Q`、`Backspace`。`Esc` 只關選單與退出全螢幕。選片視窗按 `Q` 或關閉時，2 個視窗一起關閉。
+- 播放視窗有自己的標題列（最小化、最大化、關閉），沒有返回按鈕。進度條照章節分段，時間右邊顯示目前章節的標題（Y-POPUP-PLAY-UI）。
+- 播放視窗建立失敗時，播放照關閉的流程結束，選片視窗顯示「無法開啟播放視窗」（TD-POPUP-WINDOW-FAIL）。
+- Netflix 與 Disney+ 照舊在同一個視窗換成播放畫面。
+
+### YouTube 觀看頁
+
+- 版面照網頁版：左欄是播放器區、標題、頻道列、說明框、留言區，右欄是推薦清單（Y-WATCH-WEB-LAYOUT、Y-WATCH-WEB-DATA）。左右內距和首頁相同。
+- 說明框預設收合約 3 行，用「更多」與「收起」切換。第 1 行是觀看次數、日期與 #標籤。
+- 頻道列有頭像與訂閱數。訂閱按鈕只顯示狀態，不送訂閱請求。
+- 留言區有排序、置頂標示與作者標籤。
+- 章節只在進度條與說明框裡出現，不再另外列一份。之前章節清單會顯示 2 次（DEF-YT-WATCH-CLIP）。
+- 按 #標籤，用標籤的文字搜尋 YouTube。播放視窗正在播同一部時，按說明裡的時間戳跳到那個時間（Y-WATCH-WEB-HOOKS）。
+- 廣告播放中，說明與留言收起，標題後面加「（廣告後開始）」，時間戳不作用。
+- 右欄的廣告面板與推薦清單裡的廣告項目不顯示，也不留空位（決定 248）。標題有「贊助」字樣的一般影片照常顯示（TD-YT-CATALOG-ADLIKE）。
+
+### 廣告
+
+- 片中廣告照原樣播放（Y-ADS-MIDROLL、Y-ADS-MIDROLL-BROWSE）。正片停在片中位置，廣告播完後從同一個位置接著播。選片畫面也一樣。
+- 網頁頂端的橫幅廣告（ABOVE_FEED）不再讓正片在片中位置停止（Y-ADS-ABOVE-FEED、Y-ADS-ABOVE-FEED-2）。
+- 廣告播放失敗時，播放停止並顯示訊息，不略過廣告（DEF-YT-AD-FAIL-SKIP）。
+- 正片開始前收到清單外的影片時，停止播放（Y-ADS-UNLISTED）。使用者按了這個時段的略過以後收到的，丟掉並接著播正片（DEF-YT-SKIP-UNLISTED、DEF-YT-SKIP-UNLISTED-MID）。
+- 開播前不再先搜尋清單外的廣告（TD-YT-UNLISTED-NOWAIT）。
+- 暫停中按略過，正片維持暫停。片中位置的答案是停止時，正片停在這個位置（Y-ADS-2B-FOLLOW）。
+
+### 修正
+
+- YouTube 的字幕可以載入了。之前選字幕時顯示「字幕 … 載入失敗」（DEF-YT-SUBS-VTT）。
+- 離開 YouTube 播放時，送出最後 1 次觀看紀錄（DEF-YT-STATS-EXIT）。之前用 `Q` 離開或 `yt-play` 時間到時沒有送。紀錄在背景送出，最多等 3 秒。
+
+### 文件
+
+- `docs/usage.md`：YouTube 播放視窗的按鍵與關閉方式（Y-POPUP-PLAY）。
+- TLA+ 廣告規格對齊目前的程式：片中廣告、清單外廣告不先搜尋、略過的例外（FORMAL-ADS、FORMAL-ADS-MIDROLL、FORMAL-ADS-SYNC、FORMAL-ADS-NOWAIT）。
+
+### 開發工具
+
+- 廣告的 log 記下 ABOVE_FEED 項目判斷的原因（Y-ADS-ABOVE-FEED-LOG）。
+- 選片畫面的 YouTube 假資料補上觀看頁的新欄位（TD-YT-FAKE-WATCH）。
+- 修正 2 個不穩定的測試（TD-FLAKY-ADS-SEEK、TD-PATROL-REMOTE-FLAKY）。
+
+### 已知問題
+
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- 觀看頁在廣告中的畫面（「（廣告後開始）」、留言只剩標題列）與按時間戳跳過片中位置（Y-WATCH-WEB-HOOKS）。等版面 log 的任務（TD-WATCH-LAYOUT-LOG）合併後實測。
+- 未登入時的片中廣告，與片中廣告接著播之後再播 60 s（Y-ADS-MIDROLL）。
+- 播放視窗的 CPU 用量：目前 1 回合多 6.8%，在上限 15% 以內，還差 3 回合（Y-POPUP-PLAY）。
+- 開播時間和 v0.23.0 的比較，要在低負載時重量（TD-YT-UNLISTED-NOWAIT）。
+- 離開播放時的觀看紀錄與離開所需的時間（DEF-YT-STATS-EXIT）。
+- 暫停中按略過後正片維持暫停（Y-ADS-2B-FOLLOW）。
+- 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
+
 ## v0.23.0
 
 YouTube 的片頭廣告可以播放了。廣告播完後，正片接著播。

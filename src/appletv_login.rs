@@ -8,6 +8,7 @@
 //! No paste login: without a browser the login fails.
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -258,9 +259,14 @@ fn login_with(launch: &mut Launch, dir: &Path, clock: &dyn Clock, accept: &dyn F
 /// Background update (REQ-ATV-004, REQ-MSV-084): 1 headless browser on the login profile, limit
 /// 30 s, 1 try per login.
 struct Refresher {
-    /// The user token of the login that had its try: the refused one, then the one the update
-    /// wrote. Another token in the login data is a new login of the user, which has its own try.
-    tried: Option<Secret>,
+    /// SHA-256 of the user token of the login that had its try: the refused one, then the one the
+    /// update wrote. Another token in the login data is a new login of the user, which has its own
+    /// try. The token itself is not kept.
+    tried: Option<[u8; 32]>,
+}
+
+fn token_hash(c: &Cookies) -> [u8; 32] {
+    Sha256::digest(c.0[LOGIN_COOKIE].as_bytes()).into()
 }
 
 impl Refresher {
@@ -268,10 +274,10 @@ impl Refresher {
     /// waits for the page to renew it.
     fn refresh(&mut self, launch: &mut Launch, dir: &Path, clock: &dyn Clock, log: &dyn Fn(&str)) -> Result<Secret> {
         let Some(old) = load(dir) else { bail!("Apple TV: no login data") };
-        if self.tried.as_ref() == Some(&old.user_token()) {
+        if self.tried == Some(token_hash(&old)) {
             bail!("Apple TV: the background update was already tried");
         }
-        self.tried = Some(old.user_token());
+        self.tried = Some(token_hash(&old));
         let Some(mut cdp) = launch(true)? else { bail!(NO_BROWSER) };
         let new = wait_login(&mut cdp, clock, REFRESH_TIMEOUT, PAGE_LOAD, &|c| c.get(LOGIN_COOKIE) != old.get(LOGIN_COOKIE))?;
         let Some(new) = new else { bail!("Apple TV: the background update found no new login") };
@@ -279,7 +285,7 @@ impl Refresher {
             log(REFRESH_SKIPPED);
             bail!("Apple TV: logged out");
         }
-        self.tried = Some(new.user_token());
+        self.tried = Some(token_hash(&new));
         Ok(new.user_token())
     }
 }
@@ -618,6 +624,26 @@ mod tests {
         assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-3"));
         assert!(refresh(&r).is_err());
         assert_eq!(*r.launches.borrow(), [true], "the update is no new login");
+        cleanup(&d);
+    }
+
+    /// Only the time of the file changes (`touch`): the same login, no second browser. Without a
+    /// readable file there is no update.
+    #[test]
+    fn a_new_file_time_is_no_new_login() {
+        let (r, d) = (Rig::new(vec![(0, "tok-1")]), tmpdir("touch"));
+        let mut f = Refresher { tried: None };
+        let mut refresh = || f.refresh(&mut r.launcher(), &d, &r.clock, &|_| {}).unwrap_err().to_string();
+        login_data(&d, "tok-1");
+        assert!(refresh().contains("no new login"));
+        let file = std::fs::OpenOptions::new().write(true).open(d.join(FILE)).unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(100)).unwrap();
+        assert!(refresh().contains("already tried"));
+        std::fs::write(d.join(FILE), "not json").unwrap();
+        assert!(refresh().contains("no login data"));
+        std::fs::remove_file(d.join(FILE)).unwrap();
+        assert!(refresh().contains("no login data"));
+        assert_eq!(r.launches.borrow().len(), 1);
         cleanup(&d);
     }
 

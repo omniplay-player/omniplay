@@ -76,3 +76,30 @@
 - 只有 3 個 renderer 名稱的項目也判定不認得。log 沒有寫是哪個條件不符，所以不能確認原因（例如項目裡有沒有影片 id）。
 - 5 次都沒有 `midroll index=` 的 log。片中廣告的路徑還是沒有執行到。
 - lead 決定 244：先開 log 任務記錄不符的條件。
+
+## 決定 244 的 log：第 2 項（main 6c5bc247，#967 Y-ADS-ABOVE-FEED-LOG 合併後）
+
+- 日期：2026-12-26。#967 只加 log 與測試，判斷規則不變。
+- 決定 222 播放檢查：已登入 shown=1162，未登入 shown=1161，dropped 都是 0，結束碼都是 0。
+- 播放前的觀看位置：搜尋卡片沒有帶位置。已知最後的位置是上一節重驗時 omniplay 播到的約 198 s。
+- 結論：4 次都在 204500 收到 `stop`，和合併前相同。`not above the feed:` 後面的路徑 4 次都相同。
+
+| 執行 | 113566 | 204500 | `item without a video` | 正片畫面 | 結束碼 |
+|---|---|---|---|---|---|
+| login-1 | `play_on` | `stop` | 1 個 | 4738，197.92 s | 1 |
+| login-2 | `play_on` | `stop` | 1 個 | 4738，197.92 s | 1 |
+| login-3 | `play_on` | `stop` | 1 個 | 4738，197.91 s | 1 |
+| login-4 | `play_on` | `stop` | 1 個 | 4739，197.96 s | 1 |
+
+- login-1、login-2 的路徑沒有記完整。原因：記錄時的過濾規則遮掉了 2 種文字。一是 40 字元以上鍵名，二是 `?` 後面的文字。
+- login-3、login-4 改了過濾規則：只有每一段都是鍵名或 `?` 的路徑，才完整寫出。
+- 項目是 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer`，`slotType=SLOT_TYPE_ABOVE_FEED`。
+- `not above the feed:` 後面的路徑：
+
+```text
+video key aboveFeedAdLayoutRenderer.renderingContent.topBannerImageTextIconButtonedLayoutViewModel.?
+```
+
+- 只有 1 條路徑，沒有 `(+N more)`。
+- 最後一段是 `?`。依 `known_key`，這個鍵名以 `videoId` 結尾（不分大小寫），但不在已知名稱的清單中。這個鍵直接在橫幅的 `topBannerImageTextIconButtonedLayoutViewModel` 下面，不在 `onTap`、`innertubeCommand`、`watchEndpoint` 這類連結的路徑中。
+- 4 次都沒有 `midroll index=` 的 log。

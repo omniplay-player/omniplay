@@ -3,9 +3,8 @@
 //!
 //! - Home: the page of the region (`/<region>`) for the common parameters, then
 //!   `uts/v3/canvases/channels/tvs.sbd.4000` with them. Each shelf is a row, in the order of the
-//!   service. The field paths follow the search answer of APPLETV-OBS4 section 4
-//!   (`data.canvas.shelves[]`, items with `id`, `title`, `type`); shelf titles and pictures are
-//!   not observed yet, qa checks them.
+//!   service. The field paths are those of the real answer (`docs/qa/APPLETV-CATALOG.md` section 2):
+//!   `data.canvas.shelves[]` with `header.title`, items with `id`, `title`, `type`, `images`.
 //! - With a login: always the region of the account, never a default one. `me/account` says that
 //!   the login expired: 1 background update (`appletv_login::refresh_once`), then `NotLoggedIn`,
 //!   which the browse window shows as the expired login.
@@ -383,7 +382,7 @@ fn rows(answer: &Value, generation: u64) -> Res<Vec<Row>> {
     let row = |(rank, s): (usize, &Value)| {
         let items: Vec<TitleRef> = s.get("items")?.as_array()?.iter().filter_map(title).collect();
         let list_id = text(s, "id").unwrap_or_else(|| format!("shelf-{rank}"));
-        let name = text(s, "title").unwrap_or_default();
+        let name = s.get("header").and_then(|h| text(h, "title")).or_else(|| text(s, "title")).unwrap_or_default();
         (!items.is_empty()).then(|| Row { rank, id: RowId { generation, list_id }, context: CONTEXT.into(), name, length: items.len(), items })
     };
     Ok(shelves.iter().enumerate().filter_map(row).collect())
@@ -406,6 +405,7 @@ fn title(v: &Value) -> Option<TitleRef> {
 
 /// The picture of a card from `images` (an object of `{url, width, height}` by name): the one whose
 /// form is nearest to 16:9, the form of the cards. A cover goes before another one of that form.
+/// Never `contentLogo`: it is the title as a logo, not a picture (REQ-ATV-040).
 fn poster(images: &Value) -> Option<Image> {
     let size = |v: &Value, n: &str| v.get(n).and_then(Value::as_f64).filter(|x| *x > 0.0);
     let one = |(name, v): (&String, &Value)| {
@@ -414,7 +414,7 @@ fn poster(images: &Value) -> Option<Image> {
         let off = ((form - WIDE).abs() * 100.0).round() as u64;
         Some(((off, !name.starts_with("coverArt")), form, text(v, "url")?))
     };
-    let (_, form, url) = images.as_object()?.iter().filter_map(one).min_by_key(|(k, ..)| *k)?;
+    let (_, form, url) = images.as_object()?.iter().filter(|(name, _)| *name != "contentLogo").filter_map(one).min_by_key(|(k, ..)| *k)?;
     let (width, height) = (IMAGE_W, (f64::from(IMAGE_W) / form).round() as u32);
     // The address can be a template: size, crop code (none) and format.
     let url = url.replace("{w}", &width.to_string()).replace("{h}", &height.to_string()).replace("{c}", "").replace("{f}", "jpg");

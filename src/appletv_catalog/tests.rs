@@ -23,23 +23,28 @@ fn page(sf: &str) -> String {
     format!("<html><script type=\"application/json\">{}</script></html>", json!([{"data": {"params": p}}]))
 }
 
+/// A card with the picture names of the real answer. The logo has the form of the cards.
 fn item(id: &str, kind: &str, title: &str) -> Value {
     json!({"id": id, "type": kind, "title": title, "images": {
-        "contentLogo": {"url": "https://img.example/logo/{w}x{h}.{f}", "width": 4320, "height": 1300},
-        "background": {"url": "https://img.example/back/{w}x{h}.{f}", "width": 3840, "height": 2160},
-        "coverArt": {"url": "https://img.example/c43/{w}x{h}.{f}", "width": 4320, "height": 3240},
-        "coverArt16X9": {"url": format!("https://img.example/{id}/{{w}}x{{h}}{{c}}.{{f}}"), "width": 3840, "height": 2160},
+        "contentLogo": logo(),
+        "posterArt": {"url": "https://img.example/p23/{w}x{h}{c}.{f}", "width": 2000, "height": 3000},
+        "shelfImageBackground": {"url": format!("https://img.example/{id}/{{w}}x{{h}}{{c}}.{{f}}"), "width": 3840, "height": 2160},
+        "transitionImage": {"url": "https://img.example/t43/{w}x{h}{c}.{f}", "width": 4320, "height": 3240},
     }})
+}
+
+fn logo() -> Value {
+    json!({"url": "https://img.example/logo/{w}x{h}.{f}", "width": 3840, "height": 2160})
 }
 
 /// A home of 4 shelves for `who`; the third one has no title.
 fn home(who: &str) -> String {
     let t = |s: &str| format!("{who} {s}");
     json!({"data": {"canvas": {"shelves": [
-        {"id": "s.z", "title": "Zeta", "displayType": "cardLockup", "items": [item("umc.cmc.3", "Movie", &t("three")), item("umc.cmc.1", "Show", &t("one"))]},
-        {"id": "s.a", "title": "Alpha", "items": [item("umc.cmc.2", "Show", &t("two"))]},
-        {"id": "s.e", "title": "Empty", "items": []},
-        {"title": "Last", "items": [{"id": "tvs.x", "type": "Brand", "title": t("four")}, {"id": "no-title"}]},
+        {"id": "s.z", "header": {"title": "Zeta"}, "displayType": "cardLockup", "items": [item("umc.cmc.3", "Movie", &t("three")), item("umc.cmc.1", "Show", &t("one"))]},
+        {"id": "s.a", "header": {"title": "Alpha"}, "items": [item("umc.cmc.2", "Show", &t("two"))]},
+        {"id": "s.e", "header": {"title": "Empty"}, "items": []},
+        {"header": {"title": "Last"}, "items": [{"id": "tvs.x", "type": "Brand", "title": t("four")}, {"id": "no-title"}]},
     ]}}})
     .to_string()
 }
@@ -229,6 +234,34 @@ fn unknown_answers_are_errors() {
     let p = poster(&json!({"x": {"url": "https://img.example/a.png"}})).unwrap();
     assert_eq!((p.url.as_str(), p.width, p.height), ("https://img.example/a.png", 665, 374));
     assert_eq!(poster(&json!({"x": {}})), None);
+}
+
+/// REQ-ATV-040 (a): the name is `header.title`; the `title` of the shelf only without it.
+#[test]
+fn row_names() {
+    let shelf = |mut s: Value| {
+        s["items"] = json!([item("umc.cmc.1", "Show", "one")]);
+        s
+    };
+    let v = json!({"data": {"canvas": {"shelves": [
+        shelf(json!({"header": {"title": "Header"}})),
+        shelf(json!({"header": {"title": "Header"}, "title": "Top"})),
+        shelf(json!({"header": {}, "title": "Top"})),
+        shelf(json!({})),
+    ]}}});
+    assert_eq!(rows(&v, 1).unwrap().iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Header", "Header", "Top", ""]);
+}
+
+/// REQ-ATV-040 (c): the logo of the title is never the picture of a card, even in the form
+/// nearest to 16:9; a 4:3 picture is.
+#[test]
+fn logo_is_no_picture() {
+    let url = |images: Value| poster(&images).map(|p| p.url);
+    assert_eq!(url(item("a", "Movie", "A")["images"].take()).as_deref(), Some("https://img.example/a/665x374.jpg"));
+    let t43 = json!({"url": "https://img.example/t43/{w}x{h}{c}.{f}", "width": 4320, "height": 3240});
+    assert_eq!(url(json!({"contentLogo": logo(), "transitionImage": t43})).as_deref(), Some("https://img.example/t43/665x499.jpg"));
+    let only = title(&json!({"id": "umc.cmc.1", "type": "Movie", "title": "one", "images": {"contentLogo": logo()}})).unwrap();
+    assert_eq!(only.poster, None);
 }
 
 // ---------------------------------------------------------------- details and playback

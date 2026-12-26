@@ -44,6 +44,8 @@ pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 pub const BROWSE_PLAYLISTS: &str = "FEplaylist_aggregation";
 /// The prefix of the `browseId` of one playlist (lead; to be confirmed by qa, REQ-YT-045).
 pub const PLAYLIST_PREFIX: &str = "VL";
+/// The prefix of the id of the list of a channel's videos for members only (REQ-YT-190 (c)).
+const MEMBERS_LIST_PREFIX: &str = "UUMO";
 /// The prefix of the id of a channel.
 const CHANNEL_PREFIX: &str = "UC";
 /// The widest thumbnail that is taken when there is one (REQ-YT-041).
@@ -275,6 +277,8 @@ pub enum Kind {
     Browse,
     /// `browse` of the videos of a channel: the cards have no channel name.
     Channel,
+    /// `browse` of a playlist whose videos are all for members only (REQ-YT-190 (c)).
+    Members,
     Search,
     Next,
 }
@@ -282,7 +286,7 @@ pub enum Kind {
 impl Kind {
     fn path(self) -> &'static str {
         match self {
-            Kind::Browse | Kind::Channel => "/youtubei/v1/browse",
+            Kind::Browse | Kind::Channel | Kind::Members => "/youtubei/v1/browse",
             Kind::Search => "/youtubei/v1/search",
             Kind::Next => "/youtubei/v1/next",
         }
@@ -493,14 +497,14 @@ impl Catalog {
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
     pub fn playlist(&self, id: &str) -> Res<CardPage> {
         self.need_login()?;
-        let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
-        cards_page(&body, Kind::Browse, false, &self.log)
+        self.channel_playlist(id)
     }
 
     /// `playlist` of a list on a channel page: public, so it needs no login (REQ-YT-170 (d)).
     pub fn channel_playlist(&self, id: &str) -> Res<CardPage> {
-        let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
-        cards_page(&body, Kind::Browse, false, &self.log)
+        let kind = if id.starts_with(MEMBERS_LIST_PREFIX) { Kind::Members } else { Kind::Browse };
+        let body = self.send(kind, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
+        cards_page(&body, kind, false, &self.log)
     }
 
     /// The top and the tabs of the channel `id` (REQ-YT-170 (b)): `browse` with the `browseId` only.
@@ -968,6 +972,13 @@ fn members_only(r: &Value) -> bool {
     lockup.any(|b| b.pointer("/badgeViewModel/badgeStyle").and_then(Value::as_str) == Some("BADGE_MEMBERS_ONLY")) || badge_styles(r).any(|s| s == "BADGE_STYLE_TYPE_MEMBERS_ONLY")
 }
 
+/// The shelf links to the members only list of a channel, so all its cards are for members
+/// (REQ-YT-190 (c)). Logged in, these cards have no members badge.
+fn members_shelf(shelf: &Value) -> bool {
+    let id = shelf.pointer("/endpoint/browseEndpoint/browseId").and_then(Value::as_str);
+    id.and_then(|i| i.strip_prefix(PLAYLIST_PREFIX)).is_some_and(|i| i.starts_with(MEMBERS_LIST_PREFIX))
+}
+
 /// Live or Shorts (REQ-YT-041). Checked on the badges, the overlays and the link.
 fn classify(r: &Value) -> Class {
     let overlay_styles: Vec<&str> = r
@@ -1244,6 +1255,8 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     };
     let mut found = Vec::new();
     collect(root, keys, &mut found);
+    let mut in_members_shelf = Vec::new();
+    all(root, "shelfRenderer").into_iter().filter(|s| members_shelf(s)).for_each(|s| collect(s, keys, &mut in_members_shelf));
     let mut skipped = Skipped::default();
     let mut cards = Vec::new();
     let mut dropped = 0u32;
@@ -1266,12 +1279,13 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
             _ => classify(r),
         };
         // Counted here for the log; the card stays (REQ-YT-041).
-        skipped.members += u32::from(members_only(r));
+        let members = kind == Kind::Members || members_only(r) || in_members_shelf.iter().any(|(_, m)| std::ptr::eq(*m, r));
+        skipped.members += u32::from(members);
         match class {
             Class::Live => skipped.live += 1,
             Class::Shorts => skipped.shorts += 1,
             Class::Video => match if name == "lockupViewModel" { card_of_lockup(r, kind == Kind::Channel) } else { card(r) } {
-                Ok(c) => cards.push(c),
+                Ok(c) => cards.push(Card { members_only: members, ..c }),
                 Err(e) => {
                     dropped += 1;
                     first_error.get_or_insert(e);
@@ -1972,6 +1986,57 @@ mod tests {
         let (p, log) = shape(&body, Kind::Browse, false);
         assert_eq!(p.cards.iter().map(|c| (c.video_id.as_str(), c.members_only)).collect::<Vec<_>>(), [("a", false), ("m1", true), ("b", false)]);
         assert!(log.contains("[youtube] catalog skipped live=0 shorts=0 members=1"), "{log}");
+    }
+
+    /// REQ-YT-190 (c): the cards of a shelf that links to the members only list of the channel are
+    /// for members. The commerce badge says nothing.
+    #[cfg(unix)]
+    #[test]
+    fn members_only_by_the_shelf_link() {
+        let card = |id: String| {
+            let mut v = channel_card(&id, &[&["37 views", "1mo ago"]])["richItemRenderer"]["content"].take();
+            let rows = "/lockupViewModel/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows";
+            v.pointer_mut(rows).unwrap().as_array_mut().unwrap().push(json!({"badges": [{"badgeViewModel": {"badgeStyle": "BADGE_COMMERCE", "badgeText": "Members only"}}]}));
+            v
+        };
+        let shelf = |id: &str, name: &str| {
+            let items: Vec<Value> = (0..12).map(|n| card(format!("{name}{n}"))).collect();
+            json!({"itemSectionRenderer": {"contents": [{"shelfRenderer": {
+                "endpoint": {"browseEndpoint": {"browseId": id}}, "content": {"horizontalListRenderer": {"items": items}}}}]}})
+        };
+        let read = |shelves: Vec<Value>| shape(&channel_page(&ALL_TABS, json!({"sectionListRenderer": {"contents": shelves}})), Kind::Channel, false);
+        for (id, members) in [("VLUUMOfake", true), ("UCfake", false), ("VLPLfake", false)] {
+            let (p, log) = read(vec![shelf(id, "v")]);
+            assert_eq!(p.cards.iter().map(|c| c.members_only).collect::<Vec<_>>(), [members; 12], "{id}");
+            assert_eq!(log.contains("members=12"), members, "{log}");
+        }
+        // Only the cards of that shelf.
+        let (p, log) = read(vec![shelf("VLPLfake", "a"), shelf("VLUUMOfake", "m"), shelf("UCfake", "b")]);
+        assert_eq!(p.cards.len(), 36);
+        assert!(p.cards.iter().all(|c| c.members_only == c.video_id.starts_with('m')));
+        assert!(log.contains("members=12"), "{log}");
+    }
+
+    /// REQ-YT-190 (c): all the pages of a `UUMO` playlist are for members, without another request.
+    #[cfg(unix)]
+    #[test]
+    fn members_only_by_the_playlist_id() {
+        let _g = serial();
+        let dir = tmp("members-list");
+        let first = json!({"contents": {"playlistVideoListRenderer": {"contents": [{"playlistVideoRenderer": video("p1")}, token("T2")]}}}).to_string();
+        let more = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [{"playlistVideoRenderer": video("p2")}]}}]}).to_string();
+        let (base, seen) = server([&first, &more].repeat(3).into_iter().cloned().collect());
+        let (c, _) = catalog(&base, &dir);
+        let marks = |p: &CardPage| p.cards.iter().map(|c| (c.video_id.clone(), c.members_only)).collect::<Vec<_>>();
+        for (id, public, members) in [("UUMOfake", false, true), ("UUMOfake", true, true), ("PLfake", false, false)] {
+            let page = if public { c.channel_playlist(id) } else { c.playlist(id) }.unwrap();
+            assert_eq!(marks(&page), [("p1".to_string(), members)]);
+            assert_eq!(marks(&c.next_page(&page).unwrap().unwrap()), [("p2".to_string(), members)]);
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        assert!(seen.iter().all(|s| s.path == "/youtubei/v1/browse"));
+        assert_eq!((seen[0].body["browseId"].as_str(), seen[1].body["continuation"].as_str()), (Some("VLUUMOfake"), Some("T2")));
     }
 
     #[cfg(unix)]

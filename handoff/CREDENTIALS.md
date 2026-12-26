@@ -48,7 +48,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| YouTube（CDP 9337，已登入，無頭，`--mute-audio`） | qa（#1010 第 7 點） | 讀 WhWc3b3KhnY 搜尋結果的 `videoRenderer` 的 `percentDurationWatched`、`isWatched`、`startTimeSeconds`。不播放，不截圖，不讀 cookie | 1 小時，或讀完通知 lead 歸還 |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

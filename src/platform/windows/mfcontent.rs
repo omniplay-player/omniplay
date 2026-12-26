@@ -17,6 +17,7 @@ use crate::msl::{self, Msl};
 use crate::nfsource::{NfStream, NfTitle};
 use crate::playreport::{self, PlayReport, Snapshot};
 use crate::seek_index;
+use crate::ui::{SubSource, SubSrc};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::io::Read;
@@ -51,6 +52,9 @@ pub(super) struct Opened {
     pub video: Arc<dyn Segments>,
     /// The audio tracks, the default first. Never empty.
     pub audio: Vec<AudioChoice>,
+    /// The subtitle tracks of the title, in manifest order; the screen reads one when it is
+    /// picked. Empty for the test content ([`Content::fakes`] has its entries).
+    pub subs: Vec<SubSource>,
     pub level: Level,
 }
 
@@ -165,7 +169,7 @@ impl Content for Test {
         // Every fake entry is the 1 audio stream of the film.
         let sound = track(audio, &ainit);
         let audio = TEST_FAKES.audio.iter().map(|n| AudioChoice { name: n.to_string(), track: sound.clone() }).collect();
-        Ok(Some(Opened { media, pssh, inits: [vinit, ainit], video, audio, level: Level::Sl2000 }))
+        Ok(Some(Opened { media, pssh, inits: [vinit, ainit], video, audio, subs: Vec::new(), level: Level::Sl2000 }))
     }
 
     fn key_message(&mut self, player: &mut Player, msg: &[u8], _kind: Option<i32>, level: Level, _stopped: &dyn Fn() -> bool) -> Result<bool> {
@@ -237,6 +241,11 @@ fn audio_order(t: &NfTitle) -> Vec<usize> {
         order.insert(0, t.default_audio);
     }
     order
+}
+
+/// The subtitle sources of a title, as `ui_config` of the `play` command makes them.
+pub(super) fn sub_sources(t: &NfTitle) -> Vec<SubSource> {
+    t.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect()
 }
 
 /// Parsed and listed tracks, numbers only: tells "not sent" from "not taken".
@@ -321,7 +330,7 @@ impl Netflix {
             })
             .collect();
         self.manifest = Some(manifest);
-        Ok(Opened { media, pssh: Some(pssh), inits, video, audio, level: Level::Sl2000 })
+        Ok(Opened { media, pssh: Some(pssh), inits, video, audio, subs: sub_sources(&t), level: Level::Sl2000 })
     }
 }
 

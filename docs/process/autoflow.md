@@ -322,7 +322,7 @@ python3 -I tools/qa_run.py status
 | 結果 | 意思 | pm 的處理 |
 |---|---|---|
 | `PASS`、`FAIL` | issue 上有這次的 qa-p 留言 | 判定 Done 或 Redo。有未執行的條件時，先交給 qa |
-| `NO_VERDICT` | `claude` 正常結束，沒有留言。執行檔不含要測的合併 commit，或找不到合併的 PR 時，工具不起 qa-p，結果是 `NO_VERDICT` | 看 `result.json` 的 `result`，再跑 1 次或交給 qa |
+| `NO_VERDICT` | `claude` 正常結束，沒有留言。執行檔不含要測的合併 commit，或找不到合併的 PR 時，工具不起 qa-p，結果是 `NO_VERDICT` | 看 `result.json` 的 `result`，再跑 1 次或交給 qa。沒有起 `claude` 時，`result.json` 沒有 `result` 欄位，原因在通知與 `run.log`。執行檔太舊時，先重新 build 再跑，直接再跑 1 次結果一樣 |
 | `ERROR` | 結束碼不是 0、逾時、`is_error`、顯示起不來、讀不到 issue，或預算不足 | 看 `run.log`。預算不足時交給 qa |
 
 - 結果是 `PASS` 或 `FAIL` 時，工具把報告寫到主 tree 的 `docs/qa/<ID>.md` 並 commit，不 push。檔案已經存在時，加在最後面。

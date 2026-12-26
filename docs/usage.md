@@ -222,11 +222,32 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 `omniplay login <服務>` 的服務有 `netflix`、`disney` 與 `youtube`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
-`omniplay login netflix` 不開瀏覽器，也不問帳號密碼。它要求使用者從 Chrome 複製 3 個 cookie 的值。
+`omniplay login netflix` 開專用的瀏覽器視窗。使用者在視窗裡登入，程式自己取得並存下登入結果。程式不問帳號密碼。
+
+1. 在終端機執行 `omniplay login netflix`。程式啟動系統的 Chrome 或 Chromium（依序找 `google-chrome-stable`、`google-chrome`、`chromium`），開出登入視窗。
+2. 在這個視窗登入 Netflix。
+3. 登入完成後，程式關閉視窗。確認終端機最後一行以 `OK: cookies accepted by netflix.com` 開頭。
+
+這個視窗用 omniplay 自己的設定檔目錄，在 `~/.config/omniplay/netflix/browser/`。登入後程式保留這個目錄。
+
+結果：
+
+- 程式把 cookie 存到 `~/.config/omniplay/netflix/cookies.json`，檔案權限是 600。
+- 程式連服務網站，確認 cookie 有效。
+- 5 分鐘內沒有登入時，程式關閉視窗，印 `5 分鐘內沒有登入，瀏覽器已關閉。備用的指令：omniplay login netflix --paste`，結束碼是 1。
+- 找不到瀏覽器或瀏覽器無法啟動時，程式印 `找不到瀏覽器` 開頭的 1 行，直接改用貼上 cookie 的方法。
+
+如果 cookie 過期，再執行一次 `omniplay login netflix`。
+
+Windows 版的說明見 1.2 節的「Windows 版」。
+
+#### 貼上 cookie（`--paste`，只有 Linux）
+
+`omniplay login netflix --paste` 不開瀏覽器。它要求使用者從 Chrome 複製 3 個 cookie 的值。
 
 1. 在 Chrome 登入 `https://www.netflix.com`。
 2. 打開 DevTools，選「Application」>「Cookies」>`https://www.netflix.com`。
-3. 在終端機執行 `omniplay login netflix`。
+3. 在終端機執行 `omniplay login netflix --paste`。
 4. 在 `NetflixId:` 提示後貼上 `NetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 5. 在 `SecureNetflixId:` 提示後貼上 `SecureNetflixId` 的值，按 Enter。畫面不顯示輸入的內容。
 6. 在 `nfvdid (optional, Enter to skip):` 提示後貼上 `nfvdid` 的值。沒有這個值時，直接按 Enter。畫面不顯示輸入的內容。
@@ -234,11 +255,9 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 結果：
 
-- 程式把 cookie 存到 `~/.config/omniplay/netflix/cookies.json`，檔案權限是 600。
+- 檔案位置與權限和專用的瀏覽器視窗相同。
 - 存檔後，程式用這些 cookie 連一次服務網站，確認 cookie 有效。
 - 如果 `NetflixId` 或 `SecureNetflixId` 是空的，程式不存檔，印出 `NetflixId and SecureNetflixId are required`。
-
-如果 cookie 過期，再執行一次 `omniplay login netflix`。
 
 ### 2.1 Disney+
 

@@ -1400,6 +1400,8 @@ impl Midrolls {
     /// the error: the engine of the video ends now and no other one starts (decision 242).
     pub fn due(&self, paused: bool) -> Option<Midroll> {
         let (pos_ms, resume_us) = self.gate.reached(paused)?;
+        // From now on until the video is back here, a stop sends no last watch-time report.
+        self.reporter.resume_at(resume_us as f64 / 1e6);
         if self.gate.stops_at(pos_ms) {
             (self.log)(&format!("midroll pos={pos_ms}: the play stops, its ads cannot be played"));
             return Some(Midroll { pos_ms, resume_us, stages: Vec::new(), run: ad_run(Vec::new(), &self.http, &self.client, self.log) });
@@ -1407,8 +1409,6 @@ impl Midrolls {
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
         let i = ready.iter().position(|m| m.pos_ms == pos_ms)?;
         (self.log)(&format!("midroll pos={pos_ms}: the video stops, ads={}", ready[i].stages.len()));
-        // From now on until the video is back here, a stop sends no last watch-time report.
-        self.reporter.resume_at(resume_us as f64 / 1e6);
         Some(Midroll { resume_us, ..ready.remove(i) })
     }
 
@@ -2214,7 +2214,8 @@ mod tests {
     }
 
     /// One ad of the 2 cannot be played: the video stops at the break, also with a receiver. So it
-    /// does without a receiver (the browse window).
+    /// does without a receiver (the browse window). The engine stops before the break: this is an error
+    /// in the video, so 1 last `watchtime` goes out with the position there, and nothing after it.
     #[test]
     fn a_midroll_ad_that_cannot_be_played_or_has_no_receiver_stops() {
         for (tag, receiver, login) in [("midbad", true, true), ("midbad", true, false), ("midnorecv", false, true), ("midnorecv", false, false)] {
@@ -2245,6 +2246,16 @@ mod tests {
                 assert_eq!(crate::engine::start_error_text(&t.segment(15).unwrap_err(), "hint"), crate::youtube_ads::MIDROLL_MSG, "{tag}");
             }
             assert!(m.due(false).is_none());
+            opened.reporter.observe(snap(Some(29.5), false, false, 0));
+            opened.reporter.observe(snap(Some(29.6), false, false, 0));
+            // As `youtube_open::EngineEnd` does; then 60 s more.
+            opened.reporter.close();
+            for s in 0..=60 {
+                opened.reporter.observe(snap(Some(29.6 + f64::from(s)), s % 2 == 1, false, 0));
+            }
+            opened.reporter.finish();
+            let watch: Vec<_> = stat_urls(&http).iter().filter(|u| u.contains("/watchtime?")).map(|u| (param(u, "cmt"), param(u, "final"))).collect();
+            assert_eq!(watch, [(Some("29.500".to_string()), None), (Some("29.600".to_string()), None)], "{tag}");
             opened.media.close_all();
             no_secret_in_log();
             let _ = std::fs::remove_dir_all(&e.dir);
@@ -2275,11 +2286,17 @@ mod tests {
         let new = crate::youtube_ads::parse_placements(&json!({"adPlacements": [new]}), Some(1080)).breaks.mid;
         assert_eq!(m.gate.add(&new), 1);
         wait_for("the answer", || m.gate.stops_at(30_000));
+        opened.reporter.observe(snap(Some(28.0), false, false, 0));
         clock.store(29_958_000, Ordering::Relaxed);
+        opened.reporter.observe(snap(Some(29.958), false, false, 0));
         assert!(m.due(false).is_none(), "one frame before the break");
         clock.store(30_000_000, Ordering::Relaxed);
         let due = m.due(false).expect("the play stops");
         assert_eq!((due.pos_ms, due.stages.len()), (30_000, 0));
+        // The play ends at the break: no last `watchtime`, only the one that was due at 28 s.
+        opened.reporter.finish();
+        let watch: Vec<_> = stat_urls(&http).iter().filter(|u| u.contains("/watchtime?")).map(|u| param(u, "cmt")).collect();
+        assert_eq!(watch, [Some("28.000".to_string())]);
         let err = m.resume(due.pos_ms, due.resume_us).err().unwrap();
         assert_eq!(err.to_string(), crate::youtube_ads::MIDROLL_MSG);
         assert_eq!(ad_break_requests(&http).len(), 1);

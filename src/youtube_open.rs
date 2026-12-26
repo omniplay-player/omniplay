@@ -541,15 +541,16 @@ mod tests {
         assert_eq!(http.count("/watchtime"), 4, "at 5, 30 and 45 s, and the stop there");
     }
 
-    /// Notes a URL 2 s after its request, when `slow` is in it; the others at once.
+    /// Notes a URL `delay` after its request, when `slow` is in it; the others at once.
     struct Slow {
         slow: &'static str,
+        delay: Duration,
         sent: Urls,
     }
     impl Http for Slow {
         fn request(&self, m: &str, url: &str, h: &[(String, String)], b: Option<&str>) -> Result<String, youtube_play::Error> {
             if url.contains(self.slow) {
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(self.delay);
             }
             self.sent.request(m, url, h, b)
         }
@@ -560,7 +561,7 @@ mod tests {
     #[test]
     fn the_end_of_the_play_does_not_wait_for_the_reports() {
         for slow in ["/watchtime", "/close-ad1"] {
-            let http = Arc::new(Slow { slow, sent: Urls::default() });
+            let http = Arc::new(Slow { slow, delay: Duration::from_secs(2), sent: Urls::default() });
             let v = video(Arc::default(), &http);
             let mut o = v.open(source("video"), Vec::new(), None).unwrap();
             let link = report(o.link);
@@ -579,6 +580,30 @@ mod tests {
             youtube_play::wait_sent();
             assert_eq!((http.sent.count("/watchtime"), http.sent.count("/close-ad1")), (1, 1), "{slow}");
         }
+    }
+
+    /// `wait_sent` waits `FINISH_WAIT` for the statistics and 3 ad breaks together, not for each.
+    #[test]
+    fn the_reports_of_an_ended_play_have_one_time_limit() {
+        let http = Arc::new(Slow { slow: "https://", delay: Duration::from_secs(10), sent: Urls::default() });
+        let v = video(Arc::default(), &http);
+        let mut o = v.open(source("video"), Vec::new(), None).unwrap();
+        pass(&report(o.link), 1.0);
+        for _ in 0..3 {
+            let (stages, run) = ads(&["ad1"], &http);
+            v.ad_stages(stages, &run);
+            run.observe(&Snapshot { position_s: Some(1.0), ..Default::default() });
+            run.close();
+        }
+        let _g = youtube_play::WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drop(o.source);
+        drop(o.ads.take());
+        let t = Instant::now();
+        youtube_play::wait_sent();
+        let took = t.elapsed();
+        let max = youtube_play::FINISH_WAIT;
+        assert!(took >= max && took < max + Duration::from_millis(500), "{took:?}");
+        assert!(http.sent.0.lock().unwrap().is_empty(), "a report was sent in time");
     }
 
     #[test]

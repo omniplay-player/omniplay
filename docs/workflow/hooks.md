@@ -29,7 +29,7 @@ Windows 上 `display_guard.py` 的差別：
 
 ### `claude -p` 的審查（決定 257）
 
-`tools/review_run.py` 用 `claude -p` 起審查，載入專案的 `.claude/settings.json`。使用者自己的設定不載入（`--setting-sources project`）：它的允許規則會放寬工具清單，herdr hook 會把審查 session 記到 platform pane。
+`tools/review_run.py` 經 `claude-api` 用 `claude -p` 起審查，載入專案的 `.claude/settings.json`。使用者自己的設定不載入（`--setting-sources project`）：它的允許規則會放寬工具清單，herdr hook 會把審查 session 記到 platform pane。
 
 | hook 或情況 | `-p` 下的行為 |
 |---|---|

@@ -114,9 +114,9 @@ python3 -I tools/review_run.py status
 
 - `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `opus`，cwd 是主 tree，時間上限 45 分鐘。關掉 platform 的 tab 不影響審查。
 - 重審時加 `--resume`，接續這個 PR 上一次的 session。
-- 審查用 API key 計費。工具起 `claude` 時才讀 `~/.config/claude-oauth/api.token`，不印出值。目前不設費用上限。
+- 審查用 API key 計費，經 `~/.local/bin/claude-api` 執行，不用 OAuth token。`review_run.py` 不讀 key。目前不設費用上限。
 - 審查者只能讀主 tree 裡的檔，由 `tools/hooks/review_guard.py` 檢查（`docs/workflow/hooks.md`）。`--brief` 的內容由工具放進提示。
-- `status` 列出 4 個名額，以及當日每次的費用與合計。
+- `status` 列出 4 個名額，以及當日每次的費用與合計。費用讀 `claude-api` 的帳本（`~/.local/state/claude-api/ledger.tsv`）中 `review PR#` 開頭的列。逾時或失敗的審查不在帳本裡。
 - 只在本機（Linux）執行。
 
 | `start` 的結束碼 | 意思 | platform 的處理 |
@@ -125,7 +125,6 @@ python3 -I tools/review_run.py status
 | 1 | 其他錯誤，例如 PR 已關閉、內文沒有 `Closes #<N>` | 照訊息修正 |
 | 2 | 名額已滿 | PR 留在待審佇列 |
 | 3 | 這個 PR 已在審查中 | 等通知 |
-| 4 | 沒有 API key | 通知 lead |
 
 審查結束時，工具通知 platform 1 次。`tools/issue.py review` 送出判定時也會通知 1 次。
 
@@ -133,7 +132,7 @@ python3 -I tools/review_run.py status
 |---|---|---|
 | `PASS`、`FAIL` | PR 上有這次的判定 | 照第 4 節第 6、7 點 |
 | `NO_VERDICT` | `claude` 正常結束，沒有送出判定 | 看 JSON 的 `result`。用 `--resume` 再跑 1 次 |
-| `ERROR` | 結束碼不是 0、逾時、`is_error`，或讀不到 PR | 看同名的 `.log`。排除原因後重跑 |
+| `ERROR` | 結束碼不是 0、逾時、`is_error`，或讀不到 PR | 看同名的 `.log`。排除原因後重跑。`claude-api` 失敗（例如沒有 key）時通知 lead |
 
 - 通知有「被拒的工具」時，把 JSON 的 `permission_denials` 交給 lead。lead 決定要不要改允許清單。
 - 輸出在 `~/.cache/omniplay/review-runs/`。不 commit，不貼 GitHub。

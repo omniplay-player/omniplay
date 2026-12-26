@@ -11,7 +11,7 @@ session id to handoff/closed-agents.md (name review-pr<PR>) and prompts platform
   NO_VERDICT    claude ended well, no new verdict
   ERROR         exit code not 0 (124 = timeout), is_error, no JSON, or the PR could not be read
 --resume continues the last session of this PR in closed-agents.md (review after a fix).
-Exit codes of start: 0 started, 1 other error, 2 all slots used, 3 this PR is being reviewed, 4 no API key.
+Exit codes of start: 0 started, 1 other error, 2 all slots used, 3 this PR is being reviewed.
 
 Files in ~/.cache/omniplay/review-runs (local, never sent to GitHub):
   slot-<1..4>.lock     flock held by the background process; holds its PR, pid and start time as JSON.
@@ -19,9 +19,10 @@ Files in ~/.cache/omniplay/review-runs (local, never sent to GitHub):
   guard.json           settings that load tools/hooks/review_guard.py (limits of Bash, Read, Grep and Glob)
   <PR>-<time>.json     claude's JSON plus "review_run" (result, exit code, ...); <PR>-<time>.log: stderr
 
-The API key is read from $REVIEW_RUN_KEY_FILE (default ~/.config/claude-oauth/api.token) only to start
-claude and goes only into the environment of that child. Its value and length are never printed or saved.
-Tests: $REVIEW_RUN_CLAUDE replaces the claude command, $REVIEW_RUN_TIMEOUT the 2700 s.
+claude runs through ~/.local/bin/claude-api: it reads the API key, gives it only to that process and writes
+the cost to its ledger, which `status` reads. This file never reads the key. When claude-api fails (for
+example, no key) the result is ERROR.
+Tests: $REVIEW_RUN_CLAUDE replaces claude-api, $REVIEW_RUN_TIMEOUT the 2700 s.
 """
 import argparse
 import contextlib
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 try:
@@ -48,6 +50,9 @@ from notify_roles import override
 
 REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 RUNS = Path.home() / ".cache/omniplay/review-runs"
+CLAUDE_API = Path.home() / ".local/bin/claude-api"
+LEDGER = Path.home() / ".local/state/claude-api/ledger.tsv"  # time, USD, directory, model, note
+NOTE = "review PR#"
 SLOTS = 4
 TIMEOUT = 2700
 MODEL = "opus"
@@ -57,6 +62,7 @@ ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "
            "Bash(gh issue view:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)",
            "Bash(python3 tools/rereview.py:*)", "Bash(python3 tools/issue.py review:*)")
 DISALLOWED = ("Edit", "Write", "NotebookEdit", "AskUserQuestion")
+API_KEY = re.compile(r"sk-ant-[\w-]+")
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* [0-9a-f]{40}")
 
 # "請執行 issue #N" at the start makes the Stop hook ask for the issue.py report (tools/hooks/stop_guard.py).
@@ -93,15 +99,6 @@ def sh(cmd, timeout=60):
 def main_tree():
     """The main tree, also when this file runs from a worktree."""
     return Path(sh(["git", "-C", str(TOOLS), "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()).parent
-
-
-def read_key():
-    """The API key, or "" when the file is missing, unreadable or empty."""
-    path = os.environ.get("REVIEW_RUN_KEY_FILE") or Path.home() / ".config/claude-oauth/api.token"
-    try:
-        return Path(path).read_text(encoding="utf-8").strip()
-    except (OSError, ValueError):
-        return ""
 
 
 def tilde(path):
@@ -230,8 +227,9 @@ def guard_settings(root):
 
 
 def claude_cmd(prompt, session):
+    """claude-api adds `-p` itself."""
     return ["timeout", "--kill-after=30", os.environ.get("REVIEW_RUN_TIMEOUT") or str(TIMEOUT),
-            os.environ.get("REVIEW_RUN_CLAUDE") or "claude", "-p", *(["--resume", session] if session else []), prompt,
+            os.environ.get("REVIEW_RUN_CLAUDE") or str(CLAUDE_API), *(["--resume", session] if session else []), prompt,
             "--model", MODEL, "--output-format", "json", "--permission-mode", "dontAsk",
             # Without the user's own settings: their allow rules would widen this list, and their herdr
             # hook would register this session on the pane of platform. The project's hooks still run.
@@ -249,8 +247,6 @@ def c_start(a):
             die(f"找不到審查重點檔：{tilde(p)}")
         # The text goes into the prompt: the file is often outside the main tree, where Read is denied.
         brief = f"\n- 下列的審查重點，每一項都要檢查。\n\n<審查重點>\n{p.read_text(encoding='utf-8').strip()}\n</審查重點>\n"
-    if not read_key():
-        die("沒有 API key", 4)
     root = main_tree()
     session = None
     if a.resume:
@@ -298,18 +294,17 @@ def die_with_parent():
     ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG: no claude is left without its slot
 
 
-def run_claude(job, key):
+def run_claude(job):
     """(exit code, stdout, stderr). The output passes through unnamed files: a pipe would stay open as long
-    as a grandchild of a killed claude lives, and the key must not reach a named file."""
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
-    env["ANTHROPIC_API_KEY"] = key
+    as a grandchild of a killed claude lives, and text that looks like an API key must not reach a named file."""
+    env = dict(os.environ, CLAUDE_API_NOTE=f"{NOTE}{job['pr']}")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         rc = subprocess.run(claude_cmd(job["prompt"], job["session"]), cwd=job["root"], env=env, stdin=subprocess.DEVNULL,
                             stdout=out, stderr=err, preexec_fn=die_with_parent).returncode
         texts = []
         for f in (out, err):
             f.seek(0)
-            texts.append(f.read().decode("utf-8", errors="replace").replace(key, "[redacted]"))
+            texts.append(API_KEY.sub("[redacted]", f.read().decode("utf-8", errors="replace")))
     return rc, *texts
 
 
@@ -326,14 +321,10 @@ def c_run(_):
     pr, notes, rc, out, verdict, read_ok = job["pr"], [], None, "", None, False
     try:
         old = {i for i, _ in retry(lambda: verdicts(pr))}
-        key = read_key()
-        if key:
-            rc, out, err = run_claude(job, key)
-            sys.stderr.write(err)
-            new = [v for i, v in retry(lambda: verdicts(pr)) if i not in old]
-            verdict, read_ok = (new[-1] if new else None), True
-        else:
-            notes.append("沒有 API key")
+        rc, out, err = run_claude(job)
+        sys.stderr.write(err)
+        new = [v for i, v in retry(lambda: verdicts(pr)) if i not in old]
+        verdict, read_ok = (new[-1] if new else None), True
     except Exception as e:  # every end is reported to platform
         print(f"review_run: {type(e).__name__}: {e}", file=sys.stderr)
         notes.append(f"{type(e).__name__}，見同名的 .log")
@@ -376,13 +367,18 @@ def c_status(_):
         i = used.get(n)
         print(f"slot-{n} " + (f"PR #{i['pr']} started={local_time(i['started'])} "
                               + (f"running pid={i['pid']}" if i["alive"] else "crashed（程序不在）") if i else "空"))
-    total, today = 0.0, time.strftime("%Y%m%d")
-    for p in sorted(RUNS.glob(f"*-{today}-*.json"), key=lambda p: p.stem.split("-", 1)[1]):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            d = json.loads(p.read_text(encoding="utf-8"))
-            r, cost = d["review_run"], d.get("total_cost_usd")
-            total += cost or 0
-            print(f"{local_time(r['started'])} PR #{r['pr']} {r['result']} " + ("cost=unknown" if cost is None else f"cost=${cost:.2f}"))
+    total, today = 0.0, datetime.now().date()
+    try:
+        lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        c = line.split("\t")
+        with contextlib.suppress(ValueError, IndexError):  # a line that is not a cost row
+            t, cost, note = datetime.fromisoformat(c[0]).astimezone(), float(c[1]), c[4]
+            if note.startswith(NOTE) and t.date() == today:
+                total += cost
+                print(f"{t:%Y-%m-%d %H:%M} {note} ${cost:.2f}")
     print(f"today total=${total:.2f}")
 
 

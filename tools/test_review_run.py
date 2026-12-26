@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of tools/review_run.py (issue #1034). The tool runs from a copy in a temporary git repo with a
-temporary home, a made-up key file and fake claude, gh and herdr commands. No network, no real claude.
+temporary home and fake claude-api, gh and herdr commands. No network, no real claude, no key file.
 
   python3 -I tools/test_review_run.py"""
 import json
@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
-KEY = "fake-key-for-tests"
+KEY = "sk-ant-fake-for_tests"
 SID = "11111111-2222-3333-4444-555555555555"
 HEAD = "a" * 40
 
@@ -27,8 +27,9 @@ from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
 mode = (d / "mode").read_text()
 (d / "claude.json").write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "sid": os.getsid(0),
-    "key_ok": os.environ.get("ANTHROPIC_API_KEY") == "fake-key-for-tests", "oauth": "CLAUDE_CODE_OAUTH_TOKEN" in os.environ,
-    "other": os.environ.get("OTHER_VAR")}))
+    "key": "ANTHROPIC_API_KEY" in os.environ, "note": os.environ.get("CLAUDE_API_NOTE"), "other": os.environ.get("OTHER_VAR")}))
+if mode == "nokey":
+    print("claude-api: no key file", file=sys.stderr); sys.exit(1)
 if mode == "wait":
     while not (d / "go").exists():
         time.sleep(0.05)
@@ -43,13 +44,17 @@ if mode in ("PASS", "FAIL"):
 if mode == "late-error":
     verdict("PASS")
 if mode == "leak":
-    print("stderr", os.environ["ANTHROPIC_API_KEY"], file=sys.stderr)
+    print("stderr sk-ant-fake-for_tests", file=sys.stderr)
 if mode == "text":
     print("not json"); sys.exit(0)
 out = {"session_id": "11111111-2222-3333-4444-555555555555", "is_error": mode == "is_error", "num_turns": 3, "total_cost_usd": 0.25,
        "permission_denials": [{"tool_name": "Bash", "tool_input": {}}, {"tool_name": "Bash"}] if mode == "denied" else [],
-       "result": os.environ["ANTHROPIC_API_KEY"] if mode == "leak" else "ok"}
+       "result": "sk-ant-fake-for_tests" if mode == "leak" else "ok"}
 print(json.dumps(out))
+ledger = Path.home() / ".local/state/claude-api/ledger.tsv"  # like claude-api
+ledger.parent.mkdir(parents=True, exist_ok=True)
+with open(ledger, "a") as f:
+    f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\t0.25\t{os.getcwd()}\t-\t{os.environ['CLAUDE_API_NOTE']}\n")
 sys.exit(1 if mode in ("exit1", "late-error") else 0)
 '''
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -88,16 +93,13 @@ class ReviewRun(unittest.TestCase):
             f = self.fake / "bin" / name
             f.write_text(text, encoding="utf-8")
             f.chmod(0o755)
-        self.key = self.d / "key"
-        self.key.write_text(KEY + "\n", encoding="utf-8")
         self.put(mode="PASS", state="OPEN", comments="[]")
         self.runs = self.home / ".cache/omniplay/review-runs"
         self.log = self.tree / "handoff/closed-agents.md"
         env = {k: v for k, v in os.environ.items() if k not in ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME")
                and not k.startswith(("GIT_", "REVIEW_RUN_"))}
         self.env = dict(env, HOME=str(self.home), PATH=f"{self.fake / 'bin'}:{env['PATH']}", FAKE_DIR=str(self.fake),
-                        REVIEW_RUN_CLAUDE=str(self.fake / "bin/claude"), REVIEW_RUN_KEY_FILE=str(self.key),
-                        CLAUDE_CODE_OAUTH_TOKEN="fake-oauth", OTHER_VAR="kept")
+                        REVIEW_RUN_CLAUDE=str(self.fake / "bin/claude"), OTHER_VAR="kept")
 
     def put(self, **files):
         for k, v in files.items():
@@ -181,7 +183,7 @@ class ReviewRun(unittest.TestCase):
         self.assertIn("被拒的工具：Bash）", text)
 
     def test_errors(self):
-        for mode, note in (("exit1", "結束碼 1"), ("is_error", "ERROR"), ("text", "ERROR"), ("late-error", "已有這次的判定 PASS")):
+        for mode, note in (("nokey", "結束碼 1"), ("exit1", "結束碼 1"), ("is_error", "ERROR"), ("text", "ERROR"), ("late-error", "已有這次的判定 PASS")):
             with self.subTest(mode):
                 (self.fake / "herdr").unlink(missing_ok=True)
                 res, text = self.result(mode)
@@ -199,10 +201,9 @@ class ReviewRun(unittest.TestCase):
         self.result("PASS")
         c = self.claude()
         a = c["argv"]
-        self.assertEqual(a[0], "-p")
-        self.assertTrue(a[1].startswith("請執行 issue #77 的審查"))
-        self.assertIn("python3 tools/issue.py review 5 PASS|FAIL --body-file - <<'EOF'", a[1])
-        opt = dict(zip(a[2::2], a[3::2]))
+        self.assertTrue(a[0].startswith("請執行 issue #77 的審查"))
+        self.assertIn("python3 tools/issue.py review 5 PASS|FAIL --body-file - <<'EOF'", a[0])
+        opt = dict(zip(a[1::2], a[2::2]))
         self.assertEqual(opt["--model"], "opus")
         self.assertEqual(opt["--output-format"], "json")
         self.assertEqual(opt["--permission-mode"], "dontAsk")
@@ -214,13 +215,13 @@ class ReviewRun(unittest.TestCase):
             "Bash(python3 tools/issue.py review:*)"])
         hook, = json.loads(Path(opt["--settings"]).read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
         self.assertNotIn("matcher", hook)
-        for path, deny in ((self.key, True), (self.tree / "tools/review_run.py", False)):
+        for path, deny in ((self.d / "key", True), (self.tree / "tools/review_run.py", False)):
             r = subprocess.run(hook["hooks"][0]["command"], shell=True, capture_output=True, encoding="utf-8",
                                input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(path)}, "cwd": str(self.tree)}))
             self.assertEqual((r.returncode, "deny" in r.stdout), (0, deny), r.stderr)
         self.assertEqual(Path(c["cwd"]), self.tree)
-        self.assertTrue(c["key_ok"])
-        self.assertFalse(c["oauth"])
+        self.assertFalse(c["key"])  # claude-api sets it
+        self.assertEqual(c["note"], "review PR#5")
         self.assertEqual(c["other"], "kept")
         self.assertNotEqual(c["sid"], os.getsid(0))
 
@@ -238,11 +239,27 @@ class ReviewRun(unittest.TestCase):
         self.assertEqual(Path(self.claude()["cwd"]), self.tree)
         self.assertTrue(self.log.exists())
 
-    def test_no_key(self):
-        for text in (None, "", " \n"):
-            self.key.unlink(missing_ok=True) if text is None else self.key.write_text(text, encoding="utf-8")
-            self.assertIn("沒有 API key", self.start(code=4).stderr)
-        self.assertFalse((self.fake / "claude.json").exists())
+    def test_default_command_is_claude_api(self):
+        (self.home / ".local/bin").mkdir(parents=True)
+        shutil.copy(self.fake / "bin/claude", self.home / ".local/bin/claude-api")
+        self.start(REVIEW_RUN_CLAUDE="")
+        self.assertEqual(self.finish()[0]["review_run"]["result"], "PASS")
+
+    def test_missing_claude_api_is_error(self):
+        self.start(REVIEW_RUN_CLAUDE="")
+        rec, prompts = self.finish()
+        self.assertEqual(rec["review_run"]["result"], "ERROR")
+        self.assertIn("結束碼 127", prompts[0][-1])
+
+    def test_status_reads_only_todays_review_rows(self):
+        f = self.home / ".local/state/claude-api/ledger.tsv"
+        f.parent.mkdir(parents=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        f.write_text(f"2020-01-01T00:00:00+08:00\t9\t/x\t-\treview PR#1\n{now}\t9\t/x\t-\tother\nbroken\n"
+                     f"{now}\t0.5\t/x\t-\treview PR#2\n{now}\t1.25\t/x\t-\treview PR#3\n", encoding="utf-8")
+        out = self.tool("status").stdout
+        self.assertEqual(re.findall(r"review PR#\d \$[\d.]+", out), ["review PR#2 $0.50", "review PR#3 $1.25"])
+        self.assertIn("today total=$1.75", out)
 
     def test_key_is_in_no_file_and_no_message(self):
         self.put(mode="leak")
@@ -270,14 +287,14 @@ class ReviewRun(unittest.TestCase):
         refs = subprocess.run([*git, "for-each-ref"], capture_output=True).stdout
         self.assertEqual(self.start().stderr, "")
         self.finish()
-        self.assertIn(f"git diff origin/main...{HEAD} -- <檔>", self.claude()["argv"][1])
+        self.assertIn(f"git diff origin/main...{HEAD} -- <檔>", self.claude()["argv"][0])
         self.assertEqual(subprocess.run([*git, "for-each-ref"], capture_output=True).stdout, refs)
 
     def test_brief(self):
         (self.d / "r5.md").write_text("第 1 點 {x}", encoding="utf-8")
         self.start(5, "--brief", "r5.md")
         self.finish()
-        self.assertIn("第 1 點 {x}", self.claude()["argv"][1])
+        self.assertIn("第 1 點 {x}", self.claude()["argv"][0])
         self.start(5, "--brief", "missing.md", code=1)
 
     def test_closed_pr(self):
@@ -296,8 +313,8 @@ class ReviewRun(unittest.TestCase):
         self.start(5, "--resume")
         self.finish()
         a = self.claude()["argv"]
-        self.assertEqual(a[:3], ["-p", "--resume", "bbbbbbbb-2"])
-        self.assertIn("重審 PR #5", a[3])
+        self.assertEqual(a[:2], ["--resume", "bbbbbbbb-2"])
+        self.assertIn("重審 PR #5", a[2])
 
     # ---- slots ----
 
@@ -314,7 +331,7 @@ class ReviewRun(unittest.TestCase):
         self.finish()
         out = self.tool("status").stdout
         self.assertEqual(len(re.findall(r"^slot-\d 空$", out, re.M)), 4)
-        self.assertEqual(out.count("NO_VERDICT cost=$0.25"), 4)
+        self.assertEqual(len(re.findall(r" review PR#[1-4] \$0\.25$", out, re.M)), 4)
         self.assertIn("today total=$1.00", out)
         self.assertEqual(len(self.prompts()), 4)
 

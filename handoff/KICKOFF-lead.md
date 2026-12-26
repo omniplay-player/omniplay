@@ -4111,3 +4111,21 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 2. 結論不變：`SLOT_TYPE_ABOVE_FEED` 不算不認得。合併後這種回應播 2 則廣告，再從片中位置接著播。
 3. #962 的 Scope 加 `youtube_play.rs` 的 `during_video`：只有非播放器的項目時給 `PlayOn`。
 4. 合併條件改成：OBS13 看到網頁對 ABOVE_FEED 的項目在播放器裡做了別的事時，才先不合併。
+
+**決定 244：ABOVE_FEED 項目仍判不認得時，先記原因（2026-12-26，#963 合併後 #864 第 2 項 login-1）**
+
+1. 現象：#963 合併後，204500 的回應仍有 `SLOT_TYPE_ABOVE_FEED` 的項目判成 `item without a video`，停在 `MIDROLL_MSG`。其中 1 個另有 `adsEngagementPanelContentRenderer`、`contentRenderer`。
+2. 原因（讀程式）：`names_a_video` 只要項目裡任何 1 個鍵名以 `videoid` 結尾，或有 `playerVars`，就算帶影片。橫幅或側邊面板常有連到影片的連結（例如 `watchEndpoint` 的 `videoId`），這種也會算帶影片。
+3. 這只是推論，沒有資料：不知道是哪個鍵讓它成立。沒有資料時不改判斷規則（決定 218 第 1 點）。
+4. 開 Y-ADS-ABOVE-FEED-LOG（swe，本機 cargo，高優先，小任務）：
+   - Scope：`src/youtube_ads.rs` 的 `parse_placements` 與 `names_a_video`，加測試。
+   - `SLOT_TYPE_ABOVE_FEED` 的項目沒有通過時，log 記 1 行：
+     - 不符的是 3 個條件中的哪一個。
+     - 讓 `names_a_video` 成立的那個鍵的路徑，只記鍵名，最多 8 層，例如 `aboveFeedAdLayoutRenderer.x.watchEndpoint.videoId`。不記任何值。
+   - 判斷規則不變。
+   - 單元測試：(1) 項目裡有 `watchEndpoint.videoId`：log 有這個路徑，判定照舊停止。(2) log 沒有影片 id 的值。
+   - 和 #964（TD-FLAKY-ADS-SEEK，只改測試）同檔，改的是不同函式，准同時做。有衝突時由後合併的一方合併 main。
+5. 合併後 qa 重跑 #864 第 2 項。lead 依 log 的路徑決定規則：
+   - 路徑在連結（`watchEndpoint`、`navigationEndpoint`、`urlEndpoint` 這類）底下時，排除這些連結。
+   - 路徑在其他地方時，lead 另外判斷，必要時開 OBS。
+6. 決定 222 的檢查通過，不擋出版。

@@ -1864,12 +1864,14 @@ impl Player {
     fn context_items(&self) -> Vec<crate::context_menu::Item> {
         use crate::context_menu::Item;
         let play = self.view.is_paused() || self.view.ended();
-        vec![
-            Item::new("pause", if play { "播放" } else { "暫停" }),
-            Item::new("tracks", "音軌與字幕"),
-            Item::new("fullscreen", if self.fullscreen { "離開全螢幕" } else { "全螢幕" }),
-            Item::new("back", "返回"),
-        ]
+        let mut items = vec![Item::new("pause", if play { "播放" } else { "暫停" })];
+        // No audio and subtitle panel in an ad (design `Y-ADS-PLAY.md`, section 2).
+        if !self.in_ad() {
+            items.push(Item::new("tracks", "音軌與字幕"));
+        }
+        items.push(Item::new("fullscreen", if self.fullscreen { "離開全螢幕" } else { "全螢幕" }));
+        items.push(Item::new("back", "返回"));
+        items
     }
 
     /// After the video, the control bar and the overlays: open the menu on a right click on the
@@ -1896,6 +1898,7 @@ impl Player {
     fn context_pick(&mut self, code: &str, now: Instant) {
         match code {
             "pause" => self.toggle_pause("context", now),
+            "tracks" if self.in_ad() => {}
             "tracks" => self.toggle_panel("context"),
             "fullscreen" => self.toggle_fullscreen("context"),
             // The back button; the window of its own has none: `Q` there.
@@ -3532,6 +3535,14 @@ mod tests {
         w.click(speed_button);
         assert_eq!((w.pos(), w.p.view.speed(), w.p.take_video_step()), (at, 1.0, None));
         assert!(w.p.menu.is_none() && w.p.speed_note.is_none());
+        // `C` and `A`, and the right-click menu: no panel, so the skip button keeps `Enter`.
+        let sel = w.p.sel;
+        w.key(Key::C);
+        w.key(Key::A);
+        assert!(w.p.menu.is_none() && w.p.sel == sel, "C and A do nothing in an ad");
+        assert!(w.p.context_items().iter().all(|i| i.code != "tracks"), "the menu has no tracks item");
+        w.p.context_pick("tracks", Instant::now());
+        assert!(w.p.menu.is_none(), "a picked tracks item does nothing in an ad");
         w.key(Key::Space);
         assert!(!w.p.view.is_paused());
         let volume = w.p.volume;

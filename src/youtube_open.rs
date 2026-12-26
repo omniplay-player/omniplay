@@ -4,8 +4,9 @@
 //! player request, the format choice, the `n` transform, the SABR connection) with the same
 //! settings as `omniplay yt-play`, and returns the engine source, the screen settings of the
 //! player and the statistics link. The progress reports of YouTube are `StatsReporter`: the
-//! observer link feeds them, and the end of the playback finishes them (`FinishOnDrop`). An ad
-//! video stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). Nothing goes
+//! observer link feeds them, and the end of the playback finishes them (`FinishOnDrop`). The
+//! pre-roll ads play first, each in an engine of its own (`browse::AdPlan`); an ad item that
+//! cannot be played stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). Nothing goes
 //! to the log except the existing `youtube_play` lines: no cookie, token or URL.
 use crate::browse::{AdPlan, Opened, Opener, PlanStage};
 use crate::nfsource::{LicenseProvider, Source};

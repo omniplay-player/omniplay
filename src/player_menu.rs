@@ -225,9 +225,10 @@ impl Player {
     /// speed menu (`MenuKind::Speed`). Open on that column (or the speed menu open): close it;
     /// the panel on the other column: focus `kind`. The other menu open: it closes first.
     pub(crate) fn open_menu(&mut self, kind: MenuKind) {
-        if kind == MenuKind::Speed && self.in_ad() {
-            // An ad plays at 1x (REQ-PLAY-076).
-            return eprintln!("[ui] t={:.3} speed menu blocked reason=ad", self.secs(Instant::now()));
+        if matches!(kind, MenuKind::Speed | MenuKind::Subs | MenuKind::Audio) && self.in_ad() {
+            // An ad plays at 1x with no track or subtitle choice (REQ-PLAY-076, design `Y-ADS-PLAY.md`
+            // section 2). The key, the button and the right-click menu all come here.
+            return eprintln!("[ui] t={:.3} menu blocked reason=ad", self.secs(Instant::now()));
         }
         match self.menu.as_ref().map(|m| m.kind) {
             Some(k) if k == kind => return self.close_menu("button"),

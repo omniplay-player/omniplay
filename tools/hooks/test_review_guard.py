@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -39,6 +40,15 @@ ALLOW = [
 ]
 
 
+def verdict(pr, body="x"):
+    return f"python3 tools/issue.py review {pr} PASS --body-file - <<'EOF'\n{body}\nEOF"
+
+
+def bash(cmd):
+    return g.check("/m", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+
+@mock.patch.dict(os.environ, {"REVIEW_GUARD_PR": "5"})
 class Bash(unittest.TestCase):
     def test_deny(self):
         for cmd in DENY:
@@ -52,6 +62,34 @@ class Bash(unittest.TestCase):
         for cmd in ALLOW:
             with self.subTest(cmd):
                 self.assertIsNone(g.check("/m", {"tool_name": "Bash", "tool_input": {"command": cmd}}))
+
+    def test_verdict_only_to_the_pr_of_this_review(self):
+        with mock.patch.dict(os.environ, {"REVIEW_GUARD_PR": "1037"}):
+            self.assertIsNone(bash(verdict(1037)))
+            for pr in (1036, 103, 10370, "01037", "１０３７"):
+                self.assertIn("這次審查的 PR", bash(verdict(pr)), pr)
+            for cmd in ("gh pr diff 1036", "gh pr view 1036", "gh pr checks 1036"):
+                self.assertIsNone(bash(cmd), cmd)
+
+    def test_no_verdict_without_a_valid_pr(self):
+        for value in ("", "0", "-5", "x", "5 ", "5\n", "05", "５"):
+            with self.subTest(value), mock.patch.dict(os.environ, {"REVIEW_GUARD_PR": value}):
+                self.assertIn("REVIEW_GUARD_PR", bash(verdict(5)) or "")
+        with mock.patch.dict(os.environ):
+            del os.environ["REVIEW_GUARD_PR"]
+            self.assertIn("REVIEW_GUARD_PR", bash(verdict(1037)))
+            self.assertIsNone(bash("gh pr diff 1037"))
+
+    def test_expansion_characters(self):
+        for cmd in ("git diff AGENTS.md(e:'id':)", "git log *", "git show HEAD~1", "gh pr diff {1,2}", "git log ?", "git log [a]",
+                    "git log !x", 'git log "*"', """git log "'" * "'\"""", "git log 'a'*'b'"):
+            self.assertTrue(bash(cmd), cmd)
+        for c in "()*?[]!~":
+            why = bash(f"git log secret{c}")
+            self.assertEqual(why, "沒有單引號的展開字元", c)  # the rule, not the command
+            self.assertIsNone(bash(f"git log 'x{c}'"), c)
+        self.assertIsNone(bash("git show 'HEAD~1'"))
+        self.assertIsNone(bash(verdict(5, "f(x) * [y] {z} ~ ! ?")))
 
     def test_other_tool_with_a_command(self):
         self.assertTrue(g.check("/m", {"tool_name": "Monitor", "tool_input": {"command": "git diff"}}))

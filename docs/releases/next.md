@@ -15,6 +15,7 @@
   - #976：CPU 還差 3 回合。
   - #971：開播時間重量。
   - #983、#878：qa 實測。
+- 出版條件結果：PASS（qa `docs/qa/v0.24.0.md`，2026-12-26，main bc35d8d1 的 release build，到 e6242090 只改文件）。決定 222 檢查已登入 1152 格、未登入 1153 格，結束碼都是 0；選片畫面開了播放視窗，觀看頁的捲動位置 240 不變。pm 請 platform-merge 出 0.24.0。
 - 出版完成後，coordinator 照之前的安排通知唯讀分頁（版本與網址）。
 
 ## v0.23.0：含 PR #869（Y-ADS-PLAY-2B）的版本（pm，2026-12-26，已出版，tag 2a1ca3e4，platform `platform-869-postmerge.md`、lead r869-merge）

@@ -134,7 +134,8 @@ const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue`,
 /// `list` or `all`) started between `from` and `to` after the source was created fail with
-/// `CatalogError::Network` (the error `Catalog` returns after its 3 retries).
+/// `CatalogError::Network` (the error `Catalog` returns after its 3 retries). `play` is not in
+/// `all`: a playback started in it says that the login expired (`FakeSource::play_gate`).
 /// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
 /// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
 #[derive(Debug, Clone, PartialEq)]
@@ -988,6 +989,17 @@ impl FakeSource {
         if self.fail.iter().any(|f| (f.op == op || f.op == "all") && at >= f.from && at < f.to) {
             eprintln!("[fake] {op} failed (injected) at {:.3}s", at.as_secs_f64());
             return Err(CatalogError::Network);
+        }
+        Ok(())
+    }
+
+    /// The start of a playback: a window of op `play` is an expired login (DEF-NF-205000). Not
+    /// part of `all`.
+    pub fn play_gate(&self) -> Res<()> {
+        let at = self.t0.elapsed();
+        if self.fail.iter().any(|f| f.op == "play" && at >= f.from && at < f.to) {
+            eprintln!("[fake] play login expired (injected) at {:.3}s", at.as_secs_f64());
+            return Err(CatalogError::NotLoggedIn(self.service.name()));
         }
         Ok(())
     }
@@ -3377,6 +3389,21 @@ impl Model {
         }
     }
 
+    /// A playback start of `service` said "login expired" (DEF-NF-205000, lead decision 2): its
+    /// sections show the bar, and the re-login screen opens at once with `title`, which plays
+    /// after a good re-login (REQ-MSV-043).
+    fn play_login_expired(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+        self.mark_expired(service, "play", now);
+        self.sync_expired();
+        self.open_relogin(service, title, now);
+    }
+
+    /// The title `k` as the details page or the home has it.
+    fn title_item(&self, k: &TitleKey) -> Option<TitleRef> {
+        let shown = self.details.as_ref().filter(|d| d.key == *k).map(|d| d.item.clone());
+        shown.or_else(|| self.home.rows[self.rows_of(k.service)].iter().flat_map(|r| r.row.items.iter()).find(|t| t.id == k.id).cloned())
+    }
+
     /// Every section of an expired service in every tab shows the bar (a section that loads
     /// keeps loading; a failed one has nothing to show but the bar).
     fn sync_expired(&mut self) {
@@ -5700,12 +5727,40 @@ fn watch_ad_with(net_error: impl Fn() -> Option<String> + Send + 'static, stop: 
 /// Runs on a worker thread. The error text is the message for the user (the opener logs the detail).
 pub type Opener = Arc<dyn Fn(&TitleKey) -> Result<Opened> + Send + Sync>;
 
-/// Result of a playback start. `Err`: the message for the user.
-pub type StartResult<T> = std::result::Result<T, String>;
+/// Why a playback start failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartError {
+    /// The message for the user.
+    pub msg: String,
+    /// The login of the service is no longer valid: the re-login screen instead of `msg`.
+    pub expired: bool,
+}
 
-struct StartSlot<T> {
+impl From<String> for StartError {
+    fn from(msg: String) -> Self {
+        StartError { msg, expired: false }
+    }
+}
+
+impl From<&str> for StartError {
+    fn from(msg: &str) -> Self {
+        msg.to_string().into()
+    }
+}
+
+impl From<anyhow::Error> for StartError {
+    /// The error of an `Opener`: `CatalogError::NotLoggedIn` is an expired login.
+    fn from(e: anyhow::Error) -> Self {
+        StartError { msg: e.to_string(), expired: matches!(e.downcast_ref::<CatalogError>(), Some(CatalogError::NotLoggedIn(_))) }
+    }
+}
+
+/// Result of a playback start. `Err`: the message for the user, or a `StartError` (`browse`).
+pub type StartResult<T, E = String> = std::result::Result<T, E>;
+
+struct StartSlot<T, E> {
     cancelled: bool,
-    result: Option<StartResult<T>>,
+    result: Option<StartResult<T, E>>,
 }
 
 /// A playback start on a worker thread that can be cancelled at any time.
@@ -5713,8 +5768,8 @@ struct StartSlot<T> {
 /// - `cancel` returns a result that has already arrived (the caller finishes its engine). A
 ///   result that arrives after `cancel` goes to `orphan` on the worker thread (it finishes the
 ///   engine there). So every started engine is finished exactly once.
-pub struct Starter<T: Send + 'static> {
-    slot: Arc<Mutex<StartSlot<T>>>,
+pub struct Starter<T: Send + 'static, E: Send + 'static = String> {
+    slot: Arc<Mutex<StartSlot<T, E>>>,
     /// Set by `cancel`; the work checks it between its steps.
     flag: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -5722,21 +5777,21 @@ pub struct Starter<T: Send + 'static> {
     pub since: Instant,
 }
 
-impl<T: Send + 'static> Starter<T> {
+impl<T: Send + 'static, E: From<String> + Send + 'static> Starter<T, E> {
     pub fn spawn(
         req: PlayReq,
         now: Instant,
-        work: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static,
+        work: impl FnOnce(&AtomicBool) -> StartResult<T, E> + Send + 'static,
         orphan: impl FnOnce(T) + Send + 'static,
         wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> StartResult<Starter<T>> {
+    ) -> StartResult<Starter<T, E>> {
         let slot = Arc::new(Mutex::new(StartSlot { cancelled: false, result: None }));
         let flag = Arc::new(AtomicBool::new(false));
         let (s, f) = (slot.clone(), flag.clone());
         let thread = std::thread::Builder::new()
             .name("play-start".into())
             .spawn(move || {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&f))).unwrap_or_else(|_| Err("播放準備異常結束，請重新播放。".into()));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&f))).unwrap_or_else(|_| Err("播放準備異常結束，請重新播放。".to_string().into()));
                 let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
                 if g.cancelled {
                     drop(g);
@@ -5754,12 +5809,12 @@ impl<T: Send + 'static> Starter<T> {
         Ok(Starter { slot, flag, thread: Some(thread), req, since: now })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, StartSlot<T>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StartSlot<T, E>> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The result, once it has arrived.
-    pub fn poll(&mut self) -> Option<StartResult<T>> {
+    pub fn poll(&mut self) -> Option<StartResult<T, E>> {
         self.lock().result.take()
     }
 
@@ -5776,12 +5831,12 @@ impl<T: Send + 'static> Starter<T> {
     }
 }
 
-impl<T: Send + 'static> Drop for Starter<T> {
+impl<T: Send + 'static, E: Send + 'static> Drop for Starter<T, E> {
     /// Dropped without `cancel` (the result was taken, or the app ends): a later result
     /// still goes to `orphan`.
     fn drop(&mut self) {
         self.flag.store(true, Ordering::SeqCst);
-        self.lock().cancelled = true;
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).cancelled = true;
     }
 }
 
@@ -5832,14 +5887,14 @@ fn start_work(
     recap: Option<(u32, u32)>,
     t0: Instant,
     log_id: String,
-) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+) -> impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static {
     move |cancelled| {
         let id = &log_id;
         let start_s = title.start_s;
         if key.service == ServiceId::YouTube {
             crate::youtube_open::set_start(&key.id, start_s);
         }
-        let mut opened = opener(&key).map_err(|e| e.to_string())?;
+        let mut opened = opener(&key)?;
         let plan = opened.ads.take();
         let video_title = title.clone();
         // YouTube has no details page: its opener names the video (`youtube_open`).
@@ -5895,7 +5950,7 @@ fn start_work(
 /// on after a mid-roll break (`PlanStage::start_us`).
 /// `broken`: the engine of the ad before had an error, seen when it was finished: its message;
 /// nothing starts (REQ-YT-084, lead decision 240).
-fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static str>>, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static str>>, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static {
     move |cancelled| {
         let id = &log_id;
         let PlanStage { source, ad, start_us, cfg, link, quality, at_break } = stage;
@@ -5904,7 +5959,7 @@ fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static 
         let report = PlayReport::new(link, title);
         if let Some(msg) = broken.get() {
             report.end();
-            return Err(msg.to_string());
+            return Err((*msg).into());
         }
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -5965,15 +6020,15 @@ fn no_service_msg(req: &PlayReq) -> String {
 /// the old and the new engine (and their CDMs) never exist at the same time
 /// (DEF-CDM-EARLY-DESTROY). The old engine is finished also when the retry was cancelled
 /// before the work ran; then nothing new starts.
-pub fn retry_work<E: Send + 'static, T>(
+pub fn retry_work<E: Send + 'static, T, X: From<String>>(
     old: E,
     finish: impl FnOnce(E) + Send + 'static,
-    start: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static,
-) -> impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static {
+    start: impl FnOnce(&AtomicBool) -> StartResult<T, X> + Send + 'static,
+) -> impl FnOnce(&AtomicBool) -> StartResult<T, X> + Send + 'static {
     move |cancelled| {
         finish(old);
         if cancelled.load(Ordering::SeqCst) {
-            return Err("cancelled".into());
+            return Err("cancelled".to_string().into());
         }
         start(cancelled)
     }
@@ -6306,7 +6361,7 @@ enum Mode {
     /// license at a time), without blocking the UI (review N3).
     Waiting(PlayReq),
     /// The loading screen while the title starts (REQ-UX-070).
-    Starting(Starter<Started>),
+    Starting(Starter<Started, StartError>),
     Playing(Box<Playing>),
     /// The title plays in a window of the platform (`Options::external`).
     External(Box<External>),
@@ -6442,7 +6497,7 @@ fn focus_text(f: Option<bool>) -> &'static str {
 
 /// A start with the test actions of `Flow`: wait `delay` first (cancel checked every 50 ms),
 /// then fail when `fail`, else run `work`.
-fn injected<T>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T> + Send + 'static {
+fn injected<T, E: From<String>>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBool) -> StartResult<T, E> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T, E> + Send + 'static {
     move |cancelled| {
         if let Some(d) = delay {
             let end = Instant::now() + d;
@@ -6451,10 +6506,10 @@ fn injected<T>(fail: bool, delay: Option<Duration>, work: impl FnOnce(&AtomicBoo
             }
         }
         if cancelled.load(Ordering::SeqCst) {
-            return Err("cancelled".into());
+            return Err("cancelled".to_string().into());
         }
         if fail {
-            return Err("測試注入的啟動失敗。".into());
+            return Err("測試注入的啟動失敗。".to_string().into());
         }
         work(cancelled)
     }
@@ -7665,7 +7720,7 @@ impl App {
     }
 
     /// The start work of `req` with the opener of its service.
-    fn start_work(&mut self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static> {
+    fn start_work(&mut self, req: &PlayReq) -> Option<impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static> {
         let opener = if req.id.service == ServiceId::YouTube {
             self.flow.yt_opener.clone()?
         } else {
@@ -7778,7 +7833,7 @@ impl App {
 
     fn no_service(&mut self, req: PlayReq, now: Instant) {
         let msg = no_service_msg(&req);
-        self.play_failed(req, &msg, now);
+        self.play_failed(req, msg, now);
     }
 
     /// Retry after E123 (G7-RETRY): drop the player, then on a worker thread finish the old
@@ -7817,7 +7872,7 @@ impl App {
                 // UI thread), then the start fails with the
                 // `no_service` message (TD-MULTISRC review N1).
                 let msg = no_service_msg(&req);
-                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
+                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started, StartError> { Err(msg.into()) });
                 self.spawn_start(req, now, work);
             }
         }
@@ -7937,13 +7992,13 @@ impl App {
             }
             None => {
                 let msg = no_service_msg(&req);
-                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started> { Err(msg) });
+                let work = retry_work(old, finish, move |_: &AtomicBool| -> StartResult<Started, StartError> { Err(msg.into()) });
                 self.spawn_start(req, now, work);
             }
         }
     }
 
-    fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static) {
+    fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
         let id = req.log_id().to_string();
@@ -7955,7 +8010,7 @@ impl App {
         self.starting.store(true, Ordering::SeqCst);
         match Starter::spawn(req.clone(), now, work, orphan, Arc::new(move || wake_ctx.request_repaint())) {
             Ok(s) => self.mode = Mode::Starting(s),
-            Err(m) => self.play_failed(req, &m, now),
+            Err(e) => self.play_failed(req, e, now),
         }
         self.sync_starting();
     }
@@ -7995,15 +8050,23 @@ impl App {
         self.sync_starting();
     }
 
-    fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
+    fn play_failed(&mut self, req: PlayReq, e: impl Into<StartError>, now: Instant) {
+        let StartError { msg, expired } = e.into();
         self.loading_hide("error", now);
         self.unattended = 0;
         if req.trailer {
             self.model.trailer_end("error");
         }
         self.say(now, format!("play error id={} ({msg})", req.log_id()));
+        if expired {
+            // Before the details of a direct play go. A trailer: only the login, no title to play.
+            let title = if req.trailer { None } else { self.model.title_item(&req.title) };
+            self.transit_back("login expired", now);
+            self.model.after_direct(now);
+            return self.model.play_login_expired(req.id.service, title, now);
+        }
         if self.flow.transit.is_some() {
-            return self.transit_fail(msg.to_string(), now);
+            return self.transit_fail(msg, now);
         }
         let text = format!("無法播放：{msg}");
         if req.id.service == ServiceId::YouTube {
@@ -8102,11 +8165,13 @@ impl App {
                     self.play_failed(req, "wgpu not available", now);
                 }
             },
-            Err(_) if std::mem::take(&mut self.reopen.starting) => {
-                eprintln!("[play] reopen failed (start)");
-                self.play_failed(req, engine::EXPIRED_MESSAGE, now)
+            Err(e) => {
+                let reopen = std::mem::take(&mut self.reopen.starting);
+                if reopen {
+                    eprintln!("[play] reopen failed (start)");
+                }
+                if reopen && !e.expired { self.play_failed(req, engine::EXPIRED_MESSAGE, now) } else { self.play_failed(req, e, now) }
             }
-            Err(m) => self.play_failed(req, &m, now),
         }
     }
 
@@ -15200,7 +15265,7 @@ mod tests {
         let (go_tx, go_rx) = sync_channel::<()>(0);
         let (seen_tx, seen_rx) = mpsc::channel();
         let o = otx.clone();
-        let s = Starter::spawn(
+        let s: Starter<u32> = Starter::spawn(
             req.clone(),
             Instant::now(),
             move |c| {
@@ -15220,7 +15285,7 @@ mod tests {
         assert_eq!(orx.try_recv(), Ok(7), "started engine finished by orphan");
         // Cancelled after the result arrived: the caller gets it, orphan is not called.
         let o = otx.clone();
-        let s = Starter::spawn(req.clone(), Instant::now(), |_| Ok(9u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
+        let s: Starter<u32> = Starter::spawn(req.clone(), Instant::now(), |_| Ok(9u32), move |t| o.send(t).unwrap(), wake.clone()).unwrap();
         while s.lock().result.is_none() {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -16446,7 +16511,7 @@ mod tests {
         let ads = ad_state(Some(ad_run()), Some((1, 1)), VecDeque::new());
         let msg = crate::youtube_ads::AD_FAILED_MSG;
         let work = stage_work(no_segments_stage(None, None), ads, Arc::new(OnceLock::from(msg)), Instant::now(), "test".into());
-        assert_eq!(work(&AtomicBool::new(false)).err().as_deref(), Some(msg));
+        assert_eq!(work(&AtomicBool::new(false)).err(), Some(msg.into()));
     }
 
     /// Y-ADS-MIDROLL-BROWSE. Not on Windows: the engine has no decoder for clear video there, so an
@@ -16544,7 +16609,7 @@ mod tests {
                 let end = Instant::now() + Duration::from_secs(30);
                 let st = loop {
                     if let Some(r) = s.poll() {
-                        break r.unwrap_or_else(|e| panic!("{e}"));
+                        break r.unwrap_or_else(|e| panic!("{}", e.msg));
                     }
                     assert!(Instant::now() < end, "the stage does not start");
                     std::thread::sleep(Duration::from_millis(5));
@@ -18272,6 +18337,94 @@ mod tests {
         let (msg, _) = app.model.notice.clone().unwrap();
         assert_eq!(msg, "無法播放：登入已失效，已停止播放。");
         assert!(!starting(&app));
+    }
+
+    /// `start_app` with a ready home; the opener of `service` says "login expired" (as
+    /// `netflix_opener` after a failed background update), or `other`.
+    fn expired_app(service: ServiceId, other: Option<&'static str>) -> (App, TitleRef) {
+        let (mut app, _tx) = start_app();
+        let (src, m) = match service {
+            ServiceId::Disney => {
+                let (d, t) = (disney_fake(), Instant::now());
+                let mut m = Model::new(&[service], t);
+                settle_all(&mut m, &Sources::from([(service, Arc::new(disney_fake()) as Arc<dyn Source>)]), t);
+                (d, m)
+            }
+            _ => (fake(), ready_model(&fake()).0),
+        };
+        app.model = m;
+        let opener: Opener = Arc::new(move |_: &TitleKey| match other {
+            Some(o) => Err(anyhow!(o)),
+            None => Err(CatalogError::NotLoggedIn(service.name()).into()),
+        });
+        app.services.insert(service, Service { source: Arc::new(src), opener: Some(opener), trailer: None });
+        let t = app.model.home.rows[0].row.items[0].clone();
+        (app, t)
+    }
+
+    /// DEF-NF-205000: a start that says "login expired" marks the sections, opens the re-login
+    /// screen with the title and shows no notice; 「稍後」 keeps the bar. Another error: the
+    /// notice as before.
+    fn play_expired(service: ServiceId) {
+        let (mut app, t) = expired_app(service, None);
+        let k = TitleKey::new(service, &t.id);
+        app.start_play(PlayReq { id: k.clone(), title: k.clone(), trailer: false }, Instant::now());
+        poll_until_ended(&mut app);
+        assert!(app.model.notice.is_none());
+        assert!(app.model.logs.iter().any(|l| l.contains(&format!("login expired service={} part=play", service.name()))), "{:?}", app.model.logs);
+        assert!(app.model.expired(service).is_some());
+        let r = app.model.relogin.clone().expect("the re-login screen");
+        assert_eq!((r.service, r.title.map(|x| x.id), r.from), (service, Some(t.id), ReloginFrom::Home));
+        app.model.relogin_cancel(Instant::now());
+        assert!(app.model.relogin.is_none() && app.model.expired(service).is_some());
+
+        let (mut app, _) = expired_app(service, Some("boom"));
+        app.start_play(PlayReq { id: k.clone(), title: k, trailer: false }, Instant::now());
+        poll_until_ended(&mut app);
+        assert_eq!(app.model.notice.clone().unwrap().0, "無法播放：boom");
+        assert!(app.model.relogin.is_none() && app.model.expired(service).is_none());
+    }
+
+    #[test]
+    fn netflix_play_expired_opens_relogin() {
+        play_expired(ServiceId::Netflix);
+    }
+
+    /// DEF-NF-205000: a good re-login after it opens the title and asks to play it (REQ-MSV-043).
+    #[test]
+    fn play_expired_then_relogin_plays_the_title() {
+        let (mut app, item) = expired_app(ServiceId::Netflix, None);
+        let (nf, t, f) = (ServiceId::Netflix, Instant::now(), fake());
+        app.model.open_details(nf, item.clone(), t);
+        let k = TitleKey::new(nf, &item.id);
+        app.play_failed(PlayReq { id: k.clone(), title: k.clone(), trailer: false }, anyhow::Error::from(CatalogError::NotLoggedIn("netflix")), t);
+        app.model.relogin_check("button", t);
+        app.model.relogin_done(nf, f.home(HOME_ROWS, PER_ROW), t);
+        assert!(app.model.relogin.is_none() && app.model.expired(nf).is_none());
+        assert_eq!(app.model.play_when_ready, Some(k));
+    }
+
+    /// DEF-NF-205000: the next episode says "login expired": the transition ends, no error screen.
+    #[test]
+    fn play_expired_ends_the_transition() {
+        let (mut app, item) = expired_app(ServiceId::Netflix, None);
+        let t = Instant::now();
+        app.transit_start(crate::player_next::NextPlay { pick: crate::player_next::NextPick::Episode(1), unattended: 0, picked: false }, None, t);
+        assert!(app.flow.transit.is_some());
+        let k = TitleKey::new(ServiceId::Netflix, &item.id);
+        app.play_failed(PlayReq { id: k.clone(), title: k, trailer: false }, anyhow::Error::from(CatalogError::NotLoggedIn("netflix")), t);
+        assert!(app.flow.transit.is_none() && app.model.notice.is_none());
+        assert_eq!(app.model.relogin.as_ref().and_then(|r| r.title.as_ref()).map(|x| x.id.clone()), Some(item.id));
+    }
+
+    /// The fail window `play` (`--fake-fail play:..`): an expired login; `all` does not cover it.
+    #[test]
+    fn fake_play_window_is_an_expired_login() {
+        let mut f = fake();
+        f.fail = vec![FakeFail::parse("all:0:3600").unwrap()];
+        assert_eq!(f.play_gate(), Ok(()));
+        f.fail = vec![FakeFail::parse("play:0:3600").unwrap()];
+        assert_eq!(f.play_gate(), Err(CatalogError::NotLoggedIn("netflix")));
     }
 
     // ---- M2: search in every service ----

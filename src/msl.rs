@@ -10,9 +10,10 @@ use rand::{Rng, RngCore};
 use regex::Regex;
 use rsa::{pkcs8::EncodePublicKey, Oaep, RsaPrivateKey};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(windows))]
@@ -351,7 +352,9 @@ impl Site {
 
     /// `fetch_from` with another client's User-Agent.
     pub fn fetch_as(agent: &ureq::Agent, url: &str, c: &Cookies, user_agent: &str) -> std::result::Result<Site, SiteError> {
-        let resp = agent.get(url).set("User-Agent", user_agent).set("Cookie", &c.header()).call().map_err(|e| match e {
+        let resp = agent.get(url).set("User-Agent", user_agent).set("Cookie", &c.header()).call();
+        log_set_cookies("site", &resp);
+        let resp = resp.map_err(|e| match e {
             ureq::Error::Status(..) => SiteError::Other(format!("site request: {e}")),
             e => SiteError::Network(net_err("site", e).to_string()),
         })?;
@@ -473,6 +476,76 @@ fn concat_json(body: &str) -> Result<Vec<Value>> {
         .context("parse MSL response")
 }
 
+/// `errordata` of an MSL reply. Both kinds keep only the `errormsg` of the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MslError {
+    /// The user must log in again (`errorcode` 7, `internalcode` 205000; DEF-NF-205000).
+    Reauth { internal: Option<u64>, msg: String },
+    Other(String),
+}
+
+impl std::fmt::Display for MslError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MslError::Reauth { msg, .. } | MslError::Other(msg) => write!(f, "MSL error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for MslError {}
+
+/// MSL error code `USERDATA_REAUTH`.
+const ERRORCODE_REAUTH: u64 = 7;
+/// The `internalcode` of "User must login again."
+const INTERNALCODE_REAUTH: u64 = 205000;
+
+/// `e` is, or was caused by, [`MslError::Reauth`].
+pub fn is_reauth(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<MslError>(), Some(MslError::Reauth { .. }))
+}
+
+/// The error of a reply with `errordata` (base64 of a JSON object), and its log line: the 2 codes.
+fn msl_error(errordata: &str) -> (MslError, String) {
+    let v: Value = B64.decode(errordata).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let (code, internal) = (v["errorcode"].as_u64(), v["internalcode"].as_u64());
+    let msg = v["errormsg"].as_str().unwrap_or("no errormsg").to_string();
+    let n = |c: Option<u64>| c.map_or("none".to_string(), |c| c.to_string());
+    let line = format!("[msl] error errorcode={} internalcode={}", n(code), n(internal));
+    let e = if code == Some(ERRORCODE_REAUTH) || internal == Some(INTERNALCODE_REAUTH) { MslError::Reauth { internal, msg } } else { MslError::Other(msg) };
+    (e, line)
+}
+
+/// The error of the first object of a reply when it has `errordata`; the codes go to the log.
+fn check_errordata(first: &Value) -> std::result::Result<(), MslError> {
+    let Some(d) = first.get("errordata").and_then(Value::as_str) else { return Ok(()) };
+    let (e, line) = msl_error(d);
+    eprintln!("{line}");
+    Err(e)
+}
+
+/// The `[netflix] set-cookie` line of the `Set-Cookie` header values `headers` of a `req` request
+/// (`site`, `shakti` or `msl`): the sorted cookie names, never a value or an attribute. None: no
+/// cookie, or `seen` has this line (one line per kind of request and set of names).
+fn set_cookie_line(seen: &Mutex<BTreeSet<String>>, req: &str, headers: &[&str]) -> Option<String> {
+    let names: BTreeSet<&str> = headers.iter().filter_map(|h| h.split_once('=')).map(|(n, _)| n.trim()).filter(|n| !n.is_empty() && !n.contains([';', ',', ' '])).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let line = format!("[netflix] set-cookie req={req} names={}", names.into_iter().collect::<Vec<_>>().join(","));
+    seen.lock().unwrap_or_else(|e| e.into_inner()).insert(line.clone()).then_some(line)
+}
+
+/// Log which cookies the service replaces in the reply of a `req` request (`set_cookie_line`).
+/// The new values are not used (DEF-NF-205000, lead decision 1).
+pub(crate) fn log_set_cookies(req: &str, resp: &std::result::Result<ureq::Response, ureq::Error>) {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if let Ok(resp) | Err(ureq::Error::Status(_, resp)) = resp
+        && let Some(l) = set_cookie_line(&SEEN, req, &resp.all("set-cookie"))
+    {
+        eprintln!("{l}");
+    }
+}
+
 fn msg_id() -> u64 {
     rand::thread_rng().gen_range(0..(1u64 << 52))
 }
@@ -490,6 +563,7 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
         .set("Accept", "*/*")
         .set("Cookie", &c.header())
         .send_string(body);
+    log_set_cookies("msl", &resp);
     match resp {
         Ok(r) => r.into_string().map_err(|e| net_err(what, e)),
         Err(ureq::Error::Status(code, r)) => bail!("{what} request: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(body_max).collect::<String>()),
@@ -547,10 +621,7 @@ impl Msl {
         let resp = http_post(&agent, "handshake", EP_MANIFEST, &body, &cookies, &client.user_agent, ERROR_BODY_MAX)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty handshake response"))?;
-        if let Some(e) = first.get("errordata").and_then(Value::as_str) {
-            let e = String::from_utf8_lossy(&B64.decode(e)?).into_owned();
-            bail!("MSL handshake error: {e}");
-        }
+        check_errordata(first).context("MSL handshake")?;
         let hd: Value = serde_json::from_slice(&B64.decode(first["headerdata"].as_str().ok_or_else(|| anyhow!("no headerdata"))?)?)?;
         let kr = &hd["keyresponsedata"];
         let unwrap = |field: &str| -> Result<Vec<u8>> {
@@ -652,10 +723,7 @@ impl Msl {
         let resp = http_post(&self.agent, what, &format!("{endpoint}{}", self.query(req_name)), &body, &self.cookies, &self.client.user_agent, body_max)?;
         let objs = concat_json(&resp)?;
         let first = objs.first().ok_or_else(|| anyhow!("empty MSL response"))?;
-        if let Some(e) = first.get("errordata").and_then(Value::as_str) {
-            let e = String::from_utf8_lossy(&B64.decode(e)?).into_owned();
-            bail!("MSL error: {e}");
-        }
+        check_errordata(first)?;
         let mut out = Vec::new();
         for o in objs.iter().filter(|o| o.get("payload").is_some()) {
             let p = self.open(o["payload"].as_str().unwrap())?;
@@ -1059,6 +1127,49 @@ mod tests {
         format!("{e:#}")
     }
 
+    /// DEF-NF-205000: `errordata` with `errorcode` 7 or `internalcode` 205000 is `Reauth`, also
+    /// under a context; the message and the log line have nothing else of the reply.
+    #[test]
+    fn errordata_is_classified() {
+        let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}}));
+        let m = fake_msl(shared(Site::parse(&html, "u").unwrap()));
+        let ask = |data: Value| {
+            let body = json!({"errordata": B64.encode(data.to_string())}).to_string();
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ep = format!("http://{}/msl", l.local_addr().unwrap());
+            let srv = std::thread::spawn(move || answer_one(l, &body));
+            let e = m.request("manifest", &ep, "manifest", "/x", json!([]), "").unwrap_err().context("manifest request");
+            srv.join().unwrap();
+            e
+        };
+        let e = ask(json!({"internalcode": 205000, "errorcode": 7, "errormsg": "User must login again.", "messageid": 4242}));
+        assert_eq!(e.downcast_ref::<MslError>(), Some(&MslError::Reauth { internal: Some(205000), msg: "User must login again.".into() }));
+        assert!(is_reauth(&e));
+        assert_eq!(format!("{e:#}"), "manifest request: MSL error: User must login again.");
+        assert!(is_reauth(&ask(json!({"errorcode": 7}))) && is_reauth(&ask(json!({"internalcode": 205000}))));
+        let e = ask(json!({"errorcode": 5, "internalcode": 1, "errormsg": "x"}));
+        assert_eq!(e.downcast_ref::<MslError>(), Some(&MslError::Other("x".into())));
+        assert!(!is_reauth(&e));
+        let line = |v: Value| msl_error(&B64.encode(v.to_string())).1;
+        assert_eq!(line(json!({"errorcode": 7, "internalcode": 205000, "errormsg": "m"})), "[msl] error errorcode=7 internalcode=205000");
+        assert_eq!(line(json!({})), "[msl] error errorcode=none internalcode=none");
+        assert_eq!(msl_error("%%").0, MslError::Other("no errormsg".into()));
+    }
+
+    /// DEF-NF-205000: names only, sorted; one line per kind of request and set of names.
+    #[test]
+    fn set_cookie_log_has_names_only() {
+        let seen = Mutex::default();
+        let r: ureq::Response = "HTTP/1.1 200 OK\r\nSet-Cookie: SecureNetflixId=fakeval1; Path=/; Secure\r\nSet-Cookie: NetflixId=fakeval2=x; HttpOnly\r\n\r\n".parse().unwrap();
+        let h = r.all("set-cookie");
+        assert_eq!(set_cookie_line(&seen, "msl", &h).as_deref(), Some("[netflix] set-cookie req=msl names=NetflixId,SecureNetflixId"));
+        assert_eq!(set_cookie_line(&seen, "msl", &h), None);
+        assert_eq!(set_cookie_line(&seen, "shakti", &h).as_deref(), Some("[netflix] set-cookie req=shakti names=NetflixId,SecureNetflixId"));
+        assert_eq!(set_cookie_line(&seen, "msl", &h[1..]).as_deref(), Some("[netflix] set-cookie req=msl names=NetflixId"));
+        assert_eq!(set_cookie_line(&seen, "site", &[]), None);
+        assert_eq!(set_cookie_line(&seen, "site", &["fakeval3", "a b; c=fakeval4"]), None, "no name");
+    }
+
     #[test]
     fn only_the_probe_license_error_keeps_the_whole_body() {
         let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}}));
@@ -1077,6 +1188,11 @@ mod tests {
 
     /// One HTTP request on a local server: returns (request line, body). Answers `{}`.
     fn capture_one(l: std::net::TcpListener) -> (String, String) {
+        answer_one(l, "{}")
+    }
+
+    /// As `capture_one`, with the answer `reply`.
+    fn answer_one(l: std::net::TcpListener, reply: &str) -> (String, String) {
         use std::io::{BufRead, BufReader, Write};
         let (s, _) = l.accept().unwrap();
         let mut r = BufReader::new(s.try_clone().unwrap());
@@ -1096,7 +1212,7 @@ mod tests {
         let mut body = vec![0u8; len];
         std::io::Read::read_exact(&mut r, &mut body).unwrap();
         let mut s = s;
-        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).unwrap();
         (line, String::from_utf8(body).unwrap())
     }
 

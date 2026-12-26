@@ -141,7 +141,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p1EC | swe-514 | TD-CRED-BROWSER | #1049 | — | py 高風險（登入狀態、租約守門），基底 origin/APPLETV-PLAY（#1058 未合併，PR 要 merge:hold），開工中 | 97b4eaf5-32f6-4fa7-8716-61ccd497f347 |
 | 本機 | w1A:p1ED | swe-515 | DEF-NF-MIDPLAY-RELOGIN | #1056 | — | cargo 高風險低優先（license、登入狀態），基底 origin/main（含 bd04747b），開工中 | 38ec6083-ab0b-4144-b716-13ddd8b0ce08 |
 | 本機 | w1A:p1EE | swe-512 | DEF-UA-PER-OS | #1052 | #1061 | cargo 高風險，windows CI 失敗（commands/browse.rs 4 個 Disney+ 測試），--resume 修正中 | 286e1c53-74ea-4077-bcf0-39b925108497 |
-| 本機 | w1A:p1EG | swe-513 | TD-PRQUEUE-DEP-SOURCE | #1057 | #1059 | py 高風險，review FAIL 退回 3 項（lead 判定），--resume 修正中 | 9ff9725c-ae7c-40ac-a6d0-94096491a8e5 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗；已請它確認 4 個舊分頁（w3:p2X、p2Y、p2Z、p20） | — |

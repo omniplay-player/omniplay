@@ -1,30 +1,36 @@
-//! The YouTube watch page of the browse window (Y-UI-WATCH, REQ-YT-066 to 069, lead decision
-//! 199, `docs/design/Y-UI-WATCH.md`).
+//! The YouTube watch page of the browse window, laid out as the web page (Y-WATCH-WEB-LAYOUT,
+//! REQ-YT-066 to 069, `docs/design/Y-WATCH-WEB-LAYOUT.md`).
 //!
 //! - The page covers the main area of the YouTube tab. Left column: the player box, the title,
-//!   the channel, the description with the chapters, the comments. Right column: the recommended
-//!   videos. Read only: no 訂閱 or 加入清單 button, no input field, nothing is written.
-//! - Data: `YtSource::watch` once when the page opens (description, chapters, related cards, the
-//!   comment token) and `YtSource::comments` only after the user opens the comments, then at the
-//!   end of the list for the next page. A request runs on a thread of its own; its reply is
-//!   `poll`ed. A reply of an older request, or of a page that was left, is dropped.
+//!   the channel, the description box (chapters in it when it is open), the comments. Right
+//!   column: the recommended videos. Read only: 已訂閱 is a mark, there is no input field,
+//!   nothing is written.
+//! - Data: `YtSource::watch_full` once when the page opens and `YtSource::comments` when the
+//!   comments come near the view, at the end of the list for the next page, and once for another
+//!   sort order. A request runs on a thread of its own; its reply is `poll`ed. A reply of an
+//!   older request, or of a page that was left, is dropped.
 //! - The page owns what it loaded. Leaving the page (or opening another video) drops it all,
 //!   comments included.
 //! - Playing: the page only asks (`Watch::take_play`: video id and start second). The window
 //!   starts the player. The position that the chapters follow comes from `set_position`.
+//! - A #tag only leaves its search term (`Watch::take_search`) and a log line.
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
-use crate::youtube_catalog::{Chapter, Comment, PlaylistItem, PlaylistPos};
+use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// The text of the comment row when the video has no comment section.
+/// The mark of a channel that the account has subscribed to.
+pub const SUBSCRIBED: &str = "已訂閱";
+/// The text of the comment section when the video has no comment section.
 pub const NO_COMMENTS: &str = "沒有留言";
 /// The text of the related column when the answer has no video.
 pub const NO_RELATED: &str = "沒有推薦影片";
@@ -79,14 +85,25 @@ pub struct CommentsData {
 }
 
 /// An item that can have the keyboard focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Player,
-    /// 更多 / 收合 of the description.
-    More,
+    /// A #tag of the description box.
+    Tag(usize),
+    /// A timestamp of the description: its index in `WatchMeta::description`.
+    Time(usize),
+    /// A chapter card of the open description box.
     Chapter(usize),
-    /// The comment row.
+    /// 更多 / 收起 of the description box.
+    More,
+    /// The heading of the comments.
     Comments,
+    /// An entry of the sort menu of the comments.
+    Sort(usize),
+    /// A timestamp of a comment: the comment and the index in its `text_parts`.
+    CommentTime(usize, usize),
+    /// 更多 / 收起 of a comment.
+    CommentMore(usize),
     /// A recommended video.
     Related(usize),
 }
@@ -122,7 +139,7 @@ pub enum Out {
 }
 
 enum Reply {
-    Info { rev: u64, res: Res<WatchData> },
+    Info { rev: u64, res: Box<Res<(WatchData, WatchMeta)>> },
     Comments { rev: u64, first: bool, res: Res<CommentsData> },
 }
 
@@ -141,6 +158,8 @@ pub struct Watch {
     plist: Option<PlaylistPos>,
     pub info: Info,
     pub data: Option<WatchData>,
+    /// The texts of the web layout, from the same answer. Empty before it.
+    pub meta: WatchMeta,
     info_rev: u64,
     /// 更多 was pressed.
     pub desc_open: bool,
@@ -149,10 +168,15 @@ pub struct Watch {
     pub desc_shown: usize,
     /// The playing position in seconds, as the window told (`set_position`) or a chapter set it.
     pub pos: f64,
-    pub c_open: bool,
     pub c_state: CState,
     pub c_list: Vec<Comment>,
     c_next: Option<String>,
+    /// The sort order that was picked. None: the one of the answer.
+    c_sort: Option<usize>,
+    /// The comments and the next token of the other orders that were loaded: not asked again.
+    c_kept: HashMap<usize, (Vec<Comment>, Option<String>)>,
+    /// The long comments that are open.
+    c_full: HashSet<usize>,
     /// The next page is on its way.
     c_more: bool,
     /// The next page failed: asked for again with F5 only.
@@ -173,7 +197,7 @@ pub struct Watch {
     left_h: f32,
     right_h: f32,
     view: Vec2,
-    /// `↓` on the open comments: points to scroll the left column at the next draw.
+    /// `↓` in the comments: points to scroll the left column at the next draw.
     key_dy: f32,
     /// The page keys for the next draw, and whether the focus ring was shown (`page_key`).
     page_keys: Vec<(PageKey, bool)>,
@@ -181,6 +205,7 @@ pub struct Watch {
     places: Vec<(Item, f32, f32)>,
     reveal: bool,
     play: Option<(String, u32)>,
+    search: Option<String>,
     pub logs: Vec<String>,
     pub layout_line: Option<String>,
 }
@@ -190,6 +215,11 @@ pub struct Watch {
 pub fn resume_start(c: &YtCard) -> Option<u64> {
     let s = c.resume_secs?;
     (c.length_secs > 0 && s > 0 && s + 5 <= c.length_secs).then_some(s)
+}
+
+/// Second `s` is in a video of `length` seconds (0: not known).
+fn in_video(length: u64, s: u64) -> bool {
+    length == 0 || s <= length
 }
 
 impl Watch {
@@ -213,15 +243,18 @@ impl Watch {
             plist,
             info: Info::Loading,
             data: None,
+            meta: WatchMeta::default(),
             info_rev: 0,
             desc_open: false,
             desc_rows: 0,
             desc_shown: 0,
             pos: 0.0,
-            c_open: false,
             c_state: CState::Idle,
             c_list: Vec::new(),
             c_next: None,
+            c_sort: None,
+            c_kept: HashMap::new(),
+            c_full: HashSet::new(),
             c_more: false,
             c_more_failed: false,
             c_rev: 0,
@@ -239,6 +272,7 @@ impl Watch {
             places: Vec::new(),
             reveal: false,
             play: None,
+            search: None,
             logs: Vec::new(),
             layout_line: None,
         };
@@ -265,8 +299,8 @@ impl Watch {
         self.logs.push("youtube watch request".into());
         let (source, tx, wake, rev, id, list) = (self.source.clone(), self.tx.clone(), self.wake.clone(), self.info_rev, self.card.video_id.clone(), self.list.clone());
         self.run(move || {
-            let res = source.watch_in(&id, list.as_deref());
-            let _ = tx.send(Reply::Info { rev, res });
+            let res = source.watch_full(&id, list.as_deref());
+            let _ = tx.send(Reply::Info { rev, res: Box::new(res) });
             wake();
         });
     }
@@ -297,15 +331,18 @@ impl Watch {
             match r {
                 Reply::Info { rev, res } if rev == self.info_rev => {
                     changed = true;
-                    match res {
-                        Ok(d) => {
+                    match *res {
+                        Ok((d, mut meta)) => {
                             self.logs.push(format!("youtube watch reply chapters={} related={} comments={}", d.chapters.len(), d.related.len(), d.comments.is_some()));
                             if d.playlist.is_some() {
                                 self.plist = d.playlist.clone();
                             }
+                            if meta.description.is_empty() {
+                                meta.description = text_parts(&d.description);
+                            }
                             self.data = Some(d);
+                            self.meta = meta;
                             self.info = Info::Ready;
-                            self.ask_first_comments();
                         }
                         Err(e) => {
                             let f = Fail::of(&e);
@@ -343,28 +380,66 @@ impl Watch {
         changed
     }
 
-    /// The comments are open, nothing was asked for and the token is there: the first request.
-    fn ask_first_comments(&mut self) {
-        if !self.c_open || self.c_state != CState::Idle {
-            return;
+    /// The index of the shown sort order. None: no sort menu.
+    fn sort(&self) -> Option<usize> {
+        self.c_sort.or_else(|| self.meta.comment_sorts.iter().position(|s| s.selected))
+    }
+
+    /// The token of the first comment page of the shown order.
+    fn first_token(&self) -> Option<String> {
+        match self.c_sort {
+            Some(i) => self.meta.comment_sorts.get(i).map(|s| s.token.clone()),
+            None => self.data.as_ref()?.comments.clone(),
         }
-        if let Some(t) = self.data.as_ref().and_then(|d| d.comments.clone()) {
+    }
+
+    /// Nothing was asked for and the token is there: the first comment request.
+    fn ask_first_comments(&mut self) {
+        if self.c_state == CState::Idle
+            && let Some(t) = self.first_token()
+        {
             self.request_comments(t, true);
         }
     }
 
-    /// The comment row: open or close. The first opening asks for the first page; a later one
-    /// does not ask again (REQ-YT-069).
-    pub fn toggle_comments(&mut self) {
-        self.c_open = !self.c_open;
-        self.logs.push(format!("youtube comments {}", if self.c_open { "open" } else { "close" }));
-        self.ask_first_comments();
+    /// Sort order `i` was picked: its first page is asked for with its own token. An order that
+    /// was loaded before is shown again without a request (REQ-YT-069 (b)).
+    fn pick_sort(&mut self, i: usize) {
+        let old = self.sort();
+        if old == Some(i) || i >= self.meta.comment_sorts.len() {
+            return;
+        }
+        self.logs.push(format!("youtube comments sort={i}"));
+        let list = std::mem::take(&mut self.c_list);
+        if let Some(old) = old
+            && self.c_state == CState::Ready
+        {
+            self.c_kept.insert(old, (list, self.c_next.take()));
+        }
+        // A reply that is on its way belongs to the old order.
+        self.c_rev += 1;
+        (self.c_more, self.c_more_failed, self.c_next) = (false, false, None);
+        self.c_full.clear();
+        self.c_sort = Some(i);
+        self.c_state = CState::Idle;
+        if let Some((list, next)) = self.c_kept.remove(&i) {
+            (self.c_list, self.c_next, self.c_state) = (list, next, CState::Ready);
+        } else {
+            self.ask_first_comments();
+        }
     }
 
-    /// 更多 / 收合.
+    /// The description box has more to show: rows, or the chapters.
+    fn can_fold(&self) -> bool {
+        self.desc_rows > st::WATCH_DESC_ROWS || self.data.as_ref().is_some_and(|d| !d.chapters.is_empty())
+    }
+
+    /// 更多 / 收起.
     pub fn toggle_desc(&mut self) {
-        if self.desc_rows > st::WATCH_DESC_ROWS {
+        if self.can_fold() {
             self.desc_open = !self.desc_open;
+            // 收起 can be far down: 更多 comes into view. An opened box stays where it is read.
+            self.reveal = !self.desc_open;
         }
     }
 
@@ -382,12 +457,26 @@ impl Watch {
         Some(ch.iter().rposition(|c| c.start_secs as f64 <= self.pos).unwrap_or(0))
     }
 
-    /// A chapter was pressed: the position is its start, the player starts there.
+    /// A chapter was pressed: the player starts at its start.
     pub fn jump_chapter(&mut self, i: usize) {
-        let Some(c) = self.data.as_ref().and_then(|d| d.chapters.get(i)) else { return };
-        let s = c.start_secs;
-        self.pos = s as f64;
+        let Some(s) = self.data.as_ref().and_then(|d| d.chapters.get(i)).map(|c| c.start_secs) else { return };
         self.logs.push(format!("youtube chapter jump i={i} start={s}"));
+        self.play_from(s);
+    }
+
+    /// A timestamp was pressed (REQ-YT-068 (e)). After the end of the video: nothing.
+    fn jump_time(&mut self, part: Option<TextPart>) {
+        if let Some(TextPart::Time { secs, .. }) = part
+            && in_video(self.card.length_secs, secs)
+        {
+            self.logs.push(format!("youtube time jump start={secs}"));
+            self.play_from(secs);
+        }
+    }
+
+    /// The position is `s`, and the player has to start there.
+    fn play_from(&mut self, s: u64) {
+        self.pos = s as f64;
         self.play = Some((self.card.video_id.clone(), s.min(u64::from(u32::MAX)) as u32));
     }
 
@@ -455,12 +544,17 @@ impl Watch {
         self.play.take()
     }
 
+    /// The term of the #tag that was pressed, to search for, once (REQ-YT-068 (c)).
+    pub fn take_search(&mut self) -> Option<String> {
+        self.search.take()
+    }
+
     /// F5: the request that failed again.
     pub fn retry(&mut self) {
         if matches!(self.info, Info::Failed(_)) {
             self.request_info();
         } else if matches!(self.c_state, CState::Failed(_)) {
-            if let Some(t) = self.data.as_ref().and_then(|d| d.comments.clone()) {
+            if let Some(t) = self.first_token() {
                 self.c_list.clear();
                 self.request_comments(t, true);
             }
@@ -482,17 +576,19 @@ impl Watch {
         }
     }
 
-    /// The items of the left column in order.
-    pub fn left_items(&self) -> Vec<Item> {
-        let mut v = vec![Item::Player];
-        if self.desc_rows > st::WATCH_DESC_ROWS {
-            v.push(Item::More);
+    /// The items of the left column at the last draw, by line: the ones side by side together.
+    fn left_rows(&self) -> Vec<Vec<(Item, f32)>> {
+        let mut rows: Vec<Vec<(Item, f32)>> = Vec::new();
+        let mut mid = f32::NEG_INFINITY;
+        for (it, top, h) in self.places.iter().filter(|p| !matches!(p.0, Item::Related(_))) {
+            let m = top + h / 2.0;
+            match rows.last_mut() {
+                Some(r) if (m - mid).abs() < 2.0 => r.push((*it, *top)),
+                _ => rows.push(vec![(*it, *top)]),
+            }
+            mid = m;
         }
-        if let Some(d) = &self.data {
-            v.extend((0..d.chapters.len()).map(Item::Chapter));
-        }
-        v.push(Item::Comments);
-        v
+        rows
     }
 
     fn related_len(&self) -> usize {
@@ -532,21 +628,44 @@ impl Watch {
                 Key::Up => self.set_focus(Item::Related(i - 1)),
                 Key::Down if i + 1 < self.related_len() => self.set_focus(Item::Related(i + 1)),
                 Key::Left => {
-                    let back = if self.left_items().contains(&self.last_left) { self.last_left } else { Item::Player };
+                    let back = if self.places.iter().any(|p| p.0 == self.last_left) { self.last_left } else { Item::Player };
                     self.set_focus(back);
                 }
                 _ => {}
             },
             cur => {
-                let items = self.left_items();
-                let at = items.iter().position(|x| *x == cur).unwrap_or(0);
+                let rows = self.left_rows();
+                let (r, c) = rows.iter().enumerate().find_map(|(r, row)| Some((r, row.iter().position(|x| x.0 == cur)?))).unwrap_or((0, 0));
+                // The item of another line, in the same column when it has one.
+                let to = |row: &Vec<(Item, f32)>| row[c.min(row.len() - 1)];
+                let side = |c: usize| rows.get(r).and_then(|row| row.get(c)).map(|x| x.0);
                 match k {
-                    Key::Up if at == 0 => return Out::Bar,
-                    Key::Up => self.set_focus(items[at - 1]),
-                    Key::Down if at + 1 < items.len() => self.set_focus(items[at + 1]),
-                    // On the open comments row the page itself scrolls: the end asks for the next page.
-                    Key::Down if cur == Item::Comments && self.c_open => self.key_dy += st::WATCH_KEY_SCROLL,
-                    Key::Right if self.related_len() > 0 => self.set_focus(Item::Related(0)),
+                    Key::Up if r == 0 => return Out::Bar,
+                    Key::Up => self.set_focus(to(&rows[r - 1]).0),
+                    Key::Down => {
+                        let next = rows.get(r + 1).map(to);
+                        let reading = matches!(cur, Item::Comments | Item::Sort(_) | Item::CommentTime(..) | Item::CommentMore(_));
+                        let end = self.scroll.target(LEFT) + self.scroll.view(LEFT);
+                        match next {
+                            Some((it, top)) if !reading || top < end => self.set_focus(it),
+                            // In the comments the page itself scrolls up to the next item: the
+                            // comments between have none. The end asks for the next page.
+                            _ if reading => self.key_dy += st::WATCH_KEY_SCROLL,
+                            _ => {}
+                        }
+                    }
+                    Key::Left if c > 0 => {
+                        if let Some(it) = side(c - 1) {
+                            self.set_focus(it);
+                        }
+                    }
+                    Key::Right => {
+                        if let Some(it) = side(c + 1) {
+                            self.set_focus(it);
+                        } else if self.related_len() > 0 {
+                            self.set_focus(Item::Related(0));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -577,7 +696,25 @@ impl Watch {
             Item::Player => self.play_now(),
             Item::More => self.toggle_desc(),
             Item::Chapter(i) => self.jump_chapter(i),
-            Item::Comments => self.toggle_comments(),
+            Item::Tag(i) => {
+                if let Some(t) = self.meta.tags.get(i) {
+                    self.logs.push(format!("youtube tag search={}", t.query));
+                    self.search = Some(t.query.clone());
+                }
+            }
+            Item::Time(k) => self.jump_time(self.meta.description.get(k).cloned()),
+            Item::Comments => self.ask_first_comments(),
+            Item::Sort(i) => self.pick_sort(i),
+            Item::CommentTime(i, k) => {
+                let part = self.c_list.get(i).and_then(|c| text_parts(&c.text).into_iter().nth(k));
+                self.jump_time(part);
+            }
+            Item::CommentMore(i) => {
+                self.reveal = self.c_full.remove(&i);
+                if !self.reveal {
+                    self.c_full.insert(i);
+                }
+            }
             Item::Related(i) => {
                 if let Some(c) = self.data.as_ref().and_then(|d| d.related.get(i)) {
                     return Out::Open(c.clone());
@@ -609,20 +746,166 @@ impl Watch {
     }
 }
 
-/// A click in `r` (clipped to the column).
-fn clicked(ui: &egui::Ui, r: Rect, clip: Rect, salt: (&'static str, usize)) -> Option<egui::Response> {
-    let v = r.intersect(clip);
-    if !v.is_positive() {
-        return None;
-    }
-    Some(ui.interact(v, egui::Id::unique(("yt-watch", salt.0, salt.1)), Sense::click()))
+/// The bold family of the UI font when it is installed, else the regular one.
+fn bold(ctx: &egui::Context, size: f32) -> FontId {
+    let name = egui::FontFamily::Name(crate::subs_render::FAMILY_BOLD.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&name)) { FontId::new(size, name) } else { FontId::proportional(size) }
 }
 
-/// The height and row count of `text` wrapped at `width`.
-fn text_rows(ui: &egui::Ui, text: &str, size: f32, width: f32) -> usize {
-    let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), Color32::WHITE, width);
+/// Paint `text` as `paint_text` does, with `font`. Returns the height.
+fn paint_font(p: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> f32 {
+    let mut job = LayoutJob::simple(text.to_string(), font, color, width);
+    job.wrap.max_rows = rows;
     job.wrap.break_anywhere = true;
-    ui.fonts_mut(|f| f.layout_job(job)).rows.len()
+    let g = p.layout_job(job);
+    let h = g.size().y;
+    p.galley(pos, g, color);
+    h
+}
+
+/// The layout of a description or a comment. A timestamp that `live` accepts looks like a link.
+fn rich_job(parts: &[TextPart], width: f32, rows: usize, live: &dyn Fn(u64) -> bool) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = true;
+    let base = |color| TextFormat { line_height: Some(st::WATCH_TEXT_LINE_H), ..TextFormat::simple(FontId::proportional(st::WATCH_TEXT_FONT), color) };
+    for part in parts {
+        match part {
+            TextPart::Time { text, secs } if live(*secs) => {
+                let link = TextFormat { underline: Stroke::new(1.0, st::WATCH_LINK), ..base(st::WATCH_LINK) };
+                job.append(text, 0.0, link);
+            }
+            TextPart::Time { text, .. } | TextPart::Text(text) => job.append(text, 0.0, base(st::WATCH_TEXT)),
+        }
+    }
+    job
+}
+
+/// Where the live timestamps of `parts` are in `g`, one box for each row that has a part of it:
+/// the index in `parts` and the box from the corner of the galley.
+fn time_boxes(g: &egui::Galley, parts: &[TextPart], live: &dyn Fn(u64) -> bool) -> Vec<(usize, Rect)> {
+    // The characters of the galley are the ones of the parts; a row does not keep its `\n`.
+    let mut owner = parts.iter().enumerate().flat_map(|(i, part)| {
+        let (text, link) = match part {
+            TextPart::Text(t) => (t, false),
+            TextPart::Time { text, secs } => (text, live(*secs)),
+        };
+        text.chars().map(move |_| link.then_some(i))
+    });
+    let mut out: Vec<(usize, Rect)> = Vec::new();
+    for row in &g.rows {
+        let first = out.len();
+        for glyph in &row.row.glyphs {
+            let Some(i) = owner.next().flatten().filter(|_| glyph.chr != '…') else { continue };
+            let r = Rect::from_min_size(row.pos + Vec2::new(glyph.pos.x, 0.0), Vec2::new(glyph.advance_width, row.row.size.y));
+            match out[first..].last_mut() {
+                Some((k, all)) if *k == i => *all = all.union(r),
+                _ => out.push((i, r)),
+            }
+        }
+        if row.ends_with_newline {
+            owner.next();
+        }
+    }
+    out
+}
+
+/// One column while it is drawn: its items, for the clicks, the focus ring and the keys.
+struct Col<'a> {
+    ui: &'a egui::Ui,
+    p: egui::Painter,
+    clip: Rect,
+    /// The top of the content (above the view when the column is scrolled).
+    top: f32,
+    /// The item with the focus ring.
+    ring: Option<Item>,
+    places: Vec<(Item, f32, f32)>,
+    hits: Vec<Item>,
+}
+
+impl<'a> Col<'a> {
+    fn new(ui: &'a egui::Ui, clip: Rect, scroll: f32, ring: Option<Item>) -> Col<'a> {
+        Col { ui, p: ui.painter_at(clip), clip, top: clip.top() - scroll, ring, places: Vec::new(), hits: Vec::new() }
+    }
+
+    fn visible(&self, r: Rect) -> bool {
+        r.intersects(self.clip)
+    }
+
+    /// Item `it` takes the clicks in `r` (`n`: the number of its box). True: the pointer is on it.
+    fn press(&mut self, it: Item, n: usize, r: Rect) -> bool {
+        let v = r.intersect(self.clip);
+        if !v.is_positive() {
+            return false;
+        }
+        let resp = self.ui.interact(v, egui::Id::unique(("yt-watch", it, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            self.hits.push(it);
+        }
+        resp.hovered()
+    }
+
+    /// Item `it` is at `r`: a place for the keys, and the focus ring when it has it.
+    fn place(&mut self, it: Item, r: Rect, radius: f32) {
+        self.places.push((it, r.top() - self.top, r.height()));
+        if self.ring == Some(it) {
+            browse_home::focus_ring(&self.p, r, radius);
+        }
+    }
+
+    /// A text button at `pos` (更多, 收起). Returns the y under it.
+    fn text_button(&mut self, it: Item, pos: Pos2, label: &str) -> f32 {
+        let g = self.p.layout_no_wrap(label.to_string(), bold(self.ui.ctx(), st::WATCH_TEXT_FONT), Color32::WHITE);
+        let r = Rect::from_min_size(pos, g.size());
+        let hit = r.expand2(Vec2::new(8.0, 3.0));
+        if self.press(it, 0, hit) {
+            self.p.rect_filled(hit, 6.0, st::NAV_HOVER);
+        }
+        self.p.galley(pos, g, Color32::WHITE);
+        self.place(it, hit, 6.0);
+        r.bottom()
+    }
+
+    /// A text with timestamps at `pos`, at most `rows` rows. `item`: the item of a part. Returns
+    /// the height.
+    fn rich(&mut self, pos: Pos2, parts: &[TextPart], width: f32, rows: usize, live: &dyn Fn(u64) -> bool, item: &dyn Fn(usize) -> Item) -> f32 {
+        let g = self.p.layout_job(rich_job(parts, width, rows, live));
+        let h = g.size().y;
+        let mut last = None;
+        for (n, (i, r)) in time_boxes(&g, parts, live).into_iter().enumerate() {
+            let r = r.translate(pos.to_vec2());
+            if self.press(item(i), n, r) {
+                self.p.rect_filled(r, 3.0, st::NAV_HOVER);
+            }
+            // A timestamp on 2 rows is one item, at its first row.
+            if last != Some(i) {
+                self.place(item(i), r, 3.0);
+            }
+            last = Some(i);
+        }
+        self.p.galley(pos, g, st::WATCH_TEXT);
+        h
+    }
+
+    /// A round picture of diameter `d` at `pos`: grey while it loads.
+    fn avatar(&self, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>, pos: Pos2, d: f32, url: &str) {
+        let r = Rect::from_min_size(pos, Vec2::splat(d));
+        if !self.visible(r) {
+            return;
+        }
+        match tex(self.ui.ctx(), &format!("avatar {url}"), url) {
+            Some(t) => browse_home::rounded_image(&self.p, t, r, d / 2.0),
+            None => {
+                self.p.circle_filled(r.center(), d / 2.0, st::THUMB_BG);
+            }
+        }
+    }
+}
+
+/// The rows that `parts` take in `width`.
+fn rich_rows(ui: &egui::Ui, parts: &[TextPart], width: f32) -> usize {
+    ui.painter().layout_job(rich_job(parts, width, usize::MAX, &|_| true)).rows.len()
 }
 
 type Tex<'a> = &'a mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>;
@@ -634,18 +917,20 @@ impl Watch {
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(area);
         let mut out = Out::None;
-        let ring = self.keyed && !self.bar_focus;
 
+        // The same space at the sides as the home page and the top bar.
+        let side = browse_home::bar_pad(area.width());
         // The line with 返回.
-        let back = Rect::from_min_size(Pos2::new(area.left() + st::PAD, area.top()), Vec2::new(96.0, st::WATCH_BACK_H));
+        let back = Rect::from_min_size(Pos2::new(area.left() + side, area.top()), Vec2::new(96.0, st::WATCH_BACK_H));
         p.text(Pos2::new(back.left(), back.center().y), Align2::LEFT_CENTER, "‹ 返回", FontId::proportional(st::FONT_NAV - 2.0), st::NAV_TEXT);
-        if clicked(ui, back, area, ("back", 0)).is_some_and(|r| r.clicked()) {
+        if ui.interact(back, egui::Id::unique("yt-watch-back"), Sense::click()).clicked() {
             return Out::Close;
         }
-        let body = Rect::from_min_max(Pos2::new(area.left(), area.top() + st::WATCH_BACK_H), area.max);
-        let right_w = if area.width() - 2.0 * st::PAD - st::WATCH_RIGHT_W - st::WATCH_COL_GAP < 360.0 { st::WATCH_RIGHT_NARROW } else { st::WATCH_RIGHT_W };
-        let left = Rect::from_min_max(Pos2::new(area.left() + st::PAD, body.top()), Pos2::new((area.right() - st::PAD - right_w - st::WATCH_COL_GAP).max(area.left() + st::PAD + 120.0), body.bottom()));
-        let right = Rect::from_min_max(Pos2::new(left.right() + st::WATCH_COL_GAP, body.top()), Pos2::new(area.right() - st::PAD, body.bottom()));
+        let body = Rect::from_min_max(Pos2::new(area.left() + side, area.top() + st::WATCH_BACK_H), Pos2::new(area.right() - side, area.bottom()));
+        let wide = (area.width() * st::WATCH_RIGHT_FRAC).clamp(st::WATCH_RIGHT_W, st::WATCH_RIGHT_MAX_W);
+        let right_w = if body.width() - wide - st::WATCH_COL_GAP < 360.0 { st::WATCH_RIGHT_NARROW } else { wide };
+        let left = Rect::from_min_max(body.min, Pos2::new((body.right() - right_w - st::WATCH_COL_GAP).max(body.left() + 120.0), body.bottom()));
+        let right = Rect::from_min_max(Pos2::new(left.right() + st::WATCH_COL_GAP, body.top()), body.max);
 
         self.scroll.place(LEFT, left, self.left_h, now);
         self.scroll.place(RIGHT, right, self.right_h, now);
@@ -656,289 +941,70 @@ impl Watch {
         for (k, ring) in std::mem::take(&mut self.page_keys) {
             self.page_key(k, ring, &ctx, now);
         }
-        self.places.clear();
-        let (scroll, rscroll) = (self.scroll.pos(LEFT), self.scroll.pos(RIGHT));
-
-        let mut hits: Vec<Item> = Vec::new();
-        let mut focus_y = None;
-        let mut want_more = None;
+        let ring = (self.keyed && !self.bar_focus).then_some(self.focus);
 
         // ---- the left column ----
+        let scroll = self.scroll.pos(LEFT);
+        let mut col = Col::new(ui, left, scroll, ring);
+        let mut y = self.draw_video(&mut col, tex);
+        y = self.draw_box(&mut col, y, tex);
+        let comments_top = y - col.top;
+        y = self.draw_comments(&mut col, y, tex);
+        self.left_h = y - col.top + st::BOTTOM_PAD;
+        let Col { mut places, mut hits, .. } = col;
+
+        // The comments are asked for when they come near: in view, or the user scrolled and they
+        // are less than one view away (REQ-YT-069 (b)). Opening the page alone asks for nothing.
+        let view = left.height();
+        if comments_top < scroll + view || (scroll > 0.0 && comments_top < scroll + 2.0 * view) {
+            self.ask_first_comments();
+        }
+        if self.c_state == CState::Ready && !self.c_more && !self.c_more_failed && self.left_h > view + 1.0 && scroll + view + st::WATCH_COMMENT_MORE >= self.left_h
+            && let Some(t) = self.c_next.clone()
         {
-            let lp = ui.painter_at(left);
-            let top0 = left.top() - scroll;
-            let mut y = top0;
-            let rel = |y: f32| y - top0;
-            let font = |s: f32| FontId::proportional(s);
-
-            // The player box (16:9).
-            let ph = (left.width() * 9.0 / 16.0).round().min(st::WATCH_PLAYER_MAX_H).min((left.height() * st::WATCH_PLAYER_MAX_FRAC).round());
-            let pw = (ph * 16.0 / 9.0).round().min(left.width());
-            let player = Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new(pw, ph));
-            picture(&lp, player, tex(&ctx, &self.card.video_id, &self.card.thumbnail));
-            if self.card.length_secs > 0 {
-                badge(&lp, player, &length_text(self.card.length_secs));
-            }
-            if matches!(self.info, Info::Loading) {
-                // The page is still loading: the mark sits in the corner, the play button stays.
-                lp.text(Pos2::new(player.left() + 12.0, player.bottom() - 12.0), Align2::LEFT_BOTTOM, LOADING, font(st::WATCH_SMALL_FONT), Color32::WHITE);
-            }
-            let c = player.center();
-            lp.circle_filled(c, 34.0, st::BADGE_BG);
-            let tri = vec![Pos2::new(c.x - 11.0, c.y - 16.0), Pos2::new(c.x - 11.0, c.y + 16.0), Pos2::new(c.x + 19.0, c.y)];
-            lp.add(Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
-            if clicked(ui, player, left, ("player", 0)).is_some_and(|r| r.clicked()) {
-                hits.push(Item::Player);
-            }
-            self.places.push((Item::Player, rel(player.top()), player.height()));
-            if ring && self.focus == Item::Player {
-                browse_home::focus_ring(&lp, player, st::RADIUS);
-                focus_y = Some((rel(player.top()), rel(player.bottom())));
-            }
-            y += ph + 14.0;
-
-            // Title, channel, views and age.
-            y += paint_text(ui, &lp, Pos2::new(left.left(), y), &self.card.title, st::WATCH_TITLE_FONT, Color32::WHITE, left.width(), 2) + 6.0;
-            let mut x = left.left();
-            if !self.card.channel.is_empty() {
-                let r = lp.text(Pos2::new(x, y), Align2::LEFT_TOP, &self.card.channel, font(st::WATCH_CHANNEL_FONT), Color32::WHITE);
-                x = r.right() + 12.0;
-            }
-            if let Some(t) = stats_text(&self.card) {
-                lp.text(Pos2::new(x, y), Align2::LEFT_TOP, t, font(st::FONT_META), st::TEXT_DIM);
-            }
-            y += 24.0 + st::WATCH_SECTION_GAP;
-
-            // The description and the chapters.
-            let pad = st::WATCH_BOX_PAD;
-            let inner_w = (left.width() - 2.0 * pad).max(40.0);
-            let box_top = y;
-            let bg = lp.add(Shape::Noop);
-            let mut iy = y + pad;
-            let ix = left.left() + pad;
-            let mut has_box = true;
-            match self.info {
-                Info::Loading => {
-                    iy = skel_lines(ui, &lp, ix, iy, inner_w, 3) - skel::BAR_GAP;
-                }
-                Info::Failed(f) => {
-                    let (t, hint) = f.text();
-                    lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, t, font(st::WATCH_CHANNEL_FONT), Color32::WHITE);
-                    iy += 24.0;
-                    if !hint.is_empty() {
-                        lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, hint, font(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                        iy += 22.0;
-                    }
-                }
-                Info::Ready => {
-                    let (desc, chapters) = self.data.as_ref().map(|d| (d.description.clone(), d.chapters.clone())).unwrap_or_default();
-                    has_box = !desc.trim().is_empty() || !chapters.is_empty();
-                    if !desc.trim().is_empty() {
-                        let rows = text_rows(ui, &desc, st::WATCH_TEXT_FONT, inner_w);
-                        self.desc_rows = rows;
-                        let show = if rows > st::WATCH_DESC_ROWS && !self.desc_open { st::WATCH_DESC_ROWS } else { rows };
-                        self.desc_shown = show;
-                        iy += paint_text(ui, &lp, Pos2::new(ix, iy), &desc, st::WATCH_TEXT_FONT, Color32::from_gray(225), inner_w, show) + 8.0;
-                        if rows > st::WATCH_DESC_ROWS {
-                            let label = if self.desc_open { "收合" } else { "更多" };
-                            let r = lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, label, font(st::WATCH_TEXT_FONT), Color32::WHITE);
-                            let hit = r.expand2(Vec2::new(10.0, 4.0));
-                            if clicked(ui, hit, left, ("more", 0)).is_some_and(|r| r.clicked()) {
-                                hits.push(Item::More);
-                            }
-                            self.places.push((Item::More, rel(hit.top()), hit.height()));
-                            if ring && self.focus == Item::More {
-                                browse_home::focus_ring(&lp, hit, 6.0);
-                                focus_y = Some((rel(hit.top()), rel(hit.bottom())));
-                            }
-                            iy += 26.0;
-                        }
-                    } else {
-                        self.desc_rows = 0;
-                        self.desc_shown = 0;
-                    }
-                    if !chapters.is_empty() {
-                        if !desc.trim().is_empty() {
-                            iy += 10.0;
-                        }
-                        lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, "章節", font(st::WATCH_CHANNEL_FONT), Color32::WHITE);
-                        iy += 28.0;
-                        let cur = self.current_chapter();
-                        for (i, c) in chapters.iter().enumerate() {
-                            let r = Rect::from_min_size(Pos2::new(ix - 8.0, iy), Vec2::new(inner_w + 16.0, st::WATCH_CHAPTER_H));
-                            let on = cur == Some(i);
-                            if on {
-                                lp.rect_filled(r, 8.0, st::NAV_SELECTED);
-                            }
-                            let col = if on { Color32::WHITE } else { st::NAV_TEXT };
-                            lp.text(Pos2::new(ix, r.center().y), Align2::LEFT_CENTER, length_text(c.start_secs), font(st::FONT_META), col);
-                            paint_text(ui, &lp, Pos2::new(ix + st::WATCH_CHAPTER_TIME_W, r.center().y - 9.0), &c.title, st::WATCH_TEXT_FONT, col, inner_w - st::WATCH_CHAPTER_TIME_W, 1);
-                            if let Some(resp) = clicked(ui, r, left, ("chapter", i)) {
-                                if resp.hovered() && !on {
-                                    lp.rect_filled(r, 8.0, st::NAV_HOVER);
-                                    lp.text(Pos2::new(ix, r.center().y), Align2::LEFT_CENTER, length_text(c.start_secs), font(st::FONT_META), Color32::WHITE);
-                                }
-                                if resp.clicked() {
-                                    hits.push(Item::Chapter(i));
-                                }
-                            }
-                            self.places.push((Item::Chapter(i), rel(r.top()), r.height()));
-                            if ring && self.focus == Item::Chapter(i) {
-                                browse_home::focus_ring(&lp, r, 8.0);
-                                focus_y = Some((rel(r.top()), rel(r.bottom())));
-                            }
-                            iy += st::WATCH_CHAPTER_H;
-                        }
-                    }
-                }
-            }
-            if has_box {
-                iy += pad;
-                lp.set(bg, Shape::rect_filled(Rect::from_min_max(Pos2::new(left.left(), box_top), Pos2::new(left.right(), iy)), st::WATCH_BOX_RADIUS, st::WATCH_BOX_BG));
-                y = iy + st::WATCH_SECTION_GAP;
-            } else {
-                y = box_top;
-            }
-
-            // The comment row.
-            let row = Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new(left.width(), st::WATCH_COMMENTS_H));
-            lp.rect_filled(row, st::WATCH_BOX_RADIUS, st::WATCH_BOX_BG);
-            lp.text(Pos2::new(row.left() + pad, row.center().y), Align2::LEFT_CENTER, "留言", font(st::FONT_TITLE + 2.0), Color32::WHITE);
-            lp.text(Pos2::new(row.right() - pad, row.center().y), Align2::RIGHT_CENTER, if self.c_open { "收合" } else { "展開" }, font(st::FONT_META), st::TEXT_DIM);
-            if clicked(ui, row, left, ("comments", 0)).is_some_and(|r| r.clicked()) {
-                hits.push(Item::Comments);
-            }
-            self.places.push((Item::Comments, rel(row.top()), row.height()));
-            if ring && self.focus == Item::Comments {
-                browse_home::focus_ring(&lp, row, st::WATCH_BOX_RADIUS);
-                focus_y = Some((rel(row.top()), rel(row.bottom())));
-            }
-            y = row.bottom() + 14.0;
-            if self.c_open {
-                y = self.draw_comments(ui, &lp, left, y);
-            }
-            self.left_h = rel(y) + st::BOTTOM_PAD;
-            if self.c_open
-                && self.c_state == CState::Ready
-                && !self.c_more
-                && !self.c_more_failed
-                && self.left_h > left.height() + 1.0
-                && scroll + left.height() + st::WATCH_COMMENT_MORE >= self.left_h
-            {
-                want_more = self.c_next.clone();
-            }
+            self.request_comments(t, false);
         }
 
         // ---- the right column ----
-        {
-            let rp = ui.painter_at(right);
-            let top0 = right.top() - rscroll;
-            let mut y = top0;
-            rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, "推薦影片", FontId::proportional(st::FONT_TITLE + 2.0), Color32::WHITE);
-            y += 36.0;
-            match (&self.info, self.data.as_ref()) {
-                (Info::Loading, _) => {
-                    let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
-                    for i in 0..SKEL_RELATED {
-                        let top = y + i as f32 * step;
-                        if top + step < right.top() || top > right.bottom() {
-                            continue;
-                        }
-                        skel_box(ui, &rp, Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H)), st::WATCH_REL_RADIUS);
-                        let tx = right.left() + st::WATCH_REL_W + 12.0;
-                        skel_lines(ui, &rp, tx, top, (right.right() - tx).max(40.0), 3);
-                    }
-                    y += SKEL_RELATED as f32 * step;
-                }
-                (Info::Failed(f), _) => {
-                    let (t, hint) = f.text();
-                    rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, t, FontId::proportional(st::WATCH_TEXT_FONT), Color32::WHITE);
-                    y += 22.0;
-                    if !hint.is_empty() {
-                        rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, hint, FontId::proportional(st::FONT_META), st::TEXT_DIM);
-                        y += 22.0;
-                    }
-                }
-                (Info::Ready, Some(d)) if d.related.is_empty() => {
-                    rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, NO_RELATED, FontId::proportional(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                    y += 24.0;
-                }
-                (Info::Ready, Some(d)) => {
-                    let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
-                    for (i, c) in d.related.iter().enumerate() {
-                        let top = y + i as f32 * step;
-                        self.places.push((Item::Related(i), top - top0, st::WATCH_REL_H));
-                        if ring && self.focus == Item::Related(i) {
-                            // Also out of view: the reveal below brings it in.
-                            focus_y = Some((top - top0, top - top0 + st::WATCH_REL_H));
-                        }
-                        if top + step < right.top() || top > right.bottom() {
-                            continue;
-                        }
-                        let thumb = Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H));
-                        picture(&rp, thumb, tex(&ctx, &c.video_id, &c.thumbnail));
-                        if c.length_secs > 0 {
-                            badge(&rp, thumb, &length_text(c.length_secs));
-                        }
-                        let tx = thumb.right() + 12.0;
-                        let tw = (right.right() - tx).max(40.0);
-                        let mut ty = top;
-                        ty += paint_text(ui, &rp, Pos2::new(tx, ty), &c.title, st::WATCH_TEXT_FONT, Color32::WHITE, tw, 2).max(20.0) + 3.0;
-                        if !c.channel.is_empty() {
-                            paint_text(ui, &rp, Pos2::new(tx, ty), &c.channel, st::WATCH_SMALL_FONT, st::TEXT_DIM, tw, 1);
-                        }
-                        ty += 18.0;
-                        if let Some(t) = stats_text(c) {
-                            paint_text(ui, &rp, Pos2::new(tx, ty), &t, st::WATCH_SMALL_FONT, st::TEXT_DIM, tw, 1);
-                        }
-                        let hit = Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(right.width(), st::WATCH_REL_H));
-                        if let Some(resp) = clicked(ui, hit, right, ("related", i)) {
-                            if resp.hovered() {
-                                rp.rect_stroke(thumb, st::WATCH_REL_RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
-                            }
-                            if resp.clicked() {
-                                hits.push(Item::Related(i));
-                            }
-                        }
-                        if ring && self.focus == Item::Related(i) {
-                            browse_home::focus_ring(&rp, thumb, st::WATCH_REL_RADIUS);
-                        }
-                    }
-                    y += d.related.len() as f32 * step;
-                }
-                (Info::Ready, None) => {}
-            }
-            self.right_h = (y - top0) + st::BOTTOM_PAD;
-        }
+        let mut col = Col::new(ui, right, self.scroll.pos(RIGHT), ring);
+        let y = self.draw_related(&mut col, tex);
+        self.right_h = y - col.top + st::BOTTOM_PAD;
+        places.append(&mut col.places);
+        hits.append(&mut col.hits);
+        self.places = places;
 
-        // A key moved the focus: its item, laid out above, comes into view (REQ-YT-111).
+        // The focus moved, or its box did: the item, laid out above, comes into view (REQ-YT-111).
         if std::mem::take(&mut self.reveal)
-            && let Some((top, bottom)) = focus_y
+            && let Some((_, top, h)) = self.places.iter().find(|p| p.0 == self.focus).copied()
         {
-            self.scroll.reveal(if matches!(self.focus, Item::Related(_)) { RIGHT } else { LEFT }, top, bottom, now);
+            self.scroll.reveal(if matches!(self.focus, Item::Related(_)) { RIGHT } else { LEFT }, top, top + h, now);
         }
         self.scroll.end_frame(&ctx, now);
         if self.scroll.no_click() {
             hits.clear();
         }
         self.layout_line = Some(format!(
-            "[ui] layout youtube watch info={} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0}",
+            "[ui] layout youtube watch info={} pad={side:.0} left={:.0} right={:.0} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0}",
             match self.info {
                 Info::Loading => "loading",
                 Info::Ready => "ready",
                 Info::Failed(f) => f.name(),
             },
+            left.width(),
+            right.width(),
             self.desc_rows,
             self.desc_shown,
             self.data.as_ref().map_or(0, |d| d.chapters.len()),
-            if self.c_open { "open" } else { "closed" },
+            match self.c_state {
+                CState::Idle => "idle",
+                CState::Loading => "loading",
+                CState::Ready => "ready",
+                CState::Failed(f) => f.name(),
+            },
             self.c_list.len(),
             self.scroll.target(LEFT),
             self.scroll.target(RIGHT)
         ));
-        if let Some(t) = want_more {
-            self.request_comments(t, false);
-        }
         for it in hits {
             self.keyed = false;
             self.focus = it;
@@ -953,62 +1019,326 @@ impl Watch {
         out
     }
 
-    /// The comments under the comment row, from `y`. Returns the y under them.
-    fn draw_comments(&self, ui: &egui::Ui, lp: &egui::Painter, left: Rect, mut y: f32) -> f32 {
-        let dim = |p: &egui::Painter, y: f32, t: &str| {
-            p.text(Pos2::new(left.left() + 4.0, y), Align2::LEFT_TOP, t, FontId::proportional(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-        };
-        let no_section = self.data.as_ref().is_some_and(|d| d.comments.is_none());
-        match self.c_state {
-            CState::Idle if no_section => {
-                dim(lp, y, NO_COMMENTS);
-                return y + 28.0;
+    /// The player box, the title and the channel line. Returns the y under them.
+    fn draw_video(&self, col: &mut Col, tex: Tex) -> f32 {
+        let (ctx, left) = (col.ui.ctx().clone(), col.clip);
+        let small = FontId::proportional(st::WATCH_SMALL_FONT);
+        let mut y = col.top;
+
+        // The player box (16:9), as wide as the column when the height allows it.
+        let ph = (left.width() * 9.0 / 16.0).round().min((left.height() * st::WATCH_PLAYER_MAX_FRAC).round());
+        let player = Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new((ph * 16.0 / 9.0).round().min(left.width()), ph));
+        picture(&col.p, player, tex(&ctx, &self.card.video_id, &self.card.thumbnail));
+        if self.card.length_secs > 0 {
+            badge(&col.p, player, &length_text(self.card.length_secs));
+        }
+        if matches!(self.info, Info::Loading) {
+            // The page is still loading: the mark sits in the corner, the play button stays.
+            col.p.text(Pos2::new(player.left() + 12.0, player.bottom() - 12.0), Align2::LEFT_BOTTOM, LOADING, small.clone(), Color32::WHITE);
+        }
+        let c = player.center();
+        col.p.circle_filled(c, 34.0, st::BADGE_BG);
+        let tri = vec![Pos2::new(c.x - 11.0, c.y - 16.0), Pos2::new(c.x - 11.0, c.y + 16.0), Pos2::new(c.x + 19.0, c.y)];
+        col.p.add(Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+        col.press(Item::Player, 0, player);
+        col.place(Item::Player, player, st::RADIUS);
+        y += ph + 14.0;
+
+        y += paint_font(&col.p, Pos2::new(left.left(), y), &self.card.title, bold(&ctx, st::WATCH_TITLE_FONT), Color32::WHITE, left.width(), 2) + 10.0;
+
+        // The channel: picture, name, subscribers under the name, the 已訂閱 mark (REQ-YT-066 (f),
+        // (g)). The mark is a text, not a button.
+        let row_h = st::WATCH_AVATAR;
+        let mut x = left.left();
+        if let Some(url) = &self.meta.channel_avatar {
+            col.avatar(tex, Pos2::new(x, y), row_h, url);
+            x += row_h + 12.0;
+        }
+        let name = col.p.layout_no_wrap(self.card.channel.clone(), bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE);
+        let subs = col.p.layout_no_wrap(self.meta.subscribers.clone().unwrap_or_default(), small.clone(), st::TEXT_DIM);
+        let subs_h = if self.meta.subscribers.is_some() { subs.size().y + 1.0 } else { 0.0 };
+        let top = y + (row_h - name.size().y - subs_h) / 2.0;
+        let (name_h, end) = (name.size().y, x + name.size().x.max(subs.size().x));
+        col.p.galley(Pos2::new(x, top), name, Color32::WHITE);
+        col.p.galley(Pos2::new(x, top + name_h + 1.0), subs, st::TEXT_DIM);
+        if self.meta.subscribed {
+            let g = col.p.layout_no_wrap(SUBSCRIBED.to_string(), small, st::NAV_TEXT);
+            let r = Rect::from_min_size(Pos2::new(end + 20.0, y + (row_h - g.size().y) / 2.0), g.size());
+            col.p.rect_stroke(r.expand2(Vec2::new(10.0, 4.0)), 6.0, Stroke::new(1.0, st::CHIP_HOVER), StrokeKind::Inside);
+            col.p.galley(r.min, g, st::NAV_TEXT);
+        }
+        y + row_h + st::WATCH_SECTION_GAP
+    }
+
+    /// The description box from `y`: views, date and #tags, the text, the chapter cards, 更多 or
+    /// 收起 (REQ-YT-067, 068). Returns the y under it.
+    fn draw_box(&mut self, col: &mut Col, y: f32, tex: Tex) -> f32 {
+        let left = col.clip;
+        let pad = st::WATCH_BOX_PAD;
+        let (ix, w) = (left.left() + pad, (left.width() - 2.0 * pad).max(40.0));
+        let bg = col.p.add(Shape::Noop);
+        let start = y + pad;
+        let mut iy = start;
+        match self.info {
+            Info::Loading => iy = skel_lines(col.ui, &col.p, ix, iy, w, 3) - skel::BAR_GAP,
+            Info::Failed(f) => {
+                let (t, hint) = f.text();
+                iy += paint_font(&col.p, Pos2::new(ix, iy), t, FontId::proportional(st::WATCH_CHANNEL_FONT), Color32::WHITE, w, 2) + 4.0;
+                if !hint.is_empty() {
+                    iy += paint_font(&col.p, Pos2::new(ix, iy), hint, FontId::proportional(st::WATCH_TEXT_FONT), st::TEXT_DIM, w, 2);
+                }
             }
-            CState::Idle | CState::Loading => {
-                // Idle with the page data not here yet: the first request is on its way.
-                if !matches!(self.info, Info::Failed(_)) {
-                    for _ in 0..SKEL_COMMENTS {
-                        y = skel_lines(ui, lp, left.left() + 4.0, y, left.width() - 8.0, 3);
-                        y += st::WATCH_COMMENT_GAP - skel::BAR_GAP;
-                    }
+            Info::Ready => {
+                iy = self.draw_facts(col, Pos2::new(ix, iy), w);
+                let parts = &self.meta.description;
+                let empty = parts.iter().all(|p| matches!(p, TextPart::Text(t) if t.trim().is_empty()));
+                self.desc_rows = if empty { 0 } else { rich_rows(col.ui, parts, w) };
+                self.desc_shown = if self.desc_open { self.desc_rows } else { self.desc_rows.min(st::WATCH_DESC_ROWS) };
+                if !empty {
+                    let length = self.card.length_secs;
+                    iy += col.rich(Pos2::new(ix, iy), parts, w, self.desc_shown, &|s| in_video(length, s), &Item::Time) + 8.0;
+                }
+                if self.desc_open {
+                    iy = self.draw_chapters(col, Pos2::new(ix, iy), w, tex);
+                }
+                if self.can_fold() {
+                    iy = col.text_button(Item::More, Pos2::new(ix, iy), if self.desc_open { "收起" } else { "更多" });
+                }
+            }
+        }
+        if iy <= start {
+            // Nothing to show: no box.
+            return y;
+        }
+        let end = iy + pad;
+        col.p.set(bg, Shape::rect_filled(Rect::from_min_max(Pos2::new(left.left(), y), Pos2::new(left.right(), end)), st::WATCH_BOX_RADIUS, st::WATCH_BOX_BG));
+        end + st::WATCH_SECTION_GAP
+    }
+
+    /// The first line of the box: the views, the full date, the #tags. A piece that does not fit
+    /// goes to the next line. Returns the y under it.
+    fn draw_facts(&self, col: &mut Col, pos: Pos2, w: f32) -> f32 {
+        let font = bold(col.ui.ctx(), st::WATCH_TEXT_FONT);
+        // The card has the views and the age when the answer does not.
+        let views = self.meta.views.as_ref().or(self.card.views.as_ref());
+        let date = self.meta.date.as_ref().or(self.meta.relative_date.as_ref()).or(self.card.published.as_ref());
+        let facts = [views, date].into_iter().flatten().map(|t| (t, None));
+        let tags = self.meta.tags.iter().enumerate().map(|(i, t)| (&t.text, Some(Item::Tag(i))));
+        let (mut at, mut under) = (pos, pos.y);
+        for (text, item) in facts.chain(tags) {
+            let color = if item.is_some() { st::WATCH_LINK } else { Color32::WHITE };
+            let mut job = LayoutJob::simple_singleline(text.clone(), font.clone(), color);
+            if item.is_some() {
+                job.sections[0].format.underline = Stroke::new(1.0, color);
+            }
+            let g = col.p.layout_job(job);
+            if at.x > pos.x && at.x + g.size().x > pos.x + w {
+                at = Pos2::new(pos.x, under);
+            }
+            let r = Rect::from_min_size(at, g.size());
+            if let Some(it) = item {
+                if col.press(it, 0, r.expand(3.0)) {
+                    col.p.rect_filled(r.expand2(Vec2::new(4.0, 1.0)), 4.0, st::NAV_HOVER);
+                }
+                col.place(it, r.expand2(Vec2::new(4.0, 1.0)), 4.0);
+            }
+            col.p.galley(at, g, color);
+            at.x = r.right() + 12.0;
+            under = r.bottom() + 6.0;
+        }
+        under
+    }
+
+    /// The 章節 block of the open box: one card for each chapter. Returns the y under it.
+    fn draw_chapters(&self, col: &mut Col, pos: Pos2, w: f32, tex: Tex) -> f32 {
+        let Some(chapters) = self.data.as_ref().map(|d| &d.chapters).filter(|c| !c.is_empty()) else { return pos.y };
+        let ctx = col.ui.ctx().clone();
+        let mut y = pos.y + 8.0;
+        y += paint_font(&col.p, Pos2::new(pos.x, y), "章節", bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE, w, 1) + 10.0;
+        let (gap, inset) = (st::WATCH_CHAPTER_GAP, st::WATCH_CHAPTER_PAD);
+        let cols = ((w + gap) / (st::WATCH_CHAPTER_MIN_W + gap)).floor().max(1.0);
+        let cw = (w - gap * (cols - 1.0)) / cols;
+        // No picture in the answer: the cards have only the time and the title.
+        let pic_h = if chapters.iter().any(|c| c.thumbnail.is_some()) { ((cw - 2.0 * inset) * 9.0 / 16.0).round() } else { 0.0 };
+        let ch = inset + pic_h + st::WATCH_CHAPTER_TEXT_H;
+        let cur = self.current_chapter();
+        for (i, c) in chapters.iter().enumerate() {
+            let at = Vec2::new((i % cols as usize) as f32 * (cw + gap), (i / cols as usize) as f32 * (ch + gap));
+            let r = Rect::from_min_size(Pos2::new(pos.x, y) + at, Vec2::new(cw, ch));
+            // The background goes under the picture and the texts, also on hover.
+            let hover = col.press(Item::Chapter(i), 0, r);
+            let bg = if cur == Some(i) { st::NAV_SELECTED } else if hover { st::CHIP_HOVER } else { st::CHIP_BG };
+            col.p.rect_filled(r, st::WATCH_REL_RADIUS, bg);
+            if pic_h > 0.0 && col.visible(r) {
+                let pic = Rect::from_min_size(r.min + Vec2::splat(inset), Vec2::new(cw - 2.0 * inset, pic_h));
+                picture(&col.p, pic, c.thumbnail.as_ref().and_then(|t| tex(&ctx, &format!("{} chapter {}", self.card.video_id, c.start_secs), t)));
+            }
+            let (tx, tw) = (r.left() + inset + 2.0, cw - 2.0 * inset - 4.0);
+            let mut ty = r.top() + inset + pic_h + 6.0;
+            ty += paint_font(&col.p, Pos2::new(tx, ty), &length_text(c.start_secs), FontId::proportional(st::WATCH_SMALL_FONT), st::NAV_TEXT, tw, 1) + 2.0;
+            paint_font(&col.p, Pos2::new(tx, ty), &c.title, FontId::proportional(st::FONT_META), Color32::WHITE, tw, 2);
+            col.place(Item::Chapter(i), r, st::WATCH_REL_RADIUS);
+        }
+        y + chapters.len().div_ceil(cols as usize) as f32 * (ch + gap) + 4.0
+    }
+
+    /// The comment section from `y` (REQ-YT-069). Returns the y under it.
+    fn draw_comments(&self, col: &mut Col, mut y: f32, tex: Tex) -> f32 {
+        let (left, ctx) = (col.clip, col.ui.ctx().clone());
+        let (x, w) = (left.left(), left.width());
+        let font = FontId::proportional(st::WATCH_TEXT_FONT);
+        let line = |p: &egui::Painter, y: f32, t: &str, color: Color32| y + paint_font(p, Pos2::new(x, y), t, font.clone(), color, w, 2) + 8.0;
+
+        // The heading with the sort menu.
+        let head = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, st::WATCH_COMMENTS_H));
+        let title = self.meta.comment_count.as_ref().map_or_else(|| "留言".to_string(), |n| format!("{n} 則留言"));
+        let t = col.p.text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, title, bold(&ctx, st::FONT_TITLE + 2.0), Color32::WHITE);
+        col.place(Item::Comments, Rect::from_center_size(Pos2::new(t.center().x, head.center().y), Vec2::new(t.width() + 12.0, st::WATCH_SORT_H)), 6.0);
+        let mut sx = t.right() + 24.0;
+        for (i, s) in self.meta.comment_sorts.iter().enumerate() {
+            let on = self.sort() == Some(i);
+            let g = col.p.layout_no_wrap(s.title.clone(), FontId::proportional(st::FONT_META), Color32::PLACEHOLDER);
+            let r = Rect::from_min_size(Pos2::new(sx, head.center().y - st::WATCH_SORT_H / 2.0), Vec2::new(g.size().x + 2.0 * st::CHIP_PAD_X, st::WATCH_SORT_H));
+            let hover = col.press(Item::Sort(i), 0, r);
+            let (bg, fg) = if on { (st::CHIP_SELECTED, st::CHIP_SELECTED_TEXT) } else { (if hover { st::CHIP_HOVER } else { st::CHIP_BG }, Color32::WHITE) };
+            col.p.rect_filled(r, st::WATCH_REL_RADIUS, bg);
+            col.p.galley(r.center() - g.size() / 2.0, g, fg);
+            col.place(Item::Sort(i), r, st::WATCH_REL_RADIUS);
+            sx = r.right() + 8.0;
+        }
+        y = head.bottom() + 12.0;
+
+        match self.c_state {
+            CState::Idle if self.data.as_ref().is_some_and(|d| d.comments.is_none()) => return line(&col.p, y, NO_COMMENTS, st::TEXT_DIM),
+            // Not asked for yet. No moving skeleton: the page would never rest.
+            CState::Idle => return y,
+            CState::Loading => {
+                for _ in 0..SKEL_COMMENTS {
+                    y = skel_lines(col.ui, &col.p, x, y, w, 3) + st::WATCH_COMMENT_GAP - skel::BAR_GAP;
                 }
                 return y;
             }
             CState::Failed(f) => {
                 let (t, hint) = f.text();
-                lp.text(Pos2::new(left.left() + 4.0, y), Align2::LEFT_TOP, t, FontId::proportional(st::WATCH_TEXT_FONT), Color32::WHITE);
-                y += 22.0;
-                if !hint.is_empty() {
-                    dim(lp, y, hint);
-                    y += 22.0;
-                }
-                return y;
+                y = line(&col.p, y, t, Color32::WHITE);
+                return if hint.is_empty() { y } else { line(&col.p, y, hint, st::TEXT_DIM) };
             }
+            CState::Ready if self.c_list.is_empty() => return line(&col.p, y, NO_COMMENTS, st::TEXT_DIM),
             CState::Ready => {}
         }
-        if self.c_list.is_empty() {
-            dim(lp, y, NO_COMMENTS);
-            return y + 28.0;
-        }
-        for c in &self.c_list {
-            let r = lp.text(Pos2::new(left.left() + 4.0, y), Align2::LEFT_TOP, &c.author, FontId::proportional(st::FONT_META), Color32::WHITE);
-            if !c.published.is_empty() {
-                lp.text(Pos2::new(r.right() + 10.0, y), Align2::LEFT_TOP, &c.published, FontId::proportional(st::FONT_META), st::TEXT_DIM);
-            }
-            y += 22.0;
-            y += paint_text(ui, lp, Pos2::new(left.left() + 4.0, y), &c.text, st::WATCH_TEXT_FONT, Color32::from_gray(225), left.width() - 8.0, usize::MAX) + 4.0;
-            if !c.likes.is_empty() {
-                lp.text(Pos2::new(left.left() + 4.0, y), Align2::LEFT_TOP, format!("讚 {}", c.likes), FontId::proportional(st::WATCH_SMALL_FONT), st::TEXT_DIM);
-                y += 18.0;
-            }
-            y += st::WATCH_COMMENT_GAP;
+        for (i, c) in self.c_list.iter().enumerate() {
+            y = self.draw_comment(col, y, i, c, tex) + st::WATCH_COMMENT_GAP;
         }
         if self.c_more {
-            dim(lp, y, LOADING);
-            y += 28.0;
+            y = line(&col.p, y, LOADING, st::TEXT_DIM);
         } else if self.c_more_failed {
-            dim(lp, y, MORE_FAILED);
-            y += 28.0;
+            y = line(&col.p, y, MORE_FAILED, st::TEXT_DIM);
+        }
+        y
+    }
+
+    /// Comment `i` from `y`. Returns the y under it.
+    fn draw_comment(&self, col: &mut Col, mut y: f32, i: usize, c: &Comment, tex: Tex) -> f32 {
+        let (left, top) = (col.clip, y);
+        let meta = FontId::proportional(st::FONT_META);
+        let small = FontId::proportional(st::WATCH_SMALL_FONT);
+        let mut x = left.left();
+        let mut least = y;
+        if let Some(url) = &c.avatar {
+            col.avatar(tex, Pos2::new(x, y), st::WATCH_COMMENT_AVATAR, url);
+            x += st::WATCH_COMMENT_AVATAR + 12.0;
+            least = top + st::WATCH_COMMENT_AVATAR;
+        }
+        let w = (left.right() - x).max(40.0);
+        if let Some(t) = &c.pinned {
+            y += paint_font(&col.p, Pos2::new(x, y), t, small.clone(), st::TEXT_DIM, w, 1) + 3.0;
+        }
+        // The channel of the video has its name on a label.
+        let inset = if c.by_channel { 8.0 } else { 0.0 };
+        let name = col.p.layout_no_wrap(c.author.clone(), meta.clone(), Color32::WHITE);
+        let r = Rect::from_min_size(Pos2::new(x + inset, y), name.size());
+        if c.by_channel {
+            col.p.rect_filled(r.expand2(Vec2::new(inset, 1.0)), 9.0, st::CHIP_HOVER);
+        }
+        col.p.galley(r.min, name, Color32::WHITE);
+        col.p.text(Pos2::new(r.right() + inset + 10.0, y), Align2::LEFT_TOP, &c.published, meta, st::TEXT_DIM);
+        y = r.bottom() + 5.0;
+
+        let parts = text_parts(&c.text);
+        let rows = rich_rows(col.ui, &parts, w);
+        let (long, open) = (rows > st::WATCH_COMMENT_ROWS, self.c_full.contains(&i));
+        let length = self.card.length_secs;
+        y += col.rich(Pos2::new(x, y), &parts, w, if long && !open { st::WATCH_COMMENT_ROWS } else { rows }, &|s| in_video(length, s), &|k| Item::CommentTime(i, k)) + 4.0;
+        if long {
+            y = col.text_button(Item::CommentMore(i), Pos2::new(x, y), if open { "收起" } else { "更多" }) + 4.0;
+        }
+        if !c.likes.is_empty() {
+            y += paint_font(&col.p, Pos2::new(x, y), &format!("讚 {}", c.likes), small, st::TEXT_DIM, w, 1);
+        }
+        y.max(least)
+    }
+
+    /// The recommended videos. Returns the y under them.
+    fn draw_related(&self, col: &mut Col, tex: Tex) -> f32 {
+        let (right, ctx) = (col.clip, col.ui.ctx().clone());
+        let (x, w) = (right.left(), right.width());
+        let text = FontId::proportional(st::WATCH_TEXT_FONT);
+        let small = FontId::proportional(st::WATCH_SMALL_FONT);
+        // The picture grows with the column.
+        let k = (w / st::WATCH_RIGHT_W).max(1.0);
+        let pic = Vec2::new(st::WATCH_REL_W * k, st::WATCH_REL_H * k);
+        let step = pic.y + st::WATCH_REL_GAP;
+        let (tx, tw) = (x + pic.x + 12.0, (w - pic.x - 12.0).max(40.0));
+        let mut y = col.top;
+        col.p.text(Pos2::new(x, y), Align2::LEFT_TOP, "推薦影片", bold(&ctx, st::FONT_TITLE + 2.0), Color32::WHITE);
+        y += 36.0;
+        match (&self.info, self.data.as_ref()) {
+            (Info::Loading, _) => {
+                for i in 0..SKEL_RELATED {
+                    let r = Rect::from_min_size(Pos2::new(x, y + i as f32 * step), pic);
+                    if col.visible(r) {
+                        skel_box(col.ui, &col.p, r, st::WATCH_REL_RADIUS);
+                        skel_lines(col.ui, &col.p, tx, r.top(), tw, 3);
+                    }
+                }
+                y += SKEL_RELATED as f32 * step;
+            }
+            (Info::Failed(f), _) => {
+                let (t, hint) = f.text();
+                y += paint_font(&col.p, Pos2::new(x, y), t, text, Color32::WHITE, w, 2) + 4.0;
+                y += paint_font(&col.p, Pos2::new(x, y), hint, small, st::TEXT_DIM, w, 2);
+            }
+            (Info::Ready, Some(d)) if d.related.is_empty() => {
+                y += paint_font(&col.p, Pos2::new(x, y), NO_RELATED, text, st::TEXT_DIM, w, 1);
+            }
+            (Info::Ready, Some(d)) => {
+                for (i, c) in d.related.iter().enumerate() {
+                    let thumb = Rect::from_min_size(Pos2::new(x, y + i as f32 * step), pic);
+                    // Also out of view: a key can move the focus to it.
+                    col.place(Item::Related(i), thumb, st::WATCH_REL_RADIUS);
+                    if !col.visible(thumb) {
+                        continue;
+                    }
+                    picture(&col.p, thumb, tex(&ctx, &c.video_id, &c.thumbnail));
+                    if c.length_secs > 0 {
+                        badge(&col.p, thumb, &length_text(c.length_secs));
+                    }
+                    let mut ty = thumb.top();
+                    ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), Color32::WHITE, tw, 2).max(20.0) + 3.0;
+                    if !c.channel.is_empty() {
+                        paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), st::TEXT_DIM, tw, 1);
+                    }
+                    ty += 18.0;
+                    if let Some(t) = stats_text(c) {
+                        paint_font(&col.p, Pos2::new(tx, ty), &t, small.clone(), st::TEXT_DIM, tw, 1);
+                    }
+                    if col.press(Item::Related(i), 0, Rect::from_min_size(thumb.min, Vec2::new(w, pic.y))) {
+                        col.p.rect_stroke(thumb, st::WATCH_REL_RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
+                    }
+                }
+                y += d.related.len() as f32 * step;
+            }
+            (Info::Ready, None) => {}
         }
         y
     }
@@ -1217,7 +1547,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        w.toggle_comments();
+        w.activate(Item::Comments);
         assert_eq!(w.c_state, CState::Loading);
         // The reply is held: no "載入中…" text and no comment, only the bars.
         let t = settle(&mut w);
@@ -1245,10 +1575,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_has_the_six_areas_and_no_subscribe_or_playlist_button() {
+    fn layout_has_the_areas_and_no_subscribe_or_playlist_button() {
         let (mut w, _) = open("vid-001", None);
         let t = settle(&mut w);
-        for want in ["標題 vid-001", "頻道甲", "章節", "留言", "推薦影片"] {
+        for want in ["標題 vid-001", "頻道甲", "更多", "留言", "推薦影片"] {
             assert!(has(&t, want), "{want} in {t:?}");
         }
         assert!(t.iter().any(|x| x.starts_with("說明第 1 行")), "the description");
@@ -1257,7 +1587,8 @@ mod tests {
         for no in ["訂閱", "加入清單", "加入播放清單"] {
             assert!(!t.iter().any(|x| x.contains(no)), "no {no}");
         }
-        // No input field: no text edit in the frame, and the comment row only toggles.
+        // No chapter list, no input field.
+        assert!(!has(&t, "章節") && !has(&t, "準備材料"));
         assert!(!t.iter().any(|x| x.contains("留言…") || x.contains("新增留言")));
     }
 
@@ -1294,6 +1625,8 @@ mod tests {
         let (mut w, _) = open("vid-001", None);
         let ch = w.data.as_ref().unwrap().chapters.clone();
         assert_eq!(ch.iter().map(|c| (c.start_secs, c.title.as_str())).collect::<Vec<_>>(), [(0, "開場"), (130, "準備材料"), (420, "開始動手"), (1260, "完成與心得")]);
+        settle(&mut w);
+        w.activate(Item::More);
         let t = settle(&mut w);
         assert_eq!(chapter_texts(&t), ["開場", "準備材料", "開始動手", "完成與心得"]);
         assert!(has(&t, "2:10") && has(&t, "21:00"), "the start times: {t:?}");
@@ -1342,7 +1675,7 @@ mod tests {
         let t = settle(&mut w);
         assert!(!has(&t, "章節"));
         assert_eq!(w.current_chapter(), None);
-        assert!(w.left_items().iter().all(|i| !matches!(i, Item::Chapter(_))));
+        assert!(!w.places.iter().any(|p| matches!(p.0, Item::Chapter(_))));
     }
 
     #[test]
@@ -1350,12 +1683,13 @@ mod tests {
         let (mut w, _) = open("vid-001", None);
         let t = settle(&mut w);
         assert_eq!((w.desc_rows, w.desc_shown), (10, 3));
-        assert!(has(&t, "更多") && !has(&t, "收合"));
-        assert!(w.left_items().contains(&Item::More));
+        assert!(has(&t, "更多") && !has(&t, "收起"));
+        assert!(w.places.iter().any(|p| p.0 == Item::More));
         w.activate(Item::More);
         let t = settle(&mut w);
         assert_eq!((w.desc_rows, w.desc_shown), (10, 10));
-        assert!(has(&t, "收合") && !has(&t, "更多"));
+        assert_eq!(w.scroll_at(LEFT).1, 0.0, "the text stays where it is read");
+        assert!(has(&t, "收起") && !has(&t, "更多"));
         w.activate(Item::More);
         settle(&mut w);
         assert_eq!(w.desc_shown, 3);
@@ -1367,7 +1701,7 @@ mod tests {
         let t = settle(&mut w);
         assert_eq!((w.desc_rows, w.desc_shown), (2, 2));
         assert!(!has(&t, "更多"));
-        assert!(!w.left_items().contains(&Item::More));
+        assert!(!w.places.iter().any(|p| p.0 == Item::More));
         // The key does nothing.
         w.activate(Item::More);
         assert!(!w.desc_open);
@@ -1383,32 +1717,6 @@ mod tests {
         // A click or `Enter` on the description sends no request and returns nothing to open.
         assert_eq!(w.activate(Item::More), Out::None);
         assert_eq!(spy.calls().len(), before);
-    }
-
-    #[test]
-    fn comments_are_asked_for_when_opened_once() {
-        let (mut w, spy) = open("vid-001", None);
-        let t = settle(&mut w);
-        assert!(has(&t, "留言") && has(&t, "展開"));
-        assert_eq!(w.c_requests, 0, "closed: no request");
-        assert_eq!(spy.calls(), ["watch:vid-001"]);
-        // Open: one request with the token of the answer.
-        w.activate(Item::Comments);
-        assert_eq!(spy.calls(), ["watch:vid-001", "comments:c1"]);
-        w.poll();
-        assert_eq!(w.c_state, CState::Ready);
-        assert_eq!(w.c_list.len(), 8);
-        let t = settle(&mut w);
-        assert!(has(&t, "@觀眾01") && has(&t, "收合"));
-        // Close and open again: the same comments, no request.
-        w.activate(Item::Comments);
-        assert!(!w.c_open);
-        let t = settle(&mut w);
-        assert!(!has(&t, "@觀眾01"));
-        w.activate(Item::Comments);
-        assert_eq!(w.c_requests, 1);
-        assert_eq!(spy.calls().iter().filter(|c| c.starts_with("comments:")).count(), 1);
-        assert_eq!(w.c_list.len(), 8);
     }
 
     #[test]
@@ -1440,6 +1748,7 @@ mod tests {
     #[test]
     fn no_comment_token_means_no_request() {
         let (mut w, spy) = open("vid-002", None);
+        w.scroll.jump_end(LEFT);
         w.activate(Item::Comments);
         let t = settle(&mut w);
         assert!(has(&t, NO_COMMENTS));
@@ -1454,6 +1763,7 @@ mod tests {
         y.enter();
         y.poll();
         y.activate(0);
+        y.poll();
         y.watch.as_mut().unwrap().activate(Item::Comments);
         y.poll();
         assert_eq!(y.watch.as_ref().unwrap().c_list.len(), 8);
@@ -1462,7 +1772,7 @@ mod tests {
         // The same video again: nothing is kept, the comments are asked for again when opened.
         y.activate(0);
         let w = y.watch.as_ref().unwrap();
-        assert!(w.c_list.is_empty() && !w.c_open && w.c_requests == 0);
+        assert!(w.c_list.is_empty() && w.c_requests == 0);
         // Leaving the tab drops the page too.
         y.leave();
         assert!(y.watch.is_none());
@@ -1553,7 +1863,7 @@ mod tests {
         let (mut w, _) = open("vid-001", None);
         settle(&mut w);
         assert_eq!(w.focus, Item::Player);
-        for want in [Item::More, Item::Chapter(0), Item::Chapter(1), Item::Chapter(2), Item::Chapter(3), Item::Comments] {
+        for want in [Item::More, Item::Comments] {
             assert_eq!(w.key(Key::Down), Out::None);
             assert_eq!(w.focus, want);
         }
@@ -1576,5 +1886,395 @@ mod tests {
         assert_eq!(rel.len(), 20);
         assert_eq!(rel[0].video_id, "vid-020");
         assert!(rel.iter().any(|c| c.views.is_some()) && rel.iter().any(|c| c.views.is_none()));
+    }
+
+    // ---- Y-WATCH-WEB-LAYOUT ----
+
+    fn some(t: &str) -> Option<String> {
+        Some(t.to_string())
+    }
+
+    fn a_comment(author: &str, text: &str) -> Comment {
+        Comment { author: author.into(), text: text.into(), published: "20 小時前".into(), likes: String::new(), avatar: None, by_channel: false, pinned: None }
+    }
+
+    /// A video of 160 s with every text of the web layout; the calls it got.
+    struct Web {
+        data: WatchData,
+        meta: WatchMeta,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Web {
+        fn new() -> Web {
+            let chapter = |title: &str, start_secs| Chapter { title: title.into(), start_secs, thumbnail: None };
+            let tag = |t: &str| crate::youtube_catalog::Tag { text: t.into(), query: t.into() };
+            let sort = |title: &str, token: &str, selected| crate::youtube_catalog::CommentSort { title: title.into(), token: token.into(), selected };
+            let description = format!("第 1 行 00:39 開始\n第 2 行 02:24 說明\n第 3 行 09:59 太晚{}", (4..=10).map(|n| format!("\n第 {n} 行")).collect::<String>());
+            Web {
+                data: WatchData { description, chapters: vec![chapter("開場", 0), chapter("中段", 40), chapter("結尾", 100)], related: vec![card("rel-a"), card("rel-b")], comments: some("top"), playlist: None },
+                meta: WatchMeta {
+                    views: some("觀看次數：1,397次"),
+                    date: some("2026年12月25日"),
+                    relative_date: some("22 小時前"),
+                    tags: vec![tag("#JavaScript"), tag("#Bun")],
+                    description: Vec::new(),
+                    channel_avatar: some("https://x.test/a.png"),
+                    subscribers: some("105位訂閱者"),
+                    subscribed: true,
+                    comment_count: some("5288"),
+                    comment_sorts: vec![sort("熱門", "top-menu", true), sort("最新", "new", false)],
+                },
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn open(self) -> (Watch, Arc<Web>) {
+            let web = Arc::new(self);
+            let mut w = Watch::open(web.clone(), Arc::new(|| {}), false, YtCard { length_secs: 160, ..card("web") });
+            w.poll();
+            (w, web)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl YtSource for Web {
+        fn home(&self) -> Res<Page> {
+            Err(Error::Network)
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            Err(Error::Network)
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            Err(Error::Network)
+        }
+        fn playlist(&self, _: &str) -> Res<Page> {
+            Err(Error::Network)
+        }
+        fn search(&self, _: &str) -> Res<Page> {
+            Err(Error::Network)
+        }
+        fn more(&self, _: &Continuation) -> Res<Page> {
+            Err(Error::Network)
+        }
+        fn watch_full(&self, id: &str, _: Option<&str>) -> Res<(WatchData, WatchMeta)> {
+            self.calls.lock().unwrap().push(format!("watch:{id}"));
+            Ok((self.data.clone(), self.meta.clone()))
+        }
+        fn comments(&self, token: &str) -> Res<CommentsData> {
+            self.calls.lock().unwrap().push(format!("comments:{token}"));
+            let owner = Comment { by_channel: true, pinned: some("已由「@頻道甲」設為置頂"), ..a_comment("@頻道甲", "00:39 甲\n01:46 乙\n03:24 丙\n02:00 丁") };
+            let list = if token == "new" { vec![a_comment("@新", "最新的")] } else { vec![owner, a_comment("@觀眾", "短留言")] };
+            Ok(CommentsData { comments: list, next: None })
+        }
+    }
+
+    /// One frame of `w` in 1280 x `height` with `events`: every text with its place and its font.
+    fn frame(ctx: &egui::Context, w: &mut Watch, height: f32, events: Vec<egui::Event>) -> Vec<(String, Rect, FontId)> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height));
+        let mut full = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            w.scroll_input(ui.ctx(), Instant::now(), true, None);
+            w.draw(ui, screen, Instant::now(), &mut |_, _, _| None);
+        });
+        full.textures_delta.clear();
+        full.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) if !t.galley.text().is_empty() => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()), t.galley.job.sections[0].format.font_id.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn find<'a>(t: &'a [(String, Rect, FontId)], text: &str) -> &'a (String, Rect, FontId) {
+        t.iter().find(|x| x.0.starts_with(text)).unwrap_or_else(|| panic!("no {text} in {t:?}"))
+    }
+
+    /// A click at `at`: the pointer comes, the button goes down and up.
+    fn click(ctx: &egui::Context, w: &mut Watch, height: f32, at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(ctx, w, height, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, w, height, vec![button(true)]);
+        frame(ctx, w, height, vec![button(false)]);
+    }
+
+    /// A window high enough for the whole page.
+    const TALL: f32 = 2400.0;
+
+    #[test]
+    fn two_columns_in_the_order_of_the_web_with_the_side_space_of_the_home() {
+        // REQ-YT-066 (1), (3), (4).
+        let (mut w, _) = Web::new().open();
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let any = fonts.families[&egui::FontFamily::Proportional].clone();
+        let strong = egui::FontFamily::Name(crate::subs_render::FAMILY_BOLD.into());
+        fonts.families.insert(strong.clone(), any);
+        ctx.set_fonts(fonts);
+        frame(&ctx, &mut w, TALL, vec![]);
+        w.poll();
+        let t = frame(&ctx, &mut w, TALL, vec![]);
+        let left = ["標題 web", "頻道甲", "105位訂閱者", "觀看次數：1,397次", "第 1 行", "更多", "5288 則留言", "已由「@頻道甲」", "@觀眾"];
+        let tops: Vec<f32> = left.iter().map(|x| find(&t, x).1.top()).collect();
+        assert!(tops.windows(2).all(|p| p[0] < p[1]), "{tops:?}");
+        let side = browse_home::bar_pad(1280.0);
+        assert_eq!(side, 48.0);
+        assert_eq!(find(&t, "標題 web").1.left(), side);
+        let rel = find(&t, "推薦影片").1.left();
+        assert!(left.iter().all(|x| find(&t, x).1.right() < rel));
+        assert_eq!(rel, 1280.0 - side - st::WATCH_RIGHT_W);
+        // Title: larger than the text and bold; the related titles are bold too.
+        let (title, text) = (&find(&t, "標題 web").2, &find(&t, "第 1 行").2);
+        assert!(title.size > text.size && title.family == strong && text.family != strong);
+        assert_eq!(find(&t, "標題 rel-a").2.family, strong);
+        // Right column: the picture is left of its text, one row after the other, no gap.
+        let (a, b) = (find(&t, "標題 rel-a").1, find(&t, "標題 rel-b").1);
+        assert!(a.left() > rel + st::WATCH_REL_W);
+        assert_eq!(b.top() - a.top(), st::WATCH_REL_H + st::WATCH_REL_GAP);
+        for no in ["喜歡", "分享", "存到", "加入", "回覆", "章節"] {
+            assert!(!t.iter().any(|x| x.0.contains(no)), "no {no}");
+        }
+    }
+
+    #[test]
+    fn subscribed_is_a_mark_and_the_channel_line_needs_no_more_than_the_name() {
+        // REQ-YT-066 (5), (7).
+        let (mut w, web) = Web::new().open();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, 720.0, vec![]);
+        let t = frame(&ctx, &mut w, 720.0, vec![]);
+        click(&ctx, &mut w, 720.0, find(&t, SUBSCRIBED).1.center());
+        assert_eq!(web.calls(), ["watch:web"]);
+        assert!(w.take_play().is_none() && w.take_search().is_none());
+        assert!(!w.places.iter().any(|p| p.0 != Item::Player && p.1 < find(&t, SUBSCRIBED).1.bottom() - st::WATCH_BACK_H && !matches!(p.0, Item::Related(_))), "no item in the channel line");
+
+        let mut plain = Web::new();
+        plain.meta = WatchMeta::default();
+        let (mut w, web) = plain.open();
+        let t = settle(&mut w);
+        assert!(has(&t, "頻道甲") && !has(&t, SUBSCRIBED) && !t.iter().any(|x| x.contains("訂閱")));
+        // No menu, no count: only the heading. The card has the views and the age.
+        assert!(has(&t, "留言") && !has(&t, "熱門") && has(&t, "3 萬次觀看") && has(&t, "2 天前"));
+        assert_eq!(web.calls(), ["watch:web"]);
+    }
+
+    #[test]
+    fn chapter_cards_only_in_the_open_box() {
+        // REQ-YT-067 (3), (4).
+        let (mut w, _) = Web::new().open();
+        let t = settle(&mut w);
+        assert!(!has(&t, "章節") && !has(&t, "中段"));
+        w.activate(Item::More);
+        let t = settle(&mut w);
+        assert!(has(&t, "章節"));
+        assert_eq!(t.iter().filter(|x| ["0:00", "0:40", "1:40"].contains(&x.as_str())).count(), 3, "{t:?}");
+        w.activate(Item::Chapter(2));
+        assert_eq!(w.take_play(), Some(("web".into(), 100)));
+        // A short text with chapters can be opened too: the cards are only there.
+        let mut short = Web::new();
+        short.data.description = "一行".into();
+        let (mut w, _) = short.open();
+        assert!(has(&settle(&mut w), "更多"));
+        w.activate(Item::More);
+        assert!(has(&settle(&mut w), "中段"));
+    }
+
+    #[test]
+    fn the_hovered_chapter_has_its_background_under_its_texts() {
+        // Acceptance 8 of #980.
+        let (mut w, _) = Web::new().open();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, TALL, vec![]);
+        w.activate(Item::More);
+        frame(&ctx, &mut w, TALL, vec![]);
+        let t = frame(&ctx, &mut w, TALL, vec![]);
+        let at = find(&t, "中段").1.center();
+        frame(&ctx, &mut w, TALL, vec![egui::Event::PointerMoved(at)]);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, TALL));
+        let mut full = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            w.draw(ui, screen, Instant::now(), &mut |_, _, _| None);
+        });
+        full.textures_delta.clear();
+        let shapes: Vec<&Shape> = full.shapes.iter().map(|c| &c.shape).collect();
+        let bg = shapes.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == st::CHIP_HOVER && r.rect.contains(at))).expect("the hover background");
+        for text in ["0:40", "中段"] {
+            let i = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == text)).unwrap();
+            assert!(i > bg, "{text} is painted over the background");
+        }
+        assert!(!shapes[bg + 1..].iter().any(|s| matches!(s, Shape::Rect(r) if r.fill.a() > 0 && r.rect.contains(at))), "nothing covers them");
+    }
+
+    #[test]
+    fn the_first_line_has_views_date_and_tags_and_a_tag_leaves_its_term() {
+        // REQ-YT-068 (3), (4).
+        let (mut w, web) = Web::new().open();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, 720.0, vec![]);
+        let t = frame(&ctx, &mut w, 720.0, vec![]);
+        let line: Vec<Rect> = ["觀看次數：1,397次", "2026年12月25日", "#JavaScript", "#Bun"].iter().map(|x| find(&t, x).1).collect();
+        assert!(line.windows(2).all(|p| p[0].right() < p[1].left() && p[0].top() == p[1].top()), "{line:?}");
+        click(&ctx, &mut w, 720.0, line[3].center());
+        assert_eq!(w.take_search(), some("#Bun"));
+        assert_eq!(w.take_search(), None, "once");
+        assert!(w.logs.iter().any(|l| l == "youtube tag search=#Bun"));
+        assert_eq!(web.calls(), ["watch:web"]);
+    }
+
+    #[test]
+    fn timestamps_of_the_description_start_the_play() {
+        // REQ-YT-068 (5), (6).
+        let (mut w, _) = Web::new().open();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, 720.0, vec![]);
+        frame(&ctx, &mut w, 720.0, vec![]);
+        // The page has 2 links; 09:59 is after the end (160 s) and is plain text.
+        let links: Vec<Item> = w.places.iter().map(|p| p.0).filter(|i| matches!(i, Item::Time(_))).collect();
+        assert_eq!(links, [Item::Time(1), Item::Time(3)]);
+        w.activate(Item::Time(3));
+        assert_eq!(w.take_play(), Some(("web".into(), 144)));
+        w.activate(Item::Time(5));
+        assert_eq!((w.take_play(), w.pos), (None, 144.0), "after the end");
+        w.activate(Item::Time(0));
+        assert_eq!(w.take_play(), None, "a text part");
+        // A click on the first one: its box is where its characters are.
+        let (_, top, h) = *w.places.iter().find(|p| p.0 == Item::Time(1)).unwrap();
+        let t = frame(&ctx, &mut w, 720.0, vec![]);
+        let g = find(&t, "第 1 行").1;
+        let before = ctx.fonts_mut(|f| f.layout_no_wrap("第 1 行 ".into(), FontId::proportional(st::WATCH_TEXT_FONT), Color32::WHITE)).size().x;
+        let y = st::WATCH_BACK_H + top + h / 2.0;
+        click(&ctx, &mut w, 720.0, Pos2::new(g.left() + before - 8.0, y));
+        assert_eq!(w.take_play(), None, "left of it");
+        click(&ctx, &mut w, 720.0, Pos2::new(g.left() + before + 8.0, y));
+        assert_eq!(w.take_play(), Some(("web".into(), 39)));
+    }
+
+    #[test]
+    fn a_timestamp_on_2_rows_and_after_a_line_break_keeps_its_characters() {
+        let ctx = egui::Context::default();
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let parts = text_parts("甲\n\n乙 1:02:03\n0:39");
+            for width in [400.0, 40.0] {
+                let g = ui.painter().layout_job(rich_job(&parts, width, usize::MAX, &|_| true));
+                let boxes = time_boxes(&g, &parts, &|_| true);
+                let wide = |i: usize| boxes.iter().filter(|b| b.0 == i).map(|b| b.1.width()).sum::<f32>();
+                let want = |t: &str| ui.painter().layout_no_wrap(t.into(), FontId::proportional(st::WATCH_TEXT_FONT), Color32::WHITE).size().x;
+                assert!((wide(1) - want("1:02:03")).abs() < 2.0 && (wide(3) - want("0:39")).abs() < 2.0, "{width}: {boxes:?}");
+                assert_eq!(boxes.iter().filter(|b| b.0 == 1).count() > 1, width < 100.0, "{width}: {boxes:?}");
+            }
+        });
+        full.textures_delta.clear();
+    }
+
+    #[test]
+    fn comments_have_the_label_the_pinned_mark_and_timestamps() {
+        // REQ-YT-069 (4), (5), (6).
+        let (mut w, _) = Web::new().open();
+        w.activate(Item::Comments);
+        w.poll();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, TALL, vec![]);
+        let t = frame(&ctx, &mut w, TALL, vec![]);
+        assert!(t.iter().any(|x| x.0 == "5288 則留言") && t.iter().any(|x| x.0 == "20 小時前"));
+        assert_eq!(t.iter().filter(|x| x.0.contains("置頂")).count(), 1);
+        // 4 rows: 3 are shown, with 更多.
+        assert!(w.places.iter().any(|p| p.0 == Item::CommentMore(0)) && !w.places.iter().any(|p| p.0 == Item::CommentMore(1)));
+        w.activate(Item::CommentMore(0));
+        frame(&ctx, &mut w, TALL, vec![]);
+        // 03:24 is after the end of the video.
+        let links: Vec<Item> = w.places.iter().map(|p| p.0).filter(|i| matches!(i, Item::CommentTime(..))).collect();
+        assert_eq!(links, [Item::CommentTime(0, 0), Item::CommentTime(0, 2), Item::CommentTime(0, 6)]);
+        w.activate(Item::CommentTime(0, 2));
+        assert_eq!(w.take_play(), Some(("web".into(), 106)));
+        // The label: only the name of the channel has a background.
+        let labels = |name: &str, w: &mut Watch| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, TALL));
+            let mut full = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                w.draw(ui, screen, Instant::now(), &mut |_, _, _| None);
+            });
+            full.textures_delta.clear();
+            let at = full.shapes.iter().find_map(|c| if let Shape::Text(t) = &c.shape { (t.galley.text() == name).then(|| t.pos + t.galley.size() / 2.0) } else { None }).unwrap();
+            full.shapes.iter().filter(|c| matches!(&c.shape, Shape::Rect(r) if r.fill == st::CHIP_HOVER && r.rect.contains(at))).count()
+        };
+        assert_eq!((labels("@頻道甲", &mut w), labels("@觀眾", &mut w)), (1, 0));
+    }
+
+    #[test]
+    fn another_sort_order_asks_once_with_its_token() {
+        // REQ-YT-069 (c): the order of the answer is the first; an order that was loaded is kept.
+        let (mut w, web) = Web::new().open();
+        w.activate(Item::Comments);
+        w.poll();
+        assert_eq!((w.sort(), w.c_list.len()), (Some(0), 2));
+        w.activate(Item::Sort(0));
+        w.activate(Item::Sort(1));
+        assert_eq!(w.c_state, CState::Loading);
+        w.poll();
+        assert_eq!((w.sort(), w.c_list.len(), w.c_list[0].author.as_str()), (Some(1), 1, "@新"));
+        w.activate(Item::Sort(0));
+        assert_eq!((w.c_state, w.c_list.len()), (CState::Ready, 2));
+        w.activate(Item::Sort(1));
+        assert_eq!((w.c_state, w.c_list.len()), (CState::Ready, 1));
+        assert_eq!(web.calls(), ["watch:web", "comments:top", "comments:new"]);
+        // A reply of the order that was left is dropped.
+        let (mut w, _) = Web::new().open();
+        w.activate(Item::Comments);
+        w.activate(Item::Sort(1));
+        w.poll();
+        assert_eq!((w.c_list.len(), w.c_list[0].author.as_str()), (1, "@新"));
+    }
+
+    #[test]
+    fn keys_go_along_a_line_and_from_line_to_line() {
+        let (mut w, _) = Web::new().open();
+        settle(&mut w);
+        let go = |w: &mut Watch, k, want| {
+            w.key(k);
+            assert_eq!(w.focus, want);
+        };
+        go(&mut w, Key::Down, Item::Tag(0));
+        go(&mut w, Key::Right, Item::Tag(1));
+        go(&mut w, Key::Right, Item::Related(0));
+        go(&mut w, Key::Left, Item::Tag(1));
+        go(&mut w, Key::Left, Item::Tag(0));
+        go(&mut w, Key::Down, Item::Time(1));
+        go(&mut w, Key::Down, Item::Time(3));
+        go(&mut w, Key::Down, Item::More);
+        w.key(Key::Enter);
+        settle(&mut w);
+        go(&mut w, Key::Up, Item::Chapter(0));
+        go(&mut w, Key::Right, Item::Chapter(1));
+        go(&mut w, Key::Down, Item::More);
+        go(&mut w, Key::Down, Item::Comments);
+        go(&mut w, Key::Right, Item::Sort(0));
+        go(&mut w, Key::Right, Item::Sort(1));
+    }
+
+    #[test]
+    fn the_comments_load_when_the_user_scrolls_near_them() {
+        // REQ-YT-069 (1), (2): out of view at the start: no request; near after a scroll: one.
+        let (mut w, spy) = open("vid-001", None);
+        for _ in 0..3 {
+            draw(&mut w, 1280.0, 600.0);
+        }
+        assert_eq!(spy.calls(), ["watch:vid-001"]);
+        w.scroll.jump_end(LEFT);
+        draw(&mut w, 1280.0, 600.0);
+        w.poll();
+        assert_eq!(w.c_list.len(), 8);
+        // Up and back: the same comments.
+        for up in [true, false, true, false] {
+            let now = Instant::now();
+            w.scroll.key_to(LEFT, if up { 0.0 } else { 300.0 }, now);
+            draw(&mut w, 1280.0, 600.0);
+        }
+        assert_eq!(spy.calls().iter().filter(|c| *c == "comments:c1").count(), 1);
+        // In view without a scroll (a high window): asked for at once.
+        let (mut w, spy) = open("vid-001", None);
+        draw(&mut w, 1280.0, TALL);
+        assert_eq!(spy.calls(), ["watch:vid-001", "comments:c1"]);
+        w.poll();
     }
 }

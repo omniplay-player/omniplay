@@ -161,3 +161,48 @@ triage，2026-12-27。來源：pm 在 #1036 的留言、`docs/qa/APPLETV-PLAY.md
 
 - 第 2 步的修正先等第 7.5 節第 1 點的 log。log 確認是音訊時，修正在 `src/mp4.rs` 與 `src/engine.rs`（讀 `seig`，用每個樣本的 key id），不在選畫質。
 - OBS8 照常做，加第 7.5 節第 2 點的 2 項。影片的 key 也可能有問題，只是這次還沒檢查到。
+
+## 8. 第 2 步（DEF-ATV-PLAYLIST-KID）的檢查（2026-12-27 補充）
+
+依據：lead `lead-1036-step2.md`、`docs/qa/DEF-ATV-KEY-DIAG2.md`、`docs/qa/APPLETV-OBS8.md`、main `1ad9bf36` 的 `src/engine.rs`。
+
+### 8.1 結論
+
+- 沒有找到反證。lead 的判斷和 log 相符。
+- 另有 1 個支持的證據（第 8.2 節），與 3 個實作時要注意的地方（第 8.3～8.5 節）。
+
+### 8.2 支持的證據：2 軌的 `tenc` 相同，實際的 key 不同
+
+- OBS8 第 3 節：網頁版載入的 init segment 中，2 個有 `tenc`，2 個的預設 key id 都是 `374708ff`。
+- 網頁版的 license 只有 2 把：影片的 `faf3a7ee`、音訊的 `25861513`。
+- 2 軌的 `tenc` 相同，實際的 key 不同。所以 `tenc` 的預設 key id 不是實際的 key，只是共用的值。[推論]
+- 這也表示規則要照軌別：每一軌用自己播放清單的 `EXT-X-KEY`，不能從 license 任選 1 把。lead 的做法第 2 點已經照這一軌的 `Segment::keys` 決定，符合這一點。
+- Chrome 的 CDM 用媒體裡的 key id 解密。網頁版能播，表示它的播放器在交給 CDM 前換掉了 key id。這和 lead 提到的 hls.js 做法相符。[推論]
+
+### 8.3 第 1 個 init segment 也要套用
+
+- `key_licensed` 只在同一軌換 init segment 時檢查。位置是 main `1ad9bf36` 的 `src/engine.rs`：
+  - 影片：3651 行，條件是 `self.info.is_some() && t == self.track`。
+  - 音訊：4127 行，條件是 `self.logged == Some(track) && moov != self.moov`。
+- 送給 CDM 的 key id 在別處決定：影片在 `cdm_sample`（4023 行），用 `vi.crypto` 的 `kid`。音訊在 4102 行，用 `tc.kid`。
+- 這部片的第 1 個 init segment 沒有加密，所以這次不會碰到。從加密分段開始的片子，第 1 個 init segment 也要用同一條規則。
+- 建議：在讀 moov 的地方決定 1 次「實際的 key id」，跟著那份 moov 存起來。`key_licensed`、`cdm_sample` 與音訊的 `Sample` 都用它。這樣只有 1 個地方做判斷。
+- 測試加 1 項：第 1 個 init segment 就是加密的，`tenc` 不在 license，播放清單的 key 在：用播放清單的 key id。
+
+### 8.4 `Segment::keys` 要送到 CDM 的執行緒
+
+- CDM 的執行緒收到的是 `Msg::Init(g, moov, track, seq)`。訊息裡沒有那個分段的 `EXT-X-KEY`。
+- 實作時要把那組 key（或它的 Widevine key id）和 init segment 一起送過去。分段的 key 在下載端才知道。
+- 審查時要確認：用的是這個分段的 key，不是播放清單第 1 組的 key。11 個 init segment 的 key 雖然現在都相同（DIAG：每軌只有 1 把 Widevine key），程式不要假設這一點。
+
+### 8.5 音訊用錯 key 時可能不會停止
+
+- lead 的界線寫「解密失敗時停止」。影片用 `DecryptAndDecodeFrame`，用錯 key 時會解碼失敗，`decode_errors` 會增加。
+- 音訊用 `Decrypt` 再交給 libav。`Decrypt` 不檢查解出來的內容，用錯 key 也會成功。AAC 解碼器大多會回錯誤（`src/audio.rs` 85、89 行，`aac send_packet`、`receive_frame`），但不保證每次都會。
+- 第 2 點的條件（PSSH 剛好 1 個 key id，而且 license 有發）已經讓用錯 key 的機會很小。
+- 建議驗收加 1 項：qa 記下過了 8 s 之後的 `[audio] stats` 3 行（音量不是 0），並確認 log 沒有 `aac send_packet` 與 `aac receive_frame`。這是本機保留的聲音檢查。
+
+### 8.6 不用改的部分
+
+- `scheme`、`crypt`、`skip`、IV 照 `tenc`：DIAG2 的 `stsd` 只有 1 個 `enca`，沒有 `seig`，`tenc` 的其他欄位沒有理由懷疑。
+- license 的請求不用改：網頁版也是每軌 1 次、每次 1 把 key（OBS8 第 3 節），和 omniplay 相同。

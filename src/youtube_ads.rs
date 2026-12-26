@@ -166,17 +166,33 @@ impl Placements {
 fn plain_name(v: Option<&Value>) -> &str {
     match v.and_then(Value::as_str) {
         None => "-",
-        Some(s) => plain(s),
+        Some(s) if (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => s,
+        Some(_) => "?",
     }
 }
 
-/// `s`, or `?` when it is not a plain name.
-fn plain(s: &str) -> &str {
-    if (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        s
-    } else {
-        "?"
-    }
+/// A key for the log, or `?` when it is not a known structure name (decision 244): a key can be an
+/// id, and an id can look like a plain name.
+fn known_key(k: &str) -> &str {
+    const ENDS: [&str; 5] = ["Renderer", "Endpoint", "Command", "ViewModel", "Metadata"];
+    const NAMES: [&str; 14] = [
+        "videoId",
+        "externalVideoId",
+        "playerVars",
+        "content",
+        "contents",
+        "items",
+        "layout",
+        "renderingContent",
+        "fulfillmentContent",
+        "fulfilledLayout",
+        "adSlotMetadata",
+        "commandMetadata",
+        "onTap",
+        "innertubeCommand",
+    ];
+    let letters = (3..=48).contains(&k.len()) && k.starts_with(|c: char| c.is_ascii_lowercase()) && k.bytes().all(|b| b.is_ascii_alphabetic());
+    if letters && (ENDS.iter().any(|e| k.ends_with(e)) || NAMES.contains(&k)) { k } else { "?" }
 }
 
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -213,8 +229,11 @@ fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str
     }
 }
 
+/// An item of a list in a path of keys.
+const LIST: &str = "[i]";
+
 /// The path (key names) of each key at any depth that names a video: `playerVars`, or a video id
-/// (`videoId`, `externalVideoId`, `video_id`). `at` is the path of `v`.
+/// (`videoId`, `externalVideoId`, `video_id`). `at` is the path of `v`; a list is [`LIST`].
 fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'a str>>) {
     match v {
         Value::Object(m) => m.iter().for_each(|(k, x)| {
@@ -225,7 +244,11 @@ fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'
             video_key_paths(x, at, out);
             at.pop();
         }),
-        Value::Array(a) => a.iter().for_each(|x| video_key_paths(x, at, out)),
+        Value::Array(a) => {
+            at.push(LIST);
+            a.iter().for_each(|x| video_key_paths(x, at, out));
+            at.pop();
+        }
         _ => {}
     }
 }
@@ -252,9 +275,15 @@ fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
         .iter()
         .map(|path| {
             let path = &path[path.iter().position(|k| *k == LAYOUT).unwrap_or(0)..];
-            let cut = path.len().saturating_sub(MAX_KEYS);
-            let keys: Vec<&str> = path[cut..].iter().map(|k| plain(k)).collect();
-            format!("{}{}", if cut > 0 { "..." } else { "" }, keys.join("."))
+            let mut keys: Vec<String> = Vec::new();
+            for k in path {
+                match keys.last_mut() {
+                    Some(list) if *k == LIST => list.push_str(LIST),
+                    _ => keys.push(known_key(k).to_string()),
+                }
+            }
+            let cut = keys.len().saturating_sub(MAX_KEYS);
+            format!("{}{}", if cut > 0 { "..." } else { "" }, keys[cut..].join("."))
         })
         .collect();
     let more = if paths.len() > MAX_PATHS { format!(" (+{} more)", paths.len() - MAX_PATHS) } else { String::new() };
@@ -1939,20 +1968,38 @@ pub(crate) mod tests {
             pl.not_known[0].split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string()
         };
         let link = json!({"watchEndpoint": {"videoId": "SECRETVIDEO"}});
-        assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"x": link}})), "video key aboveFeedAdLayoutRenderer.x.watchEndpoint.videoId");
+        assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"content": link}})), "video key aboveFeedAdLayoutRenderer.content.watchEndpoint.videoId");
         // Each path once, also from a list.
         assert_eq!(
-            why(json!({"aboveFeedAdLayoutRenderer": {"x": [link, link], "y": {"playerVars": "video_id=SECRETVIDEO"}}})),
-            "video key aboveFeedAdLayoutRenderer.x.watchEndpoint.videoId aboveFeedAdLayoutRenderer.y.playerVars"
+            why(json!({"aboveFeedAdLayoutRenderer": {"items": [link, link], "newVideoRenderer": {"playerVars": "video_id=SECRETVIDEO"}}})),
+            "video key aboveFeedAdLayoutRenderer.items[i].watchEndpoint.videoId aboveFeedAdLayoutRenderer.newVideoRenderer.playerVars"
         );
-        // The last 8 keys of a longer path; a key that is not a plain name is not shown.
-        assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"a": {"b": {"c": {"d": {"e": {"SECRETVIDEO-": link}}}}}}})), "video key ...a.b.c.d.e.?.watchEndpoint.videoId");
-        let many = json!({"a": link, "b": link, "c": link, "d": link, "e": link, "f": link});
-        let many = why(json!({"aboveFeedAdLayoutRenderer": many}));
-        assert!(many.ends_with(".d.watchEndpoint.videoId (+2 more"), "{many}");
+        // The last 8 keys of a longer path.
+        assert_eq!(
+            why(json!({"aboveFeedAdLayoutRenderer": {"layout": {"renderingContent": {"content": {"xViewModel": {"items": [{"onTap": {"innertubeCommand": link}}]}}}}}})),
+            "video key ...renderingContent.content.xViewModel.items[i].onTap.innertubeCommand.watchEndpoint.videoId"
+        );
+        let many = why(json!({"aboveFeedAdLayoutRenderer": {"aCommand": link, "bCommand": link, "cCommand": link, "dCommand": link, "eCommand": link, "fCommand": link}}));
+        assert!(many.ends_with(".dCommand.watchEndpoint.videoId (+2 more"), "{many}");
         assert_eq!(why(json!({"newAdLayoutRenderer": {"x": link}})), "no aboveFeedAdLayoutRenderer");
         let pl = midroll(&[slot("SLOT_TYPE_X", json!({"aboveFeedAdLayoutRenderer": {}}))]);
         assert!(pl.not_known[0].ends_with("; not above the feed: other slotType)"), "{pl:?}");
+    }
+
+    /// A key that can be an id is not logged, also when it has only letters.
+    #[test]
+    fn the_path_of_the_video_key_has_no_key_that_can_be_an_id() {
+        let long = "a".repeat(41) + "Renderer";
+        for key in ["dQw4w9WgXcQ", "abcdefghijk", "dQw4w9WgXcQRenderer", "AbcRenderer", "https://x.test/Renderer", &"Ab3".repeat(20), &long] {
+            for link in ["watchEndpoint", "navigationEndpoint", "urlEndpoint"] {
+                let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {key: {link: {"videoId": "SECRETVIDEO"}}}}))]);
+                assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
+                assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.?.{link}.videoId)")), "{pl:?}");
+            }
+        }
+        // The video id right below the key.
+        let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"dQw4w9WgXcQ": {"videoId": "SECRETVIDEO"}}}))]);
+        assert!(pl.not_known[0].ends_with("video key aboveFeedAdLayoutRenderer.?.videoId)"), "{pl:?}");
     }
 
     #[test]

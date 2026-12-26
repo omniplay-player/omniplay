@@ -19,11 +19,14 @@ CONSTANTS
     MaxReloads,      \* RELOAD_PLAYER_RESPONSE answered in 1 playback
     Unlisted,        \* a segment of a video that no list names, before the video. "stop": the play
                      \* stops. "drop": the segment is dropped
+    SkipEndsBreak,   \* TRUE: such a segment is dropped from the skip of a pre-roll ad on. FALSE: only
+                     \* from the start of the video stage on, before that it stops the play
     NextChecksError, \* TRUE: no next stage after an ad whose engine has an error
     StopAtBreak      \* TRUE: a break that stops the play stops it at its position, also when the
                      \* engine has segments after it. FALSE: at the next segment that the engine takes
 
-ASSUME /\ Unlisted \in {"stop", "drop"} /\ NextChecksError \in BOOLEAN /\ StopAtBreak \in BOOLEAN
+ASSUME /\ Unlisted \in {"stop", "drop"} /\ SkipEndsBreak \in BOOLEAN
+       /\ NextChecksError \in BOOLEAN /\ StopAtBreak \in BOOLEAN
        /\ BreakPos \subseteq 1..(VideoLen - 1) /\ Starts \subseteq 0..(VideoLen - 1)
        /\ SkipTimes \subseteq (0..AdLen) \cup {None}
 
@@ -208,12 +211,19 @@ FatalStop ==
     /\ UNCHANGED <<adVars, unl, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
 
 (* A segment of a video that is neither the video nor a listed ad (decision 245). It stops the play
-   before the video starts, and in each ad stage. At other times it is dropped: nothing changes. *)
+   before the video starts, and in each ad stage. After the user skipped the pre-roll ads, or once
+   the video has started, it is dropped. It also comes in "next", between 2 stages: State::active
+   is still the ad before (idx > 1). A stop there shows when the next engine loads (NextStage). *)
+UnlistedDropped == unl = "over" /\ brk = None /\ (SkipEndsBreak \/ stage = "video")
 UnlistedAd ==
-    /\ Live /\ ~fatal /\ (stage = "ad" \/ unl = "before")
-    /\ unl' = IF unl = "before" THEN "seen" ELSE unl
-    /\ IF Unlisted = "stop" THEN fatal' = TRUE /\ Stop ELSE UNCHANGED <<stage, fatal, broken>>
-    /\ UNCHANGED <<adVars, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
+    /\ Live \/ (stage = "next" /\ idx > 1)
+    /\ ~fatal
+    /\ IF UnlistedDropped THEN UNCHANGED vars
+       ELSE /\ unl' = IF unl = "before" THEN "seen" ELSE unl
+            /\ IF Unlisted = "drop" THEN UNCHANGED <<stage, fatal, broken>>
+               ELSE /\ fatal' = TRUE /\ broken' = TRUE
+                    /\ stage' = IF stage = "next" THEN "next" ELSE "error"
+            /\ UNCHANGED <<adVars, videoVars, ans, reloads, watched, pressed, asks, started, late, midVars>>
 
 -----------------------------------------------------------------------------
 (* RELOAD_PLAYER_RESPONSE. src/youtube_play.rs Reload, src/youtube_media.rs replace_ads *)
@@ -381,6 +391,10 @@ SeekStep == \E p \in 0..(VideoLen - 1) : SeekVideo(p)
 VideoAfterAds == started => stage # "ad" /\ phase = "content"
 (* With NoVideoAfterFailure: no segment of the video is given after it *)
 UnlistedStops == unl = "seen" => broken
+(* The exception: after a skip of the pre-roll ads the segment changes nothing, so the video starts
+   (VideoStarts). The first part does not use `unl`: it checks what Skip does with it. *)
+SkippedPreroll == brk = None /\ ((stage = "next" /\ pressed # {}) \/ unl = "over")
+UnlistedAfterSkip == [][ SkippedPreroll /\ UnlistedAd => UNCHANGED <<stage, fatal, broken>> ]_vars
 
 (* REQ-FML-031 *)
 FirstSegment == ~started /\ started'

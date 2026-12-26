@@ -1,4 +1,4 @@
-\* The ads as main has them on 2026-12-26 (76bb8ec1): the same values as ads.cfg, all properties hold.
+\* The ads as main has them on 2026-12-26 (a45d4a25): the same values as ads.cfg, all properties hold.
 \* CI does not run it: the name does not end in .cfg.
 CONSTANTS
     None = None
@@ -10,6 +10,7 @@ CONSTANTS
     Starts = {0, 2}
     MaxReloads = 1
     Unlisted = "stop"
+    SkipEndsBreak = TRUE
     NextChecksError = TRUE
     StopAtBreak = TRUE
 
@@ -29,6 +30,7 @@ INVARIANTS
     SeekBlockedInAd
 
 PROPERTIES
+    UnlistedAfterSkip
     NoAdLeftOut
     FailureStops
     VideoWaits

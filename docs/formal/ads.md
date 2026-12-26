@@ -1,11 +1,11 @@
-# YouTube 廣告的形式化規格（FORMAL-ADS、FORMAL-ADS-MIDROLL、FORMAL-ADS-NOWAIT）
+# YouTube 廣告的形式化規格（FORMAL-ADS、FORMAL-ADS-MIDROLL、FORMAL-ADS-NOWAIT、DEF-YT-SKIP-UNLISTED）
 
 - 規格：`docs/formal/ads.tla`。
 - 模型設定：`docs/formal/ads.cfg`。CI 執行它。
 - main 現在的行為：`docs/formal/ads-current.cfg.txt`。它的值和 `ads.cfg` 相同，預期全部通過。CI 不執行它。
 - 需求：`docs/requirements/formal.md` 的 REQ-FML-001～006、REQ-FML-030～036。REQ-FML-033 含 (b) 與 (c)，034 含 (a)～(d)。
 - 決定：lead 決定 225、239、240、242、245。建模的範圍見 `wt/lead-build/lead-formal-ads.md`。
-- 對照的程式：76bb8ec1（Y-ADS-2B-FOLLOW 與 TD-YT-UNLISTED-NOWAIT 合併後）。
+- 對照的程式：a45d4a25（DEF-YT-SKIP-UNLISTED）。
 
 ## 1. 結論
 
@@ -14,9 +14,7 @@
 | `ads.cfg` | 全部性質通過 |
 | `ads-current.cfg.txt`（main 現在的行為） | 全部性質通過 |
 
-TLC 沒有找到 main 違反性質的反例。以前的 3 個反例都已經修正，見第 6.1～6.3 節。
-
-REQ-FML-030 的文字和 main 有 1 個差異，交 lead 判斷：使用者略過片頭廣告後，main 丟掉清單外的分段，不停止。見第 6.1 節。
+TLC 沒有找到 main 違反性質的反例。以前的反例都已經修正，見第 6.1～6.3 節。
 
 第 6.5 節列出讀程式時看到、但不在模型裡的差異。
 
@@ -30,7 +28,7 @@ REQ-FML-030 的文字和 main 有 1 個差異，交 lead 判斷：使用者略�
 java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$(mktemp -d)" -config docs/formal/ads.cfg docs/formal/ads.tla
 ```
 
-結果是 381271 個不同的狀態，本機用 68 s（CI 限時 5 分鐘）。CI 的 TLC 步驟會自動找到 `ads.cfg`，不用改 workflow 檔。
+結果是 411139 個不同的狀態，本機用 74 s（CI 限時 5 分鐘）。CI 的 TLC 步驟會自動找到 `ads.cfg`，不用改 workflow 檔。
 
 檢查 main 現在的行為（TLC 只讀副檔名是 `.cfg` 的檔，所以先複製）：
 
@@ -40,7 +38,7 @@ cp docs/formal/ads-current.cfg.txt "$d/current.cfg"
 java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg" docs/formal/ads.tla
 ```
 
-結果也是 381271 個不同的狀態，全部通過。main 又和模型不同時，在這個檔改 main 的值。
+結果也是 411139 個不同的狀態，全部通過。main 又和模型不同時，在這個檔改 main 的值。
 
 ## 3. 性質與 REQ 的對照
 
@@ -48,6 +46,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 |---|---|---|---|
 | REQ-FML-030 | 廣告結束前，正片的分段不交給 engine | `VideoAfterAds` | REQ-YT-080 |
 | REQ-FML-030 | 正片開始前收到清單外的影片 id 時，播放停止 | `UnlistedStops` | REQ-YT-080、決定 245 |
+| REQ-FML-030（例外） | 使用者略過片頭廣告後收到清單外的影片 id 時，播放不停止，接著播正片 | `UnlistedAfterSkip`、`VideoStarts` | REQ-YT-081 |
 | REQ-FML-031 | 每則廣告都播完，或使用者按了略過 | `NoAdLeftOut` | REQ-YT-022 |
 | REQ-FML-032 | 略過時間到了才能略過 | `SkipAfterItsTime` | REQ-YT-081 |
 | REQ-FML-032 | 略過後不播下一則廣告 | `NoAdAfterSkip` | REQ-YT-081 |
@@ -87,7 +86,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | 時間 | 只有步驟，沒有秒數。監看執行緒的 250 ms 寫成 `AdMissing` 與 `AdWatch` 2 個步驟 |
 | 網路 | 分段只有「到了」與「沒有到」。`ad_break` 的重試不寫：`Ask` 是 1 次詢問，結果是 `Verdict` 的 3 種答案：照常播、播廣告、停止 |
 | 廣告 | 片頭 0～2 則，每個片中時段 1～2 則，每則 2 個分段，略過時間是 1 或沒有 |
-| 清單外的影片 id | `UnlistedAd` 在廣告階段或正片階段的任何時間都可能發生，也可能不發生。變數 `unl` 記錄正片是不是已經開始，或使用者是不是略過了片頭廣告。這 2 種情況的正片階段會丟掉分段，沒有步驟 |
+| 清單外的影片 id | `UnlistedAd` 在廣告階段、正片階段、廣告結束後到下一個階段開始前都可能發生，也可能不發生。變數 `unl` 記錄正片是不是已經開始，或使用者是不是略過了片頭廣告。這 2 種情況會丟掉分段，沒有變數改變 |
 | 正片 | 3 個分段，從 0 或 2 開始。片中位置是 1、2，各自可有可無 |
 | 片中位置 | 位置在 2 個分段的交界。程式的位置可以在分段中間：`MidrollGate::pass` 放行含有這個位置的分段，`MidrollGate::reached` 在位置到了時停止。模型沒有這個分段 |
 | 片中的時間 | `AskAhead` 從前 1 個位置開始詢問（程式是前 10 s），也詢問已經過了的位置。`AtHeld` 是分段開頭前 1 個位置以內（程式是 2 s）。接續的 1 s 規則不寫：模型的位置是整數，停住的位置就是接續的位置 |
@@ -132,7 +131,7 @@ java -cp tla2tools.jar tlc2.TLC -workers 2 -metadir "$d" -config "$d/current.cfg
 | `AdStopped` | `src/ui.rs` 的 `Player::pass`（`playback over; closing`），`src/browse.rs` 的 `end_play` |
 | `AdDecodeFails` | `src/engine.rs` 的 `Shared::fail`，`src/ui.rs` 的 `error_text` |
 | `FatalStop` | `src/youtube_media.rs` 的 `Stop::Fatal`：`CuepointList`（SSAP）、`unsupported`、`index_of` 失敗、`Inner::reload` 的 `Error::Ads` |
-| `UnlistedAd` | `src/youtube_media.rs` 的 `Inner::apply`：`video_class` 是 `unknown` 時，回傳 `Stop::Fatal`（`ADS_MSG`），log 是 `unlisted_line`（`unlisted ad: stop`）。條件用 `State::video_given` 與 `SabrMedia::set_skipped` 的旗標。見第 6.1 節 |
+| `UnlistedAd` | `src/youtube_media.rs` 的 `Inner::apply`：`video_class` 是 `unknown` 時，回傳 `Stop::Fatal`（`ADS_MSG`），log 是 `unlisted_line`（`unlisted ad: stop`）。條件是 `State::unlisted_stops`，它讀 `State::video_given` 與 `SabrMedia::set_skipped` 的旗標。在 2 個階段之間，`State::active` 還是上 1 則廣告。見第 6.1 節 |
 | `ReloadAd` | `src/youtube_play.rs` 的 `Reload::run`，`src/youtube_media.rs` 的 `State::replace_ads`，`src/youtube_ads.rs` 的 `AdPlayer::replace` |
 
 ### 5.3 正片
@@ -178,18 +177,27 @@ main 現在的行為：
 
 - `open` 不送 SABR 請求，也不搜尋清單外的廣告。第 1 個 SABR 請求在 engine 載入軌時才送。
 - 收到清單外的影片 id 時，下面 2 種情況會停止，顯示 `ADS_MSG`，log 有 1 行 `unlisted ad: stop`：
-  - 正在廣告階段，片頭與片中都算。
+  - 在廣告階段，或廣告結束後、下一個階段的軌還沒有載入。片頭與片中都算。片頭廣告已經略過時，片頭的階段不停止。
   - 在正片階段，engine 還沒有拿到正片的分段，而且使用者沒有略過片頭廣告。
 - 其他時間只丟掉這個分段，播放繼續。
 
 這和 `Unlisted = "stop"` 一致。
 
-REQ-FML-030 的文字和 main 有 1 個差異：
+略過片頭廣告後的例外（REQ-FML-030、REQ-YT-081）：
 
-- REQ 寫「正片開始前收到清單外的影片 id 時，停止」，沒有例外。
-- main 在使用者略過片頭廣告後、正片開始前收到時，不停止。它丟掉分段，接著播正片。原因是略過後，同一時段的其他廣告也不播（REQ-YT-081）。
-- 模型照 main 寫：`Skip` 把 `unl` 改成 `"over"`。所以 `UnlistedStops` 不檢查略過後的情況。
-- 這一點交 lead 判斷：在 REQ-FML-030 寫出這個例外，或改程式。
+- 使用者按了略過以後，這個時段算已經略過。程式丟掉清單外的分段，接著播正片。
+- DEF-YT-SKIP-UNLISTED（#1000）修正前，程式等到正片的軌載入才算略過。略過後、軌載入前收到分段時，播放會停止。
+- 模型用 `Skip` 把 `unl` 改成 `"over"`。`UnlistedAfterSkip` 檢查分段不改變播放。
+- 這個例外只看片頭廣告的略過。略過片中廣告不算。
+
+要重現這個修正前的反例時，把 `ads.cfg` 的 `SkipEndsBreak` 改成 `FALSE`。TLC 回報 `UnlistedAfterSkip` 違反，共 7 個狀態：
+
+| 狀態 | action | 結果 |
+|---|---|---|
+| 1～3 | 初始、`OpenAds`、`NextStage` | 可以略過的片頭廣告開始 |
+| 4～5 | `RecvAd`、`PlayAd` | 播過略過時間 |
+| 6 | `Skip` | 使用者按了略過，正片還沒有載入 |
+| 7 | `UnlistedAd` | 清單外的分段到了。播放停止 |
 
 Rust 測試（REQ-FML-005）：
 
@@ -197,6 +205,7 @@ Rust 測試（REQ-FML-005）：
 - `an_ad_in_no_list_stops_the_stage_of_a_listed_ad`
 - `an_ad_that_no_list_names_stops_the_load_of_the_video`
 - `a_segment_of_another_video_is_dropped_after_the_video_started_or_a_skip`
+- `an_unlisted_segment_between_a_skip_and_the_video_is_dropped`
 
 ### 6.2 廣告失敗後按 `Enter`（REQ-FML-033，已修正）
 
@@ -249,7 +258,7 @@ TLC 回報 `NoPlayPastBadBreak` 違反，共 11 個狀態：
 | 10 | `Answer` | 有不能播的廣告、不認得的項目，或沒有答案。答案是停止 |
 | 11 | `PlayVideo` | 正片在位置 1 之後繼續播 |
 
-不刪除 `BadBreakStops` 時，TLC 在狀態 10 回報它違反：正片過了位置 1，但沒有 action 能停止。`BadBreakStops` 與 `NoPlayPastBadBreak` 都刪除時，其他性質全部通過，共 379527 個不同的狀態。
+不刪除 `BadBreakStops` 時，TLC 在狀態 10 回報它違反：正片過了位置 1，但沒有 action 能停止。`BadBreakStops` 與 `NoPlayPastBadBreak` 都刪除時，其他性質全部通過，共 409395 個不同的狀態。
 
 修正前的原因：
 

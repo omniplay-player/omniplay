@@ -1390,9 +1390,10 @@ impl Midrolls {
         let streams = ad_streams(&ads, &self.client)?;
         let itag = |f: Option<&FormatId>| f.and_then(|f| f.itag).unwrap_or(0);
         let itags: Vec<String> = streams.iter().map(|s| format!("{}+{}", itag(Some(&s.video)), itag(s.audio.first()))).collect();
-        let tracks = self.adder.add(&streams).ok_or_else(|| Error::Media("the connection is closed".into()))?;
-        (self.log)(&format!("midroll index={} pos={} ads={} itags={}", b.index, b.pos_ms, ads.len(), itags.join(",")));
-        Ok(Midroll { pos_ms: b.pos_ms, resume_us: b.pos_ms * 1000, stages: ad_stages(&tracks), run: ad_run(ads, &self.http, &self.client, self.log) })
+        let run = ad_run(ads, &self.http, &self.client, self.log);
+        let tracks = self.adder.add_break(&streams, run.skipped()).ok_or_else(|| Error::Media("the connection is closed".into()))?;
+        (self.log)(&format!("midroll index={} pos={} ads={} itags={}", b.index, b.pos_ms, tracks.len(), itags.join(",")));
+        Ok(Midroll { pos_ms: b.pos_ms, resume_us: b.pos_ms * 1000, stages: ad_stages(&tracks), run })
     }
 
     /// The video is at a break with ads: its [`Midroll`], once. `paused`: the state of the player.
@@ -2163,16 +2164,20 @@ mod tests {
         }
     }
 
-    /// Skip in ad 1: ad 2 is not asked for, and the video goes on from the break.
+    /// Skip in ad 1: ad 2 is not asked for, and the video goes on from the break. From the skip on, a
+    /// segment of a video that no list names does not stop the play (REQ-FML-030).
     #[test]
     fn a_skip_in_the_first_midroll_ad_leaves_out_the_second() {
+        use crate::youtube_media::tests::unlisted_stops_now;
         for login in [true, false] {
             let r = midroll_run("midskip", login, false);
             let mut m = r.to_the_break();
             let (tracks, _) = start_tracks(&m.stages[0].source);
             m.run.observe(&snap(Some(0.0), false, false, 0));
             m.run.observe(&snap(Some(5.0), false, false, 0));
+            assert!(unlisted_stops_now(&r.opened.media), "before the skip");
             assert!(m.run.skip() && !m.run.stage_ended());
+            assert!(!unlisted_stops_now(&r.opened.media), "after the skip");
             assert_eq!(m.run.phase(), crate::youtube_ads::Phase::Content);
             tracks.iter().for_each(|t| t.close());
             m.stages.drain(..).for_each(AdStage::close);

@@ -221,8 +221,9 @@ pub struct AdAdder(Weak<Inner>);
 
 impl AdAdder {
     /// A new SABR stream for each ad of one break, and its tracks (video, audio). No request goes
-    /// out before a track loads. None: the connection is closed.
-    pub fn add(&self, ads: &[AdStream]) -> Option<Vec<(Track, Track)>> {
+    /// out before a track loads. `skipped`: the flag of [`crate::youtube_ads::AdRun::skipped`] of this
+    /// break. None: the connection is closed.
+    pub fn add_break(&self, ads: &[AdStream], skipped: Arc<AtomicBool>) -> Option<Vec<(Track, Track)>> {
         let inner = self.0.upgrade()?;
         let mut st = inner.lock();
         if st.closed {
@@ -235,9 +236,16 @@ impl AdAdder {
             st.s.push(Stream::new(FormatId::default()));
             st.s.push(Stream::new(FormatId::default()));
             st.ads.push(a.video_id.clone());
+            st.skips.push(skipped.clone());
         }
         drop(st);
         Some((first..first + ads.len()).map(|p| (Inner::track(&inner, 2 * p), Inner::track(&inner, 2 * p + 1))).collect())
+    }
+
+    /// [`AdAdder::add_break`] of a break that nobody skips.
+    #[cfg(test)]
+    pub fn add(&self, ads: &[AdStream]) -> Option<Vec<(Track, Track)>> {
+        self.add_break(ads, Arc::default())
     }
 }
 
@@ -262,10 +270,14 @@ impl SabrMedia {
         *self.inner.reloader.lock().unwrap() = Some(r);
     }
 
-    /// The flag of [`crate::youtube_ads::AdRun::skipped`]: after a skip the video is next, also when
-    /// the server names one more ad of the same break (REQ-YT-081).
+    /// The flag of [`crate::youtube_ads::AdRun::skipped`] of the pre-roll break: after a skip the video
+    /// is next, also when the server names one more ad of the same break (REQ-YT-081). Set it before
+    /// the first track loads. A mid-roll break has its own flag ([`AdAdder::add_break`]).
     pub fn set_skipped(&self, f: Arc<AtomicBool>) {
-        self.inner.lock().skipped = f;
+        let mut st = self.inner.lock();
+        let n = st.prerolls;
+        st.skips[..n].fill(f.clone());
+        st.skipped = f;
     }
 
     #[cfg(test)]
@@ -310,6 +322,7 @@ impl SabrMedia {
             ads: cfg.ads.into_iter().map(|a| a.video_id).collect(),
             reloads: 0,
             video_given: false,
+            skips: vec![Arc::default(); n_ads],
             skipped: Arc::default(),
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), urls: Mutex::default(), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
@@ -388,6 +401,9 @@ impl SegmentProvider for SabrTrack {
             st.backoff_total = Duration::ZERO;
         }
         st.active = self.k;
+        if self.k >= 2 {
+            st.skipped = st.skips[self.k / 2 - 1].clone();
+        }
         st.s[self.k].want_init = true;
         self.inner.cv.notify_all();
         loop {
@@ -709,7 +725,10 @@ struct State {
     reloads: u32,
     /// An engine took a fragment of the video: the time of the pre-roll ads is over.
     video_given: bool,
-    /// The user skipped an ad of the pre-roll break ([`SabrMedia::set_skipped`]).
+    /// Parallel to `ads`: the user skipped an ad of the break of this ad. The ads of one break share
+    /// the flag ([`SabrMedia::set_skipped`], [`AdAdder::add_break`]).
+    skips: Vec<Arc<AtomicBool>>,
+    /// The flag of the break whose ad loaded last; before that, the one of the pre-roll break.
     skipped: Arc<AtomicBool>,
 }
 
@@ -740,15 +759,13 @@ impl State {
         self.conns.len() > 1
     }
 
-    /// A segment of a video that no list names stops the play now (REQ-FML-030). Not after the user
-    /// skipped the pre-roll break: it belongs to that break, also before a track of the video loads.
-    /// That skip says nothing about the ads of a mid-roll break.
+    /// A segment of a video that no list names stops the play now (REQ-FML-030): in the stage of an
+    /// ad, and in the video stage before the video has started. Not after the user skipped the break
+    /// that plays or played last: it belongs to that break, also before a track of the video loads.
+    /// A skip says nothing about the ads of another break.
     fn unlisted_stops(&self) -> bool {
         let skipped = self.skipped.load(std::sync::atomic::Ordering::SeqCst);
-        match self.active / 2 {
-            0 => !self.video_given && !skipped,
-            p => p > self.prerolls || !skipped,
-        }
+        !skipped && (self.active >= 2 || !self.video_given)
     }
 
     fn clear_backoff(&mut self) {
@@ -2522,6 +2539,15 @@ pub(crate) mod tests {
         m.close_all();
     }
 
+    /// 1 more segment of [`OTHER`] stops the play now. The state of the connection stays.
+    pub(crate) fn unlisted_stops_now(m: &SabrMedia) -> bool {
+        match apply_unlisted(m) {
+            Ok(()) => false,
+            Err(Stop::Fatal(t)) if t == crate::youtube_play::ADS_MSG => true,
+            Err(_) => panic!("another stop"),
+        }
+    }
+
     /// The parts of 1 segment of [`OTHER`], as the connection thread applies them.
     fn apply_unlisted(m: &SabrMedia) -> Result<(), Stop> {
         let req = Req { epoch: m.inner.lock().epoch, serial: 1, stream: 1, url: String::new(), headers: Vec::new(), body: Vec::new(), player_ms: 0, fields: String::new() };
@@ -2560,6 +2586,48 @@ pub(crate) mod tests {
             play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
             provider_of(&mid[0].0.url).unwrap().load().unwrap();
             assert!(matches!(apply_unlisted(&m), Err(Stop::Fatal(_))), "an ad of a mid-roll break plays");
+            m.close_all();
+        }
+    }
+
+    /// REQ-FML-030, its exception for a mid-roll break: from its skip on such a segment is dropped, and
+    /// the video goes on. Each break has its own skip: the one of the pre-roll ads does not count for
+    /// break 1, and the one of break 1 not for break 2. `started`: the video played before break 1;
+    /// else it starts at a position after the breaks, so their ads come before its first fragment.
+    #[test]
+    fn a_skip_counts_for_its_own_break_only() {
+        const AD3: &str = "adCCCCCCCC3";
+        for started in [true, false] {
+            let served = |id: &str, itags: [i32; 2]| serve(Fake { progs: vec![prog(id, itags, 2)], ..Fake::default() }).0;
+            let fake = Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+            let (m, _) = other_ad_media(fake, vec![ad(AD1, &served(AD1, [301, 302]), 301, vec![fid(302)])]);
+            m.set_skipped(Arc::new(AtomicBool::new(true)));
+            let skip1 = Arc::new(AtomicBool::new(false));
+            let add = |id: &str, itags: [i32; 2], skip: &Arc<AtomicBool>| m.ad_adder().add_break(&[ad(id, &served(id, itags), itags[0], vec![fid(itags[1])])], skip.clone()).unwrap().remove(0);
+            let (mid1, mid2) = (add(AD2, [303, 304], &skip1), add(AD3, [305, 306], &Arc::default()));
+            let load = |t: &Track| drop(provider_of(&t.url).unwrap().load().unwrap());
+            let video = provider_of(&m.video.url).unwrap();
+            let plays = |i: usize| assert_eq!(&*video.segment(i).unwrap().unwrap(), &seg_bytes(VIDEO_ITAG, i)[..]);
+
+            load(&m.video);
+            video.begin(None);
+            assert!(!unlisted_stops_now(&m), "the pre-roll ads were skipped");
+            if started {
+                plays(0);
+            }
+            load(&mid1.0);
+            assert!(unlisted_stops_now(&m), "nobody skipped break 1");
+            skip1.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(!unlisted_stops_now(&m), "break 1 was skipped, the video has not loaded");
+            load(&m.video);
+            assert!(!unlisted_stops_now(&m), "break 1 was skipped, the video goes on");
+            if started {
+                plays(1);
+            }
+            load(&mid2.0);
+            assert!(unlisted_stops_now(&m), "nobody skipped break 2");
+            load(&m.video);
+            assert_eq!(unlisted_stops_now(&m), !started, "after break 2 it stops only a video that has not started");
             m.close_all();
         }
     }

@@ -300,7 +300,7 @@ python3 -I tools/qa_run.py status
 接手：
 
 - `start` 的結束碼是 2 時，起動的人通知 pm「<TaskID> 等 qa-p」。pm 收到前 1 次的結束通知後，請起動的人再執行。
-- 起動後 70 分鐘沒有通知時，pm 執行 `qa_run.py status`。程序當掉時，請起動的人再執行。
+- 執行超過 65 分鐘或程序當掉時，看門狗通知 pm（`docs/workflow/hooks.md`）。pm 執行 `qa_run.py status`。程序當掉時，請起動的人再執行。
 
 執行：
 

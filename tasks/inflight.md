@@ -139,6 +139,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1E3 | swe-510 | DEF-NF-205000 | #1054 | — | cargo 最優先，使用者遇到的缺陷，高風險（登入狀態），基底 origin/main，開工中 | c6724f6f-72e5-4332-b823-aff6416a4a43 |
+| 本機 | w1A:p1E4 | swe-509 | DOC-NEED-LEAD-SCOPE | #1047 | #1053 | py，lead 退回 2 處（表與 pr_queue.py 加 src/playguard.rs、補 1 句需 lead），--resume 修正中 | f65c969d-5057-49d0-a939-f2956811b174 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗；已請它確認 4 個舊分頁（w3:p2X、p2Y、p2Z、p20） | — |

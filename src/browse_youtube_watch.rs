@@ -18,6 +18,11 @@
 //! - While an ad plays before or in the video (`set_ad`, told by the window) the description is
 //!   folded, the comments are only their heading, and no timestamp is a link (REQ-YT-070).
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
+//! - `NFVIEW_UI_LAYOUT=1`: the `[ui] layout youtube watch` line has `focus=<item>` (`-`: the top
+//!   bar has the focus), and each 更多, sort order, chapter card and timestamp has a line
+//!   `[ui] layout youtube watch item=<item> rect=<x>,<y>,<w>,<h> visible=<yes|no>`. The places
+//!   are the ones in the window when the scrolling is over. Only names (`Item::log_name`) and
+//!   numbers: no title, text, channel or video id.
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
@@ -111,6 +116,29 @@ pub enum Item {
     CommentMore(usize),
     /// A recommended video.
     Related(usize),
+}
+
+impl Item {
+    /// The name in the layout log, with the index of the item: `more`, `chapter#2`.
+    fn log_name(self) -> String {
+        match self {
+            Item::Player => "player".into(),
+            Item::Tag(i) => format!("tag#{i}"),
+            Item::Time(k) => format!("timestamp#{k}"),
+            Item::Chapter(i) => format!("chapter#{i}"),
+            Item::More => "more".into(),
+            Item::Comments => "comment".into(),
+            Item::Sort(i) => format!("sort#{i}"),
+            Item::CommentTime(i, k) => format!("comment-timestamp#{i}.{k}"),
+            Item::CommentMore(i) => format!("comment-more#{i}"),
+            Item::Related(i) => format!("related#{i}"),
+        }
+    }
+
+    /// The layout log has a line with its rectangle.
+    fn logs_rect(self) -> bool {
+        matches!(self, Item::More | Item::Sort(_) | Item::Chapter(_) | Item::Time(_) | Item::CommentTime(..) | Item::CommentMore(_))
+    }
 }
 
 /// The state of the `watch` request.
@@ -217,7 +245,10 @@ pub struct Watch {
     ad: bool,
     search: Option<String>,
     pub logs: Vec<String>,
+    /// The layout log of the last draw: the line of the page, then the ones of the items.
     pub layout_line: Option<String>,
+    /// `NFVIEW_UI_LAYOUT=1`: `layout_line` has the lines of the items.
+    layout_log: bool,
 }
 
 /// The second a card resumes at (REQ-YT-093). None: from 0, because the card has no position,
@@ -287,6 +318,7 @@ impl Watch {
             search: None,
             logs: Vec::new(),
             layout_line: None,
+            layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
         };
         w.logs.push(format!("youtube open video={}", w.card.video_id));
         if let Some(s) = resume_start(&w.card) {
@@ -892,12 +924,14 @@ struct Col<'a> {
     /// The item with the focus ring.
     ring: Option<Item>,
     places: Vec<(Item, f32, f32)>,
+    /// The boxes for the layout log (`Item::logs_rect`), y from the top of the content.
+    boxes: Vec<(Item, Rect)>,
     hits: Vec<Item>,
 }
 
 impl<'a> Col<'a> {
     fn new(ui: &'a egui::Ui, clip: Rect, scroll: f32, ring: Option<Item>) -> Col<'a> {
-        Col { ui, p: ui.painter_at(clip), clip, top: clip.top() - scroll, ring, places: Vec::new(), hits: Vec::new() }
+        Col { ui, p: ui.painter_at(clip), clip, top: clip.top() - scroll, ring, places: Vec::new(), boxes: Vec::new(), hits: Vec::new() }
     }
 
     fn visible(&self, r: Rect) -> bool {
@@ -920,6 +954,9 @@ impl<'a> Col<'a> {
     /// Item `it` is at `r`: a place for the keys, and the focus ring when it has it.
     fn place(&mut self, it: Item, r: Rect, radius: f32) {
         self.places.push((it, r.top() - self.top, r.height()));
+        if it.logs_rect() {
+            self.boxes.push((it, r.translate(Vec2::new(0.0, -self.top))));
+        }
         if self.ring == Some(it) {
             browse_home::focus_ring(&self.p, r, radius);
         }
@@ -1022,7 +1059,7 @@ impl Watch {
         let comments_top = y - col.top;
         y = self.draw_comments(&mut col, y, tex);
         self.left_h = y - col.top + st::BOTTOM_PAD;
-        let Col { mut places, mut hits, .. } = col;
+        let Col { mut places, boxes, mut hits, .. } = col;
 
         // The comments are asked for when they come near: in view, or the user scrolled and they
         // are less than one view away (REQ-YT-069 (b)). Opening the page alone asks for nothing.
@@ -1055,8 +1092,8 @@ impl Watch {
         if self.scroll.no_click() {
             hits.clear();
         }
-        self.layout_line = Some(format!(
-            "[ui] layout youtube watch info={} pad={side:.0} left={:.0} right={:.0} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0}",
+        let mut line = format!(
+            "[ui] layout youtube watch info={} pad={side:.0} left={:.0} right={:.0} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0} focus={}",
             match self.info {
                 Info::Loading => "loading",
                 Info::Ready => "ready",
@@ -1075,8 +1112,19 @@ impl Watch {
             },
             self.c_list.len(),
             self.scroll.target(LEFT),
-            self.scroll.target(RIGHT)
-        ));
+            self.scroll.target(RIGHT),
+            if self.bar_focus { "-".into() } else { self.focus.log_name() }
+        );
+        if self.layout_log {
+            // Where the scrolling ends, so that an animation does not print a line for each frame.
+            let top = left.top() - self.scroll.target(LEFT);
+            for (it, r) in boxes {
+                let r = r.translate(Vec2::new(0.0, top));
+                let visible = if r.intersects(left) { "yes" } else { "no" };
+                line.push_str(&format!("\n[ui] layout youtube watch item={} rect={:.0},{:.0},{:.0},{:.0} visible={visible}", it.log_name(), r.left(), r.top(), r.width(), r.height()));
+            }
+        }
+        self.layout_line = Some(line);
         for it in hits {
             self.keyed = false;
             self.focus = it;
@@ -2471,5 +2519,68 @@ mod tests {
         draw(&mut w, 1280.0, TALL);
         assert_eq!(spy.calls(), ["watch:vid-001", "comments:c1"]);
         w.poll();
+    }
+
+    #[test]
+    fn the_layout_log_has_the_focus_and_the_boxes_and_no_text_of_the_video() {
+        let (mut w, _) = Web::new().open();
+        w.layout_log = true;
+        w.activate(Item::Comments);
+        w.poll();
+        let ctx = egui::Context::default();
+        let log = |w: &mut Watch, height| {
+            frame(&ctx, w, height, vec![]);
+            let t = frame(&ctx, w, height, vec![]);
+            (t, w.layout_line.clone().unwrap())
+        };
+        let names = |log: &str| -> Vec<String> { log.lines().filter_map(|l| Some(l.split_once("item=")?.1.split(' ').next()?.to_string())).collect() };
+        let focus = |log: &str| log.lines().next().unwrap().rsplit_once(" focus=").unwrap().1.to_string();
+
+        // Folded: no chapter card. The keys go to 更多.
+        let (_, l) = log(&mut w, TALL);
+        assert_eq!(focus(&l), "player");
+        let comments = ["sort#0", "sort#1", "comment-timestamp#0.0", "comment-timestamp#0.2", "comment-more#0"];
+        assert_eq!(names(&l), [&["timestamp#1", "timestamp#3", "more"][..], &comments].concat());
+        for _ in 0..4 {
+            w.key(Key::Down);
+        }
+        assert_eq!(focus(&log(&mut w, TALL).1), "more");
+        w.key(Key::Enter);
+        let (t, l) = log(&mut w, TALL);
+        assert_eq!(names(&l), [&["timestamp#1", "timestamp#3", "chapter#0", "chapter#1", "chapter#2", "more"][..], &comments].concat());
+
+        // Each box is around its text.
+        let rect = |log: &str, name: &str| {
+            let line = log.lines().find(|x| x.contains(&format!("item={name} "))).unwrap();
+            let v: Vec<f32> = line.split_once("rect=").unwrap().1.split(' ').next().unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+            Rect::from_min_size(Pos2::new(v[0], v[1]), Vec2::new(v[2], v[3]))
+        };
+        for (name, text) in [("more", "收起"), ("sort#1", "最新"), ("chapter#1", "中段")] {
+            assert!(rect(&l, name).contains(find(&t, text).1.center()), "{name}: {l}");
+        }
+        assert!(l.lines().skip(1).all(|x| x.ends_with(" visible=yes")), "{l}");
+
+        // The top bar has the focus.
+        w.bar_focus = true;
+        assert_eq!(focus(&log(&mut w, TALL).1), "-");
+        w.bar_focus = false;
+
+        // In a low window: the places after the scroll, also in the frame that starts it.
+        w.set_focus(Item::Sort(1));
+        frame(&ctx, &mut w, 720.0, vec![]);
+        let l = w.layout_line.clone().unwrap();
+        assert!(w.scroll.target(LEFT) > 0.0 && w.scroll.pos(LEFT) < w.scroll.target(LEFT));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        assert!(screen.contains_rect(rect(&l, "sort#1")) && l.contains("item=timestamp#1 ") && l.contains(" visible=no"), "{l}");
+
+        // Names and numbers only.
+        let c = &w.card;
+        for text in [c.title.as_str(), &c.channel, &c.video_id, "第 1 行", "00:39", "開場", "中段", "最新", "@頻道甲", "@觀眾", "短留言", "#Bun"] {
+            assert!(!text.is_empty() && !l.contains(text), "{text}: {l}");
+        }
+
+        // Without `NFVIEW_UI_LAYOUT=1` no line of an item is made.
+        w.layout_log = false;
+        assert_eq!(log(&mut w, 720.0).1.lines().count(), 1);
     }
 }

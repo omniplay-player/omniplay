@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -34,6 +35,11 @@ json.dump(sys.argv[1:], open(here + "/args.json", "w"))
 mode = open(here + "/mode").read()
 if mode == "exit":
     sys.exit(3)
+if mode == "window":  # a window that the user closes after a moment
+    import time
+    while not os.path.exists(here + "/window-closed"):
+        time.sleep(0.05)
+    sys.exit(0)
 if mode == "ignore-term":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 class H(BaseHTTPRequestHandler):
@@ -78,6 +84,10 @@ class Base(unittest.TestCase):
         self.chrome.write_text(FAKE_CHROME, encoding="utf-8")
         self.chrome.chmod(0o755)
         self.nflease.write_text(FAKE_NFLEASE, encoding="utf-8")
+        self.notify = self.d / "fake_notify"
+        self.notify.write_text(f"#!{sys.executable} -I\nimport json, sys\njson.dump(sys.argv[1:], open({str(self.d / 'notified')!r}, 'w'))\n",
+                               encoding="utf-8")
+        self.notify.chmod(0o755)
         self.mode("ok")
         self.lease("holder: none")
         # Other ports than 9336-9339: the real browsers may be open on this machine.
@@ -88,7 +98,8 @@ class Base(unittest.TestCase):
         for p in (mock.patch.object(cb, "SERVICES", table), mock.patch.object(cb, "TERM_WAIT", 2),
                   mock.patch.object(cb, "prompt", lambda pane, text: self.told.append((pane, text))),
                   mock.patch.dict(os.environ, {"NF_CRED_TEST_DIR": str(self.d), "NF_CRED_CHROME": str(self.chrome),
-                                               "NF_CRED_NFLEASE": str(self.nflease), "HERDR_PANE_ID": QA})):
+                                               "NF_CRED_NFLEASE": str(self.nflease),
+                                               "NF_CRED_NOTIFY": str(self.notify), "HERDR_PANE_ID": QA})):
             p.start()
             self.addCleanup(p.stop)
         os.environ.pop("NF_ROLES_FILE", None)
@@ -228,7 +239,7 @@ class Play(Base):
     def test_lease_only_for_play(self):
         self.open_("youtube", "--play")
         _, out = self.run_("open", "appletv", "--task", "T-1")
-        self.assertIn("不可以在這個瀏覽器播放", out)
+        self.assertIn("播放前要先領 `--service appletv` 的租約", out)
         self.assertFalse((self.d / "lease-args").exists())
 
 
@@ -309,6 +320,56 @@ class Close(Base):
                 self.refused("close", e["port"], text="內容不對")
                 self.assertIn("內容不對", self.run_("status")[1])
         self.refused("close", self.port["anon"], text="沒有紀錄")
+
+
+class Login(Base):
+    def test_only_lead(self):
+        f = self.d / "roles.json"
+        f.write_text(json.dumps({"lead": QA}))
+        self.refused("login", "youtube", text="只有 lead")
+        with mock.patch.dict(os.environ, {"NF_ROLES_FILE": str(f)}):
+            self.refused("login", "youtube", text="只有 lead")
+        self.refused("login", "youtube", me="", text="HERDR_PANE_ID")
+        self.assertFalse((self.d / "args.json").exists() or (self.d / "notified").exists())
+
+    def test_window_without_cdp(self):
+        self.mode("window")
+        profile = self.cache / "yt-test/chrome"
+        result = []
+        t = threading.Thread(target=lambda: result.append(cb.main(["login", "youtube"])))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": LEAD}), contextlib.redirect_stdout(out):
+            t.start()
+            try:
+                self.assertTrue(cb.until(lambda: "等使用者關閉" in out.getvalue() and (self.d / "args.json").exists(), 20))
+                self.assertEqual(result, [])  # waits for the user
+                with self.assertRaises(cb.Refused):  # and `open` cannot take the profile meanwhile
+                    cb.free_profile("youtube")
+                with cb.locked():  # the lock is free: patrol.py is not held up
+                    pass
+            finally:
+                (self.d / "window-closed").touch()
+                t.join(20)
+        self.assertEqual(result, [0])
+        self.assertEqual(json.loads((self.d / "args.json").read_text()), [
+            f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+            "https://www.youtube.com/"])  # no --headless, no --remote-debugging-port
+        note = json.loads((self.d / "notified").read_text())
+        self.assertEqual(note[:2], ["-a", "Claude Code"])
+        self.assertIn("youtube", note[2])
+        self.assertIn(f"來源：Claude Code（herdr {LEAD}）", note[3])
+        self.assertIsNone(cb.load(self.port["youtube"]))
+
+    def test_refused(self):
+        e = self.open_()
+        self.refused("login", "youtube", me=LEAD, text="已經有程序")
+        self.assertTrue(cb.answers(e["port"]))
+        (self.d / "args.json").unlink()
+        self.notify.write_text("#!/bin/sh\nexit 1\n")
+        self.refused("login", "netflix", me=LEAD, text="notify-send")
+        self.assertFalse((self.d / "args.json").exists())
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            cb.main(["login", "anon"])
 
 
 class Time(Base):

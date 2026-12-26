@@ -5,6 +5,7 @@
   python3 -I tools/cred_browser.py close <port>                 (holder or lead)
   python3 -I tools/cred_browser.py extend <port> --minutes N    (holder)
   python3 -I tools/cred_browser.py status
+  python3 -I tools/cred_browser.py login <netflix|youtube|appletv>          (lead)
 
 open: headless only. N is at most 120 (default 60). --play is required before you play in the browser; the
 caller must then hold the lease of the service (`nflease.py status --service S`, main slot). No lease is
@@ -12,17 +13,19 @@ taken here. `anon` gets a new temporary profile, which close deletes.
 extend: adds N minutes; at most 240 minutes from the start in total.
 Expiry closes nothing by itself: patrol.py tells the holder and lead once, and closes the browser 30 min
 after the expiry with the checks of `close` (close_expired). Returning a lease does not close the browser.
+login: when the login of a profile has expired. A visible Chrome without a CDP port, in which the user logs in.
+It ends when the user closes the window, so run it in the background. No record, no time limit.
 Exit codes: 0 done, 1 refused or failed.
 
 Limits: this file never opens a CDP WebSocket and reads no cookie, storage, page or profile file; the only
 request is /json/version on a port of SERVICES. 9222 and 9223 (the user's own Chrome) are never used.
-Login (the user types a password) stays with lead: handoff/CREDENTIALS.md.
+Only the user types a password (handoff/CREDENTIALS.md); `login` reads and prints nothing of it.
 tools/hooks/display_guard.py refuses a Chrome that an agent starts on these profiles directly.
 
 State: ~/.local/state/omniplay/cred-browser/<port>.json (mode 600): name, port, pid, profile, holder pane,
 task, start and expiry (epoch s).
-Tests: $NF_CRED_TEST_DIR replaces the home directory. Only together with it, $NF_CRED_CHROME replaces Chrome
-and $NF_CRED_NFLEASE nflease.py, so a fake lease can never open a real profile.
+Tests: $NF_CRED_TEST_DIR replaces the home directory. Only together with it, $NF_CRED_CHROME replaces Chrome,
+$NF_CRED_NFLEASE nflease.py and $NF_CRED_NOTIFY notify-send, so a fake lease can never open a real profile.
 """
 import argparse
 import contextlib
@@ -54,6 +57,7 @@ SERVICES = {"netflix": (9336, "nf-web/chrome", "netflix"),
             "youtube": (9337, "yt-test/chrome", None),
             "anon": (9338, None, None),  # None: a new anon-<time>/chrome for each open
             "appletv": (9339, "appletv-test/chrome", "appletv")}
+LOGIN_PAGE = {"netflix": "https://www.netflix.com/login", "youtube": "https://www.youtube.com/", "appletv": "https://tv.apple.com/"}
 CHROME = "/usr/bin/google-chrome-stable"
 MINUTES, MINUTES_MAX, TOTAL_MAX = 60, 120, 240
 CLOSE_AFTER = 30 * 60  # s after the expiry: patrol.py closes the browser
@@ -308,6 +312,17 @@ def clock(t):
     return time.strftime("%m-%d %H:%M", time.localtime(t))
 
 
+def free_profile(name):
+    """The profile directory of a service, which exists and which no process uses."""
+    profile = cache() / SERVICES[name][1]
+    if not profile.is_dir():
+        raise Refused(f"{name} 還沒有設定檔目錄。第 1 次登入由 lead 處理")
+    pids = profile_pids(profile)
+    if pids:
+        raise Refused(f"已經有程序用 {name} 的設定檔（pid {pids}）")
+    return profile
+
+
 def new_anon():
     cache().mkdir(parents=True, exist_ok=True)
     for _ in range(3):
@@ -366,14 +381,7 @@ def c_open(a):
             if not gone(old):
                 raise Refused(f"{a.name} 的前一個瀏覽器還有程序，先執行 close {port}")
             forget(old)
-        if sub:
-            profile = cache() / sub
-            if not profile.is_dir():
-                raise Refused(f"{a.name} 還沒有設定檔目錄。第 1 次登入由 lead 處理")
-            if profile_pids(profile):
-                raise Refused(f"已經有程序用 {a.name} 的設定檔（pid {profile_pids(profile)}）")
-        else:
-            profile = new_anon()
+        profile = free_profile(a.name) if sub else new_anon()
         now = int(time.time())
         e = {"name": a.name, "port": port, "pid": 0, "profile": str(profile), "holder": me, "task": a.task,
              "start": now, "expires": now + a.minutes * 60}
@@ -390,7 +398,7 @@ def c_open(a):
             raise
     print(f"開了 {a.name} 127.0.0.1:{port} pid {e['pid']}，到 {clock(e['expires'])}。用完執行 close {port}")
     if lease and not a.play:
-        print(f"沒有加 --play：不可以在這個瀏覽器播放（播放要 {lease} 的租約）")
+        print(f"沒有加 --play：播放前要先領 `--service {lease}` 的租約")
     prompt(lead_pane(), f"CRED 開 {a.name} {port} {a.task} {me}")
 
 
@@ -463,6 +471,33 @@ def c_status(_):
         print("沒有開著的瀏覽器")
 
 
+def c_login(a):
+    me = caller()
+    if me != ROLES["lead"]:
+        raise Refused(f"只有 lead（{ROLES['lead']}）可以執行 login")
+    chrome = replaced("NF_CRED_CHROME", CHROME)
+    with locked():
+        args = [f"--user-data-dir={free_profile(a.name)}", "--no-first-run", "--no-default-browser-check",
+                "--disable-extensions", LOGIN_PAGE[a.name]]
+        try:
+            subprocess.run([replaced("NF_CRED_NOTIFY", "notify-send"), "-a", "Claude Code",
+                            f"請在 Chrome 視窗重新登入測試用的 {a.name}，完成後關閉視窗",
+                            f"來源：Claude Code（herdr {me}）{ROOT}"], capture_output=True, timeout=15, check=True)
+        except (OSError, subprocess.SubprocessError) as x:
+            raise Refused(f"notify-send 失敗（{type(x).__name__}），不開登入視窗")
+        try:
+            proc = subprocess.Popen([chrome, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+        except OSError as x:
+            raise Refused(f"Chrome 起不來（{type(x).__name__}）")
+    # Not under the lock: the user needs time, and `open` sees the process that uses the profile.
+    print(f"開了 {a.name} 的登入視窗，等使用者關閉它", flush=True)
+    code = proc.wait()
+    if code != 0:
+        raise Refused(f"登入視窗的 Chrome 結束碼 {code}")
+    print(f"{a.name} 的登入視窗已關閉")
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -483,6 +518,9 @@ def main(argv=None):
     p.add_argument("port", type=int, choices=ports)
     p.add_argument("--minutes", type=int, required=True)
     p.set_defaults(fn=c_extend)
+    p = sub.add_parser("login")
+    p.add_argument("name", choices=list(LOGIN_PAGE))
+    p.set_defaults(fn=c_login)
     sub.add_parser("status").set_defaults(fn=c_status)
     a = ap.parse_args(argv)
     if sys.platform != "linux":

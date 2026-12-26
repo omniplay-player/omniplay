@@ -168,11 +168,14 @@ qa 等角色用這支工具自己開關登入的測試瀏覽器。只支援 Linu
 規則：
 
 - 只有持有者可以延長。只有持有者或 lead 可以關閉。
-- 工具只開無頭的瀏覽器。登入由 lead 照 `handoff/CREDENTIALS.md` 處理。
+- `open` 只開無頭的瀏覽器。
+- 登入過期時，lead 執行 `python3 -I tools/cred_browser.py login <netflix|youtube|appletv>`，放背景執行。其他 pane 執行時拒絕。
+  - 工具先用 `notify-send` 通知使用者，再開有畫面的 Chrome，不開 CDP 埠。
+  - 使用者在視窗登入，再關閉視窗。視窗關閉後，指令結束。
 - 工具不連 CDP 的 WebSocket，不讀 cookie、storage 與頁面內容。它只讀 `/json/version`。
 - 關閉前，工具比對程序的設定檔與埠。不符時不結束程序，請 lead 處理。
 - 到期與租約歸還都不會立刻關閉瀏覽器。`patrol.py --act` 在過期 30 分鐘後關閉它。
-- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用。
+- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。
 - 狀態檔在 `~/.local/state/omniplay/cred-browser/<埠>.json`，權限 600。
 - 新增服務要 lead 同意。改 `tools/cred_browser.py` 的 `SERVICES` 時，一起改 `display_guard.py` 的 `CRED_PROFILE`。
 

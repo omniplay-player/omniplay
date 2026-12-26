@@ -140,6 +140,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1AB | swe-465 | Y-ADS-UNLISTED | #871 | #959 | review FAIL 2 項，--resume 修正中（舊 head f291c2ed） | 8be35d09-8758-4317-a24a-49a5cd6e11ed |
 | 本機 | w1A:p1AC | swe-464 | DEF-YT-AD-FAIL-SKIP | #954 | #960 | windows CI 失敗（自己的新測試）＋加 AD_FAILED_MSG 規則，--resume 修正中（舊 head 341bd8c3） | 7e9933d9-0722-4d53-a31d-f6d2416c917b |
+| 本機 | w1A:p1AD | swe-467 | Y-ADS-ABOVE-FEED | #962 | — | cargo 高優先（第 3 個 cargo，lead 准和 #959 同時，決定 192 例外），基底 origin/main，PR 加 merge:hold 等 OBS13 | 06a490cb-a1a5-4000-95b9-905c471ff92f |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235） | — | — | home 暫停期間接手 home 線；不做 gh、只建 msvc、建置 1 個；分支由 coordinator 經 ssh 取回代開 PR | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |

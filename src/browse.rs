@@ -19753,6 +19753,89 @@ mod tests {
         }
     }
 
+    /// The Netflix fake; while `error` is set, `home` gives it.
+    struct Reconnecting {
+        error: Mutex<Option<CatalogError>>,
+        inner: FakeSource,
+    }
+
+    impl Source for Reconnecting {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            match self.error.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None => self.inner.home(rows, per_row),
+            }
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.inner.continue_watching()
+        }
+    }
+
+    /// DEF-NF-STICKY-NETWORK: the home after the reload is a network error: no success, nothing
+    /// plays, and the screen stays with the network error, not "still not logged in". The next
+    /// check works: the re-login ends as usual and the picked title plays.
+    #[test]
+    fn relogin_network_error_keeps_the_screen() {
+        let nf = ServiceId::Netflix;
+        let dir = m5_dir("network");
+        catalog_cache::write_at(&dir, &fake().home(HOME_ROWS, PER_ROW).unwrap(), catalog_cache::unix_now()).unwrap();
+        let src = Arc::new(Reconnecting { error: Mutex::new(Some(CatalogError::NotLoggedIn("netflix"))), inner: fake() });
+        let srcs = Sources::from([(nf, src.clone() as Arc<dyn Source>)]);
+        // The first reload finds no network, the second one connects.
+        let after = Mutex::new(VecDeque::from([Some(CatalogError::Network), None]));
+        let cache = dir.clone();
+        let auth = Auth {
+            file: dir.join("login.json"),
+            reload: Arc::new(move || *src.error.lock().unwrap() = after.lock().unwrap().pop_front().expect("2 reloads")),
+            cache_dir: Arc::new(move || Some(cache.clone())),
+        };
+        let auth = Auths::from([(nf, auth)]);
+        let now = Instant::now();
+        let mut m = Model::new(&[nf], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.expired(nf).is_some());
+        let first = m.rows_of(nf).start;
+        let picked = m.home.rows[first].row.items[0].clone();
+        m.click_home(first, 0, now);
+        assert!(m.relogin.is_some());
+
+        m.relogin_check("button", now);
+        assert!(m.relogin.as_ref().unwrap().checking);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let r = m.relogin.clone().expect("the screen stays");
+        assert_eq!((r.checking, r.status), (false, format!("檢查失敗：{}", CatalogError::Network)));
+        assert!(m.logs.iter().any(|l| l.contains("relogin failed service=netflix still_expired=false")), "{:?}", m.logs);
+        assert!(!m.logs.iter().any(|l| l.contains("relogin ok")), "{:?}", m.logs);
+        assert!(m.take_reprofile().is_empty());
+        assert!(m.play.is_none() && m.play_when_ready.is_none());
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.expired(nf).is_some());
+
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.expired(nf), None);
+        assert!(m.logs.iter().any(|l| l.contains("relogin ok service=netflix")), "{:?}", m.logs);
+        assert_eq!(m.take_reprofile(), [nf]);
+        assert_eq!(m.play.take().expect("the picked title plays").title, TitleKey::new(nf, picked.id));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// No cache: Enter on a home without rows, or `L`, opens the screen of the expired service;
     /// a check that succeeds without a picked title only updates the section.
     #[test]

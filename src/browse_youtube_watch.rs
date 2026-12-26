@@ -211,8 +211,8 @@ pub struct Watch {
     places: Vec<(Item, f32, f32)>,
     reveal: bool,
     play: Option<(String, u32)>,
-    /// `play` came from a chapter or a timestamp, not from the play button.
-    jump: bool,
+    /// `play` came from a chapter or a timestamp, not from the play button: `pos` before it.
+    jump: Option<f64>,
     /// An ad of this video plays (`set_ad`).
     ad: bool,
     search: Option<String>,
@@ -282,7 +282,7 @@ impl Watch {
             places: Vec::new(),
             reveal: false,
             play: None,
-            jump: false,
+            jump: None,
             ad: false,
             search: None,
             logs: Vec::new(),
@@ -515,9 +515,9 @@ impl Watch {
 
     /// The position is `s`, and the player has to start there.
     fn play_from(&mut self, s: u64) {
+        self.jump = Some(self.pos);
         self.pos = s as f64;
         self.play = Some((self.card.video_id.clone(), s.min(u64::from(u32::MAX)) as u32));
-        self.jump = true;
     }
 
     /// The player box was pressed: play from the position.
@@ -525,7 +525,7 @@ impl Watch {
         let s = self.pos.max(0.0) as u32;
         self.logs.push(format!("youtube play request start={s}"));
         self.play = Some((self.card.video_id.clone(), s));
-        self.jump = false;
+        self.jump = None;
     }
 
     /// The page of the next video of the playlist, to play at once when this one ended
@@ -588,7 +588,14 @@ impl Watch {
     /// The second of the chapter or timestamp that was pressed, once, when this is the page of
     /// `playing`, the video that plays. Else the request stays for `take_play`.
     pub fn take_jump(&mut self, playing: &str) -> Option<u32> {
-        self.play.take_if(|(id, _)| self.jump && id == playing).map(|(_, s)| s)
+        self.play.take_if(|(id, _)| self.jump.is_some() && id == playing).map(|(_, s)| s)
+    }
+
+    /// The jump of `take_jump` was refused: the position is the one before it.
+    pub fn undo_jump(&mut self) {
+        if let Some(pos) = self.jump.take() {
+            self.pos = pos;
+        }
     }
 
     /// The term of the #tag that was pressed, to search for, once (REQ-YT-068 (c)).
@@ -2239,7 +2246,9 @@ mod tests {
         assert!(w.wants_play(), "it starts this video");
         assert_eq!((w.take_jump("web"), w.take_play()), (Some(144), None), "once");
         w.activate(Item::Chapter(2));
-        assert_eq!(w.take_jump("web"), Some(100));
+        assert_eq!((w.take_jump("web"), w.pos), (Some(100), 100.0));
+        w.undo_jump();
+        assert_eq!(w.pos, 144.0, "refused");
         w.activate(Item::Time(1));
         w.activate(Item::Player);
         assert_eq!((w.take_jump("web"), w.take_play()), (None, Some(("web".into(), 39))));

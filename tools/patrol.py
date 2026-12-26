@@ -8,6 +8,8 @@
   agent:hold issues are not counted as Pending.
   HUNG <pid> <min> <cmd>   a player test on the headless display ran > 20 min (likely stuck; tell its owner)
                             not checked on Windows (needs ps and /proc); says so on stderr
+  REVIEW-RUN PR #N <why>    a review of tools/review_run.py runs > 50 min, or its process is gone but its lock file
+                            still names it (--act tells platform once per run)
   WATCHDOG-STALE <min>      the heartbeat of `patrol.py --act` is older than 15 min (timer not running)
   REBOOT <btime> prompted=<n>  --act: the machine rebooted since the last heartbeat; n idle panes were told to resume
   OK      nothing to do
@@ -33,6 +35,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))  # python -I leaves it out
+import review_run
+
 WS = os.environ.get("NF_WORKSPACE", "w1A")
 CAP = 2  # local slots, lead decision 168 (90ec0aec): local 2 + home 2; patrol sees only local agents; an agent:urgent issue adds no slot (issue #212)
 SWE_NAME = re.compile(r"(^|[^a-z])(swe|design)-\d+$")  # design-N shares the swe slots (coordinator, 2026-12-17)
@@ -141,6 +146,22 @@ def hung_tests():
     return found
 
 
+def review_runs(now=None):
+    """[(key, text)] of the background reviews that need platform (decision 257). The key names one problem of one run."""
+    now = time.time() if now is None else now
+    out = []
+    for n, i in review_run.read_slots():
+        mins = int((now - i["started"]) // 60)
+        if not i["alive"]:
+            why, text = "crashed", f"slot-{n} 的程序不在了，沒有送出結果"
+        elif now - i["started"] > REVIEW_MAX:
+            why, text = "slow", f"slot-{n} 已跑 {mins} 分鐘（pid {i['pid']}）"
+        else:
+            continue
+        out.append((f"review-run-{i['pr']}-{int(i['started'])}-{why}", f"PR #{i['pr']} {text}"))
+    return out
+
+
 def main():
     act = "--act" in sys.argv[1:]
     for stream in (sys.stdout, sys.stderr):
@@ -158,7 +179,9 @@ def main():
     found += [f"AWAIT-USER #{n} {t}" for n, t in flags.get("agent:await-user", [])]
     found += lease_alerts(subprocess.run([sys.executable, "-I", str(ROOT / "tools/nflease.py"), "status"], capture_output=True, **UTF8).stdout)
     cl = subprocess.run([sys.executable, "-I", str(ROOT / "tools/agent_close.py"), "--candidates"], capture_output=True, **UTF8).stdout
-    found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")]
+    found += [l.replace("CLOSEABLE", "CLOSEABLE-TAB", 1) for l in cl.splitlines() if l.startswith("CLOSEABLE")
+              and "review" not in l.split()[1]]  # reviews run in review_run.py (decision 257), not in tabs
+    found += [f"REVIEW-RUN {text}" for _, text in review_runs()]
     found += hung_tests()
     stale = heartbeat_stale()
     if stale:
@@ -180,6 +203,7 @@ STATE_DIR = Path(os.environ.get("NF_WATCHDOG_DIR") or Path.home() / ".cache/omni
 COOLDOWN = 15 * 60
 HEARTBEAT_MAX = 15 * 60
 SWE_IDLE = 10 * 60
+REVIEW_MAX = 50 * 60  # tools/review_run.py stops claude after 45 min
 RELEASE_QUIET = 60 * 60
 STALL_AFTER = 90 * 60
 BOOT_WAIT = 120  # after a reboot wait this long (uptime) so the sessions finish resuming
@@ -189,7 +213,7 @@ LOCAL_SLOTS = CAP
 REMOTE_LINES = [("home", "tasks/queue-home.md"), ("x1", "tasks/queue-x1.md")]  # (herdr machine, queue file), decision 235
 PROJECT_DIRS = ("netflix-linux-poc", "omniplay")  # directory names of this project's clones; on x1 it is omniplay
 REMOTE_RETRY_WAIT = 5  # s between the two tries of herdr on a remote machine (decision 241)
-# s for both tries and the wait, per machine; all remote lines must fit in TimeoutStartSec=120 of the service.
+# s for both tries and the wait, per machine; all remote lines must fit in TimeoutStartSec=240 of the service.
 # Measured on x1 (2026-12-26): a good call takes 13-38 s, herdr gives up on a bad one after 17 s.
 REMOTE_BUDGET = 45
 REMOTE_FAIL_MAX = 2  # failed patrols in a row before a remote machine counts as an error
@@ -273,7 +297,8 @@ def count_py_swe(swe, path):
 
 def plan(f, now, state, status_of):
     """The prompts to send: [(key, target, text)]. target = (machine, pane); machine "" = local.
-    f: facts (see gather). state: {"sent": {key: t}, "idle_since": {pane: t}}. status_of(target) -> herdr status."""
+    f: facts (see gather). state: {"sent": {key: t}, "idle_since": {pane: t}, "told": {key: t}}; a key in
+    "told" is never sent again. status_of(target) -> herdr status."""
     items = []
     if f["merge"]:
         items.append(("merge", f["roles"].get("platform-merge"), "可合併的 PR：" + "、".join(f"#{n}（head {h}）" for n, h in f["merge"])
@@ -281,6 +306,8 @@ def plan(f, now, state, status_of):
     if f["review"]:
         items.append(("review", f["roles"].get("platform"), "待審的 PR：" + "、".join(f"#{n}" for n in f["review"])
                       + "。請執行 tools/pr_queue.py list"))
+    for key, text in f.get("review_runs", []):
+        items.append((key, f["roles"].get("platform"), f"review_run：{text}。請執行 tools/review_run.py status，再決定重跑或改用 review tab"))
     if f["release_due"]:
         items.append(("release", f["roles"].get("platform-merge"), "最新 v* tag 之後 main 有新合併，main 的 CI 通過，60 分鐘內沒有新合併。請照決定 203 出版"))
     # cargo and py slots are counted apart (AGENTS.md: cargo 2 + py 2). swe_count = cargo swe/design tabs, swe_py = py tabs.
@@ -315,7 +342,7 @@ def plan(f, now, state, status_of):
             if since is None or now - since < SWE_IDLE:
                 continue
         full = f"{target[0]}:{target[1]}:{key}"
-        if now - state["sent"].get(full, 0) < COOLDOWN:
+        if full in state.get("told", {}) or now - state["sent"].get(full, 0) < COOLDOWN:
             continue
         if status_of(target) not in ("idle", "done"):
             continue
@@ -369,6 +396,7 @@ def load_state(d=None):
     except (OSError, ValueError):
         st = {}
     return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {}), "boot": dict(st.get("boot") or {}),
+            "told": dict(st.get("told") or {}),
             "remote_fail": dict(st.get("remote_fail") or {})}
 
 
@@ -428,7 +456,7 @@ def gather(roles, agents, swe, errors, now, state):
     """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty.
     state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
-         "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": []}
+         "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": [], "review_runs": review_runs(now)}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
@@ -532,12 +560,16 @@ def run_act(roles, agents, swe, now=None):
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
     f = gather(roles, agents, swe, errors, now, state)
     remote = {m: r["status"] for m, r in f["remote"].items()}
+    keys = [k for k, _ in f["review_runs"]]
+    state["told"] = {k: t for k, t in state["told"].items() if k.endswith(tuple(keys))}  # solved problems are forgotten
     status_of = lambda t: (remote.get(t[0], {}) if t[0] else local).get(t[1])
     sent = 0
     for full, target, text in plan(f, now, state, status_of):
         try:
             sh(herdr_cmd(target[0], "agent", "prompt", target[1], text), timeout=15)
             state["sent"][full] = now
+            if full.endswith(tuple(keys)):
+                state["told"][full] = now
             sent += 1
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             errors.append(f"prompt {target[1]}: {e}")

@@ -11,8 +11,8 @@
 | issue 內文 | lead | 一般任務由 pm 照 REQ 寫。標「需 lead」的任務由 lead 寫技術段落 |
 | 本機派工（worktree、開 tab） | lead | coordinator |
 | home 派工 | lead 逐一 prompt win-lead | win-lead 自己從 `tasks/queue-home.md` 接 |
-| 開審查 tab、處理判定 | lead | platform |
-| 合併 main 後的重審 | 開完整審查 tab | platform 用 range-diff 比對，只有非預期差異才開審查 tab |
+| 起審查、處理判定 | lead | platform |
+| 合併 main 後的重審 | 開完整審查 tab | platform 用 range-diff 比對，只有非預期差異才起審查 |
 | 租約 | lead 逐一核准 | 符合第 6 節的條件時自己領。例外才找 lead |
 | 交辦狀態 | lead 的對話記憶 | `tasks/inflight.md`（coordinator 維護）與 GitHub issue 的標籤 |
 
@@ -82,18 +82,18 @@ lead 保留的工作：
 2. platform 收到後檢查：
    - 和 main 有衝突：退回作者合併 main，不開審查。
    - CI 還沒過：等 CI，不開審查。
-3. CI 過、沒有衝突時，platform 開審查 tab（cwd 是主 tree）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
-4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再開審查。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
+3. CI 過、沒有衝突時，platform 執行 `python3 -I tools/review_run.py start <PR>`（決定 257，見第 4.0.1 節）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
+4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再起審查，並加 `--brief <審查重點檔>`。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
    - 登入與換新：檔名含 `auth`、`login`。
    - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
    - 工具：`tools/nflease.py`、`tools/hooks/`。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
-5. 開審查 tab 前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
+5. 起審查前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。工具給審查者的提示寫明「你是審查者，不是作者」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。
 7. 判定 FAIL：platform 把要修的項目寫成 issue 留言，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`，各機器的本機檔，不 commit）。
-8. 判定送出後，platform 立刻用 `tools/agent_close.py` 關審查 tab。
+8. 審查在背景執行，沒有 tab 要關。工具把 session id 記到 `handoff/closed-agents.md`，名稱是 `review-pr<PR>`。
 
 ### 4.0 待審佇列與審查名額（決定 202）
 
@@ -101,20 +101,58 @@ lead 保留的工作：
    - 另外 2 個條件：head 的 CI 全部通過，這個 head 還沒有判定。
    - 通知只是提醒。platform 沒收到通知也要審。
 2. `tools/pr_queue.py list` 列出待審的 PR，`watch` 有新項目時 prompt platform，`claim` 在 PR 加 `review:<名額>` 標籤防止重複審查。工具合併前，platform 每次收到 prompt 時先用 `gh pr list --state open` 自己比對。
-3. 審查名額 4 個：`review`、`review-2`、`review-3`、`review-4`。platform 是唯一的分派者，照佇列順序把下一個 PR 給空的名額。不依線別分配。
+3. 審查名額 4 個，由 `tools/review_run.py` 的 4 個鎖檔管理。platform 是唯一的分派者，照佇列順序把下一個 PR 給空的名額。不依線別分配。
 4. 高風險 PR 沒有 `wt/lead-build/r<PR>.md` 時先請 lead 寫，佇列照常往下派其他 PR。
 5. 審查只讀 diff、看 PR 的 CI，不在本機跑 cargo。
 
+### 4.0.1 審查的執行：`tools/review_run.py`（決定 257）
+
+```
+python3 -I tools/review_run.py start <PR> [--brief <審查重點檔>] [--resume]
+python3 -I tools/review_run.py status
+```
+
+- `start` 在背景起 1 個 `claude -p`，馬上結束。cwd 是主 tree，時間上限 45 分鐘。關掉 platform 的 tab 不影響審查。
+- 重審時加 `--resume`，接續這個 PR 上一次的 session。
+- 審查用 API key 計費。工具起 `claude` 時才讀 `~/.config/claude-oauth/api.token`，不印出值。目前不設費用上限。
+- `status` 列出 4 個名額，以及當日每次的費用與合計。
+- 只在本機（Linux）執行。
+
+| `start` 的結束碼 | 意思 | platform 的處理 |
+|---|---|---|
+| 0 | 已在背景執行 | 等通知 |
+| 1 | 其他錯誤，例如 PR 已關閉、內文沒有 `Closes #<N>` | 照訊息修正 |
+| 2 | 名額已滿 | PR 留在待審佇列 |
+| 3 | 這個 PR 已在審查中 | 等通知 |
+| 4 | 沒有 API key | 通知 lead |
+
+審查結束時，工具通知 platform 1 次。`tools/issue.py review` 送出判定時也會通知 1 次。
+
+| 結果 | 意思 | platform 的處理 |
+|---|---|---|
+| `PASS`、`FAIL` | PR 上有這次的判定 | 照第 4 節第 6、7 點 |
+| `NO_VERDICT` | `claude` 正常結束，沒有送出判定 | 看 JSON 的 `result`。用 `--resume` 再跑 1 次 |
+| `ERROR` | 結束碼不是 0、逾時、`is_error`，或讀不到 PR | 看同名的 `.log`。排除原因後重跑 |
+
+- 通知有「被拒的工具」時，把 JSON 的 `permission_denials` 交給 lead。lead 決定要不要加進允許清單。
+- 輸出在 `~/.cache/omniplay/review-runs/`。不 commit，不貼 GitHub。
+
+改回 review tab：上線初期保留原本的流程。`review_run.py` 連續出錯時，platform 通知 lead，再照下列步驟審查：
+
+1. 執行 `python3 -I tools/agent_tab.py review <agent 名稱> <主 tree> issue:<N> -- --disallowedTools Edit,Write,NotebookEdit`。
+2. 給審查者的 prompt 寫明「你是審查者，不是作者，不改程式、不 commit」。
+3. 判定送出後，用 `tools/agent_close.py <agent 名稱>` 關 tab。
+
 ### 4.1 合併 main 後的重審
 
-作者合併 main 後，PR head 變了，`issue.py merge` 要求新的審查。platform 先用比對代替審查 tab：
+作者合併 main 後，PR head 變了，`issue.py merge` 要求新的審查。platform 先用比對代替審查：
 
 ```
 git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 ```
 
 - 只有 main 帶進來的差異，或決定 107 的機械式衝突解法：platform 用 `tools/issue.py review <PR> PASS --body-file -` 寫判定，內文貼 range-diff 的輸出摘要與 CI 結果。
-- 有其他差異（作者改了自己的程式）：開審查 tab，只審那部分。
+- 有其他差異（作者改了自己的程式）：執行 `tools/review_run.py start <PR> --resume`，只審那部分。
 - 之後由 TD-AUTOFLOW-TOOLS 做成 `tools/rereview.py`。
 
 ### 4.2 合併的節流（決定 186）
@@ -161,13 +199,13 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 ### 4.5 合併加速（決定 192）
 
 1. 不用 GitHub auto-merge 與 branch protection（理由見決定 192）。
-2. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審（#632 驗收 3）。其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才開審查 tab。
+2. 重審：review 後只多 1 個乾淨的合併 main commit 時不重審（#632 驗收 3）。其他情況先用 `tools/rereview.py`，只有作者改了自己的程式才起審查。
 3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
 4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
 
 ## 5. tab 的生命週期
 
-1. 審查 tab：判定送出後立刻關（platform）。
+1. 審查：沒有 tab（第 4.0.1 節）。改回 review tab 時，判定送出後立刻關（platform）。
 2. swe、design tab：開 PR 後就關（作者的最後 1 步是 `issue.py pr`，之後由 coordinator 或 win-lead 關）。worktree 保留，coordinator 同時刪掉它的 `target/`（決定 185）。
 3. 退回修正時，用 `--resume` 開回原本的 tab。
 4. 關 tab 一律用 `tools/agent_close.py`。沒有 agent 名稱時，先把 session id 記進 `handoff/closed-agents.md`（本機檔，不 commit），再用精確的 tab id 關。

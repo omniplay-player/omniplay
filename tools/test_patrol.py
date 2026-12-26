@@ -29,6 +29,11 @@ def setUpModule():
     p = mock.patch.object(patrol.time, "sleep")  # no real wait before the second try of a remote herdr
     p.start()
     unittest.addModuleCleanup(p.stop)
+    tmp = tempfile.TemporaryDirectory()  # never the real slots of tools/review_run.py
+    unittest.addModuleCleanup(tmp.cleanup)
+    r = mock.patch.object(patrol.review_run, "RUNS", Path(tmp.name))
+    r.start()
+    unittest.addModuleCleanup(r.stop)
 
 
 def ag(pane, status="idle", name=None, cwd=MAIN, agent="claude", ws=None):
@@ -795,6 +800,87 @@ class ShError(unittest.TestCase):
         for text in ("GH_TOKEN=hunter2", "Authorization: Bearer hunter2", "https://u:hunter2@host/x"):
             self.assertNotIn("hunter2", self.message(text))
         self.assertEqual(self.message("ab " * 200).split(": ", 1)[1], ("ab " * 200)[:200])
+
+
+class ReviewRuns(unittest.TestCase):
+    """TD-REVIEW-CLAUDE-P: slots of tools/review_run.py."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        for m, k in ((patrol.review_run, "RUNS"), (patrol, "STATE_DIR")):
+            p = mock.patch.object(m, k, self.d)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def slot(self, n, pr, started, alive):
+        (self.d / f"slot-{n}.lock").write_text(json.dumps({"pr": pr, "pid": n, "ticks": 7 if alive else 8, "started": started}),
+                                               encoding="utf-8")
+
+    def found(self):
+        with mock.patch.object(patrol.review_run, "start_ticks", lambda pid: 7):
+            return patrol.review_runs(NOW)
+
+    def test_slow_and_crashed(self):
+        self.slot(1, 11, NOW - 49 * 60, True)
+        self.slot(2, 12, NOW - 51 * 60, True)
+        self.slot(3, 13, NOW - 60, False)
+        (self.d / "slot-4.lock").write_text("", encoding="utf-8")
+        self.assertEqual([t.split()[1] for _, t in self.found()], ["#12", "#13"])
+        self.assertIn("51 分鐘", self.found()[0][1])
+
+    def test_platform_is_told_once(self):
+        sent = []
+
+        def fake(cmd, timeout=60):
+            if cmd[0] == "herdr" and "prompt" in cmd:
+                sent.append((cmd[3], cmd[-1]))
+                return ""
+            if cmd[0] == "herdr":
+                return ""
+            raise RuntimeError("down")
+
+        def act(now, status="idle"):
+            with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "REMOTE_LINES", []), \
+                    mock.patch.object(patrol, "queue_ready", lambda p: 0), \
+                    mock.patch.object(patrol, "read_btime", lambda: None), contextlib.redirect_stderr(io.StringIO()):
+                patrol.run_act(ROLES2, [ag("w1A:pC", status)], [], now=now)
+
+        self.slot(1, 13, NOW - 60, False)
+        act(NOW, "working")
+        self.assertEqual(sent, [])  # platform is busy: the next patrol tells it
+        for t in (0, 20 * 60, 30 * 3600):
+            act(NOW + t)
+        self.assertEqual([p for p, _ in sent], ["w1A:pC"])
+        self.assertIn("PR #13", sent[0][1])
+        self.slot(1, 13, NOW + 31 * 3600, False)  # another run
+        act(NOW + 32 * 3600)
+        self.assertEqual(len(sent), 2)
+        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        act(NOW + 33 * 3600)
+        self.assertEqual(patrol.load_state()["told"], {})
+
+    def test_review_tabs_are_not_listed(self):
+        def fake(cmd, **kw):
+            out = ""
+            if cmd[:3] == ["herdr", "agent", "list"]:
+                out = json.dumps({"result": {"agents": []}})
+            elif cmd[-1] == "--candidates":
+                out = "CLOSEABLE nf-review-2 w1A:p1: review done\nCLOSEABLE swe-5 w1A:p2: PR #1 open\n"
+            elif cmd[0] == "gh":
+                out = "[]"
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        out = io.TextIOWrapper(io.BytesIO(), "utf-8")
+        with mock.patch.object(patrol.subprocess, "run", fake), mock.patch.object(patrol, "backlog_pending", lambda held: []), \
+                mock.patch.object(patrol.sys, "argv", ["patrol.py"]), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.TextIOWrapper(io.BytesIO(), "utf-8")):
+            patrol.main()
+            out.flush()
+        text = out.buffer.getvalue().decode("utf-8")
+        self.assertIn("CLOSEABLE-TAB swe-5", text)
+        self.assertNotIn("nf-review-2", text)
 
 
 class LoginRe(unittest.TestCase):

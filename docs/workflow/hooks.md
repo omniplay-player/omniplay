@@ -27,6 +27,19 @@ Windows 上 `display_guard.py` 的差別：
 - `KICKOFF-*` 交接單不檢查通知。
 - review 單（`*-review.md`）不檢查通知，因為 review tab 沒有 Bash。改由 hook 在判定寫入後自動通知 lead（`coordinator.json` 的 `lead`），每個判定只通知一次。
 
+### `claude -p` 的審查（決定 257）
+
+`tools/review_run.py` 用 `claude -p` 起審查，載入專案的 `.claude/settings.json`。使用者自己的設定不載入（`--setting-sources project`）：它的允許規則會放寬工具清單，herdr hook 會把審查 session 記到 platform pane。
+
+| hook 或情況 | `-p` 下的行為 |
+|---|---|
+| `display_guard.py`、`rm_guard.py` | 照常執行 |
+| `stop_guard.py` | 照常執行。提示由「請執行 issue #N」開始，沒有用 `tools/issue.py` 回報時擋下 1 次 |
+| `ask_guard.py` | 用不到。`AskUserQuestion` 在 `--disallowedTools` |
+| 停在權限提示（`notify.py`） | 不會發生。`--permission-mode dontAsk` 直接拒絕清單以外的工具。`review_run.py` 讀 JSON 的 `permission_denials`，在通知寫出被拒的工具名稱 |
+| 審查結束、沒有判定、出錯 | `review_run.py` 判斷結果並通知 platform |
+| 審查的背景程序當掉或太久 | `patrol.py` 通知 platform |
+
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 
 1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。
@@ -49,7 +62,7 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 
 ## 開 tab：`tools/agent_tab.py`
 
-lead 開 swe 與 review tab 時一律用這支腳本：
+開 swe 與 design tab 時一律用這支腳本。審查改用 `tools/review_run.py`（決定 257），只有改回 review tab 時才用這支：
 
 ```
 python3 -I tools/agent_tab.py <tab 名稱> <agent 名稱> <cwd> [交接單絕對路徑] [-- claude 參數]
@@ -71,6 +84,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `AWAIT-USER #N <TaskID>` | issue 有 `agent:await-user` | 把問題轉給使用者。使用者回覆後，寫進 issue 並移除 label |
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
 | `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
+| `REVIEW-RUN PR #N ...` | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | `--act` 會通知 platform。platform 用 `tools/review_run.py status` 查，再重跑 |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
 ### 看門狗：`tools/patrol.py --act`（決定 205）
@@ -81,6 +95,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 |---|---|---|
 | `pr_queue.py ready-to-merge` 有項目 | platform-merge | PR 編號與 head |
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
+| `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | platform | PR 編號與名額。同 1 次審查的同 1 個問題只通知 1 次 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |
 | cargo 的 `ready` 數少於 cargo 空的名額（名額 2 個），或 py 的 `ready` 數少於 py 空的名額（名額 2 個）。designer 與只有文件的項目不算名額 | pm | 補單 |

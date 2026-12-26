@@ -48,7 +48,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Apple TV（CDP 9339，已登入，非無頭，`tools/headless.sh` 的私有顯示，`--mute-audio`） | qa（APPLETV-OBS2B） | 照 `wt/lead-build/lead-appletv-obs2.md` 第 2 節。同 1 集只試 1 次。不截圖、不讀 cookie | 40 分鐘（headless.sh 的時間上限 2400 s），或觀察完通知 lead 歸還 |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

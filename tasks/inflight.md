@@ -140,7 +140,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1E5 | swe-511 | APPLETV-PLAY | #1036 | — | cargo 高風險（新服務第 1 個播放路徑），基底 origin/main（含 d7ce2714），開工中 | b397cc8f-6671-4956-8335-f284f31d10d3 |
 | 本機 | w1A:p1E7 | swe-512 | DEF-UA-PER-OS | #1052 | — | cargo 高風險（身分），基底 origin/main（含 d7ce2714），開工中 | 286e1c53-74ea-4077-bcf0-39b925108497 |
-| 本機 | w1A:p1E8 | swe-510 | DEF-NF-205000 | #1054 | #1055 | cargo 高風險，補 docs/usage.md 1 列（lead 放寬 Scope），--resume 修正中 | c6724f6f-72e5-4332-b823-aff6416a4a43 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗；已請它確認 4 個舊分頁（w3:p2X、p2Y、p2Z、p20） | — |

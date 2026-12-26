@@ -78,7 +78,7 @@ triage，2026-12-27。來源：qa 在 #1044（APPLETV-DETAIL）驗收時交 tria
   4. 網頁版有沒有送第 2 次以上的請求，第 2 次多了哪個參數，它的值是什麼形式（例如 `數字:數字`）。
   5. 回應裡哪個欄位的值和第 4 項的參數值相同。
 - 網頁版只在捲動集清單時送下一頁的話，記下捲動後的請求。
-- 結果寫在 `docs/qa/APPLETV-OBS9.md`。
+- 結果寫在 `docs/qa/APPLETV-OBS10.md`。
 
 ## 6. 測試（`cargo test`，假的 HTTP 伺服器）
 
@@ -98,6 +98,6 @@ triage，2026-12-27。來源：qa 在 #1044（APPLETV-DETAIL）驗收時交 tria
 
 ## 8. 順序
 
-1. qa 先做第 5 節的觀察（APPLETV-OBS9）。
+1. qa 先做第 5 節的觀察（APPLETV-OBS10）。
 2. pm 依結果開 issue。Scope：`src/appletv_catalog.rs`、`src/appletv_catalog/tests.rs`。
 3. 排在 PR #1116 之後（第 4.4 節）。

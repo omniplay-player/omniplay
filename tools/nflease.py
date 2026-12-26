@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Playback lease per service (netflix, disney). Only lead grants it; per service one lease and
-one license at a time. The leases of 2 services may exist at the same time (REQ-MSV-030).
+"""Playback lease per service (netflix, disney, appletv). Only lead grants it; per service one lease and
+one license at a time. The leases of different services may exist at the same time (REQ-MSV-030).
 
   nflease.py status [--service S] [--slot trial]  the holder of each service (all services without --service)
   nflease.py grant <TaskID> <role|pane> [--minutes N] [--service S]  (lead only)  give the lease (expires after N min, default 120)
@@ -15,14 +15,15 @@ one license at a time. The leases of 2 services may exist at the same time (REQ-
                                            the playback runs (REQ-FML-044)
 
 Trial slot (REQ-MSV-032, lead decision 90, issue #214; per service: lead decision 98, issue #229):
-a 2nd lease of the service, off by default. Every command below also takes --service disney.
+a 2nd lease of the service, off by default. Every command below also takes --service disney|appletv.
   nflease.py trial on|off                  (lead only)  allow / stop new trial leases and runs
   nflease.py grant <TaskID> qa --slot trial [--minutes N]  (lead only)  only while the main holder's
                                            task starts with USER-; the holder is always the qa pane;
                                            default 30 min
   nflease.py run --slot trial -- <command...>  (holder)  one headless trial playback, at most
                                            NF_TRIAL_MAX s (default 30); the quota error stops it
-                                           (Netflix E123; Disney+ PlayError::Quota)
+                                           (Netflix E123; Disney+ PlayError::Quota;
+                                           Apple TV "[appletv] quota:")
   nflease.py return [note] --slot trial    (holder)     refused while the trial playback runs or
                                            after it ended abnormally (lead revokes it then)
   nflease.py revoke [reason] --slot trial  (lead only)  signals only the trial playback (pid and start
@@ -32,7 +33,8 @@ a 2nd lease of the service, off by default. Every command below also takes --ser
 Without `--slot trial` every command works on the main slot exactly as before; the trial slot has
 its own files (Netflix: lease-trial.json, lease-trial.lock, state-trial.lock, trial.json holds
 on/off, account.lock; Disney+: lease-disney-trial.json, lease-disney-trial.lock,
-state-disney-trial.lock, trial-disney.json, account-disney.lock). The account lock orders the
+state-disney-trial.lock, trial-disney.json, account-disney.lock; Apple TV: the same names with
+-appletv instead of -disney). The account lock orders the
 steps that read both slots of the service (trial grant and run, main grant). A main grant is
 refused while the trial slot is held (at most 2 leases per service). The quota error or a license
 without "license released" in the trial blocks new trial leases and runs and notifies lead and
@@ -47,13 +49,14 @@ or has an unreleased license works, warns and tells lead.
 
 Without --service the service is netflix; the usage and output for Netflix are the same as before
 M4 (REQ-MSV-031). State per service: netflix lease.json, lease.lock, state.lock; disney
-lease-disney.json, lease-disney.lock, state-disney.lock. The checks below apply to each service
-separately (also NF_LEASE_GAP).
+lease-disney.json, lease-disney.lock, state-disney.lock; appletv lease-appletv.json,
+lease-appletv.lock, state-appletv.lock. The checks below apply to each service separately (also NF_LEASE_GAP).
 
 `run` refuses when: the caller's pane is not the holder, another playback holds the lock,
 or the previous playback ended less than NF_LEASE_GAP seconds ago (default 300; E123 on
 2026-12-14 came 0-2 min after a released license), or the lease expired.
-`run` watches the output: the license line ("license ok"; Disney+: "[disney] license <N> bytes")
+`run` watches the output: the license line ("license ok"; Disney+: "[disney] license <N> bytes";
+Apple TV: "[appletv] license <N> bytes")
 without a later "license released" is recorded as `unreleased` and reported to lead and the
 coordinator. State: ~/.local/state/nfplay/ (NF_LEASE_DIR).
 User rule (2026-12-14): lead approves leases; one at a time; the lease must always come back;
@@ -113,14 +116,19 @@ from notify_roles import override
 NOTIFY = override(ROLES)  # $NF_ROLES_FILE: who gets a prompt and the pane in a hint; never who may do what
 STATE = Path(os.environ.get("NF_LEASE_DIR", Path.home() / ".local/state/nfplay"))
 # Per service: file name suffix, label of the herdr messages, name in errors, the log line of an
-# obtained license (D1-PLAY prints "[disney] license <N> bytes ..."; both print "license released").
+# obtained license (D1-PLAY prints "[disney] license <N> bytes ..."; all print "license released").
 # quota: the log of "too many concurrent streams" (block reason qname). Disney+: the Display text of
 # PlayError::Quota (src/disney_play.rs), printed as "[engine] ..." / "[disney] license failed: ...".
+# Apple TV has no player yet: its 2 lines are the rule for that player (lead, issue #1006). A playback in
+# a browser is not seen by `run`; it uses only grant and return.
 SERVICES = {"netflix": {"suffix": "", "label": "NETFLIX", "name": "Netflix", "ok": re.compile(r"license ok"),
                         "quota": re.compile(r"E123|CONCURRENT_STREAM_QUOTA_EXCEEDED"), "qname": "E123"},
             "disney": {"suffix": "-disney", "label": "DISNEY+", "name": "Disney+",
                        "ok": re.compile(r"\[disney\] license \d+ bytes"),
-                       "quota": re.compile(r"同時播放的裝置數已達上限"), "qname": "Quota"}}
+                       "quota": re.compile(r"同時播放的裝置數已達上限"), "qname": "Quota"},
+            "appletv": {"suffix": "-appletv", "label": "APPLE TV", "name": "Apple TV",
+                        "ok": re.compile(r"\[appletv\] license \d+ bytes"),
+                        "quota": re.compile(r"\[appletv\] quota:"), "qname": "Quota"}}
 SVC = "netflix"  # set from --service before the command runs
 S = SERVICES[SVC]
 SLOT = "main"  # set from --slot before the command runs
@@ -741,7 +749,7 @@ def c_run(a):
 
 def run_trial(a):
     """One trial playback (the trial lock is held): checks under the account lock, at most TRIAL_MAX s,
-    the quota error (Netflix E123, Disney+ Quota) stops it at once, the quota error / unreleased /
+    the quota error (Netflix E123, others Quota) stops it at once, the quota error / unreleased /
     abnormal end block the slot. No retry."""
     with account():
         main, t = load("main"), load()
@@ -1064,7 +1072,7 @@ def c_confirm(a):
 
 
 def tpath(name="ticket.json"):
-    """ticket-netflix.json, ticket-disney.json and their locks."""
+    """ticket-netflix.json, ticket-disney.json, ticket-appletv.json and their locks."""
     stem, ext = name.split(".")
     return STATE / f"{stem}-{SVC}.{ext}"
 

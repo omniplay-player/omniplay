@@ -342,7 +342,8 @@ pub fn lock_login_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// `path`: the other fields stay as they are, mode 600, a temporary file in the same directory,
 /// then rename. `lock_login_file` holds from the read to the rename. The file is written only
 /// when it still has `known`, the values this program knows: other values are of another program
-/// or a new login. `Ok(false)`: the file has `new` already and is not written. `Err` is the kind
+/// or a new login. A file that is gone under the lock (a logout) is not made again: `read`.
+/// `Ok(false)`: the file has `new` already and is not written. `Err` is the kind
 /// of the failure (`read`, `lock`, `parse`, `changed`, `write`, `rename`), never a path or a value.
 pub fn save_session_cookies(path: &Path, known: (&str, &str), new: (&str, &str)) -> std::result::Result<bool, &'static str> {
     // No login data file (logged out): no lock file is made.
@@ -1226,11 +1227,12 @@ mod tests {
     fn two_writers_leave_a_whole_file() {
         let (dir, file, _) = rotate_setup("race");
         let saved = std::sync::atomic::AtomicUsize::new(0);
+        // Separate loads, as 2 programs: they share only the file and its lock. Both load before
+        // a thread starts, so both know the values of the file.
+        let writers = ["A", "B"].map(|w| (w, Cookies::load_from(file.clone()).unwrap()));
         std::thread::scope(|s| {
-            for w in ["A", "B"] {
+            for (w, c) in writers {
                 let saved = &saved;
-                // Separate loads, as 2 programs: they share only the file and its lock.
-                let c = Cookies::load_from(file.clone()).unwrap();
                 s.spawn(move || {
                     for i in 0..50 {
                         let (a, b) = (format!("NetflixId=FAKE-{w}-{i}"), format!("SecureNetflixId=FAKE-{w}-{i}"));
@@ -1284,6 +1286,28 @@ mod tests {
         assert_eq!(c.netflix_id(), "FAKE-NEW-1");
         assert!(!file.exists());
         assert!(!a.contains("FAKE") && !b.contains("FAKE"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A logout has the lock: a rotation waits for it, then finds no file and does not make it again.
+    #[test]
+    fn a_rotation_after_a_logout_does_not_make_the_file_again() {
+        const LINE: &str = "[netflix] cookie rotated names=NetflixId saved=0";
+        let (dir, file, c) = rotate_setup("logout");
+        let lock = lock_login_file(&file).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| c.rotate(&c.header(), &["NetflixId=FAKE-NEW-1"]));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished(), "the rotation waits for the lock");
+            std::fs::remove_file(&file).unwrap();
+            drop(lock);
+            assert_eq!(t.join().unwrap().as_deref(), Some(LINE));
+        });
+        assert!(!file.exists());
+        // The file is gone before the rotation starts.
+        assert_eq!(c.rotate(&c.header(), &["NetflixId=FAKE-NEW-2"]).as_deref(), Some(LINE));
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["cookies.json.lock"], "no login data file and no temporary file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

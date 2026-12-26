@@ -65,6 +65,7 @@ pub mod player_bar;
 pub mod player_keys;
 pub mod player_menu;
 pub mod player_next;
+pub mod player_seekfx;
 pub mod player_skip;
 pub mod playguard;
 pub mod playreport;

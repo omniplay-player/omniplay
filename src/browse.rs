@@ -8209,6 +8209,7 @@ impl App {
         }
         if req.id.service == ServiceId::YouTube && msg == MEMBERS_ONLY_MSG {
             // Known only from the answer to the play: the overlay closes, the page says it (REQ-YT-194 (a)).
+            // The whole text is compared: an error with a prefix before MEMBERS_ONLY_MSG does not match.
             self.over.via = "error";
             self.model.notice = Some((msg, now));
             return;

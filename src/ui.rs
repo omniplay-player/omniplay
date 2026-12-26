@@ -415,6 +415,9 @@ pub struct Player {
     pub(crate) menu: Option<Menu>,
     /// Menu rectangle of the last pass (for click-outside).
     pub(crate) menu_rect: Option<Rect>,
+    /// A press of this button closed the menu in the play overlay: its release goes to no one
+    /// (`menu_press`).
+    menu_swallow: Option<egui::PointerButton>,
     pub(crate) fullscreen: bool,
     /// Fullscreen change asked for: (when, target, via).
     fs_req: Option<(Instant, bool, &'static str)>,
@@ -605,6 +608,7 @@ impl Player {
             volume_unsaved: None,
             menu: None,
             menu_rect: None,
+            menu_swallow: None,
             fullscreen: false,
             fs_req: None,
             x11,
@@ -1981,6 +1985,39 @@ impl Player {
             self.ctx.request_repaint();
         }
         self.ctxmenu.raw_input(&mut raw.events);
+        if self.windowed {
+            self.menu_press(&mut raw.events);
+        }
+    }
+
+    /// The play overlay with a menu open: a press outside the menu, on the page or on the overlay,
+    /// closes it and goes to no one, nor does its release (REQ-YT-152 (k)). In the raw input,
+    /// because the page is not the player's.
+    fn menu_press(&mut self, events: &mut Vec<Event>) {
+        // The error screen draws no menu.
+        let mut open = self.menu.is_some() && !self.stopped_on_error();
+        let was = open;
+        events.retain(|e| match e {
+            Event::PointerButton { pos, button, pressed: true, .. } => {
+                let outside = open && !self.menu_rect.is_some_and(|r| r.contains(*pos));
+                if outside {
+                    open = false;
+                    self.menu_swallow = Some(*button);
+                } else if self.menu_swallow == Some(*button) {
+                    // The release of the last one never came.
+                    self.menu_swallow = None;
+                }
+                !outside
+            }
+            Event::PointerButton { button, pressed: false, .. } if self.menu_swallow == Some(*button) => {
+                self.menu_swallow = None;
+                false
+            }
+            _ => true,
+        });
+        if was && !open {
+            self.close_menu("click-outside");
+        }
     }
 
     /// The right-click menu can be open: the video shows (not the loading screen of the start,
@@ -4023,6 +4060,84 @@ pub(crate) mod tests {
             w.key(Key::Escape);
             assert!(w.p.menu.is_none() && w.playing());
             assert_eq!(w.fullscreen, full);
+        }
+    }
+
+    /// The player as the overlay in the middle of a page. The page is 1 widget that counts its clicks
+    /// and the button events that it sees.
+    struct OnPage {
+        w: Win,
+        over: Rect,
+        clicks: u32,
+        buttons: u32,
+    }
+
+    impl OnPage {
+        fn frame(&mut self, events: Vec<Event>) {
+            let OnPage { w, over, clicks, buttons } = self;
+            w.t += 0.05;
+            let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))), time: Some(w.t), events, ..Default::default() };
+            w.p.raw_input(&mut raw);
+            w.p.set_overlay(false, false, over.size());
+            let (p, state) = (&mut w.p, &mut w.state);
+            let mut out = w.ctx.run_ui(raw, |ui| {
+                let page = ui.interact(ui.max_rect(), Id::unique("page"), Sense::click());
+                *clicks += u32::from(page.clicked() || page.secondary_clicked());
+                *buttons += ui.input(|i| i.events.iter().filter(|e| matches!(e, Event::PointerButton { .. })).count() as u32);
+                *state = p.update_over(&mut ui.new_child(egui::UiBuilder::new().max_rect(*over)));
+            });
+            out.textures_delta.clear();
+        }
+
+        /// A click. Gives the clicks and the button events that the page saw.
+        fn click(&mut self, pos: Pos2, button: egui::PointerButton) -> (u32, u32) {
+            (self.clicks, self.buttons) = (0, 0);
+            let b = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            for e in [vec![Event::PointerMoved(pos)], vec![b(true)], vec![b(false)]] {
+                self.frame(e);
+            }
+            (self.clicks, self.buttons)
+        }
+
+        /// Paused, after the wait of a single click on the picture.
+        fn paused(&mut self) -> bool {
+            std::thread::sleep(DOUBLE_CLICK);
+            self.frame(Vec::new());
+            self.w.p.view.is_paused()
+        }
+    }
+
+    /// REQ-YT-152 (k), (5b): with a menu open, a press outside it only closes it: on the page, on
+    /// the picture and on the control bar. With no menu open, the page and the player get it.
+    #[test]
+    fn a_press_outside_the_menu_only_closes_it() {
+        use egui::PointerButton::{Primary, Secondary};
+        let over = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(800.0, 450.0));
+        let (page, picture) = (Pos2::new(60.0, 700.0), over.min + Vec2::new(40.0, 60.0));
+        for kind in [MenuKind::Subs, MenuKind::Speed] {
+            let mut t = OnPage { w: Win::new(true), over, clicks: 0, buttons: 0 };
+            t.frame(Vec::new());
+            let play = t.w.control("play");
+            assert!(over.contains(play));
+            for (at, button) in [(page, Primary), (page, Secondary), (picture, Primary), (play, Primary)] {
+                t.w.p.open_menu(kind);
+                t.frame(Vec::new());
+                t.frame(Vec::new());
+                let menu = t.w.p.menu_rect.unwrap();
+                assert!(!menu.contains(at), "{menu} {at}");
+                // In the menu: it stays open.
+                assert_eq!(t.click(menu.min + Vec2::splat(2.0), Primary), (0, 2));
+                assert!(t.w.p.menu.is_some(), "{kind:?}");
+                assert_eq!(t.click(at, button), (0, 0), "{kind:?} {at} {button:?}");
+                assert!(t.w.p.menu.is_none() && t.w.playing(), "{kind:?} {at} {button:?}");
+                assert!(!t.paused() && !t.w.p.ctxmenu.is_open());
+            }
+            assert_eq!(t.click(page, Primary), (1, 2));
+            assert!(t.w.playing() && !t.paused());
+            t.click(picture, Primary);
+            assert!(t.paused());
+            t.click(play, Primary);
+            assert!(!t.paused());
         }
     }
 

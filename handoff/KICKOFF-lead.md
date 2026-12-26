@@ -3894,3 +3894,12 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 3. 下一步：Y-ADS-OBS10（qa，9337）。拆開 `playerVars`，找出 config 與網址的參數與解碼方式。任務內容：`wt/lead-build/y-ads-obs10.md`。
 4. #925 的 Redo 等 OBS10 的結果。lead 依結果寫技術段落，之後 pm 開單。
 5. 出版不等，#869 照舊 `merge:hold`。
+
+**決定 230：#925 的 Redo 改成 Y-ADS-SLOT-CONFIG（2026-12-26，Y-ADS-OBS10 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS10.md`。網頁不送廣告的 `player` 請求。廣告的 config 與網址在 `instreamVideoAdRenderer.playerVars` 的 `player_response`（JSON）裡。S1 用正片的，S2 換成廣告的。
+2. 取代決定 221 的第 2 點：廣告的格式、config 與網址改從 `playerVars` 取，不另送 `player`。
+3. 廣告階段的每個請求，用那則廣告自己的網址與 config。正片、廣告 1、廣告 2 各有自己的 `playbackCookie` 與 `sabr_contexts`。
+4. 只在 `OMNIPLAY_YT_ADS=1` 時有影響。失敗時顯示 `ADS_MSG` 並停止，不跳過廣告。
+5. 風險：omniplay 的 `player` 回應可能沒有 `player_response`。驗收時出現就另開任務，改從 watch 頁取。
+6. 任務內容：`wt/lead-build/y-ads-slot-config.md`。出版不等，#869 照舊 `merge:hold`。

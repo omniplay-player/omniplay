@@ -4278,3 +4278,12 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 用 `tools/headless.sh` 跑非無頭的 Chrome 再試 1 次（APPLETV-OBS2B），排除無頭模式的影響。還是被拒就判定不可行。
 4. R-APPLETV 取消，不派 swe。OBS2B 後 lead 寫最後的判定，告訴使用者。其他平台以後另開觀察任務。
 5. 全文：`wt/lead-build/lead-appletv-obs2.md`。
+
+**決定 254 補充 1：Apple TV 在 Linux 判定不可行（2026-12-26，APPLETV-OBS2B）**
+
+1. 非無頭的 Chrome（`tools/headless.sh`，`navigator.userAgent` 沒有 `Headless`）也是 `status=-1002`，沒有 license。無頭模式不是原因。
+2. 判定：Apple TV 的正片在 Linux（Chrome 加 Widevine L3）不可行。依決定 56 與 REQ-XPL-025，不宣稱較高的安全等級，不偽造裝置資訊，不改用其他路徑（決定 54）。
+3. omniplay 的 Linux 版不加 Apple TV。預告片沒有加密能播，但只播預告片沒有用處，不做。
+4. R-APPLETV 取消。Apple TV 的階段 3 不開。`tools/hooks/display_guard.py` 不改。
+5. 其他平台（Windows 的 PlayReady、macOS 的 FairPlay、Android 的 MediaDrm）要在那個平台觀察。home 暫停中，不開任務。使用者要求時另開觀察任務。
+6. 帳號：Slow Horses 第 1 季第 1 集留下「Resume」。測試設定檔 `~/.cache/omniplay/appletv-test/chrome` 保留，不登出。

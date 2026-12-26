@@ -4146,3 +4146,26 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 主要檔案：`youtube_media.rs`、`youtube_play.rs`、`youtube_ads.rs`。和 #878、#966 同檔，排在它們合併後。
 4. REQ-YT-080 的清單外廣告改成「停止，不跳過」。請 sa 改。之後再觀察到清單外的廣告時，lead 重新判斷要不要播。
 5. #871 照 qa 的結果判 Done。
+
+**決定 246：ABOVE_FEED 項目只看能在播放器播的鍵（2026-12-26，決定 244 第 5 點）**
+
+1. 依據：`docs/qa/Y-ADS-MIDROLL.md` 最後一節。4 次都是同 1 條路徑：`aboveFeedAdLayoutRenderer.renderingContent.topBannerImageTextIconButtonedLayoutViewModel.?`。最後的鍵名以 `videoId` 結尾，不在已知清單。
+2. 判斷：
+   - 這個鍵在頁面橫幅的 view model 底下，不在連結底下。OBS13 已確認 ABOVE_FEED 是頁面橫幅的元件，網頁的播放器只播 `SLOT_TYPE_PLAYER_BYTES` 的影片。
+   - 橫幅裡的影片 id 是橫幅要介紹的影片，不是播放器要播的串流。
+   - 決定 244 第 5 點只想到連結。實際的路徑是橫幅的欄位，所以「只排除連結」不夠。
+3. 規則：`SLOT_TYPE_ABOVE_FEED` 而且有 `aboveFeedAdLayoutRenderer` 的項目，判斷「帶影片」只看能在播放器播的鍵：
+   - `instreamVideoAdRenderer`。
+   - `playerVars` 或 `player_response`。
+   - 有任何 1 個時，照影片廣告處理。都沒有時，算非播放器的版位，只記 log。
+   - 其他 `slotType` 的項目照舊用 `names_a_video`，規則不變。
+4. 開 Y-ADS-ABOVE-FEED-2（swe，本機 cargo，高優先，小任務）：
+   - Scope：`src/youtube_ads.rs` 的 `parse_placements`（ABOVE_FEED 那一段），加測試。
+   - 單元測試：
+     1. ABOVE_FEED 項目的 `topBannerImageTextIconButtonedLayoutViewModel` 底下有 `fooVideoId`：只記 log，不算不認得。
+     2. ABOVE_FEED 項目有 `instreamVideoAdRenderer`：照影片廣告處理。
+     3. ABOVE_FEED 項目有 `playerVars`：照影片廣告處理。
+     4. 其他 `slotType` 的項目有 `fooVideoId`：照舊算帶影片。
+   - #967 的路徑 log 保留。
+   - 和 #878 同檔、不同函式，准同時做。有衝突時由後合併的一方合併 main。
+5. 合併後 qa 重跑 #864 第 2 項（`ykSHce1y3xQ` 已登入，播 230 s，最多 5 次）。

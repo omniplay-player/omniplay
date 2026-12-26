@@ -84,13 +84,31 @@ enum Stage {
     Resume { pos_ms: i64, resume_us: i64 },
 }
 
+/// The mid-roll breaks as the stages use them: [`Midrolls`], or the breaks of a test.
+trait Breaks: Send + Sync {
+    /// `Midrolls::due`.
+    fn due(&self, paused: bool) -> Option<Midroll>;
+    /// `Midrolls::resume`.
+    fn resume(&self, pos_ms: i64, resume_us: i64) -> std::result::Result<Source, youtube_play::Error>;
+}
+
+impl Breaks for Midrolls {
+    fn due(&self, paused: bool) -> Option<Midroll> {
+        Midrolls::due(self, paused)
+    }
+
+    fn resume(&self, pos_ms: i64, resume_us: i64) -> std::result::Result<Source, youtube_play::Error> {
+        Midrolls::resume(self, pos_ms, resume_us)
+    }
+}
+
 /// The stages of one run and what they share. `start_next` starts the engine of the next stage;
 /// `stage_over` runs when an engine is finished (the ad reports follow it).
 struct StageCtx {
     queue: Mutex<VecDeque<Stage>>,
     /// The ad breaks played so far; the last one is the one of the ad that plays.
     runs: Mutex<Vec<Arc<AdRun>>>,
-    midrolls: Option<Arc<Midrolls>>,
+    midrolls: Option<Arc<dyn Breaks>>,
     reporter: Arc<omniplay::youtube_play::StatsReporter>,
     /// What is left of `[secs]` when the next engine of the video starts.
     left: Mutex<Option<Duration>>,
@@ -125,7 +143,7 @@ fn stage_config() -> ui::Config {
 }
 
 impl StageCtx {
-    fn new(reporter: Arc<omniplay::youtube_play::StatsReporter>, midrolls: Option<Arc<Midrolls>>, secs: Option<u64>) -> StageCtx {
+    fn new(reporter: Arc<omniplay::youtube_play::StatsReporter>, midrolls: Option<Arc<dyn Breaks>>, secs: Option<u64>) -> StageCtx {
         StageCtx {
             queue: Mutex::default(),
             runs: Mutex::default(),
@@ -187,6 +205,13 @@ impl StageCtx {
         }
     }
 
+    /// The video after the ads of the break at `pos_ms`; its statistics go on from `resume_us`.
+    fn resumed(&self, pos_ms: i64, resume_us: i64) -> std::result::Result<Source, String> {
+        let m = self.midrolls.as_ref().ok_or("no mid-roll break")?;
+        self.reporter.resume_at(resume_us as f64 / 1e6);
+        m.resume(pos_ms, resume_us).map_err(|e| e.to_string())
+    }
+
     fn start_next(self: &Arc<Self>) -> std::result::Result<Session, String> {
         if self.ad_failed.load(Ordering::SeqCst) {
             return Err(youtube_play::ADS_MSG.into());
@@ -196,9 +221,7 @@ impl StageCtx {
         let t0 = Instant::now();
         let (stage, resume_us) = match stage {
             Stage::Resume { pos_ms, resume_us } => {
-                let m = self.midrolls.as_ref().ok_or("no mid-roll break")?;
-                self.reporter.resume_at(resume_us as f64 / 1e6);
-                (Stage::Video(m.resume(pos_ms, resume_us).map_err(|e| e.to_string())?), Some(resume_us))
+                (Stage::Video(self.resumed(pos_ms, resume_us)?), Some(resume_us))
             }
             s => (s, None),
         };
@@ -362,7 +385,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(m) = &opened.midrolls {
         m.enable();
     }
-    let stages = Arc::new(StageCtx::new(reporter.clone(), opened.midrolls.clone(), a.secs));
+    let stages = Arc::new(StageCtx::new(reporter.clone(), opened.midrolls.clone().map(|m| m as Arc<dyn Breaks>), a.secs));
     stages.enqueue(opened.stages, opened.run, Stage::Video(opened.source));
     let first = match stages.start_next() {
         Ok(s) => s,
@@ -406,6 +429,9 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omniplay::nfsource::{SegmentProvider, Track};
+    use omniplay::youtube_ads::{AdBreak, BreakVerdict, MidrollGate};
+    use std::sync::atomic::AtomicI64;
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -534,6 +560,137 @@ mod tests {
         run.observe(&at(5.0));
         assert!(run.skip());
         assert_eq!(names(&c), ["resume 30000 30000000"]);
+    }
+
+    /// Fragments of 2 s; notes the ones it gave.
+    #[derive(Default)]
+    struct TwoS(Mutex<Vec<usize>>);
+    impl omniplay::nfsource::SegmentProvider for TwoS {
+        fn service(&self) -> &'static str {
+            "test"
+        }
+        fn load(&self) -> Result<(Vec<u8>, omniplay::seek_index::SegIndex)> {
+            let fragments = (0..60).map(|i| omniplay::seek_index::Fragment { start: i * 2, dur: 2, offset: 0, size: 1 }).collect();
+            Ok((Vec::new(), omniplay::seek_index::SegIndex { timescale: 1, fragments }))
+        }
+        fn begin(&self, _: Option<i64>) {}
+        fn position(&self, _: i64) {}
+        fn segment(&self, i: usize) -> Result<Option<Arc<[u8]>>> {
+            self.0.lock().unwrap().push(i);
+            Ok(Some(Arc::from([0u8])))
+        }
+        fn close(&self) {}
+    }
+
+    /// The breaks of a video of 120 s over the real gate, without a connection.
+    struct GateBreaks {
+        gate: Arc<MidrollGate>,
+        tracks: [Track; 2],
+        ready: Mutex<Option<Midroll>>,
+    }
+    impl GateBreaks {
+        fn source(&self, wrap: impl Fn(&Track) -> Option<Track>) -> Source {
+            let mut s = source("video");
+            s.video = wrap(&self.tracks[0]).unwrap();
+            s.audio[0].track = wrap(&self.tracks[1]).unwrap();
+            s
+        }
+    }
+    impl Breaks for GateBreaks {
+        fn due(&self, paused: bool) -> Option<Midroll> {
+            let (pos_ms, resume_us) = self.gate.reached(paused)?;
+            Some(Midroll { pos_ms, resume_us, ..self.ready.lock().unwrap().take()? })
+        }
+        fn resume(&self, pos_ms: i64, resume_us: i64) -> std::result::Result<Source, youtube_play::Error> {
+            self.gate.played(pos_ms);
+            Ok(self.source(|t| self.gate.wrap_from(t, Some(resume_us))))
+        }
+    }
+
+    /// The tracks of `src` as an engine starts them, and its clock.
+    fn start_tracks(src: &Source) -> ([Arc<dyn SegmentProvider>; 2], Arc<AtomicI64>) {
+        let clock = Arc::new(AtomicI64::new(omniplay::nfsource::CLOCK_UNSET));
+        let tracks = [&src.video, &src.audio[0].track].map(|t| omniplay::nfsource::provider_of(&t.url).unwrap());
+        for t in &tracks {
+            t.load().unwrap();
+            t.set_clock(clock.clone());
+            t.begin(None);
+        }
+        (tracks, clock)
+    }
+
+    /// REQ-YT-083 (8): the video plays to 20 s, the user seeks to 50 s over the break at 30 s. Ad 1 and
+    /// ad 2 play, then the video goes on at 50 s, not at 30 s. The stages run as in `run`, over the
+    /// real gate, with a clock in place of the engine.
+    #[test]
+    fn a_seek_over_the_break_plays_its_ads_and_goes_on_where_the_user_went() {
+        let (c, client) = ctx(None);
+        let asked: Arc<Mutex<Vec<i64>>> = Arc::default();
+        let a = asked.clone();
+        let at = AdBreak { index: 1, pos_ms: 30_000, token: "T".into() };
+        let gate = Arc::new(MidrollGate::new(&[at], Box::new(move |b, _| {
+            a.lock().unwrap().push(b.pos_ms);
+            BreakVerdict::Ads(Vec::new())
+        })));
+        gate.set_receiver(Box::new(|_, _| true));
+        let given = [Arc::new(TwoS::default()), Arc::new(TwoS::default())];
+        let tracks = given.clone().map(|g| Track { url: omniplay::nfsource::register_provider(g), sidx: None });
+        let breaks = Arc::new(GateBreaks { gate: gate.clone(), tracks, ready: Mutex::new(Some(midroll(&client))) });
+        let video = breaks.source(|t| gate.wrap(t));
+        let c = Arc::new(StageCtx { midrolls: Some(breaks), ..Arc::into_inner(c).unwrap() });
+        c.enqueue(Vec::new(), None, Stage::Video(video));
+        let snap = |s: f64, seeks: u64| omniplay::playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks };
+
+        // The video to 20 s, then the seek.
+        let Ok(Stage::Video(src)) = c.next_queued() else { panic!("the video is first") };
+        let over: Arc<AtomicBool> = Arc::default();
+        let report = PlayReport::new(c.video_link(over.clone()), Title::default());
+        let (tracks, clock) = start_tracks(&src);
+        for n in 0..=10usize {
+            clock.store(n as i64 * 2_000_000, Ordering::SeqCst);
+            assert!(tracks.iter().all(|t| t.segment(n).unwrap().is_some()));
+            report.tick(snap(n as f64 * 2.0, 0));
+        }
+        assert!(!over.load(Ordering::SeqCst));
+        tracks.iter().for_each(|t| t.begin(Some(50_000_000)));
+        let waiting = tracks.clone().map(|t| std::thread::spawn(move || t.segment(25)));
+        let t0 = Instant::now();
+        while !over.load(Ordering::SeqCst) {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the stage of the video does not end");
+            report.tick(snap(50.0, 1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tracks.iter().for_each(|t| t.close());
+        assert!(waiting.into_iter().all(|h| h.join().unwrap().unwrap().is_none()));
+        c.stage_over("stage", None);
+
+        // The ads, whole. The video gets nothing before their end.
+        for n in 1..=2 {
+            let Ok(Stage::Ad(a, run)) = c.next_queued() else { panic!("ad {n} is next") };
+            assert_eq!(a.n, n);
+            c.runs.lock().unwrap().push(run.clone());
+            c.in_ad.store(true, Ordering::SeqCst);
+            run.observe(&snap(0.0, 0));
+            run.observe(&snap(10.0, 0));
+            c.stage_over("stage", None);
+        }
+        c.in_ad.store(false, Ordering::SeqCst);
+        for g in &given {
+            assert_eq!(*g.0.lock().unwrap(), (0..=10).collect::<Vec<_>>());
+        }
+
+        // The video from 50 s, with the source `start_next` gives to its engine.
+        let Ok(Stage::Resume { pos_ms, resume_us }) = c.next_queued() else { panic!("the video goes on") };
+        assert_eq!((pos_ms, resume_us), (30_000, 50_000_000));
+        let (tracks, _) = start_tracks(&c.resumed(pos_ms, resume_us).unwrap());
+        tracks.iter().for_each(|t| t.begin(Some(resume_us)));
+        assert!((25..30).all(|n| tracks.iter().all(|t| t.segment(n).unwrap().is_some())));
+        for g in &given {
+            assert_eq!(g.0.lock().unwrap()[11..], [25, 26, 27, 28, 29], "not from 30 s");
+        }
+        assert!(c.next_queued().is_err(), "nothing after the video");
+        assert_eq!(*asked.lock().unwrap(), [30_000]);
+        tracks.iter().for_each(|t| t.close());
     }
 
     /// REQ-YT-084: an ad of a break that fails ends the whole play, the video does not go on.

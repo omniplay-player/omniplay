@@ -311,7 +311,8 @@ pub fn parse_placements(player: &Value, streams: Option<u32>) -> Placements {
 }
 
 /// [`parse_placements`]. `one_break`: the response is about one break only, so every ad in it is an
-/// ad of this break (in [`Placements::preroll`]), whatever its kind or trigger event says.
+/// ad of this break (in [`Placements::preroll`]), whatever its kind or trigger event says. An item
+/// without a video is then not known, but for the controls of an ad.
 fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placements {
     let mut p = Placements::default();
     let mut items: Vec<&Value> = Vec::new();
@@ -340,7 +341,15 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 let meta = find_first(it, "adSlotMetadata");
                 let slot_type = plain_name(meta.and_then(|m| m.get("slotType")));
                 let event = plain_name(meta.and_then(|m| m.get("triggerEvent")).or_else(|| find_first(it, "fulfillmentTriggerEvent")));
-                p.without_video.push(format!("{} slotType={slot_type} triggerEvent={event}", names()));
+                let line = format!("{} slotType={slot_type} triggerEvent={event}", names());
+                // The controls of an ad (decisions 231, 233). In a mid-roll response any other item
+                // without a video may be an ad: the video does not go on without it.
+                let controls = slot_type == "SLOT_TYPE_IN_PLAYER" && event == "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED";
+                if one_break && !controls {
+                    p.not_known.push(format!("item without a video ({line})"));
+                } else {
+                    p.without_video.push(line);
+                }
             } else if c.unknown > 0 {
                 p.not_known.push(format!("item ({})", names()));
             }
@@ -907,11 +916,11 @@ pub fn midroll_placements(resp: &str, max_height: u32) -> Placements {
 const ASK_AHEAD_US: i64 = 10_000_000;
 /// How often the thread of the gate looks at the clock for [`ASK_AHEAD_US`].
 const WATCH_POLL: Duration = Duration::from_millis(100);
-/// A clock that stands still for [`STILL_TIME`] this close before a break is at the break: the last
-/// fragment before it can end a little earlier.
+/// A clock that stands still for [`STILL_TIME`] this close before a break is at the break when all
+/// tracks wait at the gate: the last fragment before it can end a little earlier.
 const STILL_NEAR_US: i64 = 500_000;
 const STILL_TIME: Duration = Duration::from_millis(300);
-/// The video goes on at the break itself when it stopped less than this after it.
+/// The video goes on at the break itself unless it stopped this far after it (a seek past it).
 const RESUME_EXACT_US: i64 = 1_000_000;
 /// A break that was not asked for yet (a seek past it) is asked for when the play position is this
 /// close to the first fragment it holds, and a stop shows its message then. The
@@ -972,7 +981,8 @@ pub struct MidrollGate {
     receiver: OnceLock<TakeAds>,
     /// The tracks behind the gate, for the play position.
     tracks: Mutex<Vec<Weak<GatedTrack>>>,
-    /// The play position (µs) seen last by [`MidrollGate::reached`], and since when.
+    /// The play position (µs) seen last by [`MidrollGate::reached`], and since when it stands there
+    /// with all tracks at the gate.
     still: Mutex<Option<(i64, Instant)>>,
     watching: AtomicBool,
 }
@@ -991,27 +1001,42 @@ impl MidrollGate {
         let _ = self.receiver.set(r);
     }
 
-    /// The play position (µs) of the engine that plays the video. None: no engine plays it.
-    fn now_us(&self) -> Option<i64> {
+    /// The tracks behind the gate.
+    fn live_tracks(&self) -> Vec<Arc<GatedTrack>> {
         let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         tracks.retain(|t| t.strong_count() > 0);
-        tracks.iter().filter_map(Weak::upgrade).find_map(|t| t.now_us())
+        tracks.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The play position (µs) of the engine that plays the video. None: no engine plays it.
+    fn now_us(&self) -> Option<i64> {
+        self.live_tracks().iter().find_map(|t| t.now_us())
+    }
+
+    /// Where the fragment starts (µs) that all tracks of the engine wait for at the gate, the
+    /// earliest one. None: a track does not wait here, so it may wait for the network.
+    fn waiting_us(&self) -> Option<i64> {
+        let playing = self.live_tracks().into_iter().filter(|t| t.now_us().is_some());
+        playing.map(|t| t.waiting_us()).collect::<Option<Vec<_>>>()?.into_iter().min()
     }
 
     /// Is the video at a break whose ads the receiver has? Then its position (ms) and where the
     /// video goes on after them (µs). Call it on each player pass.
     pub fn reached(&self, paused: bool) -> Option<(i64, i64)> {
         let now = self.now_us()?;
+        let waiting = self.waiting_us();
         let mut still = self.still.lock().unwrap_or_else(|e| e.into_inner());
-        if paused || still.is_none_or(|(at, _)| at != now) {
+        if paused || waiting.is_none() {
+            *still = None;
+        } else if still.is_none_or(|(at, _)| at != now) {
             *still = Some((now, Instant::now()));
         }
         let stands = still.is_some_and(|(_, since)| since.elapsed() >= STILL_TIME);
         let st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
-        let at = |b: &&Midroll| b.answer == Answer::Ads && (b.at_us() <= now || stands && b.at_us() - now < STILL_NEAR_US);
-        let b = st.iter().find(at)?;
-        let exact = (0..RESUME_EXACT_US).contains(&(now - b.at_us()));
-        Some((b.ad_break.pos_ms, if exact { b.at_us() } else { now }))
+        let at_end = |at: i64| stands && at - now < STILL_NEAR_US && waiting.is_some_and(|w| w >= at);
+        let b = st.iter().find(|b| b.answer == Answer::Ads && (b.at_us() <= now || at_end(b.at_us())))?;
+        let resume_us = if now < b.at_us() + RESUME_EXACT_US { b.at_us() } else { now };
+        Some((b.ad_break.pos_ms, resume_us))
     }
 
     /// The ads of the break at `pos_ms` were played or skipped: the video passes it from now on.
@@ -1104,7 +1129,7 @@ impl MidrollGate {
     /// asks for the start of the video before its seek to the position: nothing is sent for that.
     pub fn wrap_from(self: &Arc<Self>, t: &Track, start_us: Option<i64>) -> Option<Track> {
         let inner = provider_of(&t.url)?;
-        let track = Arc::new(GatedTrack { inner, inner_url: t.url.clone(), gate: self.clone(), st: Mutex::new(GatedState { index: None, job: 0, closed: false, target_us: 0, clock: None, stale_us: CLOCK_UNSET, start_us, held_job: None }) });
+        let track = Arc::new(GatedTrack { inner, inner_url: t.url.clone(), gate: self.clone(), st: Mutex::new(GatedState { index: None, job: 0, closed: false, target_us: 0, clock: None, stale_us: CLOCK_UNSET, start_us, held_job: None, waiting: None }) });
         self.tracks.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&track));
         self.watch();
         Some(Track { url: register_provider(track), sidx: t.sidx })
@@ -1149,6 +1174,8 @@ struct GatedState {
     start_us: Option<i64>,
     /// The engine's first job of a video that goes on: it gets no fragment, a seek follows.
     held_job: Option<u64>,
+    /// The job that waits at the gate, and where its fragment starts (µs).
+    waiting: Option<(u64, i64)>,
 }
 
 impl GatedState {
@@ -1176,6 +1203,12 @@ impl GatedTrack {
     fn now_us(&self) -> Option<i64> {
         let st = self.lock();
         (st.job > 0 && !st.closed).then(|| st.now_us())
+    }
+
+    /// Where the fragment starts (µs) that waits at the gate now.
+    fn waiting_us(&self) -> Option<i64> {
+        let st = self.lock();
+        st.waiting.filter(|(job, _)| *job == st.job).map(|(_, start_us)| start_us)
     }
 }
 
@@ -1231,7 +1264,10 @@ impl SegmentProvider for GatedTrack {
             }
             std::thread::sleep(GATE_POLL);
         }
-        if !self.gate.pass(start_us, end_us, due)? {
+        self.lock().waiting = Some((job, start_us));
+        let passed = self.gate.pass(start_us, end_us, due);
+        self.lock().waiting = None;
+        if !passed? {
             return Ok(None);
         }
         let segment = self.inner.segment(i)?;
@@ -2035,24 +2071,43 @@ mod tests {
         close_provider(&t.url);
     }
 
-    /// A clock that stands still just before the break is at the break, but not in a pause. A
-    /// seek far past the break goes on after the ads where the user went.
+    /// A clock that stands still just before the break is at the break only when every track waits at
+    /// the gate: not in a pause, and not while a fragment before the break is on its way. The video
+    /// goes on at the break. After a seek far past the break it goes on where the user went.
     #[test]
     fn a_standing_clock_and_a_seek_past_the_break_reach_it() {
-        let (gate, inner, clock, _) = four_s_gate(Some(true));
-        let t = gate.wrap(&inner).unwrap();
-        let p = started(&t, &clock);
+        let (gate, inner, clock, asked) = four_s_gate(Some(true));
+        let (t, t2) = (gate.wrap(&inner).unwrap(), gate.wrap(&inner).unwrap());
+        let (p, p2) = (started(&t, &clock), started(&t2, &clock));
         clock.store(29_800_000, Ordering::Relaxed);
+        while asked.lock().unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stands = |paused: bool| {
+            let first = gate.reached(paused);
+            std::thread::sleep(STILL_TIME * 2);
+            (first, gate.reached(paused))
+        };
+        assert_eq!(stands(false), (None, None), "the fragment 28 to 32 s was not given yet");
         assert!(p.segment(7).unwrap().is_some());
-        assert_eq!(gate.reached(true), None);
-        std::thread::sleep(STILL_TIME * 2);
-        assert_eq!(gate.reached(true), None, "paused");
-        assert_eq!(gate.reached(false), None);
-        std::thread::sleep(STILL_TIME * 2);
-        assert_eq!(gate.reached(false), Some((30_000, 29_800_000)));
-        p.begin(Some(50_000_000));
+        let h = held(&p, 8);
+        assert_eq!(stands(false), (None, None), "the other track may wait for the network");
+        assert!(p2.segment(7).unwrap().is_some());
+        let h2 = held(&p2, 8);
+        assert_eq!(stands(true), (None, None), "paused");
+        assert_eq!(stands(false), (None, Some((30_000, 30_000_000))));
+        // A seek to just before the break: its fragment is not given yet.
+        for p in [&p, &p2] {
+            p.begin(Some(29_700_000));
+        }
+        assert!(h.join().unwrap().unwrap().is_none() && h2.join().unwrap().unwrap().is_none());
+        assert_eq!(stands(false), (None, None), "a seek that loads");
+        for p in [&p, &p2] {
+            p.begin(Some(50_000_000));
+        }
         assert_eq!(gate.reached(false), Some((30_000, 50_000_000)));
         close_provider(&t.url);
+        close_provider(&t2.url);
     }
 
     /// Ads that nobody plays, or that the receiver cannot play, stop the video before the

@@ -2012,6 +2012,41 @@ mod tests {
         }
     }
 
+    /// REQ-YT-083 (8) on the connection: from 20 s a seek to 50 s, over the break. The ads are due, no
+    /// fragment of the video is given before, and the video goes on at 50 s after 1 `ad_break`.
+    #[test]
+    fn a_seek_over_the_break_goes_on_at_its_target() {
+        for login in [true, false] {
+            let r = midroll_run("midseek", login, false);
+            let m = r.opened.midrolls.as_ref().unwrap();
+            m.enable();
+            let (tracks, clock) = start_tracks(&r.opened.source);
+            for n in 0..=10usize {
+                clock.store(n as i64 * 2_000_000, Ordering::Relaxed);
+                assert!(tracks.iter().all(|t| t.segment(n).unwrap().is_some()));
+            }
+            tracks.iter().for_each(|t| t.begin(Some(50_000_000)));
+            let waiting = tracks.clone().map(|t| std::thread::spawn(move || t.segment(25)));
+            let mut due = None;
+            wait_for("the break", || {
+                due = m.due(false);
+                due.is_some()
+            });
+            let due = due.unwrap();
+            assert_eq!((due.pos_ms, due.resume_us, due.stages.len()), (30_000, 50_000_000, 2));
+            tracks.iter().for_each(|t| t.close());
+            assert!(waiting.into_iter().all(|h| h.join().unwrap().unwrap().is_none()));
+            let before = r.video.lock().unwrap().len();
+            let (tracks, _) = start_tracks(&m.resume(due.pos_ms, due.resume_us).unwrap());
+            tracks.iter().for_each(|t| t.begin(Some(due.resume_us)));
+            assert!(tracks.iter().all(|t| t.segment(25).unwrap().is_some()));
+            let first = r.video.lock().unwrap()[before].player_ms;
+            assert!((49_000..=51_000).contains(&first), "{first}");
+            assert_eq!(ad_break_requests(&r.http).len(), 1);
+            r.end();
+        }
+    }
+
     /// Skip in ad 1: ad 2 is not asked for, and the video goes on from the break.
     #[test]
     fn a_skip_in_the_first_midroll_ad_leaves_out_the_second() {
@@ -2089,6 +2124,31 @@ mod tests {
             no_secret_in_log();
             let _ = std::fs::remove_dir_all(&e.dir);
         }
+    }
+
+    /// REQ-FML-033 (c): beside an ad that can be played, only the controls of an ad
+    /// (`SLOT_TYPE_IN_PLAYER`, `LAYOUT_ID_ENTERED`) are left to the log. Any other item without a
+    /// video stops.
+    #[test]
+    fn a_midroll_item_without_a_video_stops_but_for_the_controls_of_an_ad() {
+        let (player, controls) = ("SLOT_TYPE_PLAYER_BYTES", "SLOT_TYPE_IN_PLAYER");
+        let (entered, other) = ("SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED", "SLOT_TRIGGER_EVENT_TEST");
+        let e = env("midslots");
+        let http = Fake::new(&breaks_player("http://127.0.0.1:9/sabr"));
+        let p = prepare(&ad_cfg(&e, &http), ID).unwrap();
+        let breaks = AdBreaks { client: p.client.clone(), cpn: p.cpn.clone(), sts: p.sts, log: capture };
+        for (slot_type, event, plays) in [(controls, entered, true), (player, other, false), (player, entered, false), (controls, other, false)] {
+            let mut v: Value = serde_json::from_str(&ad_slots(&[("adAAAAAAAA1", "http://127.0.0.1:9/sabr")])).unwrap();
+            v["adSlots"].as_array_mut().unwrap().push(json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": slot_type, "triggerEvent": event}, "fulfillmentContent": {"newAdLayoutRenderer": {}}}}));
+            http.ad_breaks.lock().unwrap().push_back(Some(v.to_string()));
+            let verdict = breaks.during_video(&http, &p.breaks.mid[0], 20_000, 1080);
+            match verdict {
+                BreakVerdict::Ads(ads) => assert!(plays && ads.len() == 1, "{slot_type} {event}"),
+                v => assert!(!plays && v == BreakVerdict::Stop, "{slot_type} {event}"),
+            }
+        }
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     /// The new engine of a video that goes on starts at 0: no report until it is back at the break,

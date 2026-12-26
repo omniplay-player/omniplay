@@ -4092,3 +4092,15 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 選片畫面（#951）用同一個 `reached`，也要停止。#951 的測試加這個情況。
 4. 第 6.4 節第 3 點（答案是播廣告但回應較慢，廣告晚一點播）：維持現狀。廣告沒有少播。
 5. PR #961 的模型照 main 的現狀寫，反例留在 `ads.md` 第 6.3 節。#878 合併後，模型的 `StopAtBreak` 改成 TRUE，由改到模型的下一個任務做。
+
+**決定 243：`SLOT_TYPE_ABOVE_FEED` 的項目不算不認得（2026-12-26，#864 第 2 項 FAIL）**
+
+1. 依據：`docs/qa/Y-ADS-MIDROLL.md`。204500 的回應有 3 個 `SLOT_TYPE_ABOVE_FEED`（`aboveFeedAdLayoutRenderer`）與 4 個 `SLOT_TYPE_IN_PLAYER`，沒有影片廣告。播放器判定不認得，停止。
+2. 判斷（推論）：這是頁面動態區的版位，不是播放器裡的影片。omniplay 沒有動態區，不顯示它不是跳過或封鎖廣告，和決定 231 的 `ad2` 同理。
+3. 開 Y-ADS-ABOVE-FEED（swe，高優先）：
+   - 只有 `slotType` 是 `SLOT_TYPE_ABOVE_FEED`、有 `aboveFeedAdLayoutRenderer`、沒有影片 renderer 的項目只記 log。
+   - 其他沒有影片的項目照舊停止。
+   - 從 origin/main 開工，准和 #959 同時改 `youtube_ads.rs`（不同函式）。
+4. 同時開 Y-ADS-OBS13（qa，9337）確認網頁的行為。結果推翻第 2 點時，第 3 點的任務不合併。
+5. #864 的程式照設計運作。第 2 項等 Y-ADS-ABOVE-FEED 合併後重做。
+6. 任務內容：`wt/lead-build/y-ads-above-feed.md`。

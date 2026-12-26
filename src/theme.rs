@@ -943,6 +943,12 @@ pub mod youtube {
     pub const PROGRESS_DONE: Color32 = Color32::from_gray(225);
     pub const PROGRESS_REST: Color32 = Color32::from_black_alpha(140);
     pub const PROGRESS_H: f32 = 3.0;
+    /// A members-only card (`docs/design/UX-MEMBERS-DIM.md`): the shade over its picture, its
+    /// title, its other lines, and the text 會員專屬 (not dimmed).
+    pub const MEMBERS_SHADE: Color32 = Color32::from_black_alpha(150);
+    pub const MEMBERS_TITLE: Color32 = Color32::from_gray(140);
+    pub const MEMBERS_META: Color32 = Color32::from_gray(120);
+    pub const MEMBERS_LABEL: Color32 = Color32::from_gray(210);
     /// Channel, views and age lines, the summary, and the status text.
     pub const TEXT_DIM: Color32 = Color32::from_gray(160);
     /// The line under the heading of a page (none: the colour of the page).

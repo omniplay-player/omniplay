@@ -112,7 +112,7 @@ python3 -I tools/review_run.py start <PR> [--brief <審查重點檔>] [--resume]
 python3 -I tools/review_run.py status
 ```
 
-- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `opus`，cwd 是主 tree，時間上限 45 分鐘。關掉 platform 的 tab 不影響審查。
+- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `haiku`（使用者決定），cwd 是主 tree，時間上限 45 分鐘。關掉 platform 的 tab 不影響審查。
 - 重審時加 `--resume`，接續這個 PR 上一次的 session。
 - 審查用 API key 計費，經 `~/.local/bin/claude-api` 執行，不用 OAuth token。`review_run.py` 不讀 key。目前不設費用上限。
 - 審查者只能讀主 tree 裡的檔，由 `tools/hooks/review_guard.py` 檢查（`docs/workflow/hooks.md`）。`--brief` 的內容由工具放進提示。

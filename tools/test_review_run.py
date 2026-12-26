@@ -204,7 +204,7 @@ class ReviewRun(unittest.TestCase):
         self.assertTrue(a[0].startswith("請執行 issue #77 的審查"))
         self.assertIn("python3 tools/issue.py review 5 PASS|FAIL --body-file - <<'EOF'", a[0])
         opt = dict(zip(a[1::2], a[2::2]))
-        self.assertEqual(opt["--model"], "opus")
+        self.assertEqual(opt["--model"], "haiku")
         self.assertEqual(opt["--output-format"], "json")
         self.assertEqual(opt["--permission-mode"], "dontAsk")
         self.assertEqual(opt["--setting-sources"], "project")

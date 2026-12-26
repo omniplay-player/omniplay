@@ -55,7 +55,7 @@ LEDGER = Path.home() / ".local/state/claude-api/ledger.tsv"  # time, USD, direct
 NOTE = "review PR#"
 SLOTS = 4
 TIMEOUT = 2700
-MODEL = "opus"
+MODEL = "haiku"  # decided by the user
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 # Decision 257, section 1.1: a new entry needs lead's agreement, and Bash also a change of tools/hooks/review_guard.py.
 ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)",

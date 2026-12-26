@@ -13,9 +13,11 @@
 //! - The engine reads the media playlists again without cookies, so their texts stay in memory
 //!   for it (`hls::keep_texts`) until the release.
 //! - License (`AppleLicense`): 1 CDM session and 1 `fpsRequest` (`start`) per key. The licenses are
-//!   installed only when every `status` is 0. Any other answer ends playback (decision 54).
+//!   installed only when every `status` is 0, and every key must be usable then. Anything else
+//!   ends playback (decision 54).
 //! - Release (REQ-ATV-025): 1 `fpsRequest` with `stop` for the audio key, as the web client. Then
-//!   all sessions are closed.
+//!   all sessions are closed. The `stop` goes out after any `start` that was sent, whatever its
+//!   result: the service can have given a license that did not arrive.
 //! - No renewal, no subtitles, no viewing progress requests (REQ-ATV-026, 029, 030).
 //!
 //! No token, cookie, challenge, license, PSSH, key URI or URL query goes to the log or an error.
@@ -59,6 +61,7 @@ const NOT_LOGGED_IN: &str = "需要登入。請先執行 omniplay login appletv�
 const NO_ENCRYPTION: &str = "這部片沒有可用的加密資訊，目前不支援，已停止播放。";
 const GENERAL: &str = "無法開始播放。請檢查網路後重新播放。";
 const LICENSE_GENERAL: &str = "無法取得授權，已停止播放。請檢查網路後重新播放。";
+const LICENSE_PARTIAL: &str = "服務只發出了部分的播放授權，已停止播放。";
 
 /// An error text for the user.
 #[derive(Debug)]
@@ -540,6 +543,24 @@ fn uri_pssh(uri: &str) -> Option<Vec<u8>> {
     (b.get(4..8) == Some(b"pssh") && b.get(12..28) == Some(&WIDEVINE_ID)).then_some(b)
 }
 
+/// The key id in a `pssh` box of `uri_pssh`: field 2 of the Widevine data (16 bytes). `None`: the
+/// data has another form.
+fn pssh_key_id(pssh: &[u8]) -> Option<&[u8]> {
+    let mut d = pssh.get(32..)?;
+    // Field 1 (algorithm) can come first: a varint of 1 byte.
+    if let [0x08, _, rest @ ..] = d {
+        d = rest;
+    }
+    d.strip_prefix(&[0x12, 16])?.get(..16)
+}
+
+/// True when every one of `wanted` is usable. A key without a known id counts only in the number
+/// of usable keys.
+fn all_usable(wanted: &[LicenseKey], keys: &[(Vec<u8>, u32)]) -> bool {
+    let usable: Vec<&[u8]> = keys.iter().filter(|(_, st)| *st == cdm::KEY_USABLE).map(|(id, _)| &id[..]).collect();
+    usable.len() >= wanted.len() && wanted.iter().filter_map(|k| pssh_key_id(&k.pssh)).all(|id| usable.contains(&id))
+}
+
 /// The chosen tracks and the keys they need.
 struct Tracks {
     video: String,
@@ -587,8 +608,8 @@ trait Sessions {
     /// A new session: its id and the license challenge.
     fn open(&mut self, pssh: &[u8]) -> Result<(Self::Id, Vec<u8>)>;
     fn update(&mut self, id: &Self::Id, license: &[u8]) -> Result<()>;
-    /// Error when no key is usable.
-    fn usable(&self, license_bytes: usize) -> Result<()>;
+    /// The key ids and statuses of all sessions.
+    fn keys(&self) -> Vec<(Vec<u8>, u32)>;
     fn close(&mut self, id: &Self::Id) -> Result<()>;
     fn close_all(&mut self) -> Result<usize>;
 }
@@ -604,8 +625,8 @@ impl Sessions for Cdm {
     fn update(&mut self, id: &Self::Id, license: &[u8]) -> Result<()> {
         self.update_session(id, license)
     }
-    fn usable(&self, license_bytes: usize) -> Result<()> {
-        cdm::usable(&self.keys(), license_bytes)
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        Cdm::keys(self)
     }
     fn close(&mut self, id: &Self::Id) -> Result<()> {
         self.close_session_id(id)
@@ -628,8 +649,8 @@ struct AppleLicense {
     audio_key: Option<usize>,
     /// Number of the last `fpsRequest` (`streaming-keys[].id`).
     requests: u64,
-    /// The service gave a license for the audio key, and it is not released yet.
-    audio_granted: bool,
+    /// A `start` was sent, so the service can have given a license.
+    requested: bool,
     /// The end steps ran.
     ended: bool,
     /// The playlist texts for the engine, until the end steps.
@@ -653,7 +674,7 @@ impl AppleLicense {
             keys: keys.to_vec(),
             audio_key,
             requests: 0,
-            audio_granted: false,
+            requested: false,
             ended: false,
             kept: Some(kept),
             #[cfg(test)]
@@ -682,10 +703,14 @@ impl AppleLicense {
             "svcId": self.svc_id,
             "isExternal": self.is_external,
         }]}});
+        let refused = |code: String| match action {
+            "stop" => shown(format!("停止時服務沒有確認釋放播放授權（{code}）")),
+            _ => shown(format!("服務沒有發出播放授權（{code}），已停止播放。")),
+        };
         let a = send(&self.agent, &self.key_server, &self.headers, Some(&serde_json::to_vec(&body)?))?;
         if a.status != 200 {
             self.log(format!("[appletv] fpsRequest {action}: HTTP {}", a.status));
-            return Err(shown(format!("服務沒有發出播放授權（HTTP {}），已停止播放。", a.status)));
+            return Err(refused(format!("HTTP {}", a.status)));
         }
         let v: Value = serde_json::from_slice(&a.body).map_err(|_| anyhow!("fpsRequest {action}: answer is not JSON"))?;
         let answers = v.pointer("/streaming-response/streaming-keys").and_then(Value::as_array).filter(|l| !l.is_empty());
@@ -694,7 +719,7 @@ impl AppleLicense {
             let status = s.get("status").and_then(Value::as_i64).ok_or_else(|| anyhow!("fpsRequest {action}: answer without a status"))?;
             if status != 0 {
                 self.log(format!("[appletv] fpsRequest {action}: status={status}"));
-                return Err(shown(format!("服務沒有發出播放授權（代碼 {status}），已停止播放。")));
+                return Err(refused(format!("代碼 {status}")));
             }
         }
         if action != "start" {
@@ -721,8 +746,11 @@ impl AppleLicense {
         let mut got = Vec::new();
         for k in 0..self.keys.len() {
             let (id, challenge) = c.open(&self.keys[k].pssh)?;
+            // Before the first request, not after its answer: `tools/nflease.py` uses this line too.
+            if !std::mem::replace(&mut self.requested, true) {
+                self.log("[appletv] license requested".into());
+            }
             let license = self.request(k, "start", &challenge)?;
-            self.audio_granted |= self.audio_key == Some(k);
             got.push((id, license));
         }
         for (id, license) in &got {
@@ -730,17 +758,22 @@ impl AppleLicense {
         }
         let bytes = got.iter().map(|(_, l)| l.len()).sum();
         self.log(format!("[appletv] license {bytes} bytes"));
-        c.usable(bytes)
+        let keys = c.keys();
+        cdm::usable(&keys, bytes)?;
+        if !all_usable(&self.keys, &keys) {
+            return Err(shown(LICENSE_PARTIAL));
+        }
+        Ok(())
     }
 
-    /// The end steps, 1 time (REQ-ATV-025): `stop` for the audio key, then all sessions are
-    /// closed. True when the service confirmed the release.
+    /// The end steps, 1 time (REQ-ATV-025): `stop` for the audio key when any `start` was sent,
+    /// then all sessions are closed. True when the service confirmed the release.
     fn end<S: Sessions>(&mut self, c: &mut S) -> bool {
         if std::mem::replace(&mut self.ended, true) {
             return true;
         }
-        let released = match self.audio_key.filter(|_| self.audio_granted) {
-            Some(k) => self.stop(c, k).map_err(|e| eprintln!("[appletv] release: {}", redact_queries(&format!("{e:#}")))).is_ok(),
+        let released = match self.audio_key.filter(|_| self.requested) {
+            Some(k) => self.stop(c, k).map_err(|e| self.log(format!("[appletv] release: {}", redact_queries(&format!("{e:#}"))))).is_ok(),
             None => false,
         };
         if released {

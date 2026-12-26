@@ -51,6 +51,9 @@ struct Fake {
     /// `status` for (video `start`, audio `start`, `stop`).
     status: (i64, i64, i64),
     license_http: u16,
+    /// The audio `start`: no answer, or `status` 0 without a `license`.
+    audio_hangs: bool,
+    audio_no_license: bool,
 }
 
 impl Default for Fake {
@@ -66,6 +69,8 @@ impl Default for Fake {
             media_status: 200,
             status: (0, 0, 0),
             license_http: 200,
+            audio_hangs: false,
+            audio_no_license: false,
         }
     }
 }
@@ -91,7 +96,16 @@ impl Fake {
                 r.read_exact(&mut body).unwrap();
                 let q = Seen { head, body: String::from_utf8(body).unwrap() };
                 let (status, extra, answer) = self.answer(&q, &b);
+                let hangs = self.audio_hangs && q.path() == "/fps" && q.key()["lease-action"] == "start" && q.key()["uri"] == key_uri(7);
                 log.lock().unwrap().push(q);
+                if hangs {
+                    // The connection stays open without an answer; the next request is served.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(20));
+                        drop(s);
+                    });
+                    continue;
+                }
                 let extra: String = extra.iter().map(|l| format!("{l}\r\n")).collect();
                 let _ = write!(s, "HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
                 let _ = s.write_all(&answer);
@@ -118,7 +132,7 @@ impl Fake {
                 let start = k["lease-action"] == "start";
                 let status = if !start { self.status.2 } else if audio { self.status.1 } else { self.status.0 };
                 let mut a = json!({"id": k["id"], "status": status});
-                if start && status == 0 {
+                if start && status == 0 && !(audio && self.audio_no_license) {
                     a["license"] = json!(B64.encode(if audio { AUDIO_LICENSE } else { VIDEO_LICENSE }));
                     a["renew-after"] = json!(1);
                 }
@@ -194,7 +208,9 @@ fn pssh(n: u8) -> Vec<u8> {
     b.extend([0; 4]);
     b.extend(WIDEVINE_ID);
     b.extend([0, 0, 0, 24]);
-    b.extend([n; 24]);
+    b.extend([0x12, 16]);
+    b.extend([n; 16]);
+    b.extend([0x48, 0xf3, 0xc6, 0x89, 0x9b, 0x06]); // protection scheme `cbcs`
     b
 }
 
@@ -267,6 +283,9 @@ struct FakeCdm {
     cert: Vec<u8>,
     open: Vec<usize>,
     fail_update: bool,
+    keys: Vec<(Vec<u8>, u32)>,
+    /// The key of this session gets the status 2, not usable.
+    not_usable: Option<usize>,
 }
 
 impl Sessions for FakeCdm {
@@ -284,10 +303,15 @@ impl Sessions for FakeCdm {
     }
     fn update(&mut self, id: &usize, license: &[u8]) -> Result<()> {
         self.calls.push(format!("update {id} {}", String::from_utf8_lossy(license)));
-        if self.fail_update { bail!("rejected") } else { Ok(()) }
-    }
-    fn usable(&self, _: usize) -> Result<()> {
+        if self.fail_update {
+            bail!("rejected");
+        }
+        let status = if self.not_usable == Some(*id) { 2 } else { cdm::KEY_USABLE };
+        self.keys.push((vec![self.psshs[id - 1][40]; 16], status));
         Ok(())
+    }
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        self.keys.clone()
     }
     fn close(&mut self, id: &usize) -> Result<()> {
         self.open.retain(|o| o != id);
@@ -534,7 +558,7 @@ fn license_and_release() {
         assert!(cert.header(n).is_none(), "{n}");
     }
     let bytes = VIDEO_LICENSE.len() + AUDIO_LICENSE.len();
-    assert_eq!(l.lines, [format!("[appletv] license {bytes} bytes")]);
+    assert_eq!(l.lines, ["[appletv] license requested".to_string(), format!("[appletv] license {bytes} bytes")]);
 
     c.calls.clear();
     assert!(l.end(&mut c));
@@ -544,11 +568,11 @@ fn license_and_release() {
     assert_eq!((k["lease-action"].as_str(), k["id"].as_u64(), &k["uri"]), (Some("stop"), Some(3), &json!(key_uri(7))));
     assert_eq!(c.calls, ["open 3", "close 3", "close_all"]);
     assert!(c.open.is_empty());
-    assert_eq!(l.lines[1..], ["[appletv] license released"]);
+    assert_eq!(l.lines[2..], ["[appletv] license released"]);
     assert!(l.kept.is_none(), "the playlist texts are gone after the release");
     // Once only.
     assert!(l.end(&mut c));
-    assert_eq!((s.requests("/fps").len(), c.calls.len(), l.lines.len()), (3, 3, 2));
+    assert_eq!((s.requests("/fps").len(), c.calls.len(), l.lines.len()), (3, 3, 3));
 }
 
 /// REQ-ATV-025 (2): a refused `stop`.
@@ -560,6 +584,79 @@ fn refused_release() {
     assert!(c.open.is_empty());
     assert_eq!(l.lines.last().unwrap(), "[appletv] sessions closed n=2");
     assert!(!l.lines.iter().any(|x| x.contains("license released")));
+    assert!(l.lines.iter().any(|x| x == "[appletv] release: 停止時服務沒有確認釋放播放授權（代碼 -1002）"), "{:?}", l.lines);
+    assert!(!l.lines.iter().any(|x| x.contains("沒有發出播放授權")), "{:?}", l.lines);
+}
+
+/// The `fpsRequest`s so far: (`lease-action`, `uri`).
+fn actions(s: &Server) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    s.requests("/fps").iter().map(|q| (text(&q.key()["lease-action"]), text(&q.key()["uri"]))).collect()
+}
+
+fn both_starts_and_stop() -> [(String, String); 3] {
+    [("start".into(), key_uri(3)), ("start".into(), key_uri(7)), ("stop".into(), key_uri(7))]
+}
+
+/// The service can have given the audio license when its answer does not arrive or has none.
+#[test]
+fn audio_start_without_a_license_releases() {
+    for (tag, f) in [("hang", Fake { audio_hangs: true, ..Fake::default() }), ("none", Fake { audio_no_license: true, ..Fake::default() })] {
+        let (s, mut l, mut c, _d) = licensed(tag, f);
+        l.agent = agent(Duration::from_secs(1)).build();
+        assert_eq!(err(l.start(&mut c)), LICENSE_GENERAL, "{tag}");
+        assert_eq!(actions(&s), both_starts_and_stop(), "{tag}");
+        // No `license <N> bytes`.
+        assert_eq!(l.lines, ["[appletv] license requested", "[appletv] license released"], "{tag}");
+        assert!(c.open.is_empty(), "{tag}");
+    }
+}
+
+/// Nothing was asked for: no `license requested` and no `stop`.
+#[test]
+fn no_start_no_stop() {
+    let (s, mut l, mut c, _d) = licensed("nostart", Fake::default());
+    assert!(!l.end(&mut c));
+    assert_eq!(actions(&s), []);
+    assert_eq!(l.lines, ["[appletv] sessions closed n=0"]);
+}
+
+/// Each of the 2 keys must be usable.
+#[test]
+fn partial_license_releases() {
+    for id in [1, 2] {
+        let (s, mut l, mut c, _d) = licensed(&format!("partial{id}"), Fake::default());
+        c.not_usable = Some(id);
+        assert_eq!(err(l.start(&mut c)), LICENSE_PARTIAL);
+        assert_eq!(actions(&s), both_starts_and_stop());
+        assert_eq!(l.lines.last().unwrap(), "[appletv] license released");
+    }
+}
+
+#[test]
+fn usable_keys() {
+    assert_eq!(pssh_key_id(&pssh(7)), Some(&[7; 16][..]));
+    let mut with_algorithm = pssh(7);
+    with_algorithm.splice(32..32, [0x08, 1]);
+    assert_eq!(pssh_key_id(&with_algorithm), Some(&[7; 16][..]));
+    assert_eq!(pssh_key_id(&pssh(7)[..40]), None);
+    // Long enough, but the first field is another one (tag 0x1a).
+    let mut other_form = pssh(7);
+    other_form[32] = 0x1a;
+    assert_eq!(pssh_key_id(&other_form), None);
+    let key = |pssh| LicenseKey { uri: String::new(), pssh };
+    let got = |n: u8, st| (vec![n; 16], st);
+    let two = [key(pssh(3)), key(pssh(7))];
+    assert!(all_usable(&two, &[got(3, 0), got(7, 0)]));
+    // 2 usable keys, but not the one of the audio.
+    assert!(!all_usable(&two, &[got(3, 0), got(9, 0), got(7, 2)]));
+    // A key without a known id: the number of usable keys decides.
+    for form in [Vec::new(), other_form] {
+        let unknown = [key(pssh(3)), key(form)];
+        assert!(all_usable(&unknown, &[got(3, 0), got(9, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0), got(9, 2)]));
+    }
 }
 
 /// REQ-ATV-023 (5), 027 (2): HTTP 200 with `status` -1002 for the audio key.
@@ -568,17 +665,19 @@ fn refused_license() {
     let (s, mut l, mut c, _d) = licensed("refuse", Fake { status: (0, -1002, 0), ..Fake::default() });
     let e = err(l.start(&mut c));
     assert!(e.contains("服務沒有發出播放授權") && e.contains("-1002") && !e.contains("地區") && !e.contains("登入"), "{e}");
-    assert_eq!(c.calls, ["open 1", "open 2", "close_all"], "no update, no stop without an audio license");
-    assert_eq!(s.requests("/fps").len(), 2);
-    assert_eq!(l.lines.last().unwrap(), "[appletv] sessions closed n=2");
-    assert!(!l.lines.iter().any(|x| x.contains("quota:") || x.contains("[appletv] license ")), "{:?}", l.lines);
+    assert_eq!(c.calls, ["open 1", "open 2", "open 3", "close 3", "close_all"], "no update");
+    assert_eq!(actions(&s), both_starts_and_stop());
+    assert_eq!(l.lines, ["[appletv] license requested", "[appletv] fpsRequest start: status=-1002", "[appletv] license released"]);
 }
 
 #[test]
 fn license_http_error() {
     let (s, mut l, mut c, _d) = licensed("http", Fake { license_http: 503, ..Fake::default() });
     assert!(err(l.start(&mut c)).contains("HTTP 503"));
-    assert_eq!((s.requests("/fps").len(), c.open.len()), (1, 0));
+    // The video `start` failed, so the audio one was not sent. The `stop` has the audio key.
+    assert_eq!(actions(&s), [("start".into(), key_uri(3)), ("stop".into(), key_uri(7))]);
+    assert!(c.open.is_empty());
+    assert_eq!(l.lines[3..], ["[appletv] release: 停止時服務沒有確認釋放播放授權（HTTP 503）", "[appletv] sessions closed n=1"]);
 }
 
 /// Both licenses came, but the CDM refused one: the audio license is released.
@@ -588,7 +687,7 @@ fn cdm_error_releases() {
     c.fail_update = true;
     assert_eq!(err(l.start(&mut c)), LICENSE_GENERAL);
     assert_eq!(s.requests("/fps").last().unwrap().key()["lease-action"], "stop");
-    assert_eq!(l.lines, ["[appletv] license released"]);
+    assert_eq!(l.lines, ["[appletv] license requested", "[appletv] license released"]);
 }
 
 /// A transport error for the user has no address and no query.

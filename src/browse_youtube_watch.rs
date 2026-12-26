@@ -12,7 +12,7 @@
 //! - The page owns what it loaded. Leaving the page (or opening another video) drops it all,
 //!   comments included.
 //! - Playing: the page only asks (`Watch::take_play`: video id and start second). The window
-//!   starts the player. The position that the chapters follow comes from `set_position`.
+//!   starts the player. The position that the chapters follow comes from `Yt::stopped`.
 //!   A chapter or a timestamp of the video that plays is a jump in it (`take_jump`).
 //! - A #tag only leaves its search term (`Watch::take_search`) and a log line.
 //! - While an ad plays before or in the video (`set_ad`, told by the window) the description is
@@ -29,9 +29,10 @@
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, picture, progress_bar, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
+use crate::youtube_resume::Positions;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -202,8 +203,10 @@ pub struct Watch {
     /// The rows of the description at the last draw, and the rows that were shown.
     pub desc_rows: usize,
     pub desc_shown: usize,
-    /// The playing position in seconds, as the window told (`set_position`) or a chapter set it.
+    /// The playing position in seconds, as the window told (`Yt::stopped`) or a chapter set it.
     pub pos: f64,
+    /// The stop positions of this run (REQ-YT-163).
+    positions: Positions,
     pub c_state: CState,
     pub c_list: Vec<Comment>,
     c_next: Option<String>,
@@ -254,13 +257,6 @@ pub struct Watch {
     layout_log: bool,
 }
 
-/// The second a card resumes at (REQ-YT-093). None: from 0, because the card has no position,
-/// the length is unknown, or the position is within 5 s of the end.
-pub fn resume_start(c: &YtCard) -> Option<u64> {
-    let s = c.resume_secs?;
-    (c.length_secs > 0 && s > 0 && s + 5 <= c.length_secs).then_some(s)
-}
-
 /// Second `s` is in a video of `length` seconds (0: not known).
 fn in_video(length: u64, s: u64) -> bool {
     length == 0 || s <= length
@@ -269,12 +265,12 @@ fn in_video(length: u64, s: u64) -> bool {
 impl Watch {
     /// Open the watch page of `card`: asks for the page data at once, for no comment.
     pub fn open(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard) -> Watch {
-        Watch::open_in(source, wake, threads, card, None, None)
+        Watch::open_in(source, wake, threads, card, None, None, Positions::default())
     }
 
     /// `open` of a video of the playlist `list`. `plist`: the panel of the video before, kept
-    /// until this video's own answer comes (REQ-YT-092).
-    pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>) -> Watch {
+    /// until this video's own answer comes (REQ-YT-092). `positions`: the ones of this run.
+    pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>, positions: Positions) -> Watch {
         let (tx, rx) = channel();
         let mut w = Watch {
             source,
@@ -293,6 +289,7 @@ impl Watch {
             desc_rows: 0,
             desc_shown: 0,
             pos: 0.0,
+            positions,
             c_state: CState::Idle,
             c_list: Vec::new(),
             c_next: None,
@@ -324,9 +321,9 @@ impl Watch {
             layout_log: std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1"),
         };
         w.logs.push(format!("youtube open video={}", w.card.video_id));
-        if let Some(s) = resume_start(&w.card) {
-            w.pos = s as f64;
-            w.logs.push(format!("youtube resume start={s}"));
+        w.pos = w.positions.start_secs(&w.card.video_id, w.card.served());
+        if w.pos >= 1.0 {
+            w.logs.push(format!("youtube resume start={}", w.pos as u64));
         }
         w.request_info();
         w
@@ -512,11 +509,6 @@ impl Watch {
         }
     }
 
-    /// The playing position, from the window.
-    pub fn set_position(&mut self, secs: f64) {
-        self.pos = secs.max(0.0);
-    }
-
     /// The chapter that the position is in: the last one that started. The first one at 0.
     pub fn current_chapter(&self) -> Option<usize> {
         let ch = &self.data.as_ref()?.chapters;
@@ -555,9 +547,9 @@ impl Watch {
         self.play = Some((self.card.video_id.clone(), s.min(u64::from(u32::MAX)) as u32));
     }
 
-    /// The player box was pressed: play from the position.
+    /// The player box was pressed: play from the position, or from 0 when that is at the end.
     pub fn play_now(&mut self) {
-        let s = self.pos.max(0.0) as u32;
+        let s = self.positions.play_from(&self.card.video_id, self.pos.max(0.0), self.card.length_secs) as u32;
         self.logs.push(format!("youtube play request start={s}"));
         self.play = Some((self.card.video_id.clone(), s));
         self.jump = None;
@@ -592,7 +584,7 @@ impl Watch {
             return self.in_playlist(next);
         }
         let card = self.data.as_ref()?.related.first()?.clone();
-        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, None, None, self.positions.clone());
         w.play_now();
         Some(w)
     }
@@ -603,9 +595,8 @@ impl Watch {
         let index = if next { p.current_index + 1 } else { p.current_index - 1 };
         let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
-        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
-        w.pos = 0.0;
         w.play_now();
         Some(w)
     }
@@ -624,6 +615,13 @@ impl Watch {
     /// `playing`, the video that plays. Else the request stays for `take_play`.
     pub fn take_jump(&mut self, playing: &str) -> Option<u32> {
         self.play.take_if(|(id, _)| self.jump.is_some() && id == playing).map(|(_, s)| s)
+    }
+
+    /// The second to start at when the play that was asked for replaced one of the same video: where
+    /// that one stopped. None: a chapter or timestamp was pressed, or it had not played.
+    pub fn start_again(&self) -> Option<u32> {
+        let id = &self.card.video_id;
+        (self.jump.is_none() && self.positions.length(id).is_some()).then(|| self.positions.start_secs(id, self.card.served()) as u32)
     }
 
     /// The jump of `take_jump` was refused: the position is the one before it.
@@ -1483,6 +1481,7 @@ impl Watch {
                     if c.length_secs > 0 {
                         badge(&col.p, thumb, &length_text(c.length_secs));
                     }
+                    progress_bar(&col.p, thumb, self.positions.progress(&c.video_id, c.served()));
                     let mut ty = thumb.top();
                     ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), Color32::WHITE, tw, 2).max(20.0) + 3.0;
                     if !c.channel.is_empty() {
@@ -1792,11 +1791,11 @@ mod tests {
         assert!(has(&t, "2:10") && has(&t, "21:00"), "the start times: {t:?}");
         // The first one at the start; the position inside the second one marks the second.
         assert_eq!(w.current_chapter(), Some(0));
-        w.set_position(200.0);
+        w.pos = 200.0;
         assert_eq!(w.current_chapter(), Some(1));
-        w.set_position(420.0);
+        w.pos = 420.0;
         assert_eq!(w.current_chapter(), Some(2));
-        w.set_position(5000.0);
+        w.pos = 5000.0;
         assert_eq!(w.current_chapter(), Some(3));
     }
 

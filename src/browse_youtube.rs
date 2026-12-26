@@ -26,6 +26,7 @@ use crate::browse_youtube_watch::{self as watch, CommentsData, Watch, WatchData}
 use crate::theme::youtube as st;
 use yscroll::Scroll;
 use crate::youtube_catalog::{self as yc, Continuation, Error, Kind as YcKind};
+use crate::youtube_resume::{Positions, Served};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,13 @@ pub struct YtCard {
     pub resume_secs: Option<u64>,
     /// The watched share of the progress bar, 0..=100. None: no bar.
     pub progress_pct: Option<u8>,
+}
+
+impl YtCard {
+    /// The progress fields of the service, for `youtube_resume`.
+    pub fn served(&self) -> Served {
+        Served { resume_secs: self.resume_secs, progress_pct: self.progress_pct, length_secs: self.length_secs }
+    }
 }
 
 impl From<yc::Card> for YtCard {
@@ -827,6 +835,8 @@ pub struct Yt {
     pub watch: Option<Watch>,
     /// The video that plays in the play overlay (`take_play` to `play_over`).
     playing: Option<String>,
+    /// Where the videos of this run stopped (REQ-YT-163).
+    positions: Positions,
     /// Its watch page while it is not shown (a card was played, or the user left the page): it says
     /// which video is next. It asks for no comments.
     kept: Option<Watch>,
@@ -862,7 +872,7 @@ impl Yt {
         let (rtx, rrx) = channel();
         let _ = yc::t_s();
         source.start_prewarm();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, playing: None, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, playing: None, positions: Positions::default(), kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1182,7 +1192,7 @@ impl Yt {
 
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
     fn open_watch(&mut self, card: YtCard, list: Option<String>) {
-        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None);
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.halt();
@@ -1214,6 +1224,22 @@ impl Yt {
     /// The card of the video that plays, for the play overlay.
     pub fn playing_card(&self) -> Option<&YtCard> {
         self.playing_watch().map(|w| &w.card)
+    }
+
+    /// How far the video that plays was watched before it started and its length, in seconds, and
+    /// the share of the bar (REQ-YT-162). None: its length is not known.
+    pub fn playing_watched(&self) -> Option<(f64, f64, f32)> {
+        let c = self.playing_card()?;
+        let known = Some(c.length_secs as f64).filter(|l| *l > 0.0);
+        let Some((pos, length)) = self.positions.watched(&c.video_id, c.served()) else { return known.map(|l| (0.0, l, 0.0)) };
+        let length = Some(length).filter(|l| *l > 0.0)?;
+        let share = self.positions.progress(&c.video_id, c.served()).unwrap_or((pos / length) as f32);
+        Some((pos.min(length), length, share))
+    }
+
+    /// `Watch::start_again` of the video that plays.
+    pub fn start_again(&self) -> Option<u32> {
+        self.playing_watch()?.start_again()
     }
 
     /// The page shown is the watch page of the video that plays.
@@ -1362,20 +1388,31 @@ impl Yt {
         true
     }
 
-    /// The playing position, for the chapters of the watch page. Called once when a play ends:
-    /// a home that is the nudge text is asked for once more, as the service recommends from the
-    /// visitor's play (Y-ANON-OBS). The home that has cards is not asked again.
-    pub fn set_position(&mut self, secs: f64) {
-        let shown = self.watch.iter_mut().filter(|w| self.playing.as_ref().is_none_or(|p| *p == w.card.video_id));
-        for w in shown.chain(&mut self.kept) {
-            w.set_position(secs);
+    /// Video `id` stopped at `pos` seconds: kept for this run (REQ-YT-163). `length`: None when the
+    /// player did not tell it (an ad was on); then the one of this run or of a card.
+    pub fn record_stop(&self, id: &str, pos: f64, length: Option<f64>) {
+        let card = || {
+            let cards = self.secs.values().flat_map(|s| &s.cards).chain(self.watch.iter().chain(&self.kept).map(|w| &w.card));
+            cards.filter(|c| c.video_id == id).map(|c| c.length_secs).find(|l| *l > 0).map(|l| l as f64)
+        };
+        if let Some(length) = length.filter(|l| *l > 0.0).or_else(|| self.positions.length(id)).or_else(card) {
+            self.positions.record(id, pos.max(0.0), length);
         }
-        // The cards play it from there the next time.
-        if let Some(id) = self.playing.clone() {
-            for c in self.secs.values_mut().flat_map(|s| &mut s.cards).filter(|c| c.video_id == id) {
-                c.resume_secs = Some(secs.max(0.0) as u64);
-            }
+    }
+
+    /// `record_stop`, and the watch pages of the video are at that place (its chapters, and the
+    /// play button).
+    pub fn stopped(&mut self, id: &str, pos: f64, length: Option<f64>) {
+        self.record_stop(id, pos, length);
+        for w in self.watch.iter_mut().chain(&mut self.kept).filter(|w| w.card.video_id == id) {
+            w.pos = pos.max(0.0);
         }
+    }
+
+    /// Called once when a play ends: a home that is the nudge text is asked for once more, as the
+    /// service recommends from the visitor's play (Y-ANON-OBS). The home that has cards is not
+    /// asked again.
+    pub fn reload_nudge(&mut self) {
         if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
             self.log("youtube home reload after=play".into());
             self.request(Sec::Home, false);
@@ -1607,13 +1644,27 @@ impl Yt {
                 // A video of a playlist page plays on in the list (REQ-YT-092).
                 let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
                 // It plays at once in the play overlay; this page stays (REQ-YT-150).
-                let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None);
+                let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
                 w.play_now();
                 self.halt();
                 self.kept = Some(w);
                 self.pump_watch();
             }
         }
+    }
+
+    /// Tests: the share of the progress bar of card `i` of the page shown.
+    #[cfg(test)]
+    pub fn share(&self, i: usize) -> Option<f32> {
+        let c = &self.cards_of(&self.cur)[i];
+        self.positions.progress(&c.video_id, c.served())
+    }
+
+    /// Tests: the service gives card `i` of the page shown these fields.
+    #[cfg(test)]
+    pub fn serve(&mut self, i: usize, served: Served) {
+        let c = &mut self.secs.get_mut(&self.cur).unwrap().cards[i];
+        (c.resume_secs, c.progress_pct, c.length_secs) = (served.resume_secs, served.progress_pct, served.length_secs);
     }
 
     /// Tests: the picture of card `i` in the last draw.
@@ -1769,13 +1820,13 @@ pub(crate) fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
     p.galley(r.min + Vec2::new(st::BADGE_PAD_X, st::BADGE_PAD_Y), g, Color32::WHITE);
 }
 
-/// The watched share on the lower edge of a card picture (REQ-YT-093).
-pub(crate) fn progress_bar(p: &egui::Painter, thumb: Rect, pct: Option<u8>) {
-    let Some(pct) = pct.filter(|p| *p > 0) else { return };
+/// The watched share (0..=1) on the lower edge of a card picture (REQ-YT-161).
+pub(crate) fn progress_bar(p: &egui::Painter, thumb: Rect, share: Option<f32>) {
+    let Some(share) = share.filter(|s| *s > 0.0) else { return };
     let h = st::PROGRESS_H;
     let bar = Rect::from_min_size(Pos2::new(thumb.left(), thumb.bottom() - h), Vec2::new(thumb.width(), h));
     p.rect_filled(bar, 0.0, st::PROGRESS_REST);
-    let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * f32::from(pct) / 100.0, h));
+    let done = Rect::from_min_size(bar.min, Vec2::new(bar.width() * share, h));
     p.rect_filled(done, 0.0, st::PROGRESS_DONE);
 }
 
@@ -2505,7 +2556,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
-                    progress_bar(&bp, thumb, c.progress_pct);
+                    progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
                     let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
                     let mut ty = y + 2.0;
                     ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
@@ -2533,7 +2584,7 @@ impl Yt {
                     if c.length_secs > 0 {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
-                    progress_bar(&bp, thumb, c.progress_pct);
+                    progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
                     let mut ty = y + mt.thumb_h + st::TEXT_TOP;
                     let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                     ty += h.max(st::TITLE_LINE_H) + 3.0;
@@ -3017,6 +3068,26 @@ mod tests {
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-092");
     }
 
+    /// REQ-YT-161 (1) to (4): the width of the bar on a card picture, within 1 px.
+    #[test]
+    fn progress_bar_width() {
+        let thumb = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(320.0, 180.0));
+        for (share, want) in [(Some(0.25), Some(80.0)), (Some(0.1), Some(32.0)), (Some(1.0), Some(320.0)), (Some(0.0), None), (None, None)] {
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| progress_bar(ui.painter(), thumb, share));
+            out.textures_delta.clear();
+            let done = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == st::PROGRESS_DONE => Some(r.rect),
+                _ => None,
+            });
+            assert_eq!(done.is_some(), want.is_some(), "{share:?}");
+            if let (Some(r), Some(w)) = (done, want) {
+                assert!((r.width() - w).abs() < 1.0 && r.left() == thumb.left() && r.bottom() == thumb.bottom(), "{r}");
+            }
+        }
+    }
+
     /// REQ-YT-067: the chapters of the video that plays, after its page was left too. Empty for
     /// another video, and until the answer comes.
     #[test]
@@ -3054,7 +3125,7 @@ mod tests {
             y.open_page(0);
             y.poll();
             let shown = y.watch.as_ref().unwrap().card.video_id.clone();
-            y.set_position(33.0);
+            y.stopped("vid-090", 33.0, None);
             assert_eq!((y.watch.as_ref().unwrap().pos, y.kept.as_ref().unwrap().pos), (0.0, 33.0));
             for want in ["vid-091", "vid-092"] {
                 assert!(if step { y.step_video(true) } else { y.autoplay_next() }, "{want}");
@@ -3731,12 +3802,12 @@ mod tests {
         y.poll();
         assert!(y.cards_of(&Sec::Home).is_empty());
         assert_eq!(y.cur, Sec::Search, "the focus went to the search field");
-        y.set_position(12.0);
+        y.reload_nudge();
         y.poll();
         assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(y.cards_of(&Sec::Home).len() >= 3);
         assert_eq!(y.logs.iter().filter(|l| *l == "youtube home reload after=play").count(), 1);
-        y.set_position(30.0);
+        y.reload_nudge();
         y.poll();
         assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2, "a home with cards is not asked again");
     }

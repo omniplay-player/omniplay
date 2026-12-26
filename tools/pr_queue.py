@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,20 +28,25 @@ PLATFORM_PANE = "w1A:pC"
 UTF8 = {"encoding": "utf-8", "errors": "replace"}
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* ([0-9a-f]{40})")
 # Table of docs/process/autoflow.md section 4 point 4. Under src/ the file name may sit at any depth.
+# The table row "new dependency" needs the content of Cargo.toml: see adds_dependency().
 HIGH_RISK = re.compile(
     r"^(src/(?:.*/)?[^/]*(auth|login|cdm|license|msl|drm|decrypt)[^/]*"
     r"|src/platform/windows/(mfplay|mfcontent|mfnetflix)\.rs"
     r"|src/youtube_jsc\.rs"
     r"|vendor/.*"
     r"|tools/nflease\.py"
-    r"|tools/hooks/.*)$", re.I)
+    r"|tools/hooks/.*"
+    r"|tools/(issue|review_run|patrol|release|agent_[^/]*)\.py"
+    r"|\.github/workflows/.*)$", re.I)
+DEP_TABLES = ("dependencies", "build-dependencies", "dev-dependencies")
 CI_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
-FIELDS = "number,title,isDraft,mergeable,headRefOid,labels,body,files,statusCheckRollup,comments"
+FIELDS = "number,title,isDraft,mergeable,headRefOid,baseRefName,labels,body,files,statusCheckRollup,comments"
 
 
 def gh(*a):
     """Run gh and return stdout. Tests replace this."""
-    r = subprocess.run(["gh", *a, "-R", REPO], capture_output=True, **UTF8)
+    repo = [] if a[0] == "api" else ["-R", REPO]          # gh api has no -R: the path names the repo
+    r = subprocess.run(["gh", *a, *repo], capture_output=True, **UTF8)
     if r.returncode != 0:
         raise RuntimeError(f"gh {' '.join(a[:3])}: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout
@@ -118,8 +124,31 @@ def urgent_issues():
     return out
 
 
+def dependencies(text):
+    """Package names in the dependency tables of a Cargo.toml, the [target.*] ones included."""
+    doc = tomllib.loads(text)
+    return {spec.get("package", name) if isinstance(spec, dict) else name
+            for table in (doc, *doc.get("target", {}).values())
+            for key in DEP_TABLES
+            for name, spec in table.get(key, {}).items()}
+
+
+def adds_dependency(pr, path):
+    """True when the head's Cargo.toml names a package that the base's does not.
+    True also when a file cannot be read (e.g. a new Cargo.toml), so that lead looks at it."""
+    def names(ref):
+        return dependencies(gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{REPO}/contents/{path}?ref={ref}"))
+    try:
+        return bool(names(pr["headRefOid"]) - names(pr.get("baseRefName") or "main"))
+    except (RuntimeError, tomllib.TOMLDecodeError) as e:
+        print(f"pr_queue: PR #{pr['number']} {path} not read, taken as high risk: {e}", file=sys.stderr)
+        return True
+
+
 def is_high_risk(pr):
-    return any(HIGH_RISK.match(f["path"]) for f in pr.get("files") or [])
+    paths = [f["path"] for f in pr.get("files") or []]
+    return (any(HIGH_RISK.match(p) for p in paths)
+            or any(adds_dependency(pr, p) for p in paths if p.rsplit("/", 1)[-1] == "Cargo.toml"))
 
 
 def waiting(prs, urgent=frozenset(), lead_dir=None):
@@ -136,7 +165,7 @@ def waiting(prs, urgent=frozenset(), lead_dir=None):
         hot = bool(labels & {"agent:urgent", "release-blocker"}) or linked_issue(pr) in urgent
         slot = next((l.split(":", 1)[1] for l in sorted(labels) if l.startswith("review:")), None)
         out.append({"number": pr["number"], "title": pr.get("title", ""), "urgent": hot, "ci_at": at, "slot": slot,
-                    "wait_lead": is_high_risk(pr) and not (lead_dir / f"r{pr['number']}.md").exists()})
+                    "wait_lead": not (lead_dir / f"r{pr['number']}.md").exists() and is_high_risk(pr)})
     out.sort(key=lambda p: (not p["urgent"], p["ci_at"], p["number"]))
     return out
 

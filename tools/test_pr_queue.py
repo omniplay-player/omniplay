@@ -125,13 +125,57 @@ class HighRisk(unittest.TestCase):
                      "src/youtube_jsc.rs",
                      "vendor/boa/src/lib.rs",
                      "tools/nflease.py",
-                     "tools/hooks/rm_guard.py"):
+                     "tools/hooks/rm_guard.py",
+                     "tools/issue.py",  # workflow tools
+                     "tools/review_run.py",
+                     "tools/patrol.py",
+                     "tools/agent_tab.py",
+                     "tools/agent_close.py",
+                     "tools/release.py",
+                     ".github/workflows/ci.yml"):
             self.assertTrue(self.risk(path), path)
 
     def test_not_risky(self):
         for path in ("src/lib.rs", "src/platform/windows/mfdash.rs", "src/bin/omniplay/commands/browse.rs",
-                     "docs/auth/spec.md", "tools/issue.py"):
+                     "docs/auth/spec.md", "tools/test_issue.py", "tools/pr_queue.py", "Cargo.lock"):
             self.assertFalse(self.risk(path), path)
+
+
+class NewDependency(unittest.TestCase):
+    BASE = '[package]\nversion = "1.0.0"\n[dependencies]\nurl = "2"\n[target.\'cfg(unix)\'.dependencies]\nlibc = "0.2"\n'
+
+    def risk(self, head, base=BASE):
+        def fake(*a):
+            self.assertEqual(a[0], "api")
+            text = {H1: head, "main": base}[a[-1].rsplit("?ref=", 1)[1]]
+            if text is None:
+                raise RuntimeError("HTTP 404")
+            return text
+        with mock.patch.object(pq, "gh", fake), contextlib.redirect_stderr(io.StringIO()):
+            return pq.is_high_risk(pr(1, files=[{"path": "Cargo.toml"}]))
+
+    def test_new_package(self):
+        for add in ('[build-dependencies]\ncc = "1"\n', '[dev-dependencies]\ncc = "1"\n',
+                    '[target.\'cfg(windows)\'.dependencies]\nwindows = { version = "0.62" }\n'):
+            self.assertTrue(self.risk(self.BASE + add), add)
+        self.assertTrue(self.risk(self.BASE.replace('url = "2"', 'url = "2"\nrand = "0.8"')))
+        self.assertTrue(self.risk(self.BASE.replace('url = "2"', 'url = { package = "evil", version = "2" }')))
+
+    def test_no_new_package(self):
+        self.assertFalse(self.risk(self.BASE))
+        self.assertFalse(self.risk(self.BASE.replace("1.0.0", "1.1.0").replace('"2"', '{ version = "2.5", features = ["x"] }')))
+        self.assertFalse(self.risk(self.BASE.replace('url = "2"\n', "")))
+
+    def test_unreadable_is_high_risk(self):
+        self.assertTrue(self.risk(self.BASE, base=None))
+        self.assertTrue(self.risk("not toml ["))
+
+    def test_gh_api_has_no_repo_flag(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(pq.subprocess, "run", return_value=done) as run:
+            pq.gh("api", "x")
+            pq.gh("pr", "list")
+        self.assertEqual([c.args[0] for c in run.call_args_list], [["gh", "api", "x"], ["gh", "pr", "list", "-R", pq.REPO]])
 
 
 class Claim(unittest.TestCase):

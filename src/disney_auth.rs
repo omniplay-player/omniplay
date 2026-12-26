@@ -1,6 +1,8 @@
 //! Disney+ login and token refresh (D1-LOGIN, REQ-DSN-030, 031, REQ-MSV-060, 061, 064).
 //!
-//! Identity: the web client on Linux Chrome only (lead decision 56, REQ-MSV-064). The client id,
+//! Identity: the web client on Linux Chrome only (lead decision 56, REQ-MSV-064). What the web
+//! client sends on Windows was not observed, so a Windows build stops with
+//! `DisneyError::UnsupportedOs` (REQ-XPL-025, `check_os`). The client id,
 //! the API key and the application version come at run time from the public login page; the
 //! endpoints come from the public SDK configuration file. The API key stays in memory only.
 //!
@@ -65,13 +67,27 @@ pub(crate) const SDK_VERSION: &str = "36.0.8";
 const SDK_VERSION_SHORT: &str = "36.0";
 /// Web client platform: device family `browser`, device profile `linux`, runtime `chrome`.
 pub(crate) const DEVICE_FAMILY: &str = "browser";
-const DEVICE_PROFILE: &str = "linux";
-const RUNTIME: &str = "chrome";
-pub(crate) const PLATFORM: &str = "javascript/linux/chrome";
-/// Real browser family and OS (REQ-XPL-025): the installed Chrome on Linux.
-pub const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
-const BROWSER_VERSION: &str = "156.0.0.0";
+#[cfg(not(windows))]
+mod platform {
+    pub const DEVICE_PROFILE: &str = "linux";
+    pub const RUNTIME: &str = "chrome";
+    pub const PLATFORM: &str = "javascript/linux/chrome";
+    pub const OS_NAME: &str = "Linux";
+    pub const BROWSER_NAME: &str = "Chrome";
+}
+/// Not observed on Windows: empty, not a guess. `check_os` stops before a request has them.
+#[cfg(windows)]
+mod platform {
+    pub const DEVICE_PROFILE: &str = "";
+    pub const RUNTIME: &str = "";
+    pub const PLATFORM: &str = "";
+    pub const OS_NAME: &str = "";
+    pub const BROWSER_NAME: &str = "";
+}
+pub(crate) use platform::PLATFORM;
+use platform::{BROWSER_NAME, DEVICE_PROFILE, OS_NAME, RUNTIME};
+/// Real browser family and OS (REQ-XPL-025).
+pub const USER_AGENT: &str = crate::web_ua::user_agent();
 const ORIGIN: &str = "https://www.disneyplus.com";
 /// `X-Request-Yp-Id` (SDK config `commonHeaders`, value `{ypServiceId}`) of the login requests.
 /// The login page gives no `ypServiceId`, so the web SDK uses its public default (login page
@@ -182,6 +198,8 @@ pub enum DisneyError {
     LoginNotAccount,
     /// `switchProfile`: the profile PIN was wrong (`PIN_INVALID`). Nothing was switched.
     WrongPin,
+    /// The web client's platform values on this operating system are not known (`check_os`).
+    UnsupportedOs,
 }
 
 impl fmt::Display for DisneyError {
@@ -200,6 +218,7 @@ impl fmt::Display for DisneyError {
             DisneyError::BrowserNotLoggedIn => f.write_str(BROWSER_NOT_LOGGED_IN_MSG),
             DisneyError::LoginNotAccount => f.write_str("Disney+: 登入結果不是帳號的 token，登入資料沒有改變。請再登入 1 次。"),
             DisneyError::WrongPin => f.write_str("Disney+: wrong profile PIN"),
+            DisneyError::UnsupportedOs => f.write_str("Windows 版還不支援 Disney+"),
         }
     }
 }
@@ -209,6 +228,13 @@ impl std::error::Error for DisneyError {}
 /// True when `e` (or its cause chain) is `DisneyError::LoginExpired`.
 pub fn is_login_expired(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.downcast_ref::<DisneyError>() == Some(&DisneyError::LoginExpired))
+}
+
+/// `UnsupportedOs` on Windows. Every request path of the program goes through one of its callers:
+/// `NetHttp` (login, refresh, catalog) or `parse_web_client` (before the SDK configuration, the
+/// login data and the playback requests).
+fn check_os() -> Result<(), DisneyError> {
+    if cfg!(windows) { Err(DisneyError::UnsupportedOs) } else { Ok(()) }
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -262,6 +288,7 @@ impl Http for NetHttp {
     }
     fn send_traced(&self, req: &Req) -> Result<(Resp, Option<bool>)> {
         use std::io::Read;
+        check_os()?;
         let mut r = self.0.request(req.method, &req.url);
         for (k, v) in &req.headers {
             r = r.set(k, v);
@@ -296,6 +323,7 @@ pub struct WebClient {
 
 /// The inline `"sdk":{...}` settings object of the login page.
 pub fn parse_web_client(html: &str) -> Result<WebClient> {
+    check_os()?;
     let pos = html.find(r#""sdk":{"clientId""#).ok_or_else(|| anyhow!("Disney+ login page: no SDK settings"))?;
     let obj = &html[pos + r#""sdk":"#.len()..];
     let v: Value = serde_json::Deserializer::from_str(obj)
@@ -683,10 +711,10 @@ impl<'a> Api<'a> {
                 "osDeviceIds": [],
                 "manufacturer": "default",
                 "model": null,
-                "operatingSystem": "Linux",
+                "operatingSystem": OS_NAME,
                 "operatingSystemVersion": "n/a",
-                "browserName": "Chrome",
-                "browserVersion": BROWSER_VERSION,
+                "browserName": BROWSER_NAME,
+                "browserVersion": crate::web_ua::BROWSER_VERSION,
                 "brand": "web",
             },
             "devicePlatformId": DEVICE_FAMILY,
@@ -1384,6 +1412,49 @@ pub fn exchange_code(http: &dyn Http, code: &Secret, verifier: &Secret, path: &P
 }
 
 // ---------------------------------------------------------------- tests
+
+/// DEF-UA-PER-OS: the platform values per operating system.
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    /// The exact values the Linux build sent before `web_ua`.
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_identity_is_unchanged() {
+        assert_eq!(USER_AGENT, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36");
+        assert_eq!(PLATFORM, "javascript/linux/chrome");
+        assert_eq!(config_url("c"), "https://client-sdk-configs.bamgrid.com/bam-sdk/v7.0/c/browser/v36.0/linux/chrome/prod.json");
+        let want = json!({"input": {
+            "deviceFamily": "browser", "applicationRuntime": "chrome", "deviceProfile": "linux", "deviceLanguage": "en-US",
+            "attributes": {
+                "osDeviceIds": [], "manufacturer": "default", "model": null, "operatingSystem": "Linux", "operatingSystemVersion": "n/a",
+                "browserName": "Chrome", "browserVersion": "156.0.0.0", "brand": "web",
+            },
+            "devicePlatformId": "browser",
+        }});
+        assert_eq!(Api::device_input(), want);
+        assert_eq!(check_os(), Ok(()));
+    }
+
+    /// Windows: an error before a request; no value says Linux.
+    #[cfg(windows)]
+    #[test]
+    fn windows_is_not_supported() {
+        let unsupported = |e: anyhow::Error| {
+            assert_eq!(e.downcast_ref::<DisneyError>(), Some(&DisneyError::UnsupportedOs));
+            assert_eq!(e.to_string(), "Windows 版還不支援 Disney+");
+        };
+        // Port 1 of this computer: with no check the text is a connection error.
+        let req = Req { method: "GET", url: "http://127.0.0.1:1/".into(), headers: vec![], body: None };
+        unsupported(NetHttp::new().send(&req).err().unwrap());
+        unsupported(parse_web_client(r#""sdk":{"clientId":"c","clientApiKey":"k"}"#).err().unwrap());
+        assert!(USER_AGENT.contains("Windows NT") && USER_AGENT.contains("Edg/"));
+        for v in [USER_AGENT.to_string(), PLATFORM.to_string(), config_url("c"), Api::device_input().to_string()] {
+            assert!(!v.to_ascii_lowercase().contains("linux"), "{v}");
+        }
+    }
+}
 
 /// DEF-DSN-IDENTITY-REFRESH: login and renewal at `IDENTITY_TOKEN_URL`. Fake answers, temporary
 /// files, no network; every platform.

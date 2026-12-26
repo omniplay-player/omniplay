@@ -65,7 +65,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 165 | DEF-YT-AUTOPLAY-BROWSE | swe | `src/ui.rs`（`end_step`、`end_play`、`cancel_start`、`play_failed`） | Done（qa，`docs/qa/DEF-YT-AUTOPLAY-BROWSE.md`）：驗收 1～3、5 的單元測試由 review 與 CI 驗過；4、5 qa PASS；決定 222 播放檢查 PASS。驗收 6 原記「不能驗證」，2026-12-26 由 #920 的 qa 補做 PASS（lead #897 留言：帳號播放清單頁 `playlists=0`，依驗收 1～5 判定）；`playlists=0` 由第 174 列觀察 | #897 | #896 合併（合併前） |
 | 166 | FORMAL-WORKFLOW | py（文件） | `docs/formal/workflow.tla`、`workflow.cfg`、`workflow.md` | Done（986abd1e，PR #908）：只有文件，驗收是 CI 的 TLC（`docs/formal/workflow.cfg`，含 REQ-FML-011 的 `HeldMax = 1`） | #902 | — |
 | 167 | TD-LOWLOAD-LOAD-FIRST | py（工具） | `tools/lowload.sh`、它的測試 | Done（15a1c254，PR #914）：只有工具，review 與 CI 驗過（#908 已先合併） | #911 | 第 166 列合併（合併前） |
-| 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | ready（py 文件，基底 origin/main）：REQ-FML-030～036 已定（23d460fc），第 86 列 #869 與第 151 列 #874 都已合併 | — | — |
+| 168 | FORMAL-ADS | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md`（CI 的 TLC 段） | ready（py 文件，基底 origin/main）：REQ-FML-030～036 已定（23d460fc），第 86 列 #869 與第 151 列 #874 都已合併 | #952 | — |
 | 169 | FORMAL-PLAYER | py（文件） | `docs/formal/player.tla`、`player.cfg`、`player.md` | Done（6d970b87，PR #915）：只有文件，CI 的 TLC 驗過。反例交第 172 列 #912，租約交第 173 列 #913 | #905 | — |
 | 170 | TD-CI-TLC | py（CI） | `.github/workflows/build.yml` | Done（1e17c6f1，PR #906）。只改 CI，驗收由 review 用 CI run 確認，pm 判 Done | #903 | — |
 | 171 | DEF-WINDOW-FS-SIZE | swe | `src/window_state.rs` | Done（2e44c3a6，PR #917；qa PASS，`docs/qa/DEF-WINDOW-FS-SIZE.md`）：XWayland N1 與 Netflix `Esc` 後的 `player` 大小 2 個問題都修好 | #909 | #900 合併（合併前） |

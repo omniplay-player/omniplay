@@ -51,7 +51,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| — | — | — | — |
+| Apple TV | qa（APPLETV-PROGRESS-OBS 與 APPLETV-OBS5） | CDP `127.0.0.1:9339`（`~/.cache/omniplay/appletv-test/chrome/`，已登入，無頭，`--mute-audio`）。播 1 部正片 1 次約 90 s，前後讀繼續觀看。要有 `--service appletv` 租約 | qa 送「歸還 9339」為止 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

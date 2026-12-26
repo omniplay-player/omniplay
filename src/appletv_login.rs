@@ -1,1 +1,508 @@
 //! Apple TV login with the dedicated browser profile (APPLETV-LOGIN, REQ-ATV-001, 002, 004, lead decision 208).
+//!
+//! The user logs in at the service's own page in a browser on the profile
+//! `<config>/omniplay/appletv/browser`. This module only reads cookies of `https://tv.apple.com/`
+//! over CDP and keeps the names of `COOKIE_NAMES`; every other cookie is dropped. The login data
+//! is `$XDG_CONFIG_HOME/omniplay/appletv/cookies.json` (directory 700, file 600, written to a
+//! temporary file and renamed). Only step names and the count of names are printed.
+//! No paste login: without a browser the login fails.
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::appletv_auth::{account_region, Client};
+use crate::disney_auth::Secret;
+use crate::login_browser::{self, Cdp, Guarded, GET_COOKIES, NO_BROWSER};
+use crate::youtube_login::{Clock, SysClock, LOGIN_TIMEOUT, REFRESH_TIMEOUT};
+
+const FILE: &str = "cookies.json";
+/// The page of the login. The sign-in button is on it; it has no address of its own.
+const HOME_URL: &str = "https://tv.apple.com/";
+const DOMAIN: &str = "tv.apple.com";
+/// The cookie that exists only after a login; its value is the user token.
+const LOGIN_COOKIE: &str = "media-user-token";
+/// The only cookies that are kept (REQ-ATV-002, APPLETV-OBS4 section 1.2).
+pub const COOKIE_NAMES: &[&str] = &[LOGIN_COOKIE, "mut-refresh", "pltvcid", "pldfltcid", "itua", "itspod", "vrep", "cmrc_shld_mk_ck", "geo"];
+/// CDP methods of this login. `Network.getCookies` is added by `login_browser::check_method`.
+const ALLOWED_METHODS: &[&str] = &["Target.createTarget", "Target.attachToTarget", "Browser.close"];
+const POLL: Duration = Duration::from_secs(2);
+/// The background update reads the cookies after the page had this time to load.
+const PAGE_LOAD: Duration = Duration::from_secs(5);
+const ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// Text of `--check` without login data.
+pub const NOT_LOGGED_IN: &str = "[appletv] not logged in";
+
+/// `launch(headless)`: a browser on the login profile. `Ok(None)`: no browser is installed.
+type Launch<'a> = dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>> + 'a;
+
+/// `$XDG_CONFIG_HOME/omniplay/appletv`.
+pub fn login_dir() -> PathBuf {
+    crate::userenv::state_dirs().config.join("appletv")
+}
+
+/// The login data: allowed cookie names with their values. `Debug` shows only the count.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Cookies(BTreeMap<String, String>);
+
+impl std::fmt::Debug for Cookies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cookies({} names)", self.0.len())
+    }
+}
+
+impl Cookies {
+    /// Keeps the allowed names. `None` without the login cookie. A value that cannot be a header
+    /// value is dropped.
+    fn from_pairs<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Cookies> {
+        let m: BTreeMap<String, String> = pairs
+            .filter(|(n, v)| COOKIE_NAMES.contains(n) && !v.is_empty() && v.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        m.contains_key(LOGIN_COOKIE).then_some(Cookies(m))
+    }
+
+    /// The user token (REQ-ATV-003 (a)).
+    pub fn user_token(&self) -> Secret {
+        Secret::new(self.0[LOGIN_COOKIE].clone())
+    }
+
+    /// The value of an allowed cookie.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    /// How many names there are.
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// The login data in `dir`. `None`: no file, not readable, or no login cookie in it.
+pub fn load(dir: &Path) -> Option<Cookies> {
+    let m: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()?;
+    Cookies::from_pairs(m.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+}
+
+fn save(dir: &Path, c: &Cookies) -> Result<()> {
+    crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).context("create the Apple TV login directory")?;
+    crate::fsperm::set(dir, 0o700)?;
+    let tmp = dir.join(format!(".{FILE}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let r = write_tmp(&tmp, c).and_then(|()| std::fs::rename(&tmp, dir.join(FILE)).context("write the Apple TV login data"));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_tmp(tmp: &Path, c: &Cookies) -> Result<()> {
+    let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(tmp).context("write the Apple TV login data")?;
+    std::io::Write::write_all(&mut f, &serde_json::to_vec(&c.0)?)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- the browser
+
+fn step(name: &str, ok: bool) {
+    eprintln!("[login] appletv step={name} ok={ok}");
+}
+
+fn call(cdp: &mut dyn Cdp, id: &mut u64, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+    *id += 1;
+    let mut m = json!({"id": *id, "method": method, "params": params});
+    if let Some(s) = session {
+        m["sessionId"] = json!(s);
+    }
+    cdp.send(&m)?;
+    loop {
+        match cdp.recv(ANSWER_WAIT)? {
+            Some(r) if r.get("id").and_then(Value::as_u64) == Some(*id) => {
+                if r.get("error").is_some() {
+                    bail!("CDP {method} failed");
+                }
+                return Ok(r.get("result").cloned().unwrap_or(Value::Null));
+            }
+            Some(_) => {}
+            None => bail!("CDP {method}: no answer"),
+        }
+    }
+}
+
+fn open_session(cdp: &mut dyn Cdp, id: &mut u64) -> Result<String> {
+    let r = call(cdp, id, None, "Target.createTarget", json!({"url": HOME_URL}))?;
+    let target = r.get("targetId").and_then(Value::as_str).ok_or_else(|| anyhow!("CDP: no targetId"))?.to_string();
+    let r = call(cdp, id, None, "Target.attachToTarget", json!({"targetId": target, "flatten": true}))?;
+    r.get("sessionId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("CDP: no sessionId"))
+}
+
+/// The allowed cookies of the page. `None` without a login.
+fn read_cookies(cdp: &mut dyn Cdp, id: &mut u64, session: &str) -> Result<Option<Cookies>> {
+    let r = call(cdp, id, Some(session), GET_COOKIES, json!({"urls": [HOME_URL]}))?;
+    let mut list = r.get("cookies").and_then(Value::as_array).cloned().unwrap_or_default();
+    // `itspod` can be there for `.apple.com` and `.tv.apple.com`: the longer domain comes last
+    // and is the one that is kept.
+    list.sort_by_key(|c| c.get("domain").and_then(Value::as_str).map_or(0, str::len));
+    Ok(Cookies::from_pairs(list.iter().filter_map(|c| Some((c.get("name")?.as_str()?, c.get("value")?.as_str()?)))))
+}
+
+/// Open the page and read the cookies every 2 s until `accept` takes the login, then write the
+/// login data. `Ok(None)`: no accepted login within `timeout`. The browser is closed on every path.
+/// `accept` is asked 1 time per user token.
+fn wait_login(cdp: &mut dyn Cdp, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, accept: &dyn Fn(&Cookies) -> bool) -> Result<Option<Cookies>> {
+    let r = wait_inner(cdp, clock, timeout, first, accept);
+    step("cookie", matches!(r, Ok(Some(_))));
+    cdp.finish();
+    if let Ok(Some(c)) = &r {
+        save(dir, c)?;
+    }
+    r
+}
+
+fn wait_inner(cdp: &mut dyn Cdp, clock: &dyn Clock, timeout: Duration, first: Duration, accept: &dyn Fn(&Cookies) -> bool) -> Result<Option<Cookies>> {
+    let start = clock.now();
+    let mut id = 0;
+    let session = open_session(cdp, &mut id);
+    step("open", session.is_ok());
+    let session = session?;
+    clock.sleep(first);
+    let mut refused: Option<String> = None;
+    loop {
+        if let Some(c) = read_cookies(cdp, &mut id, &session)?.filter(|c| refused.as_deref() != c.get(LOGIN_COOKIE)) {
+            if accept(&c) {
+                return Ok(Some(c));
+            }
+            refused = c.get(LOGIN_COOKIE).map(str::to_string);
+        }
+        if clock.now().saturating_sub(start) >= timeout {
+            return Ok(None);
+        }
+        clock.sleep(POLL);
+    }
+}
+
+fn launch_real(headless: bool) -> Result<Option<Box<dyn Cdp>>> {
+    let Ok(bin) = login_browser::find_browser() else { return Ok(None) };
+    let c = login_browser::launch(&bin, &login_browser::profile_dir("appletv"), headless)?;
+    Ok(Some(guard(c)))
+}
+
+fn guard(c: Box<dyn Cdp>) -> Box<dyn Cdp> {
+    Box::new(Guarded::new(c, ALLOWED_METHODS, Some(DOMAIN)))
+}
+
+// ---------------------------------------------------------------- login
+
+/// `omniplay login appletv` (REQ-ATV-001). The error text is for the user.
+pub fn login() -> Result<()> {
+    let client = Client::production();
+    login_with(&mut launch_real, &login_dir(), &SysClock::new(), &|c| still_valid(&client, c))
+}
+
+/// False when the service refuses the login (HTTP 401). The profile keeps an expired cookie:
+/// without this question a new login would end at once with the expired one. Any other failure
+/// does not stop the login.
+fn still_valid(client: &Client, c: &Cookies) -> bool {
+    let Ok((status, _)) = client.account(&c.user_token()) else { return true };
+    eprintln!("[appletv] login check status={}", status.map_or("none".to_string(), |s| s.to_string()));
+    let ok = status != Some(401);
+    if !ok {
+        eprintln!("這個設定檔的 Apple TV 登入已失效。請在視窗內登出，再登入 1 次。");
+    }
+    ok
+}
+
+fn login_with(launch: &mut Launch, dir: &Path, clock: &dyn Clock, accept: &dyn Fn(&Cookies) -> bool) -> Result<()> {
+    let Some(mut cdp) = launch(false)? else { bail!(NO_BROWSER) };
+    println!("omniplay 會開一個專用瀏覽器視窗。請在視窗內按網頁的登入按鈕，再登入。");
+    let Some(c) = wait_login(&mut cdp, dir, clock, LOGIN_TIMEOUT, Duration::ZERO, accept)? else {
+        bail!("5 分鐘內沒有登入，瀏覽器已關閉。請再執行 omniplay login appletv");
+    };
+    eprintln!("[appletv] login ok names={}", c.count());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- background update
+
+/// Background update (REQ-ATV-004, REQ-MSV-084): 1 headless browser on the login profile, limit
+/// 30 s, 1 try per `Refresher`.
+struct Refresher {
+    tried: bool,
+}
+
+impl Refresher {
+    /// A user token other than the one in the login data. The old one was refused, so the update
+    /// waits for the page to renew it.
+    fn refresh(&mut self, launch: &mut Launch, dir: &Path, clock: &dyn Clock) -> Result<Secret> {
+        if self.tried {
+            bail!("Apple TV: the background update was already tried");
+        }
+        let Some(old) = load(dir) else { bail!("Apple TV: no login data") };
+        self.tried = true;
+        let Some(mut cdp) = launch(true)? else { bail!(NO_BROWSER) };
+        let new = wait_login(&mut cdp, dir, clock, REFRESH_TIMEOUT, PAGE_LOAD, &|c| c.get(LOGIN_COOKIE) != old.get(LOGIN_COOKIE))?;
+        new.map(|c| c.user_token()).ok_or_else(|| anyhow!("Apple TV: the background update found no new login"))
+    }
+}
+
+/// The background update of this process: at most 1 (shared by the login check and playback).
+/// Gives the new user token.
+pub fn refresh_once() -> Result<Secret> {
+    static SHARED: Mutex<Refresher> = Mutex::new(Refresher { tried: false });
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).refresh(&mut launch_real, &login_dir(), &SysClock::new())
+}
+
+// ---------------------------------------------------------------- check
+
+/// `omniplay login appletv --check`: the line for stdout. No window, no playback.
+pub fn check() -> Result<String> {
+    check_with(&login_dir(), &Client::production(), &mut refresh_once)
+}
+
+fn check_with(dir: &Path, client: &Client, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<String> {
+    let c = load(dir).ok_or_else(|| anyhow!(NOT_LOGGED_IN))?;
+    let r = account_region(client, &c.user_token(), refresh)?;
+    // The update can change the number of names.
+    let names = load(dir).map_or(c.count(), |c| c.count());
+    Ok(format!("[appletv] login ok names={names} region={} web token ok=1", r.storefront))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appletv_auth::testutil::{account_tw, header, jwt, Server, NOW};
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omniplay-atvlogin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("omniplay/appletv")
+    }
+
+    fn cleanup(d: &Path) {
+        std::fs::remove_dir_all(d.parent().and_then(Path::parent).unwrap()).unwrap();
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeClock(Rc<Cell<u64>>);
+    impl Clock for FakeClock {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.get())
+        }
+        fn sleep(&self, d: Duration) {
+            self.0.set(self.0.get() + d.as_secs());
+        }
+    }
+
+    /// The user token over time: `(from second, value)`.
+    type Tokens = Vec<(u64, &'static str)>;
+
+    /// A browser with 8 allowed cookies, 3 others, and the login cookie of `tokens`.
+    #[derive(Clone, Default)]
+    struct Rig {
+        clock: FakeClock,
+        sent: Rc<RefCell<Vec<Value>>>,
+        closed_at: Rc<Cell<Option<u64>>>,
+        launches: Rc<RefCell<Vec<bool>>>,
+        tokens: Tokens,
+    }
+
+    struct FakeCdp(Rig, VecDeque<Value>);
+    impl Cdp for FakeCdp {
+        fn send(&mut self, m: &Value) -> Result<()> {
+            self.0.sent.borrow_mut().push(m.clone());
+            let result = match m["method"].as_str().unwrap() {
+                "Target.createTarget" => json!({"targetId": "T1"}),
+                "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                GET_COOKIES => {
+                    let one = |n: &str, v: &str, d: &str| json!({"name": n, "value": v, "domain": d});
+                    let mut c: Vec<Value> = COOKIE_NAMES[1..].iter().map(|n| one(n, &format!("val-{n}"), ".tv.apple.com")).collect();
+                    c.push(one("itspod", "val-parent", ".apple.com"));
+                    c.extend(["myacinfo", "dslang", "other"].map(|n| one(n, "val-account-wide", ".apple.com")));
+                    if let Some((_, v)) = self.0.tokens.iter().rev().find(|(t, _)| self.0.clock.0.get() >= *t) {
+                        c.push(one(LOGIN_COOKIE, v, ".tv.apple.com"));
+                    }
+                    json!({"cookies": c})
+                }
+                m => panic!("unexpected method {m}"),
+            };
+            self.1.push_back(json!({"method": "Target.event"}));
+            self.1.push_back(json!({"id": m["id"], "result": result}));
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> Result<Option<Value>> {
+            Ok(self.1.pop_front())
+        }
+        fn finish(&mut self) {
+            self.0.closed_at.set(Some(self.0.clock.0.get()));
+        }
+    }
+
+    impl Rig {
+        fn new(tokens: Tokens) -> Rig {
+            Rig { tokens, ..Rig::default() }
+        }
+        /// The fake browser behind the real method allow list.
+        fn launcher(&self) -> impl FnMut(bool) -> Result<Option<Box<dyn Cdp>>> + '_ {
+            |h| {
+                self.launches.borrow_mut().push(h);
+                Ok(Some(guard(Box::new(FakeCdp(self.clone(), VecDeque::new())))))
+            }
+        }
+    }
+
+    fn login_data(dir: &Path, token: &str) {
+        save(dir, &Cookies::from_pairs([(LOGIN_COOKIE, token), ("geo", "TW")].into_iter()).unwrap()).unwrap();
+    }
+
+    /// REQ-ATV-001 (2), (4), REQ-ATV-002: the login at 6 s, 9 names in the file.
+    #[test]
+    fn login_writes_only_the_allowed_names() {
+        let (r, d) = (Rig::new(vec![(6, "tok-a")]), tmpdir("ok"));
+        login_with(&mut r.launcher(), &d, &r.clock, &|_| true).unwrap();
+        assert_eq!(r.closed_at.get(), Some(6));
+        assert_eq!(*r.launches.borrow(), [false]);
+        let m: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(d.join(FILE)).unwrap()).unwrap();
+        let mut want: Vec<&str> = COOKIE_NAMES.to_vec();
+        want.sort();
+        assert_eq!(m.keys().map(String::as_str).collect::<Vec<_>>(), want);
+        assert_eq!((m[LOGIN_COOKIE].as_str(), m["itspod"].as_str()), ("tok-a", "val-itspod"));
+        for s in r.sent.borrow().iter().filter(|s| s["method"] == GET_COOKIES) {
+            assert_eq!(s["params"], json!({"urls": ["https://tv.apple.com/"]}));
+            assert_eq!(s["sessionId"], "S1");
+        }
+        assert_eq!(r.sent.borrow()[0]["params"]["url"], "https://tv.apple.com/");
+        // No temporary file is left.
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&d), mode(&d.join(FILE))), (0o700, 0o600));
+        }
+        assert_eq!(format!("{:?}", load(&d).unwrap()), "Cookies(9 names)");
+        cleanup(&d);
+    }
+
+    #[test]
+    fn profile_is_appletv_browser() {
+        assert!(login_browser::profile_dir("appletv").ends_with("omniplay/appletv/browser"));
+    }
+
+    /// REQ-ATV-001 (3).
+    #[test]
+    fn no_login_in_5_minutes() {
+        let (r, d) = (Rig::new(vec![]), tmpdir("timeout"));
+        assert!(login_with(&mut r.launcher(), &d, &r.clock, &|_| true).unwrap_err().to_string().contains("5 分鐘"));
+        assert_eq!(r.closed_at.get(), Some(300));
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn no_browser_is_an_error() {
+        let d = tmpdir("nobrowser");
+        let e = login_with(&mut |_| Ok(None), &d, &FakeClock::default(), &|_| true).unwrap_err();
+        assert_eq!(e.to_string(), NO_BROWSER);
+    }
+
+    /// The profile still has an expired login: the window stays until there is a new one.
+    #[test]
+    fn expired_cookie_of_the_profile_is_not_a_login() {
+        let s = Server::service(|h| if header(h, "media-user-token") == Some("tok-new") { account_tw() } else { (401, String::new()) });
+        let c = s.client();
+        let (r, d) = (Rig::new(vec![(0, "tok-old"), (20, "tok-new")]), tmpdir("stale"));
+        login_with(&mut r.launcher(), &d, &r.clock, &|k| still_valid(&c, k)).unwrap();
+        assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-new"));
+        // The refused token is asked about 1 time.
+        assert_eq!(s.requests("me/account").len(), 2);
+        cleanup(&d);
+    }
+
+    /// Only a refused login stops the login; a server problem does not.
+    #[test]
+    fn other_account_errors_do_not_block_the_login() {
+        let s = Server::service(|_| (500, String::new()));
+        assert!(still_valid(&s.client(), &Cookies::from_pairs([(LOGIN_COOKIE, "t")].into_iter()).unwrap()));
+    }
+
+    #[test]
+    fn other_cdp_methods_are_refused() {
+        let mut c = guard(Box::new(FakeCdp(Rig::default(), VecDeque::new())));
+        for m in ["Runtime.evaluate", "DOM.getDocument", "Storage.getCookies", "Network.getAllCookies", "Input.dispatchMouseEvent"] {
+            assert!(c.send(&json!({"id": 1, "method": m, "params": {}})).is_err(), "{m}");
+        }
+        assert!(c.send(&json!({"id": 1, "method": GET_COOKIES, "params": {"urls": ["https://apple.com/"]}})).is_err());
+    }
+
+    #[test]
+    fn bad_login_data_is_no_login() {
+        let d = tmpdir("bad");
+        assert!(load(&d).is_none());
+        std::fs::create_dir_all(&d).unwrap();
+        for text in ["", "{}", "[1]", r#"{"geo":"TW"}"#, "{\"media-user-token\":\"a\\nb\"}"] {
+            std::fs::write(d.join(FILE), text).unwrap();
+            assert!(load(&d).is_none(), "{text}");
+        }
+        cleanup(&d);
+    }
+
+    /// REQ-ATV-004 (1): 401, 1 headless browser, new login data, the request again.
+    #[test]
+    fn expired_login_is_updated_in_the_background() {
+        let s = Server::service(|h| if header(h, "media-user-token") == Some("tok-new") { account_tw() } else { (401, String::new()) });
+        let (r, d) = (Rig::new(vec![(0, "tok-old"), (9, "tok-new")]), tmpdir("refresh"));
+        login_data(&d, "tok-old");
+        let mut f = Refresher { tried: false };
+        let line = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock)).unwrap();
+        assert_eq!(line, "[appletv] login ok names=9 region=tw web token ok=1");
+        assert_eq!(*r.launches.borrow(), [true]);
+        assert!(login_browser::browser_args(Path::new("p"), true).contains(&"--headless=new".to_string()));
+        assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-new"));
+        assert_eq!(s.requests("me/account").len(), 2);
+        cleanup(&d);
+    }
+
+    /// REQ-ATV-004 (2): the update fails after 30 s, the message is 1 line, no second browser.
+    #[test]
+    fn failed_update_is_not_tried_again() {
+        let s = Server::service(|_| (401, String::new()));
+        let (r, d) = (Rig::new(vec![(0, "tok-old")]), tmpdir("refreshfail"));
+        login_data(&d, "tok-old");
+        let mut f = Refresher { tried: false };
+        for _ in 0..2 {
+            let e = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock)).unwrap_err();
+            assert_eq!(format!("{e:#}"), "Apple TV 登入已失效，請執行 omniplay login appletv");
+        }
+        assert_eq!(r.launches.borrow().len(), 1);
+        assert!((30..=32).contains(&r.closed_at.get().unwrap()));
+        assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-old"));
+        cleanup(&d);
+    }
+
+    #[test]
+    fn check_without_login_data() {
+        let (s, d) = (Server::service(|_| account_tw()), tmpdir("check0"));
+        let e = check_with(&d, &s.client(), &mut || panic!("no refresh")).unwrap_err();
+        assert_eq!(e.to_string(), NOT_LOGGED_IN);
+        assert!(s.seen.lock().unwrap().is_empty());
+    }
+
+    /// REQ-ATV-003 (3), (4): the web token is in no file, and the output has no value.
+    #[test]
+    fn web_token_is_in_no_file_and_no_output() {
+        let (s, d) = (Server::service(|_| account_tw()), tmpdir("nofile"));
+        login_data(&d, "tok-secret");
+        let line = check_with(&d, &s.client(), &mut || panic!("no refresh")).unwrap();
+        let token = jwt(NOW + 100);
+        assert!(!line.contains(&token) && !line.contains("tok-secret"));
+        let files: Vec<PathBuf> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files, [d.join(FILE)]);
+        assert!(!std::fs::read_to_string(&files[0]).unwrap().contains(&token));
+        cleanup(&d);
+    }
+}

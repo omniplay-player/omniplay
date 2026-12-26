@@ -300,7 +300,8 @@ def die_with_parent():
 def run_claude(job):
     """(exit code, stdout, stderr). The output passes through unnamed files: a pipe would stay open as long
     as a grandchild of a killed claude lives, and text that looks like an API key must not reach a named file."""
-    env = dict(os.environ, CLAUDE_API_NOTE=f"{NOTE}{job['pr']}")
+    # REVIEW_GUARD_PR: review_guard.py, a hook of claude, lets a verdict go only to this PR.
+    env = dict(os.environ, CLAUDE_API_NOTE=f"{NOTE}{job['pr']}", REVIEW_GUARD_PR=str(job["pr"]))
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         rc = subprocess.run(claude_cmd(job["prompt"], job["session"]), cwd=job["root"], env=env, stdin=subprocess.DEVNULL,
                             stdout=out, stderr=err, preexec_fn=die_with_parent).returncode

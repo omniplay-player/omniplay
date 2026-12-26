@@ -120,7 +120,7 @@ pub struct WindowState {
 pub enum Which {
     Browse,
     Player,
-    /// The player with a YouTube video (Y-WINDOWED-PLAY, REQ-YT-120 to 122). It uses the player
+    /// The player window of a YouTube video (Y-POPUP-PLAY, REQ-YT-141). It uses the player
     /// entry, but never opens in fullscreen and never records fullscreen.
     YouTube,
 }
@@ -145,14 +145,15 @@ impl WindowState {
     fn slot(&mut self, w: Which) -> &mut Screen {
         match w {
             Which::Browse => &mut self.browse,
-            // A new player entry starts from the browse one.
-            Which::Player | Which::YouTube => self.player.get_or_insert(self.browse),
+            // A new player entry starts from the browse one; the player window has its own size.
+            Which::Player => self.player.get_or_insert(self.browse),
+            Which::YouTube => self.player.get_or_insert_default(),
         }
     }
 
     /// The screen to open `w` with. None: leave the window as it is. YouTube: a normal window in
-    /// the player's size (without a player entry: the browse size), or maximized when the player
-    /// entry is maximized (REQ-YT-120).
+    /// the player's size (without a player entry: the default size), or maximized when the player
+    /// entry is maximized (REQ-YT-141).
     fn open_with(&self, w: Which) -> Option<Screen> {
         if w != Which::YouTube {
             return self.get(w).copied();
@@ -161,7 +162,7 @@ impl WindowState {
             Some(Screen { state: State::Maximized, .. }) => State::Maximized,
             _ => State::Normal,
         };
-        Some(Screen { state, ..self.player.unwrap_or(self.browse) })
+        Some(Screen { state, ..self.player.unwrap_or_default() })
     }
 
     /// Read from the `window` key. No key: Ok(None). Not valid: Err.
@@ -556,6 +557,26 @@ impl Tracker {
 
     pub fn state(&self) -> WindowState {
         lock(&self.core).ws
+    }
+
+    /// The tracker of the player window, which is open next to the browse window, and the state to
+    /// open it with (None: the environment size). Both trackers change the one copy of the state;
+    /// a change that waits is written by either.
+    pub fn popup(&self, now: Instant) -> (Tracker, Option<Screen>) {
+        let mut t = Tracker {
+            core: self.core.clone(),
+            cur: Which::YouTube,
+            baseline: None,
+            settling: None,
+            resized: false,
+            in_fullscreen: false,
+            windowed: None,
+            fs_size: None,
+            leaving: false,
+            monitors: self.monitors.clone(),
+        };
+        let s = t.switch(Which::YouTube, now);
+        (t, s)
     }
 
     /// Take the snapshot of a frame. True when the state changed (a write is waiting).
@@ -1083,6 +1104,30 @@ mod tests {
             assert_eq!(t.state().player, entry);
             assert_eq!(std::fs::read(&p).unwrap(), before);
         }
+    }
+
+    /// REQ-YT-141 (1), (2): next to the browse window. Without an entry the default size, whatever
+    /// the browse window has. The resize is written once, by the browse tracker when the player
+    /// window is gone, and leaves the browse entry as it is.
+    #[test]
+    fn popup_records_next_to_the_browse_window() {
+        let t0 = Instant::now();
+        let p = tmp("popup");
+        let browse = Screen { state: State::Maximized, w: 1000, h: 700, x: Some(10), y: Some(20) };
+        let state = WindowState { browse, player: None };
+        write(&p, &state).unwrap();
+        let mut t = Tracker::new(&Startup { state, source: Source::Settings, off: false }, p.clone());
+        let (mut pop, s) = t.popup(t0);
+        assert_eq!(s, Some(Screen::default()));
+        assert!(!pop.observe(Which::YouTube, snap(1280.0, 720.0), t0));
+        assert!(pop.observe(Which::YouTube, snap(900.0, 600.0), t0));
+        assert!(!pop.write_due(t0 + Duration::from_millis(999)));
+        drop(pop);
+        assert!(t.write_due(t0 + WRITE_DELAY));
+        assert!(!t.write_due(t0 + WRITE_DELAY * 3));
+        let ws = read(&p).0;
+        assert_eq!((ws.browse, ws.player.map(|e| (e.state, e.w, e.h))), (browse, Some((State::Normal, 900, 600))));
+        assert_eq!(t.popup(t0).1.map(|s| (s.state, s.w, s.h)), Some((State::Normal, 900, 600)));
     }
 
     /// After fullscreen a resize by the user is recorded again.

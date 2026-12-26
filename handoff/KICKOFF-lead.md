@@ -4311,3 +4311,10 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 限制：使用者 17:00～22:00 在用 home 與 winni，這段時間不開視窗。其他時間開視窗前先確認沒有人在用。建置照決定 217。不碰使用者自己的 Edge 與視窗。
 4. 決定 241 補充第 2 點：`TimeoutStartSec` 改成 240，pm 開 py 任務 TD-WATCHDOG-TIMEOUT。
 5. 全文：`wt/lead-build/home-resume-255.md`。
+
+**決定 254 補充 4：APPLETV-OBS3 的結果（2026-12-27）**
+
+1. 9339 的測試設定檔（無頭、`--remote-debugging-port`）開 `/tw` 拿到 license：`status=0`，`cc=TW`，`sf=143470`，實際 864×486。播的是首頁主打的內容，不是 OBS2 那集。
+2. 判斷：測試環境本身沒有問題。OBS2 被拒最可能的原因是 US 的網址（`sf=143441`）和 TW 的帳號不符。不再補播同 1 集，以免多用租約、多改帳號的觀看狀態。
+3. omniplay 的 Apple TV 請求一律用帳號的商店區域，不寫死。R-APPLETV 要寫出區域從哪裡取得。
+4. R-APPLETV 現在可以派 swe（py），內容照補充 3 第 3 節。

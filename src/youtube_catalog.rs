@@ -16,7 +16,8 @@
 //!   There is no fallback to another client identity (lead decision 68, L5).
 //! - Watch page data (Y-CATALOG-NEXT, REQ-YT-071, 072): `watch` reads description, chapters,
 //!   related cards and the comment token from one `next` request. `comments` loads one page of
-//!   top level comments. Read only. Logs carry counts, never a comment text or an author.
+//!   top level comments. `WatchInfo::meta` has the texts of the web layout (REQ-YT-066..069) from
+//!   the same `next` request; what the answer does not have stays empty. Read only. Logs carry counts, never a comment text or an author.
 //! - YouTube has no profiles: `profiles` and `switch_profile` give `Unsupported`.
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -68,6 +69,59 @@ pub struct Card {
 pub struct Chapter {
     pub title: String,
     pub start_secs: u64,
+    /// The picture of the chapter card. None: the answer has none.
+    pub thumbnail: Option<String>,
+}
+
+/// A piece of a description or a comment (REQ-YT-068 (e)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextPart {
+    Text(String),
+    /// A timestamp as written (`00:39`) and its second (39).
+    Time { text: String, secs: u64 },
+}
+
+/// A #tag of the first line of the description box (REQ-YT-068 (c)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    /// As the service shows it, with the `#`.
+    pub text: String,
+    /// The term to search for: the text with the `#`.
+    pub query: String,
+}
+
+/// One entry of the sort menu of the comments (REQ-YT-069 (c)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentSort {
+    pub title: String,
+    /// `Catalog::comments` with this token gives the first page in this order.
+    pub token: String,
+    /// The order of the first page of `WatchInfo::comments`.
+    pub selected: bool,
+}
+
+/// What the web layout of the watch page shows besides `WatchInfo` (REQ-YT-066..069). Texts are
+/// as the service shows them. An empty field: the answer does not have it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatchMeta {
+    /// `觀看次數：1,397次`.
+    pub views: Option<String>,
+    /// The full date (`2026年12月25日`).
+    pub date: Option<String>,
+    /// The relative date (`22 小時前`).
+    pub relative_date: Option<String>,
+    pub tags: Vec<Tag>,
+    /// `WatchInfo::description` in pieces.
+    pub description: Vec<TextPart>,
+    pub channel_avatar: Option<String>,
+    /// `105位訂閱者`.
+    pub subscribers: Option<String>,
+    /// The account has subscribed to the channel.
+    pub subscribed: bool,
+    /// The number only, for example `5288`.
+    pub comment_count: Option<String>,
+    /// Empty: no sort menu.
+    pub comment_sorts: Vec<CommentSort>,
 }
 
 /// One video of the playlist panel of a watch answer (REQ-YT-092).
@@ -122,9 +176,11 @@ pub struct WatchInfo {
     pub related: CardPage,
     /// The token of the comment section. None: no comment section. Nothing is loaded here.
     pub comments: Option<String>,
+    pub meta: WatchMeta,
 }
 
-/// One top level comment (REQ-YT-072). Texts are as the service shows them.
+/// One top level comment (REQ-YT-072). Texts are as the service shows them. `text_parts` gives the
+/// timestamps of `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
     pub author: String,
@@ -132,6 +188,11 @@ pub struct Comment {
     pub published: String,
     /// Empty when nobody liked it.
     pub likes: String,
+    pub avatar: Option<String>,
+    /// The author is the channel of the video: the author label (REQ-YT-069 (d)).
+    pub by_channel: bool,
+    /// The text of the pinned mark (`已由「@…」設為置頂`). None: not pinned.
+    pub pinned: Option<String>,
 }
 
 /// One page of comments and the token of the next page. The last page has no token.
@@ -675,6 +736,59 @@ fn clock(s: &str) -> Option<u64> {
     Some(total)
 }
 
+/// `s` in pieces: a timestamp `m:ss` or `h:mm:ss` is a `Time`, the rest is `Text`. The pieces
+/// joined are `s`. A clock-like text inside a word, a number or a URL is not a timestamp.
+pub fn text_parts(s: &str) -> Vec<TextPart> {
+    let b = s.as_bytes();
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    // The end of the timestamp that starts at `start`.
+    let time_end = |start: usize| -> Option<usize> {
+        let mut i = start;
+        while digit(i) {
+            i += 1;
+        }
+        if !(1..=3).contains(&(i - start)) {
+            return None;
+        }
+        let mut groups = 0;
+        while b.get(i) == Some(&b':') && digit(i + 1) {
+            if !(digit(i + 2) && b[i + 1] < b'6') || digit(i + 3) {
+                return None;
+            }
+            i += 3;
+            groups += 1;
+        }
+        ((1..=2).contains(&groups) && !b.get(i).is_some_and(u8::is_ascii_alphabetic)).then_some(i)
+    };
+    let mut out = Vec::new();
+    let (mut from, mut i) = (0, 0);
+    while i < b.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let free = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b":./=_".contains(&b[i - 1]));
+        match time_end(i).filter(|_| free).and_then(|end| Some((end, clock(&s[i..end])?))) {
+            Some((end, secs)) => {
+                if from < i {
+                    out.push(TextPart::Text(s[from..i].to_string()));
+                }
+                out.push(TextPart::Time { text: s[i..end].to_string(), secs });
+                (from, i) = (end, end);
+            }
+            None => {
+                while digit(i) {
+                    i += 1;
+                }
+            }
+        }
+    }
+    if from < s.len() {
+        out.push(TextPart::Text(s[from..].to_string()));
+    }
+    out
+}
+
 /// The thumbnail: the widest one that is at most 720 wide; the smallest when all are wider.
 fn thumbnail(r: &Value) -> Option<String> {
     let list = r.get("thumbnail")?.get("thumbnails")?.as_array()?;
@@ -1069,8 +1183,8 @@ fn chapters_of(root: &Value) -> Res<Vec<Chapter>> {
                 .and_then(|t| t.get("watchEndpoint")?.get("startTimeSeconds")?.as_u64())
                 .or_else(|| i.get("timeDescription").and_then(text).and_then(|t| clock(&t)))
                 .ok_or_else(bad)?;
-            let c = Chapter { title, start_secs };
-            if one_list || !out.contains(&c) {
+            let c = Chapter { title, start_secs, thumbnail: thumbnail(i) };
+            if one_list || !out.iter().any(|o| o.start_secs == c.start_secs && o.title == c.title) {
                 out.push(c);
             }
         }
@@ -1081,7 +1195,7 @@ fn chapters_of(root: &Value) -> Res<Vec<Chapter>> {
         .map(|c| {
             let title = c.get("title").and_then(text).ok_or_else(bad)?;
             let ms = c.get("timeRangeStartMillis").and_then(|m| m.as_u64().or_else(|| m.as_str()?.parse().ok())).ok_or_else(bad)?;
-            Ok(Chapter { title, start_secs: ms / 1000 })
+            Ok(Chapter { title, start_secs: ms / 1000, thumbnail: thumbnail(c) })
         })
         .collect()
 }
@@ -1095,6 +1209,57 @@ fn comment_token_of(root: &Value) -> Option<String> {
         .find_map(last_token)
 }
 
+/// The texts of the web layout. Every field is optional: a missing one is never an error.
+/// Paths as in the anonymous web answer of 2026-12-26.
+fn meta_of(root: &Value, description: &str) -> WatchMeta {
+    let first = |key: &str| all(root, key).into_iter().next().unwrap_or(&Value::Null);
+    let text_at = |v: &Value, path: &str| v.pointer(path).and_then(text).filter(|t| !t.is_empty());
+    let primary = first("videoPrimaryInfoRenderer");
+    let secondary = first("videoSecondaryInfoRenderer");
+    let owner = secondary.pointer("/owner/videoOwnerRenderer").unwrap_or(&Value::Null);
+    // `superTitleLink` can also be a place or a chart position: these have spaces or no `#`.
+    let tags = primary
+        .pointer("/superTitleLink/runs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.get("text")?.as_str())
+        .filter(|t| t.len() > 1 && t.starts_with('#') && !t.contains(char::is_whitespace))
+        .map(|t| Tag { text: t.to_string(), query: t.to_string() })
+        .collect();
+    // The transcript panel can have a menu of the same renderer: only the comment panel counts.
+    let comments = all(root, "engagementPanelSectionListRenderer")
+        .into_iter()
+        .filter(|p| p.get("panelIdentifier").and_then(Value::as_str) == Some("engagement-panel-comments-section"))
+        .find_map(|p| p.pointer("/header/engagementPanelTitleHeaderRenderer"))
+        .unwrap_or(&Value::Null);
+    let comment_sorts = comments
+        .pointer("/menu/sortFilterSubMenuRenderer/subMenuItems")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some(CommentSort {
+                title: i.get("title")?.as_str()?.to_string(),
+                token: i.pointer("/serviceEndpoint/continuationCommand/token")?.as_str()?.to_string(),
+                selected: i.get("selected").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    WatchMeta {
+        views: text_at(primary, "/viewCount/videoViewCountRenderer/viewCount"),
+        date: text_at(primary, "/dateText"),
+        relative_date: text_at(primary, "/relativeDateText"),
+        tags,
+        description: text_parts(description),
+        channel_avatar: thumbnail(owner),
+        subscribers: text_at(owner, "/subscriberCountText"),
+        subscribed: secondary.pointer("/subscribeButton/subscribeButtonRenderer/subscribed").and_then(Value::as_bool).unwrap_or(false),
+        comment_count: text_at(comments, "/contextualInfo"),
+        comment_sorts,
+    }
+}
+
 fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
     let description = description_of(&root).ok_or_else(|| protocol("description"))?;
@@ -1105,7 +1270,8 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
         Some(s) => cards_of(s, Kind::Next, false, log, grid_token(s))?,
         None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() },
     };
-    Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
+    let meta = meta_of(&root, &description);
+    Ok(WatchInfo { meta, description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
 }
 
 /// The playlist panel of a `next` answer. None: no panel, or no `currentIndex` and `totalVideos`.
@@ -1165,11 +1331,18 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
         let body = c.get("contentText").and_then(text).ok_or_else(|| protocol("comment.text"))?;
         let published = c.get("publishedTimeText").and_then(text).ok_or_else(|| protocol("comment.published"))?;
         let likes = c.get("voteCount").and_then(text).unwrap_or_default();
-        return Ok(Comment { author, text: body, published, likes });
+        return Ok(Comment {
+            author,
+            text: body,
+            published,
+            likes,
+            avatar: c.get("authorThumbnail").and_then(|a| thumbnail(&json!({ "thumbnail": a }))),
+            by_channel: c.get("authorIsChannelOwner").and_then(Value::as_bool).unwrap_or(false),
+            pinned: c.pointer("/pinnedCommentBadge/pinnedCommentBadgeRenderer/label").and_then(text),
+        });
     }
-    let key = t
-        .get("commentViewModel")
-        .and_then(|v| v.get("commentViewModel").or(Some(v)))
+    let model = t.get("commentViewModel").map(|v| v.get("commentViewModel").unwrap_or(v));
+    let key = model
         .and_then(|v| v.get("commentKey"))
         .and_then(Value::as_str)
         .ok_or_else(|| protocol("comment"))?;
@@ -1178,7 +1351,15 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
     let body = str_at(e, &["properties", "content", "content"]).ok_or_else(|| protocol("comment.text"))?.to_string();
     let published = str_at(e, &["properties", "publishedTime"]).ok_or_else(|| protocol("comment.published"))?.to_string();
     let likes = str_at(e, &["toolbar", "likeCountNotliked"]).unwrap_or("").trim().to_string();
-    Ok(Comment { author, text: body, published, likes })
+    Ok(Comment {
+        author,
+        text: body,
+        published,
+        likes,
+        avatar: str_at(e, &["author", "avatarThumbnailUrl"]).filter(|u| !u.is_empty()).map(str::to_string),
+        by_channel: e.pointer("/author/isCreator").and_then(Value::as_bool).unwrap_or(false),
+        pinned: model.and_then(|v| v.get("pinnedText")?.as_str()).filter(|p| !p.is_empty()).map(str::to_string),
+    })
 }
 
 /// The digits of `1,234 videos` as a number.
@@ -2180,9 +2361,9 @@ mod tests {
         let w = c.watch("vid1").unwrap();
         assert_eq!(w.description, "line one https://x.test/a\nline two");
         assert_eq!(w.chapters, vec![
-            Chapter { title: "Intro".into(), start_secs: 0 },
-            Chapter { title: "Middle".into(), start_secs: 61 },
-            Chapter { title: "End".into(), start_secs: 3700 },
+            Chapter { title: "Intro".into(), start_secs: 0, thumbnail: None },
+            Chapter { title: "Middle".into(), start_secs: 61, thumbnail: None },
+            Chapter { title: "End".into(), start_secs: 3700, thumbnail: None },
         ]);
         assert_eq!(w.related.cards.iter().map(|c| c.video_id.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
         assert_eq!(w.related.next.as_ref().unwrap().token, "RTOK", "the comment token is not the related token");
@@ -2202,7 +2383,7 @@ mod tests {
         let panel = |c: Value| json!({"engagementPanelSectionListRenderer": {"content": c}});
         let chapters = panel(json!({"macroMarkersListRenderer": {"contents": items.clone()}}));
         let description = panel(json!({"structuredDescriptionContentRenderer": {"items": [{"horizontalCardListRenderer": {"cards": items.clone()}}]}}));
-        let want: Vec<Chapter> = (0..7u64).map(|i| Chapter { title: format!("part {i}"), start_secs: i * 60 }).collect();
+        let want: Vec<Chapter> = (0..7u64).map(|i| Chapter { title: format!("part {i}"), start_secs: i * 60, thumbnail: None }).collect();
         // Either order of the panels.
         assert_eq!(chapters_of(&json!({"engagementPanels": [chapters.clone(), description.clone()]})).unwrap(), want);
         assert_eq!(chapters_of(&json!({"engagementPanels": [description.clone(), chapters]})).unwrap(), want);
@@ -2224,6 +2405,107 @@ mod tests {
         assert_eq!(w.chapters.iter().map(|c| (c.title.as_str(), c.start_secs)).collect::<Vec<_>>(), [("A", 0), ("B", 30), ("C", 95)]);
         assert_eq!(w.related.cards.len(), 1);
         assert_eq!(w.comments.as_deref(), Some("CTOK2"));
+    }
+
+    fn time(text: &str, secs: u64) -> TextPart {
+        TextPart::Time { text: text.into(), secs }
+    }
+
+    fn plain(text: &str) -> TextPart {
+        TextPart::Text(text.into())
+    }
+
+    #[test]
+    fn timestamps_of_a_text() {
+        assert_eq!(text_parts("00:39 甲\n看1:02:03。"), [time("00:39", 39), plain(" 甲\n看"), time("1:02:03", 3723), plain("。")]);
+        assert_eq!(text_parts("0:00-1:20 (101:05)"), [time("0:00", 0), plain("-"), time("1:20", 80), plain(" ("), time("101:05", 6065), plain(")")]);
+        assert_eq!(text_parts("0:39: 乙"), [time("0:39", 39), plain(": 乙")]);
+        assert!(text_parts("").is_empty());
+        for s in ["16:9", "1:75", "1:234", "1:2:03", "1:02:03:04", "1234:56", "v1:20", "https://x.test/12:34", "10:30PM", "2026-12-25", "12:"] {
+            assert_eq!(text_parts(s), [plain(s)], "{s}");
+        }
+    }
+
+    /// The shape of the anonymous web answer of 2026-12-26, with made-up values.
+    fn watch_web() -> Value {
+        let run = |t: &str| json!({"text": t});
+        let sort = |t: &str, on: bool, tok: &str| json!({"title": t, "selected": on, "serviceEndpoint": {"continuationCommand": {"token": tok}}});
+        let panel = |id: &str, info: &str, items: Vec<Value>| json!({"engagementPanelSectionListRenderer": {"panelIdentifier": id, "header": {"engagementPanelTitleHeaderRenderer": {
+            "contextualInfo": {"runs": [{"text": info}]}, "menu": {"sortFilterSubMenuRenderer": {"subMenuItems": items}}}}}});
+        json!({
+            "contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [
+                {"videoPrimaryInfoRenderer": {
+                    "viewCount": {"videoViewCountRenderer": {"viewCount": {"simpleText": "觀看次數：1,234次"}}},
+                    "dateText": {"simpleText": "2026年1月2日"},
+                    "relativeDateText": {"simpleText": "3 天前"},
+                    "superTitleLink": {"runs": [run("#TagA"), run(" "), run("#標籤"), run("#3 on Trending"), run("Somewhere")]},
+                }},
+                {"videoSecondaryInfoRenderer": {
+                    "attributedDescription": {"content": "開場 00:39\n結尾 1:02:03"},
+                    "owner": {"videoOwnerRenderer": {"thumbnail": thumbs(&[48, 176]), "subscriberCountText": {"simpleText": "105位訂閱者"}}},
+                    "subscribeButton": {"subscribeButtonRenderer": {"subscribed": true}},
+                }},
+            ]}}}},
+            "engagementPanels": [
+                panel("engagement-panel-searchable-transcript", "x", vec![sort("中文", true, "LANG")]),
+                panel("engagement-panel-comments-section", "5288", vec![sort("熱門", true, "TOP"), sort("最新", false, "NEW")]),
+            ],
+        })
+    }
+
+    #[test]
+    fn meta_of_the_web_layout() {
+        let log: Log = Arc::new(|_: &str| {});
+        let w = watch_of(&watch_web().to_string(), &log).unwrap();
+        assert_eq!(w.description, "開場 00:39\n結尾 1:02:03", "the plain text stays");
+        let tag = |t: &str| Tag { text: t.into(), query: t.into() };
+        let sort = |t: &str, token: &str, selected| CommentSort { title: t.into(), token: token.into(), selected };
+        assert_eq!(w.meta, WatchMeta {
+            views: Some("觀看次數：1,234次".into()),
+            date: Some("2026年1月2日".into()),
+            relative_date: Some("3 天前".into()),
+            tags: vec![tag("#TagA"), tag("#標籤")],
+            description: vec![plain("開場 "), time("00:39", 39), plain("\n結尾 "), time("1:02:03", 3723)],
+            channel_avatar: thumbnail(&json!({"thumbnail": thumbs(&[176])})),
+            subscribers: Some("105位訂閱者".into()),
+            subscribed: true,
+            comment_count: Some("5288".into()),
+            comment_sorts: vec![sort("熱門", "TOP", true), sort("最新", "NEW", false)],
+        });
+        assert!(w.meta.channel_avatar.is_some());
+    }
+
+    #[test]
+    fn meta_without_the_fields_is_empty() {
+        let log: Log = Arc::new(|_: &str| {});
+        let body = json!({"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [{"videoSecondaryInfoRenderer": {}}]}}}}});
+        assert_eq!(watch_of(&body.to_string(), &log).unwrap().meta, WatchMeta::default());
+    }
+
+    #[test]
+    fn chapter_card_has_its_picture() {
+        let item = json!({"macroMarkersListItemRenderer": {"title": {"simpleText": "a"}, "timeDescription": {"simpleText": "0:40"}, "thumbnail": thumbs(&[168])}});
+        let c = chapters_of(&json!({"macroMarkersListRenderer": {"contents": [item]}})).unwrap();
+        assert_eq!(c[0].start_secs, 40);
+        assert_eq!(c[0].thumbnail, thumbnail(&json!({"thumbnail": thumbs(&[168])})));
+        assert!(c[0].thumbnail.is_some());
+    }
+
+    #[test]
+    fn comment_labels_in_both_shapes() {
+        let new = |k: &str, pinned: Value| json!({"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentKey": k, "pinnedText": pinned}}}});
+        let payload = |k: &str, own: bool, avatar: &str| json!({"payload": {"commentEntityPayload": {"key": k,
+            "author": {"displayName": "Fake Name", "isCreator": own, "avatarThumbnailUrl": avatar}, "properties": {"content": {"content": "t"}, "publishedTime": "1 小時前"}}}});
+        let old = json!({"commentThreadRenderer": {"comment": {"commentRenderer": {
+            "authorText": {"simpleText": "Fake Name"}, "contentText": {"simpleText": "t"}, "publishedTimeText": {"simpleText": "1 小時前"},
+            "authorIsChannelOwner": true, "authorThumbnail": thumbs(&[48]), "pinnedCommentBadge": {"pinnedCommentBadgeRenderer": {"label": {"runs": [{"text": "置頂"}]}}}}}}});
+        let p = comments_of(&json!({
+            "x": {"continuationItems": [new("a", json!("已設為置頂")), new("b", Value::Null), old]},
+            "mutations": [payload("a", true, "https://img.test/a"), payload("b", false, "")],
+        }).to_string()).unwrap();
+        let got: Vec<_> = p.comments.iter().map(|c| (c.by_channel, c.pinned.as_deref(), c.avatar.is_some())).collect();
+        assert_eq!(got, [(true, Some("已設為置頂"), true), (false, None, false), (true, Some("置頂"), true)]);
+        assert_eq!(p.comments[0].avatar.as_deref(), Some("https://img.test/a"));
     }
 
     #[cfg(unix)]
@@ -2278,7 +2560,7 @@ mod tests {
         let (base, seen) = server(vec![first, last]);
         let (c, lines) = catalog(&base, &dir);
         let p = c.comments("CTOK").unwrap();
-        assert_eq!(p.comments[0], Comment { author: "Fake Name Q".into(), text: "hello".into(), published: "2 days ago".into(), likes: "5".into() });
+        assert_eq!(p.comments[0], Comment { author: "Fake Name Q".into(), text: "hello".into(), published: "2 days ago".into(), likes: "5".into(), avatar: None, by_channel: false, pinned: None });
         assert_eq!(p.comments.len(), 2);
         assert_eq!(p.next.as_deref(), Some("PAGE2"), "the reply token is not the next page");
         let q = c.comments("PAGE2").unwrap();

@@ -159,6 +159,11 @@ pub trait YtSource: Send + Sync {
     fn watch_in(&self, video_id: &str, _playlist: Option<&str>) -> Res<WatchData> {
         self.watch(video_id)
     }
+    /// `watch_in` and the texts of the web layout (REQ-YT-066..069), from the same one request.
+    /// A source without them gives an empty `WatchMeta`.
+    fn watch_full(&self, video_id: &str, playlist: Option<&str>) -> Res<(WatchData, yc::WatchMeta)> {
+        Ok((self.watch_in(video_id, playlist)?, yc::WatchMeta::default()))
+    }
     /// One page of comments (Y-UI-WATCH). Sent only after the user opened the comments.
     fn comments(&self, _token: &str) -> Res<CommentsData> {
         Err(Error::NotInstalled)
@@ -294,8 +299,12 @@ impl YtSource for RealYt {
         self.watch_in(video_id, None)
     }
     fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
+        self.watch_full(video_id, playlist).map(|(w, _)| w)
+    }
+    fn watch_full(&self, video_id: &str, playlist: Option<&str>) -> Res<(WatchData, yc::WatchMeta)> {
         let w = self.catalog()?.watch_in(video_id, playlist)?;
-        Ok(WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments, playlist: w.playlist })
+        let data = WatchData { description: w.description, chapters: w.chapters, related: w.related.cards.into_iter().map(YtCard::from).collect(), comments: w.comments, playlist: w.playlist };
+        Ok((data, w.meta))
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         let c = self.catalog()?.comments(token)?;
@@ -325,6 +334,11 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 /// A card: `id`, `title`, `channel`, `length` (seconds), `thumbnail` (a file of the directory),
 /// and `views`, `published`, `summary` when the answer has them. A card without `id`, `title` or
 /// `thumbnail` is dropped; a file whose cards are all dropped is a changed protocol.
+///
+/// `youtube-watch-<id>.json` (or `-default`) can also have the fields of `yc::WatchMeta`: `views`,
+/// `date`, `relative_date`, `tags` (texts with `#`), `avatar`, `subscribers`, `subscribed`,
+/// `comment_count`, `comment_sorts` (`[{"title", "token", "selected"}, ...]`), and `thumbnail` in a
+/// chapter. A comment of `youtube-comments-<token>.json` can have `avatar`, `by_channel`, `pinned`.
 pub struct FakeYt {
     dir: PathBuf,
     state: Option<String>,
@@ -364,6 +378,11 @@ impl FakeYt {
 
     fn image(&self, path: &str) -> String {
         if path.contains("://") { path.to_string() } else { self.dir.join(path).to_string_lossy().into_owned() }
+    }
+
+    /// The optional picture `key` of `v`.
+    fn picture(&self, v: &serde_json::Value, key: &str) -> Option<String> {
+        v.get(key).and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(|t| self.image(t))
     }
 
     fn page(&self, name: &str) -> Res<Page> {
@@ -479,6 +498,9 @@ impl YtSource for FakeYt {
         self.watch_in(video_id, None)
     }
     fn watch_in(&self, video_id: &str, playlist: Option<&str>) -> Res<WatchData> {
+        self.watch_full(video_id, playlist).map(|(w, _)| w)
+    }
+    fn watch_full(&self, video_id: &str, playlist: Option<&str>) -> Res<(WatchData, yc::WatchMeta)> {
         self.gate()?;
         let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !safe(video_id) {
@@ -490,7 +512,7 @@ impl YtSource for FakeYt {
         let chapters = v
             .get("chapters")
             .and_then(|c| c.as_array())
-            .map(|l| l.iter().filter_map(|c| Some(yc::Chapter { title: c.get("title")?.as_str()?.to_string(), start_secs: c.get("start")?.as_u64()? })).collect())
+            .map(|l| l.iter().filter_map(|c| Some(yc::Chapter { title: c.get("title")?.as_str()?.to_string(), start_secs: c.get("start")?.as_u64()?, thumbnail: self.picture(c, "thumbnail") })).collect())
             .unwrap_or_default();
         let related = match v.get("related") {
             Some(r) => self.page_of(r)?.cards,
@@ -503,7 +525,24 @@ impl YtSource for FakeYt {
             let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new() })).collect();
             Some(yc::PlaylistPos { current_index: num("index")?, total: num("total")?, infinite: p.get("infinite").and_then(|b| b.as_bool()).unwrap_or(false), items })
         });
-        Ok(WatchData { description: text("description"), chapters, related, comments, playlist })
+        let some = |k: &str| Some(text(k)).filter(|t| !t.is_empty());
+        let list = |k: &str| v.get(k).and_then(|l| l.as_array()).cloned().unwrap_or_default();
+        let meta = yc::WatchMeta {
+            views: some("views"),
+            date: some("date"),
+            relative_date: some("relative_date"),
+            tags: list("tags").iter().filter_map(|t| t.as_str()).map(|t| yc::Tag { text: t.to_string(), query: t.to_string() }).collect(),
+            description: yc::text_parts(&text("description")),
+            channel_avatar: self.picture(&v, "avatar"),
+            subscribers: some("subscribers"),
+            subscribed: v.get("subscribed").and_then(|b| b.as_bool()).unwrap_or(false),
+            comment_count: some("comment_count"),
+            comment_sorts: list("comment_sorts")
+                .iter()
+                .filter_map(|s| Some(yc::CommentSort { title: s.get("title")?.as_str()?.to_string(), token: s.get("token")?.as_str()?.to_string(), selected: s.get("selected").and_then(|b| b.as_bool()).unwrap_or(false) }))
+                .collect(),
+        };
+        Ok((WatchData { description: text("description"), chapters, related, comments, playlist }, meta))
     }
     fn comments(&self, token: &str) -> Res<CommentsData> {
         self.gate()?;
@@ -513,7 +552,7 @@ impl YtSource for FakeYt {
         let v = self.read(&format!("youtube-comments-{token}.json"))?;
         let list = v.get("comments").and_then(|c| c.as_array()).ok_or_else(|| Error::ProtocolChanged("comments".into()))?;
         let text = |c: &serde_json::Value, k: &str| c.get(k).and_then(|t| t.as_str()).unwrap_or_default().to_string();
-        let comments = list.iter().map(|c| yc::Comment { author: text(c, "author"), text: text(c, "text"), published: text(c, "published"), likes: text(c, "likes") }).collect();
+        let comments = list.iter().map(|c| yc::Comment { author: text(c, "author"), text: text(c, "text"), published: text(c, "published"), likes: text(c, "likes"), avatar: self.picture(c, "avatar"), by_channel: c.get("by_channel").and_then(|b| b.as_bool()).unwrap_or(false), pinned: Some(text(c, "pinned")).filter(|t| !t.is_empty()) }).collect();
         let next = Some(text(&v, "next")).filter(|t| !t.is_empty());
         Ok(CommentsData { comments, next })
     }
@@ -3656,6 +3695,24 @@ mod tests {
         assert_eq!(Fail::of(&Error::Http(500)), Fail::Http);
         assert_eq!(Fail::of(&Error::Network), Fail::Network);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fake_watch_has_the_texts_of_the_web_layout() {
+        let dir = std::env::temp_dir().join(format!("nf-yt-watch-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FAKE_HOME), r#"{"cards":[]}"#).unwrap();
+        std::fs::write(dir.join("youtube-watch-default.json"), r##"{"description":"a 00:39","views":"9 次","tags":["#Bun"],"avatar":"a.png","subscribed":true,"comment_sorts":[{"title":"最新","token":"new"}],"chapters":[{"title":"c","start":0,"thumbnail":"c.png"}]}"##).unwrap();
+        std::fs::write(dir.join("youtube-comments-new.json"), r#"{"comments":[{"author":"x","text":"t","by_channel":true,"pinned":"置頂"}]}"#).unwrap();
+        let f = FakeYt::load(&dir).unwrap().with_state(None);
+        let (w, m) = f.watch_full("v", None).unwrap();
+        assert_eq!(w.description, "a 00:39");
+        assert!(w.chapters[0].thumbnail.as_deref().is_some_and(|t| t.ends_with("c.png")));
+        assert_eq!(m.description[1], yc::TextPart::Time { text: "00:39".into(), secs: 39 });
+        assert_eq!((m.views.as_deref(), m.tags[0].query.as_str(), m.subscribed, m.date), (Some("9 次"), "#Bun", true, None));
+        let c = f.comments(&m.comment_sorts[0].token).unwrap().comments;
+        assert!(c[0].by_channel && c[0].pinned.is_some() && c[0].avatar.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

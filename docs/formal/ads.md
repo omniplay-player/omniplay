@@ -180,10 +180,11 @@ main 現在的行為：
 - 使用者略過前面的廣告後，它不播，因為它屬於同一個時段（REQ-YT-081）。
 - 搜尋結束後才出現時，播放停止，顯示 `ADS_MSG`。在正片階段，如果正片已經開始，或使用者已經略過，就只丟掉它的分段。
 
-模型的 `Unlisted = "play"` 和 main 有 1 個差異：廣告在正片階段、正片開始前才出現時，模型播它，main 停止。
+模型的 `Unlisted = "play"` 比 main 寬：廣告在正片階段、正片開始前才出現時，模型播它，main 停止。
 
 - lead 審查 #959 時准這個限制（r959 必查 5）。停止不會跳過廣告，符合 REQ-YT-028。
 - `FatalStop` 在正片階段也能發生，所以模型包含 main 的停止。安全性質的結論對 main 成立。
+- 模型不能證明 main 會播晚出現的清單外廣告。
 
 Rust 測試（REQ-FML-005）是 `a_segment_of_another_video_before_the_video_starts_stops_the_video_stage` 與 `an_ad_in_no_list_plays_before_the_video`。
 
@@ -218,7 +219,7 @@ main 現在的行為：
 - `yt-play`：engine 結束時，`stage_failure` 合併 2 種錯誤，`StageCtx::stage_over` 記下 `ad_failed`。先略過、後看到錯誤時也會記下。`StageCtx::start_next` 看到 `ad_failed` 就停止。
 - 選片畫面：`next_stage` 檢查 `Playing::ad_error`。`finish_engine` 之後才看到的錯誤放進 `broken`，`stage_work` 看到它就停止。
 
-這和 `NextChecksError = TRUE` 一致。模型的 `Skip` 在有錯誤時仍可發生，比 main 寬。它代表使用者先略過、engine 結束時才看到錯誤的順序。`NextStage` 擋住這 2 種情況。
+這和 `NextChecksError = TRUE` 一致。模型的 `Skip` 在有錯誤時仍可發生，比 main 寬。它代表使用者先略過、engine 結束時才看到錯誤的順序。`NextStage` 擋住這 2 種情況。安全性質的結論對 main 成立。模型不能證明 main 在有錯誤時接受略過。
 
 Rust 測試（REQ-FML-005）是 `an_ad_that_failed_cannot_be_skipped` 與 `no_stage_follows_an_ad_that_failed`。
 

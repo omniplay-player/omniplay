@@ -56,3 +56,23 @@
 
 - log 寫檔前已過濾。只記欄位名稱、鍵名、itag、長度、數量、位置、verdict、影片 id。
 - 沒有記 cookie、token、`visitorData` 與 URL 參數值。沒有截圖。
+
+## 重驗：第 2 項（main 0f9d2da0，#963 Y-ADS-ABOVE-FEED 合併後）
+
+- 日期：2026-12-26。指令同上，已登入 5 次。
+- 決定 222 檢查 PASS：已登入 shown=1154 dropped=3（0.26%），未登入 shown=1124 dropped=17（1.49%），結束碼都是 0，part 46 為 0。
+- 播放前的觀看位置：搜尋卡片沒有帶位置。已知最後的位置是 Y-ADS-OBS13（15:16）網頁播到的約 215 s。
+- 結論：FAIL。5 次都和合併前相同，204500 是 `stop`。
+
+| 執行 | 113566 | 204500 | `not known` 的項目 | 正片畫面 | 結束碼 |
+|---|---|---|---|---|---|
+| login-1 | `play_on` | `stop` | 2 個 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer`，1 個另有 `adsEngagementPanelContentRenderer+contentRenderer` | 4738，197.93 s | 1 |
+| login-2 | `play_on` | `stop` | 3 個 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer` | 4739，197.95 s | 1 |
+| login-3 | `play_on` | `stop` | 3 個，都另有 `adsEngagementPanelContentRenderer+contentRenderer` | 4738，197.91 s | 1 |
+| login-4 | `play_on` | `stop` | 3 個 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer` | 4738，197.91 s | 1 |
+| login-5 | `play_on` | `stop` | 3 個 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer` | 4738，197.91 s | 1 |
+
+- 15 個項目都是 `slotType=SLOT_TYPE_ABOVE_FEED`，都記成 `item without a video`。
+- 只有 3 個 renderer 名稱的項目也判定不認得。log 沒有寫是哪個條件不符，所以不能確認原因（例如項目裡有沒有影片 id）。
+- 5 次都沒有 `midroll index=` 的 log。片中廣告的路徑還是沒有執行到。
+- lead 決定 244：先開 log 任務記錄不符的條件。

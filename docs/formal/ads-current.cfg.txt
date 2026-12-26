@@ -1,5 +1,5 @@
-\* The ads as main has them on 2026-12-26 (57dfbc13). It violates REQ-FML-030 and 033 (docs/formal/ads.md
-\* section 6). CI does not run it: the name does not end in .cfg.
+\* The ads as main has them on 2026-12-26 (c3ae2f81). It violates REQ-FML-033 (c) only (docs/formal/ads.md
+\* section 6.3). CI does not run it: the name does not end in .cfg.
 CONSTANTS
     None = None
     MaxAds = 2
@@ -9,8 +9,8 @@ CONSTANTS
     BreakPos = {1, 2}
     Starts = {0, 2}
     MaxReloads = 1
-    Unlisted = "drop"
-    NextChecksError = FALSE
+    Unlisted = "play"
+    NextChecksError = TRUE
     StopAtBreak = FALSE
 
 SPECIFICATION Spec

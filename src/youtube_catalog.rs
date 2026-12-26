@@ -72,6 +72,8 @@ pub struct Card {
     pub progress_pct: Option<u8>,
     /// The picture of the channel (REQ-YT-183). None: the answer has none.
     pub avatar: Option<String>,
+    /// For members of the channel only (REQ-YT-190). The page hides or dims the card.
+    pub members_only: bool,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -189,6 +191,8 @@ pub struct WatchInfo {
     /// The token of the comment section. None: no comment section. Nothing is loaded here.
     pub comments: Option<String>,
     pub meta: WatchMeta,
+    /// The video is for members of the channel only (REQ-YT-190).
+    pub members_only: bool,
 }
 
 /// One top level comment (REQ-YT-072). Texts are as the service shows them. `text_parts` gives the
@@ -949,30 +953,35 @@ enum Class {
     Video,
     Live,
     Shorts,
-    Members,
 }
 
-/// Live, Shorts or members only (REQ-YT-041). Checked on the badges, the overlays and the link.
+/// The `metadataBadgeRenderer` styles of `badges` (the `videoRenderer` family, the watch page title).
+fn badge_styles(r: &Value) -> impl Iterator<Item = &str> {
+    r.get("badges").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b.pointer("/metadataBadgeRenderer/style")?.as_str())
+}
+
+/// A video for members of the channel only (REQ-YT-190), by the badge style in both formats. The
+/// badge text is in the language of the page, so it is not read.
+fn members_only(r: &Value) -> bool {
+    let rows = r.pointer("/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows").and_then(Value::as_array);
+    let mut lockup = rows.into_iter().flatten().filter_map(|row| row.get("badges")?.as_array()).flatten();
+    lockup.any(|b| b.pointer("/badgeViewModel/badgeStyle").and_then(Value::as_str) == Some("BADGE_MEMBERS_ONLY")) || badge_styles(r).any(|s| s == "BADGE_STYLE_TYPE_MEMBERS_ONLY")
+}
+
+/// Live or Shorts (REQ-YT-041). Checked on the badges, the overlays and the link.
 fn classify(r: &Value) -> Class {
     let overlay_styles: Vec<&str> = r
         .get("thumbnailOverlays")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|o| o.get("thumbnailOverlayTimeStatusRenderer")?.get("style")?.as_str()).collect())
         .unwrap_or_default();
-    let badge_styles: Vec<&str> = r
-        .get("badges")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|b| b.get("metadataBadgeRenderer")?.get("style")?.as_str()).collect())
-        .unwrap_or_default();
     let url = r
         .get("navigationEndpoint")
         .and_then(|n| n.get("commandMetadata")?.get("webCommandMetadata")?.get("url")?.as_str())
         .unwrap_or("");
-    if badge_styles.contains(&"BADGE_STYLE_TYPE_MEMBERS_ONLY") {
-        Class::Members
-    } else if overlay_styles.contains(&"SHORTS") || url.starts_with("/shorts/") || r.get("navigationEndpoint").is_some_and(|n| n.get("reelWatchEndpoint").is_some()) {
+    if overlay_styles.contains(&"SHORTS") || url.starts_with("/shorts/") || r.get("navigationEndpoint").is_some_and(|n| n.get("reelWatchEndpoint").is_some()) {
         Class::Shorts
-    } else if overlay_styles.iter().any(|s| matches!(*s, "LIVE" | "UPCOMING")) || badge_styles.contains(&"BADGE_STYLE_TYPE_LIVE_NOW") {
+    } else if overlay_styles.iter().any(|s| matches!(*s, "LIVE" | "UPCOMING")) || badge_styles(r).any(|s| s == "BADGE_STYLE_TYPE_LIVE_NOW") {
         Class::Live
     } else {
         Class::Video
@@ -1003,7 +1012,7 @@ fn card(r: &Value) -> Res<Card> {
     let resume_secs = r.pointer("/navigationEndpoint/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
     // `isWatched` without a percent gives no bar (REQ-YT-161), so it is not read.
     let progress_pct = percent(r.get("thumbnailOverlays"), &["/thumbnailOverlayResumePlaybackRenderer/percentDurationWatched"]);
-    Ok(Card { video_id, title, channel, channel_id: card_channel(r), length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: None })
+    Ok(Card { video_id, title, channel, channel_id: card_channel(r), length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: None, members_only: members_only(r) })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -1102,7 +1111,7 @@ fn card_of_lockup(r: &Value, on_channel: bool) -> Res<Card> {
         r.pointer("/contentImage/thumbnailViewModel/overlays"),
         &["/thumbnailBottomOverlayViewModel/progressBar/thumbnailOverlayProgressBarViewModel/startPercent", "/thumbnailOverlayProgressBarViewModel/startPercent"],
     );
-    Ok(Card { video_id, title, channel, channel_id, length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: lockup_avatar(r) })
+    Ok(Card { video_id, title, channel, channel_id, length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: lockup_avatar(r), members_only: members_only(r) })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -1256,10 +1265,11 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
             },
             _ => classify(r),
         };
+        // Counted here for the log; the card stays (REQ-YT-041).
+        skipped.members += u32::from(members_only(r));
         match class {
             Class::Live => skipped.live += 1,
             Class::Shorts => skipped.shorts += 1,
-            Class::Members => skipped.members += 1,
             Class::Video => match if name == "lockupViewModel" { card_of_lockup(r, kind == Kind::Channel) } else { card(r) } {
                 Ok(c) => cards.push(c),
                 Err(e) => {
@@ -1432,7 +1442,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
         None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() },
     };
     let meta = meta_of(&root, &description);
-    Ok(WatchInfo { meta, description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
+    Ok(WatchInfo { meta, description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root), members_only: all(&root, "videoPrimaryInfoRenderer").into_iter().any(members_only) })
 }
 
 /// The playlist panel of a `next` answer. None: no panel, or no `currentIndex` and `totalVideos`.
@@ -1882,7 +1892,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), channel_id: None, length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None, avatar: None }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), channel_id: None, length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None, avatar: None, members_only: false }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1923,8 +1933,45 @@ mod tests {
         member["badges"] = json!([{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]);
         let (base, _) = server(vec![grid(vec![video("ok1"), live, short, member, video("ok2")])]);
         let (c, lines) = catalog(&base, &dir);
-        assert_eq!(ids(&c.home().unwrap()), ["ok1", "ok2"]);
+        let page = c.home().unwrap();
+        assert_eq!(ids(&page), ["ok1", "mem1", "ok2"]);
+        assert_eq!(page.cards.iter().map(|c| c.members_only).collect::<Vec<_>>(), [false, true, false]);
         assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] catalog skipped live=1 shorts=1 members=1"));
+    }
+
+    /// REQ-YT-190: the badge style counts in both formats, the badge text does not.
+    #[test]
+    fn members_only_by_the_badge_style() {
+        let lockup = |badge: Value| json!({"metadata": {"lockupMetadataViewModel": {"metadata": {"contentMetadataViewModel": {"metadataRows": [
+            {"metadataParts": [{"text": {"content": "channel"}}]}, {"badges": [{"badgeViewModel": badge}]}]}}}}});
+        assert!(members_only(&lockup(json!({"badgeStyle": "BADGE_MEMBERS_ONLY", "badgeText": "會員專屬"}))));
+        assert!(!members_only(&lockup(json!({"badgeStyle": "BADGE_NEW", "badgeText": "Members only"}))));
+        let old = |style: &str| json!({"badges": [{"metadataBadgeRenderer": {"style": style, "label": "Members only"}}]});
+        assert!(members_only(&old("BADGE_STYLE_TYPE_MEMBERS_ONLY")));
+        assert!(!members_only(&old("BADGE_STYLE_TYPE_SIMPLE")));
+        assert!(!members_only(&video("plain")));
+        // The watch page: the title badge.
+        let watch = |primary: Value| {
+            let body = json!({"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [
+                {"videoPrimaryInfoRenderer": primary}, {"videoSecondaryInfoRenderer": {}}]}}}}});
+            let log: Log = Arc::new(|_: &str| {});
+            watch_of(&body.to_string(), &log).unwrap().members_only
+        };
+        assert!(watch(old("BADGE_STYLE_TYPE_MEMBERS_ONLY")));
+        assert!(!watch(json!({})));
+    }
+
+    /// REQ-YT-041, 192: a lockup for members stays in the answer with its mark, and is counted.
+    #[cfg(unix)]
+    #[test]
+    fn members_lockups_are_kept_and_counted() {
+        let mut m = lockup("m1", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let rows = "/richItemRenderer/content/lockupViewModel/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows";
+        m.pointer_mut(rows).unwrap().as_array_mut().unwrap().push(json!({"badges": [{"badgeViewModel": {"badgeStyle": "BADGE_MEMBERS_ONLY", "badgeText": "Members only"}}]}));
+        let body: Value = serde_json::from_str(&lockup_grid(vec![lockup("a", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17"), m, lockup("b", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17")])).unwrap();
+        let (p, log) = shape(&body, Kind::Browse, false);
+        assert_eq!(p.cards.iter().map(|c| (c.video_id.as_str(), c.members_only)).collect::<Vec<_>>(), [("a", false), ("m1", true), ("b", false)]);
+        assert!(log.contains("[youtube] catalog skipped live=0 shorts=0 members=1"), "{log}");
     }
 
     #[cfg(unix)]
@@ -2558,7 +2605,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), channel_id: None, length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None, avatar: None }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), channel_id: None, length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None, avatar: None, members_only: false }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));

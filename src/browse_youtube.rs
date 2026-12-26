@@ -1575,6 +1575,8 @@ impl Yt {
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
     fn open_watch(&mut self, card: YtCard, list: Option<String>) {
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.halt();
@@ -1914,6 +1916,7 @@ impl Yt {
 
     fn replace_watch(&mut self, to: Option<Watch>) -> bool {
         let Some(mut w) = to else { return false };
+        w.set_members_only(self.members_only);
         // The user left the page of the video before, or a channel page covers it.
         if self.kept.is_some() || (!self.shows_playing() && self.playing_layer().is_some()) {
             self.kept = Some(w);
@@ -2191,6 +2194,8 @@ impl Yt {
         let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
         // It plays at once in the play overlay; this page stays (REQ-YT-150).
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.play_now();
         self.halt();
         self.kept = Some(w);
@@ -5796,6 +5801,35 @@ mod tests {
         assert_eq!(related(&y), ["a", "b"]);
         y.set_members_only(MembersOnly::Dim);
         assert_eq!(related(&y), ["a", "m1", "b"]);
+    }
+
+    /// A watch page that opens after the choice changed has the new choice, also when the source
+    /// still gives the old one (`browse --fake`): from a card, and from the video before.
+    #[test]
+    fn a_new_watch_page_has_the_changed_members_only_choice() {
+        let related = |w: Option<&watch::Watch>| w.unwrap().data.as_ref().unwrap().related.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>();
+        for (from, to, want) in [(MembersOnly::Hide, MembersOnly::Dim, vec!["a", "m1", "b"]), (MembersOnly::Dim, MembersOnly::Hide, vec!["a", "b"])] {
+            let open = || {
+                let (mut y, _) = Members::open(from, vec!["a", "m1", "b"], None, Sec::Home);
+                y.set_members_only(to);
+                y
+            };
+            let mut y = open();
+            y.open_page(want.len() - 1);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
+            assert_eq!(related(y.watch.as_ref()), want);
+            assert!(y.step_video(true));
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // The video plays over the page.
+            let mut y = open();
+            y.activate(0);
+            y.poll();
+            y.kept.as_mut().unwrap().poll();
+            assert_eq!(related(y.kept.as_ref()), want);
+        }
     }
 
     /// REQ-YT-193 (b), (d): a click (`activate`) or `Enter` on a members-only card asks for nothing

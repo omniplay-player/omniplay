@@ -2197,6 +2197,56 @@ mod tests {
         }
     }
 
+    /// A seek over 2 breaks plays both, one after the other (decision 239). The skip of the first one
+    /// does not count for the second one: there a segment of a video that no list names stops the play.
+    #[test]
+    fn a_skip_after_a_seek_over_2_breaks_counts_for_the_first_only() {
+        use crate::youtube_media::tests::{Fake as Sabr, Prog, serve, unlisted_stops_now};
+        let r = midroll_run("mid2skip", true, false);
+        let (url3, _) = serve(Sabr { progs: vec![Prog { video_id: "adCCCCCCCC3".into(), itags: [160, 140], count: 3, fim: true, corrupt_init: false, silent: false }], ..Sabr::default() });
+        r.http.ad_breaks.lock().unwrap().push_back(Some(ad_slots(&[("adCCCCCCCC3", &url3)])));
+        let m = r.opened.midrolls.as_ref().unwrap();
+        m.enable();
+        assert_eq!(m.gate.add(&[AdBreak { index: 2, pos_ms: 40_000, token: "SECRETSIG+40000".into() }]), 1);
+        let to_a_break = |tracks: &[Provider; 2]| {
+            tracks.iter().for_each(|t| t.begin(Some(50_000_000)));
+            let waiting = tracks.clone().map(|t| std::thread::spawn(move || t.segment(25)));
+            let mut due = None;
+            wait_for("the break", || {
+                due = m.due(false);
+                due.is_some()
+            });
+            tracks.iter().for_each(|t| t.close());
+            assert!(waiting.into_iter().all(|h| h.join().unwrap().unwrap().is_none()));
+            due.unwrap()
+        };
+        let (tracks, _) = start_tracks(&r.opened.source);
+        assert!(tracks.iter().all(|t| t.segment(0).unwrap().is_some()));
+
+        let mut first = to_a_break(&tracks);
+        assert_eq!((first.pos_ms, first.resume_us, first.stages.len()), (30_000, 50_000_000, 2));
+        let (ad, _) = start_tracks(&first.stages[0].source);
+        first.run.observe(&snap(Some(0.0), false, false, 0));
+        first.run.observe(&snap(Some(5.0), false, false, 0));
+        assert!(unlisted_stops_now(&r.opened.media), "before the skip of break 1");
+        assert!(first.run.skip());
+        assert!(!unlisted_stops_now(&r.opened.media), "after the skip of break 1");
+        ad.iter().for_each(|t| t.close());
+        first.stages.drain(..).for_each(AdStage::close);
+
+        let (tracks, _) = start_tracks(&m.resume(first.pos_ms, first.resume_us).unwrap());
+        let second = to_a_break(&tracks);
+        assert_eq!((second.pos_ms, second.resume_us, second.stages.len()), (40_000, 50_000_000, 1));
+        let (ad, _) = start_tracks(&second.stages[0].source);
+        assert!(unlisted_stops_now(&r.opened.media), "nobody skipped break 2");
+        ad.iter().for_each(|t| t.close());
+
+        let (tracks, _) = start_tracks(&m.resume(second.pos_ms, second.resume_us).unwrap());
+        tracks.iter().for_each(|t| t.begin(Some(second.resume_us)));
+        assert!(tracks.iter().all(|t| t.segment(25).unwrap().is_some()));
+        r.end();
+    }
+
     /// An ad whose data is broken gives an error, and the video gets nothing more.
     #[test]
     fn a_broken_midroll_ad_is_an_error_and_the_video_does_not_go_on() {

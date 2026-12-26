@@ -213,6 +213,7 @@ Rust 測試（REQ-FML-005）：
 - `an_unlisted_segment_between_a_skip_and_the_video_is_dropped`
 - `a_skip_counts_for_its_own_break_only`
 - `a_skip_in_the_first_midroll_ad_leaves_out_the_second`
+- `a_skip_after_a_seek_over_2_breaks_counts_for_the_first_only`
 
 ### 6.2 廣告失敗後按 `Enter`（REQ-FML-033，已修正）
 

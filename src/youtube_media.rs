@@ -2617,6 +2617,9 @@ pub(crate) mod tests {
             }
             load(&mid1.0);
             assert!(unlisted_stops_now(&m), "nobody skipped break 1");
+            load(&m.video);
+            assert_eq!(unlisted_stops_now(&m), !started, "only the pre-roll ads were skipped");
+            load(&mid1.0);
             skip1.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(!unlisted_stops_now(&m), "break 1 was skipped, the video has not loaded");
             load(&m.video);

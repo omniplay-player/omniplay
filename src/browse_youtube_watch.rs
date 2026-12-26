@@ -173,8 +173,9 @@ pub struct Watch {
     c_next: Option<String>,
     /// The sort order that was picked. None: the one of the answer.
     c_sort: Option<usize>,
-    /// The comments and the next token of the other orders that were loaded: not asked again.
-    c_kept: HashMap<usize, (Vec<Comment>, Option<String>)>,
+    /// The other orders that were loaded: the comments, the next token, `c_more_failed`. What
+    /// came is not asked for again; a failed next page still waits for F5.
+    c_kept: HashMap<usize, (Vec<Comment>, Option<String>, bool)>,
     /// The long comments that are open.
     c_full: HashSet<usize>,
     /// The next page is on its way.
@@ -414,7 +415,7 @@ impl Watch {
         if let Some(old) = old
             && self.c_state == CState::Ready
         {
-            self.c_kept.insert(old, (list, self.c_next.take()));
+            self.c_kept.insert(old, (list, self.c_next.take(), self.c_more_failed));
         }
         // A reply that is on its way belongs to the old order.
         self.c_rev += 1;
@@ -422,8 +423,8 @@ impl Watch {
         self.c_full.clear();
         self.c_sort = Some(i);
         self.c_state = CState::Idle;
-        if let Some((list, next)) = self.c_kept.remove(&i) {
-            (self.c_list, self.c_next, self.c_state) = (list, next, CState::Ready);
+        if let Some((list, next, failed)) = self.c_kept.remove(&i) {
+            (self.c_list, self.c_next, self.c_more_failed, self.c_state) = (list, next, failed, CState::Ready);
         } else {
             self.ask_first_comments();
         }
@@ -1054,15 +1055,24 @@ impl Watch {
             col.avatar(tex, Pos2::new(x, y), row_h, url);
             x += row_h + 12.0;
         }
-        let name = col.p.layout_no_wrap(self.card.channel.clone(), bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE);
-        let subs = col.p.layout_no_wrap(self.meta.subscribers.clone().unwrap_or_default(), small.clone(), st::TEXT_DIM);
+        let mark = self.meta.subscribed.then(|| col.p.layout_no_wrap(SUBSCRIBED.to_string(), small.clone(), st::NAV_TEXT));
+        // A long name ends with an ellipsis: the mark (20 before it, 10 of frame after it) stays
+        // in the column.
+        let room = (left.right() - x - mark.as_ref().map_or(0.0, |g| g.size().x + 30.0)).max(40.0);
+        let one_line = |text: &str, font: FontId, color: Color32| {
+            let mut job = LayoutJob::simple(text.to_string(), font, color, room);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            col.p.layout_job(job)
+        };
+        let name = one_line(&self.card.channel, bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE);
+        let subs = one_line(self.meta.subscribers.as_deref().unwrap_or_default(), small, st::TEXT_DIM);
         let subs_h = if self.meta.subscribers.is_some() { subs.size().y + 1.0 } else { 0.0 };
         let top = y + (row_h - name.size().y - subs_h) / 2.0;
         let (name_h, end) = (name.size().y, x + name.size().x.max(subs.size().x));
         col.p.galley(Pos2::new(x, top), name, Color32::WHITE);
         col.p.galley(Pos2::new(x, top + name_h + 1.0), subs, st::TEXT_DIM);
-        if self.meta.subscribed {
-            let g = col.p.layout_no_wrap(SUBSCRIBED.to_string(), small, st::NAV_TEXT);
+        if let Some(g) = mark {
             let r = Rect::from_min_size(Pos2::new(end + 20.0, y + (row_h - g.size().y) / 2.0), g.size());
             col.p.rect_stroke(r.expand2(Vec2::new(10.0, 4.0)), 6.0, Stroke::new(1.0, st::CHIP_HOVER), StrokeKind::Inside);
             col.p.galley(r.min, g, st::NAV_TEXT);
@@ -2224,6 +2234,36 @@ mod tests {
         w.activate(Item::Sort(1));
         w.poll();
         assert_eq!((w.c_list.len(), w.c_list[0].author.as_str()), (1, "@新"));
+    }
+
+    #[test]
+    fn a_failed_next_page_waits_for_f5_also_after_another_order() {
+        let (mut w, web) = Web::new().open();
+        w.activate(Item::Comments);
+        w.poll();
+        (w.c_next, w.c_more_failed) = (some("page2"), true);
+        w.activate(Item::Sort(1));
+        w.poll();
+        assert!(!w.c_more_failed);
+        w.activate(Item::Sort(0));
+        settle(&mut w);
+        w.scroll.jump_end(LEFT);
+        settle(&mut w);
+        assert_eq!(web.calls(), ["watch:web", "comments:top", "comments:new"], "no request by itself");
+        w.key(Key::Retry);
+        assert_eq!(web.calls().last().map(String::as_str), Some("comments:page2"));
+    }
+
+    #[test]
+    fn a_long_channel_name_leaves_room_for_the_mark() {
+        let (mut w, _) = Web::new().open();
+        w.card.channel = "很長的頻道名稱".repeat(20);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut w, 720.0, vec![]);
+        let t = frame(&ctx, &mut w, 720.0, vec![]);
+        let (name, mark) = (find(&t, "很長的頻道名稱").1, find(&t, SUBSCRIBED).1);
+        let column = 1280.0 - 48.0 - st::WATCH_RIGHT_W - st::WATCH_COL_GAP;
+        assert!(name.right() < mark.left() && mark.right() + 10.0 <= column + 0.5, "{name:?} {mark:?}");
     }
 
     #[test]

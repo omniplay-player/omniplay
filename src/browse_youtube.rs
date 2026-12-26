@@ -1193,7 +1193,6 @@ impl Yt {
             && let Some(mut w) = self.watch.take_if(|w| self.playing.as_ref() == Some(&w.card.video_id))
         {
             w.halt();
-            w.c_open = false;
             self.kept = Some(w);
         }
     }
@@ -4194,6 +4193,33 @@ mod tests {
             assert!(end > view, "{name}: {end}");
             w.frame(16, vec![key(egui::Key::Home)]);
             assert_eq!((w.at(i).1, watch(&w)), (0.0, if i == 1 { watch::Item::Related(0) } else { watch::Item::Player }), "{name}");
+        }
+    }
+
+    /// The page of the video that plays, kept after the user left it, asks for no comments: 60
+    /// frames with the wheel turning. The same frames on the page itself do ask.
+    #[test]
+    fn a_kept_watch_page_asks_for_no_comments() {
+        for leave in [true, false] {
+            let (mut y, spy) = yt(None);
+            y.activate(0);
+            y.poll();
+            y.watch.as_mut().unwrap().play_now();
+            assert!(y.take_play().is_some());
+            let mut w = Win::new(y);
+            assert!(w.y.watch.as_ref().unwrap().data.as_ref().unwrap().comments.is_some(), "the video has comments");
+            let comments = |spy: &Spy| spy.calls().iter().filter(|c| c.starts_with("comments")).count();
+            assert_eq!(comments(&spy), 0);
+            if leave {
+                w.y.leave();
+            }
+            w.frame(16, vec![moved(300.0, 400.0)]);
+            for _ in 0..60 {
+                w.frame(16, vec![notch(-0.1)]);
+                w.y.poll();
+            }
+            assert_eq!((w.y.kept.is_some(), w.y.watch.is_none()), (leave, leave));
+            assert_eq!(comments(&spy) > 0, !leave, "{:?}", spy.calls());
         }
     }
 

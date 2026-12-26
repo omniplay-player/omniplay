@@ -4392,3 +4392,10 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 2. `tools/qa_run.py` 照 `review_run.py` 的結構，模型 `sonnet`，名額 1 個。專用 hook 限制 `headless.sh` 只接 omniplay 的指定子命令，omniplay 一律用暫時的 `HOME` 與 XDG 目錄，禁止 `nflease.py`、`--cdp`、`login`。
 3. qa-p 不寫主 tree。報告由 `qa_run.py` 檢查後複製到 `docs/qa/<ID>.md` 並 commit。
 4. review 的 `claude -p` 觀察期穩定後才開工。高風險任務，技術段落是 `wt/lead-build/lead-qa-p.md`。
+
+**決定 261：新需求、登入瀏覽器、進度問題的分工（2026-12-28，使用者「同意。 3 進度還是由 pm 處理」）**
+
+1. 新需求：功能需求與改版意見由 pm 接，缺陷回報由 triage 接。lead 只處理決定 259 的高風險 8 項與架構選擇。唯讀分頁照這個分法轉交。
+2. 登入的測試瀏覽器做成 `tools/cred_browser.py`，qa 自己開關。`--play` 時呼叫者要是租約的持有者。工具不讀 cookie，不開非無頭的瀏覽器。到期不自動關，過期 30 分鐘後才由 patrol 關。lead 只留新服務第 1 次的登入設計與例外。高風險任務，技術段落是 `wt/lead-build/lead-cred-browser.md`。
+3. 進度問題由 pm 回答。
+4. `AGENTS.md` 與 autoflow 的分工交 pm 走 PR。

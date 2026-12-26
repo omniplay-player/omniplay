@@ -2,8 +2,9 @@
 """Generate the YouTube fake of `omniplay browse --fake tests/fixtures/browse` (Y-UI).
 
 Output (next to this file): youtube-home.json, youtube-more-*.json, youtube-subscriptions.json,
-youtube-playlists.json, youtube-playlist-*.json, youtube-search.json, youtube-chips.json. Thumbnails are the 16:9
-backdrops of gen.py (no logo, no brand colour). Every name and text is made up.
+youtube-playlists.json, youtube-playlist-*.json, youtube-search.json, youtube-chips.json, youtube-watch-*.json
+(not vid-090 to vid-092: these are the playlist of Y-AUTOPLAY-NEXT), youtube-comments-*.json. Thumbnails are the
+16:9 backdrops of gen.py, avatars are its posters (no logo, no brand colour). Every name and text is made up.
 Some cards have no views or age, some no summary (the answer has them only sometimes).
 Run from anywhere: python3 -I tests/fixtures/browse/gen-youtube.py
 """
@@ -77,8 +78,19 @@ put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range
 
 # The watch pages (Y-UI-WATCH): youtube-watch-<id>.json, youtube-watch-default.json and
 # youtube-comments-<token>.json. A video without its own file uses the default one.
+# The fields of the web layout (TD-YT-FAKE-WATCH) are those in the comment of `FakeYt`.
 def related(first, n=10):
     return {"cards": [card(k) for k in range(first, first + n)]}
+
+
+def sorts(token):
+    """The sort menu: the first page of `token`, and youtube-comments-<token>new.json."""
+    return [{"title": "熱門", "token": token, "selected": True}, {"title": "最新", "token": f"{token}new"}]
+
+
+def newest(comments):
+    """The pinned comment, then the others from new to old."""
+    return sorted(comments, key=lambda c: ("pinned" not in c, int(c["published"].split()[0])))
 
 
 def comment(n, likes=True):
@@ -89,35 +101,70 @@ def comment(n, likes=True):
     }
     if likes and n % 2 == 0:
         c["likes"] = str(n * 3)
+    if n % 5 != 4:  # some have no avatar
+        c["avatar"] = f"posters/p{n % 12:02d}.png"
     return c
 
 
 # vid-001: a 10 row description, 4 chapters, 2 pages of comments, more than 3 screens in both
-# columns (REQ-YT-110).
+# columns (REQ-YT-110). The timestamps are below row 3: the closed description has none.
+TIMES = {5: "00:39 洗菜與切菜。", 6: "02:24 起鍋前的調味。", 7: "1:02:03 比影片長，不是連結。"}
 put("youtube-watch-vid-001.json", {
-    "description": "\n".join(f"說明第 {i} 行：這是假影片的說明，只用來檢查版面。" for i in range(1, 11)),
+    "description": "\n".join(f"說明第 {i} 行：" + TIMES.get(i, "這是假影片的說明，只用來檢查版面。") for i in range(1, 11)),
+    "views": "觀看次數：903,417次",
+    "date": "2026年12月24日",
+    "relative_date": "2 天前",
+    "tags": ["#夜市小吃", "#家常料理", "#三十分鐘"],
+    "avatar": "posters/p00.png",
+    "subscribers": "1.2萬位訂閱者",
+    "subscribed": True,
+    "comment_count": "13",
+    "comment_sorts": sorts("c1"),
     "chapters": [
-        {"start": 0, "title": "開場"},
-        {"start": 130, "title": "準備材料"},
-        {"start": 420, "title": "開始動手"},
-        {"start": 1260, "title": "完成與心得"},
+        {"start": 0, "title": "開場", "thumbnail": "backdrops/b0.png"},
+        {"start": 130, "title": "準備材料", "thumbnail": "backdrops/b1.png"},
+        {"start": 420, "title": "開始動手", "thumbnail": "backdrops/b2.png"},
+        {"start": 1260, "title": "完成與心得", "thumbnail": "backdrops/b0.png"},
     ],
     "related": related(20, 20),
     "comments": "c1",
 })
-# vid-002: a 2 row description, no chapters, no comment section.
+# vid-002: a 2 row description, no chapters, no comment section (so no comment count and no sort menu).
 put("youtube-watch-vid-002.json", {
-    "description": "短說明的第 1 行。\n短說明的第 2 行。",
+    "description": "短說明的第 1 行，00:39 出港。\n短說明的第 2 行，02:24 回港。",
+    "views": "觀看次數：891,206次",
+    "date": "2026年12月23日",
+    "relative_date": "3 天前",
+    "tags": ["#港口"],
+    "avatar": "posters/p02.png",
+    "subscribers": "105位訂閱者",
+    "subscribed": False,
     "chapters": [],
     "related": related(40, 6),
 })
 # The others: a 4 row description, no chapters, a comment section of one page.
 put("youtube-watch-default.json", {
-    "description": "這支影片沒有專屬的假資料。\n說明有 4 行。\n連結只顯示文字：https://example.com/a\n第 4 行。",
+    "description": "這支影片沒有專屬的假資料。\n說明有 4 行，00:39 是時間戳。\n連結只顯示文字：https://example.com/a\n第 4 行，02:24 也是時間戳。",
+    "views": "觀看次數：1,397次",
+    "date": "2026年12月20日",
+    "relative_date": "6 天前",
+    "tags": ["#假影片", "#測試"],
+    "avatar": "posters/p03.png",
+    "subscribers": "3,480位訂閱者",
+    "subscribed": False,
+    "comment_count": "4",
+    "comment_sorts": sorts("c3"),
     "chapters": [],
     "related": related(60, 8),
     "comments": "c3",
 })
-put("youtube-comments-c1.json", {"comments": [comment(n) for n in range(1, 9)], "next": "c2"})
-put("youtube-comments-c2.json", {"comments": [comment(n) for n in range(9, 14)]})
-put("youtube-comments-c3.json", {"comments": [comment(n) for n in range(20, 24)]})
+# The channel of vid-001 pinned a comment and wrote one.
+first = [comment(n) for n in range(1, 14)]
+first[0]["pinned"] = f"已由「@{CHANNELS[1]}」設為置頂"
+first[1].update(author=f"@{CHANNELS[1]}", by_channel=True, avatar="posters/p00.png", text="謝謝收看，調味的比例寫在說明裡。")
+put("youtube-comments-c1.json", {"comments": first[:8], "next": "c2"})
+put("youtube-comments-c2.json", {"comments": first[8:]})
+put("youtube-comments-c1new.json", {"comments": newest(first)})
+third = [comment(n) for n in range(20, 24)]
+put("youtube-comments-c3.json", {"comments": third})
+put("youtube-comments-c3new.json", {"comments": newest(third)})

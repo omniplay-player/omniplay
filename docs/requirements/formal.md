@@ -67,7 +67,7 @@
 
 | REQ-ID | 敘述 | 驗收條件 | 里程碑 |
 |---|---|---|---|
-| REQ-FML-030 | 廣告沒結束前，正片的分段不交給 engine 播放（REQ-YT-080）。正片開始前收到清單外的影片 id（不是正片，也不是任何 1 則廣告的 `externalVideoId`）時，停止，之後沒有正片的分段交給 engine（REQ-YT-080，決定 245 第 4 點）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
+| REQ-FML-030 | 廣告沒結束前，正片的分段不交給 engine 播放（REQ-YT-080）。正片開始前收到清單外的影片 id（不是正片，也不是任何 1 則廣告的 `externalVideoId`）時，停止，之後沒有正片的分段交給 engine（REQ-YT-080，決定 245 第 4 點）。例外：使用者按了略過以後，在正片開始前收到的清單外分段丟掉，接著播正片（REQ-YT-081）。沒有按略過時，照本條停止（lead，`wt/lead-build/lead-998-fml030.md`）。 | TLC 的 invariant 檢查通過。TLC 也檢查略過後的例外：按了略過以後收到清單外的 id，正片照常開始。沒有按略過時，清單外的 id 仍然停止。 | FORMAL-ADS |
 | REQ-FML-031 | 不跳過廣告：正片開始播之前，每則排定的廣告都是「播完」或「使用者按了服務允許的略過」。播放器自己不改變廣告的狀態（REQ-YT-022）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-032 | 略過：只有略過時間到了以後，略過的 action 才能發生。略過後，同一時段的下一則廣告不播（REQ-YT-081）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-033 | 失敗就停止：廣告的分段缺失或解碼失敗時，整部影片停止，之後沒有正片的分段交給 engine（REQ-YT-084）。不認得的 renderer、SSAP 也停止（REQ-YT-028）。有實際廣告的 `ad_break` 回應，依 Y-ADS-MIDROLL 合併前後處理（lead 確認，`wt/lead-build/lead-formal-ads.md`）： (a) Y-ADS-MIDROLL 合併前：停止（REQ-YT-083 第 1 版）。 (b) Y-ADS-MIDROLL 合併後：照 REQ-YT-083 第 2 版播廣告。廣告播完後，正片從片中的位置接著播。 (c) 合併後仍然停止的情況：有任何 1 則廣告不能播、有不認得的項目、`ad_break` 沒有答案。 FORMAL-ADS 照開工時 main 的行為建模，只含 (a)。(b) 與 (c) 在 Y-ADS-MIDROLL 合併後由另 1 個任務加進模型。 | (a)：FORMAL-ADS 的模型，TLC 的 invariant 檢查通過。 (b)、(c)：加進片中廣告播放的模型，TLC 的 invariant 檢查通過。 | FORMAL-ADS（(a)）、FORMAL-ADS-MIDROLL（(b)、(c)）[不確定：任務 ID 由 pm 在 Y-ADS-MIDROLL 合併時開] |

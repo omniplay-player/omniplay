@@ -1,5 +1,14 @@
 {
- "description": "短說明的第 1 行。\n短說明的第 2 行。",
+ "description": "短說明的第 1 行，00:39 出港。\n短說明的第 2 行，02:24 回港。",
+ "views": "觀看次數：891,206次",
+ "date": "2026年12月23日",
+ "relative_date": "3 天前",
+ "tags": [
+  "#港口"
+ ],
+ "avatar": "posters/p02.png",
+ "subscribers": "105位訂閱者",
+ "subscribed": false,
  "chapters": [],
  "related": {
   "cards": [

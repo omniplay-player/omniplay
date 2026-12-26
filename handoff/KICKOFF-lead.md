@@ -4303,3 +4303,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. `navigator.webdriver` 是 false，自動化的條件排除。區域是 TW，OBS2 是 US。OBS2 被拒的原因由 qa 的 OBS3 用 `/tw` 確認。
 4. R-APPLETV 恢復，派 swe（py），排在 OBS3 後：路徑是網頁的公開協定加 CDM 的 `DecryptAndDecodeFrame`。
 5. 全文：`wt/lead-build/lead-appletv-feasible.md`。
+
+**決定 255：home 恢復（2026-12-27，使用者「繼續 home 上面的工作」）**
+
+1. home 線回到 home，win-lead 在 home，名額 4 個。決定 235 結束。
+2. x1 回到暫停不用。進行中的任務做完才停，不再派新的。pm 把 `tasks/queue-x1.md` 分回 `tasks/queue-home.md`。
+3. 限制：使用者 17:00～22:00 在用 home 與 winni，這段時間不開視窗。其他時間開視窗前先確認沒有人在用。建置照決定 217。不碰使用者自己的 Edge 與視窗。
+4. 決定 241 補充第 2 點：`TimeoutStartSec` 改成 240，pm 開 py 任務 TD-WATCHDOG-TIMEOUT。
+5. 全文：`wt/lead-build/home-resume-255.md`。

@@ -26,7 +26,7 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | In Progress（x1 swe-454，win-lead 派，決定 235）：x1 commit e14abdb6 已完成，coordinator 代開 PR | #876 | — |
+| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | In Progress（x1 swe-454，win-lead 派，決定 235）：x1 commit e14abdb6，coordinator 代開 PR #944，`merge:hold` 等 x1 實機驗收條件 3 | #876 | — |
 | 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | In Progress（x1 swe-455，win-lead 派，決定 235）：從 origin/main 開工，先查根因。第 34 列同檔，排在後面 | #877 | — |
 | 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`（需要時加 `src/bin/omniplay/commands/login.rs`） | In Progress（x1 swe-456，win-lead 派）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用 | #942 | — |
 | 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |
@@ -96,3 +96,4 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 2026-12-26 pm（win-lead #534 交接）：新增第 33 列 DEF-WIN-LOGIN-10053、第 34 列 TD-WIN-SEEK-RECOVERY（都等 lead）。第 31 列 #876、第 32 列 #877 早已登錄。
 2026-12-26 pm（lead `lead-x1-534-answer.md`）：第 33 列開 #942（ready），第 34 列開 #943（等第 32 列 PASS）。第 29 列 #744 的 2 項補驗和 #627、#672 一起請使用者配合。
 2026-12-26 pm（coordinator 轉 win-lead）：第 31～33 列改 In Progress（x1 swe-454～456）。
+2026-12-26 pm（coordinator）：命名規則：x1 新 agent 用 `x1-` 字首（x1-swe-460 起），本機從 swe-457 起，N 全域不重複。

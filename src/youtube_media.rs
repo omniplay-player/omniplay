@@ -652,6 +652,11 @@ impl State {
         if self.requests == 0 { 0 } else { self.active / 2 }
     }
 
+    /// The playback has pre-roll ads (only with `OMNIPLAY_YT_ADS=1`).
+    fn has_ads(&self) -> bool {
+        self.conns.len() > 1
+    }
+
     fn clear_backoff(&mut self) {
         self.conns.iter_mut().for_each(|c| c.backoff = None);
     }
@@ -1020,6 +1025,7 @@ impl Inner {
         let mut live = true;
         let mut headers = HeaderLog::default();
         let can_reload = self.reloader.lock().unwrap().is_some();
+        let with_ads = self.lock().has_ads();
         let mut reload = None;
         let (mut kinds, mut media_bytes, mut backoff_ms) = (std::collections::BTreeMap::<&'static str, u32>::new(), 0usize, None::<i32>);
         loop {
@@ -1044,7 +1050,12 @@ impl Inner {
                     _ => {}
                 }
                 if live {
-                    news += self.apply(ev, req, &mut open, &mut headers)?;
+                    match self.apply(ev, req, &mut open, &mut headers) {
+                        // The window ended inside this chunk: the rest still has the cookie and the
+                        // contexts of the stream (an ad's `begin` comes right after its init segments).
+                        Err(Stop::Superseded) if with_ads => live = false,
+                        r => news += r?,
+                    }
                 } else {
                     self.apply_policy(ev, req);
                 }
@@ -1275,9 +1286,10 @@ impl Inner {
 
     /// `NextRequestPolicy` (cookie, back-off) and `SabrRedirect`: used also from a response
     /// that a seek has ended. An older response does not replace the values of a newer one.
-    /// Only the stream of the request changes.
+    /// Only the stream of the request changes. With ads the contexts are kept too.
     fn apply_policy(&self, ev: Event, req: &Req) {
         let mut st = self.lock();
+        let with_ads = st.has_ads();
         let (conn, serial) = (&mut st.conns[req.stream], req.serial);
         match ev {
             Event::NextRequestPolicy(p) if serial >= conn.policy_serial => {
@@ -1296,6 +1308,8 @@ impl Inner {
                     eprintln!("[youtube_media] redirect to a new streaming URL");
                 }
             }
+            Event::SabrContextUpdate(u) if with_ads && serial >= conn.policy_serial => conn.ctx.update(u),
+            Event::SabrContextSendingPolicy(p) if with_ads && serial >= conn.policy_serial => conn.ctx.policy(&p),
             _ => {}
         }
         self.cv.notify_all();
@@ -2252,13 +2266,51 @@ pub(crate) mod tests {
                 assert_eq!(x.ustreamer.as_ref(), Some(&conf), "{tag}");
                 assert!(x.cookie.iter().chain(x.contexts.iter().filter_map(|c| c.value.as_ref())).all(|v| v.starts_with(tag.as_bytes())), "{tag}: {x:?}");
             }
-            assert!(r[1..].iter().all(|x| x.cookie.is_some() && x.contexts.len() == 1), "{tag}");
+            // `begin` may send a request before the response in progress was read to its cookie. Its
+            // later requests go out one after the other, so the last one always has both.
+            let last = r.last().unwrap();
+            assert!(last.cookie.is_some() && last.contexts.len() == 1, "{tag}: {last:?}");
         }
         let lines = m.inner.shape_lines.lock().unwrap().clone();
         let of = |n: u32| lines.iter().filter(|l| l.starts_with(&format!("sabr request #{n} "))).map(|l| l.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!((of(1), of(2)), (vec!["stream=main".to_string(); 3], vec!["stream=ad1".to_string(); 3]));
         assert!(lines.iter().any(|l| l.ends_with(" stream=ad2")));
         m.close_all();
+    }
+
+    /// A seek or `begin` ends the window while a chunk is handled: the cookie and the contexts at
+    /// the end of that chunk still belong to the ad's stream. Without ads it is as before.
+    #[test]
+    fn a_window_that_ends_inside_a_chunk_keeps_the_cookie_and_contexts_of_an_ad() {
+        /// Gives the whole response in one chunk and starts a new window just before that.
+        struct EndsWindow<'a>(&'a Inner, std::io::Cursor<Vec<u8>>);
+        impl Read for EndsWindow<'_> {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.1.read(b)?;
+                if n > 0 {
+                    self.0.lock().epoch += 1;
+                }
+                Ok(n)
+            }
+        }
+        for with_ads in [true, false] {
+            let url = "http://127.0.0.1:9/";
+            let ads = if with_ads { vec![ad(AD1, url, vec![fid(302)])] } else { Vec::new() };
+            let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads, ..config(url.into()) }).unwrap();
+            let stream = usize::from(with_ads);
+            let id = if with_ads { AD1 } else { VID };
+            let body = prog_response(&Fake { require_ctx: true, progs: vec![prog(id, [301, 302], 3)], ..Fake::default() }, &[], &[], 1);
+            assert!(body.len() < 64 << 10, "one chunk");
+            let req = Req { epoch: 0, serial: 1, stream, url: String::new(), headers: Vec::new(), body: Vec::new(), player_ms: 0, fields: String::new() };
+            let r = m.inner.read_response(&req, EndsWindow(&m.inner, std::io::Cursor::new(body)), Instant::now(), &mut ResponseReader::new());
+            assert!(matches!(r, Err(Stop::Superseded)));
+            let st = m.inner.lock();
+            assert_eq!((st.conns[stream].cookie.is_some(), st.conns[stream].ctx.prepare().0.len()), (with_ads, stream));
+            assert!(st.s.iter().all(|s| s.init.is_none()), "the media of the old window is dropped");
+            assert!(!with_ads || st.conns[0].cookie.is_none());
+            drop(st);
+            m.close_all();
+        }
     }
 
     /// A redirect and a back-off change only the stream of their request.

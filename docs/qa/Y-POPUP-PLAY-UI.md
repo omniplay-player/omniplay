@@ -24,7 +24,9 @@
 | 在標題列快速點 2 下 | `[ui] window toggle maximize`，控制列從 1280 寬變成 1920 寬，`window save screen=player state=maximized` | 視窗最大化 |
 
 - 播放視窗的標題列有最小化、最大化、關閉 3 個按鈕，沒有返回按鈕。進度條依章節分段，時間右邊顯示目前章節名稱（「開場」）。
-- 無頭 KWin 不回報視窗位置（`pos=-`），所以看不到視窗實際移到哪裡。在真正的桌面上拖曳，要由 lead 或使用者確認。Windows 由 win-lead 確認。
+- 無頭 KWin 不回報視窗位置（`pos=-`），所以看不到視窗實際移到哪裡。
+- lead 判定（`wt/lead-build/lead-995-qa.md`）：`window move start` 表示已經把移動交給視窗管理員，照 log 判 PASS，不在桌面實測。Windows 版沒有 YouTube 分頁（REQ-YT-060），不用確認。
+- 判定：通過。
 
 ## 3. Netflix 播放
 
@@ -38,4 +40,4 @@
 
 ## 觀察（不算 FAIL）
 
-- 同一次執行中，先把 YouTube 播放視窗最大化，再播 Netflix 片時，Netflix 的播放畫面也用最大化開啟（`window restore screen=player state=maximized source=settings`）。2 個服務共用同一組播放視窗設定。是不是預期的行為，交 pm 與 lead 判斷。
+- 同一次執行中，先把 YouTube 播放視窗最大化，再播 Netflix 片時，Netflix 的播放畫面也用最大化開啟（`window restore screen=player state=maximized source=settings`）。2 個服務共用同一組播放視窗設定。lead 判定這符合 REQ-YT-122 與 REQ-YT-141 (a)，是預期的行為，不算缺陷。

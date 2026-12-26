@@ -15423,6 +15423,16 @@ mod tests {
         run
     }
 
+    /// Notes what the ads report: the last part of the URLs.
+    #[derive(Default)]
+    struct Pings(Mutex<Vec<String>>);
+    impl crate::youtube_play::Http for Pings {
+        fn request(&self, _: &str, url: &str, _: &[(String, String)], _: Option<&str>) -> std::result::Result<String, crate::youtube_play::Error> {
+            self.0.lock().unwrap().push(url.rsplit('/').next().unwrap().to_string());
+            Ok(String::new())
+        }
+    }
+
     /// The ad of `run` that is next plays 5 s.
     fn play_5_s(run: &crate::youtube_ads::AdRun) {
         for s in [0.0, 5.0] {
@@ -15450,6 +15460,12 @@ mod tests {
     /// player shows, over an engine that waits; None: the engine's own view, and its segments do
     /// not arrive.
     fn app_in_an_ad(media: Option<ui::tests::FakeMedia>) -> (App, Arc<crate::youtube_ads::AdRun>) {
+        let run = ad_run();
+        (app_in_the_ad(media, &run), run)
+    }
+
+    /// `app_in_an_ad` with the ad of `run`.
+    fn app_in_the_ad(media: Option<ui::tests::FakeMedia>, run: &Arc<crate::youtube_ads::AdRun>) -> App {
         use crate::browse_youtube::{FakeYt, Sec, Yt, YtSource};
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&fixtures()).expect("fixture"));
@@ -15464,11 +15480,10 @@ mod tests {
         assert!(y.can_autoplay());
         app.model.nav.yt = Some(y);
 
-        let run = ad_run();
         let ads = ad_state(Some(run.clone()), Some((1, 1)), VecDeque::from([no_segments_stage(None, None)]));
         let stage = no_segments_stage(Some((1, 1)), media.as_ref().map(|m| Arc::downgrade(&m.alive)));
         play_stage(&mut app, stage, media, ads);
-        (app, run)
+        app
     }
 
     /// `stage` plays in `app`, with `media` as in `app_in_an_ad`.
@@ -15546,6 +15561,25 @@ mod tests {
         assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.as_str()), None);
     }
 
+    /// A pre-roll ad left before its first picture reports nothing: the user did not see it. Left while it
+    /// plays: its `closePings`, once.
+    #[test]
+    fn only_a_preroll_ad_that_started_reports_that_the_user_left() {
+        for (started, want) in [(false, &[][..]), (true, &["start-1", "close-1"][..])] {
+            let pings: Arc<Pings> = Arc::default();
+            let run = ad_run_of(1, pings.clone());
+            let mut app = app_in_the_ad(Some(Default::default()), &run);
+            if started {
+                play_5_s(&run);
+            }
+            app.end_play("Q");
+            assert!(matches!(app.mode, Mode::Browse));
+            assert_eq!(run.phase(), crate::youtube_ads::Phase::Content);
+            run.finish();
+            assert_eq!(*pings.0.lock().unwrap(), want);
+        }
+    }
+
     /// The segments of an ad do not arrive: the watch thread stops the engine, the player closes. The
     /// error shows, and the playlist does not go on; also when the end is told as `ended`.
     #[test]
@@ -15619,16 +15653,6 @@ mod tests {
 
         /// The break of the video, at 40 s.
         const AT: f64 = 40.0;
-
-        /// Notes what the ads report: the last part of the URLs.
-        #[derive(Default)]
-        struct Pings(Mutex<Vec<String>>);
-        impl crate::youtube_play::Http for Pings {
-            fn request(&self, _: &str, url: &str, _: &[(String, String)], _: Option<&str>) -> std::result::Result<String, crate::youtube_play::Error> {
-                self.0.lock().unwrap().push(url.rsplit('/').next().unwrap().to_string());
-                Ok(String::new())
-            }
-        }
 
         /// A play with a break of 2 ads.
         struct Play {

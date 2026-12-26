@@ -1658,6 +1658,31 @@ pub(crate) mod tests {
         assert_eq!(p.close().len(), 2);
     }
 
+    /// Lead, PR #970: only an ad that has started sends `closePings`, each URL once.
+    #[test]
+    fn close_pings_go_out_only_for_an_ad_that_started() {
+        // Ad 1 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
+        // Ad 1 plays.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        let f = p.close();
+        let urls: std::collections::BTreeSet<&str> = f.iter().map(|f| f.url.as_str()).collect();
+        assert!(f.iter().all(|f| f.list == "closePings"));
+        assert_eq!((f.len(), urls.len()), (2, 2));
+        assert_eq!(p.phase(), Phase::Content);
+        assert!(p.close().is_empty(), "once");
+        // Ad 1 is over, ad 2 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        assert!(!p.complete().is_empty());
+        assert_eq!(p.phase(), Phase::Ad);
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
+    }
+
     #[test]
     fn the_stop_reason_is_an_empty_preroll_or_the_unplayable_types() {
         let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}), Some(1080));

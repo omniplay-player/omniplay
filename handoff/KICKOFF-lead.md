@@ -4377,3 +4377,18 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 5. 停止：`LicenseProvider` 加有預設值的 `release_with(cdm)`。Apple TV 用音訊的 PSSH 開 1 個 session 取得 challenge，送 1 個 `stop`，再 `close_all`。其他服務的行為不變。
 6. #1036 開工前要有 APPLETV-OBS5：集的主清單來源、`sf` 與目錄參數的來源。
 7. 全文：issue #1035、#1036 的 lead 技術段落，`wt/lead-build/lead-atv-003-030.md`。
+
+**決定 259：「需 lead」限縮到高風險任務（2026-12-28，使用者「把「需 lead」的條件放寬，限縮到只有高風險的任務才需要 lead」）**
+
+1. 高風險 8 項：硬界線（CDM、license、DRM、解密）、登入狀態與帳號、身分（User-Agent、`sec-ch-ua*`、裝置資訊、送給服務的身分欄位）、租約與播放的守門、新服務的第 1 個播放路徑、流程工具、跨 3 個以上主要檔案的共用介面、Windows 的受保護播放與 YouTube 的沙箱。
+2. 只有高風險的任務標「需 lead」。其他由 pm 照 REQ 直接開 issue。swe 有疑問在 issue 問 lead，不停工。做到一半碰到高風險的範圍時，停在那個部分並通知。
+3. 新增相依套件不再「需 lead」，改算高風險 PR（lead 寫審查重點）。審查重點只寫高風險 PR。空檔與清單行由 swe 自己建。
+4. 重新分類：APPLETV-PLAY、APPLETV-PROGRESS 仍是高風險。APPLETV-CATALOG、DETAIL、SEARCH、CONTINUE、TD-WIN-SEEK-RECOVERY（高風險 PR）、TD-FLAKY-EVENTS-PARAMS 改成一般。
+5. 全文：`wt/lead-build/lead-need-lead-scope.md`。
+
+**決定 260：qa-p（`claude -p` 的 qa）（2026-12-28，使用者「同意」）**
+
+1. 第 1 版只做合併後的 `browse --fake`、`test-play` 實測與出版前的機械檢查。需要租約、登入瀏覽器、使用者桌面的測試，以及不登入的網頁版觀察，留給互動的 qa。
+2. `tools/qa_run.py` 照 `review_run.py` 的結構，模型 `sonnet`，名額 1 個。專用 hook 限制 `headless.sh` 只接 omniplay 的指定子命令，omniplay 一律用暫時的 `HOME` 與 XDG 目錄，禁止 `nflease.py`、`--cdp`、`login`。
+3. qa-p 不寫主 tree。報告由 `qa_run.py` 檢查後複製到 `docs/qa/<ID>.md` 並 commit。
+4. review 的 `claude -p` 觀察期穩定後才開工。高風險任務，技術段落是 `wt/lead-build/lead-qa-p.md`。

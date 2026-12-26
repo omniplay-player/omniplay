@@ -4129,3 +4129,20 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 路徑在連結（`watchEndpoint`、`navigationEndpoint`、`urlEndpoint` 這類）底下時，排除這些連結。
    - 路徑在其他地方時，lead 另外判斷，必要時開 OBS。
 6. 決定 222 的檢查通過，不擋出版。
+
+**決定 245：清單外廣告的事先搜尋拿掉，保留停止規則（2026-12-26，Y-ADS-UNLISTED qa）**
+
+1. 依據：`docs/qa/Y-ADS-UNLISTED.md`。
+   - 12 次載入都沒有清單外的廣告。
+   - 已登入時，開播到第 1 個畫格平均慢 0.613 s（5.430 s 對 4.817 s），3 輪都比較慢。
+   - 原因：`open` 先等第 1 個 SABR 回應（`find_unlisted`），engine 的啟動排在它後面。
+2. 判斷：清單外的廣告在決定 230 之後沒有再觀察到。為了它讓每次播放都慢 0.6 s，不划算。
+3. 開 TD-YT-UNLISTED-NOWAIT（swe，本機 cargo，中優先）：
+   - 拿掉 `open` 裡的事先搜尋（`find_unlisted`）與清單外廣告的 stage（`AdRun::add_unlisted`）。第 1 個 SABR 請求照 v0.23.0，在 engine 載入時才送。
+   - 保留 #959 的安全規則：正片開始前收到未知的影片 id，停止，顯示 `ADS_MSG`，不丟掉分段（REQ-FML-030）。
+   - 停止時 log 記 1 行 `unlisted ad: stop`（只記數字與影片 id 的前幾碼），方便之後計次。
+   - 保留 r959 的 f18、f19 修正（`open_sized`）。
+   - 驗收：單元測試照 #959 的安全規則測試；qa 照 r959 的方法比較開播時間，已登入平均和 v0.23.0 相差 0.2 s 以內。
+   - 主要檔案：`youtube_media.rs`、`youtube_play.rs`、`youtube_ads.rs`。和 #878、#966 同檔，排在它們合併後。
+4. REQ-YT-080 的清單外廣告改成「停止，不跳過」。請 sa 改。之後再觀察到清單外的廣告時，lead 重新判斷要不要播。
+5. #871 照 qa 的結果判 Done。

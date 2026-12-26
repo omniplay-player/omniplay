@@ -62,6 +62,35 @@ Windows 上 `display_guard.py` 的差別：
 - 檢查失敗時拒絕。拒絕的原因不寫路徑。
 - 允許清單加新的 Bash 指令時，`review_run.py` 的 `ALLOWED` 與 `review_guard.py` 的 `PREFIXES` 要一起改。
 
+### `claude -p` 的實測（決定 260）
+
+`tools/qa_run.py` 用同樣的方式起 qa-p。專案的 hook 照常執行。另外用 `--settings` 載入 `qa_guard.py`，它不在 `.claude/settings.json`。
+
+每次執行有 1 個目錄，分成 3 個子目錄：
+
+| 目錄 | 內容 |
+|---|---|
+| `bin/` | `claude` 的啟動檔。它設好暫時的 `HOME` 與 XDG 目錄，再執行真的 `claude`。`claude-api` 用真的 `HOME`，因為它要讀 key 與帳本 |
+| `home/` | 暫時的 `HOME` 與 XDG 目錄 |
+| `work/` | 報告、截圖與解開的 Release 檔。qa-p 只能寫這裡 |
+
+`qa_guard.py` 的規則：
+
+- `Read`、`Grep`、`Glob`：解析 `..` 與 symlink 後，路徑要在主 tree 或 `work/` 裡。
+- `Write`：只能用絕對路徑寫 `work/`。拒絕 `work/release/` 與 `.` 開頭的檔。
+- `Bash`：先檢查 `HOME`、4 個 XDG 變數與 `NF_HEADLESS`。值不是這次執行的值，或暫時的 `HOME` 有 YouTube cookie 時，拒絕所有指令。
+  - `tools/headless.sh` 後面只能接 `./target/release/omniplay`。子命令只有 `browse --fake`、`test-play`、`yt-play` 與 `--version`。參數也用名單。
+  - `tools/headless.sh env <變數>=<值>` 只能設名單裡的測試變數，後面一定要有 omniplay。`env` 單獨執行會印出 API key。
+  - 只有 `NFVIEW_UI_SCRIPT` 的值可以有單引號與 `;`。`shot=` 只能寫 `work/` 裡的 `.png`。
+  - `sha256sum`、`ldd` 只能讀主 tree 與 `work/` 的檔。
+  - `git log`、`gh issue view`、`gh pr view` 照 `review_guard.py` 的規則。另外拒絕 `--web`。
+  - 留言只能是 `python3 tools/issue.py comment <issue> --role qa --body-file <work>/report.md`。`<issue>` 要等於環境變數 `QA_GUARD_ISSUE`。報告要有剛好 1 行 `**qa-p：** PASS` 或 `**qa-p：** FAIL`。
+  - 其他指令都拒絕，包含 `tools/nflease.py`、`--cdp`、`login` 與 `logout`。
+- 檢查失敗時拒絕。拒絕的原因不寫路徑。
+- 允許清單加新的 Bash 指令時，`qa_run.py` 的 `ALLOWED` 與 `qa_guard.py` 的 `PREFIXES` 要一起改。
+
+無頭顯示 `nftest-qa` 由 `qa_run.py` 起動與停止。KWin 會保留起動時的環境，別的 agent 也會用到它。`tools/headless.sh` 會先清掉 `ANTHROPIC_API_KEY` 與 `CLAUDE_CODE_OAUTH_TOKEN`，所以 KWin 與 omniplay 都不帶 key。
+
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 
 1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。

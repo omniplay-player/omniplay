@@ -11,6 +11,7 @@ use crate::player_menu::MenuKind;
 use crate::player_keys::SEEK_STEP;
 use crate::ui::{epoch, Player};
 use crate::youtube_ads::{AdView, SkipUi};
+use crate::youtube_catalog::Chapter;
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
 
@@ -107,7 +108,7 @@ impl Player {
         let mut rects: Vec<Named> = Vec::new();
         if let Some(r) = back {
             rects.push(("back", r));
-            if draw_back(ui, r, st, back_tip(self.windowed)).clicked() {
+            if draw_back(ui, r, st).clicked() {
                 // Leaves fullscreen first; the browse page then releases the license.
                 self.close("button");
             }
@@ -124,7 +125,19 @@ impl Player {
         let time_font = FontId::proportional(st.font_time);
         let widest = painter.layout_no_wrap(dur.map_or("--:--".into(), fmt_time), time_font.clone(), BAR_TEXT);
         let cy = row.top() - st.track_gap;
-        let time = Rect::from_min_max(Pos2::new(row.right() - widest.size().x, cy - widest.size().y / 2.0), Pos2::new(row.right(), cy + widest.size().y / 2.0));
+        // Right of the time: the title of the chapter (REQ-YT-067 (b)). Its box is as wide as the
+        // longest title, so the track keeps its length at the next chapter. An ad has none: the
+        // track is the ad then.
+        let chapters = if self.in_ad() || dur.is_none() { Vec::new() } else { self.chapters.clone() };
+        let chapter_text = |c: &Chapter| format!("• {}", c.title);
+        let chapter_w = chapters
+            .iter()
+            .map(|c| painter.layout_no_wrap(chapter_text(c), time_font.clone(), BAR_TEXT).size().x)
+            .fold(0.0, f32::max)
+            .min(row.width() * CHAPTER_MAX_W)
+            .ceil();
+        let time_right = row.right() - if chapters.is_empty() { 0.0 } else { chapter_w + st.time_gap };
+        let time = Rect::from_min_max(Pos2::new(time_right - widest.size().x, cy - widest.size().y / 2.0), Pos2::new(time_right, cy + widest.size().y / 2.0));
         // Top on a whole point, so an odd track height is not split over 2 pixel rows.
         let top = (cy - st.track_h / 2.0).floor();
         let track = Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(time.left() - st.time_gap, top + st.track_h));
@@ -152,14 +165,21 @@ impl Player {
         }
         let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
         // Bottom to top (PLAY-BUFFER-BAR): the track, the buffered part from 0, the played part.
-        painter.rect_filled(track, st.track_radius, TRACK_BG);
+        // In one piece, or one for each chapter (REQ-YT-067 (a)).
+        let segs = segments(&chapters, dur, track);
+        let fill = |to: f32, c: Color32| {
+            for s in segs.iter().filter(|s| s.left() < to) {
+                painter.rect_filled(s.with_max_x(s.right().min(to)), st.track_radius, c);
+            }
+        };
+        fill(track.right(), TRACK_BG);
         if let Some(d) = dur {
             let x_of = |t: f64| track.left() + track.width() * (t / d).clamp(0.0, 1.0) as f32;
             if let Some(b) = self.view.buffered_end() {
-                painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x_of(b), track.bottom())), st.track_radius, TRACK_BUFFERED);
+                fill(x_of(b), TRACK_BUFFERED);
             }
             let x = x_of(pos);
-            painter.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), st.track_radius, TRACK_PLAYED);
+            fill(x, TRACK_PLAYED);
             // Not in the `[ui] layout` line: it moves while playing (the line gives its size).
             if ad.is_none() {
                 painter.circle_filled(Pos2::new(x, cy), st.knob / 2.0, KNOB);
@@ -171,6 +191,13 @@ impl Player {
         let left = dur.map_or("--:--".into(), |d| fmt_time(d - pos));
         painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, left, time_font, BAR_TEXT);
         rects.push(("time", time));
+        if let Some(c) = chapter_at(&chapters, pos) {
+            let r = Rect::from_min_max(Pos2::new(time.right() + st.time_gap, time.top()), Pos2::new(row.right(), time.bottom()));
+            let label = egui::Label::new(egui::RichText::new(chapter_text(c)).size(st.font_time).color(BAR_TEXT)).truncate().selectable(false);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            ui.add(label);
+            rects.push(("chapter", r));
+        }
 
         // Left side, left to right (REQ-STY-008): play or pause, back and forward 10 s, volume.
         let ended = self.view.ended();
@@ -323,8 +350,11 @@ impl Player {
         let style = rects.map_or(String::new(), |_| format!(" {}", style_s(bar.width())));
         let bar = match rects {
             Some(v) => {
+                let track = v.iter().find(|(n, _)| *n == "track").map(|(_, r)| *r);
+                let n = track.map_or(1, |t| segments(&self.chapters, self.view.duration().filter(|d| *d > 0.0), t).len());
+                let segs = if self.chapters.is_empty() || self.in_ad() { String::new() } else { format!(" segments={n}") };
                 let s: Vec<String> = v.iter().map(|(n, r)| format!("{n}={}", rect_s(*r))).collect();
-                format!("bar={} {}", rect_s(bar), s.join(" "))
+                format!("bar={} {}", rect_s(bar), s.join(" ")) + &segs
             }
             None => "bar=hidden".into(),
         };
@@ -340,12 +370,6 @@ impl Player {
 
 /// Back button tooltip (REQ-BRW-024): the keys that do the same.
 const BACK_TIP: &str = "返回（Esc、Q）";
-/// The same for YouTube, where `Esc` does not go back (REQ-YT-121).
-const BACK_TIP_WINDOWED: &str = "返回（Q）";
-
-fn back_tip(windowed: bool) -> &'static str {
-    if windowed { BACK_TIP_WINDOWED } else { BACK_TIP }
-}
 
 /// Back button rectangle in the playback area `area`: top left, the size of a bar button
 /// (REQ-STY-008).
@@ -381,14 +405,14 @@ fn style_s(w: f32) -> String {
 }
 
 /// The back button at `r`: a left arrow on the bar colour, its keys as the tooltip.
-fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle, tip: &str) -> egui::Response {
+fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle) -> egui::Response {
     let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
     ui.painter().rect_filled(r, RADIUS_BACK, if resp.hovered() { BACK_HOVER } else { BAR_BG });
     paint_icon(ui.painter(), r.center(), st, Icon::Back);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.on_hover_text(tip)
+    resp.on_hover_text(BACK_TIP)
 }
 
 /// One control bar button: its name in the `[ui] layout` line, icon, tooltip, and the gap to
@@ -578,6 +602,34 @@ fn other_button(p: &egui::PointerState) -> bool {
     !(p.primary_down() || p.primary_released()) && (p.any_down() || p.any_released())
 }
 
+/// The room between 2 chapters on the progress bar, and the most width of the chapter title as a
+/// share of the button row (docs/design/Y-POPUP-PLAY.md 4, 5).
+const CHAPTER_GAP: f32 = 2.0;
+const CHAPTER_MAX_W: f32 = 0.25;
+
+/// The pieces of the progress bar `track`: one for each chapter, as wide as it is long. The gap is
+/// around the start of the chapter, so a time has the same place as on a track in one piece. A
+/// chapter that starts at or after the end `dur` has none.
+fn segments(chapters: &[Chapter], dur: Option<f64>, track: Rect) -> Vec<Rect> {
+    let Some(d) = dur else { return vec![track] };
+    let mut cuts: Vec<f32> = chapters.iter().skip(1).map(|c| c.start_secs as f64).filter(|s| *s > 0.0 && *s < d).map(|s| track.left() + track.width() * (s / d) as f32).collect();
+    cuts.push(track.right() + CHAPTER_GAP / 2.0);
+    let mut left = track.left();
+    let mut out = Vec::new();
+    for x in cuts {
+        // A very short chapter: 1 point at least.
+        let right = (x - CHAPTER_GAP / 2.0).max(left + 1.0).min(track.right());
+        out.push(Rect::from_min_max(Pos2::new(left, track.top()), Pos2::new(right, track.bottom())));
+        left = right + CHAPTER_GAP;
+    }
+    out
+}
+
+/// The chapter that `pos` is in: the last one that started. The first one goes from 0.
+fn chapter_at(chapters: &[Chapter], pos: f64) -> Option<&Chapter> {
+    chapters.iter().rfind(|c| c.start_secs as f64 <= pos).or(chapters.first())
+}
+
 /// The bar stays shown: paused, ended, a menu is open or the progress bar is dragged.
 fn bar_stays(paused: bool, ended: bool, menu: bool, drag: bool, ad: bool) -> bool {
     paused || ended || menu || drag || ad
@@ -680,10 +732,39 @@ mod tests {
     use super::*;
 
     /// REQ-YT-121 (6): the key text of the back button.
+    fn chapters(starts: &[u64]) -> Vec<Chapter> {
+        starts.iter().map(|s| Chapter { title: format!("第 {s} 秒"), start_secs: *s, thumbnail: None }).collect()
+    }
+
+    /// REQ-YT-067 (1), (5): 3 chapters of 40, 60 and 60 s; no chapter: one piece.
     #[test]
-    fn back_tip_keys() {
-        assert_eq!(back_tip(true), "返回（Q）");
-        assert_eq!(back_tip(false), "返回（Esc、Q）");
+    fn chapters_cut_the_track() {
+        let track = Rect::from_min_size(Pos2::new(16.0, 100.0), Vec2::new(803.0, 3.0));
+        let v = segments(&chapters(&[0, 40, 100]), Some(160.0), track);
+        assert_eq!(v.len(), 3);
+        let drawn: f32 = v.iter().map(|r| r.width()).sum();
+        for (r, share) in v.iter().zip([40.0, 60.0, 60.0]) {
+            assert!((r.width() - drawn * share / 160.0).abs() <= 1.0, "{r:?}");
+        }
+        assert_eq!((v[0].left(), v[2].right()), (track.left(), track.right()));
+        assert!(v.windows(2).all(|w| (w[1].left() - w[0].right() - CHAPTER_GAP).abs() < 0.01));
+        // No chapter, one chapter, no length.
+        assert_eq!(segments(&[], Some(160.0), track), [track]);
+        assert_eq!(segments(&chapters(&[0]), Some(160.0), track), [track]);
+        assert_eq!(segments(&chapters(&[0, 40]), None, track), [track]);
+        // Past the end: not drawn.
+        assert_eq!(segments(&chapters(&[0, 40, 160, 200]), Some(160.0), track).len(), 2);
+    }
+
+    /// REQ-YT-067 (2).
+    #[test]
+    fn chapter_of_a_position() {
+        let c = chapters(&[0, 40, 100]);
+        for (pos, want) in [(0.0, 0), (39.9, 0), (40.0, 1), (50.0, 1), (100.0, 2), (160.0, 2)] {
+            assert_eq!(chapter_at(&c, pos), Some(&c[want]), "{pos}");
+        }
+        assert_eq!(chapter_at(&chapters(&[5, 40]), 1.0).map(|c| c.start_secs), Some(5));
+        assert_eq!(chapter_at(&[], 1.0), None);
     }
 
     /// Press at x 100 on a progress bar with `button`, move 100 px in 10 steps, release: what

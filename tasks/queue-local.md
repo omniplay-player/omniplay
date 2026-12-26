@@ -47,7 +47,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 224 | APPLETV-OBS1 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/APPLETV-OBS1.md`）：Linux 的 Chrome 開得了，預告片能播。HLS（fMP4），預告片沒有加密，沒有 license 請求。Widevine L3 只有 avc1 加 AAC，不支援 PlayReady 與 FairPlay。正片要登入。加密正片、license 協定與解析度上限在第 226 列 OBS2 看 | — | — |
 | 225 | TD-LEASE-APPLETV | swe | `tools/nflease.py`、`tools/test_nflease.py` | Done（PR #1007，746bb465，只有工具；qa 不用實測，Netflix、Disney+ 行為不變） | #1006 | — |
 | 226 | APPLETV-OBS2 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/APPLETV-OBS2.md`）：正片不能播。license 伺服器拒絕 Linux Chrome 的 Widevine L3，每個 key 都是 `status=-1002`，沒有發 license。正片有 `EXT-X-KEY`（`SAMPLE-AES`，FairPlay、PlayReady、Widevine 3 種）。L3 解析度上限、同時播放上限沒有看到。沒有發 license，所以沒有要釋放的。租約 22:24 歸還。服務記下了這集的觀看狀態。結果交 lead 判定 | — | — |
-| 227 | R-APPLETV | swe | `docs/research/R-APPLETV.md` | ready（決定 254 補充 4，加「商店區域從哪裡取得」，py，決定 254 補充 3，lead `lead-appletv-feasible.md`）：恢復派 swe。Apple TV 在 Linux 可以播（Widevine L3，上限約 SD，864 寬）。研究播放路徑（決定 55 第 1 種路徑）、CDM 對 cbcs 的支援、license 的續約與釋放、登入狀態、同時播放的上限、區域。只讀紀錄，不播放。第 1 個播放任務要同時改 `display_guard.py` | #1024 | — |
+| 227 | R-APPLETV | swe | `docs/research/R-APPLETV.md` | 進行中（swe-501，基底 origin/main，決定 254 補充 4，加「商店區域從哪裡取得」，py，決定 254 補充 3，lead `lead-appletv-feasible.md`）：恢復派 swe。Apple TV 在 Linux 可以播（Widevine L3，上限約 SD，864 寬）。研究播放路徑（決定 55 第 1 種路徑）、CDM 對 cbcs 的支援、license 的續約與釋放、登入狀態、同時播放的上限、區域。只讀紀錄，不播放。第 1 個播放任務要同時改 `display_guard.py` | #1024 | — |
 | 228 | UX-SEEK-OBS | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/UX-SEEK-OBS.md`）：每次 10 s，左右對稱 60×60，約 600 ms 淡出。DOM 裡連按不累加（元素名稱一直是 `forward-10`）。圖示、畫面上的秒數寫法、畫面上有沒有累加沒有確認。租約已歸還，license 隨播放頁關閉釋放。已轉 sa 寫 REQ-UX-* | — | — |
 | 229 | UX-SEEK-FEEDBACK | design | 新檔（例如 `src/player_seekfx.rs`）、`ui::Player` 只加呼叫 | Done（PR #1016，361bbe4d，0.25.0；qa `docs/qa/UX-SEEK-FEEDBACK.md`：222 通過；→ 連按 +10～+40 秒，不是閃爍。lead 與 sa：REQ-UX-103 停留時間不改，理由寫在 REQ-UX-104 (a)。← 的左右對稱由 REQ-UX-103 的單元測試（CI）涵蓋，lead 同意依 qa 結果判 Done） | #1009 | — |
 | 230 | Y-OVERLAY-PLAY | design | `src/browse.rs`、`src/ui.rs`、`src/window_state.rs`、`src/app_window.rs`、`docs/usage.md` | Done（PR #1013，7a5416cd，0.25.0；qa `docs/qa/Y-OVERLAY-PLAY.md` 全部通過：決定 222、REQ-YT-150～154、X11 全螢幕、真的影片加廣告、資訊列與滑鼠移開不關閉；CPU 新 28.0%、舊 30.3%，丟幀都是 0） | #1008 | — |
@@ -697,3 +697,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（platform-merge）：第 239 列 #1018 合併（ed0ba06d），等 qa。第 245 列 #1027 ready。
 2026-12-27 pm：第 245 列 #1027 派給 design-500，改進行中（基底含 #1018 已確認）。
 2026-12-27 pm（決定 254 補充 4）：第 243 列 APPLETV-OBS3 Done（/tw 能拿到 license）。第 227 列 R-APPLETV #1024 ready（py）。
+2026-12-27 pm：第 227 列 #1024 派給 swe-501，改進行中（基底 origin/main 已確認）。

@@ -48,7 +48,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| — | — | — | — |
+| Apple TV（CDP 9339，已登入，無頭，`--mute-audio`） | qa（APPLETV-OBS3） | 照 `wt/lead-build/lead-appletv-feasible.md` 第 3 節：`/tw` 網址，同 1 集播 1 次 30 s。租約 `--service appletv`。只記 `status`、`cc`、最大解析度。不截圖，不讀 cookie | 1 小時，或做完通知 lead 歸還 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

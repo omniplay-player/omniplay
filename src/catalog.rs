@@ -617,6 +617,13 @@ trait Http: Send + Sync {
 struct UreqHttp {
     agent: ureq::Agent,
     browse_url: String,
+    /// The cookies of the catalog: a reply can replace the session cookies.
+    cookies: Cookies,
+}
+
+/// The `Cookie` header value of a request.
+fn sent_cookie<'a>(headers: &'a [(&str, String)]) -> &'a str {
+    headers.iter().find(|(k, _)| *k == "Cookie").map_or("", |(_, v)| v)
 }
 
 fn transport_msg(e: &(dyn std::error::Error + 'static)) -> String {
@@ -630,7 +637,7 @@ impl Http for UreqHttp {
             req = req.set(k, v);
         }
         let resp = req.send_string(body);
-        msl::log_set_cookies("shakti", &resp);
+        msl::take_set_cookies("shakti", url, &self.cookies, sent_cookie(headers), &resp);
         match resp {
             Ok(r) => {
                 let code = r.status();
@@ -647,7 +654,7 @@ impl Http for UreqHttp {
             req = req.set(k, v);
         }
         let resp = req.call();
-        msl::log_set_cookies(if url == self.browse_url { "site" } else { "shakti" }, &resp);
+        msl::take_set_cookies(if url == self.browse_url { "site" } else { "shakti" }, url, &self.cookies, sent_cookie(headers), &resp);
         match resp {
             Ok(r) => {
                 let code = r.status();
@@ -840,7 +847,7 @@ pub struct Catalog {
 impl Catalog {
     /// `site` is shared with `Msl`: a refresh after HTTP 404/401 updates both.
     pub fn new(cookies: Cookies, site: Arc<RwLock<Site>>) -> Self {
-        let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into() };
+        let http = UreqHttp { agent: msl::http_agent(msl::HTTP_READ_TIMEOUT), browse_url: msl::BROWSE_URL.into(), cookies: cookies.clone() };
         let mut c = Self::with_parts(cookies, site, Box::new(http), Arc::new(Instant::now), Arc::new(|m| eprintln!("{m}")), RETRY_DELAYS.to_vec());
         c.cache_base = Some(cache_base());
         c.login_file = Some(msl::config_dir().join("cookies.json"));
@@ -3522,10 +3529,9 @@ impl Catalog {
         if nid.is_none() && snid.is_none() {
             return;
         }
-        self.cookies.set_session(nid.clone(), snid.clone());
+        let saved = self.cookies.replace_session(self.login_file.as_deref(), nid, snid);
         (self.log)("[catalog] cookies NetflixId SecureNetflixId updated");
-        let Some(file) = &self.login_file else { return };
-        if let Err(reason) = msl::save_session_cookies(file, nid.as_deref(), snid.as_deref()) {
+        if let Err(reason) = saved {
             (self.log)(&format!("[catalog] cookie save failed reason={reason}"));
         }
     }
@@ -7502,7 +7508,7 @@ mod tests {
             seen
         });
         let shared = msl::shared(site(&api, "v1"));
-        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(5)), browse_url: format!("{base}/browse") };
+        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(5)), browse_url: format!("{base}/browse"), cookies: cookies() };
         let logs = Arc::new(Mutex::new(Vec::new()));
         let l2 = logs.clone();
         let cat = Catalog::with_parts(
@@ -7530,6 +7536,27 @@ mod tests {
         );
     }
 
+    /// DEF-NF-COOKIE-ROTATE: a shakti and a `/browse` reply replace the session cookies.
+    #[test]
+    fn replies_rotate_the_session_cookies() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for i in 1..=2 {
+                let (mut s, _) = l.accept().unwrap();
+                read_request(&mut s);
+                write!(s, "HTTP/1.1 200 X\r\nSet-Cookie: NetflixId=FAKE-ROT-{i}; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let c = cookies();
+        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(5)), browse_url: format!("{base}/browse"), cookies: c.clone() };
+        http.post(&format!("{base}/api/pathEvaluator?x=1"), &[("Cookie", c.header())], "a=b").unwrap();
+        assert_eq!(c.netflix_id(), "FAKE-ROT-1");
+        http.browse(&c).unwrap();
+        assert_eq!(c.netflix_id(), "FAKE-ROT-2");
+        server.join().unwrap();
+    }
+
     #[test]
     fn local_server_connection_errors_give_network() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7542,7 +7569,7 @@ mod tests {
                 drop(s); // close without an answer
             }
         });
-        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(2)), browse_url: "http://127.0.0.1:9/browse".into() };
+        let http = UreqHttp { agent: msl::http_agent(Duration::from_secs(2)), browse_url: "http://127.0.0.1:9/browse".into(), cookies: cookies() };
         let logs = Arc::new(Mutex::new(Vec::new()));
         let l2 = logs.clone();
         let cat = Catalog::with_parts(
@@ -8088,7 +8115,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cookies.json");
-        std::fs::write(&file, r#"{"NetflixId":"FAKE-OLD-1","SecureNetflixId":"FAKE-OLD-2","nfvdid":"FAKE-KEEP","extra":[1,2]}"#).unwrap();
+        // The session of `cookies()`: a file with other values is not overwritten.
+        std::fs::write(&file, json!({"NetflixId": COOKIE_VAL, "SecureNetflixId": COOKIE_VAL, "nfvdid": "FAKE-KEEP", "extra": [1, 2]}).to_string()).unwrap();
         (dir, file)
     }
 
@@ -8123,11 +8151,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the file and its lock, no temporary file");
         // The log has names only: no value, no path.
         let logs = t.logs.lock().unwrap().join("\n");
         assert!(logs.contains("NetflixId SecureNetflixId updated"), "{logs}");
-        for bad in [NEW_NID, NEW_SNID, "FAKE-OLD", "FAKE-KEEP", dir.to_str().unwrap(), "cookies.json"] {
+        for bad in [NEW_NID, NEW_SNID, COOKIE_VAL, "FAKE-KEEP", dir.to_str().unwrap(), "cookies.json"] {
             assert!(!logs.contains(bad), "{bad} in log: {logs}");
         }
         let _ = std::fs::remove_dir_all(&dir);

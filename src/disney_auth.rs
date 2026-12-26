@@ -473,10 +473,16 @@ fn save_login(path: &Path, t: &Tokens, identity: Option<Identity>) -> Result<()>
         std::io::Write::write_all(&mut f, body.to_string().as_bytes())?;
         f.sync_all()?;
     }
+    rename_own(&tmp, path).context("write the Disney+ login data")
+}
+
+/// Rename `tmp` to the login data file `path` (of any service) and record it as a write of this
+/// program, so that `external_change` does not take it for a re-login.
+pub fn rename_own(tmp: &Path, path: &Path) -> std::io::Result<()> {
     // The rename, the read of the time and the record happen under 1 lock, so that
     // `external_change` never sees the new time before the record (DEF-TEST-RELOGIN-WATCH).
     let mut own = OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    std::fs::rename(&tmp, path).context("write the Disney+ login data")?;
+    std::fs::rename(tmp, path)?;
     // Only the modification time is read, never the content (TD-DSN-TOKEN-SELFWRITE).
     if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified()) {
         own.insert(path.to_path_buf(), m);
@@ -484,10 +490,10 @@ fn save_login(path: &Path, t: &Tokens, identity: Option<Identity>) -> Result<()>
     Ok(())
 }
 
-/// The modification time of each login data file as this program wrote it last (`save_login`).
+/// The modification time of each login data file as this program wrote it last (`rename_own`).
 static OWN_WRITES: Mutex<BTreeMap<PathBuf, SystemTime>> = Mutex::new(BTreeMap::new());
 
-/// The modification time that the last `save_login` of `path` left, if this program wrote the
+/// The modification time that the last `rename_own` to `path` left, if this program wrote the
 /// file. `browse` compares it with the file's current time: an equal time is no external
 /// re-login (TD-DSN-TOKEN-SELFWRITE).
 pub fn own_write(path: &Path) -> Option<SystemTime> {
@@ -495,7 +501,7 @@ pub fn own_write(path: &Path) -> Option<SystemTime> {
 }
 
 /// The current modification time of `path`, and whether it differs from `last` by something
-/// other than this program's own `save_login`. The time is read under the lock of `save_login`,
+/// other than this program's own `rename_own`. The time is read under the lock of `rename_own`,
 /// so a write in progress is never taken for an external one. Only the time is read.
 pub fn external_change(path: &Path, last: Option<SystemTime>) -> (Option<SystemTime>, bool) {
     let own = OWN_WRITES.lock().unwrap_or_else(|e| e.into_inner());

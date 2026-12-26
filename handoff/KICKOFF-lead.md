@@ -4438,3 +4438,15 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 - 用完就刪自己的建置目錄。刪除用完整路徑，只刪自己角色的目錄。
 - 舊規則「合併後刪 swe 的 scratchpad 建置輸出」（docs/workflow/issues.md）照舊。
 - AGENTS.md 由 coordinator 加 1 行。docs/workflow/issues.md 的對應段落由 pm 開 py 任務改。
+
+### 決定 257 補充 6（2026-12-28，review 不寫、不執行程式）
+
+依據：PR #1079 的 review tab 自己寫了 1 個小程式，在 repo 外跑了 5000 次以上（`wt/lead-build/platform-1079-obs.md`）。結果有用，但不是只讀審查。
+
+- review（`review_run.py` 與 review tab）只讀 diff、程式碼、issue 與 CI。不寫程式，不執行程式，也不在本機跑測試（決定 191）。
+- 懷疑有競爭或不穩定時，寫成判定的備註：寫出懷疑的程式行、會失敗的順序、建議的測試。由作者或後續任務補測試。
+- 理由：
+  1. review tab 有 Bash。它執行的程式不在 hook 的名單裡，可能讀到登入狀態或 API key。
+  2. 本機執行會佔建置名額與記憶體。
+- platform 的 review tab brief 加 1 句：「不寫、不執行任何程式，只讀 diff、程式碼、issue 與 CI。」
+- 這次 #1079 的結果照常採用，不重審。

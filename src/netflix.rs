@@ -9,7 +9,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 // Netflix Widevine service certificate (privacy mode), from plugin.video.netflix.
@@ -116,8 +116,18 @@ fn cookie_file_text(netflix_id: &str, secure: &str, nfvdid: Option<&str>) -> Str
     v.to_string()
 }
 
+/// The lock of the cookie file (`msl::lock_login_file`), so a login and a cookie rotation do not
+/// write at the same time. Makes the directory for the first login.
+fn lock_cookie_file(path: &Path) -> Result<std::fs::File> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    msl::lock_login_file(path).context("lock the Netflix login data file")
+}
+
 /// Write the cookie file. Returns true when the content changed.
 fn write_cookie_file(path: &PathBuf, text: &str) -> Result<bool> {
+    let _lock = lock_cookie_file(path)?;
     let same = std::fs::read_to_string(path).is_ok_and(|old| old == text);
     if !same {
         msl::write_private(path, text.as_bytes())?;
@@ -378,7 +388,10 @@ pub fn login_paste() -> Result<()> {
     if a.trim().is_empty() || b.trim().is_empty() {
         bail!("NetflixId and SecureNetflixId are required");
     }
-    msl::write_private(&cookies, cookie_file_text(&a, &b, Some(&c)).as_bytes())?;
+    {
+        let _lock = lock_cookie_file(&cookies)?;
+        msl::write_private(&cookies, cookie_file_text(&a, &b, Some(&c)).as_bytes())?;
+    }
     verify()
 }
 
@@ -1573,6 +1586,33 @@ mod login_tests {
         assert_eq!(r, Ok(1));
         let r: Result<u8, &str> = retry_after_refresh(Err("net"), |e| *e == "expired", || panic!("no refresh"), || Ok(2));
         assert_eq!(r, Err("net"));
+    }
+
+    /// A login waits for the lock of a cookie rotation, then writes the whole file.
+    #[test]
+    fn write_cookie_file_waits_for_the_lock() {
+        let dir = std::env::temp_dir().join(format!("omniplay-nf-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cookies.json");
+        std::fs::write(&path, "{}").unwrap();
+        let lock = msl::lock_login_file(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let login = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            let r = write_cookie_file(&p, &cookie_file_text("fake-id", "fake-secure", None)).unwrap();
+            tx.send(()).unwrap();
+            r
+        });
+        rx.recv().unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "waits while the lock is held");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        drop(lock);
+        assert!(login.join().unwrap());
+        let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v, json!({"NetflixId": "fake-id", "SecureNetflixId": "fake-secure"}));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

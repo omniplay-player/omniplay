@@ -9,6 +9,11 @@
 //! does not use the CDM until the call has returned, so the CDM is never used by 2 threads at
 //! once. After a timeout the instance is not used again (`dead`), and `Drop` does not destroy
 //! it, because the CDM can still be inside the call.
+//!
+//! Sessions: a `Cdm` can have several open sessions (`open_session`), for services with one
+//! license per key. The CDM finds the key of a sample by its key id, so the keys of all open
+//! sessions can be used. `license_challenge`, `update`, `update_service_certificate` and
+//! `close_session` act on the session opened last. Session ids are never printed.
 
 use anyhow::{anyhow, bail, Context, Result};
 use libloading::Library;
@@ -123,11 +128,19 @@ struct State {
     new_session: Option<String>,
     resolved: Vec<u32>,
     rejected: Vec<(u32, String)>,
-    messages: Vec<(u32, Vec<u8>)>,
+    /// Session messages: (session id, message type, message).
+    messages: Vec<(String, u32, Vec<u8>)>,
     keys: Vec<(Vec<u8>, u32)>,
     timers: Vec<(Instant, usize)>,
     /// `OnExpirationChange`: the license expiry in Unix seconds (`expiry_of`).
     expiry: Option<f64>,
+}
+
+impl State {
+    /// The last message of session `sid`. Another open session can send messages too.
+    fn message_of(&self, sid: &str) -> Option<(u32, &Vec<u8>)> {
+        self.messages.iter().rev().find(|(s, ..)| s == sid).map(|(_, t, m)| (*t, m))
+    }
 }
 
 /// Written by the callbacks, which can run on the thread of a promise call.
@@ -155,8 +168,9 @@ extern "C" fn cb_reject(c: *mut c_void, p: u32, e: u32, sys: u32, m: *const u8, 
     let msg = format!("exception {e} system_code {sys}: {}", String::from_utf8_lossy(bytes(m, n)));
     st(c).rejected.push((p, msg));
 }
-extern "C" fn cb_msg(c: *mut c_void, _s: *const u8, _sn: u32, t: u32, m: *const u8, n: u32) {
-    st(c).messages.push((t, bytes(m, n).to_vec()));
+extern "C" fn cb_msg(c: *mut c_void, s: *const u8, sn: u32, t: u32, m: *const u8, n: u32) {
+    let sid = String::from_utf8_lossy(bytes(s, sn)).into();
+    st(c).messages.push((sid, t, bytes(m, n).to_vec()));
 }
 extern "C" fn cb_key(c: *mut c_void, k: *const u8, n: u32, status: u32) {
     let mut s = st(c);
@@ -181,14 +195,35 @@ extern "C" fn cb_timer(c: *mut c_void, ms: i64, ctx: *mut c_void) {
     st(c).timers.push((at, ctx as usize));
 }
 
+/// One open CDM session. Only `Cdm` makes it; the id itself is not printed (`Debug`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionId(String);
+
+impl std::fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionId(..)")
+    }
+}
+
+struct Session {
+    id: SessionId,
+    /// The session waits for a service certificate: `CloseSession` never completes on it.
+    needs_cert: bool,
+}
+
 pub struct Cdm {
     h: *mut c_void,
     api: &'static Api,
     state: Arc<Shared>,
     next_pid: u32,
-    session: Option<String>,
+    /// The open sessions, in the order they were opened.
+    sessions: Vec<Session>,
+    /// The session opened last. None after it is closed, also when others are still open.
+    last: Option<SessionId>,
     /// A CDM call or promise passed `CALL_LIMIT`: the instance is not used again.
     dead: bool,
+    /// A CDM call has not returned: the CDM is still in use by its `cdm-call` thread.
+    in_call: bool,
 }
 
 /// `license_challenge` error: the CDM is in privacy mode and asks for a service certificate
@@ -339,7 +374,7 @@ impl Cdm {
             if h.is_null() {
                 bail!("CreateCdmInstance returned null");
             }
-            let mut c = Cdm { h, api: &SHIM, state, next_pid: 1, session: None, dead: false };
+            let mut c = Cdm { h, api: &SHIM, state, next_pid: 1, sessions: Vec::new(), last: None, dead: false, in_call: false };
             nf_cdm_initialize(c.h, true, true);
             c.wait(Instant::now() + CALL_LIMIT, |s| s.initialized.is_some())?;
             if lock(&c.state).initialized != Some(true) {
@@ -410,6 +445,7 @@ impl Cdm {
             Ok(()) => Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.dead = true;
+                self.in_call = true;
                 bail!("CDM timeout")
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -447,7 +483,15 @@ impl Cdm {
 
     /// Create a session from a Widevine PSSH box and return the license challenge.
     /// Privacy mode: the error is a `ServiceCertificateRequest` (find it with `downcast_ref`).
+    /// Sessions that are already open stay open (`close_all`).
     pub fn license_challenge(&mut self, pssh: &[u8]) -> Result<Vec<u8>> {
+        self.open_session(pssh).map(|(_, challenge)| challenge)
+    }
+
+    /// Open one more session from a Widevine PSSH box; returns it and its license challenge.
+    /// The other open sessions do not change. Privacy mode: the error is a
+    /// `ServiceCertificateRequest`; the session is open then, see `last_session`.
+    pub fn open_session(&mut self, pssh: &[u8]) -> Result<(SessionId, Vec<u8>)> {
         self.alive()?;
         let end = Instant::now() + CALL_LIMIT;
         let pid = self.next_pid;
@@ -461,35 +505,61 @@ impl Cdm {
         self.call(end, move |api, h| unsafe { (api.create_session)(h, pid, d.as_ptr(), d.len() as u32) })?;
         self.wait(end, |s| {
             s.rejected.iter().any(|(p, _)| *p == pid)
-                || (s.new_session.is_some() && !s.messages.is_empty())
+                || s.new_session.as_deref().is_some_and(|sid| s.message_of(sid).is_some())
         })?;
         let s = lock(&self.state);
         if let Some((_, m)) = s.rejected.iter().find(|(p, _)| *p == pid) {
             bail!("CreateSession rejected: {m}");
         }
-        self.session = s.new_session.clone();
-        let (t, m) = s.messages.last().unwrap();
-        eprintln!("[cdm] session opened (message type {t}, {} bytes)", m.len());
-        if *m == SERVICE_CERT_REQUEST {
+        let id = SessionId(s.new_session.clone().unwrap());
+        let (t, m) = s.message_of(&id.0).unwrap();
+        let needs_cert = *m == SERVICE_CERT_REQUEST;
+        self.sessions.push(Session { id: id.clone(), needs_cert });
+        self.last = Some(id.clone());
+        eprintln!("[cdm] session opened n={} (message type {t}, {} bytes)", self.sessions.len(), m.len());
+        if needs_cert {
             return Err(ServiceCertificateRequest(m.clone()).into());
         }
-        if *t != MSG_LICENSE_REQUEST {
+        if t != MSG_LICENSE_REQUEST {
             bail!("unexpected CDM message type {t} (3 = individualization)");
         }
-        Ok(m.clone())
+        Ok((id, m.clone()))
     }
 
+    /// Give a license to the session opened last.
     pub fn update(&mut self, license: &[u8]) -> Result<()> {
-        self.update_until(Instant::now() + CALL_LIMIT, license)
+        self.alive()?;
+        let id = self.last_or_err()?;
+        self.update_session(&id, license)
     }
 
-    fn update_until(&mut self, end: Instant, msg: &[u8]) -> Result<()> {
+    /// Give a license to session `id`.
+    pub fn update_session(&mut self, id: &SessionId, license: &[u8]) -> Result<()> {
+        self.update_until(Instant::now() + CALL_LIMIT, id, license)
+    }
+
+    fn update_until(&mut self, end: Instant, id: &SessionId, msg: &[u8]) -> Result<()> {
         self.alive()?;
-        let sid = self.session.clone().ok_or_else(|| anyhow!("no session"))?;
-        let d = msg.to_vec();
+        let i = self.position(id)?;
+        let (sid, d) = (id.0.clone(), msg.to_vec());
         self.promise_until(end, move |api, h, pid| unsafe {
             (api.update_session)(h, pid, sid.as_ptr(), sid.len() as u32, d.as_ptr(), d.len() as u32)
-        })
+        })?;
+        self.sessions[i].needs_cert = false;
+        Ok(())
+    }
+
+    /// The session opened last, while it is open.
+    pub fn last_session(&self) -> Option<SessionId> {
+        self.last.clone()
+    }
+
+    fn last_or_err(&self) -> Result<SessionId> {
+        self.last_session().ok_or_else(|| anyhow!("no session"))
+    }
+
+    fn position(&self, id: &SessionId) -> Result<usize> {
+        self.sessions.iter().position(|s| s.id == *id).ok_or_else(|| anyhow!("session is not open"))
     }
 
     /// Privacy mode, as in EME: give the license server's answer to the
@@ -500,31 +570,76 @@ impl Cdm {
     pub fn update_service_certificate(&mut self, answer: &[u8]) -> Result<Vec<u8>> {
         let end = Instant::now() + CALL_LIMIT;
         lock(&self.state).messages.clear();
-        self.update_until(end, answer)?;
-        self.wait(end, |s| !s.messages.is_empty())?;
+        self.alive()?;
+        let id = self.last_or_err()?;
+        self.update_until(end, &id, answer)?;
+        self.wait(end, |s| s.message_of(&id.0).is_some())?;
+        let i = self.position(&id)?;
         let s = lock(&self.state);
-        let (t, m) = s.messages.last().unwrap();
+        let (t, m) = s.message_of(&id.0).unwrap();
         eprintln!("[cdm] service certificate installed; session message type {t}, {} bytes", m.len());
         if *m == SERVICE_CERT_REQUEST {
+            self.sessions[i].needs_cert = true;
             bail!("CDM asks for a service certificate again (answer {} bytes not accepted)", answer.len());
         }
-        if *t != MSG_LICENSE_REQUEST {
+        if t != MSG_LICENSE_REQUEST {
             bail!("unexpected CDM message type {t} (3 = individualization)");
         }
         Ok(m.clone())
     }
 
-    /// Close the current session (`CloseSession`). Afterwards there is no session.
+    /// Close the session opened last (`CloseSession`). Afterwards there is no last session, but
+    /// sessions opened before it stay open (`close_all`).
     pub fn close_session(&mut self) -> Result<()> {
         self.alive()?;
-        let sid = self.session.take().ok_or_else(|| anyhow!("no session"))?;
+        let id = self.last_or_err()?;
+        self.close_session_id(&id)
+    }
+
+    /// Close only session `id`. It is not tried again, also when closing fails.
+    pub fn close_session_id(&mut self, id: &SessionId) -> Result<()> {
+        self.alive()?;
+        let i = self.position(id)?;
+        let sid = self.sessions.remove(i).id.0;
+        if self.last.as_ref() == Some(id) {
+            self.last = None;
+        }
         self.promise(move |api, h, pid| unsafe { (api.close_session)(h, pid, sid.as_ptr(), sid.len() as u32) })?;
-        eprintln!("[cdm] session closed");
+        eprintln!("[cdm] session closed n={}", self.sessions.len());
         Ok(())
     }
 
+    /// Close all open sessions in the order they were opened; returns how many were closed.
+    /// When one fails, the others are still closed and the first error is returned. Each close
+    /// has its own `CALL_LIMIT`. Two cases send no `CloseSession` (`Drop` handles both):
+    /// - a session that waits for a service certificate: the call would never complete;
+    /// - the sessions after a close call that did not return: the CDM is still in that call, and
+    ///   only one thread can use it.
+    pub fn close_all(&mut self) -> Result<usize> {
+        self.alive()?;
+        let ids: Vec<SessionId> = self.sessions.iter().filter(|s| !s.needs_cert).map(|s| s.id.clone()).collect();
+        let (mut closed, mut first, mut timed_out) = (0, None, false);
+        for id in &ids {
+            match self.close_session_id(id) {
+                Ok(()) => closed += 1,
+                Err(e) => {
+                    first.get_or_insert(e);
+                    if self.in_call {
+                        break;
+                    }
+                    // Only the promise is late: the call has returned, so the CDM can take the
+                    // next close. The instance is dead again after the loop.
+                    timed_out |= std::mem::take(&mut self.dead);
+                }
+            }
+        }
+        self.dead |= timed_out;
+        first.map_or(Ok(closed), Err)
+    }
+
+    /// The id of the session opened last, for the license protocol of a service. Do not print it.
     pub fn session_id(&self) -> Option<&str> {
-        self.session.as_deref()
+        self.last.as_ref().map(|s| s.0.as_str())
     }
 
     /// Expiry of the license in Unix seconds, as the CDM reported it (`OnExpirationChange`).
@@ -805,6 +920,9 @@ impl Cdm {
 
 impl Drop for Cdm {
     fn drop(&mut self) {
+        if !self.dead && let Err(e) = self.close_all() {
+            eprintln!("[cdm] close sessions: {e}");
+        }
         if self.dead {
             // The CDM can still be inside a call, and call back later: keep the instance and
             // the callback state (`ctx`) for the rest of the process.
@@ -914,7 +1032,26 @@ mod tests {
     fn fake(api: &'static Api) -> Cdm {
         let state: Arc<Shared> = Arc::new(Mutex::new(State::default()));
         let h = Arc::as_ptr(&state) as *mut c_void;
-        Cdm { h, api, state, next_pid: 1, session: Some("s0".into()), dead: false }
+        let id = SessionId("s0".into());
+        let sessions = vec![Session { id: id.clone(), needs_cert: false }];
+        Cdm { h, api, state, next_pid: 1, sessions, last: Some(id), dead: false, in_call: false }
+    }
+
+    /// Without the start session "s0" of `fake`.
+    fn fake_empty(api: &'static Api) -> Cdm {
+        let mut c = fake(api);
+        c.sessions.clear();
+        c.last = None;
+        c
+    }
+
+    /// CDM calls per fake instance (key: the handle), from the `cdm-call` threads.
+    type Calls = Arc<Mutex<Vec<String>>>;
+    static RECORDERS: Mutex<Vec<(usize, Calls)>> = Mutex::new(Vec::new());
+    fn record(h: *mut c_void, what: &str, s: *const u8, n: u32) {
+        let r = RECORDERS.lock().unwrap();
+        let (_, calls) = r.iter().rev().find(|(k, _)| *k == h as usize).unwrap();
+        calls.lock().unwrap().push(format!("{what} {}", String::from_utf8_lossy(bytes(s, n))));
     }
 
     /// `f` reports `CDM timeout` 10 to 12 s after the start; then the instance is not used.
@@ -1087,6 +1224,181 @@ mod tests {
         times_out(&SLOW, |c| c.update_service_certificate(b"answer").map(|_| ()));
     }
 
+    unsafe extern "C" fn rec_update(h: *mut c_void, pid: u32, s: *const u8, sn: u32, d: *const u8, n: u32) {
+        record(h, &format!("update {}", String::from_utf8_lossy(bytes(d, n))), s, sn);
+        cb_resolve(h, pid);
+    }
+    unsafe extern "C" fn rec_close(h: *mut c_void, pid: u32, s: *const u8, sn: u32) {
+        record(h, "close", s, sn);
+        cb_resolve(h, pid);
+    }
+    /// Closing "s1" is rejected.
+    unsafe extern "C" fn rec_close_s1_rejected(h: *mut c_void, pid: u32, s: *const u8, sn: u32) {
+        record(h, "close", s, sn);
+        if bytes(s, sn) == b"s1" { cb_reject(h, pid, 1, 2, b"no".as_ptr(), 2) } else { cb_resolve(h, pid) }
+    }
+    /// The promise for closing "s1" never resolves.
+    unsafe extern "C" fn rec_close_s1_silent(h: *mut c_void, pid: u32, s: *const u8, sn: u32) {
+        record(h, "close", s, sn);
+        if bytes(s, sn) != b"s1" { cb_resolve(h, pid) }
+    }
+    /// The call for closing "s1" does not return.
+    unsafe extern "C" fn rec_close_s1_stuck(h: *mut c_void, pid: u32, s: *const u8, sn: u32) {
+        record(h, "close", s, sn);
+        if bytes(s, sn) == b"s1" { std::thread::sleep(Duration::from_secs(60)) } else { cb_resolve(h, pid) }
+    }
+    /// A new session, during which session "s1" sends a message of its own.
+    unsafe extern "C" fn session_echo_noise(h: *mut c_void, pid: u32, d: *const u8, n: u32) {
+        unsafe { session_echo(h, pid, d, n) };
+        if pid > 1 {
+            cb_msg(h, b"s1".as_ptr(), 2, 1, b"renewal".as_ptr(), 7);
+        }
+    }
+    unsafe extern "C" fn rec_destroy(h: *mut c_void) {
+        record(h, "destroy", std::ptr::null(), 0);
+    }
+    const REC: Api = Api {
+        set_server_cert: ok4,
+        create_session: session_echo,
+        update_session: rec_update,
+        close_session: rec_close,
+        timer_expired: no_timer,
+        destroy: rec_destroy,
+    };
+    static RECORD: Api = REC;
+    static NOISE: Api = Api { create_session: session_echo_noise, ..REC };
+    static CLOSE_REJECTED: Api = Api { close_session: rec_close_s1_rejected, ..REC };
+    static CLOSE_SILENT: Api = Api { close_session: rec_close_s1_silent, ..REC };
+    static CLOSE_STUCK: Api = Api { close_session: rec_close_s1_stuck, ..REC };
+
+    /// A fake CDM with the open sessions "s1" and "s2", and its recorded calls.
+    fn two_sessions(api: &'static Api) -> (Cdm, Calls, SessionId, SessionId) {
+        let mut c = fake_empty(api);
+        let calls = Calls::default();
+        RECORDERS.lock().unwrap().push((c.h as usize, calls.clone()));
+        let (a, ch) = c.open_session(b"A").unwrap();
+        assert_eq!(ch, b"A");
+        let (b, ch) = c.open_session(b"B").unwrap();
+        assert_eq!(ch, b"B");
+        assert_ne!(a, b);
+        (c, calls, a, b)
+    }
+    fn taken(calls: &Calls) -> Vec<String> {
+        std::mem::take(&mut *calls.lock().unwrap())
+    }
+
+    #[test]
+    fn two_sessions_update_and_close_separately() {
+        let (mut c, calls, a, b) = two_sessions(&RECORD);
+        c.update_session(&a, b"LA").unwrap();
+        c.update_session(&b, b"LB").unwrap();
+        assert_eq!(taken(&calls), ["update LA s1", "update LB s2"]);
+        c.close_session_id(&a).unwrap();
+        c.update_session(&b, b"LB2").unwrap();
+        assert_eq!(taken(&calls), ["close s1", "update LB2 s2"]);
+        // A closed session: an error, no CDM call, and no session id in the text.
+        for e in [c.update_session(&a, b"x").unwrap_err(), c.close_session_id(&a).unwrap_err()] {
+            assert_eq!(e.to_string(), "session is not open");
+        }
+        assert_eq!(format!("{a:?}"), "SessionId(..)");
+        assert_eq!(taken(&calls), [""; 0]);
+    }
+
+    #[test]
+    fn close_all_in_order_then_empty() {
+        let (mut c, calls, ..) = two_sessions(&RECORD);
+        assert_eq!(c.close_all().unwrap(), 2);
+        assert_eq!(taken(&calls), ["close s1", "close s2"]);
+        assert!(c.sessions.is_empty());
+        assert_eq!(c.session_id(), None);
+        assert_eq!(c.close_all().unwrap(), 0);
+        drop(c);
+        assert_eq!(taken(&calls), ["destroy "], "no session is closed twice");
+    }
+
+    #[test]
+    fn old_calls_act_on_the_last_session() {
+        let (mut c, calls, a, b) = two_sessions(&RECORD);
+        assert_eq!(c.last_session(), Some(b));
+        c.update(b"L").unwrap();
+        c.close_session().unwrap();
+        assert_eq!(taken(&calls), ["update L s2", "close s2"]);
+        // As before: no session after `close_session`. The first one is still open.
+        assert_eq!(c.session_id(), None);
+        assert_eq!(c.update(b"L").unwrap_err().to_string(), "no session");
+        assert_eq!(c.close_session().unwrap_err().to_string(), "no session");
+        c.update_session(&a, b"LA").unwrap();
+        assert_eq!(taken(&calls), ["update LA s1"]);
+    }
+
+    #[test]
+    fn drop_closes_all_sessions_before_destroy() {
+        let (c, calls, ..) = two_sessions(&RECORD);
+        drop(c);
+        assert_eq!(taken(&calls), ["close s1", "close s2", "destroy "]);
+    }
+
+    #[test]
+    fn drop_does_not_close_a_session_that_waits_for_a_certificate() {
+        let (mut c, calls, ..) = two_sessions(&RECORD);
+        assert!(c.open_session(&SERVICE_CERT_REQUEST).unwrap_err().is::<ServiceCertificateRequest>());
+        assert_eq!(c.session_id(), Some("s3"));
+        drop(c);
+        assert_eq!(taken(&calls), ["close s1", "close s2", "destroy "]);
+        // After the answer the session is closed as the others.
+        let (mut c, calls, ..) = two_sessions(&RECORD);
+        c.open_session(&SERVICE_CERT_REQUEST).unwrap_err();
+        c.update_session(&c.last_session().unwrap(), b"CERT").unwrap();
+        assert_eq!(c.close_all().unwrap(), 3);
+        assert_eq!(taken(&calls), ["update CERT s3", "close s1", "close s2", "close s3"]);
+    }
+
+    #[test]
+    fn message_of_another_session_is_not_the_challenge() {
+        // `two_sessions` checks that the challenge of "s2" is its own, not the later "renewal".
+        two_sessions(&NOISE);
+    }
+
+    #[test]
+    fn close_all_goes_on_after_a_rejected_close() {
+        let (mut c, calls, ..) = two_sessions(&CLOSE_REJECTED);
+        let e = c.close_all().unwrap_err();
+        assert!(e.to_string().starts_with("CDM promise rejected"), "{e}");
+        assert_eq!(taken(&calls), ["close s1", "close s2"]);
+        drop(c);
+        assert_eq!(taken(&calls), ["destroy "]);
+    }
+
+    #[test]
+    fn close_all_goes_on_after_a_late_promise() {
+        let (mut c, calls, ..) = two_sessions(&CLOSE_SILENT);
+        let t = Instant::now();
+        assert_eq!(c.close_all().unwrap_err().to_string(), "CDM timeout");
+        assert!(t.elapsed() <= Duration::from_secs(12), "{:?}", t.elapsed());
+        assert_eq!(taken(&calls), ["close s1", "close s2"]);
+        // The instance is dead: not used again and not destroyed.
+        assert!(c.open_session(b"C").unwrap_err().to_string().contains("not used again"));
+        drop(c);
+        assert_eq!(taken(&calls), [""; 0]);
+    }
+
+    #[test]
+    fn close_all_stops_when_the_cdm_does_not_return() {
+        let (mut c, calls, ..) = two_sessions(&CLOSE_STUCK);
+        let t = Instant::now();
+        assert_eq!(c.close_all().unwrap_err().to_string(), "CDM timeout");
+        assert!(t.elapsed() <= Duration::from_secs(12), "{:?}", t.elapsed());
+        drop(c);
+        assert_eq!(taken(&calls), ["close s1"], "one thread at a time in the CDM");
+    }
+
+    #[test]
+    fn new_session_methods_time_out() {
+        times_out(&SLOW, |c| c.open_session(b"pssh").map(|_| ()));
+        times_out(&SLOW, |c| c.update_session(&c.last_session().unwrap(), b"license"));
+        times_out(&SLOW, |c| c.close_session_id(&c.last_session().unwrap()));
+    }
+
     #[test]
     fn service_certificate_format() {
         assert!(check_service_certificate(CERT).is_ok());
@@ -1102,7 +1414,7 @@ mod tests {
         );
         assert!(check_service_certificate(&[]).is_err());
         // A wrong format does not reach the CDM: the slow fake would take 60 s.
-        let mut c = fake(&SLOW);
+        let mut c = fake_empty(&SLOW);
         let t = Instant::now();
         assert!(c.set_server_certificate(&whole).is_err());
         assert!(t.elapsed() < Duration::from_secs(1));

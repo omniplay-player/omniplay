@@ -3692,6 +3692,7 @@ mod tests {
             }
             let opened = open(&c, ID, http.clone()).unwrap();
             assert!(opened.stages.is_empty() && opened.run.is_none());
+            let sent = http.recs().len();
             std::thread::sleep(Duration::from_millis(100));
             assert!(seen.lock().unwrap().is_empty(), "no SABR request before a track loads");
             for t in [&opened.source.video, &opened.source.audio[0].track] {
@@ -3699,6 +3700,9 @@ mod tests {
             }
             assert_eq!(seen.lock().unwrap().len(), 1);
             opened.media.close_all();
+            assert_eq!(http.recs().len(), sent, "no pings and no statistics");
+            no_secret_in_log();
+            assert!(!LOG.lock().unwrap().iter().any(|l| l.contains("adUUUUUUUU9")));
             let _ = std::fs::remove_dir_all(&e.dir);
         }
     }

@@ -148,12 +148,14 @@ pub fn run(args: &[String]) -> Result<()> {
                 d.fail.extend(FakeFail::of(&fails, ServiceId::Disney));
                 d.cache_base = Some(base.clone());
                 eprintln!("[browse] fake catalog service=disney rows={} fail={:?}", d.row_count(), d.fail);
+                let d = Arc::new(d);
+                let dp = d.clone();
                 let opener: Opener = Arc::new(move |key: &TitleKey| {
+                    dp.play_gate()?;
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
                     disney_open::open_test(&key.id, opacity)
                 });
                 // UX-TRAILER-DSN: the fake trailers play public test content, as the Netflix fake.
-                let d = Arc::new(d);
                 let dt = d.clone();
                 let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(dt.trailer_content(&key.id), opacity));
                 services.insert(ServiceId::Disney, Service { source: d, opener: Some(opener), trailer: Some(trailer) });
@@ -386,11 +388,15 @@ impl DisneyAccount {
 }
 
 /// Real account: `disney_open::open` with the shared `DisneyAccount`. Errors as the play command:
-/// the message on the details page.
+/// the message on the details page. Login expired (`PlayError::Auth`): `NotLoggedIn`, for the
+/// re-login screen (DEF-NF-205000).
 fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_open::Playlists) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let t = disney_open::title_ref(&key.id).ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        disney_open::open(&account.get()?, &t, opacity, &playlists)
+        disney_open::open(&account.get()?, &t, opacity, &playlists).map_err(|e| match e.downcast_ref() {
+            Some(disney_play::PlayError::Auth) => CatalogError::NotLoggedIn(ServiceId::Disney.name()).into(),
+            _ => e,
+        })
     })
 }
 
@@ -1215,13 +1221,16 @@ mod tests {
             ("region", vec![me(false), page(), deeplink.clone(), region], PlayError::Region),
             ("auth", vec![me(false), page(), ("/deeplink", 401, fixture!("play_error_auth.json"))], PlayError::Auth),
         ];
+        let expired = CatalogError::NotLoggedIn("disney").to_string();
         for (name, script, want) in cases {
             let net = FakeNet::new();
             let opener = disney_opener(DisneyAccount::new(net.clone(), login_file(name)), 0, playlists());
             net.push(connect_script());
             net.push(script);
             let msg = open_err(&opener);
-            assert_eq!(msg, want.to_string(), "{name}");
+            // Login expired: the type for the re-login screen; the others: their message.
+            let want = if want == PlayError::Auth { expired.clone() } else { want.to_string() };
+            assert_eq!(msg, want, "{name}");
             assert_eq!(net.left(), 0, "{name}");
             for bad in ["Disney", ACCESS, REFRESH] {
                 assert!(!msg.contains(bad), "{name}: {msg}");
@@ -1229,11 +1238,12 @@ mod tests {
         }
         // Login expired: the message names the login command.
         assert!(PlayError::Auth.to_string().contains("omniplay login disney"));
-        // No login data file: the same message, before any playback request.
+        // No login data file: expired too, before any playback request.
         let net = FakeNet::new();
         let opener = disney_opener(DisneyAccount::new(net.clone(), std::env::temp_dir().join("omniplay-m3-none/login.json")), 0, playlists());
         net.push(connect_script());
-        assert_eq!(open_err(&opener), PlayError::Auth.to_string());
+        let e = opener(&key()).err().unwrap();
+        assert_eq!(e.downcast_ref::<CatalogError>(), Some(&CatalogError::NotLoggedIn("disney")));
         assert_eq!(net.left(), 0);
     }
 

@@ -18390,6 +18390,11 @@ mod tests {
         play_expired(ServiceId::Netflix);
     }
 
+    #[test]
+    fn disney_play_expired_opens_relogin() {
+        play_expired(ServiceId::Disney);
+    }
+
     /// DEF-NF-205000: a good re-login after it opens the title and asks to play it (REQ-MSV-043).
     #[test]
     fn play_expired_then_relogin_plays_the_title() {

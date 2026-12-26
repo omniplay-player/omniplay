@@ -10107,7 +10107,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && self.browsing() && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -16747,6 +16747,70 @@ mod tests {
             }
         }
 
+        /// The next video does not start while the player window is in fullscreen (the next one of a
+        /// playlist, or one picked in the browse window): the error shows in the same window, still
+        /// in fullscreen. The browse window stays as it is.
+        #[test]
+        fn a_next_video_that_does_not_start_shows_the_error_in_fullscreen() {
+            for picked in [false, true] {
+                let mut t = Two::new();
+                t.browse.fullscreen = true;
+                t.yt().show(crate::browse_youtube::Sec::Playlist("PLfake4".into()));
+                t.yt().poll();
+                t.play(0);
+                t.key(Key::F);
+                if picked {
+                    t.yt().leave();
+                    t.frame();
+                    t.yt().activate(1);
+                    t.yt().poll();
+                    t.yt().watch.as_mut().unwrap().play_now();
+                } else {
+                    playing(&mut t.app).player.view.seek(99.0);
+                }
+                for _ in 0..20 {
+                    if !t.plays() {
+                        break;
+                    }
+                    t.frame();
+                }
+                assert!(!t.plays() && t.app.popup() && t.app.pop.failed.is_none(), "the next one starts");
+                t.hold.store(false, Ordering::SeqCst);
+                poll_until_ended(&mut t.app);
+                t.frames(2);
+                assert_eq!(t.app.pop.failed.as_deref(), Some("無法播放：test opener"), "picked={picked}");
+                assert!(t.app.model.notice.is_none());
+                assert!(t.open() && t.player().fullscreen && *t.opened.borrow() == 1);
+                assert!(t.browse.fullscreen && t.browse.size == BROWSE && !t.browse.closed);
+                assert_eq!(t.yt().cur, crate::browse_youtube::Sec::Playlist("PLfake4".into()));
+                assert_eq!(t.yt().watch.as_ref().unwrap().card.video_id, "vid-091");
+                t.key(Key::Q);
+                assert!(!t.open() && t.browse.fullscreen);
+            }
+        }
+
+        /// REQ-YT-144: a card of the home page opens for the mouse during a play.
+        #[test]
+        fn a_home_card_opens_during_a_play() {
+            let mut t = Two::new();
+            t.play(0);
+            settle(&mut t.app.model, &fake(), Instant::now());
+            t.app.model.nav.youtube_on = false;
+            t.frames(2);
+            for y in (200..780).step_by(20) {
+                t.browse.events = vec![Event::PointerMoved(Pos2::new(300.0, y as f32))];
+                t.frames(2);
+                if t.app.hover.is_some() {
+                    break;
+                }
+            }
+            assert!(t.app.hover.is_some(), "no card under the mouse");
+            std::thread::sleep(home::CARD_WAIT + Duration::from_millis(50));
+            t.frames(2);
+            assert!(t.app.hover.as_ref().is_some_and(|h| h.open.is_some()));
+            assert!(t.open() && t.plays());
+        }
+
         /// REQ-YT-144 (1), (2): the browse window works during the play, and its keys are its own.
         #[test]
         fn the_browse_window_works_during_a_play() {
@@ -16845,6 +16909,7 @@ mod tests {
             t.app.model.play = Some(play_req("1", "1"));
             t.frames(2);
             assert!(!t.open() && alive.upgrade().is_none());
+            assert_eq!(t.log(), ["open service=youtube", "close via=back"]);
             t.app.cancel_start("Esc", Instant::now());
             t.app.join_pending();
         }

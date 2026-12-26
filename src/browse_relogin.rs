@@ -76,9 +76,26 @@ const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁
 /// login appletv`.
 const OWN_BROWSER_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
 
-/// The text of the expired-login bar after a failed background update (REQ-MSV-085).
+/// The text of the expired-login bar after a failed background update, or after a logout, which
+/// skips the update (REQ-MSV-085).
 pub fn expired_lines(service: ServiceId) -> [String; 2] {
-    [format!("{} 登入已失效。背景更新失敗。", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
+    // The unit tests of this crate do not look at the login directories of the user.
+    let out = !cfg!(test) && logged_out(service, &crate::browse_accounts::Dirs::current().login_file(service));
+    bar_lines(service, out)
+}
+
+fn bar_lines(service: ServiceId, logged_out: bool) -> [String; 2] {
+    let state = if logged_out { "已登出。" } else { "登入已失效。背景更新失敗。" };
+    [format!("{} {state}", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
+}
+
+/// The user logged out: the login data `file` is gone, which is why the background update is
+/// skipped (`refresh skipped: logged out`), and its lock file (`msl::lock_login_file`), which a
+/// logout leaves, is there. Netflix and Apple TV only. No file is opened.
+fn logged_out(service: ServiceId, file: &Path) -> bool {
+    let mut lock = file.as_os_str().to_owned();
+    lock.push(".lock");
+    matches!(service, ServiceId::Netflix | ServiceId::AppleTv) && !file.exists() && Path::new(&lock).exists()
 }
 
 /// The services with a background update of an expired login (REQ-MSV-084): their bar has the
@@ -271,6 +288,49 @@ mod tests {
         // REQ-ATV-004 (b).
         assert!(has_background_refresh(ServiceId::AppleTv));
         assert_eq!(expired_lines(ServiceId::AppleTv)[0], "Apple TV 登入已失效。背景更新失敗。");
+    }
+
+    /// REQ-MSV-085: line 1 of the bar of `service` with login data, then after a logout of the
+    /// user, then after a new login. Line 2 is the same each time.
+    fn bar_after_logout(service: ServiceId) -> [String; 3] {
+        let base = std::env::temp_dir().join(format!("omniplay-relogin-skip-{}-{}", service.name(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = crate::browse_accounts::Dirs::under(&base);
+        let file = dirs.login_file(service);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let line = || {
+            let [l1, l2] = bar_lines(service, logged_out(service, &file));
+            assert_eq!(l2, "要再登入一次，才能看訂閱與推薦。");
+            l1
+        };
+        assert!(!logged_out(service, &file), "never logged in");
+        std::fs::write(&file, "{}").unwrap();
+        let failed = line();
+        crate::browse_accounts::logout(&dirs, service, &|_| {}, Duration::ZERO, &|| {}).unwrap();
+        let out = line();
+        std::fs::write(&file, "{}").unwrap();
+        let again = line();
+        let _ = std::fs::remove_dir_all(&base);
+        [failed, out, again]
+    }
+
+    #[test]
+    fn logged_out_bar_netflix() {
+        let failed = "Netflix 登入已失效。背景更新失敗。";
+        assert_eq!(bar_after_logout(ServiceId::Netflix), [failed, "Netflix 已登出。", failed]);
+    }
+
+    #[test]
+    fn logged_out_bar_appletv() {
+        let failed = "Apple TV 登入已失效。背景更新失敗。";
+        assert_eq!(bar_after_logout(ServiceId::AppleTv), [failed, "Apple TV 已登出。", failed]);
+    }
+
+    /// Disney+ is not in the scope of the logged-out text.
+    #[test]
+    fn logged_out_bar_not_disney() {
+        let failed = "Disney+ 登入已失效。背景更新失敗。";
+        assert_eq!(bar_after_logout(ServiceId::Disney), [failed; 3]);
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

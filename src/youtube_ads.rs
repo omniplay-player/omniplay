@@ -144,6 +144,11 @@ pub struct Placements {
 }
 
 impl Placements {
+    /// Only items that are not a video of the player, for the log: no ad, no break, nothing unknown.
+    pub fn only_without_video(&self) -> bool {
+        !self.without_video.is_empty() && *self == Placements { without_video: self.without_video.clone(), ..Placements::default() }
+    }
+
     /// Why the break has no playable pre-roll ad: some items cannot be played (with their types),
     /// or `preroll` is empty. None when the pre-roll ads can play.
     pub fn stop_reason(&self) -> Option<String> {
@@ -1304,7 +1309,7 @@ impl SegmentProvider for GatedTrack {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::youtube_play::Error;
     use std::sync::Mutex;
@@ -1792,7 +1797,7 @@ mod tests {
     }
 
     /// The items without a video that Y-ADS-MIDROLL saw at 204500: 3 above the feed, 4 in the player.
-    fn slots_without_a_video() -> Vec<Value> {
+    pub(crate) fn slots_without_a_video() -> Vec<Value> {
         let above = slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"x": {"aboutThisAdRenderer": {}}}}));
         let controls = slot("SLOT_TYPE_IN_PLAYER", json!({"inPlayerAdLayoutRenderer": {"x": {"aboutThisAdRenderer": {}}}}));
         [vec![above; 3], vec![controls; 4]].concat()

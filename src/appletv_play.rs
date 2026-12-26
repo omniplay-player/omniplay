@@ -10,6 +10,8 @@
 //! - The assets (`Service::find_assets`, APPLETV-OBS7): from the JSON embedded in the movie page
 //!   (`page_assets`), as the web client does when it loads the page. Only when the page has none:
 //!   `uts/v3/movies/<id>` with the common parameters from the page (`page_params`).
+//! - From the browse window (`open_playable`, APPLETV-DETAIL): the assets come with the details of
+//!   the title, so no page and no catalog request here.
 //! - Those 4 cookies come from the login data and from `Set-Cookie` of the movie page and the
 //!   master playlist. They stay in the memory of this process (`PlaylistCookies`).
 //! - The engine reads the media playlists again without cookies, so their texts stay in memory
@@ -32,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-use crate::appletv_auth::{account_region, AuthError, Client, Region};
+use crate::appletv_auth::{account_region, AuthError, Client, Headers, Region};
 use crate::appletv_login::{self, Cookies};
 use crate::appletv_web::{agent, collect_objects, cookie_header, ok_body, page_params, script_json, send, service_host, shown, title_path, without_tokens, HeaderList, Shown, MAX_REDIRECTS, WEB};
 use crate::cdm::{self, Cdm};
@@ -114,7 +116,7 @@ struct Assets {
 }
 
 /// The entries of `playables` with a playlist, with their ids. It is a list or an object by id.
-fn playables(v: Option<&Value>) -> Vec<(&str, &Value)> {
+pub(crate) fn playables(v: Option<&Value>) -> Vec<(&str, &Value)> {
     let all: Vec<(&str, &Value)> = match v {
         Some(Value::Array(a)) => a.iter().map(|p| (p.get("id").and_then(Value::as_str).unwrap_or(""), p)).collect(),
         Some(Value::Object(o)) => o.iter().map(|(k, p)| (k.as_str(), p)).collect(),
@@ -124,7 +126,7 @@ fn playables(v: Option<&Value>) -> Vec<(&str, &Value)> {
 }
 
 /// The playable of the subscription channel, else the first one.
-fn choose<'a>(list: &[(&str, &'a Value)]) -> Option<&'a Value> {
+pub(crate) fn choose<'a>(list: &[(&str, &'a Value)]) -> Option<&'a Value> {
     list.iter().find(|(id, _)| id.starts_with(CHANNEL)).or(list.first()).map(|(_, p)| *p)
 }
 
@@ -357,20 +359,12 @@ impl Service {
 
     /// The engine source of `m`. `dir`: the login data. `refresh`: the background login update.
     fn open(&self, client: &Client, dir: &Path, m: &Movie, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
-        let Some(c) = appletv_login::load(dir) else {
-            eprintln!("{}", appletv_login::NOT_LOGGED_IN);
-            return Err(shown(NOT_LOGGED_IN));
-        };
-        let region = account_region(client, &c.user_token(), refresh)?;
-        eprintln!("[appletv] region={}", region.storefront);
-        // The update writes new login data.
-        let c = appletv_login::load(dir).unwrap_or(c);
-        let headers = client.headers(&c.user_token())?;
+        let (c, region, headers) = login(client, dir, refresh)?;
         let general = without_tokens(headers.media());
 
         let plain = agent(Duration::from_secs(20)).build();
         let cookie = ("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES));
-        let mut web = general.clone();
+        let mut web = general;
         web.push(cookie.clone());
         let mut cookies = PlaylistCookies::from_login(&c);
         let html = self.page(&plain, m, &region, &web, &mut cookies)?;
@@ -379,17 +373,22 @@ impl Service {
         api.push(cookie);
         let (a, from) = self.find_assets(&plain, m, &html, &api)?;
         eprintln!("[appletv] assets from={from}");
+        self.source(&m.id, &a, &region, &headers, cookies)
+    }
 
-        let master_url = with_region(a.hls.clone(), &region)?;
-        let answer = send(&plain, &master_url, &headers.media(), None)?;
+    /// The engine source of title `id` with its assets: the master playlist, the tracks and the
+    /// license provider.
+    fn source(&self, id: &str, a: &Assets, region: &Region, headers: &Headers, mut cookies: PlaylistCookies) -> Result<Source> {
+        let master_url = with_region(a.hls.clone(), region)?;
+        let answer = send(&agent(Duration::from_secs(20)).build(), &master_url, &headers.media(), None)?;
         cookies.take(&master_url, &answer.set_cookie);
         eprintln!("[appletv] playlist cookies have={}/{}", cookies.count(), PLAYLIST_COOKIES.len());
         let text = ok_body(answer, "master playlist")?;
         let master = hls::parse_master(&String::from_utf8_lossy(&text), master_url.as_str())?;
-        let (title, kept) = self.tracks(master, general, cookies)?;
-        let license = AppleLicense::new(&a, headers.license(), &title.keys, title.audio_key, kept);
+        let (title, kept) = self.tracks(master, without_tokens(headers.media()), cookies)?;
+        let license = AppleLicense::new(a, headers.license(), &title.keys, title.audio_key, kept);
         Ok(Source {
-            name: m.id.clone(),
+            name: id.to_string(),
             video: Track { url: title.video, sidx: None },
             video_alternates: Vec::new(),
             audio: title.audio,
@@ -422,6 +421,42 @@ impl Service {
         let kept = hls::keep_texts(o.texts.clone());
         Ok((Tracks::new(&o)?, kept))
     }
+}
+
+/// The login data in `dir`, the region of the account and the headers.
+fn login(client: &Client, dir: &Path, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<(Cookies, Region, Headers)> {
+    let Some(c) = appletv_login::load(dir) else {
+        eprintln!("{}", appletv_login::NOT_LOGGED_IN);
+        return Err(shown(NOT_LOGGED_IN));
+    };
+    let region = account_region(client, &c.user_token(), refresh)?;
+    eprintln!("[appletv] region={}", region.storefront);
+    // The update writes new login data.
+    let c = appletv_login::load(dir).unwrap_or(c);
+    let headers = client.headers(&c.user_token())?;
+    Ok((c, region, headers))
+}
+
+/// A movie or an episode of the browse window, with what its details gave.
+pub(crate) struct Playable<'a> {
+    pub(crate) id: &'a str,
+    /// Its entry of `playables` (`choose`).
+    pub(crate) entry: &'a Value,
+    /// The `Set-Cookie` lines of the pages read before, for the media playlists.
+    pub(crate) set_cookie: &'a [(Url, Vec<String>)],
+}
+
+/// Open `p` for playback. `allowed`: the hosts that can get tokens and cookies (`service_host`).
+/// The error text is for the user, or it is an `AuthError`.
+pub(crate) fn open_playable(client: &Client, dir: &Path, p: &Playable, allowed: fn(&Url) -> bool, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
+    let s = Service { web: Url::parse(WEB).expect("web address"), allowed };
+    let mut run = || {
+        let (c, region, headers) = login(client, dir, refresh)?;
+        let mut cookies = PlaylistCookies::from_login(&c);
+        p.set_cookie.iter().for_each(|(url, lines)| cookies.take(url, lines));
+        s.source(p.id, &assets(p.entry, allowed)?, &region, &headers, cookies)
+    };
+    run().map_err(|e| for_user(e, GENERAL))
 }
 
 /// Open `m` for playback. The error text is for the user.

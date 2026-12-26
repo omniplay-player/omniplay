@@ -511,6 +511,27 @@ fn track_choice() {
 }
 const B: &str = "https://example.invalid/m.m3u8";
 
+/// REQ-ATV-041: the entry point of the browse window: the playlist of the entry, no page and no
+/// catalog request; the cookies of the pages read before.
+#[test]
+fn playable_of_the_catalog() {
+    let d = login("playable", &["geo"]);
+    let s = Fake::default().serve();
+    let v = movie(&s.base, Some("TW"));
+    let list = playables(v.pointer("/data/playables"));
+    let set_cookie = [(Url::parse(&s.base).unwrap(), vec!["vrep=from-page; Path=/".to_string()])];
+    let p = Playable { id: "umc.cmc.2ep", entry: choose(&list).unwrap(), set_cookie: &set_cookie };
+    let client = Client::for_test(&s.base, now);
+    let source = open_playable(&client, &d.0, &p, |u| u.host_str() == Some("127.0.0.1"), &mut || bail!("no update")).unwrap();
+    assert_eq!((source.name.as_str(), source.pssh.clone()), ("umc.cmc.2ep", pssh(3)));
+    assert!(s.requests("/movie").is_empty() && s.requests("/api/uts/").is_empty() && s.requests("/fps").is_empty());
+    let master = &s.requests("/hls/")[0];
+    assert!(master.path().starts_with("/hls/playlist.m3u8?") && master.header("cookie").is_none());
+    assert_eq!(s.requests("/sub/")[0].header("cookie"), Some("geo=login-geo; vrep=from-page"));
+    // Hosts of others get nothing.
+    assert_eq!(err(open_playable(&client, &d.0, &p, service_host, &mut || bail!("no update"))), GENERAL);
+}
+
 /// REQ-ATV-010 (3), 011 (a): no region or another region ends the open.
 #[test]
 fn region_errors() {

@@ -44,18 +44,77 @@ fn home(who: &str) -> String {
     .to_string()
 }
 
+/// A `playables` entry with the playlist `<hls>/<file>`.
+fn entry(hls: &str, file: &str) -> Value {
+    json!({"assets": {
+        "hlsUrl": format!("{hls}/{file}?id=SECRETQUERY&cc=TW"),
+        "wideVineCertificateUrl": format!("{hls}/cert"),
+        "fpsKeyServerUrl": format!("{hls}/fps"),
+        "fpsKeyServerQueryParameters": {"adamId": "1", "svcId": "2", "isExternal": true},
+    }})
+}
+
+/// `entry` that names title `id`.
+fn entry_of(hls: &str, file: &str, id: &str) -> Value {
+    let mut e = entry(hls, file);
+    e["canonicalId"] = json!(id);
+    e
+}
+
+/// Movie `umc.cmc.3`. The first entries are of another channel and of another title.
+fn movie_answer(hls: &str, who: &str) -> String {
+    json!({"data": {
+        "content": {"id": "umc.cmc.3", "type": "Movie", "title": format!("{who} three"), "description": "About three", "releaseDate": 1_577_836_800_000u64, "duration": 5400,
+            "rating": {"displayName": "12+"}, "genres": [{"name": "Drama"}]},
+        "playables": {"a.other:1": entry(hls, "wrong-channel.m3u8"), "tvs.sbd.4000:A:1": entry_of(hls, "wrong-title.m3u8", "umc.cmc.9"), "tvs.sbd.4000:X:1": entry(hls, "movie.m3u8")},
+    }})
+    .to_string()
+}
+
+/// Show `umc.cmc.1`: season 1 with 2 episodes, season 2 with 1, season 3 not in the list.
+fn episodes_answer(hls: &str) -> String {
+    let ep = |id: &str, s: u32, n: u32, more: Value| {
+        let mut e = json!({"id": id, "type": "Episode", "title": format!("Name {s}.{n}"), "seasonNumber": s, "episodeNumber": n, "duration": 60 * n, "showId": "umc.cmc.1"});
+        e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        e
+    };
+    json!({"data": {
+        "seasonSummaries": [{"seasonNumber": 1, "title": "Part One", "episodeCount": 2}, {"seasonNumber": 2, "episodeCount": 1}, {"seasonNumber": 3, "episodeCount": 4}],
+        "episodes": [
+            ep("umc.cmc.11", 1, 1, json!({"playables": ["tvs.sbd.4000:E:11"]})),
+            ep("umc.cmc.12", 1, 2, json!({"description": "About 1.2"})),
+            ep("umc.cmc.21", 2, 1, json!({})),
+        ],
+        "playables": {
+            "tvs.sbd.4000:E:11": entry(hls, "e11.m3u8"),
+            "tvs.sbd.4000:E:12": entry_of(hls, "e12.m3u8", "umc.cmc.12"),
+            "tvs.sbd.4000:E:99": entry_of(hls, "e99.m3u8", "umc.cmc.99"),
+        },
+    }})
+    .to_string()
+}
+
 /// The service: regions `tw` and `jp`, `/` gives `us`. A request with the user token gets the
 /// home of the account, another one that of a guest. `account`: the `me/account` answer.
 fn serve(account: impl Fn(&str) -> (u16, String) + Send + Sync + 'static) -> Server {
+    serve_with("http://127.0.0.1:1".into(), account)
+}
+
+/// `serve` with the playlists on the server `hls`.
+fn serve_with(hls: String, account: impl Fn(&str) -> (u16, String) + Send + Sync + 'static) -> Server {
+    let who = |head: &str| if header(head, "media-user-token").is_some() { "account" } else { "guest" };
     Server::new(move |path, head| match path.split('?').next().unwrap() {
+        "/api/uts/v3/movies/umc.cmc.3" => (200, movie_answer(&hls, who(head))),
+        "/api/uts/v3/shows/umc.cmc.1" => (200, json!({"data": {"content": {"id": "umc.cmc.1", "title": format!("{} one", who(head))}}}).to_string()),
+        "/api/uts/v3/shows/umc.cmc.1/episodes" => (200, episodes_answer(&hls)),
         // The token search reads `/` too (`appletv_auth`), so this page has both.
         "/" => (200, format!("{PAGE}{}", page("143441"))),
         "/assets/a.js" => (200, "let a=1;".into()),
         "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
         "/v1/me/account" => account(head),
-        "/tw" => (200, page("143470")),
+        "/tw" => (200, page("143470") + r#"<a href="/tw/movie/a/umc.cmc.3?x=1&amp;ctx_agid=123456a7">"#),
         "/jp" => (200, page("143462")),
-        HOME => (200, home(if header(head, "media-user-token").is_some() { "account" } else { "guest" })),
+        HOME => (200, home(who(head))),
         _ => (404, String::new()),
     })
 }
@@ -114,7 +173,6 @@ fn home_is_the_answer_of_the_service() {
     let n = s.seen.lock().unwrap().len();
     let RowOutcome::Page(p) = c.row_op(&h.rows[0], 1, 20, 20).unwrap() else { panic!() };
     assert_eq!((p.items.len(), p.next), (1, None));
-    assert_eq!(c.details("umc.cmc.2").unwrap().title, "account two");
     assert_eq!(s.seen.lock().unwrap().len(), n);
 }
 
@@ -173,6 +231,143 @@ fn unknown_answers_are_errors() {
     assert_eq!(poster(&json!({"x": {}})), None);
 }
 
+// ---------------------------------------------------------------- details and playback
+
+/// REQ-ATV-041 (1): the seasons, the episodes and their names are those of the answer.
+#[test]
+fn show_seasons_and_episodes() {
+    let (s, d) = (serve(|_| account_tw()), dir("show"));
+    login(&d.0, USER);
+    let c = catalog(&s, &d.0, no_refresh());
+    c.home(20, 20).unwrap();
+    let x = c.details("umc.cmc.1").unwrap();
+    assert_eq!((x.kind, x.title.as_str()), (Kind::Show, "account one"));
+    // Without a picture in the answer: the one of the card.
+    assert!(x.backdrop.unwrap().url.contains("umc.cmc.1"));
+    let seasons = c.seasons("umc.cmc.1").unwrap();
+    assert_eq!(seasons.iter().map(|s| (s.number, s.short_name.as_str(), s.episode_count)).collect::<Vec<_>>(), [(1, "Part One", 2), (2, "", 1), (3, "", 4)]);
+    let eps = |i: usize| c.episodes(&seasons[i].id, 0).map(|p| p.items.iter().map(|e| (e.id.clone(), e.number, e.title.clone(), e.runtime_s)).collect::<Vec<_>>());
+    let ep = |id: &str, n: u32, t: &str| (id.to_string(), n, t.to_string(), Some(60 * n));
+    assert_eq!(eps(0).unwrap(), [ep("umc.cmc.11", 1, "Name 1.1"), ep("umc.cmc.12", 2, "Name 1.2")]);
+    assert_eq!(eps(1).unwrap(), [ep("umc.cmc.21", 1, "Name 2.1")]);
+    assert!(eps(2).is_err());
+    // 1 request for all seasons, with the parameters of the home page.
+    let q = s.requests("/shows/umc.cmc.1/episodes");
+    assert_eq!(q.len(), 1);
+    for n in PARAMS.iter().map(|n| format!("{n}=")).chain(["includeSeasonSummary=true".into()]) {
+        assert!(q[0].lines().next().unwrap().contains(&n), "{n}");
+    }
+    assert_eq!((header(&q[0], "media-user-token"), s.requests("GET /tw ").len()), (Some(USER), 1));
+    // After a reload the season is read again.
+    c.reload();
+    assert_eq!(eps(1).unwrap().len(), 1);
+    assert_eq!(s.requests("/shows/umc.cmc.1/episodes").len(), 2);
+}
+
+/// REQ-ATV-041 (2), (3): the details of a movie; its playback asks for the `hlsUrl` of the answer.
+#[test]
+fn movie_details_and_play() {
+    let hls = Server::new(|_, _| (404, String::new()));
+    let (s, d) = (serve_with(hls.base.clone(), |_| account_tw()), dir("movie"));
+    login(&d.0, USER);
+    let mut c = catalog(&s, &d.0, no_refresh());
+    c.allowed = |u| u.host_str() == Some("127.0.0.1");
+    c.home(20, 20).unwrap();
+    let x = c.details("umc.cmc.3").unwrap();
+    assert_eq!((x.kind, x.title.as_str(), x.synopsis.as_str()), (Kind::Movie, "account three", "About three"));
+    assert_eq!((x.year, x.runtime_s, x.maturity.as_deref(), &x.extra.genres[..]), (Some(2020), Some(5400), Some("12+"), &["Drama".to_string()][..]));
+    let q = s.requests("/movies/umc.cmc.3");
+    assert!(q[0].lines().next().unwrap().contains("&ctx_agid=123456a7"));
+    assert!(c.open_title("umc.cmc.3").is_err(), "the playlist is HTTP 404");
+    assert_eq!(hls.requests("GET").len(), 1);
+    assert_eq!(hls.requests("/movie.m3u8?id=SECRETQUERY&cc=TW").len(), 1);
+    // Play used what the details page has.
+    assert_eq!(s.requests("/movies/umc.cmc.3").len(), 1);
+}
+
+/// REQ-ATV-041 (4): an episode plays the `hlsUrl` of its own entry, never that of another one.
+#[test]
+fn episode_play() {
+    let hls = Server::new(|_, _| (404, String::new()));
+    let (s, d) = (serve_with(hls.base.clone(), |_| account_tw()), dir("episode"));
+    login(&d.0, USER);
+    let mut c = catalog(&s, &d.0, no_refresh());
+    c.allowed = |u| u.host_str() == Some("127.0.0.1");
+    c.home(20, 20).unwrap();
+    c.seasons("umc.cmc.1").unwrap();
+    for (id, file) in [("umc.cmc.11", "/e11.m3u8?"), ("umc.cmc.12", "/e12.m3u8?")] {
+        assert!(c.open_title(id).is_err());
+        let last = hls.seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains(file), "{id}");
+    }
+    assert_eq!(s.requests("/episodes").len(), 1);
+    assert_eq!(c.open_title("umc.cmc.21").err().unwrap().to_string(), "這部影片沒有可以播放的內容");
+    assert_eq!(hls.requests("GET").len(), 2);
+    // The answers were dropped while the page was open: read again.
+    c.reload();
+    assert!(c.open_title("umc.cmc.12").is_err());
+    assert_eq!(hls.requests("/e12.m3u8").len(), 2);
+}
+
+/// Without a login, or with an expired one, a play says so (the re-login screen), before any
+/// playlist request.
+#[test]
+fn play_needs_a_login() {
+    let hls = Server::new(|_, _| (404, String::new()));
+    let ok = Arc::new(AtomicBool::new(true));
+    let good = ok.clone();
+    let (s, d) = (serve_with(hls.base.clone(), move |_| if good.load(Ordering::SeqCst) { account_tw() } else { (401, String::new()) }), dir("playlogin"));
+    let mut c = catalog(&s, &d.0, Box::new(|| anyhow::bail!("no update")));
+    c.allowed = |u| u.host_str() == Some("127.0.0.1");
+    let expired = |c: &AppleCatalog| assert_eq!(c.open_title("umc.cmc.3").err().unwrap().downcast_ref(), Some(&CatalogError::NotLoggedIn("appletv")));
+    set_region(&d.0, "tw");
+    c.home(20, 20).unwrap();
+    expired(&c);
+    login(&d.0, USER);
+    c.home(20, 20).unwrap();
+    c.details("umc.cmc.3").unwrap();
+    ok.store(false, Ordering::SeqCst);
+    expired(&c);
+    assert!(hls.seen.lock().unwrap().is_empty());
+}
+
+/// HTTP 401 of a title request: `me/account` says whether the login expired.
+#[test]
+fn title_request_401() {
+    let d = dir("title401");
+    login(&d.0, USER);
+    let s = Server::new(|path, head| match path.split('?').next().unwrap() {
+        "/" => (200, PAGE.into()),
+        "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
+        "/v1/me/account" if header(head, "media-user-token") == Some(FRESH) => account_tw(),
+        "/v1/me/account" => (401, String::new()),
+        "/api/uts/v3/movies/umc.cmc.3" if header(head, "media-user-token") == Some(FRESH) => (200, movie_answer("http://127.0.0.1:1", "fresh")),
+        _ => (401, String::new()),
+    });
+    let ready = |refresh: Refresh| {
+        let c = catalog(&s, &d.0, refresh);
+        let mut st = c.current();
+        st.session = Some(Arc::new(Session { params: Vec::new(), ctx_agid: HashMap::new(), set_cookie: Vec::new() }));
+        st.kinds.insert("umc.cmc.3".into(), Kind::Movie);
+        drop(st);
+        c
+    };
+    assert_eq!(ready(Box::new(|| anyhow::bail!("no update"))).details("umc.cmc.3"), Err(CatalogError::NotLoggedIn("appletv")));
+    let at = d.0.clone();
+    let c = ready(Box::new(move || {
+        login(&at, FRESH);
+        Ok(Secret::new(FRESH))
+    }));
+    assert_eq!(c.details("umc.cmc.3").unwrap().title, "fresh three");
+}
+
+#[test]
+fn dates_and_links() {
+    assert_eq!((year(&json!(0)), year(&json!("2024-05-01")), year(&json!("x")), year(&json!(null))), (Some(1970), Some(2024), None, None));
+    let m = ctx_agids(r#""/a/umc.cmc.1a?ctx_agid=11" /b/umc.cmc.2b" x?ctx_agid=22 umc.cmc.3c?ctx_agid=&y=1"#);
+    assert_eq!(m, HashMap::from([("umc.cmc.1a".to_string(), "11".to_string())]));
+}
+
 // ---------------------------------------------------------------- without a login
 
 /// REQ-ATV-011 (c): the pasted URL, then the set region, then the service's own page.
@@ -214,9 +409,10 @@ fn login_drops_the_guest_home() {
     set_region(&d.0, "jp");
     let c = catalog(&s, &d.0, no_refresh());
     let guest = c.home(20, 20).unwrap();
-    assert!(c.details("umc.cmc.1").is_ok());
+    assert_eq!(c.details("umc.cmc.1").unwrap().title, "guest one");
     login(&d.0, USER);
-    assert!(c.details("umc.cmc.1").is_err());
+    // A page that was open is read again, with the login.
+    assert_eq!(c.details("umc.cmc.1").unwrap().title, "account one");
     assert_eq!(c.row_op(&guest.rows[0], 0, 20, 20), Err(CatalogError::StaleRow));
     let h = c.home(20, 20).unwrap();
     assert!(h.rows.iter().flat_map(|r| &r.items).all(|t| t.title.starts_with("account ")));
@@ -224,7 +420,8 @@ fn login_drops_the_guest_home() {
     assert!(s.requests(HOME)[1].contains("sf=143470"), "the region of the account");
     // The re-login screen does the same with `reload`.
     c.reload();
-    assert!(c.details("umc.cmc.1").is_err());
+    assert_eq!(c.row_op(&h.rows[0], 0, 20, 20), Err(CatalogError::StaleRow));
+    assert!(c.lock().playables.is_empty() && c.lock().session.is_none());
 }
 
 /// REQ-ATV-011 (d): a login while the guest home loads: the answer is that of the account.
@@ -309,10 +506,18 @@ fn update_then_home() {
     login(&d.0, USER);
     let s = serve(|head| if header(head, "media-user-token") == Some(FRESH) { account_tw() } else { (401, String::new()) });
     let at = d.0.clone();
+    // As `appletv_login::save`.
     let c = catalog(&s, &d.0, Box::new(move || {
-        login(&at, FRESH);
+        std::fs::write(at.join("tmp"), json!({"media-user-token": FRESH}).to_string()).unwrap();
+        crate::disney_auth::rename_own(&at.join("tmp"), &at.join("cookies.json")).unwrap();
         Ok(Secret::new(FRESH))
     }));
+    let old = std::time::SystemTime::now() - Duration::from_secs(100);
+    std::fs::OpenOptions::new().write(true).open(c.login_file()).unwrap().set_modified(old).unwrap();
+    let mut watch = crate::browse_profile::LoginWatch::new([(ATV, c.login_file())]);
     assert_eq!(c.home(20, 20).unwrap().rows.len(), 3);
+    // APPLETV-DETAIL: the window does not take the update for a new login: no second home.
+    assert!(watch.poll().is_empty());
+    assert_eq!(s.requests(HOME).len(), 1);
     assert_eq!(header(&s.requests(HOME)[0], "media-user-token"), Some(FRESH));
 }

@@ -4915,7 +4915,21 @@ impl Model {
     /// the generation of the page over it).
     pub(crate) fn details_resume(&mut self, now: Instant) {
         self.out.retain(|(j, _)| !matches!(j.slot(), Slot::Details | Slot::Episodes));
-        let Some(mut d) = self.details_prev.pop() else { return };
+        let Some(d) = self.details_prev.pop() else { return };
+        let (id, card) = (d.key.id.clone(), d.card_focus);
+        self.details = Some(d);
+        self.log(now, format!("page=details resume id={id}"));
+        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
+        if let Some((c, i)) = card {
+            self.log(now, format!("details focus={} index={i}", c.name()));
+        }
+        self.resend_loading();
+    }
+
+    /// Ask again for each part of the details page that is still loading: its reply was dropped
+    /// by a new generation.
+    fn resend_loading(&mut self) {
+        let Some(d) = self.details.as_mut() else { return };
         let k = d.key.clone();
         let (details, seasons, episodes) = (d.load == Load::Loading, d.seasons_load == Some(Load::Loading), d.ep_load == Some(Load::Loading));
         let season = d.seasons.get(d.season).map(|s| key(d.key.service, &s.id));
@@ -4923,13 +4937,6 @@ impl Model {
             d.episodes.clear();
         }
         let similars = d.similar.resume();
-        let card = d.card_focus;
-        self.details = Some(d);
-        self.log(now, format!("page=details resume id={}", k.id));
-        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
-        if let Some((c, i)) = card {
-            self.log(now, format!("details focus={} index={i}", c.name()));
-        }
         if details {
             self.send(Job::Details(k.clone()), false);
         }
@@ -8725,6 +8732,15 @@ impl App {
         }
         self.model.card_open = self.hover.as_ref().filter(|h| h.open.is_some()).map(|h| key(h.service, &h.item.id));
         let mut again = self.model.take_reprofile();
+        // No profiles, and the home of the new login is there already (`Model::relogin_done`):
+        // loading it again would also drop the replies of the details page read again.
+        again.retain(|s| {
+            let done = *s == ServiceId::AppleTv;
+            if done {
+                self.login_watch.rebase(*s);
+            }
+            !done
+        });
         for s in self.login_watch.poll() {
             // The re-login screen has its own check (`relogin_screen`).
             if self.model.relogin.as_ref().is_some_and(|r| r.service == s) {
@@ -8741,6 +8757,9 @@ impl App {
             } else if s == ServiceId::AppleTv {
                 // No profiles: the rows of the login before go now (REQ-ATV-011 (d)).
                 self.model.profile_changed(s, now);
+                if self.model.details.as_ref().is_some_and(|d| d.key.service == s) {
+                    self.model.resend_loading();
+                }
             }
         }
         self.profiles.tick(now);
@@ -15816,6 +15835,72 @@ mod tests {
         app.sync_profiles(t);
         assert!(app.model.home.rows.is_empty());
         assert!(matches!(app.model.out[..], [(Job::Home(ServiceId::AppleTv), _)]), "{:?}", app.model.out);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app with Apple TV only: a fake catalog whose details say "not logged in" `expired` times.
+    fn atv_app(expired: u32, t: Instant) -> (App, Sources, mpsc::Sender<()>) {
+        let (mut app, tx) = start_app();
+        let src = OnceExpiring::new(disney_fake(), "appletv", &[("details", expired)]);
+        let srcs = Sources::from([(ServiceId::AppleTv, Arc::new(src) as Arc<dyn Source>)]);
+        app.model = Model::new(&[ServiceId::AppleTv], t);
+        settle_all(&mut app.model, &srcs, t);
+        (app, srcs, tx)
+    }
+
+    fn details_ready(m: &Model) -> bool {
+        let d = m.details.as_ref().unwrap();
+        (&d.load, &d.seasons_load, &d.ep_load) == (&Load::Ready, &Some(Load::Ready), &Some(Load::Ready))
+    }
+
+    /// APPLETV-DETAIL: after a re-login the details page ends loading, and the home loads once:
+    /// for a page that was open, and for a title opened right after the check.
+    #[test]
+    fn appletv_relogin_then_details() {
+        let t = Instant::now();
+        for open_after in [false, true] {
+            let (mut app, srcs, _tx) = atv_app(u32::from(!open_after), t);
+            let (row, col, _) = show_of(&app.model, ServiceId::AppleTv);
+            if open_after {
+                app.model.open_relogin(ServiceId::AppleTv, None, t);
+            } else {
+                app.model.click_home(row, col, t);
+                settle_all(&mut app.model, &srcs, t);
+                assert_eq!(app.model.relogin.as_ref().unwrap().from, ReloginFrom::Details);
+            }
+            app.model.relogin_check("button", t);
+            let (job, pgen) = app.model.out.pop().unwrap();
+            assert_eq!(job, Job::Relogin(ServiceId::AppleTv));
+            let reply = Reply::Home(srcs[&ServiceId::AppleTv].home(HOME_ROWS, PER_ROW));
+            app.model.apply(Done { job, pgen, reply }, t);
+            assert!(app.model.relogin.is_none());
+            if open_after {
+                app.model.click_home(row, col, t);
+            }
+            // The frame after the check, before any reply of the details page.
+            app.sync_profiles(t);
+            assert!(!app.model.out.iter().any(|(j, _)| matches!(j, Job::Home(_))), "the home is there already");
+            settle_all(&mut app.model, &srcs, t);
+            assert!(details_ready(&app.model), "open_after={open_after} {:?}", app.model.logs);
+        }
+    }
+
+    /// APPLETV-DETAIL: the login file is replaced while the details page loads: the dropped
+    /// replies are asked for again.
+    #[test]
+    fn appletv_login_replaced_while_details_load() {
+        let t = Instant::now();
+        let (mut app, srcs, _tx) = atv_app(0, t);
+        let dir = m5_dir("atv-details");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        app.login_watch = profile::LoginWatch::new([(ServiceId::AppleTv, file.clone())]);
+        let (row, col, _) = show_of(&app.model, ServiceId::AppleTv);
+        app.model.click_home(row, col, t);
+        std::fs::write(&file, "fake").unwrap();
+        app.sync_profiles(t);
+        settle_all(&mut app.model, &srcs, t);
+        assert!(details_ready(&app.model), "{:?}", app.model.logs);
         let _ = std::fs::remove_dir_all(dir);
     }
 

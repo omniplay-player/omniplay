@@ -86,12 +86,13 @@ pub fn load(dir: &Path) -> Option<Cookies> {
     Cookies::from_pairs(m.iter().map(|(n, v)| (n.as_str(), v.as_str())))
 }
 
+/// `rename_own`: the browse window does not take a background update for a new login.
 fn save(dir: &Path, c: &Cookies) -> Result<()> {
     crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).context("create the Apple TV login directory")?;
     crate::fsperm::set(dir, 0o700)?;
     let tmp = dir.join(format!(".{FILE}.tmp"));
     let _ = std::fs::remove_file(&tmp);
-    let r = write_tmp(&tmp, c).and_then(|()| std::fs::rename(&tmp, dir.join(FILE)).context("write the Apple TV login data"));
+    let r = write_tmp(&tmp, c).and_then(|()| crate::disney_auth::rename_own(&tmp, &dir.join(FILE)).context("write the Apple TV login data"));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -286,6 +287,27 @@ mod tests {
 
     fn cleanup(d: &Path) {
         std::fs::remove_dir_all(d.parent().and_then(Path::parent).unwrap()).unwrap();
+    }
+
+    /// APPLETV-DETAIL: the own write is no replaced login; the one of another program is.
+    #[test]
+    fn save_is_an_own_write() {
+        let (d, external) = (tmpdir("ownwrite"), crate::disney_auth::external_change);
+        let file = d.join(FILE);
+        let cookies = |v: &str| Cookies::from_pairs([(LOGIN_COOKIE, v)].into_iter()).unwrap();
+        save(&d, &cookies("one")).unwrap();
+        let set = |f: &Path, secs| std::fs::OpenOptions::new().write(true).open(f).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        set(&file, 100);
+        let (old, _) = external(&file, None);
+        save(&d, &cookies("two")).unwrap();
+        let (own, changed) = external(&file, old);
+        assert!(own != old && !changed);
+        let other = d.join("other");
+        std::fs::write(&other, "{}").unwrap();
+        set(&other, 50);
+        std::fs::rename(&other, &file).unwrap();
+        assert!(external(&file, own).1);
+        cleanup(&d);
     }
 
     #[derive(Clone, Default)]

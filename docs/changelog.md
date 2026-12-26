@@ -2,6 +2,48 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.23.0
+
+YouTube 的片頭廣告可以播放了。廣告播完後，正片接著播。
+
+### 廣告
+
+- 片頭廣告照原樣播放（Y-ADS-PLAY-2B）。廣告播完後，正片接著播。不用設定環境變數，`OMNIPLAY_YT_ADS` 已拿掉。
+- 廣告播放時，控制列顯示廣告標示。跳轉與選單的按鈕停用。服務給的時間到了以後，可略過的廣告顯示略過按鈕。
+- 只有預測、沒有實際廣告的影片，直接播正片（Y-ADS-BREAKS、Y-ADS-BREAK-PARAMS）。之前這種影片有時回 HTTP 500，播放停止。
+- 廣告的影片格式由播放器選（Y-ADS-AD-FORMAT）。之前有時收到 VP9 格式，顯示「格式不支援」。
+- 廣告的串流用 `player` 回應裡的廣告資料，不另外送請求（Y-ADS-SLOT-CONFIG）。
+- 片中的廣告位置照網頁的方式詢問，片頭不再詢問（Y-ADS-BREAK-PARAMS）。服務重取 `player` 後，新的片中位置也會詢問（TD-ADS-BREAK-KEYS）。詢問失敗時再試 1 次，再失敗就停止。
+
+### Windows
+
+- Netflix 的字幕清單接到播放畫面（X1-WIN-NF-SUBS-UI）。之前播放畫面沒有字幕可選。
+
+### 文件
+
+- `docs/usage.md`：`login netflix` 改成專用瀏覽器視窗的說明。Linux 的貼上 cookie 移到「`--paste`，只有 Linux」小段（DOC-USAGE-NF-LOGIN）。Windows 不支援 `--paste`（DOC-USAGE-WIN-LOGIN）。
+
+### 開發工具
+
+- SABR 請求與回應的結構 log，只記欄位、長度與雜湊前 8 碼，不記值（TD-SABR-REQ-LOG）。
+- 看門狗也看 x1 的佇列（TD-PATROL-X1）。
+- `tools/nflease.py` 的票也能發給 x1，1 次只有 1 張票（TD-NFLEASE-X1）。
+
+### 已知問題
+
+- 有實際片中廣告的影片，播到片中位置前停止，顯示「這部影片有片中廣告，播放器還不支援」（Y-ADS-MIDROLL）。
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Y-ADS-PLAY-2B 的選片畫面控制列（qa 合併後第 3 項）。
+- Windows 的 X1-WIN-NF-SUBS-UI 實機驗收（驗收 3）。
+- 出版後 qa 照 `docs/workflow/release.md` 的「出版驗收」驗 2 個 tar.gz：Arch 版在本機實播，Ubuntu 版在容器檢查。
+
 ## v0.22.0
 
 YouTube 的瀏覽與播放更接近網頁版：首頁有分類標籤列，播放器開在一般視窗，快捷鍵和網頁版相同。選片視窗不用系統標題列，捲動有慣性。

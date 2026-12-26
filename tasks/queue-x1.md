@@ -1,8 +1,6 @@
-# x1 佇列（決定 235：home 暫停期間的 Windows 線）
+# x1 佇列（決定 235 結束，決定 255）
 
-pm 維護排序。由 `tasks/queue-home.md` 併入（2026-12-26，lead 決定 235，使用者要求）。win-lead 在 x1 做完 1 項就接下一項，名額 4 個（照 home 線）。home 恢復後，lead 再決定要不要分回。
-
-「主要檔案」欄（決定 195，autoflow 第 9 節第 6 點）：本機線與 x1 線並行。需要 Linux（CDM、Wayland、PipeWire、Linux 播放、Linux 帳號實測）的任務排本機線，其他排 x1 線。同一個檔案不給 2 條線同時改：另一條線在改的檔案，排在後面或從它的分支開工（決定 186）。已結束的列寫 `—`。
+2026-12-27 home 恢復（lead 決定 255）。x1 回到「暫停不用」（autoflow 第 9 節補充 2），不再派新的工作。其他項目已分回 `tasks/queue-home.md`。下面 2 項是 x1 上進行中的任務，做完這個任務就停，之後搬回 `tasks/queue-home.md`。x1 的 win-lead（`w7:p1`）做完手上的任務後，由 coordinator 關 tab。
 
 ## 建置上限（決定 235，比照決定 217）
 
@@ -26,40 +24,9 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | Merged（5f96b8bb，PR #944）。驗收 3 由 x1 的 win-lead 在合併後做，照決定 236 的順序：等 #945 TD-NFLEASE-X1 合併，再等使用者在 x1 登入。失敗時 pm 判 Redo，另開修正任務，不 revert | #876 | 驗收 3：#945 合併、使用者在 x1 登入 |
 | 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | In Progress（x1 swe-455，win-lead 派，決定 235）：從 origin/main 開工，先查根因。第 34 列同檔，排在後面 | #877 | — |
 | 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`、`src/bin/omniplay/commands/login.rs` | In Progress（x1 swe-456，win-lead 派）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用。lead「(a) 補充」併入 PR #947 作者的 3 項（只在 Windows）：逾時訊息拿掉 `--paste` 的半句；找不到或開不了 Edge 時不改用 `login_paste`，印「找不到 Microsoft Edge，無法開啟登入視窗」、結束碼不是 0；`login --help` 不列 `--paste`（Linux 照舊）。需 lead：PR 開出時 lead 寫審查重點 | #942 | — |
-| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |
-| 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
-| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235）。lead 決定 237：`--paste` 不適用（Windows 用專用瀏覽器登入），登入後讀目錄照 win-lead 清單第 3 步驗；第 4 步後 qa 在 Linux 播 1 部 Disney+ 確認名額（其間 Disney+ 租約不發給別人）；第 5 步睡眠另約時間 | #744 | — |
-| 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
-| 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
-| 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
-| 3 | DEF-WIN-SEEK-STALL | swe | `src/platform/windows/mfbrowse.rs` | Merged（PR #685）。#575 保持開啟（不宣稱修好） | #575 | — |
-| 4 | TD-WIN-PLAYER-FOLLOWUP | swe | `src/platform/windows/mf*.rs`、`nfsession.rs` | Merged（PR #630，第 1、2、4、5 項）。#576 已由 `Closes` 關閉，第 3 項由第 27 列 #732 追蹤 | #576 | — |
-| 5 | TD-WIN-PLAY-VERIFY | swe | — | Merged（d237ea3a，PR #631）。win-lead 實機驗收 | #529 | — |
-| 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
-| 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
-| 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | Merged（d8be40ad，PR #764）。實機 PASS（win-lead） | #625 | #685（PASS） |
-| 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。暫停前的狀態：可派（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
-| 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
-| 12 | X1-WIN-NF-AUDIO | swe | — | Merged（7029520c，PR #643）。等 win-lead 在 x1 實機測 REQ-XPL-035 (3)（決定 235） | #640 | — |
-| 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754）。實機 PASS（win-lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
-| 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
-| 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
-| 16 | TD-CI-RELEASE-LINUX | swe | — | Cancelled（lead `release-prs-205.md`：併進 #648；PR #679 與 #655 已關閉） | #655 | #648 PASS |
-| 17 | TD-MERGE-QUEUE | swe | — | Cancelled（lead `release-prs-205.md`：決定 192 後不需要 merge queue；PR #675 與 #666 已關閉） | #666 | #664 合併、#648 PASS |
-| 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。暫停前的狀態：可派（win-lead 實機：使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程）。X1-windows-play 只剩的 (4) | #672 | — |
-| 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
-| 20 | DOC-0200-USAGE | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | PR #620、#651、#662 已合併 |
-| 21 | TD-CI-WIN-CLIPPY | swe | — | Merged（30144dc8，PR #731） | #673 | — |
-| 22 | UX-SKIP-WEB-RULES | design | `src/player_skip.rs`（控制列顯示狀態只讀） | Merged（PR #683）。驗收 (1)～(5)、(7) 由 qa 做 | #680 | — |
-| 23 | UX-DETAIL-DSN | design | — | Merged（fb24451b，PR #697） | #686 | — |
-| 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
-| 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
-| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | Merged（727fb384，PR #875）。等 win-lead 實機驗收（決定 235：實機驗收改在 x1） | #732 | #764 PASS |
-| 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停）。X1-WIN-LOGIN 已合併，只等 #681 | #739 | 第 20、29 列 |
-| — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
+
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
 2026-12-24 pm：TD-DSN-TOKEN-SELFWRITE（#607）移到 `tasks/queue-local.md`（lead，基底 origin/main）。
 2026-12-24 pm（決定 189）：Windows 線排在 UI 候補前面。#576、#529 在 `tasks/inflight.md` 沒有對應的 swe，改回 ready，請 win-lead 對齊實際狀態（#534 留言）。X1-WIN-PKG（#624）移本機。新登：DEF-WIN-APPEND-QUOTA #625（等 #575）、X1-WIN-DSN-FEAS 與 X1-WIN-AUTOUPDATE（需 lead）。安裝說明 X1-WIN-INSTALL-DOC 排本機 py。
@@ -97,3 +64,4 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 2026-12-26 pm（lead `lead-x1-534-answer.md`）：第 33 列開 #942（ready），第 34 列開 #943（等第 32 列 PASS）。第 29 列 #744 的 2 項補驗和 #627、#672 一起請使用者配合。
 2026-12-26 pm（coordinator 轉 win-lead）：第 31～33 列改 In Progress（x1 swe-454～456）。
 2026-12-26 pm（coordinator）：命名規則：x1 新 agent 用 `x1-` 字首（x1-swe-460 起），本機從 swe-457 起，N 全域不重複。
+2026-12-27 pm（lead 決定 255）：home 恢復。其他列分回 `tasks/queue-home.md`。本檔只留 x1 進行中的第 32、33 列。

@@ -138,8 +138,8 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
-| 本機 | w1A:p1F6 | swe-527 | TD-QA-CLAUDE-P | #1048 | — | py 高風險（流程工具），決定 260／263，基底 origin/main（含 e1e7de4e），開工中 | 849ab021-acf6-4753-a349-4fbbf93be5f9 |
-| 本機 | w1A:p1F8 | swe-523 | DEF-NF-STICKY-NETWORK | #1076 | #1082 | cargo 高風險，review FAIL（補 1 個測試，lead 同意 Scope），--resume 修正中 | a1a19438-6485-4f6e-bb61-bc21386f5cf5 |
+| 本機 | w1A:p1F9 | swe-528 | DEF-NF-COOKIE-LOCK-FOLLOWUP | #1089 | — | cargo 低優先高風險（登入資料檔的刪除），基底 origin/main（含 399e1f3c），開工中 | 42a8eea1-26ae-42f6-af87-8768ae95737b |
+| 本機 | w1A:p1FA | swe-527 | TD-QA-CLAUDE-P | #1048 | #1090 | py 高風險，lead 退回（headless.sh unset key、qa_run.py 加進高風險清單），--resume 修正中 | 849ab021-acf6-4753-a349-4fbbf93be5f9 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-27 03:55 watchdog 失敗：pane 名稱掉了且 cwd 不在專案 clone。04:1x 已在 C:\Users\HOME\Projects\omniplay 用 --resume 38339262 重開並命名 win-lead，patrol 恢復 OK | — |

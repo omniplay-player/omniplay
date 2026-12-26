@@ -4318,3 +4318,16 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 2. 判斷：測試環境本身沒有問題。OBS2 被拒最可能的原因是 US 的網址（`sf=143441`）和 TW 的帳號不符。不再補播同 1 集，以免多用租約、多改帳號的觀看狀態。
 3. omniplay 的 Apple TV 請求一律用帳號的商店區域，不寫死。R-APPLETV 要寫出區域從哪裡取得。
 4. R-APPLETV 現在可以派 swe（py），內容照補充 3 第 3 節。
+
+**決定 256：Apple TV 繼續做登入與播放（2026-12-27，使用者選 (a)）**
+
+1. 使用者接受 Apple 條款的風險（R-APPLETV 第 9 節 U1），繼續做登入與播放。
+2. 界線照舊：不偽造身分，不規避 DRM，用未修改的 Widevine CDM，影片只走 `DecryptAndDecodeFrame`。用帳號的商店區域。租約 1 次 1 個。測試不登出。
+3. 順序：
+   1. qa：APPLETV-OBS4（R-APPLETV 第 11 節的 T1～T4，1 次做完）。lead 開 9339，租約 `--service appletv`，只播 1 部正片 30 s。
+   2. sa：寫 REQ-ATV-*（依 R-APPLETV 與 OBS4）。
+   3. 登入任務（swe，決定 208 的做法，cookie 名稱的允許清單）。
+   4. 第 1 個播放任務：排在 TD-CDM-MULTISESSION（#1031）合併後。Scope 加 `tools/hooks/display_guard.py` 的 `SERVICES`、`SERVICE_DOMAIN`、`LEASE_MSG`。選軌上限 864×486。
+   5. 目錄、詳細頁、搜尋、繼續觀看：各開 1 個任務。
+4. `handoff/CREDENTIALS.md` 已加 Apple TV 的位置。
+5. lead 的 L2、L4 判斷照 `wt/lead-build/r1024.md` 第 4 節。

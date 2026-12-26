@@ -4,7 +4,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 
 ## Claude Code hooks
 
-設定在 `.claude/settings.json`，腳本在 `tools/hooks/`。主 tree 與從 main 開的 worktree 都會載入。coordinator 的 session 不受影響（以 `tools/hooks/coordinator.json` 的 `session_id` 判斷）。
+設定在 `.claude/settings.json`，腳本在 `tools/hooks/`。主 tree 與從 main 開的 worktree 都會載入。coordinator 的 session 不受影響（以 `tools/hooks/coordinator.json` 的 `session_id` 判斷）。`rm_guard.py` 除外，它也檢查 coordinator。
 
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
@@ -21,6 +21,14 @@ Windows 上 `display_guard.py` 的差別：
 - PowerShell 指令（整行）提到播放器名稱時，只放行 2 種寫法，其他一律擋下：
   - 單一直接呼叫 `.\omniplay.exe <參數>` 或 `& .\omniplay.exe <參數>`，照租約與閒置規則判斷。
   - 單純指令：`git`、`gh`、`cargo`（不含 `run`）、`herdr agent`、`python tools\issue.py`、唯讀指令與字串指派。不可以有 `( ) { } & =`。
+
+`display_guard.py` 放行 coordinator：
+
+- 理由：coordinator 是和使用者對話的 session，直接照使用者的指示操作。這個 hook 管的是其他 agent。
+- 判斷：`common.py` 的 `is_coordinator` 讀 hook 輸入的 `session_id`。它和 `coordinator.json` 記錄的值相同才放行。pane 與 agent 名稱不影響結果。
+- 範圍：`main` 在解析指令之前就結束，所以這個 hook 的檢查全部略過。略過的檢查有開視窗、截桌面、播放租約、登入的測試瀏覽器的設定檔。
+- coordinator 換成新的 session 時，`session_id` 不同，hook 照常檢查。更新主 tree 的 `coordinator.json` 後才會放行。
+- 放行只表示 hook 不擋。`AGENTS.md` 的規則對 coordinator 仍然有效。
 
 `Stop` hook 的特例：
 
@@ -175,7 +183,7 @@ qa 等角色用這支工具自己開關登入的測試瀏覽器。只支援 Linu
 - 工具不連 CDP 的 WebSocket，不讀 cookie、storage 與頁面內容。它只讀 `/json/version`。
 - 關閉前，工具比對程序的設定檔與埠。不符時不結束程序，請 lead 處理。
 - 到期與租約歸還都不會立刻關閉瀏覽器。`patrol.py --act` 在過期 30 分鐘後關閉它。
-- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。
+- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。例外是 coordinator（見「`display_guard.py` 放行 coordinator」）。
 - 狀態檔在 `~/.local/state/omniplay/cred-browser/<埠>.json`，權限 600。
 - 新增服務要 lead 同意。改 `tools/cred_browser.py` 的 `SERVICES` 時，一起改 `display_guard.py` 的 `CRED_PROFILE`。
 

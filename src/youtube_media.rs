@@ -843,7 +843,8 @@ impl State {
     fn replace_ads(&mut self, new: Vec<AdStream>) -> bool {
         let phase = self.active / 2;
         if phase == 0 || phase > self.prerolls {
-            let ad_stage_ran = self.s[2..].iter().any(|s| s.want_init);
+            // The pre-roll ads only: the tracks of a mid-roll break come after them.
+            let ad_stage_ran = self.s[2..2 + 2 * self.prerolls].iter().any(|s| s.want_init);
             return new.is_empty() || self.prerolls > self.unlisted() || ad_stage_ran;
         }
         if new.len() != self.prerolls - self.unlisted() {
@@ -2719,6 +2720,28 @@ pub(crate) mod tests {
         play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
         provider_of(&m.video.url).unwrap().load().unwrap();
         assert!(m.inner.lock().replace_ads(listed()));
+        m.close_all();
+    }
+
+    /// A video that started without an ad and has one in the new list stops (decision 240), also during
+    /// and after the ads of a mid-roll break: those are not pre-roll ads.
+    #[test]
+    fn a_midroll_ad_does_not_count_as_a_preroll_ad_for_a_new_list() {
+        let (ad_url, _) = serve(Fake { progs: vec![prog(AD1, [301, 302], 3)], ..Fake::default() });
+        let (mut m, _) = other_ad_media(Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() }, Vec::new());
+        assert!(m.find_unlisted().is_empty());
+        let load = |t: &Track| drop(provider_of(&t.url).unwrap().load().unwrap());
+        load(&m.video);
+        let tracks = m.ad_adder().add(&[ad(AD1, &ad_url, 301, vec![fid(302)])]).unwrap();
+        let listed = || vec![ad(AD2, "http://127.0.0.1:9/", 303, vec![fid(304)])];
+        for (stage, active) in [(&tracks[0], 1), (&(m.video.clone(), m.audio.clone()), 0)] {
+            load(&stage.0);
+            load(&stage.1);
+            let mut st = m.inner.lock();
+            assert_eq!((st.active / 2, st.s[2].want_init), (active, true));
+            assert!(!st.replace_ads(listed()), "phase {active}");
+            assert!(st.replace_ads(Vec::new()), "phase {active}");
+        }
         m.close_all();
     }
 

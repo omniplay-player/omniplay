@@ -8,6 +8,7 @@
 //! No paste login: without a browser the login fails.
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -34,6 +35,8 @@ const PAGE_LOAD: Duration = Duration::from_secs(5);
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// Text of `--check` without login data.
 pub const NOT_LOGGED_IN: &str = "[appletv] not logged in";
+/// Log line of a background update that ended after a logout.
+const REFRESH_SKIPPED: &str = "[appletv] refresh skipped: logged out";
 
 /// `launch(headless)`: a browser on the login profile. `Ok(None)`: no browser is installed.
 type Launch<'a> = dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>> + 'a;
@@ -86,10 +89,37 @@ pub fn load(dir: &Path) -> Option<Cookies> {
     Cookies::from_pairs(m.iter().map(|(n, v)| (n.as_str(), v.as_str())))
 }
 
-/// `rename_own`: the browse window does not take a background update for a new login.
+fn lock(dir: &Path) -> Result<std::fs::File> {
+    crate::msl::lock_login_file(&dir.join(FILE)).context("lock the Apple TV login data")
+}
+
+/// The login of the user: makes the file when it is not there.
 fn save(dir: &Path, c: &Cookies) -> Result<()> {
     crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).context("create the Apple TV login directory")?;
     crate::fsperm::set(dir, 0o700)?;
+    let _lock = lock(dir)?;
+    write_file(dir, c)
+}
+
+/// The background update: a file that is gone under the lock (a logout, `browse_accounts::logout`)
+/// is not made again. `Ok(false)`: logged out, nothing is written.
+fn save_update(dir: &Path, c: &Cookies) -> Result<bool> {
+    let file = dir.join(FILE);
+    // Already logged out: no lock file is made.
+    if !file.exists() {
+        return Ok(false);
+    }
+    let _lock = lock(dir)?;
+    if !file.exists() {
+        return Ok(false);
+    }
+    write_file(dir, c)?;
+    Ok(true)
+}
+
+/// Call it with the lock held. `rename_own`: the browse window does not take a background update
+/// for a new login.
+fn write_file(dir: &Path, c: &Cookies) -> Result<()> {
     let tmp = dir.join(format!(".{FILE}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     let r = write_tmp(&tmp, c).and_then(|()| crate::disney_auth::rename_own(&tmp, &dir.join(FILE)).context("write the Apple TV login data"));
@@ -150,16 +180,13 @@ fn read_cookies(cdp: &mut dyn Cdp, id: &mut u64, session: &str) -> Result<Option
     Ok(Cookies::from_pairs(list.iter().filter_map(|c| Some((c.get("name")?.as_str()?, c.get("value")?.as_str()?)))))
 }
 
-/// Open the page and read the cookies every 2 s until `accept` takes the login, then write the
-/// login data. `Ok(None)`: no accepted login within `timeout`. The browser is closed on every path.
+/// Open the page and read the cookies every 2 s until `accept` takes the login. The caller
+/// writes the login data. `Ok(None)`: no accepted login within `timeout`. The browser is closed on every path.
 /// `accept` is asked 1 time per user token.
-fn wait_login(cdp: &mut dyn Cdp, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, accept: &dyn Fn(&Cookies) -> bool) -> Result<Option<Cookies>> {
+fn wait_login(cdp: &mut dyn Cdp, clock: &dyn Clock, timeout: Duration, first: Duration, accept: &dyn Fn(&Cookies) -> bool) -> Result<Option<Cookies>> {
     let r = wait_inner(cdp, clock, timeout, first, accept);
     step("cookie", matches!(r, Ok(Some(_))));
     cdp.finish();
-    if let Ok(Some(c)) = &r {
-        save(dir, c)?;
-    }
     r
 }
 
@@ -219,9 +246,10 @@ fn still_valid(client: &Client, c: &Cookies) -> bool {
 fn login_with(launch: &mut Launch, dir: &Path, clock: &dyn Clock, accept: &dyn Fn(&Cookies) -> bool) -> Result<()> {
     let Some(mut cdp) = launch(false)? else { bail!(NO_BROWSER) };
     println!("omniplay 會開一個專用瀏覽器視窗。請在視窗內按網頁的登入按鈕，再登入。");
-    let Some(c) = wait_login(&mut cdp, dir, clock, LOGIN_TIMEOUT, Duration::ZERO, accept)? else {
+    let Some(c) = wait_login(&mut cdp, clock, LOGIN_TIMEOUT, Duration::ZERO, accept)? else {
         bail!("5 分鐘內沒有登入，瀏覽器已關閉。請再執行 omniplay login appletv");
     };
+    save(dir, &c)?;
     eprintln!("[appletv] login ok names={}", c.count());
     Ok(())
 }
@@ -229,31 +257,44 @@ fn login_with(launch: &mut Launch, dir: &Path, clock: &dyn Clock, accept: &dyn F
 // ---------------------------------------------------------------- background update
 
 /// Background update (REQ-ATV-004, REQ-MSV-084): 1 headless browser on the login profile, limit
-/// 30 s, 1 try per `Refresher`.
+/// 30 s, 1 try per login.
 struct Refresher {
-    tried: bool,
+    /// SHA-256 of the user token of the login that had its try: the refused one, then the one the
+    /// update wrote. Another token in the login data is a new login of the user, which has its own
+    /// try. The token itself is not kept.
+    tried: Option<[u8; 32]>,
+}
+
+fn token_hash(c: &Cookies) -> [u8; 32] {
+    Sha256::digest(c.0[LOGIN_COOKIE].as_bytes()).into()
 }
 
 impl Refresher {
     /// A user token other than the one in the login data. The old one was refused, so the update
     /// waits for the page to renew it.
-    fn refresh(&mut self, launch: &mut Launch, dir: &Path, clock: &dyn Clock) -> Result<Secret> {
-        if self.tried {
+    fn refresh(&mut self, launch: &mut Launch, dir: &Path, clock: &dyn Clock, log: &dyn Fn(&str)) -> Result<Secret> {
+        let Some(old) = load(dir) else { bail!("Apple TV: no login data") };
+        if self.tried == Some(token_hash(&old)) {
             bail!("Apple TV: the background update was already tried");
         }
-        let Some(old) = load(dir) else { bail!("Apple TV: no login data") };
-        self.tried = true;
+        self.tried = Some(token_hash(&old));
         let Some(mut cdp) = launch(true)? else { bail!(NO_BROWSER) };
-        let new = wait_login(&mut cdp, dir, clock, REFRESH_TIMEOUT, PAGE_LOAD, &|c| c.get(LOGIN_COOKIE) != old.get(LOGIN_COOKIE))?;
-        new.map(|c| c.user_token()).ok_or_else(|| anyhow!("Apple TV: the background update found no new login"))
+        let new = wait_login(&mut cdp, clock, REFRESH_TIMEOUT, PAGE_LOAD, &|c| c.get(LOGIN_COOKIE) != old.get(LOGIN_COOKIE))?;
+        let Some(new) = new else { bail!("Apple TV: the background update found no new login") };
+        if !save_update(dir, &new)? {
+            log(REFRESH_SKIPPED);
+            bail!("Apple TV: logged out");
+        }
+        self.tried = Some(token_hash(&new));
+        Ok(new.user_token())
     }
 }
 
-/// The background update of this process: at most 1 (shared by the login check and playback).
+/// The background update of this process: at most 1 per login (shared by the login check and playback).
 /// Gives the new user token.
 pub fn refresh_once() -> Result<Secret> {
-    static SHARED: Mutex<Refresher> = Mutex::new(Refresher { tried: false });
-    SHARED.lock().unwrap_or_else(|e| e.into_inner()).refresh(&mut launch_real, &login_dir(), &SysClock::new())
+    static SHARED: Mutex<Refresher> = Mutex::new(Refresher { tried: None });
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).refresh(&mut launch_real, &login_dir(), &SysClock::new(), &|l| eprintln!("{l}"))
 }
 
 // ---------------------------------------------------------------- check
@@ -378,6 +419,13 @@ mod tests {
         }
     }
 
+    /// The names in `dir`, sorted.
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
     fn login_data(dir: &Path, token: &str) {
         save(dir, &Cookies::from_pairs([(LOGIN_COOKIE, token), ("geo", "TW")].into_iter()).unwrap()).unwrap();
     }
@@ -399,8 +447,8 @@ mod tests {
             assert_eq!(s["sessionId"], "S1");
         }
         assert_eq!(r.sent.borrow()[0]["params"]["url"], "https://tv.apple.com/");
-        // No temporary file is left.
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        // No temporary file is left: the login data and its lock file.
+        assert_eq!(files(&d), [FILE, "cookies.json.lock"]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -479,8 +527,8 @@ mod tests {
         let s = Server::service(|h| if header(h, "media-user-token") == Some("tok-new") { account_tw() } else { (401, String::new()) });
         let (r, d) = (Rig::new(vec![(0, "tok-old"), (9, "tok-new")]), tmpdir("refresh"));
         login_data(&d, "tok-old");
-        let mut f = Refresher { tried: false };
-        let line = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock)).unwrap();
+        let mut f = Refresher { tried: None };
+        let line = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock, &|_| {})).unwrap();
         assert_eq!(line, "[appletv] login ok names=9 region=tw web token ok=1");
         assert_eq!(*r.launches.borrow(), [true]);
         assert!(login_browser::browser_args(Path::new("p"), true).contains(&"--headless=new".to_string()));
@@ -495,14 +543,107 @@ mod tests {
         let s = Server::service(|_| (401, String::new()));
         let (r, d) = (Rig::new(vec![(0, "tok-old")]), tmpdir("refreshfail"));
         login_data(&d, "tok-old");
-        let mut f = Refresher { tried: false };
+        let mut f = Refresher { tried: None };
         for _ in 0..2 {
-            let e = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock)).unwrap_err();
+            let e = check_with(&d, &s.client(), &mut || f.refresh(&mut r.launcher(), &d, &r.clock, &|_| {})).unwrap_err();
             assert_eq!(format!("{e:#}"), "Apple TV 登入已失效，請執行 omniplay login appletv");
         }
         assert_eq!(r.launches.borrow().len(), 1);
         assert!((30..=32).contains(&r.closed_at.get().unwrap()));
         assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-old"));
+        cleanup(&d);
+    }
+
+    /// A logout after the cookies are read and before the save: the file is not made again. A
+    /// login of the user makes it.
+    #[test]
+    fn update_after_a_logout_does_not_make_the_file_again() {
+        /// The user logs out when the browser closes, which is before the save.
+        struct Logout(FakeCdp, PathBuf);
+        impl Cdp for Logout {
+            fn send(&mut self, m: &Value) -> Result<()> {
+                self.0.send(m)
+            }
+            fn recv(&mut self, w: Duration) -> Result<Option<Value>> {
+                self.0.recv(w)
+            }
+            fn finish(&mut self) {
+                self.0.finish();
+                let dirs = crate::browse_accounts::Dirs::under(&self.1);
+                crate::browse_accounts::logout(&dirs, crate::service::ServiceId::AppleTv, &|_| {}, Duration::ZERO, &|| {}).unwrap();
+            }
+        }
+        let (r, d) = (Rig::new(vec![(0, "tok-new")]), tmpdir("logout"));
+        login_data(&d, "tok-old");
+        std::fs::create_dir_all(d.join("browser")).unwrap();
+        let logs = RefCell::new(vec![]);
+        let base = d.parent().unwrap().to_path_buf();
+        let mut launch = |_| Ok(Some(Box::new(Logout(FakeCdp(r.clone(), VecDeque::new()), base.clone())) as Box<dyn Cdp>));
+        let e = Refresher { tried: None }.refresh(&mut launch, &d, &r.clock, &|l| logs.borrow_mut().push(l.to_string())).unwrap_err();
+        assert_eq!(e.to_string(), "Apple TV: logged out");
+        assert_eq!(*logs.borrow(), ["[appletv] refresh skipped: logged out"]);
+        assert_eq!(files(&d), ["cookies.json.lock"]);
+        login_with(&mut r.launcher(), &d, &r.clock, &|_| true).unwrap();
+        assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-new"));
+        cleanup(&d);
+    }
+
+    /// A logout holds the lock: the save of the update waits for it, then writes nothing.
+    #[test]
+    fn update_waits_for_the_lock_of_a_logout() {
+        let d = tmpdir("updatelock");
+        login_data(&d, "tok-old");
+        let new = Cookies::from_pairs([(LOGIN_COOKIE, "tok-new")].into_iter()).unwrap();
+        let held = lock(&d).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| save_update(&d, &new).unwrap());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished(), "the update waits for the lock");
+            std::fs::remove_file(d.join(FILE)).unwrap();
+            drop(held);
+            assert!(!t.join().unwrap());
+        });
+        assert_eq!(files(&d), ["cookies.json.lock"]);
+        cleanup(&d);
+    }
+
+    /// 1 try per login: a login of the user after a failed update has its own try, and the login
+    /// data that an update wrote has none.
+    #[test]
+    fn a_new_login_can_be_updated_again() {
+        let (r, d) = (Rig::new(vec![(0, "tok-1")]), tmpdir("again"));
+        let mut f = Refresher { tried: None };
+        let mut refresh = |r: &Rig| f.refresh(&mut r.launcher(), &d, &r.clock, &|_| {});
+        login_data(&d, "tok-1");
+        assert!(refresh(&r).is_err());
+        assert!(refresh(&r).is_err());
+        assert_eq!(r.launches.borrow().len(), 1, "the same login: no second browser");
+        let r = Rig::new(vec![(0, "tok-3")]);
+        login_with(&mut Rig::new(vec![(0, "tok-2")]).launcher(), &d, &r.clock, &|_| true).unwrap();
+        assert_eq!(refresh(&r).unwrap().expose(), "tok-3");
+        assert_eq!(load(&d).unwrap().get(LOGIN_COOKIE), Some("tok-3"));
+        assert!(refresh(&r).is_err());
+        assert_eq!(*r.launches.borrow(), [true], "the update is no new login");
+        cleanup(&d);
+    }
+
+    /// Only the time of the file changes (`touch`): the same login, no second browser. Without a
+    /// readable file there is no update.
+    #[test]
+    fn a_new_file_time_is_no_new_login() {
+        let (r, d) = (Rig::new(vec![(0, "tok-1")]), tmpdir("touch"));
+        let mut f = Refresher { tried: None };
+        let mut refresh = || f.refresh(&mut r.launcher(), &d, &r.clock, &|_| {}).unwrap_err().to_string();
+        login_data(&d, "tok-1");
+        assert!(refresh().contains("no new login"));
+        let file = std::fs::OpenOptions::new().write(true).open(d.join(FILE)).unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(100)).unwrap();
+        assert!(refresh().contains("already tried"));
+        std::fs::write(d.join(FILE), "not json").unwrap();
+        assert!(refresh().contains("no login data"));
+        std::fs::remove_file(d.join(FILE)).unwrap();
+        assert!(refresh().contains("no login data"));
+        assert_eq!(r.launches.borrow().len(), 1);
         cleanup(&d);
     }
 
@@ -522,9 +663,10 @@ mod tests {
         let line = check_with(&d, &s.client(), &mut || panic!("no refresh")).unwrap();
         let token = jwt(NOW + 100);
         assert!(!line.contains(&token) && !line.contains("tok-secret"));
-        let files: Vec<PathBuf> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).collect();
-        assert_eq!(files, [d.join(FILE)]);
-        assert!(!std::fs::read_to_string(&files[0]).unwrap().contains(&token));
+        assert_eq!(files(&d), [FILE, "cookies.json.lock"]);
+        for f in files(&d) {
+            assert!(!std::fs::read_to_string(d.join(f)).unwrap().contains(&token));
+        }
         cleanup(&d);
     }
 }

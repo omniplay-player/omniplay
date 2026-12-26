@@ -119,7 +119,7 @@ class QaRun(unittest.TestCase):
         self.tree, self.home, self.fake = self.d / "main", self.d / "home", self.d / "fake"
         for p in (self.tree / "tools/hooks", self.tree / "target/release", self.tree / "docs", self.home, self.fake / "bin"):
             p.mkdir(parents=True)
-        for f in ("qa_run.py", "review_run.py"):
+        for f in ("qa_run.py", "claude_run.py"):
             shutil.copy(TOOLS / f, self.tree / "tools")
         for f in ("notify_roles.py", "roles.json", "review_guard.py", "qa_guard.py"):
             shutil.copy(TOOLS / "hooks" / f, self.tree / "tools/hooks")

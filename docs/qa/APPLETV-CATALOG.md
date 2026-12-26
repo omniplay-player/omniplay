@@ -102,3 +102,58 @@ log 原文：
 
 1. 排名稱改讀 `header.title`。最上層沒有 `title`。
 2. 卡片圖的選法：實作會選到 `contentLogo` 與 4:3 的 `transitionImage`。要不要排除，交 pm 決定。
+
+## 6. Redo 驗收（PR #1112，main `0203fc00`）
+
+- 執行檔：main `0203fc00` 的 release build。
+- 方式：真實的 `browse`（已登入 Apple TV），經 `tools/headless.sh` 執行，不播放。開 34 秒，用 `q` 結束，exit 0。
+- 網頁版對照：測試瀏覽器 9339，不加 `--play`，不領租約。用第 2 節的方法再讀 1 次首頁回應。
+- 結論：第 1、4、5 項照 log 判定。第 2、3 項照真實回應與 Redo 的程式判定通過。本次沒有截真實服務的畫面，所以沒有直接看到排名稱與卡片圖。
+
+### 6.1 驗收 4：排與卡片
+
+```
+[appletv] home region=tw
+[appletv] home login=1 rows=10
+[browse] t=3.129 page=home ready ms=3123 rows=10 min_items=3
+```
+
+- 10 排，每排最少 3 張卡片。通過。
+- 沒有 `[appletv] home:` 的錯誤行。
+
+### 6.2 排名稱
+
+- Redo 的程式先讀 `header.title`，沒有時才讀 `title`。
+- 這次的真實回應有 10 個 shelf。10 個都有 `header.title`，長度是 8、16、17、10、8、3、9、6、4、9。最上層都沒有 `title`。
+- [推論] 10 排都有名稱，和網頁版的 `header.title` 相同。
+- `NFVIEW_UI_LAYOUT` 的 `layout home` 行只有排名稱的位置，沒有文字。排名稱是空字串時，這行也一樣有位置。所以這行不能證明有名稱。
+
+### 6.3 卡片圖
+
+- Redo 的程式排除 `contentLogo`。
+- 這次的真實回應有 111 張卡片。我照 Redo 的規則重算每張會選的圖：
+
+| 名稱 | 張數 |
+|---|---|
+| `shelfImageBackground` | 78 |
+| `transitionImage` | 20 |
+| `shelfItemImage` | 10 |
+| `posterArt` | 3 |
+| `contentLogo` | 0 |
+
+- 原本選到 `contentLogo` 的 7 張，改選其他圖（`shelfImageBackground` 加 2、`transitionImage` 加 3、`shelfItemImage` 加 2）。每張卡片都選到圖，沒有「沒有海報」的卡片。
+- 4:3 的 `transitionImage` 仍有 20 張。這項沒有在 Redo 的範圍內。
+
+### 6.4 合併模式的「繼續觀看」（不算驗收）
+
+```
+[ui] merged row name=繼續觀看 netflix=13 disney=20 local=8 cards=33
+```
+
+- Apple TV 的接續觀看排沒有合併進來。
+- 這行只有 `netflix`、`disney`、`local` 3 個欄位，沒有 Apple TV 的欄位。
+- 網頁版這 1 排的 `header.title` 是 16 個字元，不是「繼續觀看」。
+
+### 6.5 log 的內容
+
+- `[appletv]` 的 log 行只有 `web token ok=1`、`home region=tw`、`home login=1 rows=10` 3 行。沒有 cookie、token 的值，也沒有網址的查詢值。

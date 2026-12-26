@@ -16,7 +16,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 193 | DOC-USAGE-WIN-LOGIN | py（文件） | `docs/usage.md` | Done（d6020d9f，PR #947）。只有文件，pm 判 Done | #946 | — |
 | 194 | Y-ADS-OBS12 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-ADS-OBS12.md`）：片中廣告的 config 與網址在 `ad_break` 回應的 `adSlots`…`playerVars.player_response`（和片頭相同結構）；廣告後用原本正片的 config 從位置 +18 ms 接著播，沒有重取 `player`。等 lead 定 Y-ADS-MIDROLL（第 145 列 #864）的做法 | #864 | — |
 | 195 | DOC-USAGE-NF-LOGIN | py（文件） | `docs/usage.md` | Done（514399b6，PR #950）。只有文件，pm 判 Done | #949 | — |
-| 196 | Y-ADS-MIDROLL-BROWSE | swe | `src/youtube_open.rs`、`src/browse.rs`（必要時 `src/ui.rs`）；程式庫不改 | ready（cargo，需 lead，決定 239、242，技術段落在 #951）：第 145、197、148 列都已合併，從 origin/main 開工。測試加「重取加的位置答案是停止」的情況（`reached` 的修正在 #878，#878 未合併時這個測試在 #878 合併後補）。排在第 203 列 #966 之後派 | #951 | — |
+| 196 | Y-ADS-MIDROLL-BROWSE | swe | `src/youtube_open.rs`、`src/browse.rs`（必要時 `src/ui.rs`）；程式庫不改 | 進行中（swe-471，cargo，需 lead，決定 239、242，技術段落在 #951）：第 145、197、148 列都已合併，從 origin/main 開工。測試加「重取加的位置答案是停止」的情況（`reached` 的修正在 #878，#878 未合併時這個測試在 #878 合併後補）。排在第 203 列 #966 之後派 | #951 | — |
 | 197 | DEF-YT-AD-FAIL-SKIP | swe | `src/ui.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/browse.rs` | Done（ba3a41fd，PR #960）。review 與 CI 驗收；qa 決定 222 檢查 PASS（已登入 shown=1158、未登入 shown=1157，結束碼 0，part 46=0） | #954 | — |
 | 198 | TD-PATROL-REMOTE-FLAKY | py（工具） | `tools/patrol.py`、`tools/test_patrol.py` | Done（c10e244c，PR #957）。只有工具，驗收由 review 與 CI 的單元測試，pm 判 Done | #956 | — |
 | 199 | FORMAL-ADS-MIDROLL | py（文件） | `docs/formal/ads.tla`、`ads.cfg`、`ads.md` | Done（5f6dba3b，PR #961）：只有文件，CI 的 TLC 驗過。反例（第 6.3 節）交第 152 列 #878（決定 242）。之後的模型任務：#878 合併後 `StopAtBreak` 改 TRUE；#959 合併後 `ads.md`「main 現在的行為」的更正（r959） | #958 | — |

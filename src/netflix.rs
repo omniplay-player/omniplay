@@ -125,9 +125,42 @@ fn lock_cookie_file(path: &Path) -> Result<std::fs::File> {
     msl::lock_login_file(path).context("lock the Netflix login data file")
 }
 
+/// Who writes the cookie file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// The user logs in: a file that is not there is made.
+    Login,
+    /// The background update: a file that is gone under the lock (a logout) is not made again.
+    Refresh,
+}
+
+/// The background update found no cookie file: the user logged out.
+#[derive(Debug)]
+struct LoggedOut;
+
+impl std::fmt::Display for LoggedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("logged out")
+    }
+}
+
+impl std::error::Error for LoggedOut {}
+
+/// `LoggedOut` when the cookie file is not there. Call it with the lock held.
+fn still_logged_in(path: &Path) -> Result<()> {
+    if path.exists() {
+        Ok(())
+    } else {
+        Err(LoggedOut.into())
+    }
+}
+
 /// Write the cookie file. Returns true when the content changed.
-fn write_cookie_file(path: &PathBuf, text: &str) -> Result<bool> {
+fn write_cookie_file(path: &PathBuf, text: &str, writer: Writer) -> Result<bool> {
     let _lock = lock_cookie_file(path)?;
+    if writer == Writer::Refresh {
+        still_logged_in(path)?;
+    }
     let same = std::fs::read_to_string(path).is_ok_and(|old| old == text);
     if !same {
         msl::write_private(path, text.as_bytes())?;
@@ -263,10 +296,36 @@ pub fn refresh_with(cdp: &mut dyn Cdp, clock: &mut dyn Clock, save: &dyn Fn(&str
         Ok(true)
     })();
     cdp.finish();
-    r.unwrap_or_else(|_| {
-        log(&step_line("refresh", "cookies", false));
+    r.unwrap_or_else(|e| {
+        log(&refresh_failed_line(&e, "cookies"));
         false
     })
+}
+
+/// The log line of a failed background update: a logout, or the step `name`. No error text.
+fn refresh_failed_line(e: &anyhow::Error, name: &str) -> String {
+    if e.is::<LoggedOut>() {
+        "[netflix] refresh skipped: logged out".into()
+    } else {
+        step_line("refresh", name, false)
+    }
+}
+
+/// The background update of the cookie file `path`. The browser opens (`open`) only when the file
+/// is there; the file is not made again after a logout.
+fn refresh_file(path: &PathBuf, open: impl FnOnce() -> Result<Box<dyn Cdp>>, clock: &mut dyn Clock, log: &dyn Fn(&str)) -> bool {
+    let ready = || -> Result<()> {
+        let _lock = lock_cookie_file(path)?;
+        still_logged_in(path)
+    };
+    // The lock is free again while the browser runs: a logout does not wait for it.
+    match ready().and_then(|()| open()) {
+        Ok(mut cdp) => refresh_with(cdp.as_mut(), clock, &|t| write_cookie_file(path, t, Writer::Refresh), log),
+        Err(e) => {
+            log(&refresh_failed_line(&e, "launch"));
+            false
+        }
+    }
 }
 
 /// Set after the first background update of this run; cleared by a re-login (REQ-MSV-084).
@@ -312,17 +371,12 @@ pub fn retry_after_refresh<T, E>(first: Result<T, E>, expired: impl Fn(&E) -> bo
 pub fn background_refresh(cookies: &Cookies) -> bool {
     once(&REFRESH_TRIED, || {
         let log = |l: &str| eprintln!("{l}");
-        let ok = (|| -> Result<bool> {
+        let open = || -> Result<Box<dyn Cdp>> {
             let bin = login_browser::find_browser()?;
-            let profile = login_browser::profile_dir("netflix");
-            let mut cdp = login_browser::Guarded::new(login_browser::launch(&bin, &profile, true)?, LOGIN_METHODS, Some(COOKIE_DOMAIN));
-            let path = msl::config_dir().join("cookies.json");
-            Ok(refresh_with(&mut cdp, &mut RealClock::new(), &|t| write_cookie_file(&path, t), &log))
-        })()
-        .unwrap_or_else(|_| {
-            log(&step_line("refresh", "launch", false));
-            false
-        });
+            let c = login_browser::launch(&bin, &login_browser::profile_dir("netflix"), true)?;
+            Ok(Box::new(login_browser::Guarded::new(c, LOGIN_METHODS, Some(COOKIE_DOMAIN))))
+        };
+        let ok = refresh_file(&msl::config_dir().join("cookies.json"), open, &mut RealClock::new(), &log);
         match (ok, Cookies::load()) {
             (true, Ok(c)) => {
                 cookies.set_session(Some(c.netflix_id()), Some(c.secure_netflix_id()));
@@ -343,7 +397,7 @@ pub fn login() -> Result<()> {
         Ok(Box::new(login_browser::Guarded::new(c, LOGIN_METHODS, Some(COOKIE_DOMAIN))))
     };
     let path = msl::config_dir().join("cookies.json");
-    login_with(open, login_paste, &mut RealClock::new(), &site_accepts, &|t| write_cookie_file(&path, t), &log)?;
+    login_with(open, login_paste, &mut RealClock::new(), &site_accepts, &|t| write_cookie_file(&path, t, Writer::Login), &log)?;
     verify()
 }
 
@@ -1442,7 +1496,7 @@ mod login_tests {
         let (mut cdp, mut time, closed, _) = fake(Some(6));
         let path = tmp("ok");
         let logs = RefCell::new(String::new());
-        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t), &|l| logs.borrow_mut().push_str(l)).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t, Writer::Login), &|l| logs.borrow_mut().push_str(l)).unwrap();
         assert_eq!(r, BrowserLogin::Saved);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
         let c = closed.get().expect("browser closed");
@@ -1459,7 +1513,7 @@ mod login_tests {
         let path = tmp("timeout");
         let mut cdp = cdp;
         let mut time = time;
-        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|_| true, &|t| write_cookie_file(&path, t, Writer::Login), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Timeout);
         assert!(closed.get().is_some());
         assert!(!path.exists());
@@ -1491,7 +1545,7 @@ mod login_tests {
         let seen = Cell::new(0);
         // The old cookies are refused; they stay the same for 20 s but are checked once. The new
         // value after the login is checked and accepted.
-        let r = browser_login(&mut cdp, &mut time, &|c| { seen.set(seen.get() + 1); c.0 == "fake-new-id" }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|c| { seen.set(seen.get() + 1); c.0 == "fake-new-id" }, &|t| write_cookie_file(&path, t, Writer::Login), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Saved);
         assert_eq!(seen.get(), 2, "old cookies once, new cookies once");
         assert!(closed.get().unwrap() >= Duration::from_secs(20));
@@ -1500,7 +1554,7 @@ mod login_tests {
         let (mut cdp, mut time, closed, _) = fake(Some(0));
         let path = tmp("old2");
         let checks = Cell::new(0);
-        let r = browser_login(&mut cdp, &mut time, &|_| { checks.set(checks.get() + 1); false }, &|t| write_cookie_file(&path, t), &|_| {}).unwrap();
+        let r = browser_login(&mut cdp, &mut time, &|_| { checks.set(checks.get() + 1); false }, &|t| write_cookie_file(&path, t, Writer::Login), &|_| {}).unwrap();
         assert_eq!(r, BrowserLogin::Timeout);
         assert_eq!(checks.get(), 1, "the same cookies are sent to the website once in 5 minutes");
         assert!(!path.exists());
@@ -1526,7 +1580,9 @@ mod login_tests {
     fn refresh_reads_cookies_and_writes_file() {
         let (mut cdp, mut time, closed, sent) = fake(Some(0));
         let path = tmp("refresh");
-        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t, Writer::Refresh), &|_| {}));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
         assert!(closed.get().is_some());
         let create = sent.borrow().iter().find(|m| m["method"] == "Target.createTarget").cloned().unwrap();
@@ -1534,8 +1590,56 @@ mod login_tests {
         // Unchanged cookies: the file is not written again.
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
         let (mut cdp, mut time, _, _) = fake(Some(0));
-        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        assert!(refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t, Writer::Refresh), &|_| {}));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A logout after the cookies are read and before the save: the file is not made again.
+    /// A login by the user makes it.
+    #[test]
+    fn refresh_after_a_logout_does_not_make_the_file_again() {
+        /// Removes the cookie file (the logout) when the browser gives the cookies.
+        struct Logout(FakeCdp, PathBuf);
+        impl Cdp for Logout {
+            fn send(&mut self, msg: &Value) -> Result<()> {
+                self.0.send(msg)?;
+                if msg["method"] == GET_COOKIES {
+                    std::fs::remove_file(&self.1)?;
+                }
+                Ok(())
+            }
+            fn recv(&mut self, wait: Duration) -> Result<Option<Value>> {
+                self.0.recv(wait)
+            }
+            fn finish(&mut self) {
+                self.0.finish();
+            }
+        }
+        let (cdp, mut time, closed, _) = fake(Some(0));
+        let path = tmp("refresh-logout");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let logs = RefCell::new(vec![]);
+        let cdp = Logout(cdp, path.clone());
+        assert!(!refresh_file(&path, || Ok(Box::new(cdp)), &mut time, &|l| logs.borrow_mut().push(l.to_string())));
+        assert!(!path.exists());
+        assert!(closed.get().is_some(), "browser closed");
+        assert_eq!(*logs.borrow(), ["[netflix] refresh step=open ok=1", "[netflix] refresh skipped: logged out"]);
+        // The user logs in: the file is made.
+        assert!(write_cookie_file(&path, &pasted(), Writer::Login).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pasted());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Logged out before the background update starts: no browser.
+    #[test]
+    fn refresh_without_the_file_opens_no_browser() {
+        let path = tmp("refresh-no-file");
+        let logs = RefCell::new(vec![]);
+        assert!(!refresh_file(&path, || panic!("no browser"), &mut Time::default(), &|l| logs.borrow_mut().push(l.to_string())));
+        assert!(!path.exists());
+        assert_eq!(*logs.borrow(), ["[netflix] refresh skipped: logged out"]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1544,7 +1648,7 @@ mod login_tests {
     fn refresh_fails_without_cookies_or_within_30s() {
         let (mut cdp, mut time, closed, _) = fake(None);
         let path = tmp("refresh-fail");
-        assert!(!refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t), &|_| {}));
+        assert!(!refresh_with(&mut cdp, &mut time, &|t| write_cookie_file(&path, t, Writer::Refresh), &|_| {}));
         assert!(!path.exists() && closed.get().is_some());
         // The limit: a browser that never answers fails after 30 s of fake time.
         struct Silent(Time);
@@ -1601,7 +1705,7 @@ mod login_tests {
         let p = path.clone();
         let login = std::thread::spawn(move || {
             tx.send(()).unwrap();
-            let r = write_cookie_file(&p, &cookie_file_text("fake-id", "fake-secure", None)).unwrap();
+            let r = write_cookie_file(&p, &cookie_file_text("fake-id", "fake-secure", None), Writer::Login).unwrap();
             tx.send(()).unwrap();
             r
         });

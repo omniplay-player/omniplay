@@ -23,7 +23,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
 | 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | Merged（5f96b8bb，PR #944）。驗收 3 改回 home 的 win-lead 實機做（決定 255）：使用者在 home 登入；Netflix 租約照決定 151 由 coordinator 代發，1 次 1 個；使用者時段 17:00～22:00 不開視窗。失敗時 pm 判 Redo，另開修正任務，不 revert | #876 | 驗收 3：使用者在 home 登入 |
-| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main`。home 恢復（決定 255）：x1 的 #877 做完後，在 home 由 win-lead 派 | #943 | 第 32 列 PASS |
+| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（一般任務、高風險 PR，決定 259：列上的步驟已經夠派工；`mfplay.rs` 在高風險 PR 的表上，PR 出來時 lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main`。home 恢復（決定 255）：x1 的 #877 做完後，在 home 由 win-lead 派 | #943 | 第 32 列 PASS |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。實機驗收改回 home（決定 255），win-lead 做。lead 決定 237：`--paste` 不適用（Windows 用專用瀏覽器登入），登入後讀目錄照 win-lead 清單第 3 步驗；第 4 步後 qa 在 Linux 播 1 部 Disney+ 確認名額（其間 Disney+ 租約不發給別人）；第 5 步睡眠另約時間 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
@@ -93,3 +93,4 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 2026-12-26 pm（coordinator 轉 win-lead）：第 31～33 列改 In Progress（x1 swe-454～456）。
 2026-12-26 pm（coordinator）：命名規則：x1 新 agent 用 `x1-` 字首（x1-swe-460 起），本機從 swe-457 起，N 全域不重複。
 2026-12-27 pm（lead 決定 255）：home 恢復，由 `tasks/queue-x1.md` 分回本檔。第 31、29、27、12 列的實機驗收改回 home。第 10、18 列改可派（使用者時段規則）。第 34 列等 x1 的第 32 列 #877。第 32、33 列（x1 進行中）留在 `tasks/queue-x1.md`，做完再搬回。
+2026-12-28 pm（lead 決定 259）：第 34 列 #943 改成一般任務（高風險 PR），前提照舊。

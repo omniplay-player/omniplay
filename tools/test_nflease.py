@@ -42,7 +42,7 @@ os.environ.pop("NF_ROLES_FILE", None)  # the expected panes are the repo's; Role
 FAKE_PLAY = """import sys
 for w in sys.argv[1:]:
     print({"ok": "license ok: 3 usable key(s)", "dok": "[disney] license 1234 bytes (service certificate: no)",
-           "aok": "[appletv] license 1234 bytes", "rel": "license released"}[w], file=sys.stderr, flush=True)
+           "aok": "[appletv] license 1234 bytes", "areq": "[appletv] license requested", "rel": "license released"}[w], file=sys.stderr, flush=True)
 """
 FAKE_HERDR = """#!/bin/sh
 printf '%s\\n' "$*" >> "$HERDR_LOG"
@@ -374,6 +374,29 @@ class AppleTv(unittest.TestCase):
         self.assertLessEqual({"lease-appletv.lock", "state-appletv.lock"}, locks)
         self.assertNotIn("lease.lock", locks)  # the Netflix playback lock was never taken
 
+    def test_license_requested(self):
+        """Issue #1062: "license requested" without a later "license released" is unreleased. Only Apple TV."""
+        e = Env("atv-asked")
+        for svc in ("netflix", "disney", "appletv"):
+            self.assertEqual(e.run("grant", "ATV-1", A, "--service", svc, admin=True)[0], 0)
+        for svc, words in (("appletv", ["areq", "rel"]), ("appletv", ["areq", "aok", "rel"]),
+                           ("netflix", ["areq"]), ("disney", ["areq"])):
+            with self.subTest(svc=svc, words=words):
+                rc, _, err = e.run("run", "--service", svc, "--", *e.play(*words))
+                self.assertEqual(rc, 0, err)
+                self.assertNotIn("LEASE WARN", err)
+                self.assertNotIn("unreleased", e.state(svc))
+        for words in (["areq"], ["areq", "rel", "areq"]):  # the 2nd: a retry in the same process
+            with self.subTest(words=words):
+                n = len(e.messages())
+                rc, _, err = e.run("run", *self.SVC, "--", *e.play(*words))
+                self.assertEqual(rc, 0, err)
+                self.assertIn("LEASE WARN APPLE TV 警告：ATV-1", err)
+                self.assertIn("[appletv] license without license released", e.state("appletv")["unreleased"])
+                for pane, m in zip((LEAD, COORD), e.messages()[n:], strict=True):
+                    self.assertTrue(m.startswith(f"agent prompt {pane} APPLE TV 警告：ATV-1"), m)
+                self.assertEqual(e.run("confirm", *self.SVC, admin=True)[0], 0)
+
     def test_gap(self):
         e = Env("atv-gap", gap="300")
         plays = {"netflix": "ok", "disney": "dok", "appletv": "aok"}
@@ -433,7 +456,7 @@ for w in sys.argv[1:]:
         print({"ok": "license ok: 3 usable key(s)", "rel": "license released",
                "e123": "license failed: E123 CONCURRENT_STREAM_QUOTA_EXCEEDED",
                "dok": "[disney] license 1234 bytes (service certificate: no)",
-               "aok": "[appletv] license 1234 bytes", "aquota": "[appletv] quota: too many streams",
+               "aok": "[appletv] license 1234 bytes", "areq": "[appletv] license requested", "aquota": "[appletv] quota: too many streams",
                "quota": "[engine] 同時播放的裝置數已達上限，已停止播放。請先停止其他裝置上的播放，再重新播放。"}[w],
               file=sys.stderr, flush=True)
 """

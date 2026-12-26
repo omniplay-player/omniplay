@@ -141,7 +141,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關 tab） | design-518 | UX-EXPIRED-ROW-TOP | #1067 | — | 暫停（決定 186）：停在 browse.rs，等 PR #1068 PASS 後合併它的分支，用 --resume 開回；worktree 保留，進度在 c6b9cad0 | 1f9675b4-ff26-4653-90f7-c89109be4b36 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
-| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗；已請它確認 4 個舊分頁（w3:p2X、p2Y、p2Z、p20） | — |
+| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-28 03:55 watchdog 失敗：pane 名稱掉了，coordinator 已 rename 回 win-lead，並請它 pull 後派工 | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
 | home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |

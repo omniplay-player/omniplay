@@ -572,7 +572,10 @@ omniplay play https://tv.apple.com/<地區>/movie/<片名>/umc.cmc.<id>
 - 程式一律用帳號的地區。網址的地區和帳號不同時，程式改用帳號的地區。
 - 影片只用 H.264，而且只選服務標示不需要 HDCP 的畫質。觀察到的最大值是 864×432。
 - 第 1 版沒有字幕，也不回報觀看進度。服務的「繼續觀看」不會更新。
-- 結束播放時，程式送出釋放授權的請求，再關閉 CDM 的工作階段。服務確認時，log 有 `[appletv] license released`。沒有確認時，log 有 `[appletv] sessions closed n=<數量>`。
+- 送出第 1 個授權請求之前，log 印 `[appletv] license requested`。
+- 送出過授權請求時，程式在結束時一定送出釋放授權的請求，再關閉 CDM 的工作階段。授權請求逾時或失敗時也一樣。
+- 服務確認釋放時，log 有 `[appletv] license released`。沒有確認時，log 有 `[appletv] sessions closed n=<數量>`。
+- 有 `license requested`、沒有 `license released` 時，服務可能還保留這次的授權。`tools/nflease.py run` 會把這次播放記成 `unreleased`。
 
 | 訊息 | 處理方法 |
 |---|---|
@@ -581,6 +584,8 @@ omniplay play https://tv.apple.com/<地區>/movie/<片名>/umc.cmc.<id>
 | `你的地區沒有這部影片` | 改播帳號的地區有的影片。 |
 | `沒有可以播放的畫質` | 這部影片不能用這台電腦播放。 |
 | `服務沒有發出播放授權（代碼 <數字>），已停止播放。` | 記下代碼，再回報問題。 |
+| `服務只發出了部分的播放授權，已停止播放。` | 影片或音訊的授權不能用。再播放 1 次。訊息相同時，回報問題。 |
+| `停止時服務沒有確認釋放播放授權（代碼 <數字>）`（log） | 記下代碼，再回報問題。 |
 | `服務拒絕了播放清單（HTTP <數字>），已停止播放。` | 記下數字，再回報問題。 |
 
 ### 3.3 播放速度

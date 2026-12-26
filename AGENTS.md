@@ -121,6 +121,7 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 
 - 宣稱完成時，附上 `git log -1 --stat`。測試結果看 PR 的 CI，由審查者用 `gh pr checks` 查，作者不用貼 CI 連結（決定 191 與補充）。本機只附 `cargo check`、clippy、單一測試的真實輸出。本機保留的實測（帳號、租約、license、需要 CDM 的播放、看畫面或聽聲音）附真實的指令輸出。
 - 數字（時間、CPU、記憶體、樣本數）從指令輸出複製，不估計。
+- 建置輸出（`target/`、建置複本、執行檔）與超過 100 MB 的檔案不放 `/tmp`（含 scratchpad），改放 `/var/tmp/omniplay-build/<角色>/`（權限 700）。swe 與 design 照舊用自己 worktree 的 `target/`。scratchpad 只放小檔。用完用完整路徑刪自己角色的目錄（決定 264）。
 - `rm` 的路徑有變數時，寫成 `"${S:?}"/<檔名>`，或寫完整路徑。只寫 `$S/<檔名>` 的 `rm` 會停在權限確認，hook `tools/hooks/rm_guard.py` 會擋下這種 `rm`，並回改寫方式（決定 177）。
 - commit 只提交自己改的檔案：`git commit -m "<TaskID>: <說明>" -- <檔案>`。不用 `git add -A`。
 - 禁止的 git 操作：`reset --hard`、`clean`、`stash`、改寫歷史、刪除分支或 tag。

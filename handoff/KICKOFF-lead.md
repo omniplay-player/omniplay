@@ -4427,3 +4427,14 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 - 不再逐 PR 記費用與漏抓。之後 review_run 漏抓 1 次硬界線，或 1 週內有 2 次以上 NO_VERDICT 時，platform 通知 lead 重新評估。
 - `git blame` 不加進允許清單。
 - #1072 的 nit（`REVIEW_RUN_STATUS_TIMEOUT` 不是數字時是 ERROR）不處理：只有測試用這個變數，結果也是不起審查。
+
+### 決定 264（2026-12-28，建置輸出不放 /tmp）
+
+依據：使用者要求（維運分頁轉交）。本機 swap 用到 34G，kswapd 約佔 1 核。`/tmp` 是 32G 的 tmpfs，佔記憶體，當時用了 20G。qa 的 scratchpad 佔 9.1G，platform-merge 的佔 2.9G。
+
+- 建置輸出（cargo 的 `target/`、整份原始碼的建置複本、執行檔）與大檔（超過 100 MB）不放 `/tmp`，包括各 session 的 scratchpad。
+- 改放 `/var/tmp/omniplay-build/<角色>/`（磁碟）。目錄權限 700。例如 `CARGO_TARGET_DIR=/var/tmp/omniplay-build/qa/<用途>`。swe 與 design 照舊用自己 worktree 的 `target/`。
+- scratchpad 只放小檔：腳本、log、結果檔。
+- 用完就刪自己的建置目錄。刪除用完整路徑，只刪自己角色的目錄。
+- 舊規則「合併後刪 swe 的 scratchpad 建置輸出」（docs/workflow/issues.md）照舊。
+- AGENTS.md 由 coordinator 加 1 行。docs/workflow/issues.md 的對應段落由 pm 開 py 任務改。

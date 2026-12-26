@@ -411,6 +411,7 @@ pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
         ServiceId::Netflix => format!("page-{}.json", kind.name()),
         ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
         ServiceId::YouTube => format!("youtube-page-{}.json", kind.name()),
+        ServiceId::AppleTv => format!("appletv-page-{}.json", kind.name()),
     }
 }
 
@@ -6262,6 +6263,13 @@ impl nfsource::LicenseProvider for TrackedLicense {
         ok
     }
 
+    // Apple TV releases with the CDM (`AppleLicense`); the default would call `release` instead.
+    fn release_with(&mut self, c: &mut crate::cdm::Cdm) -> bool {
+        let ok = self.inner.release_with(c);
+        self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
+        ok
+    }
+
     // UX-TRAILER-BTN: the clear trailer path depends on it (`engine::clear_path`).
     fn clear_manifest(&self) -> bool {
         self.inner.clear_manifest()
@@ -7057,10 +7065,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 }
             }
             // Only Disney+: its login data is replaced by `omniplay login disney` while the window
-            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
+            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before. And Apple TV: its
+            // home without a login goes after a login (REQ-ATV-011 (d)).
             let login_watch = {
                 let ctx = ctx.clone();
-                let files = opts.auth.iter().filter(|(s, _)| **s == ServiceId::Disney).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
+                let files = opts.auth.iter().filter(|(s, _)| matches!(s, ServiceId::Disney | ServiceId::AppleTv)).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
                 profile::LoginWatch::start(files, Arc::new(move || ctx.request_repaint()))
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
@@ -8729,6 +8738,9 @@ impl App {
             self.login_watch.rebase(s);
             if self.profiles.recheck(s) {
                 self.model.profile_wait(s);
+            } else if s == ServiceId::AppleTv {
+                // No profiles: the rows of the login before go now (REQ-ATV-011 (d)).
+                self.model.profile_changed(s, now);
             }
         }
         self.profiles.tick(now);
@@ -15751,6 +15763,60 @@ mod tests {
         let line = play_end_line("81034", "Q", log.end(), 0, 5);
         assert_eq!(line, "play end id=81034 via=Q license release failed report_ms=0 release_ms=5");
         assert!(!line.contains("license released"), "{line}");
+    }
+
+    /// A provider that releases with the CDM only, as Apple TV.
+    struct ReleaseWith(Arc<AtomicU64>, bool);
+    impl nfsource::LicenseProvider for ReleaseWith {
+        fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn release(&mut self) -> bool {
+            panic!("release without the CDM")
+        }
+        fn release_with(&mut self, _: &mut crate::cdm::Cdm) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            self.1
+        }
+    }
+
+    /// APPLETV-CATALOG 0a: `release_with` reaches the provider 1 time, and its result is recorded.
+    /// A provider with only `release` still gets that one.
+    #[test]
+    fn license_log_passes_release_with_on() {
+        let mut c = crate::cdm::tests::fast();
+        for (ok, end) in [(true, LicenseEnd::Released), (false, LicenseEnd::ReleaseFailed)] {
+            for only_release in [false, true] {
+                let (log, calls) = (LicenseLog::default(), Arc::new(AtomicU64::new(0)));
+                let inner: Box<dyn nfsource::LicenseProvider> = if only_release { Box::new(CountRelease(calls.clone(), ok)) } else { Box::new(ReleaseWith(calls.clone(), ok)) };
+                let mut p = log.track(inner, Instant::now(), "1");
+                log.0.store(LICENSE_GOT, Ordering::SeqCst);
+                assert_eq!(p.release_with(&mut c), ok);
+                assert_eq!((calls.load(Ordering::SeqCst), log.end()), (1, end));
+            }
+        }
+    }
+
+    /// REQ-ATV-011 (d): new Apple TV login data: the rows go at once and the home loads again (the
+    /// service has no profiles, so no profile flow does it).
+    #[test]
+    fn appletv_login_file_reloads_the_home() {
+        let (atv, t) = (ServiceId::AppleTv, Instant::now());
+        let (mut app, _tx) = start_app();
+        app.model = Model::new(&[atv], t);
+        settle_all(&mut app.model, &Sources::from([(atv, Arc::new(disney_fake()) as Arc<dyn Source>)]), t);
+        assert!(!app.model.home.rows.is_empty());
+        let dir = std::env::temp_dir().join(format!("omniplay-atv-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        app.login_watch = profile::LoginWatch::new([(atv, file.clone())]);
+        app.sync_profiles(t);
+        assert!(!app.model.home.rows.is_empty() && app.model.out.is_empty());
+        std::fs::write(&file, "fake").unwrap();
+        app.sync_profiles(t);
+        assert!(app.model.home.rows.is_empty());
+        assert!(matches!(app.model.out[..], [(Job::Home(ServiceId::AppleTv), _)]), "{:?}", app.model.out);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ---- M1: home sections ----

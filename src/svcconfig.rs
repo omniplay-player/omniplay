@@ -83,6 +83,13 @@ impl ServicesConfig {
         self.root.get(svc.name())?.get("profile")?.as_str().filter(|s| !s.is_empty())
     }
 
+    /// The region the user set for `svc` without a login (Apple TV, REQ-ATV-011 (c)): the `region`
+    /// field, 2 letters, in lower case.
+    pub fn region(&self, svc: ServiceId) -> Option<String> {
+        let r = self.root.get(svc.name())?.get("region")?.as_str()?;
+        (r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic())).then(|| r.to_ascii_lowercase())
+    }
+
     /// Remember `id` as the profile of `svc`. Other fields of the service object stay.
     pub fn set_profile(&mut self, svc: ServiceId, id: &str) {
         self.entry(svc).insert("profile".into(), Value::String(id.into()));
@@ -223,6 +230,16 @@ mod tests {
         c.set_profile(ServiceId::Netflix, "FAKEPRF-GONE-9999");
         assert_eq!(c.remembered(ServiceId::Netflix, &list()), Remembered::Reselect);
         assert_eq!(c.remembered(ServiceId::Netflix, &[]), Remembered::Reselect);
+    }
+
+    /// REQ-ATV-011 (c): 2 letters only.
+    #[test]
+    fn svcconfig_region() {
+        let c = |v: Value| ServicesConfig { root: serde_json::json!({"appletv": v}).as_object().unwrap().clone() };
+        assert_eq!(c(serde_json::json!({"region": "TW"})).region(ServiceId::AppleTv).as_deref(), Some("tw"));
+        for v in [serde_json::json!({}), serde_json::json!({"region": "../x"}), serde_json::json!({"region": "t/"}), serde_json::json!({"region": 1})] {
+            assert_eq!(c(v).region(ServiceId::AppleTv), None);
+        }
     }
 
     #[test]

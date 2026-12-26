@@ -1,6 +1,6 @@
 //! Multi-service identifiers: ServiceId, TitleKey (TD-MULTISRC, docs/multiservice/plan.md section 4).
 //!
-//! - `ServiceId`: the streaming service a title comes from: Netflix, Disney+ (M1). The order of
+//! - `ServiceId`: the streaming service a title comes from: Netflix, Disney+ (M1), Apple TV. The order of
 //!   the variants is the order of the home page sections (REQ-MSV-002).
 //! - `TitleKey`: a title (or a season) of one service. The id is the service's own id as a
 //!   string. Netflix ids are `u64` in the catalog; they become strings only at the `Source`
@@ -83,6 +83,7 @@ pub enum ServiceId {
     Netflix,
     Disney,
     YouTube,
+    AppleTv,
 }
 
 impl ServiceId {
@@ -92,6 +93,7 @@ impl ServiceId {
             ServiceId::Netflix => "netflix",
             ServiceId::Disney => "disney",
             ServiceId::YouTube => "youtube",
+            ServiceId::AppleTv => "appletv",
         }
     }
 
@@ -102,6 +104,7 @@ impl ServiceId {
             ServiceId::Netflix => "Netflix",
             ServiceId::Disney => "Disney+",
             ServiceId::YouTube => "YouTube",
+            ServiceId::AppleTv => "Apple TV",
         }
     }
 }
@@ -621,7 +624,8 @@ mod tests {
         assert_eq!(ServiceId::Disney.name(), "disney");
         assert_eq!((ServiceId::Netflix.label(), ServiceId::Disney.label()), ("Netflix", "Disney+"));
         // Section order (REQ-MSV-002): Netflix first.
-        assert!(ServiceId::Netflix < ServiceId::Disney);
+        assert!(ServiceId::Netflix < ServiceId::Disney && ServiceId::Disney < ServiceId::AppleTv);
+        assert_eq!((ServiceId::AppleTv.name(), ServiceId::AppleTv.label()), ("appletv", "Apple TV"));
         assert_eq!(TitleKey::new(ServiceId::Disney, "1").netflix_id(), None);
     }
 }

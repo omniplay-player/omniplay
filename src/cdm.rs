@@ -934,7 +934,7 @@ impl Drop for Cdm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// UX-WIN-CDM-ERROR: the playback error text of a failed load, and the check before an
@@ -1035,6 +1035,11 @@ mod tests {
         let id = SessionId("s0".into());
         let sessions = vec![Session { id: id.clone(), needs_cert: false }];
         Cdm { h, api, state, next_pid: 1, sessions, last: Some(id), dead: false, in_call: false }
+    }
+
+    /// A CDM for the tests of other modules: every call works at once.
+    pub(crate) fn fast() -> Cdm {
+        fake(&FAST)
     }
 
     /// Without the start session "s0" of `fake`.

@@ -52,7 +52,7 @@ pub fn read_from(path: &Path) -> HashMap<ServiceId, u64> {
     if o.get("version").and_then(|v| v.as_u64()) != Some(1) {
         return HashMap::new();
     }
-    [ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube]
+    [ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube, ServiceId::AppleTv]
         .into_iter()
         .filter_map(|s| o.get(s.name()).and_then(|v| v.as_u64()).map(|t| (s, t)))
         .collect()

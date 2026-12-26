@@ -26,7 +26,6 @@
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
@@ -35,15 +34,13 @@ use url::Url;
 
 use crate::appletv_auth::{account_region, AuthError, Client, Region};
 use crate::appletv_login::{self, Cookies};
+use crate::appletv_web::{agent, collect_objects, cookie_header, ok_body, page_params, script_json, send, service_host, shown, title_path, without_tokens, HeaderList, Shown, MAX_REDIRECTS, WEB};
 use crate::cdm::{self, Cdm};
 use crate::disney_auth::Secret;
 use crate::hls;
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
-use crate::seek_index::{http_error, read_error, redact_queries};
+use crate::seek_index::redact_queries;
 
-const WEB: &str = "https://tv.apple.com";
-/// Common query parameters of the catalog API, from the JSON in the movie page.
-const PARAMS: [&str; 7] = ["caller", "locale", "pfm", "sf", "utscf", "utsk", "v"];
 /// The cookies of the media playlist requests (APPLETV-OBS4 section 1.2).
 const PLAYLIST_COOKIES: [&str; 4] = ["cmrc_shld_mk_ck", "geo", "itspod", "vrep"];
 /// Playable ids of the subscription channel start with this (APPLETV-PROGRESS-OBS section 2.1).
@@ -51,8 +48,6 @@ const CHANNEL: &str = "tvs.sbd.4000";
 const KEY_SYSTEM: &str = "com.widevine.alpha";
 /// System id in a Widevine `pssh` box.
 const WIDEVINE_ID: [u8; 16] = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
-const MAX_BODY: u64 = 10 << 20;
-const MAX_REDIRECTS: usize = 3;
 /// Limit of one license request, also of the one at the end of playback.
 const LICENSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -64,22 +59,6 @@ const NO_ENCRYPTION: &str = "這部片沒有可用的加密資訊，目前不支
 const GENERAL: &str = "無法開始播放。請檢查網路後重新播放。";
 const LICENSE_GENERAL: &str = "無法取得授權，已停止播放。請檢查網路後重新播放。";
 const LICENSE_PARTIAL: &str = "服務只發出了部分的播放授權，已停止播放。";
-
-/// An error text for the user.
-#[derive(Debug)]
-struct Shown(String);
-
-impl std::fmt::Display for Shown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Shown {}
-
-fn shown(text: impl Into<String>) -> anyhow::Error {
-    Shown(text.into()).into()
-}
 
 /// The error for the user: a text made for the user stays, any other error goes to the log and
 /// the user gets `general`.
@@ -121,89 +100,7 @@ pub fn parse_url(url: &Url) -> Option<Result<Movie, &'static str>> {
     }
 }
 
-/// (region, kind, name, id) of the path of a title page.
-fn title_path(url: &Url) -> Option<(&str, &str, &str, &str)> {
-    let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
-    let [region, kind, name, id] = parts[..] else { return None };
-    let tail = id.strip_prefix("umc.cmc.")?;
-    let ok = region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()) && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric());
-    ok.then_some((region, kind, name, id))
-}
-
 // ---------------------------------------------------------------- page and catalog
-
-/// The values of `PARAMS` from the JSON in the scripts of `html`. The place of the JSON is not
-/// known, so they are found by name: the object that has all of them, else for each name the
-/// only value it has in the page. An error names what is missing, never a value.
-fn page_params(html: &str) -> Result<Vec<(&'static str, String)>> {
-    let docs = script_json(html, 1);
-    let mut objects = Vec::new();
-    docs.iter().for_each(|d| collect_objects(d, &mut objects));
-    if let Some(o) = objects.iter().find(|o| PARAMS.iter().all(|n| scalar(o.get(*n)).is_some())) {
-        return Ok(PARAMS.iter().filter_map(|n| Some((*n, scalar(o.get(*n))?))).collect());
-    }
-    let mut out = Vec::new();
-    let mut missing = Vec::new();
-    for n in PARAMS {
-        let mut values: Vec<String> = objects.iter().filter_map(|o| scalar(o.get(n))).collect();
-        values.sort();
-        values.dedup();
-        match values.len() {
-            1 => out.push((n, values.remove(0))),
-            _ => missing.push(n),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(shown(format!("服務的網頁沒有需要的參數（{}），已停止播放。", missing.join("、"))));
-    }
-    Ok(out)
-}
-
-/// The JSON values of each `<script>` of `html` (a JSON script, or `name = {...}`). Only the
-/// first `max` brackets outside of a value are tried per script.
-fn script_json(html: &str, max: usize) -> Vec<Value> {
-    let mut out = Vec::new();
-    for s in html.split("<script").skip(1) {
-        let Some((_, body)) = s.split_once('>') else { continue };
-        let mut rest = body.split("</script").next().unwrap_or("");
-        for _ in 0..max {
-            let Some(at) = rest.find(['{', '[']) else { break };
-            rest = &rest[at..];
-            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-            let value = values.next();
-            let end = values.byte_offset();
-            match value {
-                Some(Ok(v)) => {
-                    out.push(v);
-                    rest = &rest[end..];
-                }
-                // Program text: the next bracket.
-                _ => rest = &rest[1..],
-            }
-        }
-    }
-    out
-}
-
-fn collect_objects<'a>(v: &'a Value, out: &mut Vec<&'a serde_json::Map<String, Value>>) {
-    match v {
-        Value::Object(o) => {
-            out.push(o);
-            o.values().for_each(|v| collect_objects(v, out));
-        }
-        Value::Array(a) => a.iter().for_each(|v| collect_objects(v, out)),
-        _ => {}
-    }
-}
-
-/// A text that is not empty, or a number.
-fn scalar(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
 
 /// The used fields of `playables[].assets`. No `Debug`: the URLs have queries.
 struct Assets {
@@ -303,62 +200,7 @@ fn with_region(mut url: Url, region: &Region) -> Result<Url> {
     Ok(url)
 }
 
-// ---------------------------------------------------------------- requests
-
-type HeaderList = Vec<(&'static str, String)>;
-
-/// `h` without the 2 tokens: the general headers of the browser.
-fn without_tokens(h: HeaderList) -> HeaderList {
-    h.into_iter().filter(|(k, _)| !matches!(*k, "authorization" | "media-user-token" | "x-apple-music-user-token")).collect()
-}
-
-struct Answer {
-    status: u16,
-    location: Option<String>,
-    set_cookie: Vec<String>,
-    body: Vec<u8>,
-}
-
-/// 1 request. Every HTTP status is an `Answer`. An error has no URL and no header.
-fn send(agent: &ureq::Agent, url: &Url, headers: &HeaderList, body: Option<&[u8]>) -> Result<Answer> {
-    let mut r = agent.request(if body.is_some() { "POST" } else { "GET" }, url.as_str());
-    for (k, v) in headers {
-        r = r.set(k, v);
-    }
-    let sent = match body {
-        Some(b) => r.send_bytes(b),
-        None => r.call(),
-    };
-    let resp = match sent {
-        Ok(x) | Err(ureq::Error::Status(_, x)) => x,
-        Err(e) => return Err(http_error(e)),
-    };
-    let (status, location) = (resp.status(), resp.header("location").map(str::to_string));
-    let set_cookie = resp.all("set-cookie").into_iter().map(str::to_string).collect();
-    let mut b = Vec::new();
-    resp.into_reader().take(MAX_BODY + 1).read_to_end(&mut b).map_err(|e| anyhow!("{}", read_error(&e)))?;
-    if b.len() as u64 > MAX_BODY {
-        bail!("answer larger than {MAX_BODY} bytes");
-    }
-    Ok(Answer { status, location, set_cookie, body: b })
-}
-
-/// The body of an HTTP 200; `what` names the request in the error.
-fn ok_body(a: Answer, what: &str) -> Result<Vec<u8>> {
-    if a.status != 200 {
-        bail!("{what}: HTTP {}", a.status);
-    }
-    Ok(a.body)
-}
-
-/// No redirect is followed: ureq would send the tokens and cookies on to the new host.
-fn agent(timeout: Duration) -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new().timeout(timeout).redirects(0)
-}
-
-fn cookie_header(c: &Cookies, names: &[&str]) -> String {
-    names.iter().filter_map(|n| Some(format!("{n}={}", c.get(n)?))).collect::<Vec<_>>().join("; ")
-}
+// ---------------------------------------------------------------- playlist cookies
 
 /// 1 cookie for the media playlists. No `Debug`: the value is secret.
 struct PlaylistCookie {
@@ -460,10 +302,6 @@ struct Service {
     web: Url,
     /// Hosts that can get tokens and cookies.
     allowed: fn(&Url) -> bool,
-}
-
-fn service_host(u: &Url) -> bool {
-    u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".apple.com"))
 }
 
 impl Service {

@@ -454,6 +454,14 @@ omniplay login appletv --check    檢查登入，不開視窗
 | `無法取得服務網頁的 token` | 檢查網路，再執行 1 次。 |
 | `讀不到帳號的地區` | 檢查網路與帳號的訂閱，再執行 1 次。 |
 
+選片畫面的 Apple TV：
+
+- 有登入資料時，`omniplay browse` 的首頁有 Apple TV 分區。目錄用帳號的地區。
+- 沒有登入時，也可以看目錄。在 `~/.config/omniplay/services.json` 加上地區，例如 `{"appletv": {"region": "tw"}}`，再啟動 `omniplay browse`。地區是 2 個字母。
+- 登入後，程式改用帳號的地區，並丟掉沒有登入時的目錄。
+- 登入失效時，程式先在背景更新 1 次。更新失敗時，分區顯示 `Apple TV 登入已失效。背景更新失敗。` 與「重新登入」按鈕。
+- 選片畫面還不能播放 Apple TV 的片子，也不能搜尋或看季與集。要播放電影時，用第 3 節的 `omniplay play <網址>`。
+
 ## 3. 播放
 
 指令：

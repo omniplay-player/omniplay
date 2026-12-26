@@ -98,7 +98,7 @@ impl Headers {
 
 /// The browser's general headers (names from APPLETV-OBS2). The values are of the real
 /// browser family and operating system (`web_ua`, REQ-XPL-025).
-fn browser_headers() -> Vec<(&'static str, String)> {
+pub(crate) fn browser_headers() -> Vec<(&'static str, String)> {
     vec![
         ("accept", "*/*".to_string()),
         ("user-agent", web_ua::user_agent().to_string()),

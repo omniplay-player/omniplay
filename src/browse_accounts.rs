@@ -1,7 +1,7 @@
 //! The account hub of the browse settings (UX-ACCOUNT-HUB, lead decision 208, REQ-MSV-086, 087).
 //! Design: `docs/design/UX-ACCOUNT-HUB.md`.
 //!
-//! - One row per service: Netflix, Disney+, YouTube (not on Windows, REQ-YT-060). A row has the
+//! - One row per service: Netflix, Disney+, YouTube (not on Windows, REQ-YT-060), Apple TV (not on Windows). A row has the
 //!   plain service name, the state, the last check time, the expiry time and one button.
 //! - The state comes from the files of the service only: the login data file exists or not
 //!   (`metadata`, the file is never read here), and the expired flag of the browse window.
@@ -29,7 +29,7 @@ pub fn services() -> Vec<ServiceId> {
     if cfg!(windows) {
         vec![ServiceId::Netflix, ServiceId::Disney]
     } else {
-        vec![ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube]
+        vec![ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube, ServiceId::AppleTv]
     }
 }
 
@@ -65,6 +65,7 @@ pub struct Dirs {
     pub netflix: PathBuf,
     pub disney: PathBuf,
     pub youtube: PathBuf,
+    pub appletv: PathBuf,
     /// The file of the last good request times (`login_lastok`).
     pub lastok: PathBuf,
 }
@@ -72,12 +73,12 @@ pub struct Dirs {
 impl Dirs {
     /// The directories of this process (fake data mode: under `omniplay/fake`).
     pub fn current() -> Dirs {
-        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir(), lastok: crate::login_lastok::default_path() }
+        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir(), appletv: crate::appletv_login::login_dir(), lastok: crate::login_lastok::default_path() }
     }
 
     /// The directories under one base directory (tests).
     pub fn under(base: &Path) -> Dirs {
-        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube"), lastok: base.join(crate::login_lastok::FILE) }
+        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube"), appletv: base.join("appletv"), lastok: base.join(crate::login_lastok::FILE) }
     }
 
     fn dir(&self, s: ServiceId) -> &Path {
@@ -85,13 +86,14 @@ impl Dirs {
             ServiceId::Netflix => &self.netflix,
             ServiceId::Disney => &self.disney,
             ServiceId::YouTube => &self.youtube,
+            ServiceId::AppleTv => &self.appletv,
         }
     }
 
     /// The login data file of the service.
     pub fn login_file(&self, s: ServiceId) -> PathBuf {
         self.dir(s).join(match s {
-            ServiceId::Netflix => "cookies.json",
+            ServiceId::Netflix | ServiceId::AppleTv => "cookies.json",
             ServiceId::Disney => "login.json",
             ServiceId::YouTube => "cookies",
         })
@@ -589,6 +591,7 @@ mod tests {
         let mut want = vec![(ServiceId::Netflix, "已登入", "登出"), (ServiceId::Disney, "登入已失效", "重新登入")];
         if !cfg!(windows) {
             want.push((ServiceId::YouTube, "已登入", "登出"));
+            want.push((ServiceId::AppleTv, "已登入", "登出"));
         }
         assert_eq!(got, want);
         assert!(r.iter().all(|r| r.checked.is_none() && r.expires_text(now(), 0) == "到期時間不明"));
@@ -627,6 +630,30 @@ mod tests {
         }
         let r = rows(&dirs, |_| false);
         assert_eq!(r[0].state, State::LoggedOut);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Only the files of Apple TV go. The 4 services are named here: `services` (and so `fill`) has
+    /// only 2 of them on Windows.
+    #[test]
+    fn logout_appletv_keeps_other_services() {
+        let d = tmp("logout-atv");
+        let dirs = Dirs::under(&d);
+        let others = [ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube];
+        for s in others.into_iter().chain([ServiceId::AppleTv]) {
+            std::fs::create_dir_all(dirs.browser(s).join("Default")).unwrap();
+            std::fs::write(dirs.browser(s).join("Default/Cookies"), "x").unwrap();
+            std::fs::write(dirs.login_file(s), "fake").unwrap();
+        }
+        let (login, browser) = (d.join("appletv/cookies.json"), d.join("appletv/browser"));
+        assert!(login.exists() && browser.exists());
+        let reloads = std::cell::Cell::new(0);
+        logout(&dirs, ServiceId::AppleTv, &|_| panic!("no lock: nothing to close"), Duration::from_millis(200), &|| reloads.set(reloads.get() + 1)).unwrap();
+        assert_eq!(reloads.get(), 1);
+        assert!(!login.exists() && !browser.exists());
+        for s in others {
+            assert!(dirs.login_file(s).exists() && dirs.browser(s).join("Default/Cookies").exists(), "{s:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

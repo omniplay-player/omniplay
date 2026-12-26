@@ -72,8 +72,9 @@ const BROWSER_LOGIN_STEPS: &[&str] = &["1. 在終端機執行上面的指令。"
 /// The steps of `omniplay login disney --from-browser` (`docs/usage.md`, 從瀏覽器帶入登入).
 const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁版。", "2. 在終端機執行上面的指令。", "3. 貼上網頁版的 refresh token。步驟見 docs/usage.md。"];
 
-/// The steps of the dedicated-browser login `omniplay login netflix` (REQ-MSV-081).
-const NETFLIX_LOGIN_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
+/// The steps of the dedicated-browser login (REQ-MSV-081): `omniplay login netflix`, `omniplay
+/// login appletv`.
+const OWN_BROWSER_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
 
 /// The text of the expired-login bar after a failed background update (REQ-MSV-085).
 pub fn expired_lines(service: ServiceId) -> [String; 2] {
@@ -83,7 +84,7 @@ pub fn expired_lines(service: ServiceId) -> [String; 2] {
 /// The services with a background update of an expired login (REQ-MSV-084): their bar has the
 /// 2 lines and the buttons 「重新登入」 and 「稍後」.
 pub fn has_background_refresh(service: ServiceId) -> bool {
-    matches!(service, ServiceId::Netflix | ServiceId::Disney)
+    matches!(service, ServiceId::Netflix | ServiceId::Disney | ServiceId::AppleTv)
 }
 
 /// The buttons of that bar.
@@ -99,9 +100,9 @@ pub fn methods(service: ServiceId) -> Vec<Method> {
             Method { intro: "方法 1（建議）：用瀏覽器視窗登入", command: command.clone(), steps: BROWSER_LOGIN_STEPS, note: None },
             Method { intro: "方法 2：用網頁版的登入狀態", command: format!("{command} --from-browser"), steps: FROM_BROWSER_STEPS, note: None },
         ],
-        // Netflix: the dedicated browser only; no paste method (REQ-MSV-085, decision 208).
-        ServiceId::Netflix => vec![Method { intro: "在終端機執行下面的指令，在開出的瀏覽器視窗登入：", command, steps: NETFLIX_LOGIN_STEPS, note: None }],
-        _ => vec![Method { intro: "在終端機執行下面的指令，照提示登入：", command, steps: &[], note: None }],
+        // The dedicated browser only; no paste method (REQ-MSV-085, REQ-ATV-001, decision 208).
+        ServiceId::Netflix | ServiceId::AppleTv => vec![Method { intro: "在終端機執行下面的指令，在開出的瀏覽器視窗登入：", command, steps: OWN_BROWSER_STEPS, note: None }],
+        ServiceId::YouTube => vec![Method { intro: "在終端機執行下面的指令，照提示登入：", command, steps: &[], note: None }],
     }
 }
 
@@ -251,6 +252,9 @@ mod tests {
         assert_eq!((n[0].command.as_str(), n[0].steps.len(), n[0].note), ("omniplay login netflix", 2, None));
         assert!(n.iter().all(|m| !m.command.contains("--paste") && !m.steps.iter().any(|s| s.contains("貼"))));
         assert!(panel_h(ServiceId::Netflix) >= PANEL_H);
+        // REQ-ATV-004 (b): the same for Apple TV.
+        let a = methods(ServiceId::AppleTv);
+        assert_eq!((a.len(), a[0].command.as_str(), a[0].steps), (1, "omniplay login appletv", OWN_BROWSER_STEPS));
         assert!(panel_h(ServiceId::Disney) > PANEL_H);
     }
 
@@ -264,6 +268,9 @@ mod tests {
         // Disney+ has the same bar (DSN-LOGIN-REFRESH).
         assert!(has_background_refresh(ServiceId::Disney) && has_background_refresh(ServiceId::Netflix));
         assert_eq!(expired_lines(ServiceId::Disney)[0], "Disney+ 登入已失效。背景更新失敗。");
+        // REQ-ATV-004 (b).
+        assert!(has_background_refresh(ServiceId::AppleTv));
+        assert_eq!(expired_lines(ServiceId::AppleTv)[0], "Apple TV 登入已失效。背景更新失敗。");
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

@@ -54,7 +54,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS), str(TOOLS / "hooks")]  # python -I leaves them out
 import review_run as rr
 from notify_roles import override
-from qa_guard import DISPLAY, ENV, VERDICT, XDG
+from qa_guard import DISPLAY, VERDICT, XDG
 
 RUNS = Path.home() / ".cache/omniplay/qa-runs"
 NOTE = "qa "
@@ -163,10 +163,10 @@ def notify_pm(text):
 # ---- environments ---------------------------------------------------------
 
 def base_env():
-    """Our environment without a key and without the variables that change omniplay or the headless display. Only the
-    test variables that qa_guard.py allows stay."""
+    """Our environment without a key and without the variables that change omniplay or the headless display: qa_guard.py
+    checks only the values on the command line, not inherited ones."""
     drop = ("OMNIPLAY_", "NFVIEW_", "NFPLAY_", "NF_HEADLESS")
-    return {k: v for k, v in os.environ.items() if k in ENV or not k.startswith(drop) and k not in KEYS}
+    return {k: v for k, v in os.environ.items() if not k.startswith(drop) and k not in KEYS}
 
 
 def home_vars(home):

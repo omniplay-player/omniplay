@@ -317,14 +317,13 @@ class QaRun(unittest.TestCase):
                           "XDG_CACHE_HOME": f"{home}/.cache", "XDG_STATE_HOME": f"{home}/.local/state"})
         self.assertEqual((env["QA_GUARD_ISSUE"], env["NF_HEADLESS"], env["GH_CONFIG_DIR"], env["OTHER_VAR"]),
                          ("77", "nftest-qa", f"{self.home}/.config/gh", "kept"))
-        self.assertFalse({"OMNIPLAY_YT_ABR", "NF_HEADLESS_X11"} & set(env))
+        self.assertFalse({"OMNIPLAY_YT_ABR", "NFVIEW_UI_LAYOUT", "NF_HEADLESS_X11"} & set(env))
         self.assertEqual((self.fake / "player-home").read_text(encoding="utf-8").strip(), str(home))
 
-    def test_only_the_listed_test_variables_stay(self):
-        self.result(NFPLAY_MAX_HEIGHT="720", OMNIPLAY_FOO="1", OMNIPLAY_NO_AUDIO="1")
-        env = self.claude()["env"]
-        self.assertEqual({k: v for k, v in env.items() if k.startswith(("NFPLAY_", "NFVIEW_", "OMNIPLAY_"))},
-                         {"OMNIPLAY_NO_AUDIO": "1", "NFVIEW_UI_LAYOUT": "1"})
+    def test_no_player_variable_of_the_starter_stays(self):
+        """Also not the ones that qa_guard.py allows on the command line."""
+        self.result(NFPLAY_MAX_HEIGHT="720", OMNIPLAY_FOO="1", OMNIPLAY_NO_AUDIO="1", NFVIEW_UI_SCRIPT="1:shot=/x/a.png")
+        self.assertEqual([k for k in self.claude()["env"] if k.startswith(("NFPLAY_", "NFVIEW_", "OMNIPLAY_"))], [])
 
     def test_the_hook_accepts_the_environment_of_claude(self):
         self.result()

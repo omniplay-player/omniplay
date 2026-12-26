@@ -66,7 +66,7 @@ triage，2026-12-27。來源：qa 在 #1044（APPLETV-DETAIL）驗收時交 tria
    - 這一頁的 `episodes` 是 0 集（`stopped=empty`）。
    - 已經送了 30 頁，也就是 300 集（`stopped=limit`）。
    - 這一頁的請求失敗或回應不能解析（`stopped=error`）。
-- 注意：一頁的集全部和已讀的重複時，不停止，繼續讀下一頁。第 1 次的集可能在中間（例如 `2yhce9h1`），只看重複會太早停止。結束只靠 `start` 與總數。
+   - 不停止的情形：一頁的集全部和已讀的重複時，不停止，繼續讀下一頁。第 1 次的集可能在中間（例如 `2yhce9h1`），只看重複會太早停止。結束只靠 `start` 與總數。
 5. 第 1 次的回應沒有 `totalEpisodeCount` 時，不送下一頁，照現在的做法顯示，log 寫 `stopped=no_total`。不從 `seasonSummaries` 推算總數。
 6. 合併：
    - 照集的 `id` 去掉重複，先讀到的留下。
@@ -111,7 +111,8 @@ triage，2026-12-27。來源：qa 在 #1044（APPLETV-DETAIL）驗收時交 tria
 3. 第 1 次已讀完（4 集，`totalEpisodeCount=4`）：只送 1 次，`pages=1 stopped=none`。
 4. 第 1 次沒有 `totalEpisodeCount`：只送 1 次，`stopped=no_total`。
 5. 某 1 頁回 0 集：停止，`stopped=empty`，已讀到的集照常顯示。
-6. 30 集的劇，第 1 次回 11 集（第 11～21 集），`10:10` 那一頁全部重複：繼續讀到結束，`stopped=end`，不重複列出。
+6. 30 集的劇，第 1 次回第 11～21 集（11 集）。`10:10` 那一頁全部重複。
+   - 結果：繼續讀到結束，`stopped=end`，不重複列出。
 7. 第 3 頁回 HTTP 500：停止，`stopped=error`，前 2 頁的集照常顯示，詳細頁不是錯誤。
 8. 總數 400：送到 30 頁停止，`stopped=limit`。
 9. 第 1 次的 6 集跨 2 季、不是從第 1 集開始：結果照（季、集）排序，沒有重複。

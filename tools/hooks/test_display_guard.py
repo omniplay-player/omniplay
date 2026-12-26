@@ -1167,5 +1167,55 @@ class HeredocOperator(unittest.TestCase):
                 self.assertTrue(g.lead_only_call(c, "Bash"))
 
 
+class CredBrowser(unittest.TestCase):
+    """TD-CRED-BROWSER (issue #1049): only tools/cred_browser.py starts Chrome on the logged-in profiles."""
+
+    P = "~/.cache/omniplay/yt-test/chrome"
+
+    def test_blocked(self):
+        for c in [f"google-chrome-stable --user-data-dir={self.P}", f"google-chrome --headless=new --user-data-dir={self.P} about:blank &",
+                  f"setsid nohup /usr/bin/google-chrome-stable --user-data-dir={self.P} >/dev/null 2>&1",
+                  f'chromium --user-data-dir="$HOME/.cache/omniplay/nf-web/chrome"',
+                  "chromium-browser --user-data-dir=/home/x/.cache/omniplay/appletv-test/chrome",
+                  "google-chrome-beta --user-data-dir=$HOME/.cache/omniplay/anon-20261227-100000/chrome",
+                  "google-chrome --user-data-dir=$C/anon-*/chrome",
+                  f"/opt/google/chrome/chrome --user-data-dir={self.P}", f"cd /opt/google/chrome && ./chrome --user-data-dir={self.P}",
+                  "P=~/.cache/omniplay/yt-test; google-chrome --user-data-dir=$P/chrome",
+                  "cd ~/.cache/omniplay/yt-test && google-chrome --user-data-dir=chrome",
+                  "google-chrome --user-data-dir=~/.cache/omniplay/yt-te''st/chrome", f"$CHROME --user-data-dir={self.P}",
+                  f"$(which google-chrome) --user-data-dir={self.P}", f"google-chrome \\\n  --user-data-dir={self.P}",
+                  f"bash -c 'google-chrome --user-data-dir={self.P}'", f'x="$(google-chrome --user-data-dir={self.P})"',
+                  f"env A=1 timeout 60 google-chrome --user-data-dir={self.P}", f"{H} google-chrome --user-data-dir={self.P}",
+                  f"python3 -c \"import subprocess; subprocess.run(['google-chrome', '--user-data-dir={self.P}'])\"",
+                  f"python3 - <<'EOF'\nrun(['google-chrome', '--user-data-dir={self.P}'])\nEOF",
+                  f"bash <<'EOF'\ngoogle-chrome --user-data-dir={self.P}\nEOF",
+                  f"python3 tools/chrome_netflix.py {self.P} https://example.com", f"herdr pane run w1A:p1 'google-chrome --user-data-dir={self.P}'",
+                  f"git -c alias.x='!google-chrome --user-data-dir={self.P}' x"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "cred")
+        self.assertEqual(kind("google-chrome --user-data-dir=chrome", "/home/x/.cache/omniplay/yt-test"), "cred")
+
+    def test_allowed(self):
+        for c in ["python3 -I tools/cred_browser.py open youtube --task T-1", "python3 -I tools/cred_browser.py close 9337",
+                  "google-chrome --user-data-dir=/tmp/x --headless=new", "google-chrome-stable --version",
+                  f"ls {self.P}", f"du -sh {self.P}", f"pgrep -af -- --user-data-dir={self.P}", f"rg google-chrome handoff; ls {self.P}",
+                  f"git commit -m 'google-chrome --user-data-dir={self.P} is refused' -- x",
+                  f"gh issue comment 1 --body 'google-chrome --user-data-dir={self.P}'",
+                  f"python3 -I /x/tools/issue.py comment 1 --body 'google-chrome --user-data-dir={self.P}'",
+                  f"herdr agent prompt w1A:pAT 'google-chrome --user-data-dir={self.P}'",
+                  f"tools/issue.py pr 1 --body-file - <<'EOF'\ntext\nEOF",
+                  f"python3 tools/issue.py pr 1 --body-file - <<'EOF'\ngoogle-chrome --user-data-dir={self.P}\nEOF",
+                  f"cat > x.md <<'EOF'\nThe tool runs google-chrome on yt-test.\nEOF"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(kind(c), "allow")
+
+    def test_profiles_match_the_tool(self):
+        sys.path.insert(0, os.path.dirname(HERE))
+        import cred_browser
+        for name, (_, sub, _) in cred_browser.SERVICES.items():
+            with self.subTest(name=name):
+                self.assertEqual(kind(f"google-chrome --user-data-dir=/h/.cache/omniplay/{sub or 'anon-20261227-100000/chrome'}"), "cred")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -9,7 +9,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
 | `PreToolUse`（`AskUserQuestion`） | `ask_guard.py` | agent 想跳出選單問使用者 | 把問題轉給 coordinator，擋下選單。agent 改成在交接單寫 Needs Clarification，並通知 pm 或 lead |
-| `PreToolUse`（`Bash`、`PowerShell`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示 |
+| `PreToolUse`（`Bash`、`PowerShell`） | `display_guard.py` | agent 要執行會開視窗的指令（`omniplay test-video`、`test-play`、`play`、`browse`，相容外殼 `nfview`、`nfplay`）或截桌面 | 指令沒有經過 `tools/headless.sh` 時擋下，要 agent 改用無頭顯示。直接用登入的測試瀏覽器的設定檔啟動 Chrome 時也擋下（見「登入的測試瀏覽器」） |
 | `PreToolUse`（`Bash`） | `rm_guard.py` | agent 執行的 `rm` 有沒加 `:?` 的變數（`rm -rf $S/x`）。這種指令會停在權限確認，沒有人核准 | 擋下，回覆改寫後的指令（`rm -rf "${S:?}/x"`）。`git rm`、`rmdir`、字串或 heredoc 裡的 `rm` 不擋。解析失敗時放行 |
 | `Notification` | `notify.py` | agent 停在權限提示或對話方塊 | 通知 coordinator（同一個 pane 5 分鐘內只通知一次）。一般的閒置通知不轉 |
 | `Stop` | `stop_guard.py` | agent 結束一輪 | 這一輪由「請執行 <交接單>」開始時，檢查兩件事：Reply 區有內容、已經用 `herdr agent prompt` 通知下一棒。缺一項就擋下一次，要 agent 補上 |
@@ -99,6 +99,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
 | `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
 | `REVIEW-RUN PR #N ...` | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | `--act` 會通知 platform。platform 用 `tools/review_run.py status` 查，再重跑 |
+| `CRED-BROWSER <埠> ...` | 登入的測試瀏覽器過期，或它的狀態檔內容不對 | 過期時不用處理，`--act` 會通知持有者與 lead。狀態檔不對時通知 lead |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
 ### 看門狗：`tools/patrol.py --act`（決定 205）
@@ -110,6 +111,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `pr_queue.py ready-to-merge` 有項目 | platform-merge | PR 編號與 head |
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
 | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | platform | PR 編號與名額。同 1 次審查的同 1 個問題只通知 1 次 |
+| `tools/cred_browser.py` 的瀏覽器過期 | 持有者與 lead | 服務、埠、TaskID。同 1 次到期各通知 1 次。過期 30 分鐘後，看門狗關閉它並通知。關閉失敗時通知 lead 1 次 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |
 | cargo 的 `ready` 數少於 cargo 空的名額（名額 2 個），或 py 的 `ready` 數少於 py 空的名額（名額 2 個）。designer 與只有文件的項目不算名額 | pm | 補單 |
@@ -118,7 +120,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | 90 分鐘內 main 沒有合併，open PR 也沒有更新，佇列有 `ready` | lead | 停滯告警 |
 | pane 畫面有 `/login` 或 `token revoked` | lead | 這個 pane 要使用者登入 |
 
-- 只 prompt `idle` 或 `done` 的 pane。`working` 與 `blocked` 不 prompt。
+- 只 prompt `idle` 或 `done` 的 pane。`working` 與 `blocked` 不 prompt。例外：瀏覽器過期的通知也送給 `working` 的 pane，因為持有者常常正在用它。
 - 同一個角色、同一件事，15 分鐘內只 prompt 1 次。紀錄在 `~/.cache/omniplay/watchdog/state.json`。
 - 本機的 herdr 或 `gh` 失敗時，其他檢查照跑。stderr 印 1 行，結束碼 1。
 - 遠端機器的 herdr 失敗時，等 5 s 再試 1 次。2 次都失敗時，這次巡邏只印 1 行警告。同一台機器連續 2 次巡邏都失敗，才算錯誤，結束碼 1（決定 241）。
@@ -143,6 +145,39 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 1. 在 `omniplay-watchdog.service` 把 `ExecStart` 換成 `/usr/bin/false`，執行 `systemctl --user daemon-reload`。
 2. 執行 `systemctl --user start omniplay-watchdog.service`。lead 應收到失敗通知。
 3. 把 `ExecStart` 改回原本的值，再執行 `systemctl --user daemon-reload`。
+
+## 登入的測試瀏覽器：`tools/cred_browser.py`（決定 261）
+
+qa 等角色用這支工具自己開關登入的測試瀏覽器。只支援 Linux。
+
+| 名稱 | 埠 | `--play` 要的租約 |
+|---|---|---|
+| `netflix` | 9336 | `netflix` |
+| `youtube` | 9337 | 不需要 |
+| `anon`（每次新的暫時設定檔，關閉時刪除） | 9338 | 不需要 |
+| `appletv` | 9339 | `appletv` |
+
+使用步驟：
+
+1. 要播放時，先領這個服務的租約。
+2. 執行 `python3 -I tools/cred_browser.py open <名稱> --task <TaskID>`。要播放時加 `--play`。預設 60 分鐘，用 `--minutes` 改，最多 120 分鐘。
+3. 時間不夠時，執行 `python3 -I tools/cred_browser.py extend <埠> --minutes <N>`。從開始算，合計最多 240 分鐘。
+4. 用完後，執行 `python3 -I tools/cred_browser.py close <埠>`。
+5. 要播放時領的租約，用 `tools/nflease.py return` 另外歸還。
+
+規則：
+
+- 只有持有者可以延長。只有持有者或 lead 可以關閉。
+- `open` 只開無頭的瀏覽器。
+- 登入過期時，lead 執行 `python3 -I tools/cred_browser.py login <netflix|youtube|appletv>`，放背景執行。其他 pane 執行時拒絕。
+  - 工具先用 `notify-send` 通知使用者，再開有畫面的 Chrome，不開 CDP 埠。
+  - 使用者在視窗登入，再關閉視窗。視窗關閉後，指令結束。
+- 工具不連 CDP 的 WebSocket，不讀 cookie、storage 與頁面內容。它只讀 `/json/version`。
+- 關閉前，工具比對程序的設定檔與埠。不符時不結束程序，請 lead 處理。
+- 到期與租約歸還都不會立刻關閉瀏覽器。`patrol.py --act` 在過期 30 分鐘後關閉它。
+- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。
+- 狀態檔在 `~/.local/state/omniplay/cred-browser/<埠>.json`，權限 600。
+- 新增服務要 lead 同意。改 `tools/cred_browser.py` 的 `SERVICES` 時，一起改 `display_guard.py` 的 `CRED_PROFILE`。
 
 ## 機制處理不了的事
 

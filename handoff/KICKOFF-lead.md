@@ -3918,3 +3918,10 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
    - 任務內容：`wt/lead-build/y-ads-breaks.md`。
 4. `ad2 not listed` 的項目，renderer 是徽章、剩餘時間、資訊等廣告介面，可能是廣告 1 的介面，不是另一則廣告。Y-ADS-BREAKS 加 log 記 `slotType` 與 `triggerEvent`，lead 依記錄判斷。在那之前只在 `OMNIPLAY_YT_ADS=1` 時有影響。
 5. #869（預設開啟廣告）照舊 `merge:hold`。條件改成 Y-ADS-BREAKS 驗收 PASS。理由：#869 合併後，這個做法變成預設，沒有片頭廣告的影片要能照常播放。出版不等。
+
+**決定 232：PR #933 review 的 3 項觀察（2026-12-26）**
+
+1. 第 1 項（重取後不用新的片中位置）與第 2 項（`ad_break` 不讀 `adPlacements`）：開 TD-ADS-BREAK-KEYS 修正。2 項都可能跳過廣告。只在 `OMNIPLAY_YT_ADS=1` 時有影響，所以不擋 #933 合併與出版。
+2. #869 的 hold 條件加上 TD-ADS-BREAK-KEYS 合併。#869 合併後廣告的處理變成預設，這 2 項要先修好。
+3. 第 3 項（片尾的 `ad_break` 超過 3 s 時沒有 log）：只影響 log，不改。
+4. 任務內容：`wt/lead-build/td-ads-break-keys.md`。

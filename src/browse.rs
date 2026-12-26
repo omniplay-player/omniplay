@@ -5431,30 +5431,34 @@ impl Line {
 
 /// Every line of the home page with its top in page points (0 is the page top). The
 /// billboard (UX-HOME) is above the first line. A section title shows above the first row of
-/// its section; a section without rows has a status line.
+/// its section; a section without rows has a status line. In the merged home the bars of the
+/// expired logins come first, above every row (`Model::top_bars`).
 pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
     let merged = m.merged_home();
     let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
-    let mut seq: Vec<Line> = Vec::new();
+    // The merged home: the "登入已失效" bars come before the first row (UX-EXPIRED-ROW-TOP).
+    let mut seq = m.top_bar_lines();
     if m.merged_pages() {
         seq = merged_page_lines(m);
     } else {
+        let top = m.top_bars();
         for (si, sec) in h.sections.iter().enumerate() {
             let range = m.rows_of(sec.service);
+            let at_top = top.contains(&sec.service);
             // The merged home has no service section: a section with rows and a valid login has no
             // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
             // its status, error or "重新登入" bar must say which service it is.
             let mixed_out = merged && range.is_empty() && m.mixed_service(sec.service);
             let titled = (!merged || range.is_empty() || sec.expired.is_some()) && !(mixed_out && sec.expired.is_none());
-            if titled {
+            if titled && !at_top {
                 seq.push(Line::Title(si));
             }
             // An expired section has the bar under its title, with or without rows; the bar also
             // says what a status line would (UX-RELOGIN-VISIBLE).
-            if m.bar_on(sec) {
+            if m.bar_on(sec) && !at_top {
                 seq.push(Line::Expired(si));
             }
             // A grid page: the tab bar is under the title, also while the tab has no card.

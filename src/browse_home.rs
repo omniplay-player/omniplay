@@ -45,7 +45,7 @@
 //!   the left edge, the row title font and the card radius come from its band table.
 //! - Neutral colours and text only (REQ-UX-050).
 
-use crate::browse::{Dir, Job, Load, Model, PageKind, RowState, LIST_CONTEXT};
+use crate::browse::{Dir, Job, Line, Load, Model, PageKind, RowState, LIST_CONTEXT};
 use crate::app_window::{BUTTONS_W, WinButton};
 use crate::browse_nav::Tab;
 use crate::catalog::{Billboard, CatalogError, Kind, Row, RowId, TitleRef};
@@ -270,6 +270,7 @@ pub struct Head {
     pub focus: Option<Focus>,
     /// The keyboard focus is on the "重新登入" button of the bar of this expired section, just
     /// above its first row (Up from that row; Enter opens the re-login screen, UX-RELOGIN-VISIBLE).
+    /// In the merged home the bars are above the first row of the page (`Model::top_bars`).
     pub bar: Option<ServiceId>,
     /// "播放" of the billboard or the card: play this title once its details (loaded without
     /// the page, `DetailsState::direct`) have what a play needs. The `&str` is the entry for the
@@ -349,6 +350,82 @@ impl Model {
         }
     }
 
+    /// The services whose "登入已失效" bar is under the billboard, above the first row: every bar
+    /// of the merged home, in the order of the sections (UX-EXPIRED-ROW-TOP, REQ-MSV-040). Empty
+    /// on the other pages and in split mode: there the bar is at the top of its section.
+    pub(crate) fn top_bars(&self) -> Vec<ServiceId> {
+        if !self.merged_home() || self.nav.tab.is_some() {
+            return Vec::new();
+        }
+        self.home.sections.iter().filter(|s| s.expired.is_some() && !self.bar_later.contains(&s.service)).map(|s| s.service).collect()
+    }
+
+    /// The lines of `top_bars` for `browse::home_layout`. The bar says the name of its service;
+    /// one that does not (no background update of the login) has the section title above it.
+    pub(crate) fn top_bar_lines(&self) -> Vec<Line> {
+        let bars = self.top_bars();
+        let mut lines = Vec::new();
+        for (i, sec) in self.home.sections.iter().enumerate().filter(|(_, s)| bars.contains(&s.service)) {
+            if !crate::browse_relogin::has_background_refresh(sec.service) {
+                lines.push(Line::Title(i));
+            }
+            lines.push(Line::Expired(i));
+        }
+        lines
+    }
+
+    /// Put the keyboard focus on the button of the bar of `s` (one of `top_bars`), with the bar
+    /// in view.
+    fn focus_top_bar(&mut self, s: ServiceId, now: Instant) {
+        self.home.head.focus = None;
+        self.home.head.bar = Some(s);
+        let line = crate::browse::home_layout(self).into_iter().find(|(l, _)| matches!(l, Line::Expired(i) if self.home.sections[*i].service == s));
+        if let Some((l, y)) = line {
+            let (top, view, h) = (self.home.scroll, self.home.view_h, l.height(self));
+            if y < top {
+                self.scroll_to(y);
+            } else if y + h > top + view {
+                self.scroll_to(y + h - view);
+            }
+        }
+        self.log(now, format!("focus bar-relogin={}", s.name()));
+    }
+
+    /// An arrow key while the home has `bars` (`top_bars`, not empty): between the bars, and
+    /// from and to the first row. False: not used here (`head_key` goes on).
+    fn top_bar_key(&mut self, bars: &[ServiceId], dir: Dir, now: Instant) -> bool {
+        let no_rows = self.home.rows.is_empty();
+        let Some(i) = self.home.head.bar.take().and_then(|s| bars.iter().position(|b| *b == s)) else {
+            if self.home.head.focus.is_some() {
+                return false;
+            }
+            let to = match dir {
+                Dir::Up if no_rows || self.home.focus == self.first_row() => bars.last(),
+                Dir::Down if no_rows => bars.first(),
+                _ => None,
+            };
+            if let Some(&s) = to {
+                self.focus_top_bar(s, now);
+            }
+            return to.is_some();
+        };
+        match dir {
+            Dir::Up if i == 0 => {
+                // On to what is above the first row: the billboard, the switch or the top bar.
+                self.home.focus = self.first_row();
+                return false;
+            }
+            Dir::Up => self.focus_top_bar(bars[i - 1], now),
+            Dir::Down if i + 1 < bars.len() => self.focus_top_bar(bars[i + 1], now),
+            Dir::Down if !no_rows => {
+                self.ensure_visible();
+                self.log(now, format!("focus bar-relogin={} off", bars[i].name()));
+            }
+            _ => self.home.head.bar = Some(bars[i]),
+        }
+        true
+    }
+
     /// An arrow key on the home page, for the top bar and the billboard. True: the key was used
     /// here (else it moves the row focus as before).
     pub fn head_key(&mut self, dir: Dir, now: Instant) -> bool {
@@ -366,6 +443,11 @@ impl Model {
         }
         if self.page() != PageKind::Home {
             return false;
+        }
+        // The bars above the first row of the merged home (UX-EXPIRED-ROW-TOP).
+        let top_bars = self.top_bars();
+        if !top_bars.is_empty() && self.top_bar_key(&top_bars, dir, now) {
+            return true;
         }
         // The bar of an expired section (UX-RELOGIN-VISIBLE): Up from the first row of the
         // section goes to its button; from the button Down goes back, Up goes on above.
@@ -397,6 +479,7 @@ impl Model {
         // rows (expired, no cache): else the bar is below the last row and the keys never reach
         // it (UX-RELOGIN-VISIBLE, qa (a)).
         if dir == Dir::Down
+            && top_bars.is_empty()
             && self.home.head.focus.is_none()
             && let Some(rs) = self.home.rows.get(self.home.focus)
             && self.rows_of(rs.service).end == self.home.focus + 1
@@ -413,6 +496,7 @@ impl Model {
             return true;
         }
         if dir == Dir::Up
+            && top_bars.is_empty()
             && self.home.head.focus.is_none()
             && let Some(rs) = self.home.rows.get(self.home.focus)
             && self.expired_section(rs.service)
@@ -457,6 +541,11 @@ impl Model {
             (Some(Focus::Billboard(_)), Dir::Up) => switch.or(Some(Focus::Nav(bar[0]))),
             (Some(Focus::Billboard(_)), Dir::Down) => None,
         };
+        if let (None, Some(&s)) = (next, top_bars.first()) {
+            // Down from the billboard or the top bar: the first bar comes before the rows.
+            self.focus_top_bar(s, now);
+            return true;
+        }
         self.home.head.focus = next;
         if matches!(next, Some(Focus::Billboard(_))) {
             self.scroll_to(0.0);
@@ -2908,6 +2997,109 @@ mod tests {
         assert_eq!(m.home.head.focus, Some(Focus::Nav(Nav::Home)));
         assert!(m.head_key(Dir::Down, t));
         assert_eq!(m.home.head.focus, None);
+    }
+
+    /// Netflix and Disney+ (fake) with the logins of `expired` expired, in `mode`.
+    fn expired_home(expired: &[ServiceId], mode: crate::browse_settings::ViewMode) -> (Model, Instant) {
+        let (nf, ds) = (fake(), no_delay(FakeSource::load_disney(&fixtures()).unwrap().unwrap()));
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.home.vis_cols = 4;
+        m.home.view_h = crate::browse::VIEW_H;
+        while !m.out.is_empty() {
+            for (job, pgen) in std::mem::take(&mut m.out) {
+                let reply = run_job(if job.service() == ServiceId::Netflix { &nf } else { &ds }, &job);
+                m.apply(Done { job, pgen, reply }, t);
+            }
+        }
+        for s in m.home.sections.iter_mut().filter(|s| expired.contains(&s.service)) {
+            s.expired = Some(crate::browse::Expired { fetched: None });
+        }
+        m.set_view_mode(mode);
+        (m, t)
+    }
+
+    /// UX-EXPIRED-ROW-TOP, REQ-MSV-040 (k), (l), (n): the bars above the first row, in service
+    /// order, only on the home page of the merged mode and not after 「稍後」.
+    #[test]
+    fn top_bars_only_in_the_merged_home() {
+        use crate::browse_settings::ViewMode::{Merged, Split};
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        assert_eq!(expired_home(&[], Merged).0.top_bar_lines(), []);
+        assert_eq!(expired_home(&[ds], Merged).0.top_bar_lines(), [Line::Expired(1)]);
+        assert_eq!(expired_home(&[nf, ds], Split).0.top_bar_lines(), []);
+        let (mut m, _) = expired_home(&[ds, nf], Merged);
+        assert_eq!(m.top_bars(), [nf, ds]);
+        assert_eq!(m.top_bar_lines(), [Line::Expired(0), Line::Expired(1)]);
+        m.nav.tab = Some(NavPage::My);
+        assert_eq!(m.top_bar_lines(), []);
+        m.nav.tab = None;
+        m.bar_later(nf);
+        assert_eq!(m.top_bar_lines(), [Line::Expired(1)]);
+    }
+
+    /// UX-EXPIRED-ROW-TOP: the order of the lines of the page. Merged: the bars right under the
+    /// billboard, then the rows, no title or bar further down. Split: at the top of the section.
+    #[test]
+    fn expired_bars_in_the_page_order() {
+        use crate::browse_settings::ViewMode::{Merged, Split};
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        for (expired, bars) in [(vec![ds], vec![Line::Expired(1)]), (vec![nf, ds], vec![Line::Expired(0), Line::Expired(1)])] {
+            let (mut m, _) = expired_home(&expired, Merged);
+            let lay = crate::browse::home_layout(&m);
+            let n = bars.len();
+            assert_eq!(lay[..n].iter().map(|l| l.0).collect::<Vec<_>>(), bars);
+            assert_eq!(lay[0].1, BILLBOARD_H + crate::theme::browse::PAGE_PAD);
+            assert_eq!(lay[n].0, Line::Row(0));
+            assert!(lay[n..].iter().all(|(l, _)| matches!(l, Line::Row(_))), "{lay:?}");
+            // In view with no scroll.
+            assert!(m.home.scroll == 0.0 && lay[n].1 <= m.home.view_h);
+            // The same with no rows of the expired services.
+            m.unmix();
+            m.home.rows.retain(|r| !expired.contains(&r.service));
+            let lay = crate::browse::home_layout(&m);
+            assert_eq!(lay[..n].iter().map(|l| l.0).collect::<Vec<_>>(), bars);
+            assert!(lay[n..].iter().all(|(l, _)| matches!(l, Line::Row(_))), "{lay:?}");
+        }
+        let (m, _) = expired_home(&[ds], Split);
+        let lines: Vec<Line> = crate::browse::home_layout(&m).into_iter().map(|l| l.0).collect();
+        let at = lines.iter().position(|l| *l == Line::Expired(1)).unwrap();
+        assert_eq!((lines[0], lines[at - 1], lines[at + 1]), (Line::Title(0), Line::Title(1), Line::Row(m.rows_of(ds).start)));
+    }
+
+    /// UX-EXPIRED-ROW-TOP: billboard, bars, first row and back with the arrows; Enter on a button
+    /// opens the re-login screen of its service.
+    #[test]
+    fn keys_reach_the_top_bars() {
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        let (mut m, t) = expired_home(&[nf, ds], crate::browse_settings::ViewMode::Merged);
+        let at = |m: &Model| (m.home.head.focus, m.home.head.bar, m.home.focus);
+        let play = Some(Focus::Billboard(BbButton::Play));
+        for want in [(None, Some(ds), 0), (None, Some(nf), 0), (play, None, 0)] {
+            assert!(m.head_key(Dir::Up, t));
+            assert_eq!(at(&m), want);
+        }
+        for want in [(None, Some(nf), 0), (None, Some(ds), 0), (None, None, 0)] {
+            assert!(m.head_key(Dir::Down, t));
+            assert_eq!(at(&m), want);
+        }
+        assert!(!m.head_key(Dir::Down, t), "on the rows: the rows take Down");
+        // The first row of an expired service in the middle of the page: no stop on a bar.
+        m.home.focus = 1;
+        assert!(!m.head_key(Dir::Up, t));
+        assert_eq!(at(&m), (None, None, 1));
+        m.home.focus = 0;
+        assert!(m.head_key(Dir::Up, t));
+        m.enter(t);
+        assert_eq!(m.relogin.as_ref().map(|r| (r.service, r.title.is_none())), Some((ds, true)));
+        // No row at all: the bars are the only stops under the billboard.
+        let (mut m, t) = expired_home(&[nf, ds], crate::browse_settings::ViewMode::Merged);
+        m.unmix();
+        m.home.rows.clear();
+        for want in [Some(nf), Some(ds), Some(ds)] {
+            assert!(m.head_key(Dir::Down, t));
+            assert_eq!(m.home.head.bar, want);
+        }
     }
 
     /// REQ-UX-101 (f): the keyboard goes from 設定檔 to the 3 window buttons, only while they are

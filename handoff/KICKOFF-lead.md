@@ -4399,3 +4399,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 2. 登入的測試瀏覽器做成 `tools/cred_browser.py`，qa 自己開關。`--play` 時呼叫者要是租約的持有者。工具不讀 cookie，不開非無頭的瀏覽器。到期不自動關，過期 30 分鐘後才由 patrol 關。lead 只留新服務第 1 次的登入設計與例外。高風險任務，技術段落是 `wt/lead-build/lead-cred-browser.md`。
 3. 進度問題由 pm 回答。
 4. `AGENTS.md` 與 autoflow 的分工交 pm 走 PR。
+
+**決定 262：新增常駐角色 architect（2026-12-28，使用者「加一個架構師 分 lead 的工作」）**
+
+1. architect（`nf-architect`，互動 tab，opus）做：架構設計與跨模組介面、高風險任務中架構類的技術段落（新服務第 1 個播放路徑的結構、共用介面、流程工具）、高風險 PR 審查重點的「結構」一節、TLA+（決定 225）、技術債規畫。
+2. lead 保留：硬界線與可行性、登入狀態與租約守門、出版的技術判斷、architect 的設計有爭議時的最終決定。
+3. 同一個任務 2 邊都要寫時，技術段落與審查重點分「結構」「硬界線」2 節，2 節都有了才改 ready。
+4. architect 不寫程式碼、不合併、不派工、不碰登入狀態。和 lead 意見不同交 lead 決定。
+5. KICKOFF：`handoff/KICKOFF-architect.md`（含現在移交的 7 項）。coordinator 開 tab。`AGENTS.md` 角色表與 autoflow 交 pm 走 PR（可以和決定 259、261 的文件修改同一個 PR）。

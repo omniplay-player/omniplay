@@ -5,7 +5,7 @@
 //! comes from: the caller gives the subtitle sources and audio track names (`Config`).
 //! G7 `nfview play` uses the same screen.
 //! `Player` is the screen itself; `run` puts it in its own window. `nfview browse` (B3-PLAY)
-//! puts it in the browse window instead (`Player::new(.., embedded = true)`): there `Esc`
+//! puts it in the browse window (YouTube: in a second window) instead (`Player::new(.., embedded = true)`): there `Esc`
 //! (not in fullscreen, not for YouTube: `set_windowed`) and `Q` go back to the browse page, and the end of play closes only
 //! the player (`PlayerState::Closed`). The caller stops the engine in both cases.
 //! The control bar is in `player_bar.rs`, the audio and subtitle menus in `player_menu.rs`
@@ -810,7 +810,7 @@ impl Player {
         let Some((reason, pos)) = self.view.expired() else { return };
         if self.reopen == Reopen::Allowed {
             eprintln!("[ui] t={:.3} license expired reason={reason} pos={pos:.3}: reopen", self.secs(now));
-            if self.embedded && self.fullscreen {
+            if self.embedded && self.fullscreen && !self.windowed {
                 self.toggle_fullscreen("reopen");
                 self.closed_fs = true;
             }
@@ -847,10 +847,16 @@ impl Player {
         self.start_loading = true;
     }
 
-    /// A YouTube video in the browse window (Y-WINDOWED-PLAY): see `windowed`.
+    /// A YouTube video in the player window (Y-POPUP-PLAY): see `windowed`.
     pub fn set_windowed(&mut self) {
         self.windowed = true;
         self.set_speeds(&crate::atempo::SPEEDS_YOUTUBE);
+    }
+
+    /// The window buttons of the player window show: with the control bar, and on every screen
+    /// that has none.
+    pub fn window_buttons_shown(&self) -> bool {
+        self.bar_shown || self.start_loading || self.post_play.is_some() || self.view.error().is_some()
     }
 
     /// The speeds the user can pick (REQ-PLAY-074).
@@ -912,7 +918,7 @@ impl Player {
     /// window shows the loading screen).
     fn start_retry(&mut self, via: &str, now: Instant) {
         eprintln!("[ui] t={:.3} retry via={via}", self.secs(now));
-        if self.embedded && self.fullscreen {
+        if self.embedded && self.fullscreen && !self.windowed {
             self.toggle_fullscreen("retry");
             self.closed_fs = true;
         }
@@ -1778,28 +1784,14 @@ impl Player {
         }
         let keys = [Key::Escape, Key::Enter, Key::Q];
         let hit = keys.into_iter().find(|k| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k)));
-        if let Some(via) = hit.and_then(post_play_key) {
+        // `Backspace` closes the player window on every screen (REQ-YT-142 (b)).
+        let back = self.windowed && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
+        if let Some(via) = hit.and_then(post_play_key).or(back.then_some("Backspace")) {
             self.leave_post_play(via, now);
             return;
         }
-        let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-        let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(FONT_POST_PLAY), Color32::WHITE);
-        let w = POST_PLAY_PAD + POST_PLAY_ARROW + galley.size().x + POST_PLAY_PAD;
-        let r = Rect::from_min_size(area.min + Vec2::splat(POST_PLAY_MARGIN), Vec2::new(w, POST_PLAY_HEIGHT));
-        let resp = ui.interact(r, Id::unique("post-play-back"), Sense::click());
-        let p = ui.painter();
-        p.rect_filled(r, RADIUS_POST_PLAY, if resp.hovered() { POST_PLAY_HOVER } else { POST_PLAY_BG });
-        let c = Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW / 2.0 - 2.0, r.center().y);
-        let s = Stroke::new(2.0, Color32::WHITE);
-        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
-        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
-        p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
-        p.galley(Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW, r.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-        if resp.hovered() {
-            self.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::BLACK);
+        if draw_back_to_browse(ui) {
             self.leave_post_play("post-play-click", now);
             return;
         }
@@ -1815,6 +1807,28 @@ impl Player {
         eprintln!("[ui] t={:.3} post-play screen left via={via} shown_s={shown:.1}", self.secs(now));
         self.close(via);
     }
+}
+
+/// The "返回瀏覽" button at the top left of `ui` (the post-play screen, and the error screen of the
+/// player window). True: clicked.
+pub fn draw_back_to_browse(ui: &egui::Ui) -> bool {
+    let area = ui.max_rect();
+    let galley = ui.painter().layout_no_wrap(POST_PLAY_TEXT.to_string(), FontId::proportional(FONT_POST_PLAY), Color32::WHITE);
+    let w = POST_PLAY_PAD + POST_PLAY_ARROW + galley.size().x + POST_PLAY_PAD;
+    let r = Rect::from_min_size(area.min + Vec2::splat(POST_PLAY_MARGIN), Vec2::new(w, POST_PLAY_HEIGHT));
+    let resp = ui.interact(r, Id::unique("post-play-back"), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, RADIUS_POST_PLAY, if resp.hovered() { POST_PLAY_HOVER } else { POST_PLAY_BG });
+    let c = Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW / 2.0 - 2.0, r.center().y);
+    let s = Stroke::new(2.0, Color32::WHITE);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x + 7.0, c.y)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y - 6.0)], s);
+    p.line_segment([Pos2::new(c.x - 7.0, c.y), Pos2::new(c.x - 1.0, c.y + 6.0)], s);
+    p.galley(Pos2::new(r.left() + POST_PLAY_PAD + POST_PLAY_ARROW, r.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 /// A message box in the middle of `ui` (error messages on the video).
@@ -1953,9 +1967,10 @@ impl Player {
         }
     }
 
-    /// Embedded player: back to the browse page. Leaves fullscreen first.
+    /// Embedded player: back to the browse page. Leaves fullscreen first, but not in the player
+    /// window (`windowed`), which goes or keeps its state for the next video.
     pub(crate) fn close(&mut self, via: &'static str) {
-        if self.fullscreen {
+        if self.fullscreen && !self.windowed {
             self.toggle_fullscreen(via);
             self.closed_fs = true;
         }
@@ -3840,7 +3855,7 @@ pub(crate) mod tests {
                     None => w.click(w.control("back")),
                 }
                 assert_eq!(w.state, PlayerState::Closed(via));
-                assert!(!w.fullscreen);
+                assert_eq!(w.fullscreen, full, "the window goes, or the next video keeps it");
             }
         }
     }
@@ -3854,6 +3869,9 @@ pub(crate) mod tests {
         w.frame(Vec::new());
         w.key(Key::Backspace);
         assert_eq!(w.text.as_deref(), Some("a"));
+        // REQ-YT-142 (5): `Q` is typed.
+        w.frame(vec![Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("q".into())]);
+        assert_eq!(w.text.as_deref(), Some("aq"));
         assert!(w.playing());
     }
 

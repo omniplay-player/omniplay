@@ -39,6 +39,9 @@
 //!   opaque black, one spinner, no text; `Esc` cancels). Then the playback screen
 //!   (`ui::Player`) runs in this window; it keeps the spinner until its first frame. Back on the details page (`Esc`, `Q`, end of the last episode), `Engine::finish`
 //!   has released the license, so the same title can play again at once (no E123).
+//! - A YouTube video plays in a second window (`Popup`, REQ-YT-140..145, lead decision 247): an
+//!   immediate viewport with the loading screen, the player, the error and the end screen. This
+//!   window stays as it is and keeps its input. One player window at most.
 //! - End of a movie (REQ-UX-034, DEF-PLAY-END-MOVIE): the player shows its post-play screen
 //!   and keeps the engine (as while paused). "返回瀏覽", `Esc` or `Enter` there close it like
 //!   `Esc` above; `Q` (`ui::QUIT`) finishes the engine (license released), then ends the
@@ -6023,6 +6026,8 @@ enum AfterClose {
 /// `end_play` ways of `Player::close_for_video`: the next (true) or the previous video.
 const NEXT_VIDEO: &str = "next-video";
 const PREV_VIDEO: &str = "prev-video";
+/// `end_play` way of the player window when the browse window plays another video (REQ-YT-143).
+const REPLACE: &str = "replace";
 
 fn video_step(via: &str) -> Option<bool> {
     match via {
@@ -6460,14 +6465,130 @@ struct PageTimer {
     timeout_at: Option<Instant>,
 }
 
+/// The id of the player window.
+fn player_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("omniplay-player")
+}
+
+/// The player window (Y-POPUP-PLAY, REQ-YT-140 to 145): YouTube plays in a window of its own, the
+/// browse window stays as it is. It is an immediate viewport: drawn in the pass of the browse
+/// window, with input and commands of its own. It is open while `App::popup`.
+#[derive(Default)]
+struct Popup {
+    /// How the window was opened. The same on each frame: a change would be sent to the window.
+    /// None: closed.
+    window: Option<egui::ViewportBuilder>,
+    /// The play did not start, or an ad failed: the error screen with this message.
+    failed: Option<String>,
+    /// How the play was closed last, for the log (`popup_via`).
+    via: &'static str,
+    winstate: Option<crate::window_state::Tracker>,
+    chrome: crate::app_window::Chrome,
+    /// The style of the player (`ui::set_style`). The style is one for all windows, so it is
+    /// changed for the time of this window's pass.
+    style: Option<Arc<egui::Style>>,
+    /// Test actions (`run_script`) go to this window: it opened last, as the keyboard focus.
+    script: bool,
+    /// As `App::inject`.
+    inject: VecDeque<Vec<Event>>,
+    /// The file of a `shot=` action, taken in the next pass of this window.
+    shot: Option<String>,
+}
+
+/// A `[ui] player window` line (lead decision 247). Tests read them from `POPUP_LOG`.
+fn popup_log(line: String) {
+    eprintln!("[ui] player window {line}");
+    #[cfg(test)]
+    POPUP_LOG.with_borrow_mut(|l| l.push(line));
+}
+
+#[cfg(test)]
+thread_local! {
+    static POPUP_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The `via=` of the `player window close` line (lead decision 247) for a close way of the player.
+fn popup_via(via: &str) -> &'static str {
+    match via {
+        "x" => "x",
+        "wm" => "wm",
+        "Q" => "q",
+        "Backspace" => "backspace",
+        "Esc" => "esc",
+        "exit" | "Ctrl-C" => "quit",
+        // The back buttons, the right-click menu, and a play of another service.
+        _ => "back",
+    }
+}
+
+/// What the raw input of the player window goes through before egui sees it: `raw_input_hook` is
+/// only for the browse window. `App::popup_frame` puts it in `POPUP_INPUT` for one pass, `PopupHook`
+/// uses it, the pass takes it back.
+struct PopupInput {
+    chrome: crate::app_window::Chrome,
+    inject: VecDeque<Vec<Event>>,
+    play: Option<Box<Playing>>,
+    layout_log: bool,
+}
+
+thread_local! {
+    static POPUP_INPUT: std::cell::RefCell<Option<PopupInput>> = const { std::cell::RefCell::new(None) };
+}
+
+struct PopupHook;
+
+impl egui::Plugin for PopupHook {
+    fn debug_name(&self) -> &'static str {
+        "player-window-input"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.viewport_id != player_id() {
+            return;
+        }
+        POPUP_INPUT.with_borrow_mut(|p| {
+            let Some(p) = p else { return };
+            if let Some(group) = p.inject.pop_front() {
+                raw.events.extend(group);
+                ctx.request_repaint();
+            }
+            edge_resize(&mut p.chrome, ctx, raw, true, p.layout_log);
+            if let Some(play) = &mut p.play {
+                play.player.raw_input(raw);
+            }
+        });
+    }
+}
+
+/// A press on an edge of the window of `raw` resizes it (REQ-UX-102), before any widget sees it.
+fn edge_resize(chrome: &mut crate::app_window::Chrome, ctx: &egui::Context, raw: &mut egui::RawInput, on: bool, log: bool) {
+    let normal = !raw.viewport().maximized.unwrap_or(false) && !raw.viewport().fullscreen.unwrap_or(false);
+    let window = raw.screen_rect.unwrap_or_else(|| ctx.input_for(raw.viewport_id, |i| i.content_rect()));
+    if let Some(e) = chrome.edge_input(&mut raw.events, window, on && normal) {
+        if log {
+            eprintln!("[ui] window resize start edge={}", e.name());
+        }
+        ctx.send_viewport_cmd_to(raw.viewport_id, egui::ViewportCommand::BeginResize(e.direction()));
+    }
+}
+
+/// The resize cursor on an edge of the window that is drawn. After the page or the player set theirs.
+fn edge_cursor(chrome: &crate::app_window::Chrome, ctx: &egui::Context) {
+    let normal = ctx.input(|i| !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false));
+    if let Some(e) = chrome.hover_edge(ctx.content_rect(), normal)
+        && !ctx.input(|i| i.pointer.any_down())
+    {
+        ctx.set_cursor_icon(e.cursor());
+    }
+}
+
 struct App {
     /// Remembers the window state of the browse and player screens (REQ-UX-096). None in tests.
     winstate: Option<crate::window_state::Tracker>,
     /// The title bar parts of the app: edges, drag of the top bar (UX-CSD-TITLEBAR).
     chrome: crate::app_window::Chrome,
-    /// The start that runs is the next video of a player in fullscreen, which was kept
-    /// (`ui::Player::close_for_video`), until the new player opens. See `leave_kept_fs`.
-    kept_fs: bool,
+    /// The player window of YouTube (Y-POPUP-PLAY).
+    pop: Popup,
     model: Model,
     loader: Loader,
     /// Catalog and opener of each service: a title plays with those of its service.
@@ -6684,7 +6805,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
             Ok(Box::new(App {
-                kept_fs: false,
+                pop: Popup::default(),
                 winstate: Some({
                     let t = crate::window_state::Tracker::new(&win, crate::settings::file());
                     t.register();
@@ -6792,6 +6913,192 @@ fn set_style(ctx: &egui::Context) {
     ctx.set_visuals(v);
 }
 
+/// The player window (Y-POPUP-PLAY).
+impl App {
+    /// A YouTube video starts, plays or shows its error: the player window is open.
+    fn popup(&self) -> bool {
+        let req = match &self.mode {
+            Mode::Waiting(req) => req,
+            Mode::Starting(s) => &s.req,
+            Mode::Playing(p) => &p.req,
+            Mode::Browse => return self.pop.failed.is_some(),
+            Mode::External(_) => return false,
+        };
+        req.id.service == ServiceId::YouTube
+    }
+
+    /// The browse window shows the browse view and takes its keys: nothing plays, or it plays in
+    /// the player window (REQ-YT-144).
+    fn browsing(&self) -> bool {
+        matches!(self.mode, Mode::Browse) || self.popup()
+    }
+
+    /// Open or close the player window after a change of `popup`.
+    fn popup_sync(&mut self, now: Instant) {
+        match (self.popup(), self.pop.window.is_some()) {
+            (true, false) => {
+                let (winstate, saved) = self.winstate.as_ref().map(|w| w.popup(now)).unzip();
+                self.pop.window = Some(crate::app_window::player_viewport("omniplay 播放", saved.flatten().as_ref()));
+                self.pop.winstate = winstate;
+                self.pop.chrome = Default::default();
+                self.pop.chrome.set_decorated(!self.chrome.client());
+                self.pop.script = true;
+                let browse = self.ctx.global_style();
+                ui::set_style(&self.ctx);
+                self.pop.style = Some(self.ctx.global_style());
+                self.ctx.set_global_style(browse);
+                self.ctx.add_plugin(PopupHook);
+                popup_log("open service=youtube".into());
+            }
+            (false, true) => {
+                popup_log(format!("close via={}", popup_via(self.pop.via)));
+                self.pop = Popup::default();
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.play_over();
+                }
+                // The keyboard focus goes back to the browse window (REQ-YT-142 (c)).
+                self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            }
+            _ => {}
+        }
+    }
+
+    /// End what the player window shows. The window closes, unless another video starts at once.
+    fn popup_close(&mut self, via: &'static str, now: Instant) {
+        self.pop.via = via;
+        self.pop.failed = None;
+        self.cancel_start(via, now);
+        self.end_play(via);
+    }
+
+    /// One pass of the player window.
+    fn popup_frame(&mut self, frame: &mut eframe::Frame, now: Instant) {
+        self.popup_sync(now);
+        let Some(window) = self.pop.window.clone() else { return };
+        let play = match std::mem::replace(&mut self.mode, Mode::Browse) {
+            Mode::Playing(p) => Some(p),
+            m => {
+                self.mode = m;
+                None
+            }
+        };
+        let input = PopupInput { chrome: std::mem::take(&mut self.pop.chrome), inject: std::mem::take(&mut self.pop.inject), play, layout_log: self.layout_log };
+        POPUP_INPUT.set(Some(input));
+        let ctx = self.ctx.clone();
+        let browse = ctx.global_style();
+        if let Some(s) = &self.pop.style {
+            ctx.set_global_style(s.clone());
+        }
+        ctx.show_viewport_immediate(player_id(), window, |ui, _| self.popup_ui(ui, frame, now));
+        ctx.set_global_style(browse);
+        self.popup_sync(now);
+    }
+
+    fn popup_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, now: Instant) {
+        if let Some(i) = POPUP_INPUT.take() {
+            self.pop.chrome = i.chrome;
+            self.pop.inject = i.inject;
+            if let Some(p) = i.play {
+                self.mode = Mode::Playing(p);
+            }
+        }
+        let ctx = self.ctx.clone();
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        if let Some(w) = &mut self.pop.winstate {
+            w.frame(&ctx, crate::window_state::Which::YouTube, now);
+        }
+        if let Some(path) = self.pop.shot.take() {
+            self.screenshot(&path);
+        }
+        // The window system closes the window; `Alt`+`F4` too, where the app gets the key.
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if asked || ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F4)) {
+            return self.popup_close("wm", now);
+        }
+        let mut buttons = true;
+        if let Mode::Playing(p) = &mut self.mode {
+            // The playlist panel can come after the start (REQ-YT-092).
+            p.player.set_plays_on(self.model.nav.yt.as_ref().is_some_and(|y| y.can_autoplay()));
+            let state = p.player.update(ui, frame);
+            buttons = p.player.window_buttons_shown();
+            match state {
+                ui::PlayerState::Running => {
+                    if let Some(next) = p.player.take_video_step() {
+                        self.yt_step(next, now);
+                    }
+                }
+                // `Q` on the end screen closes only this window (REQ-YT-142 (f)).
+                ui::PlayerState::Closed(ui::QUIT) => return self.popup_close("Q", now),
+                ui::PlayerState::Closed(via) => return self.popup_close(via, now),
+                ui::PlayerState::Retry => return self.retry_play(now),
+                ui::PlayerState::Reopen => return self.reopen_play(now),
+                ui::PlayerState::NextStage => return self.next_stage(now),
+            }
+        } else if let Some(via) = self.popup_wait(ui, full, now) {
+            return self.popup_close(via, now);
+        }
+        if buttons {
+            self.popup_buttons(full, now);
+        }
+        edge_cursor(&self.pop.chrome, &ctx);
+    }
+
+    /// The player window without a player: the loading screen, or the error of the start. Gives
+    /// the way it is closed (REQ-YT-142 (f)).
+    fn popup_wait(&mut self, ui: &mut egui::Ui, full: Rect, now: Instant) -> Option<&'static str> {
+        let key = [(Key::Escape, "Esc"), (Key::Q, "Q"), (Key::Backspace, "Backspace")].into_iter().find(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k)));
+        if let Some((_, via)) = key {
+            return Some(via);
+        }
+        if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F)) {
+            let on = !self.window_flags().1;
+            self.say(now, format!("player window fullscreen {} via=F", if on { "on" } else { "off" }));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        }
+        match &self.pop.failed {
+            Some(msg) => {
+                ui::draw_message(ui, msg);
+                ui::draw_back_to_browse(ui).then_some("button")
+            }
+            None => {
+                ui::paint_loading(ui, full, true);
+                None
+            }
+        }
+    }
+
+    /// The window buttons at the top right of the player window, as in the browse window. Not in
+    /// fullscreen, not with a system title bar.
+    fn popup_buttons(&mut self, full: Rect, now: Instant) {
+        use crate::app_window::WinButton as W;
+        let (max, fullscreen) = self.window_flags();
+        if !self.pop.chrome.client() || fullscreen {
+            return;
+        }
+        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), TOP_BAR));
+        match crate::app_window::draw_buttons(&self.ctx, bar, home::bar_pad(bar.width()), max, None, None) {
+            Some(W::Minimize) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            Some(W::Maximize) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max)),
+            Some(W::Close) => self.popup_close("x", now),
+            None => {}
+        }
+    }
+
+    /// The window that the test actions work on.
+    fn script_window(&self) -> egui::ViewportId {
+        if self.pop.script { player_id() } else { egui::ViewportId::ROOT }
+    }
+
+    /// The waiting pointer and key events of the test actions for that window.
+    fn script_queue(&mut self) -> &mut VecDeque<Vec<Event>> {
+        if self.pop.script { &mut self.pop.inject } else { &mut self.inject }
+    }
+}
+
 impl App {
     fn secs(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.t0).as_secs_f64()
@@ -6819,12 +7126,12 @@ impl App {
     /// a direct play on (its details load first, `direct_wait`). The transition has its own
     /// (`transit_frame`).
     fn starting_screen(&self) -> bool {
-        self.flow.transit.is_none() && (matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) || self.direct_wait())
+        self.flow.transit.is_none() && ((matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && !self.popup()) || self.direct_wait())
     }
 
     /// A direct play from the home page waits for its details (DEF-PLAY-OPENS-DETAIL).
     fn direct_wait(&self) -> bool {
-        self.flow.transit.is_none() && matches!(self.mode, Mode::Browse) && self.model.direct_wait()
+        self.flow.transit.is_none() && self.browsing() && self.model.direct_wait()
     }
 
     /// The loading screen of a start of `kind` (`play`, `next`) shows (REQ-UX-070):
@@ -6871,6 +7178,7 @@ impl App {
                 eprintln!("{l}");
             }
         }
+        self.pop.failed = None;
         self.loading_show(if self.flow.transit.is_some() { "next" } else { "play" }, now);
         if !self.pending_done() {
             self.say(now, format!("play waits for a cancelled start id={}", req.log_id()));
@@ -7115,6 +7423,9 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(NOT_WIRED.to_string(), now);
         }
+        if let Some(y) = self.model.nav.yt.as_mut().filter(|_| req.id.service == ServiceId::YouTube) {
+            y.play_over();
+        }
         // A direct play: back on the home page, the notice over it.
         self.model.after_direct(now);
         self.model.notice = Some((NOT_WIRED.to_string(), now));
@@ -7217,7 +7528,6 @@ impl App {
             return;
         };
         self.flow.yt_resume = ads.resume_s;
-        self.kept_fs = self.window_state().0;
         self.loading_show("play", now);
         self.starting.store(true, Ordering::SeqCst);
         set_style(&self.ctx);
@@ -7301,7 +7611,6 @@ impl App {
             Mode::Waiting(req) => {
                 self.say(now, format!("play cancel id={} via={via} (not started)", req.log_id()));
                 self.loading_hide("cancel", now);
-                self.leave_kept_fs(via, now);
                 self.sync_starting();
                 return;
             }
@@ -7314,11 +7623,10 @@ impl App {
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.log_id()));
         // Left between 2 stages after a mid-roll break: the place where the video goes on.
-        if let Some(at) = self.flow.yt_resume.take() {
+        if let Some(at) = self.flow.yt_resume.take().filter(|_| via != REPLACE) {
             self.yt_set_position(&req, Some(&playreport::Snapshot { position_s: Some(at), ..Default::default() }));
         }
         self.loading_hide("cancel", now);
-        self.leave_kept_fs(via, now);
         if req.trailer {
             self.model.trailer_end("back");
         }
@@ -7331,22 +7639,8 @@ impl App {
         self.sync_starting();
     }
 
-    /// The next video did not start and the browse view comes back: it is not in the fullscreen
-    /// kept from the player, as after `transit_back`. `Tracker::switch` puts the remembered
-    /// state of the browse view back; this is for a run that remembers none
-    /// (`OMNIPLAY_WINDOW_SIZE`).
-    fn leave_kept_fs(&mut self, via: &str, now: Instant) {
-        let kept = std::mem::take(&mut self.kept_fs);
-        let restored = self.winstate.is_some() && !crate::window_state::env_size_set();
-        if kept && !restored && self.window_state().0 {
-            self.say(now, format!("fullscreen off via={via} (the next video did not start)"));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
-    }
-
     fn play_failed(&mut self, req: PlayReq, msg: &str, now: Instant) {
         self.loading_hide("error", now);
-        self.leave_kept_fs("error", now);
         self.unattended = 0;
         if req.trailer {
             self.model.trailer_end("error");
@@ -7355,8 +7649,14 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(msg.to_string(), now);
         }
+        let text = format!("無法播放：{msg}");
+        if req.id.service == ServiceId::YouTube {
+            // On the error screen of the player window; the browse view stays (REQ-YT-140).
+            self.pop.failed = Some(text);
+            return;
+        }
         self.model.after_direct(now);
-        self.model.notice = Some((format!("無法播放：{msg}"), now));
+        self.model.notice = Some((text, now));
     }
 
     /// The start has finished: open the playback screen, or show the error. `rs`: the wgpu
@@ -7397,7 +7697,11 @@ impl App {
                         crate::play_history::record_async(req.title.service, &req.title.id, &req.id.id);
                     }
                     // Posters are not drawn while the title plays: free them (REQ-BRW-062).
-                    self.art.free();
+                    // Not under the player window: the browse view goes on.
+                    let youtube = req.id.service == ServiceId::YouTube;
+                    if !youtube {
+                        self.art.free();
+                    }
                     let mut player = ui::Player::new(st.view, st.cfg, rs, self.ctx.clone(), self.x11, true);
                     // The player keeps the loading screen until its first frame (REQ-UX-070).
                     if self.loading.take().is_some() {
@@ -7422,8 +7726,10 @@ impl App {
                         player.carry_tracks(t);
                     }
                     player.set_skips(st.intro, st.recap);
-                    if req.id.service == ServiceId::YouTube {
+                    if youtube {
                         player.set_windowed();
+                        // The new player set its own: this one is for the browse window.
+                        set_style(&self.ctx);
                     }
                     if req.trailer {
                         player.close_at_end();
@@ -7431,7 +7737,6 @@ impl App {
                         self.prefetch_postplay(&req);
                         self.prefetch_credits(&req);
                     }
-                    self.kept_fs = false;
                     self.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs, ads: st.ads }));
                     self.transit_done(now);
                 }
@@ -7453,6 +7758,7 @@ impl App {
     /// (the license is released), then back to the same details page. `ui::QUIT` (`Q` on the
     /// post-play screen): the program ends after the finish.
     fn end_play(&mut self, via: &str) {
+        let popup = self.popup();
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
         let ad_error = p.ad_error();
         let Playing { mut player, engine, req, report, license, audio_langs, ads } = *p;
@@ -7504,7 +7810,8 @@ impl App {
         if let Some(svc) = self.services.get(&req.id.service) {
             svc.source.after_play(&req.id.id);
         }
-        if !failed {
+        // Another video, or another place of this one, was asked for: the page has its position.
+        if !failed && via != REPLACE {
             self.yt_set_position(&req, stopped.as_ref());
         }
         if req.title != req.id
@@ -7525,7 +7832,9 @@ impl App {
         set_style(&self.ctx);
         // After the finish (it can take a while): its own time.
         let now = Instant::now();
-        if next.is_some() {
+        if popup {
+            // The browse view went on during the play: it stays as it is (REQ-YT-142 (c)).
+        } else if next.is_some() {
             self.model.after_play_next(now);
         } else {
             // Back on the home: the merged "continue watching" row reads the play history again.
@@ -7537,19 +7846,16 @@ impl App {
             self.page_after_play(req.id.service, now);
         }
         self.unattended = 0;
-        let fs = self.window_state().0;
         // `Shift`+`N`, `Shift`+`P` on a YouTube video (REQ-PLAY-075, `yt_step`).
         if let Some(next) = video_step(via).filter(|_| !failed)
             && self.model.nav.yt.as_mut().is_some_and(|y| y.step_video(next))
         {
-            self.kept_fs = fs;
             self.yt_logs(now);
             self.yt_take_play(now);
         }
         // A YouTube video of a playlist that played to its end: the next one starts at once
         // (REQ-YT-092). No count down. Esc and errors do not go on.
         if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
-            self.kept_fs = fs;
             self.say(now, "youtube playlist autoplay");
             self.yt_logs(now);
             self.yt_take_play(now);
@@ -7563,8 +7869,9 @@ impl App {
             }));
             self.transit_start(n, Some(carry), now);
         }
-        if let Some(msg) = ad_error {
-            self.model.notice = Some((msg.to_string(), now));
+        // Not when the user closed the window: they saw the ad stop.
+        if let Some(msg) = ad_error.filter(|_| matches!(via, "error" | "ended")) {
+            self.pop.failed = Some(msg.to_string());
         }
         self.flush();
     }
@@ -7590,7 +7897,7 @@ impl App {
     /// A timeout of a page that came while the browse view is shown: the page is read again
     /// (REQ-UX-089 (2)). While a play runs nothing happens: `page_after_play` does it.
     fn page_timers(&mut self, now: Instant) {
-        if !matches!(self.mode, Mode::Browse) {
+        if !self.browsing() {
             return;
         }
         let mut due = Vec::new();
@@ -7625,19 +7932,15 @@ impl App {
         self.model.page_event(service, event);
     }
 
-    /// The screen the window shows, for the window state memory. YouTube has its own rules
-    /// (REQ-YT-120 to 122), from its loading screen on.
+    /// The screen the browse window shows, for the window state memory. The player window has a
+    /// tracker of its own (`Popup::winstate`).
     fn window_screen(&self) -> crate::window_state::Which {
         use crate::window_state::Which;
-        let req = match &self.mode {
-            Mode::Browse if self.flow.transit.is_none() => return Which::Browse,
-            Mode::Browse => return Which::Player,
-            Mode::Waiting(req) => req,
-            Mode::Starting(s) => &s.req,
-            Mode::Playing(p) => &p.req,
-            Mode::External(x) => &x.req,
-        };
-        if req.id.service == ServiceId::YouTube { Which::YouTube } else { Which::Player }
+        match &self.mode {
+            Mode::Browse if self.flow.transit.is_none() => Which::Browse,
+            _ if self.popup() => Which::Browse,
+            _ => Which::Player,
+        }
     }
 
     /// The window state for the transition logs: fullscreen, and focus.
@@ -7806,6 +8109,10 @@ impl App {
         }
         // The handler has stopped the engine (its stopper); `end_play` finishes it. Only when
         // playing: `end_play` puts any other mode (a start) away unseen.
+        if self.popup() {
+            self.popup_close("Ctrl-C", now);
+            self.popup_sync(now);
+        }
         if matches!(self.mode, Mode::Playing(_)) {
             self.end_play("Ctrl-C");
         }
@@ -7903,7 +8210,7 @@ impl App {
 
     /// Open the confirm screen of `service` or the add screen (home page only).
     fn open_set(&mut self, remove: Option<ServiceId>, now: Instant) {
-        if self.model.page() != PageKind::Home || !matches!(self.mode, Mode::Browse) || self.profiles.menu.is_some() {
+        if self.model.page() != PageKind::Home || !self.browsing() || self.profiles.menu.is_some() {
             return;
         }
         self.model.menu_close("dialog", now);
@@ -8066,7 +8373,7 @@ impl App {
     /// current profile).
     fn open_profiles(&mut self, service: Option<ServiceId>) {
         if self.model.page() == PageKind::Home
-            && matches!(self.mode, Mode::Browse)
+            && self.browsing()
             && let Some(s) = service
         {
             self.model.menu_close("dialog", Instant::now());
@@ -8076,7 +8383,7 @@ impl App {
 
     fn flush(&mut self) {
         // Play starts or runs: the waiting row jobs are not needed (TD-LOADER-STALE).
-        self.model.away = !matches!(self.mode, Mode::Browse);
+        self.model.away = !self.browsing();
         self.model.submit_jobs(&mut self.loader, Instant::now());
         for l in self.model.take_logs() {
             eprintln!("{l}");
@@ -8101,12 +8408,15 @@ impl App {
             eprintln!("[browse] t={:.3} script {shown}", self.secs(now));
             match verb {
                 "key" => match key_arg(arg) {
-                    Some((key, modifiers)) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers })),
+                    Some((key, modifiers)) => {
+                        let ev = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+                        if self.pop.script { self.pop.inject.push_back(vec![ev]) } else { self.ctx.input_mut(|i| i.events.push(ev)) }
+                    }
                     None => eprintln!("[browse] script: unknown key {arg}"),
                 },
                 "text" => {
-                    let s = arg.to_string();
-                    self.ctx.input_mut(|i| i.events.push(Event::Text(s)));
+                    let ev = Event::Text(arg.to_string());
+                    if self.pop.script { self.pop.inject.push_back(vec![ev]) } else { self.ctx.input_mut(|i| i.events.push(ev)) }
                 }
                 "click" => match arg.split_once(',').and_then(|(r, c)| Some((r.trim().parse().ok()?, c.trim().parse().ok()?))) {
                     Some((r, c)) => self.model.click_home(r, c, now),
@@ -8118,14 +8428,14 @@ impl App {
                         let d = if n < 0 { -1.0 } else { 1.0 };
                         let delta = if verb == "hwheel" { Vec2::new(d, 0.0) } else { Vec2::new(0.0, d) };
                         let ev = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
-                        self.inject.extend((0..n.unsigned_abs()).map(|_| vec![ev.clone()]));
+                        self.script_queue().extend((0..n.unsigned_abs()).map(|_| vec![ev.clone()]));
                         self.ctx.request_repaint();
                     }
                     None => eprintln!("[browse] script: bad wheel {arg}"),
                 },
                 "hover" => match tap_arg(arg) {
                     Some(pos) => {
-                        self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                        self.script_queue().push_back(vec![Event::PointerMoved(pos)]);
                         self.ctx.request_repaint();
                     }
                     None => eprintln!("[browse] script: bad hover {arg}"),
@@ -8133,7 +8443,7 @@ impl App {
                 "tap" | "rtap" => match tap_arg(arg) {
                     Some(pos) => {
                         let button = if verb == "rtap" { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
-                        self.inject.extend(click_events(pos, button));
+                        self.script_queue().extend(click_events(pos, button));
                         // The events go in at the next frame (`raw_input_hook`): make one now.
                         self.ctx.request_repaint();
                     }
@@ -8142,7 +8452,7 @@ impl App {
                 // The window loses or gets the keyboard focus (UX-CONTEXT-MENU-BROWSE: `reason=focus`).
                 "window-focus" => match arg {
                     "on" | "off" => {
-                        self.inject.push_back(vec![Event::WindowFocused(arg == "on")]);
+                        self.script_queue().push_back(vec![Event::WindowFocused(arg == "on")]);
                         self.ctx.request_repaint();
                     }
                     _ => eprintln!("[browse] script: bad window-focus {arg}"),
@@ -8154,9 +8464,9 @@ impl App {
                         let pressed = verb == "press";
                         let button = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
                         if pressed {
-                            self.inject.push_back(vec![Event::PointerMoved(pos)]);
+                            self.script_queue().push_back(vec![Event::PointerMoved(pos)]);
                         }
-                        self.inject.push_back(vec![button]);
+                        self.script_queue().push_back(vec![button]);
                         self.ctx.request_repaint();
                     }
                     None => eprintln!("[browse] script: bad {verb} {arg}"),
@@ -8171,7 +8481,7 @@ impl App {
                         if phase == egui::TouchPhase::Move {
                             self.inject_merged(ev);
                         } else {
-                            self.inject.push_back(vec![ev]);
+                            self.script_queue().push_back(vec![ev]);
                             self.ctx.request_repaint();
                         }
                     }
@@ -8179,7 +8489,7 @@ impl App {
                 },
                 // The browse window full screen or back (REQ-UX-069 (9): the same drag rules).
                 "fullscreen" => match arg {
-                    "on" | "off" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(arg == "on")),
+                    "on" | "off" => self.ctx.send_viewport_cmd_to(self.script_window(), egui::ViewportCommand::Fullscreen(arg == "on")),
                     _ => eprintln!("[browse] script: bad fullscreen {arg}"),
                 },
                 "size" => match tap_arg(arg).filter(|p| p.x >= 200.0 && p.y >= 200.0) {
@@ -8190,7 +8500,7 @@ impl App {
                         if w > p.x {
                             eprintln!("[browse] script: size width {} below the least width, {w}", p.x);
                         }
-                        self.ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, p.y)));
+                        self.ctx.send_viewport_cmd_to(self.script_window(), egui::ViewportCommand::InnerSize(Vec2::new(w, p.y)));
                     }
                     None => eprintln!("[browse] script: bad size {arg}"),
                 },
@@ -8201,10 +8511,16 @@ impl App {
                     Some(d) => self.flow.delay_start = Some(d),
                     None => eprintln!("[browse] script: bad start-delay {arg}"),
                 },
+                "shot" if self.pop.script => self.pop.shot = Some(arg.to_string()),
                 "shot" => self.screenshot(arg),
+                "window" => match arg {
+                    "player" | "browse" => self.pop.script = arg == "player" && self.pop.window.is_some(),
+                    _ => eprintln!("[browse] script: bad window {arg}"),
+                },
+                "close" => self.ctx.send_viewport_cmd_to(self.script_window(), egui::ViewportCommand::Close),
                 // DEF-BROWSE-SIGTERM: a hidden window gets no `ui` call, so the script cannot
                 // act at the signal time itself: a thread sends SIGTERM to this process later.
-                "minimize" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                "minimize" => self.ctx.send_viewport_cmd_to(self.script_window(), egui::ViewportCommand::Minimized(true)),
                 #[cfg(unix)]
                 "term" => match arg.trim().parse::<f64>().ok().and_then(|v| Duration::try_from_secs_f64(v).ok()) {
                     Some(d) => {
@@ -8235,9 +8551,10 @@ impl App {
             _ => 0,
         };
         let k = kind(&ev);
-        match self.inject.back_mut() {
+        let queue = self.script_queue();
+        match queue.back_mut() {
             Some(g) if k != 0 && !g.is_empty() && g.iter().all(|e| kind(e) == k) => g.push(ev),
-            _ => self.inject.push_back(vec![ev]),
+            _ => queue.push_back(vec![ev]),
         }
         self.ctx.request_repaint();
     }
@@ -8286,7 +8603,7 @@ impl App {
         use egui::TouchPhase;
         self.flick.no_click = false;
         let page = self.model.page();
-        let ok = matches!(self.mode, Mode::Browse)
+        let ok = self.browsing()
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
@@ -8606,7 +8923,7 @@ impl App {
     }
 
     fn input(&mut self, now: Instant, field_focused: bool) {
-        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) {
+        if matches!(self.mode, Mode::Starting(_) | Mode::Waiting(_)) && !self.popup() {
             // The loading screen: only Esc (cancel); other keys wait for the playback screen.
             if self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.cancel_start("Esc", now);
@@ -8922,11 +9239,23 @@ impl App {
     /// The watch page asked to play (the play button or a chapter): the play request of the
     /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
     /// supported and the page stays (`start_play`, `not_wired`).
-    fn yt_take_play(&mut self, now: Instant) {
+    fn yt_take_play(&mut self, mut now: Instant) {
         let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
         let key = TitleKey::new(ServiceId::YouTube, id);
         self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
         self.say(now, format!("youtube play start_s={start}"));
+        if self.popup() {
+            // The old play is over before the new one starts; the window stays (REQ-YT-143).
+            self.popup_close(REPLACE, now);
+            popup_log("replace service=youtube".into());
+            if self.ctx.input_for(player_id(), |i| i.viewport().minimized == Some(true)) {
+                self.ctx.send_viewport_cmd_to(player_id(), egui::ViewportCommand::Minimized(false));
+            }
+            self.ctx.send_viewport_cmd_to(player_id(), egui::ViewportCommand::Focus);
+            self.pop.script = true;
+            // The engine finish took a while.
+            now = Instant::now();
+        }
         self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
     }
 
@@ -8977,7 +9306,7 @@ impl App {
     /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
     fn yt_front(&self) -> bool {
         self.model.nav.youtube_on
-            && matches!(self.mode, Mode::Browse)
+            && self.browsing()
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
             && self.set.dialog.is_none()
@@ -9568,29 +9897,6 @@ impl App {
         self.model.set_win_buttons(self.chrome.client() && !full);
     }
 
-    /// A press on an edge of the window resizes it (REQ-UX-102): on every page and in the
-    /// player of this window, before any widget.
-    fn chrome_edges(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let normal = !raw.viewport().maximized.unwrap_or(false) && !raw.viewport().fullscreen.unwrap_or(false);
-        let window = raw.screen_rect.unwrap_or_else(|| ctx.content_rect());
-        if let Some(e) = self.chrome.edge_input(&mut raw.events, window, normal && !matches!(self.mode, Mode::External(_))) {
-            if self.layout_log {
-                eprintln!("[ui] window resize start edge={}", e.name());
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(e.direction()));
-        }
-    }
-
-    /// The resize cursor on an edge. After the page or the player set theirs.
-    fn chrome_cursor(&self) {
-        let (max, full) = self.window_flags();
-        if let Some(e) = self.chrome.hover_edge(self.ctx.content_rect(), !max && !full)
-            && !self.ctx.input(|i| i.pointer.any_down())
-        {
-            self.ctx.set_cursor_icon(e.cursor());
-        }
-    }
-
     /// The free part of the top bar `r` (REQ-UX-101 (a), (b)): a drag moves the window, a double
     /// click maximizes or restores it. Before the page draws, so the items of the bar, and
     /// what a full-screen page has there, are above it and take their own presses.
@@ -9696,7 +10002,7 @@ impl App {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let typing = self.ctx.text_edit_focused() || self.profiles.pin_open() || (self.model.nav.youtube_on && self.model.nav.yt.as_ref().is_some_and(|y| y.editing));
-        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && !typing && !self.ctxmenu.is_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F)) {
+        if self.browsing() && self.flow.transit.is_none() && !typing && !self.ctxmenu.is_open() && self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F)) {
             let on = !self.window_flags().1;
             self.say(now, format!("fullscreen {} via=F", if on { "on" } else { "off" }));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
@@ -9801,7 +10107,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && !self.model.feed_menu_open() && !self.model.notify_is_open() && self.browsing() && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -10479,7 +10785,7 @@ impl App {
     /// 瀏覽 menu, the next-episode transition, the loading screen of a direct play, a start or
     /// the player).
     fn menu_ok(&self) -> bool {
-        matches!(self.mode, Mode::Browse)
+        self.browsing()
             && !self.direct_wait()
             && self.flow.transit.is_none()
             && self.profiles.menu.is_none()
@@ -10558,7 +10864,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if matches!(self.mode, Mode::Playing(_) | Mode::External(_)) { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
+        if matches!(self.mode, Mode::Playing(_) | Mode::External(_)) && !self.popup() { ui::CLEAR } else { BG.to_normalized_gamma_f32() }
     }
 
     /// Also while the window is hidden (minimized or covered): then eframe runs no `ui`, but
@@ -10583,7 +10889,9 @@ impl eframe::App for App {
         self.cancel_start("exit", now);
         // Before `end_play`, which drops any mode but `Playing`.
         self.end_external("exit", now);
+        self.popup_close("exit", now);
         self.end_play("exit");
+        self.popup_sync(now);
         self.join_pending();
     }
 
@@ -10597,17 +10905,19 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         // The edges of the window go before everything (REQ-UX-102).
-        self.chrome_edges(ctx, raw);
+        edge_resize(&mut self.chrome, ctx, raw, !matches!(self.mode, Mode::External(_)), self.layout_log);
         // The right-click menu: presses outside it, the window focus, the wheel.
         self.ctxmenu.raw_input(&mut raw.events);
         // The player's right-click menu (UX-CONTEXT-MENU-PLAYER); no menu open: no change.
-        if let Mode::Playing(p) = &mut self.mode {
+        if !self.popup()
+            && let Mode::Playing(p) = &mut self.mode
+        {
             p.player.raw_input(raw);
         }
         // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
         // does not see it, so it puts no focus of its own on a widget. Not under the
         // right-click menu (it takes all keys).
-        if matches!(self.mode, Mode::Browse) && !self.direct_wait() && self.flow.transit.is_none() && !self.ctxmenu.is_open() && (self.model.page() == PageKind::Details || self.card_full()) {
+        if self.browsing() && !self.direct_wait() && self.flow.transit.is_none() && !self.ctxmenu.is_open() && (self.model.page() == PageKind::Details || self.card_full()) {
             raw.events.retain(|e| match e {
                 Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
                     if *pressed {
@@ -10660,15 +10970,15 @@ impl eframe::App for App {
         {
             self.restore = None;
         }
-        if let Mode::Playing(p) = &mut self.mode {
-            // The playlist panel can come after the start (REQ-YT-092).
-            p.player.set_plays_on(p.req.id.service == ServiceId::YouTube && self.model.nav.yt.as_ref().is_some_and(|y| y.can_autoplay()));
+        self.popup_frame(frame, now);
+        // The engine finish of a play that ended took a while.
+        now = Instant::now();
+        if !self.popup()
+            && let Mode::Playing(p) = &mut self.mode
+        {
             match p.player.update(ui, frame) {
                 ui::PlayerState::Running => {
-                    if let Some(next) = p.player.take_video_step() {
-                        self.yt_step(next, now);
-                    }
-                    self.chrome_cursor();
+                    edge_cursor(&self.chrome, &self.ctx);
                     #[cfg(windows)]
                     crate::platform::windows::snap::set(None);
                     self.flush();
@@ -10880,7 +11190,7 @@ impl eframe::App for App {
         }
         self.chrome_buttons(bar, now);
         self.cursor();
-        self.chrome_cursor();
+        edge_cursor(&self.chrome, &self.ctx);
         // A link of the details page was pressed (UX-DETAIL-LINKS, REQ-UX-087).
         if let Some(l) = self.model.links.take_pressed().filter(|_| self.layout_log) {
             eprintln!("[ui] detail link kind={} id={}", l.kind.name(), l.id);
@@ -10891,15 +11201,23 @@ impl eframe::App for App {
         }
         // Enter or a click on this page asked to play (or the next episode, in the transition).
         if let Some(req) = self.model.play.take()
-            && matches!(self.mode, Mode::Browse)
+            && self.browsing()
             && !interrupt::interrupted()
         {
+            // One play at a time: another service plays in this window.
+            if self.popup() {
+                self.popup_close("play", now);
+            }
             self.unattended = std::mem::take(&mut self.model.play_unattended);
             if let Some(t) = self.flow.transit.as_mut() {
                 t.label = self.model.bar_title(&req).text();
                 t.req = Some(req.clone());
             }
             self.start_play(req, now);
+        }
+        // A YouTube play that began in this pass: its window opens in the next one.
+        if self.popup() && self.pop.window.is_none() {
+            self.ctx.request_repaint();
         }
         // Also over the page drawn in the frame of the press.
         let starting = self.starting_screen();
@@ -10926,7 +11244,7 @@ impl eframe::App for App {
             }
         }
         // The update line (REQ-XPL-038): only on the browse screen, not in a transition.
-        if matches!(self.mode, Mode::Browse)
+        if self.browsing()
             && !transit
             && !starting
             && let Some(line) = self.upd.line()
@@ -11123,7 +11441,11 @@ pub(crate) fn key_arg(arg: &str) -> Option<(Key, Modifiers)> {
 /// - `drag=<x>,<y>,<dx>,<dy>,<ms>[,<hold ms>]`: press, moves and release at given times (`expand`).
 /// - `pan=<start|end|cancel|dx,dy>`: one touchpad wheel event with its phase, `Point` units.
 /// - `swipe=<dx>,<dy>,<n>,<ms>[,noend]`: a touchpad sequence (`expand`).
-/// - `fullscreen=<on|off>`: the browse window full screen or back.
+/// - `fullscreen=<on|off>`: the window full screen or back.
+/// - `window=<player|browse>`: the window that `key`, `text`, the pointer actions, `size`,
+///   `fullscreen`, `minimize`, `close` and `shot` work on from now on. The player window of YouTube
+///   when it opens or gets another video, as the keyboard focus; the browse window once it closed.
+/// - `close`: the window system asks to close the window (as `Alt+F4` or the task bar).
 /// - `retry`: the retry button.
 /// - `start-fail`: the next playback start fails (its error message), without opening the title.
 /// - `start-delay=<secs>`: the next playback start waits this long first (a slow start).
@@ -11389,7 +11711,7 @@ mod tests {
         let app = App {
             winstate: None,
             chrome: Default::default(),
-            kept_fs: false,
+            pop: Popup::default(),
             model: Model::new(&[ServiceId::Netflix], now),
             loader: Loader::new(netflix(src.clone()), Arc::new(|| {})),
             profiles: Profiles::new(&[], std::env::temp_dir().join("browse-start-app-services.json")),
@@ -15546,7 +15868,8 @@ mod tests {
     /// The play is over with the message, and the next video of the playlist does not start.
     fn assert_stopped_by_the_ad(app: &App, run: &crate::youtube_ads::AdRun, msg: &str) {
         assert!(matches!(app.mode, Mode::Browse), "nothing starts");
-        assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.as_str()), Some(msg));
+        assert_eq!(app.pop.failed.as_deref(), Some(msg), "in the player window");
+        assert!(app.popup() && app.model.notice.is_none());
         let y = app.model.nav.yt.as_ref().unwrap();
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-090", "the page of the same video");
         assert_eq!(run.phase(), crate::youtube_ads::Phase::Content, "the ad has sent its error pings");
@@ -15877,7 +16200,7 @@ mod tests {
             app.next_stage(Instant::now());
             poll_until_ended(&mut app);
             assert!(matches!(app.mode, Mode::Browse), "nothing plays");
-            assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.clone()), Some(format!("無法播放：{MIDROLL_MSG}")));
+            assert_eq!(app.pop.failed, Some(format!("無法播放：{MIDROLL_MSG}")), "in the player window");
             assert_eq!(app.model.nav.yt.as_ref().unwrap().watch.as_ref().unwrap().card.video_id, "vid-090", "the page of the same video");
             nfsource::close_provider(&url);
         }
@@ -15946,9 +16269,8 @@ mod tests {
         assert!(matches!(app.mode, Mode::Starting(_)), "started");
         poll_until_ended(&mut app);
         assert_eq!(*seen.lock().unwrap(), vec![TitleKey::new(ServiceId::YouTube, "vid-001")]);
-        let (msg, _) = app.model.notice.clone().unwrap();
-        assert_eq!(msg, "無法播放：test opener");
-        assert_ne!(msg, NOT_WIRED);
+        assert_eq!(app.pop.failed.as_deref(), Some("無法播放：test opener"));
+        assert!(app.model.notice.is_none());
     }
 
     /// REQ-PLAY-078: `/` opens the YouTube search from the top bar too, as on the home.
@@ -15984,39 +16306,6 @@ mod tests {
         }
     }
 
-    /// The next video started from a player in fullscreen (`kept_fs`) is cancelled with `Esc`,
-    /// waiting or starting, or fails: the browse view leaves that fullscreen. A start from the
-    /// browse view in fullscreen leaves the window as it is.
-    #[test]
-    fn a_next_video_that_does_not_start_leaves_fullscreen() {
-        // The fullscreen commands of one frame of a window in fullscreen that runs `f`.
-        let sent = |app: &mut App, f: &mut dyn FnMut(&mut App)| {
-            let mut raw = egui::RawInput::default();
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(true);
-            let ctx = app.ctx.clone();
-            let mut out = ctx.run_ui(raw, |_| f(app));
-            out.textures_delta.clear();
-            out.viewport_output[&egui::ViewportId::ROOT].commands.iter().filter(|c| matches!(c, egui::ViewportCommand::Fullscreen(false))).count()
-        };
-        for (kept, want) in [(true, 1), (false, 0)] {
-            for waiting in [false, true] {
-                let (mut app, _tx) = start_app();
-                if waiting {
-                    app.mode = Mode::Waiting(play_req("7", "7"));
-                } else {
-                    app.start_play(play_req("7", "7"), Instant::now());
-                }
-                app.kept_fs = kept;
-                assert_eq!(sent(&mut app, &mut |a| a.cancel_start("Esc", Instant::now())), want, "Esc kept={kept} waiting={waiting}");
-                assert!(!app.kept_fs && matches!(app.mode, Mode::Browse));
-            }
-            let (mut app, _tx) = start_app();
-            app.kept_fs = kept;
-            assert_eq!(sent(&mut app, &mut |a| a.play_failed(play_req("7", "7"), "boom", Instant::now())), want, "error kept={kept}");
-            assert!(!app.kept_fs && app.model.notice.is_some());
-        }
-    }
-
     #[test]
     fn video_step_ways() {
         assert_eq!((video_step(NEXT_VIDEO), video_step(PREV_VIDEO)), (Some(true), Some(false)));
@@ -16025,30 +16314,636 @@ mod tests {
         }
     }
 
-    /// REQ-YT-120: the window has the YouTube rules from the loading screen on, for each start;
-    /// after it the browse ones. Netflix has the player ones.
+    /// REQ-YT-140: the browse window has its own screen while YouTube plays in the player window.
+    /// Netflix has the player one.
     #[test]
-    fn youtube_play_has_its_own_window_screen() {
+    fn youtube_play_keeps_the_browse_window_screen() {
         use crate::window_state::Which;
         let mut app = yt_app();
-        let (tx, rx) = mpsc::channel::<()>();
-        let rx = Mutex::new(rx);
-        app.flow.yt_opener = Some(Arc::new(move |_: &TitleKey| {
-            let _ = rx.lock().unwrap().recv();
-            Err(anyhow!("test opener"))
-        }));
-        assert_eq!(app.window_screen(), Which::Browse);
-        yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
-        assert!(matches!(app.mode, Mode::Starting(_)));
-        assert_eq!(app.window_screen(), Which::YouTube);
-        drop(tx);
-        poll_until_ended(&mut app);
-        assert_eq!(app.window_screen(), Which::Browse);
         let key = TitleKey::new(ServiceId::YouTube, "vid-001");
         app.mode = Mode::Waiting(PlayReq { id: key.clone(), title: key, trailer: false });
-        assert_eq!(app.window_screen(), Which::YouTube);
+        assert!(app.popup() && app.browsing() && !app.starting_screen());
+        assert_eq!(app.window_screen(), Which::Browse);
         app.mode = Mode::Waiting(play_req("1", "1"));
+        assert!(!app.popup() && !app.browsing() && app.starting_screen());
         assert_eq!(app.window_screen(), Which::Player);
+    }
+
+    /// Y-POPUP-PLAY: the browse window and the player window as eframe runs them, with an immediate
+    /// viewport renderer of the test.
+    mod popup {
+        use super::*;
+        use crate::app_window::{WinButton, button_rect};
+        use egui::{ViewportCommand as C, ViewportEvent, ViewportId, ViewportInfo};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        const BROWSE: Vec2 = Vec2::new(1280.0, 800.0);
+        const SCREEN: Vec2 = Vec2::new(1920.0, 1080.0);
+
+        /// A window of the test.
+        #[derive(Clone, Default)]
+        struct Sim {
+            size: Vec2,
+            fullscreen: bool,
+            maximized: bool,
+            events: Vec<Event>,
+            asked: Vec<ViewportEvent>,
+            /// Passes of its ui.
+            passes: u32,
+            builder: Option<egui::ViewportBuilder>,
+            focused: u32,
+            closed: bool,
+        }
+
+        impl Sim {
+            fn raw(&mut self, id: ViewportId, time: f64) -> egui::RawInput {
+                let size = if self.fullscreen { SCREEN } else { self.size };
+                let info = ViewportInfo { fullscreen: Some(self.fullscreen), maximized: Some(self.maximized), events: std::mem::take(&mut self.asked), ..Default::default() };
+                self.passes += 1;
+                egui::RawInput { viewport_id: id, viewports: [(id, info)].into_iter().collect(), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(time), events: std::mem::take(&mut self.events), ..Default::default() }
+            }
+
+            fn take(&mut self, commands: &[C]) {
+                for c in commands {
+                    match c {
+                        C::Fullscreen(on) => self.fullscreen = *on,
+                        C::Maximized(on) => self.maximized = *on,
+                        C::InnerSize(s) => self.size = *s,
+                        C::Focus => self.focused += 1,
+                        C::Close => self.closed = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        struct Two {
+            app: App,
+            browse: Sim,
+            /// None: not open.
+            player: Rc<RefCell<Option<Sim>>>,
+            /// The windows opened.
+            opened: Rc<RefCell<u32>>,
+            clock: Rc<RefCell<f64>>,
+            /// The opener waits while it is set, then fails.
+            hold: Arc<AtomicBool>,
+        }
+
+        impl Two {
+            /// The YouTube home.
+            fn new() -> Two {
+                let mut app = yt_app();
+                app.model.nav.youtube_on = true;
+                app.chrome.set_decorated(false);
+                let hold = Arc::new(AtomicBool::new(true));
+                let h = hold.clone();
+                app.flow.yt_opener = Some(Arc::new(move |_: &TitleKey| {
+                    while h.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(anyhow!("test opener"))
+                }));
+                let y = app.model.nav.yt.as_mut().unwrap();
+                y.watch = None;
+                y.enter();
+                y.poll();
+                let mut t = Two::of(app);
+                t.hold = hold;
+                t
+            }
+
+            fn of(app: App) -> Two {
+                POPUP_LOG.with_borrow_mut(Vec::clear);
+                let player: Rc<RefCell<Option<Sim>>> = Default::default();
+                let opened: Rc<RefCell<u32>> = Default::default();
+                let clock: Rc<RefCell<f64>> = Default::default();
+                let (p, o, c) = (player.clone(), opened.clone(), clock.clone());
+                app.ctx.set_embed_viewports(false);
+                egui::Context::set_immediate_viewport_renderer(move |ctx, mut v| {
+                    let raw = {
+                        let mut p = p.borrow_mut();
+                        let w = p.get_or_insert_with(|| {
+                            *o.borrow_mut() += 1;
+                            Sim { size: v.builder.inner_size.unwrap(), fullscreen: v.builder.fullscreen.unwrap(), maximized: v.builder.maximized.unwrap_or(false), ..Default::default() }
+                        });
+                        assert!(w.builder.as_ref().is_none_or(|b| *b == v.builder), "a change goes to the window");
+                        w.builder = Some(v.builder.clone());
+                        w.raw(v.ids.this, *c.borrow())
+                    };
+                    let mut out = ctx.run_ui(raw, |ui| (v.viewport_ui_cb)(ui));
+                    out.textures_delta.clear();
+                });
+                let mut t = Two { app, browse: Sim { size: BROWSE, ..Default::default() }, player, opened, clock, hold: Arc::default() };
+                t.frame();
+                t
+            }
+
+            fn frame(&mut self) {
+                *self.clock.borrow_mut() += 0.05;
+                let mut raw = self.browse.raw(ViewportId::ROOT, *self.clock.borrow());
+                let ctx = self.app.ctx.clone();
+                eframe::App::raw_input_hook(&mut self.app, &ctx, &mut raw);
+                let mut frame = eframe::Frame::_new_kittest();
+                let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut self.app, ui, &mut frame));
+                out.textures_delta.clear();
+                self.browse.take(&out.viewport_output[&ViewportId::ROOT].commands);
+                let mut p = self.player.borrow_mut();
+                match out.viewport_output.get(&player_id()) {
+                    Some(v) => p.as_mut().unwrap().take(&v.commands),
+                    None => *p = None,
+                }
+            }
+
+            fn frames(&mut self, n: usize) {
+                (0..n).for_each(|_| self.frame());
+            }
+
+            fn open(&self) -> bool {
+                assert_eq!(self.app.pop.window.is_some(), self.player.borrow().is_some());
+                self.player.borrow().is_some()
+            }
+
+            fn player(&self) -> std::cell::RefMut<'_, Sim> {
+                std::cell::RefMut::map(self.player.borrow_mut(), |p| p.as_mut().expect("the player window is open"))
+            }
+
+            fn key(&mut self, k: Key) {
+                self.player().events = vec![plain(k)];
+                self.frames(2);
+            }
+
+            fn browse_key(&mut self, k: Key) {
+                self.browse.events = vec![plain(k)];
+                self.frames(2);
+            }
+
+            fn click(&mut self, pos: Pos2) {
+                for g in click_events(pos, egui::PointerButton::Primary) {
+                    self.player().events = g;
+                    self.frame();
+                }
+                self.frame();
+            }
+
+            /// The start of the play that was asked for has opened `media`.
+            fn started(&mut self, media: ui::tests::FakeMedia) {
+                let (Mode::Starting(Starter { req, .. }) | Mode::Waiting(req)) = &self.app.mode else { panic!("nothing starts") };
+                let req = req.clone();
+                self.hold.store(false, Ordering::SeqCst);
+                self.app.cancel_pending_start();
+                self.hold.store(true, Ordering::SeqCst);
+                let stage = no_segments_stage(None, Some(Arc::downgrade(&media.alive)));
+                play_stage(&mut self.app, stage, Some(media), ad_state(None, None, VecDeque::new()));
+                let p = playing(&mut self.app);
+                p.req = req;
+                p.player.set_windowed();
+                self.frame();
+            }
+
+            /// Card `i` of the page shown plays: its watch page, then the play button.
+            fn play(&mut self, i: usize) -> std::sync::Weak<()> {
+                let y = self.app.model.nav.yt.as_mut().unwrap();
+                y.activate(i);
+                y.poll();
+                self.play_shown()
+            }
+
+            fn play_shown(&mut self) -> std::sync::Weak<()> {
+                self.app.model.nav.yt.as_mut().unwrap().watch.as_mut().unwrap().play_now();
+                self.frame();
+                self.frame();
+                let media = ui::tests::FakeMedia::default();
+                let alive = Arc::downgrade(&media.alive);
+                self.started(media);
+                alive
+            }
+
+            fn id(&mut self) -> String {
+                playing(&mut self.app).req.id.id.clone()
+            }
+
+            fn pos(&mut self) -> f64 {
+                playing(&mut self.app).player.view.position().unwrap()
+            }
+
+            fn plays(&self) -> bool {
+                matches!(self.app.mode, Mode::Playing(_))
+            }
+
+            fn yt(&mut self) -> &mut crate::browse_youtube::Yt {
+                self.app.model.nav.yt.as_mut().unwrap()
+            }
+
+            fn log(&self) -> Vec<String> {
+                POPUP_LOG.with_borrow(Clone::clone)
+            }
+        }
+
+        impl Drop for Two {
+            fn drop(&mut self) {
+                self.hold.store(false, Ordering::SeqCst);
+            }
+        }
+
+        /// REQ-YT-140 (1) to (4): the player window opens with the loading screen, in the default size
+        /// and not in fullscreen. The browse window stays in fullscreen, on its page, at its place.
+        #[test]
+        fn a_play_opens_a_second_window() {
+            let mut t = Two::new();
+            assert!(!t.open());
+            t.browse.fullscreen = true;
+            t.browse_key(Key::ArrowDown);
+            t.yt().activate(0);
+            t.yt().poll();
+            let before = (t.yt().cur.clone(), t.yt().zone, t.yt().watch.as_ref().unwrap().card.video_id.clone(), t.yt().watch.as_ref().unwrap().focus);
+            t.yt().watch.as_mut().unwrap().play_now();
+            t.app.start_test_play();
+            t.frame();
+            assert!(t.open() && t.app.popup() && !t.plays(), "the loading screen");
+            t.started(Default::default());
+            t.frames(3);
+            assert!(t.open() && t.plays());
+            assert_eq!(*t.opened.borrow(), 1);
+            assert!(t.browse.fullscreen && !t.player().fullscreen && !t.player().maximized);
+            assert_eq!(t.player().size, egui::Vec2::from(crate::theme::window_size()));
+            let after = (t.yt().cur.clone(), t.yt().zone, t.yt().watch.as_ref().unwrap().card.video_id.clone(), t.yt().watch.as_ref().unwrap().focus);
+            assert_eq!(after, before);
+            assert_eq!(t.log(), ["open service=youtube"]);
+        }
+
+        /// REQ-YT-140 (5): Netflix plays in the browse window.
+        #[test]
+        fn netflix_opens_no_window() {
+            let (mut app, tx) = start_app();
+            app.start_play(play_req("1", "1"), Instant::now());
+            let mut t = Two::of(app);
+            assert!(!t.open());
+            drop(tx);
+            t.app.cancel_pending_start();
+            play_stage(&mut t.app, no_segments_stage(None, None), Some(Default::default()), ad_state(None, None, VecDeque::new()));
+            playing(&mut t.app).req = play_req("1", "1");
+            t.frames(3);
+            assert!(!t.open() && t.plays() && t.pos() > 0.2);
+            assert!(t.log().is_empty());
+            t.app.end_play("Esc");
+        }
+
+        /// REQ-YT-141 (2), (3), (5): the size and the maximized state for the next time, and
+        /// fullscreen is not remembered.
+        #[test]
+        fn the_window_opens_as_it_was() {
+            use crate::window_state::{Screen, Source, Startup, State, Tracker, WindowState};
+            let dir = std::env::temp_dir().join(format!("omniplay-popup-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut t = Two::new();
+            let start = Startup { state: WindowState { browse: Screen { w: BROWSE.x as u32, h: BROWSE.y as u32, ..Default::default() }, player: None }, source: Source::Default, off: false };
+            t.app.winstate = Some(Tracker::new(&start, dir.join("settings.json")));
+            t.play(0);
+            let entry = |t: &Two| t.app.winstate.as_ref().unwrap().state().player.map(|e| (e.state, e.w, e.h));
+            t.key(Key::F);
+            t.key(Key::Q);
+            assert_eq!(entry(&t), None);
+            t.play_shown();
+            t.player().size = Vec2::new(900.0, 600.0);
+            t.frames(2);
+            t.key(Key::Q);
+            assert_eq!(entry(&t), Some((State::Normal, 900, 600)));
+            t.play_shown();
+            assert_eq!(t.player().size, Vec2::new(900.0, 600.0));
+            t.player().maximized = true;
+            t.frames(2);
+            t.key(Key::Q);
+            t.play_shown();
+            assert!(t.player().maximized && !t.player().fullscreen);
+            t.key(Key::Q);
+            assert_eq!((t.browse.size, t.browse.maximized), (BROWSE, false));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// REQ-YT-141 (4), 142 (1), (2): `F`, then `Esc`: only fullscreen ends. `Esc` in the window
+        /// does nothing.
+        #[test]
+        fn esc_leaves_fullscreen_only() {
+            let mut t = Two::new();
+            t.play(0);
+            let size = t.player().size;
+            t.key(Key::F);
+            assert!(t.player().fullscreen && !t.browse.fullscreen);
+            t.key(Key::F);
+            assert!(!t.player().fullscreen);
+            t.key(Key::F);
+            t.key(Key::Escape);
+            assert!(!t.player().fullscreen && t.player().size == size);
+            for _ in 0..3 {
+                let pos = t.pos();
+                t.key(Key::Escape);
+                assert!(t.open() && t.pos() > pos);
+            }
+        }
+
+        /// REQ-YT-142 (4): each way closes the player window only, in the window and in fullscreen.
+        #[test]
+        fn close_ways() {
+            for full in [false, true] {
+                for via in ["x", "wm", "wm-key", "q", "backspace"] {
+                    if full && via == "x" {
+                        continue; // no buttons in fullscreen
+                    }
+                    let mut t = Two::new();
+                    let alive = t.play(0);
+                    if full {
+                        t.key(Key::F);
+                    }
+                    match via {
+                        "x" => {
+                            let w = t.player().size.x;
+                            let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, TOP_BAR));
+                            let at = button_rect(bar, home::bar_pad(w), WinButton::Close).center();
+                            t.click(at);
+                        }
+                        "wm" => t.player().asked.push(ViewportEvent::Close),
+                        "wm-key" => t.player().events.push(Event::Key { key: Key::F4, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT }),
+                        "q" => t.key(Key::Q),
+                        _ => t.key(Key::Backspace),
+                    }
+                    t.frames(2);
+                    assert!(!t.open() && alive.upgrade().is_none(), "{via} {full}");
+                    assert!(!t.browse.closed && !t.browse.fullscreen && t.browse.focused == 1);
+                    assert!(matches!(t.app.mode, Mode::Browse) && t.app.yt_front());
+                    assert_eq!(t.log(), ["open service=youtube".to_string(), format!("close via={}", via.trim_end_matches("-key"))]);
+                }
+            }
+        }
+
+        /// REQ-YT-142 (f), (6): the error screen of a start and the loading screen close with `Esc`,
+        /// `Q` and `Backspace`, the error screen with its button too. `Q` on the end screen.
+        #[test]
+        fn error_loading_and_end_screens_close_the_window_only() {
+            for (k, via) in [(Some(Key::Escape), "esc"), (Some(Key::Q), "q"), (Some(Key::Backspace), "backspace"), (None, "back")] {
+                for screen in ["error", "loading", "end"] {
+                    if k.is_none() && screen == "loading" {
+                        continue;
+                    }
+                    let mut t = Two::new();
+                    t.yt().activate(0);
+                    t.yt().poll();
+                    t.yt().watch.as_mut().unwrap().play_now();
+                    t.app.start_test_play();
+                    t.frame();
+                    match screen {
+                        "error" => {
+                            t.hold.store(false, Ordering::SeqCst);
+                            poll_until_ended(&mut t.app);
+                            t.frame();
+                            assert_eq!(t.app.pop.failed.as_deref(), Some("無法播放：test opener"));
+                        }
+                        "end" => {
+                            t.started(Default::default());
+                            playing(&mut t.app).player.view.seek(99.0);
+                            t.frames(20);
+                        }
+                        _ => {}
+                    }
+                    assert!(t.open(), "{screen}");
+                    match k {
+                        Some(k) => t.key(k),
+                        None => t.click(Pos2::new(60.0, 40.0)),
+                    }
+                    assert!(!t.open() && !t.browse.closed && t.app.model.notice.is_none(), "{screen} {via}");
+                    assert_eq!(t.log().last().unwrap(), &format!("close via={via}"), "{screen}");
+                    t.hold.store(false, Ordering::SeqCst);
+                    t.app.join_pending();
+                }
+            }
+        }
+
+        /// REQ-YT-143: another video in the same window, in fullscreen too. The old play is over first.
+        #[test]
+        fn another_video_replaces_the_one_that_plays() {
+            for full in [false, true] {
+                let mut t = Two::new();
+                let a = t.play(0);
+                let first = t.id();
+                if full {
+                    t.key(Key::F);
+                }
+                t.yt().leave();
+                t.frame();
+                assert!(t.plays());
+                t.yt().activate(1);
+                t.yt().poll();
+                t.yt().watch.as_mut().unwrap().play_now();
+                t.app.start_test_play();
+                assert!(a.upgrade().is_none() && !t.plays(), "the old one is over");
+                t.frame();
+                assert!(t.open());
+                t.started(Default::default());
+                t.frames(2);
+                assert_ne!(t.id(), first);
+                let w = t.player().clone();
+                assert_eq!((*t.opened.borrow(), w.fullscreen, w.focused), (1, full, 1));
+                assert_eq!(t.log(), ["open service=youtube", "replace service=youtube"]);
+            }
+        }
+
+        /// The next video does not start while the player window is in fullscreen (the next one of a
+        /// playlist, or one picked in the browse window): the error shows in the same window, still
+        /// in fullscreen. The browse window stays as it is.
+        #[test]
+        fn a_next_video_that_does_not_start_shows_the_error_in_fullscreen() {
+            for picked in [false, true] {
+                let mut t = Two::new();
+                t.browse.fullscreen = true;
+                t.yt().show(crate::browse_youtube::Sec::Playlist("PLfake4".into()));
+                t.yt().poll();
+                t.play(0);
+                t.key(Key::F);
+                if picked {
+                    t.yt().leave();
+                    t.frame();
+                    t.yt().activate(1);
+                    t.yt().poll();
+                    t.yt().watch.as_mut().unwrap().play_now();
+                } else {
+                    playing(&mut t.app).player.view.seek(99.0);
+                }
+                for _ in 0..20 {
+                    if !t.plays() {
+                        break;
+                    }
+                    t.frame();
+                }
+                assert!(!t.plays() && t.app.popup() && t.app.pop.failed.is_none(), "the next one starts");
+                t.hold.store(false, Ordering::SeqCst);
+                poll_until_ended(&mut t.app);
+                t.frames(2);
+                assert_eq!(t.app.pop.failed.as_deref(), Some("無法播放：test opener"), "picked={picked}");
+                assert!(t.app.model.notice.is_none());
+                assert!(t.open() && t.player().fullscreen && *t.opened.borrow() == 1);
+                assert!(t.browse.fullscreen && t.browse.size == BROWSE && !t.browse.closed);
+                assert_eq!(t.yt().cur, crate::browse_youtube::Sec::Playlist("PLfake4".into()));
+                assert_eq!(t.yt().watch.as_ref().unwrap().card.video_id, "vid-091");
+                t.key(Key::Q);
+                assert!(!t.open() && t.browse.fullscreen);
+            }
+        }
+
+        /// REQ-YT-144: a card of the home page opens for the mouse during a play.
+        #[test]
+        fn a_home_card_opens_during_a_play() {
+            let mut t = Two::new();
+            t.play(0);
+            settle(&mut t.app.model, &fake(), Instant::now());
+            t.app.model.nav.youtube_on = false;
+            t.frames(2);
+            for y in (200..780).step_by(20) {
+                t.browse.events = vec![Event::PointerMoved(Pos2::new(300.0, y as f32))];
+                t.frames(2);
+                if t.app.hover.is_some() {
+                    break;
+                }
+            }
+            assert!(t.app.hover.is_some(), "no card under the mouse");
+            std::thread::sleep(home::CARD_WAIT + Duration::from_millis(50));
+            t.frames(2);
+            assert!(t.app.hover.as_ref().is_some_and(|h| h.open.is_some()));
+            assert!(t.open() && t.plays());
+        }
+
+        /// REQ-YT-144 (1), (2): the browse window works during the play, and its keys are its own.
+        #[test]
+        fn the_browse_window_works_during_a_play() {
+            let mut t = Two::new();
+            t.play(0);
+            let pos = t.pos();
+            t.browse_key(Key::Escape);
+            assert!(t.yt().watch.is_none(), "the watch page is closed");
+            let at = Pos2::new(700.0, 500.0);
+            for _ in 0..3 {
+                t.browse.events = vec![Event::PointerMoved(at), Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, -1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }];
+                t.frame();
+            }
+            t.browse_key(Key::Space);
+            assert!(!playing(&mut t.app).player.view.is_paused());
+            t.browse_key(Key::F);
+            assert!(t.browse.fullscreen && !t.player().fullscreen);
+            t.browse_key(Key::Slash);
+            assert!(t.yt().editing);
+            assert!(t.open() && t.pos() > pos + 0.5);
+            // And the keys of the player window are not for the browse window.
+            t.yt().editing = false;
+            t.key(Key::Slash);
+            t.key(Key::Space);
+            assert!(!t.yt().editing && playing(&mut t.app).player.view.is_paused());
+        }
+
+        /// REQ-YT-144 (3): `Q` in the browse window ends the program: the play is over first.
+        #[test]
+        fn quit_in_the_browse_window_ends_the_play() {
+            let mut t = Two::new();
+            let alive = t.play(0);
+            t.browse_key(Key::Escape);
+            t.browse_key(Key::Q);
+            assert!(t.browse.closed);
+            eframe::App::on_exit(&mut t.app);
+            assert!(alive.upgrade().is_none() && matches!(t.app.mode, Mode::Browse) && !starting(&t.app));
+            assert_eq!(t.log().last().unwrap(), "close via=quit");
+        }
+
+        /// REQ-YT-145 (1), (2): a playlist goes on in the same window, in fullscreen too, also when the
+        /// browse window shows another video.
+        #[test]
+        fn a_playlist_goes_on_in_the_same_window() {
+            for away in [false, true] {
+                let mut t = Two::new();
+                t.yt().show(crate::browse_youtube::Sec::Playlist("PLfake4".into()));
+                t.yt().poll();
+                t.play(0);
+                assert_eq!(t.id(), "vid-090");
+                t.key(Key::F);
+                if away {
+                    t.yt().leave();
+                    t.yt().show(crate::browse_youtube::Sec::Home);
+                    t.yt().poll();
+                    t.yt().activate(0);
+                    t.frame();
+                }
+                let shown = t.yt().watch.as_ref().unwrap().card.video_id.clone();
+                playing(&mut t.app).player.view.seek(99.0);
+                for _ in 0..20 {
+                    if !t.plays() {
+                        break;
+                    }
+                    t.frame();
+                }
+                t.started(Default::default());
+                t.frame();
+                assert_eq!((t.id().as_str(), t.player().fullscreen, *t.opened.borrow()), ("vid-091", true, 1));
+                assert_eq!(t.yt().watch.as_ref().unwrap().card.video_id, if away { shown.as_str() } else { "vid-091" });
+                assert_eq!(t.log(), ["open service=youtube"]);
+            }
+        }
+
+        /// REQ-YT-145 (3): the ad plays in the player window, then the video in the same one.
+        #[test]
+        fn an_ad_plays_in_the_player_window() {
+            let (app, run) = app_in_an_ad(Some(Default::default()));
+            let mut t = Two::of(app);
+            t.frames(2);
+            assert!(t.open() && t.plays());
+            assert!(run.skip());
+            t.app.next_stage(Instant::now());
+            t.frame();
+            assert!(t.open() && !t.plays(), "the video loads");
+            t.app.cancel_start("Esc", Instant::now());
+            t.app.join_pending();
+            assert_eq!((*t.opened.borrow(), t.log().len()), (1, 1));
+        }
+
+        /// A play of Netflix from the browse window: YouTube is over first (one play at a time).
+        #[test]
+        fn netflix_from_the_browse_window_ends_the_youtube_play() {
+            let mut t = Two::new();
+            let alive = t.play(0);
+            t.app.model.play = Some(play_req("1", "1"));
+            t.frames(2);
+            assert!(!t.open() && alive.upgrade().is_none());
+            assert_eq!(t.log(), ["open service=youtube", "close via=back"]);
+            t.app.cancel_start("Esc", Instant::now());
+            t.app.join_pending();
+        }
+
+        /// REQ-UX-102 in the player window: a press on its edge resizes it and is no click on the video.
+        #[test]
+        fn an_edge_press_is_taken_before_the_player() {
+            let mut t = Two::new();
+            t.play(0);
+            t.click(Pos2::new(2.0, 300.0));
+            std::thread::sleep(Duration::from_millis(500));
+            t.frames(2);
+            assert!(!playing(&mut t.app).player.view.is_paused());
+            t.click(Pos2::new(300.0, 300.0));
+            std::thread::sleep(Duration::from_millis(500));
+            t.frames(2);
+            assert!(playing(&mut t.app).player.view.is_paused());
+        }
+    }
+
+    impl App {
+        /// The play that the watch page asked for starts (`yt_poll` does it on each frame).
+        fn start_test_play(&mut self) {
+            self.yt_take_play(Instant::now());
+        }
+
+        /// End the start that runs without a change of the page: the test puts its player there.
+        fn cancel_pending_start(&mut self) {
+            if let Mode::Starting(s) = std::mem::replace(&mut self.mode, Mode::Browse) {
+                self.pending.extend(s.cancel().1);
+            }
+            self.join_pending();
+            self.loading = None;
+        }
     }
 
     /// A chapter starts the play at its start second; without an opener the window says

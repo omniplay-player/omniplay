@@ -20,10 +20,10 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | ready（win-lead 派）：#754、#732 都已合併，從 origin/main 開工 | #876 | — |
-| 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | ready（win-lead 派）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔 | #877 | — |
+| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：可派（win-lead 派）：#754、#732 都已合併，從 origin/main 開工| #876 | — |
+| 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：可派（win-lead 派）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔| #877 | — |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
-| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。ready（win-lead 實機驗收，home 恢復） | #744 | — |
+| 29 | X1-WIN-LOGIN | swe | — | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：Merged（5f9a5d13）。可派（win-lead 實機驗收，home 恢復）| #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
@@ -35,7 +35,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | Merged（d8be40ad，PR #764）。實機 PASS（win-lead） | #625 | #685（PASS） |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
-| 12 | X1-WIN-NF-AUDIO | swe | — | Merged（7029520c，PR #643）。實機測 REQ-XPL-035 (3) 等 home 恢復 | #640 | — |
+| 12 | X1-WIN-NF-AUDIO | swe | — | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：Merged（7029520c，PR #643）。實機測 REQ-XPL-035 (3) 等 home 恢復| #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754）。實機 PASS（win-lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
@@ -49,7 +49,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 23 | UX-DETAIL-DSN | design | — | Merged（fb24451b，PR #697） | #686 | — |
 | 24 | UX-DETAIL-DSN-WATCHLIST | design | — | Cancelled（決定 196 第 1 點） | 待開 | — |
 | 25 | UX-WINDOW-STATE | swe | — | 移到 `tasks/queue-local.md` 第 50 列（要改 `src/browse.rs` 的呼叫點，`src/browse.rs` 只給本機線） | #688 | — |
-| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | Merged（727fb384，PR #875）。等 win-lead 實機驗收 | #732 | #764 PASS |
+| 27 | TD-WIN-SWITCH-AUDIO | swe | `src/platform/windows/mfbrowse.rs`、`mfmedia.rs` | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：Merged（727fb384，PR #875）。等 win-lead 實機驗收| #732 | #764 PASS |
 | 28 | DOC-WIN-REFRESH | py（文件） | `docs/platforms/windows/install.md`、`docs/usage.md`（和第 20 列同檔） | 程式部分移到 `tasks/queue-local.md` 第 80 列（home 全部暫停）。X1-WIN-LOGIN 已合併，只等 #681 | #739 | 第 20、29 列 |
 | — | X1-WIN-SL3000 | win-lead | 暫停：mfprobe 引擎錯誤 4。win-lead 把目前的結果寫進文件後停止，不再嘗試，等 lead 重新排 | — | — |
 2026-12-24 pm：DEF-DSN-PASSWORD-LOGIN（#602）移到 `tasks/queue-local.md`（lead，home 佇列較滿）。第 9 項 TD-DSN-TOKEN-SELFWRITE 仍等它合併。
@@ -83,3 +83,4 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 2026-12-25 pm（lead 決定 217）：表格前加「建置上限」節。
 2026-12-25 pm（win-lead #534 23:05）：第 9、13 列實機 PASS，等拿掉 `merge:hold`。第 26 列驗收 3 PASS。第 30 列 2/3 PASS，第 3 項等使用者。#640 REQ-XPL-035 (3) PASS。新增第 31 列 X1-WIN-NF-SUBS-UI #876、第 32 列 DEF-WIN-SEEK-END #877。
 2026-12-26 pm：第 9、13、27 列已合併（#764、#754、#875）。第 31 列 #876、第 32 列 #877 改 ready。
+2026-12-26 pm（lead `home-pause.md`，使用者要求）：home 暫停。第 31、32 列（原本可派）與第 29、27、12 列（等實機驗收）改暫停，不改派到 winni。恢復由 lead 通知。本機照常。

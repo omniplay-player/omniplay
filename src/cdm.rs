@@ -611,7 +611,8 @@ impl Cdm {
 
     /// Close all open sessions in the order they were opened; returns how many were closed.
     /// When one fails, the others are still closed and the first error is returned. Each close
-    /// has its own `CALL_LIMIT`. Two cases send no `CloseSession` (`Drop` handles both):
+    /// has its own `CALL_LIMIT`. `Drop` does not call this: it only destroys the instance, which
+    /// ends its sessions. Two cases send no `CloseSession`:
     /// - a session that waits for a service certificate: the call would never complete;
     /// - the sessions after a close call that did not return: the CDM is still in that call, and
     ///   only one thread can use it.
@@ -622,11 +623,13 @@ impl Cdm {
         for id in &ids {
             match self.close_session_id(id) {
                 Ok(()) => closed += 1,
+                Err(e) if self.in_call => {
+                    first.get_or_insert(e.context("CloseSession did not return: the other sessions are not closed"));
+                    break;
+                }
                 Err(e) => {
+                    let e = if self.dead { e.context("CloseSession returned without an answer") } else { e };
                     first.get_or_insert(e);
-                    if self.in_call {
-                        break;
-                    }
                     // Only the promise is late: the call has returned, so the CDM can take the
                     // next close. The instance is dead again after the loop.
                     timed_out |= std::mem::take(&mut self.dead);
@@ -920,9 +923,6 @@ impl Cdm {
 
 impl Drop for Cdm {
     fn drop(&mut self) {
-        if !self.dead && let Err(e) = self.close_all() {
-            eprintln!("[cdm] close sessions: {e}");
-        }
         if self.dead {
             // The CDM can still be inside a call, and call back later: keep the instance and
             // the callback state (`ctx`) for the rest of the process.
@@ -1332,19 +1332,19 @@ mod tests {
     }
 
     #[test]
-    fn drop_closes_all_sessions_before_destroy() {
+    fn drop_only_destroys() {
         let (c, calls, ..) = two_sessions(&RECORD);
         drop(c);
-        assert_eq!(taken(&calls), ["close s1", "close s2", "destroy "]);
+        assert_eq!(taken(&calls), ["destroy "]);
     }
 
     #[test]
-    fn drop_does_not_close_a_session_that_waits_for_a_certificate() {
+    fn close_all_skips_a_session_that_waits_for_a_certificate() {
         let (mut c, calls, ..) = two_sessions(&RECORD);
         assert!(c.open_session(&SERVICE_CERT_REQUEST).unwrap_err().is::<ServiceCertificateRequest>());
         assert_eq!(c.session_id(), Some("s3"));
-        drop(c);
-        assert_eq!(taken(&calls), ["close s1", "close s2", "destroy "]);
+        assert_eq!(c.close_all().unwrap(), 2);
+        assert_eq!(taken(&calls), ["close s1", "close s2"]);
         // After the answer the session is closed as the others.
         let (mut c, calls, ..) = two_sessions(&RECORD);
         c.open_session(&SERVICE_CERT_REQUEST).unwrap_err();
@@ -1373,7 +1373,7 @@ mod tests {
     fn close_all_goes_on_after_a_late_promise() {
         let (mut c, calls, ..) = two_sessions(&CLOSE_SILENT);
         let t = Instant::now();
-        assert_eq!(c.close_all().unwrap_err().to_string(), "CDM timeout");
+        assert_eq!(format!("{:#}", c.close_all().unwrap_err()), "CloseSession returned without an answer: CDM timeout");
         assert!(t.elapsed() <= Duration::from_secs(12), "{:?}", t.elapsed());
         assert_eq!(taken(&calls), ["close s1", "close s2"]);
         // The instance is dead: not used again and not destroyed.
@@ -1386,7 +1386,10 @@ mod tests {
     fn close_all_stops_when_the_cdm_does_not_return() {
         let (mut c, calls, ..) = two_sessions(&CLOSE_STUCK);
         let t = Instant::now();
-        assert_eq!(c.close_all().unwrap_err().to_string(), "CDM timeout");
+        assert_eq!(
+            format!("{:#}", c.close_all().unwrap_err()),
+            "CloseSession did not return: the other sessions are not closed: CDM timeout"
+        );
         assert!(t.elapsed() <= Duration::from_secs(12), "{:?}", t.elapsed());
         drop(c);
         assert_eq!(taken(&calls), ["close s1"], "one thread at a time in the CDM");
@@ -1414,7 +1417,7 @@ mod tests {
         );
         assert!(check_service_certificate(&[]).is_err());
         // A wrong format does not reach the CDM: the slow fake would take 60 s.
-        let mut c = fake_empty(&SLOW);
+        let mut c = fake(&SLOW);
         let t = Instant::now();
         assert!(c.set_server_certificate(&whole).is_err());
         assert!(t.elapsed() < Duration::from_secs(1));

@@ -6400,6 +6400,8 @@ struct Flow {
     yt_start: Option<(TitleKey, u32)>,
     /// While a stage after a mid-roll break starts: where the video goes on, in seconds.
     yt_resume: Option<f64>,
+    /// The YouTube video that is in an ad, or between two stages of its ads (`App::yt_set_ad`).
+    yt_ad: Option<TitleKey>,
     /// The opener of YouTube videos (`Options::youtube_opener`).
     yt_opener: Option<Opener>,
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
@@ -9278,9 +9280,12 @@ impl App {
     /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
     /// supported and the page stays (`start_play`, `not_wired`).
     fn yt_take_play(&mut self, mut now: Instant) {
+        self.yt_jump(now);
         let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
         let key = TitleKey::new(ServiceId::YouTube, id);
         self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
+        // A new play: the ads of the one before it are over.
+        self.flow.yt_ad = None;
         self.say(now, format!("youtube play start_s={start}"));
         if self.popup() {
             // The old play is over before the new one starts; the window stays (REQ-YT-143).
@@ -9295,6 +9300,56 @@ impl App {
             now = Instant::now();
         }
         self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
+    }
+
+    /// A chapter or a timestamp of the video that plays was pressed: the player goes there, the
+    /// play is not started again (REQ-YT-068 (e)). In an ad or after the end of the video: nothing.
+    /// A play that has ended or failed starts again at that second (`yt_take_play`).
+    fn yt_jump(&mut self, now: Instant) {
+        let Some(w) = self.model.nav.yt.as_mut().and_then(|y| y.watch.as_mut()) else { return };
+        let done = if let Some(s) = self.flow.yt_ad.as_ref().and_then(|k| w.take_jump(&k.id)) {
+            w.undo_jump();
+            format!("youtube jump ignored start={s} reason=ad")
+        } else {
+            let Mode::Playing(p) = &mut self.mode else { return };
+            if p.req.id.service != ServiceId::YouTube || p.player.view.ended() || p.player.view.error().is_some() {
+                return;
+            }
+            let Some(s) = w.take_jump(&p.req.id.id) else { return };
+            if p.player.view.duration().is_some_and(|d| d > 0.0 && f64::from(s) > d) {
+                w.undo_jump();
+                format!("youtube jump ignored start={s} reason=after-end")
+            } else {
+                p.player.seek_to(f64::from(s), "timestamp");
+                format!("youtube jump start={s}")
+            }
+        };
+        self.say(now, done);
+    }
+
+    /// Tells the watch page whether an ad of its video plays (REQ-YT-070), from the stage of the
+    /// play (`AdState`). The start of a stage after an ad or at a mid-roll break is part of the ads.
+    fn yt_set_ad(&mut self) {
+        let was = self.flow.yt_ad.take();
+        self.flow.yt_ad = match &self.mode {
+            Mode::Playing(p) => p.ads.as_ref().is_some_and(|a| a.cur.is_some()).then(|| p.req.id.clone()),
+            Mode::Starting(Starter { req, .. }) | Mode::Waiting(req) => (self.flow.yt_resume.is_some() || was.as_ref() == Some(&req.id)).then(|| req.id.clone()),
+            Mode::Browse | Mode::External(_) => None,
+        };
+        if let Some(w) = self.model.nav.yt.as_mut().and_then(|y| y.watch.as_mut()) {
+            w.set_ad(self.flow.yt_ad.as_ref().is_some_and(|k| k.id == w.card.video_id));
+        }
+    }
+
+    /// A #tag of the watch page was pressed: the search page with its text (REQ-YT-068 (c)).
+    fn yt_search(&mut self, now: Instant) {
+        let Some(y) = self.model.nav.yt.as_mut() else { return };
+        let Some(term) = y.watch.as_mut().and_then(|w| w.take_search()) else { return };
+        y.open_search();
+        y.query = term;
+        y.submit();
+        self.ctx.request_repaint();
+        self.yt_logs(now);
     }
 
     /// `Shift`+`N` (`next`) or `Shift`+`P` while a YouTube video plays (REQ-PLAY-075): when the
@@ -9338,6 +9393,7 @@ impl App {
             self.ctx.request_repaint();
         }
         self.yt_logs(now);
+        self.yt_set_ad();
         self.yt_take_play(now);
     }
 
@@ -9439,6 +9495,7 @@ impl App {
 
     /// Draw the YouTube pages in `area`.
     fn draw_youtube(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
+        self.yt_set_ad();
         let bar = self.model.home.head.focus.is_some();
         let Some(y) = self.model.nav.yt.as_mut() else { return };
         y.bar_focus = bar;
@@ -9454,6 +9511,7 @@ impl App {
             // A click on the player box or a chapter: the next frame starts the player.
             self.ctx.request_repaint();
         }
+        self.yt_search(now);
     }
 
     // ---- drawing ----
@@ -16160,6 +16218,184 @@ mod tests {
             }
         }
 
+        /// A video of 120 s that notes where its jobs start and gives no fragment.
+        #[derive(Default)]
+        struct Far {
+            begins: Mutex<Vec<Option<i64>>>,
+            closed: AtomicBool,
+        }
+        impl nfsource::SegmentProvider for Far {
+            fn service(&self) -> &'static str {
+                "test"
+            }
+            fn load(&self) -> Result<(Vec<u8>, crate::seek_index::SegIndex)> {
+                let (init, _) = NoSegments { player: None }.load()?;
+                let fragments = (0..60).map(|i| crate::seek_index::Fragment { start: i * 2, dur: 2, offset: 0, size: 1 }).collect();
+                Ok((init, crate::seek_index::SegIndex { timescale: 1, fragments }))
+            }
+            fn begin(&self, target_us: Option<i64>) {
+                self.begins.lock().unwrap().push(target_us);
+            }
+            fn position(&self, _: i64) {}
+            fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
+                let job = self.begins.lock().unwrap().len();
+                while !self.closed.load(Ordering::SeqCst) && self.begins.lock().unwrap().len() == job {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None)
+            }
+            fn close(&self) {
+                self.closed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        fn far() -> (Arc<Far>, nfsource::Track) {
+            let f: Arc<Far> = Arc::default();
+            (f.clone(), nfsource::Track { url: nfsource::register_provider(f), sidx: None })
+        }
+
+        /// The watch page of the video has the timestamp 01:00. Gives its item.
+        fn one_minute(app: &mut App) -> crate::browse_youtube_watch::Item {
+            let w = app.model.nav.yt.as_mut().unwrap().watch.as_mut().unwrap();
+            w.card.length_secs = 100;
+            w.meta.description = crate::youtube_catalog::text_parts("甲 01:00");
+            crate::browse_youtube_watch::Item::Time(1)
+        }
+
+        fn press(app: &mut App, it: crate::browse_youtube_watch::Item) {
+            let w = app.model.nav.yt.as_mut().unwrap().watch.as_mut().unwrap();
+            w.activate(it);
+            assert!(w.wants_play(), "pressed");
+            app.yt_poll(Instant::now());
+        }
+
+        /// REQ-YT-068 (e), REQ-YT-083 (8): a timestamp over the break, with the real gate. `ad_break`
+        /// is asked for once, the ads play, then the video goes on at the timestamp, not at the break.
+        #[test]
+        fn a_timestamp_over_the_break_plays_its_ads_and_goes_on_there() {
+            use crate::youtube_ads::{AdBreak, BreakVerdict, MidrollGate};
+            let (mut app, _) = app_in_an_ad(Some(Default::default()));
+            app.end_play("Esc");
+            let asked: Arc<Mutex<Vec<i64>>> = Arc::default();
+            let a = asked.clone();
+            let at_ms = (AT * 1e3) as i64;
+            let gate = Arc::new(MidrollGate::new(&[AdBreak { index: 1, pos_ms: at_ms, token: "T".into() }], Box::new(move |b, _| {
+                a.lock().unwrap().push(b.pos_ms);
+                BreakVerdict::Ads(Vec::new())
+            })));
+            gate.set_receiver(Box::new(|_, _| true));
+            // The track of the video, with a clock in place of its engine.
+            let url = gate.wrap(&far().1).unwrap().url;
+            let track = nfsource::provider_of(&url).unwrap();
+            let clock = Arc::new(std::sync::atomic::AtomicI64::new(nfsource::CLOCK_UNSET));
+            track.load().unwrap();
+            track.set_clock(clock.clone());
+            track.begin(None);
+
+            let run = ad_run_of(2, Arc::new(NoHttp));
+            let media: VecDeque<ui::tests::FakeMedia> = (0..3).map(|_| Default::default()).collect();
+            let alive: Vec<_> = media.iter().map(|m| Arc::downgrade(&m.alive)).collect();
+            let again: Arc<AtomicBool> = Arc::default();
+            let (resumed, resumed_track) = far();
+            let (first, at_break) = (ui::tests::FakeMedia::default(), AtBreak::default());
+            let mut video = no_segments_stage(None, Some(Arc::downgrade(&first.alive)));
+            let (at, g, r, ag, seeks) = (at_break.clone(), gate.clone(), run.clone(), again.clone(), AtomicU8::new(0));
+            video.link = playreport::Link::observer(Arc::new(move |s| {
+                let Some(us) = s.position_s.filter(|_| !at.is_over()).map(|p| (p * 1e6) as i64) else { return };
+                if seeks.swap(s.seeks as u8, Ordering::SeqCst) != s.seeks as u8 {
+                    track.begin(Some(us));
+                }
+                clock.store(us, Ordering::SeqCst);
+                let Some((pos_ms, resume_us)) = g.reached(s.paused) else { return };
+                // As `youtube_open` does it.
+                let mut last = no_segments_stage(None, None);
+                last.start_us = Some(resume_us);
+                last.at_break = Some(AtBreak::default());
+                let (g, ag, t, source) = (g.clone(), ag.clone(), resumed_track.clone(), last.source);
+                last.source = Box::new(move || {
+                    ag.store(true, Ordering::SeqCst);
+                    g.played(pos_ms);
+                    source().map(|s| nfsource::Source { video: t.clone(), audio: vec![nfsource::AudioSource { track: far().1, lang: "und".into(), name: "audio".into() }], ..s })
+                });
+                let ad = |n: usize| no_segments_stage(Some((n, 2)), Some(alive[n - 1].clone()));
+                at.set(Break { run: r.clone(), stages: VecDeque::from([ad(1), ad(2), last]), resume_s: resume_us as f64 / 1e6 });
+            }));
+            let mut ads = ad_state(None, None, VecDeque::new());
+            ads.at_break = Some(at_break);
+            play_stage(&mut app, video, Some(first), ads);
+            let mut p = Play { app, run, pings: Arc::default(), media, again, ends: Arc::default() };
+
+            for _ in 0..3 {
+                assert_eq!(player_pass(&mut p.app, false), ui::PlayerState::Running);
+            }
+            assert!(asked.lock().unwrap().is_empty(), "far from the break");
+            let it = one_minute(&mut p.app);
+            press(&mut p.app, it);
+            assert!(p.app.flow.yt_start.is_none(), "no new play");
+            assert_eq!(playing(&mut p.app).player.view.position(), Some(60.0));
+            // The position after the seek goes to the gate, which asks.
+            assert_eq!(player_pass(&mut p.app, false), ui::PlayerState::Running);
+            let end = Instant::now() + Duration::from_secs(30);
+            while asked.lock().unwrap().is_empty() {
+                assert!(Instant::now() < end, "the break is not asked for");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            while player_pass(&mut p.app, false) == ui::PlayerState::Running {
+                assert!(Instant::now() < end, "the video does not stop for the ads");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            for n in 1..=2 {
+                p.next();
+                assert_eq!((p.cur(), p.run.phase()), (Some((n, 2)), Phase::Ad));
+                assert!(!p.again.load(Ordering::SeqCst), "the ads play first");
+            }
+            p.next();
+            assert_eq!(p.cur(), None);
+            assert!(p.again.load(Ordering::SeqCst));
+            // Where the engine of the video starts to load.
+            let from = loop {
+                if let Some(us) = resumed.begins.lock().unwrap().iter().flatten().last() {
+                    break *us;
+                }
+                assert!(Instant::now() < end, "the video does not go on");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!((60_000_000..61_000_000).contains(&from), "{from}");
+            assert_eq!(*asked.lock().unwrap(), [at_ms]);
+            p.app.end_play("Q");
+            assert!((60.0..61.0).contains(&p.position()), "{}", p.position());
+            nfsource::close_provider(&url);
+        }
+
+        /// REQ-YT-070, REQ-YT-081: a timestamp does nothing while the first ad of the break loads, the
+        /// second one, or the video after them.
+        #[test]
+        fn a_timestamp_does_nothing_while_the_break_loads() {
+            let mut p = play(false);
+            let it = one_minute(&mut p.app);
+            p.app.yt_poll(Instant::now());
+            p.play_to_break();
+            assert!(p.app.flow.yt_ad.is_none(), "the video played until now");
+            for next in [Some((1, 2)), Some((2, 2)), None] {
+                p.app.next_stage(Instant::now());
+                assert!(matches!(p.app.mode, Mode::Starting(_)));
+                // A press that came before the page knew of the ads.
+                p.app.model.nav.yt.as_mut().unwrap().watch.as_mut().unwrap().set_ad(false);
+                press(&mut p.app, it);
+                assert!(matches!(p.app.mode, Mode::Starting(_)));
+                assert_eq!(p.app.flow.yt_ad, Some(TitleKey::new(ServiceId::YouTube, "vid-090")));
+                assert!(p.app.flow.yt_start.is_none() && p.app.flow.yt_resume == Some(AT), "the same start goes on");
+                assert!(!p.app.model.nav.yt.as_ref().unwrap().watch.as_ref().unwrap().wants_play());
+                assert_eq!((p.position(), p.ends.load(Ordering::SeqCst)), (7.0, 0));
+                p.started();
+                assert_eq!(p.cur(), next);
+                p.app.yt_poll(Instant::now());
+            }
+            assert!(p.app.flow.yt_ad.is_none(), "the ads are over");
+            p.app.end_play("Q");
+        }
+
         /// REQ-YT-081: after a skip in ad 1 the video is next.
         #[test]
         fn a_skip_in_the_break_goes_to_the_video() {
@@ -16372,6 +16608,7 @@ mod tests {
     mod popup {
         use super::*;
         use crate::app_window::{WinButton, button_rect};
+        use crate::browse_youtube_watch::Item;
         use egui::{ViewportCommand as C, ViewportEvent, ViewportId, ViewportInfo};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -16955,6 +17192,196 @@ mod tests {
                 assert_eq!(t.yt().watch.as_ref().unwrap().card.video_id, if away { shown.as_str() } else { "vid-091" });
                 assert_eq!(t.log(), ["open service=youtube"]);
             }
+        }
+
+        /// A `FakeMedia` with a length of its own (that one is 100 s long).
+        struct Long(ui::tests::FakeMedia, f64, f64);
+
+        impl crate::media::Media for Long {
+            fn tick(&mut self) -> engine::Tick {
+                if !self.0.is_paused() {
+                    self.2 += 0.1;
+                }
+                self.0.tick()
+            }
+            fn picture(&self) -> Option<(u32, u32)> {
+                self.0.picture()
+            }
+            fn display_size(&self) -> Option<(u32, u32)> {
+                self.0.display_size()
+            }
+            fn set_waker(&self, f: Box<dyn Fn() + Send + Sync>) {
+                self.0.set_waker(f)
+            }
+            fn error(&self) -> Option<String> {
+                self.0.error()
+            }
+            fn net_error(&self) -> Option<String> {
+                self.0.net_error()
+            }
+            fn ended(&self) -> bool {
+                self.2 >= self.1
+            }
+            fn pause(&mut self, on: bool) {
+                self.0.pause(on)
+            }
+            fn is_paused(&self) -> bool {
+                self.0.is_paused()
+            }
+            fn expired(&self) -> Option<(&'static str, f64)> {
+                None
+            }
+            fn fail_expired(&self) {}
+            fn set_volume(&self, _: f32) {}
+            fn set_speed(&mut self, _: f64) {}
+            fn speed(&self) -> f64 {
+                1.0
+            }
+            fn has_audio(&self) -> bool {
+                true
+            }
+            fn position(&self) -> Option<f64> {
+                Some(self.2)
+            }
+            fn buffered_end(&self) -> Option<f64> {
+                None
+            }
+            fn duration(&self) -> Option<f64> {
+                Some(self.1)
+            }
+            fn audio_tracks(&self) -> Vec<String> {
+                self.0.audio_tracks()
+            }
+            fn audio_track(&self) -> usize {
+                0
+            }
+            fn seek(&mut self, t: f64) {
+                self.2 = t.clamp(0.0, self.1);
+            }
+            fn set_audio_track(&mut self, _: usize) {}
+            fn take_event(&mut self) -> Option<engine::EventReport> {
+                None
+            }
+        }
+
+        /// The timestamp of `secs` in the description of the watch page.
+        fn time_item(t: &mut Two, secs: u64) -> Item {
+            let parts = &t.yt().watch.as_ref().unwrap().meta.description;
+            Item::Time(parts.iter().position(|p| matches!(p, crate::youtube_catalog::TextPart::Time { secs: s, .. } if *s == secs)).expect("a timestamp"))
+        }
+
+        /// REQ-YT-068 (e): a timestamp of the video that plays moves the player there: the same play
+        /// in the same window. Past the end: nothing.
+        #[test]
+        fn a_timestamp_seeks_in_the_video_that_plays() {
+            let mut t = Two::new();
+            t.play(0);
+            let media = ui::tests::FakeMedia::default();
+            let alive = Arc::downgrade(&media.alive);
+            playing(&mut t.app).player.view = Box::new(Long(media, 600.0, 5.0));
+            t.yt().watch.as_mut().unwrap().meta.description = crate::youtube_catalog::text_parts("甲 02:24 乙 11:00 丙");
+            let (at, late) = (time_item(&mut t, 144), time_item(&mut t, 660));
+            t.yt().watch.as_mut().unwrap().activate(at);
+            t.frame();
+            assert!((144.0..145.0).contains(&t.pos()), "{}", t.pos());
+            assert!(alive.upgrade().is_some() && t.plays(), "the same play");
+            assert_eq!((*t.opened.borrow(), t.log()), (1, vec!["open service=youtube".to_string()]));
+            // The page does not know the length: the player does.
+            t.yt().watch.as_mut().unwrap().card.length_secs = 0;
+            t.yt().watch.as_mut().unwrap().activate(late);
+            t.frame();
+            assert!((144.0..146.0).contains(&t.pos()) && t.plays(), "{}", t.pos());
+            assert_eq!(t.yt().watch.as_ref().unwrap().pos, 144.0, "the page too");
+            // The play button starts it again, as before.
+            t.yt().watch.as_mut().unwrap().play_now();
+            t.app.start_test_play();
+            assert!(alive.upgrade().is_none() && !t.plays());
+        }
+
+        /// A timestamp of another video replaces the play, from that second (REQ-YT-143).
+        #[test]
+        fn a_timestamp_of_another_video_starts_that_video() {
+            let mut t = Two::new();
+            let a = t.play(0);
+            t.yt().leave();
+            t.yt().activate(1);
+            t.yt().poll();
+            t.yt().watch.as_mut().unwrap().meta.description = crate::youtube_catalog::text_parts("甲 00:39");
+            let (at, id) = (time_item(&mut t, 39), t.yt().watch.as_ref().unwrap().card.video_id.clone());
+            t.yt().watch.as_mut().unwrap().activate(at);
+            t.app.start_test_play();
+            assert!(a.upgrade().is_none());
+            let Mode::Starting(s) = &t.app.mode else { panic!("nothing starts") };
+            assert_eq!(s.req.id.id, id);
+            assert_eq!(t.log().last().unwrap(), "replace service=youtube");
+        }
+
+        /// REQ-YT-070, REQ-YT-081: a timestamp does nothing in an ad, nor while the stage after it
+        /// starts. The page is told when the ads are over.
+        #[test]
+        fn a_timestamp_does_nothing_in_an_ad() {
+            let (app, _run) = app_in_an_ad(Some(Default::default()));
+            let mut t = Two::of(app);
+            t.yt().watch.as_mut().unwrap().meta.description = crate::youtube_catalog::text_parts("甲 00:39");
+            let at = time_item(&mut t, 39);
+            // Also a press that came before the page knew of the ad.
+            for told in [false, true] {
+                t.yt().watch.as_mut().unwrap().set_ad(told);
+                t.yt().watch.as_mut().unwrap().activate(at);
+                t.frame();
+                assert!(t.plays() && t.pos() < 5.0, "{told}");
+                assert!(!t.yt().watch.as_ref().unwrap().wants_play());
+            }
+            t.app.next_stage(Instant::now());
+            assert!(matches!(t.app.mode, Mode::Starting(_)));
+            t.yt().watch.as_mut().unwrap().set_ad(false);
+            t.yt().watch.as_mut().unwrap().activate(at);
+            t.app.yt_take_play(Instant::now());
+            assert!(matches!(t.app.mode, Mode::Starting(_)) && t.log() == ["open service=youtube"], "the start goes on");
+            assert!(t.app.flow.yt_ad.is_some());
+            t.app.cancel_pending_start();
+            play_stage(&mut t.app, no_segments_stage(None, None), Some(Default::default()), ad_state(None, None, VecDeque::new()));
+            t.frame();
+            assert!(t.app.flow.yt_ad.is_none());
+            t.yt().watch.as_mut().unwrap().activate(at);
+            t.frame();
+            assert!((39.0..40.0).contains(&t.pos()), "{}", t.pos());
+        }
+
+        /// The play button in an ad starts the video again: its loading is no part of the old ads.
+        #[test]
+        fn a_new_play_from_an_ad_is_not_in_the_ad() {
+            let (app, _run) = app_in_an_ad(Some(Default::default()));
+            let mut t = Two::of(app);
+            let hold = t.hold.clone();
+            hold.store(true, Ordering::SeqCst);
+            t.app.flow.yt_opener = Some(Arc::new(move |_: &TitleKey| {
+                while hold.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(anyhow!("test opener"))
+            }));
+            assert!(t.app.flow.yt_ad.is_some());
+            t.yt().watch.as_mut().unwrap().play_now();
+            t.frame();
+            assert!(matches!(t.app.mode, Mode::Starting(_)));
+            t.frame();
+            assert!(t.app.flow.yt_ad.is_none());
+        }
+
+        /// REQ-YT-068 (4): a #tag opens the search page with its text; the play goes on.
+        #[test]
+        fn a_tag_searches_for_its_text() {
+            let mut t = Two::new();
+            t.play(0);
+            let w = t.yt().watch.as_mut().unwrap();
+            w.meta.tags = vec![crate::youtube_catalog::Tag { text: "#Bun".into(), query: "#Bun".into() }];
+            w.activate(Item::Tag(0));
+            t.frames(2);
+            assert_eq!(t.yt().query, "#Bun");
+            assert!(t.yt().cur == crate::browse_youtube::Sec::Search && t.yt().watch.is_none() && !t.yt().editing);
+            assert!(!t.yt().cards_of(&crate::browse_youtube::Sec::Search).is_empty(), "the results");
+            assert!(t.open() && t.plays());
         }
 
         /// REQ-YT-145 (3): the ad plays in the player window, then the video in the same one.

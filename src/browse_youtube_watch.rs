@@ -13,7 +13,10 @@
 //!   comments included.
 //! - Playing: the page only asks (`Watch::take_play`: video id and start second). The window
 //!   starts the player. The position that the chapters follow comes from `set_position`.
+//!   A chapter or a timestamp of the video that plays is a jump in it (`take_jump`).
 //! - A #tag only leaves its search term (`Watch::take_search`) and a log line.
+//! - While an ad plays before or in the video (`set_ad`, told by the window) the description is
+//!   folded, the comments are only their heading, and no timestamp is a link (REQ-YT-070).
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
@@ -36,6 +39,8 @@ pub const NO_COMMENTS: &str = "沒有留言";
 pub const NO_RELATED: &str = "沒有推薦影片";
 /// The line of a comment page that failed after the first one.
 pub const MORE_FAILED: &str = "無法載入更多留言，按 F5 重試";
+/// After the title while an ad plays (REQ-YT-070).
+pub const AFTER_AD: &str = "（廣告後開始）";
 
 /// The panes of `Watch::scroll`.
 const LEFT: usize = 0;
@@ -206,6 +211,10 @@ pub struct Watch {
     places: Vec<(Item, f32, f32)>,
     reveal: bool,
     play: Option<(String, u32)>,
+    /// `play` came from a chapter or a timestamp, not from the play button: `pos` before it.
+    jump: Option<f64>,
+    /// An ad of this video plays (`set_ad`).
+    ad: bool,
     search: Option<String>,
     pub logs: Vec<String>,
     pub layout_line: Option<String>,
@@ -273,6 +282,8 @@ impl Watch {
             places: Vec::new(),
             reveal: false,
             play: None,
+            jump: None,
+            ad: false,
             search: None,
             logs: Vec::new(),
             layout_line: None,
@@ -430,9 +441,31 @@ impl Watch {
         }
     }
 
-    /// The description box has more to show: rows, or the chapters.
+    /// The description box has more to show: rows, or the chapters. It stays folded in an ad.
     fn can_fold(&self) -> bool {
-        self.desc_rows > st::WATCH_DESC_ROWS || self.data.as_ref().is_some_and(|d| !d.chapters.is_empty())
+        !self.ad && (self.desc_rows > st::WATCH_DESC_ROWS || self.data.as_ref().is_some_and(|d| !d.chapters.is_empty()))
+    }
+
+    /// The description box shows all it has.
+    fn desc_full(&self) -> bool {
+        self.desc_open && !self.ad
+    }
+
+    /// An ad of this video plays, or is over, as the window told (REQ-YT-070). What was open
+    /// before the ad is open again after it.
+    pub fn set_ad(&mut self, on: bool) {
+        if self.ad == on {
+            return;
+        }
+        self.ad = on;
+        self.logs.push(format!("youtube watch ad={on}"));
+        let hidden = |it: Item| matches!(it, Item::Time(_) | Item::Chapter(_) | Item::More | Item::Sort(_) | Item::CommentTime(..) | Item::CommentMore(_));
+        if on && hidden(self.last_left) {
+            self.last_left = Item::Player;
+        }
+        if on && hidden(self.focus) {
+            self.focus = Item::Player;
+        }
     }
 
     /// 更多 / 收起.
@@ -458,16 +491,21 @@ impl Watch {
         Some(ch.iter().rposition(|c| c.start_secs as f64 <= self.pos).unwrap_or(0))
     }
 
-    /// A chapter was pressed: the player starts at its start.
+    /// A chapter was pressed: the player starts at its start. In an ad: nothing.
     pub fn jump_chapter(&mut self, i: usize) {
+        if self.ad {
+            return;
+        }
         let Some(s) = self.data.as_ref().and_then(|d| d.chapters.get(i)).map(|c| c.start_secs) else { return };
         self.logs.push(format!("youtube chapter jump i={i} start={s}"));
         self.play_from(s);
     }
 
-    /// A timestamp was pressed (REQ-YT-068 (e)). After the end of the video: nothing.
+    /// A timestamp was pressed (REQ-YT-068 (e)). After the end of the video, or in an
+    /// ad: nothing.
     fn jump_time(&mut self, part: Option<TextPart>) {
         if let Some(TextPart::Time { secs, .. }) = part
+            && !self.ad
             && in_video(self.card.length_secs, secs)
         {
             self.logs.push(format!("youtube time jump start={secs}"));
@@ -477,6 +515,7 @@ impl Watch {
 
     /// The position is `s`, and the player has to start there.
     fn play_from(&mut self, s: u64) {
+        self.jump = Some(self.pos);
         self.pos = s as f64;
         self.play = Some((self.card.video_id.clone(), s.min(u64::from(u32::MAX)) as u32));
     }
@@ -486,6 +525,7 @@ impl Watch {
         let s = self.pos.max(0.0) as u32;
         self.logs.push(format!("youtube play request start={s}"));
         self.play = Some((self.card.video_id.clone(), s));
+        self.jump = None;
     }
 
     /// The page of the next video of the playlist, to play at once when this one ended
@@ -543,6 +583,19 @@ impl Watch {
     /// The video and the second that the player has to start at, once.
     pub fn take_play(&mut self) -> Option<(String, u32)> {
         self.play.take()
+    }
+
+    /// The second of the chapter or timestamp that was pressed, once, when this is the page of
+    /// `playing`, the video that plays. Else the request stays for `take_play`.
+    pub fn take_jump(&mut self, playing: &str) -> Option<u32> {
+        self.play.take_if(|(id, _)| self.jump.is_some() && id == playing).map(|(_, s)| s)
+    }
+
+    /// The jump of `take_jump` was refused: the position is the one before it.
+    pub fn undo_jump(&mut self) {
+        if let Some(pos) = self.jump.take() {
+            self.pos = pos;
+        }
     }
 
     /// The term of the #tag that was pressed, to search for, once (REQ-YT-068 (c)).
@@ -704,6 +757,7 @@ impl Watch {
                 }
             }
             Item::Time(k) => self.jump_time(self.meta.description.get(k).cloned()),
+            Item::Comments if self.ad => {}
             Item::Comments => self.ask_first_comments(),
             Item::Sort(i) => self.pick_sort(i),
             Item::CommentTime(i, k) => {
@@ -762,6 +816,22 @@ fn paint_font(p: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Col
     let h = g.size().y;
     p.galley(pos, g, color);
     h
+}
+
+/// `title` with `AFTER_AD` after it. A title too long for `rows` rows loses its end, not the mark.
+fn title_in_ad(p: &egui::Painter, title: &str, font: &FontId, width: f32, rows: usize) -> String {
+    let mut end = title.len();
+    loop {
+        let text = format!("{}{}{AFTER_AD}", &title[..end], if end < title.len() { "…" } else { "" });
+        let mut job = LayoutJob::simple(text.clone(), font.clone(), Color32::WHITE, width);
+        job.wrap.max_rows = rows;
+        job.wrap.break_anywhere = true;
+        let cut = p.layout_job(job).elided;
+        match title[..end].char_indices().next_back() {
+            Some((i, _)) if cut => end = i,
+            _ => return text,
+        }
+    }
 }
 
 /// The layout of a description or a comment. A timestamp that `live` accepts looks like a link.
@@ -956,11 +1026,12 @@ impl Watch {
 
         // The comments are asked for when they come near: in view, or the user scrolled and they
         // are less than one view away (REQ-YT-069 (b)). Opening the page alone asks for nothing.
+        // Not in an ad: the comments are folded (REQ-YT-070).
         let view = left.height();
-        if comments_top < scroll + view || (scroll > 0.0 && comments_top < scroll + 2.0 * view) {
+        if !self.ad && (comments_top < scroll + view || (scroll > 0.0 && comments_top < scroll + 2.0 * view)) {
             self.ask_first_comments();
         }
-        if self.c_state == CState::Ready && !self.c_more && !self.c_more_failed && self.left_h > view + 1.0 && scroll + view + st::WATCH_COMMENT_MORE >= self.left_h
+        if !self.ad && self.c_state == CState::Ready && !self.c_more && !self.c_more_failed && self.left_h > view + 1.0 && scroll + view + st::WATCH_COMMENT_MORE >= self.left_h
             && let Some(t) = self.c_next.clone()
         {
             self.request_comments(t, false);
@@ -1045,7 +1116,9 @@ impl Watch {
         col.place(Item::Player, player, st::RADIUS);
         y += ph + 14.0;
 
-        y += paint_font(&col.p, Pos2::new(left.left(), y), &self.card.title, bold(&ctx, st::WATCH_TITLE_FONT), Color32::WHITE, left.width(), 2) + 10.0;
+        let font = bold(&ctx, st::WATCH_TITLE_FONT);
+        let title = if self.ad { title_in_ad(&col.p, &self.card.title, &font, left.width(), 2) } else { self.card.title.clone() };
+        y += paint_font(&col.p, Pos2::new(left.left(), y), &title, font, Color32::WHITE, left.width(), 2) + 10.0;
 
         // The channel: picture, name, subscribers under the name, the 已訂閱 mark (REQ-YT-066 (f),
         // (g)). The mark is a text, not a button.
@@ -1103,12 +1176,12 @@ impl Watch {
                 let parts = &self.meta.description;
                 let empty = parts.iter().all(|p| matches!(p, TextPart::Text(t) if t.trim().is_empty()));
                 self.desc_rows = if empty { 0 } else { rich_rows(col.ui, parts, w) };
-                self.desc_shown = if self.desc_open { self.desc_rows } else { self.desc_rows.min(st::WATCH_DESC_ROWS) };
+                self.desc_shown = if self.desc_full() { self.desc_rows } else { self.desc_rows.min(st::WATCH_DESC_ROWS) };
                 if !empty {
-                    let length = self.card.length_secs;
-                    iy += col.rich(Pos2::new(ix, iy), parts, w, self.desc_shown, &|s| in_video(length, s), &Item::Time) + 8.0;
+                    let (length, ad) = (self.card.length_secs, self.ad);
+                    iy += col.rich(Pos2::new(ix, iy), parts, w, self.desc_shown, &|s| !ad && in_video(length, s), &Item::Time) + 8.0;
                 }
-                if self.desc_open {
+                if self.desc_full() {
                     iy = self.draw_chapters(col, Pos2::new(ix, iy), w, tex);
                 }
                 if self.can_fold() {
@@ -1204,6 +1277,9 @@ impl Watch {
         let title = self.meta.comment_count.as_ref().map_or_else(|| "留言".to_string(), |n| format!("{n} 則留言"));
         let t = col.p.text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, title, bold(&ctx, st::FONT_TITLE + 2.0), Color32::WHITE);
         col.place(Item::Comments, Rect::from_center_size(Pos2::new(t.center().x, head.center().y), Vec2::new(t.width() + 12.0, st::WATCH_SORT_H)), 6.0);
+        if self.ad {
+            return head.bottom();
+        }
         let mut sx = t.right() + 24.0;
         for (i, s) in self.meta.comment_sorts.iter().enumerate() {
             let on = self.sort() == Some(i);
@@ -2159,6 +2235,85 @@ mod tests {
         assert_eq!(w.take_play(), None, "left of it");
         click(&ctx, &mut w, 720.0, Pos2::new(g.left() + before + 8.0, y));
         assert_eq!(w.take_play(), Some(("web".into(), 39)));
+    }
+
+    #[test]
+    fn a_jump_is_only_for_the_video_that_plays_and_not_for_the_play_button() {
+        // REQ-YT-068 (e).
+        let (mut w, _) = Web::new().open();
+        w.activate(Item::Time(3));
+        assert_eq!(w.take_jump("other"), None);
+        assert!(w.wants_play(), "it starts this video");
+        assert_eq!((w.take_jump("web"), w.take_play()), (Some(144), None), "once");
+        w.activate(Item::Chapter(2));
+        assert_eq!((w.take_jump("web"), w.pos), (Some(100), 100.0));
+        w.undo_jump();
+        assert_eq!(w.pos, 144.0, "refused");
+        w.activate(Item::Time(1));
+        w.activate(Item::Player);
+        assert_eq!((w.take_jump("web"), w.take_play()), (None, Some(("web".into(), 39))));
+    }
+
+    #[test]
+    fn an_ad_folds_the_description_and_the_comments_until_it_is_over() {
+        // REQ-YT-070.
+        let (mut w, web) = Web::new().open();
+        let ctx = egui::Context::default();
+        w.activate(Item::Comments);
+        w.poll();
+        w.activate(Item::CommentMore(0));
+        let draw = |w: &mut Watch| {
+            frame(&ctx, w, 2000.0, vec![]);
+            let t: Vec<String> = frame(&ctx, w, 2000.0, vec![]).into_iter().map(|x| x.0).collect();
+            (t, w.places.iter().map(|p| p.0).collect::<Vec<_>>())
+        };
+        draw(&mut w);
+        w.toggle_desc();
+        let before = draw(&mut w);
+        assert!(has(&before.0, "章節") && has(&before.0, "短留言") && has(&before.0, "收起"), "{:?}", before.0);
+        w.focus = Item::Chapter(1);
+        w.last_left = Item::Chapter(1);
+
+        w.set_ad(true);
+        let (t, items) = draw(&mut w);
+        assert!(has(&t, "標題 web（廣告後開始）"), "{t:?}");
+        assert_eq!(w.desc_shown, 3);
+        for gone in ["章節", "短留言", "更多", "收起", "熱門", "最新"] {
+            assert!(!has(&t, gone), "{gone}");
+        }
+        assert!(has(&t, "5288 則留言") && has(&t, "推薦影片"));
+        assert_eq!(items, [Item::Player, Item::Tag(0), Item::Tag(1), Item::Comments, Item::Related(0), Item::Related(1)]);
+        assert_eq!((w.focus, w.last_left), (Item::Player, Item::Player));
+        // No timestamp, chapter or fold works, and no comment is asked for.
+        for it in [Item::Time(1), Item::CommentTime(0, 0), Item::Chapter(1), Item::More, Item::Comments] {
+            w.activate(it);
+        }
+        assert_eq!((w.take_play(), w.pos), (None, 0.0));
+        assert_eq!(web.calls(), ["watch:web", "comments:top"]);
+
+        w.set_ad(false);
+        assert_eq!(draw(&mut w), before);
+    }
+
+    #[test]
+    fn comments_that_were_not_loaded_are_not_asked_for_in_an_ad() {
+        let (mut w, web) = Web::new().open();
+        let ctx = egui::Context::default();
+        w.set_ad(true);
+        frame(&ctx, &mut w, 2000.0, vec![]);
+        assert_eq!(web.calls(), ["watch:web"]);
+        w.set_ad(false);
+        frame(&ctx, &mut w, 2000.0, vec![]);
+        assert_eq!(web.calls(), ["watch:web", "comments:top"]);
+    }
+
+    #[test]
+    fn a_long_title_keeps_the_ad_mark() {
+        let (mut w, _) = Web::new().open();
+        w.card.title = "很長的標題".repeat(40);
+        w.set_ad(true);
+        let t = frame(&egui::Context::default(), &mut w, 720.0, vec![]);
+        assert!(t.iter().any(|x| x.0.starts_with("很長的標題") && x.0.ends_with("…（廣告後開始）")), "{t:?}");
     }
 
     #[test]

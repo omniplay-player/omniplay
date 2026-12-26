@@ -140,6 +140,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1BQ | swe-481 | TD-YT-FAKE-WATCH | #991 | — | py 測試資料，基底 origin/main，開工中 | 654eb7f3-3c6d-4969-91b2-338737d72506 |
 | 本機 | w1A:p1BR | swe-482 | TD-YT-CATALOG-ADLIKE | #992 | — | cargo 低優先，基底 origin/main，只加 1 個測試，開工中 | 7ece463b-95b6-412c-8301-8c98f93e6feb |
+| 本機 | w1A:p1BS | swe-479 | TD-YT-UNLISTED-NOWAIT | #971 | #987 | 和 main 衝突，--resume 合併 main 中（舊 head 9f21d217） | f9454a66-bc03-4ec8-aa0e-9e117c3e74c6 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235） | — | — | home 暫停期間接手 home 線；不做 gh、只建 msvc、建置 1 個；分支由 coordinator 經 ssh 取回代開 PR | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |

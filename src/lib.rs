@@ -2,6 +2,9 @@
 //! nfplay library: CDM host, Netflix MSL client, fMP4 handling, playback.
 
 pub mod app_window;
+pub mod appletv_auth;
+pub mod appletv_login;
+pub mod appletv_play;
 pub mod atempo;
 pub mod audio;
 pub mod bench;

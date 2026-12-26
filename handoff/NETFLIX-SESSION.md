@@ -15,7 +15,11 @@
 
 不登出（lead 決定 161，2026-12-24）：網頁版觀察（9336）、T1-E 與其他瀏覽器實測做完時，不要登出 Netflix。不要點「登出」，也不要導向 `/SignOut`。只關視窗，刪除暫時 profile。理由：2 次登出後，omniplay 的登入在 1 分鐘內失效（[推論]）。
 
-home 的租約（lead 決定 161）：lead 一律用 `nflease.py grant <TaskID> <home pane> --machine home` 發票。win-lead 按播放前，先在 home 執行 `nflease.py status`，確認有票。只有文字通知、沒有票時，不播放。
+home 與 x1 的租約（lead 決定 161、236）：lead 一律用 `nflease.py grant <TaskID> <遠端 pane> --machine home|x1` 發票。win-lead 按播放前，先在播放的機器執行 `nflease.py status`，確認有票。只有文字通知、沒有票時，不播放。
+
+- 每個服務同一時間只有 1 張票，不分機器。x1 有票時，不能發 home 的票。反過來也一樣。
+- `collect`、`revoke` 使用租約上記的機器，不用寫 `--machine`。`status` 顯示 `machine=home` 或 `machine=x1`。
+- `~/.cache/omniplay/watchdog/paused-<機器>` 存在時，`grant` 拒絕發票給那台機器。`collect` 與 `revoke` 照常可用。
 
 ## 測試用 title id
 

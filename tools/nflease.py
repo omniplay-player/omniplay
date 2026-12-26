@@ -6,9 +6,9 @@ one license at a time. The leases of 2 services may exist at the same time (REQ-
   nflease.py grant <TaskID> <role|pane> [--minutes N] [--service S]  (lead only)  give the lease (expires after N min, default 120)
   nflease.py grant --self <TaskID> --minutes N [--service S]  (qa pane only, local)  take the lease yourself:
                                            nobody else holds the service, N <= 30; marked "self", lead is told.
-                                           Not for --machine home.
-  nflease.py grant <TaskID> <home pane> --machine home [--minutes N<=30]  (coordinator may too)  the ticket for
-                                           home, same conditions as --self; marked "coordinator", lead is told
+                                           Not for --machine home|x1.
+  nflease.py grant <TaskID> <remote pane> --machine home|x1 [--minutes N<=30]  (coordinator may too)  the ticket
+                                           for that machine, same conditions as --self; marked "coordinator", lead is told
   nflease.py revoke [reason] [--service S] (lead only)  take the lease back; a running playback gets SIGINT (license released)
   nflease.py run [--service S] -- <command...>  (holder)  run one playback of the service under its lock
   nflease.py return [note] [--service S]   (holder)     give the lease back, notify lead; refused while
@@ -59,21 +59,26 @@ coordinator. State: ~/.local/state/nfplay/ (NF_LEASE_DIR).
 User rule (2026-12-14): lead approves leases; one at a time; the lease must always come back;
 lead may demand it back at any time (revoke).
 
-Playback on the Windows machine "home" (TD-NFLEASE-WIN, issue #469, lead decision 151). The only
-record of the holder stays on lead's machine ("local"); home gets a ticket for one playback.
+Playback on a Windows machine, "home" or "x1" (TD-NFLEASE-WIN, issue #469, lead decision 151;
+TD-NFLEASE-X1, issue #945, lead decision 236; MACHINES below). The only record of the holder stays on
+lead's machine ("local") and names the machine; that machine gets a ticket for one playback. One
+lease per service across all machines.
   local (lead only):
-    nflease.py grant <TaskID> <home pane> --machine home [--service S] [--minutes 30] [--seconds 120]
-    nflease.py collect [--service S]          read home's result and release the holder
-    nflease.py revoke [reason] [--service S]  stop it on home, then release (kept when home is unreachable)
-    nflease.py revoke --force [--service S]   home unreachable and the ticket long over: release, record unreleased
+    nflease.py grant <TaskID> <remote pane> --machine home|x1 [--service S] [--minutes 30] [--seconds 120]
+                                              refused while paused-<machine> exists in $NF_WATCHDOG_DIR
+                                              (default ~/.cache/omniplay/watchdog)
+    nflease.py collect [--service S]          read the result from the lease's machine and release the holder
+    nflease.py revoke [reason] [--service S]  stop it there, then release (kept when the machine is unreachable)
+    nflease.py revoke --force [--service S]   unreachable and the ticket long over: release, record unreleased
     nflease.py confirm [note] [--service S]   lead checked the account: lift an unreleased / unverified license
-  home (holder): status, run -- <command...>, return [note]. grant, revoke, collect are refused there.
-  home (only for local, over ssh; JSON on stdin): receive, report, withdraw
-The playback on home gets CTRL_BREAK at min(ticket expiry, start + --seconds), on revoke, on Ctrl-C
-and on the quota error; after NF_STOP_WAIT (30 s) its Job Object is terminated. The home tree and
-python are set by NF_HOME_ROOT (default Projects/omniplay, relative to the ssh login directory) and
-NF_HOME_PYTHON (python); NF_HOME_SSH replaces `ssh ... home`. NF_LEASE_ROLE=home|local overrides the
-platform (win32 = home) only together with NF_LEASE_DIR (tests).
+  playing machine (holder): status, run -- <command...>, return [note]. grant, revoke, collect are refused there.
+  playing machine (only for local, over ssh; JSON on stdin): receive, report, withdraw
+The playback there gets CTRL_BREAK at min(ticket expiry, start + --seconds), on revoke, on Ctrl-C
+and on the quota error; after NF_STOP_WAIT (30 s) its Job Object is terminated. NF_HOME_ROOT and
+NF_X1_ROOT replace the tree (default Projects/omniplay, relative to the ssh login directory),
+NF_HOME_PYTHON and NF_X1_PYTHON the python, NF_HOME_SSH and NF_X1_SSH the `ssh ... <host>` command.
+NF_LEASE_ROLE=home|local (home: the playing machine) overrides the platform (win32 = playing machine)
+only together with NF_LEASE_DIR (tests).
 
 $NF_ROLES_FILE changes only who is prompted and the pane named in an "ask lead" hint. Who may
 grant, revoke or hold a lease comes from tools/hooks/roles.json alone.
@@ -125,10 +130,14 @@ TRIAL_PREFIX = "USER-"  # the trial slot is granted only while a task with this 
 TRIAL_MAX = int(os.environ.get("NF_TRIAL_MAX", "30"))  # seconds of one trial playback
 E123_WAIT = 600  # seconds after a quota error (E123, Quota) before lead may clear the trial block
 QUOTA = ("E123", "Quota")  # block reasons of a quota error
-HOME_MINUTES, HOME_SECONDS = 30, 120  # defaults of a ticket for home
+# The machines that play with a ticket: ssh host, herdr --machine name, python there.
+MACHINES = {"home": {"ssh": "home", "herdr": "home", "python": "python"},
+            "x1": {"ssh": "x1", "herdr": "x1", "python": "python"}}
+WATCHDOG = Path(os.environ.get("NF_WATCHDOG_DIR") or Path.home() / ".cache/omniplay/watchdog")  # as in patrol.py
+REMOTE_MINUTES, REMOTE_SECONDS = 30, 120  # defaults of a ticket for a remote machine
 SKEW = 30  # seconds the 2 clocks may differ
 STOP_WAIT = float(os.environ.get("NF_STOP_WAIT", "30"))  # CTRL_BREAK to terminating the Job Object
-REVOKE_WAIT = float(os.environ.get("NF_REVOKE_WAIT", "40"))  # revoke waits this long for home's result
+REVOKE_WAIT = float(os.environ.get("NF_REVOKE_WAIT", "40"))  # revoke waits this long for the remote result
 FORCE_AFTER = 60  # revoke --force: this long after expiry + max_seconds
 
 
@@ -187,7 +196,7 @@ def write_json(file, d):
     tmp.replace(file)
 
 
-def at_home():
+def at_player():
     """True on the machine that plays with a ticket (Windows)."""
     role = os.environ.get("NF_LEASE_ROLE")
     if role in ("home", "local") and os.environ.get("NF_LEASE_DIR"):
@@ -325,14 +334,14 @@ def prompt(pane, text):
     subprocess.run([*herdr(), "agent", "prompt", pane, text], capture_output=True, timeout=15)
 
 
-def prompt_home(pane, text):
+def prompt_remote(m, pane, text):
     try:
-        ok = subprocess.run([*herdr(), "--machine", "home", "agent", "prompt", pane, text],
+        ok = subprocess.run([*herdr(), "--machine", MACHINES[m]["herdr"], "agent", "prompt", pane, text],
                             capture_output=True, timeout=15).returncode == 0
     except (OSError, subprocess.SubprocessError):
         ok = False
     if not ok:
-        print(f"LEASE WARN could not prompt home pane {pane}; tell the holder yourself", file=sys.stderr)
+        print(f"LEASE WARN could not prompt {m} pane {pane}; tell the holder yourself", file=sys.stderr)
 
 
 def require_lead():
@@ -359,12 +368,12 @@ def status_lines(p, d):
     h = d.get("holder")
     print(p + (f"holder: {h['task']} {h['pane']} since {h['since']} expires {h.get('expires', '-')}"
                + (" (EXPIRED)" if h and expired(h) else "")
-               + (f" machine=home state={h.get('home_state', '?')}" if h.get("machine") == "home" else "")
+               + (f" machine={h['machine']} state={h.get('home_state', '?')}" if h.get("machine") else "")
                if h else "holder: none"))
     if d.get("unreleased"):
         print(f"{p}UNRELEASED: {d['unreleased']}")
     if d.get("home_unreleased"):
-        print(f"{p}UNRELEASED (home; lead checks, then: nflease.py confirm{opt()}): {d['home_unreleased']}")
+        print(f"{p}UNRELEASED ({d.get('home_unreleased_on', 'home')}; lead checks, then: nflease.py confirm{opt()}): {d['home_unreleased']}")
     if d.get("running"):
         print(f"{p}running: {d['running']}")
     if d.get("last_end"):
@@ -410,9 +419,9 @@ SELF_MAX = 30  # minutes of a lease taken with `grant --self` (docs/process/auto
 
 
 def self_grant(a, machine):
-    """`grant --self <TaskID> --minutes N`: the qa pane takes the local lease itself (no trial slot, not home)."""
-    if machine == "home":
-        die("--self is not for --machine home: the lease record of home lives here; the coordinator grants a home ticket")
+    """`grant --self <TaskID> --minutes N`: the qa pane takes the local lease itself (no trial slot, no remote machine)."""
+    if machine in MACHINES:
+        die(f"--self is not for --machine {machine}: the lease record of {machine} lives here; the coordinator grants a {machine} ticket")
     if ME != ROLES["qa"]:
         die(f"only the qa pane ({ROLES['qa']}) may use --self; you are {ME or '?'}")
     if SLOT != "main":
@@ -430,14 +439,14 @@ def self_grant(a, machine):
 
 
 def c_grant(a):
-    machine, a = option(a, "--machine", ["local", "home"])
+    machine, a = option(a, "--machine", ["local", *MACHINES])
     if "--self" in a:
         return self_grant([x for x in a if x != "--self"], machine)
-    if machine == "home" and ME == ROLES["coordinator"]:
-        return grant_home(a, by="coordinator")
+    if machine in MACHINES and ME == ROLES["coordinator"]:
+        return grant_remote(machine, a, by="coordinator")
     require_lead()
-    if machine == "home":
-        return grant_home(a)
+    if machine in MACHINES:
+        return grant_remote(machine, a)
     minutes = 30 if SLOT == "trial" else 120
     if "--minutes" in a:
         i = a.index("--minutes")
@@ -459,7 +468,7 @@ def grant_local(task, pane, minutes, mine=False):
             h = d["holder"]
             die(f"lease already held by {h['task']} {h['pane']} since {h['since']}; revoke or wait for return")
         if d.get("home_unreleased"):
-            die(f"home left a license unreleased or unverified: {d['home_unreleased']}; check, then: nflease.py confirm{opt()}")
+            die(f"{d.get('home_unreleased_on', 'home')} left a license unreleased or unverified: {d['home_unreleased']}; check, then: nflease.py confirm{opt()}")
         t = load("trial")
         if t.get("holder"):
             h = t["holder"]
@@ -496,8 +505,8 @@ def trial_ready(main, t):
     h = main.get("holder")
     if not h or not h["task"].startswith(TRIAL_PREFIX):
         return f"the trial slot needs the main {S['name']} lease held by a {TRIAL_PREFIX} task; main holder: {h['task'] if h else 'none'}"
-    if h.get("machine") == "home":
-        return f"the main {S['name']} lease is used on home; no trial then (1 playback across the 2 machines)"
+    if h.get("machine"):
+        return f"the main {S['name']} lease is used on {h['machine']}; no trial then (1 playback across all machines)"
     if main.get("unreleased") or main.get("home_unreleased"):
         return f"main slot has an unreleased license: {main.get('unreleased') or main['home_unreleased']}"
     b = t.get("blocked")
@@ -533,8 +542,8 @@ def c_revoke(a):
     if SLOT == "trial":
         return revoke_trial(a)
     d = load()
-    if (d.get("holder") or {}).get("machine") == "home":
-        return revoke_home(a, d["holder"])
+    if (d.get("holder") or {}).get("machine"):
+        return revoke_remote(a, d["holder"])
     pid = d.get("running_pid")
     if pid:
         try:
@@ -600,8 +609,8 @@ def c_return(a):
         return return_trial(a)
     d = load()
     h = d.get("holder")
-    if h and h.get("machine") == "home":
-        die(f"the lease is used on home; lead runs: nflease.py collect{opt()}")
+    if h and h.get("machine"):
+        die(f"the lease is used on {h['machine']}; lead runs: nflease.py collect{opt()}")
     if not h or h["pane"] != ME:
         die("you do not hold the lease")
     with open(path("lease.lock"), "a") as lk:  # held to the end of the update: no `run` starts in between
@@ -671,8 +680,8 @@ def c_run(a):
     h = d.get("holder")
     if not h:
         die(f"no lease; ask lead: herdr agent prompt {NOTIFY['lead']} \"{S['label']} 申請 <TaskID>\"")
-    if h.get("machine") == "home":
-        die(f"lease is held by {h['task']} on home ({h['pane']}); it cannot run here")
+    if h.get("machine"):
+        die(f"lease is held by {h['task']} on {h['machine']} ({h['pane']}); it cannot run here")
     if h["pane"] != ME:
         die(f"lease is held by {h['task']} {h['pane']}, not you ({ME or '?'})")
     if expired(h):
@@ -838,28 +847,29 @@ def run_trial(a):
     sys.exit(rc)
 
 
-# --- local side of a playback on home (TD-NFLEASE-WIN) ---
+# --- local side of a playback on a remote machine (TD-NFLEASE-WIN, TD-NFLEASE-X1) ---
 
 
-def home_call(cmd, data):
-    """The reply of `nflease.py <cmd>` on home, or None when it is unknown whether it ran (unreachable)."""
-    ssh = shlex.split(os.environ.get("NF_HOME_SSH") or "ssh -o BatchMode=yes -o ConnectTimeout=10 home")
-    remote = (f"{os.environ.get('NF_HOME_PYTHON') or 'python'} -I -X utf8 "
-              f"\"{os.environ.get('NF_HOME_ROOT') or 'Projects/omniplay'}/tools/nflease.py\" {cmd} --service {SVC}")
+def remote_call(m, cmd, data):
+    """The reply of `nflease.py <cmd>` on machine m, or None when it is unknown whether it ran (unreachable)."""
+    env = lambda name: os.environ.get(f"NF_{m.upper()}_{name}")
+    ssh = shlex.split(env("SSH") or f"ssh -o BatchMode=yes -o ConnectTimeout=10 {MACHINES[m]['ssh']}")
+    remote = (f"{env('PYTHON') or MACHINES[m]['python']} -I -X utf8 "
+              f"\"{env('ROOT') or 'Projects/omniplay'}/tools/nflease.py\" {cmd} --service {SVC}")
     try:
         r = subprocess.run([*ssh, remote], input=json.dumps(data).encode(), capture_output=True, timeout=30)
         for line in r.stdout.decode("utf-8", "replace").splitlines():
             if line.startswith("NFLEASE "):
                 return json.loads(line[8:])
         err = (r.stderr or r.stdout).decode("utf-8", "replace").strip()[-300:]
-        print(f"LEASE WARN home {cmd} failed (exit {r.returncode}): {err}", file=sys.stderr)
+        print(f"LEASE WARN {m} {cmd} failed (exit {r.returncode}): {err}", file=sys.stderr)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
-        print(f"LEASE WARN home {cmd} failed: {type(e).__name__}", file=sys.stderr)
+        print(f"LEASE WARN {m} {cmd} failed: {type(e).__name__}", file=sys.stderr)
     return None
 
 
-def grant_home(a, by=None):
-    values = {"--minutes": HOME_MINUTES, "--seconds": HOME_SECONDS}
+def grant_remote(m, a, by=None):
+    values = {"--minutes": REMOTE_MINUTES, "--seconds": REMOTE_SECONDS}
     for name in values:
         if name in a:
             i = a.index(name)
@@ -870,15 +880,17 @@ def grant_home(a, by=None):
     if by and not 0 < values["--minutes"] <= SELF_MAX:
         die(f"the coordinator grants at most {SELF_MAX} minutes (asked {values['--minutes']}); lead grants more")
     if SLOT != "main" or len(a) != 2:
-        die("usage: grant <TaskID> <home pane> --machine home [--service S] [--minutes N] [--seconds N] (no trial slot on home)")
+        die(f"usage: grant <TaskID> <{m} pane> --machine {m} [--service S] [--minutes N] [--seconds N] (no trial slot on {m})")
     task, pane = a
     if pane in ROLES:
-        die(f"{pane} is a role of this machine; give the pane id on home")
+        die(f"{pane} is a role of this machine; give the pane id on {m}")
+    if (WATCHDOG / f"paused-{m}").exists():
+        die(f"{m} is paused ({WATCHDOG / f'paused-{m}'} exists); no ticket for it until lead or the coordinator removes the file")
     with account():
         d, t = load(), load("trial")
         h = d.get("holder") or t.get("holder")
         if h:
-            die(f"lease already held by {h['task']} {h['pane']} since {h['since']}; 1 playback across the 2 machines")
+            die(f"lease already held by {h['task']} {h['pane']} on {h.get('machine') or 'local'} since {h['since']}; 1 playback across the 2 machines")
         bad = d.get("home_unreleased") or d.get("unreleased") or t.get("unreleased") or t.get("blocked")
         if bad:
             die(f"a license is unreleased, unverified or blocked: {bad}; lead checks first (nflease.py confirm{opt()}, unblock)")
@@ -889,28 +901,28 @@ def grant_home(a, by=None):
             die(f"previous playback ended {int(time.time() - last)} s ago; wait {int(GAP - (time.time() - last))} s (NF_LEASE_GAP={GAP})")
         exp = time.time() + values["--minutes"] * 60
         h = {"task": task, "pane": pane, "since": now(), "expires_ts": exp,
-             "expires": time.strftime("%H:%M", time.localtime(exp)), "machine": "home",
+             "expires": time.strftime("%H:%M", time.localtime(exp)), "machine": m,
              "grant_id": uuid.uuid4().hex, "max_seconds": values["--seconds"], "home_state": "unknown"}
         if by:
             h["by"] = by
         update(lambda d: d.__setitem__("holder", h))
     if by:
-        log_self(task, pane, values["--minutes"], "home", by)
-    r = home_call("receive", {"grant_id": h["grant_id"], "task": task, "pane": pane, "expires_ts": exp,
+        log_self(task, pane, values["--minutes"], m, by)
+    r = remote_call(m, "receive", {"grant_id": h["grant_id"], "task": task, "pane": pane, "expires_ts": exp,
                               "max_seconds": h["max_seconds"], "now": time.time()})
     if r is None:
-        die(f"unknown whether home got the ticket; the holder is kept. Check with: nflease.py collect{opt()}")
+        die(f"unknown whether {m} got the ticket; the holder is kept. Check with: nflease.py collect{opt()}")
     if not r.get("ok"):
         release(h)
-        die(f"home refused the ticket: {r.get('error')}")
-    seen_home(h, "ready", delivered=True)
-    print(f"granted {task} to home {pane} until {h['expires']}, {h['max_seconds']} s" + ("" if SVC == "netflix" else f" ({SVC})"))
-    prompt_home(pane, f"{S['label']} 核准 {task}（home，只能播 1 次、最長 {h['max_seconds']} 秒，{h['expires']} 到期）。在主 tree 執行 "
+        die(f"{m} refused the ticket: {r.get('error')}")
+    seen_remote(h, "ready", delivered=True)
+    print(f"granted {task} to {m} {pane} until {h['expires']}, {h['max_seconds']} s" + ("" if SVC == "netflix" else f" ({SVC})"))
+    prompt_remote(m, pane, f"{S['label']} 核准 {task}（{m}，只能播 1 次、最長 {h['max_seconds']} 秒，{h['expires']} 到期）。在主 tree 執行 "
                       f"python tools/nflease.py run{opt()} -- <omniplay.exe 的路徑> play <id>。播完確認 license released，"
                       f"執行 python tools/nflease.py return{opt()}，再到任務的 issue 留言讓 lead 收回")
 
 
-def seen_home(h, state, **more):
+def seen_remote(h, state, **more):
     def fn(d):
         x = d.get("holder") or {}
         if x.get("grant_id") == h["grant_id"]:
@@ -919,12 +931,12 @@ def seen_home(h, state, **more):
 
 
 def release(h, result=None, bad=None):
-    """Drop the holder of grant h (only that grant). result: home's record of the playback; bad: why
+    """Drop the holder of grant h (only that grant). result: the machine's record of the playback; bad: why
     the license is not known to be released. True when this call released it."""
     if result and result.get("license") != "released":
         bad = bad or (f"license {result.get('license')} (exit {result.get('exit')}"
                       + (f", stopped: {result['stopped']}" if result.get("stopped") else "") + ")")
-    note = f"{h['task']} home {h['pane']} {now()}: {bad}" if bad else None
+    note = f"{h['task']} {h['machine']} {h['pane']} {now()}: {bad}" if bad else None
 
     def fn(d):
         if (d.get("holder") or {}).get("grant_id") != h["grant_id"]:
@@ -935,7 +947,8 @@ def release(h, result=None, bad=None):
         elif bad:
             d["last_end"] = time.time()
         if note:
-            d["home_unreleased"] = note
+            d["home_unreleased"] = note  # key from the time of 1 machine; _on: which one
+            d["home_unreleased_on"] = h["machine"]
         return True
     done = update(fn)
     if done and note:
@@ -944,32 +957,32 @@ def release(h, result=None, bad=None):
 
 
 def settle(h, t, how):
-    """Release by home's reply about a ticket that can no longer play (ended, returned, revoked).
-    A ticket that home got but no longer has may have played: unverified."""
+    """Release by the machine's reply about a ticket that can no longer play (ended, returned, revoked).
+    A ticket that the machine got but no longer has may have played: unverified."""
     res = t.get("result")
     gone = h.get("delivered") and t.get("known") is False
-    if release(h, res, "home lost the ticket; license unverified" if gone else None):
-        print(f"{how} {h['task']} from home {h['pane']}: ticket {t['state']}"
+    if release(h, res, f"{h['machine']} lost the ticket; license unverified" if gone else None):
+        print(f"{how} {h['task']} from {h['machine']} {h['pane']}: ticket {t['state']}"
               + (f", license {res['license']}" if res else ", not used")
               + (f", stopped: {res['stopped']}" if res and res.get("stopped") else ""))
     else:
         print(f"the holder of {h['task']} was already released")
 
 
-def home_report(h):
-    r = home_call("report", {"grant_id": h["grant_id"]})
+def remote_report(h):
+    r = remote_call(h["machine"], "report", {"grant_id": h["grant_id"]})
     if r is None or not r.get("ok"):
         return None
     if r["state"] != "none":
         delivered(h)  # also when the reply of `receive` was lost
-    seen_home(h, r["state"])
+    seen_remote(h, r["state"])
     return r
 
 
 def delivered(h):
-    """Home has the ticket of this grant: from now on a missing ticket is not an unused one."""
+    """The machine has the ticket of this grant: from now on a missing ticket is not an unused one."""
     h["delivered"] = True
-    seen_home(h, h.get("home_state", "unknown"), delivered=True)
+    seen_remote(h, h.get("home_state", "unknown"), delivered=True)
 
 
 def c_collect(a):
@@ -977,37 +990,37 @@ def c_collect(a):
     h = load().get("holder")
     if SLOT != "main" or a:
         die("usage: collect [--service S]")
-    if not h or h.get("machine") != "home":
-        die("no lease on home to collect")
-    r = home_report(h)
+    if not h or not h.get("machine"):
+        die("no lease on a remote machine to collect")
+    r = remote_report(h)
     if r is None:
-        die("home is unreachable; the holder is kept")
+        die(f"{h['machine']} is unreachable; the holder is kept")
     if r["state"] == "running":
-        die(f"the playback of {h['task']} still runs on home; holder kept (to stop it: nflease.py revoke{opt()})")
+        die(f"the playback of {h['task']} still runs on {h['machine']}; holder kept (to stop it: nflease.py revoke{opt()})")
     if r["state"] == "none" and h.get("delivered"):
-        release(h, bad="home lost the ticket; license unverified")
-        print(f"released {h['task']}: home has no ticket anymore")
+        release(h, bad=f"{h['machine']} lost the ticket; license unverified")
+        print(f"released {h['task']}: {h['machine']} has no ticket anymore")
         return
     if r["state"] in ("ready", "none"):  # not used: take the ticket back first
-        r = home_call("withdraw", {"grant_id": h["grant_id"], "unused_only": True})
+        r = remote_call(h["machine"], "withdraw", {"grant_id": h["grant_id"], "unused_only": True})
         if r is None or not r.get("ok") or r["state"] == "running":
             die("could not withdraw the unused ticket; holder kept")
     settle(h, r, "collected")
 
 
-def revoke_home(a, h):
+def revoke_remote(a, h):
     force = "--force" in a
     reason = " ".join(x for x in a if x != "--force") or "lead"
-    r = home_call("withdraw", {"grant_id": h["grant_id"], "reason": reason})
+    r = remote_call(h["machine"], "withdraw", {"grant_id": h["grant_id"], "reason": reason})
     if r is not None and not r.get("ok"):
-        die(f"home refused: {r.get('error')}; the holder is kept")
+        die(f"{h['machine']} refused: {r.get('error')}; the holder is kept")
     if r is None:
         late = h["expires_ts"] + h["max_seconds"] + FORCE_AFTER
         if force and time.time() > late:
-            release(h, bad="revoked by force with home unreachable; license unverified")
-            print(f"revoked {h['task']} from home {h['pane']} (forced)")
+            release(h, bad=f"revoked by force with {h['machine']} unreachable; license unverified")
+            print(f"revoked {h['task']} from {h['machine']} {h['pane']} (forced)")
             return
-        die("home is unreachable; the holder is kept"
+        die(f"{h['machine']} is unreachable; the holder is kept"
             + (f". revoke --force is possible after {hms(late)}" if time.time() <= late else ". Then: revoke --force"))
     if r.get("known"):
         delivered(h)
@@ -1015,19 +1028,19 @@ def revoke_home(a, h):
     while True:
         if r["state"] == "running" and time.time() < end:
             time.sleep(1)
-            r = home_report(h) or r
+            r = remote_report(h) or r
         elif r["state"] == "ready":  # its start failed: the ticket can still play, take it back
-            w = home_call("withdraw", {"grant_id": h["grant_id"], "reason": reason})
+            w = remote_call(h["machine"], "withdraw", {"grant_id": h["grant_id"], "reason": reason})
             if w is None or not w.get("ok"):
                 break
             r = w
         else:
             break
     if r["state"] not in ("ended", "returned", "revoked", "none"):  # it runs or can still run
-        seen_home(h, r["state"])
-        die(f"the ticket of {h['task']} is still {r['state']} on home; holder kept, run collect later")
+        seen_remote(h, r["state"])
+        die(f"the ticket of {h['task']} is still {r['state']} on {h['machine']}; holder kept, run collect later")
     settle(h, r, "revoked")
-    prompt_home(h["pane"], f"{S['label']} 租約 {h['task']} 已收回（{reason}）。停止播放")
+    prompt_remote(h["machine"], h["pane"], f"{S['label']} 租約 {h['task']} 已收回（{reason}）。停止播放")
 
 
 def c_confirm(a):
@@ -1036,6 +1049,7 @@ def c_confirm(a):
         die("usage: confirm [note] [--service S]")
 
     def fn(d):
+        d.pop("home_unreleased_on", None)
         return [v for v in (d.pop("home_unreleased", None), d.pop("unreleased", None)) if v]
     with account():
         if running("main"):
@@ -1046,7 +1060,7 @@ def c_confirm(a):
     print(f"confirmed released: {'; '.join(old)}" + (f" ({' '.join(a)})" if a else ""))
 
 
-# --- home side: one ticket per service ---
+# --- playing side (home, x1): one ticket per service ---
 
 
 def tpath(name="ticket.json"):
@@ -1099,7 +1113,7 @@ def h_receive(a):
         if abs(time.time() - q["now"]) > SKEW:
             return reply(ok=False, error=f"the clocks differ by {int(abs(time.time() - q['now']))} s (limit {SKEW})")
         if t and t["state"] == "running":
-            return reply(ok=False, error=f"a playback of {t['task']} still runs on home")
+            return reply(ok=False, error=f"a playback of {t['task']} still runs there")
         if t and t["grant_id"] == q["grant_id"]:
             return reply(ok=False, error=f"this grant is already {t['state']}")
         write_json(tpath(), {"grant_id": q["grant_id"], "service": SVC, "task": q["task"], "pane": q["pane"],
@@ -1163,7 +1177,7 @@ def h_return(a):
             die("the playback is still running; wait for it to end (or lead revokes it)")
         t["state"] = "returned"
         write_json(tpath(), t)
-    print(f"returned {t['task']}. home cannot reach lead: comment on the task's issue "
+    print(f"returned {t['task']}. This machine cannot reach lead: comment on the task's issue "
           f"\"{S['label']} 歸還 {t['task']}\" {' '.join(a)}".rstrip() + f" (lead runs: nflease.py collect{opt()})")
 
 
@@ -1321,16 +1335,16 @@ def h_run(a):
                        "stopped": (stop["why"] + (" (terminated)" if killed else "")) if stopped else None}
         write_json(tpath(), t)
     if lic != "released":
-        print(f"LEASE WARN {S['label']} license {lic}（{t['task']}）。home 通知不到 lead：在任務的 issue 留言", file=sys.stderr)
+        print(f"LEASE WARN {S['label']} license {lic}（{t['task']}）。這台機器通知不到 lead：在任務的 issue 留言", file=sys.stderr)
     print(f"playback ended (license {lic}); run nflease.py return{opt()}")
     sys.exit(rc)
 
 
 cmds = {"status": c_status, "grant": c_grant, "revoke": c_revoke, "return": c_return, "run": c_run,
         "trial": c_trial, "unblock": c_unblock, "clear": c_unblock, "collect": c_collect, "confirm": c_confirm}
-home_cmds = {"status": None, "run": h_run, "return": h_return, "receive": h_receive, "report": h_report,
+player_cmds = {"status": None, "run": h_run, "return": h_return, "receive": h_receive, "report": h_report,
              "withdraw": h_withdraw}
-if len(sys.argv) < 2 or sys.argv[1] not in {*cmds, *home_cmds}:
+if len(sys.argv) < 2 or sys.argv[1] not in {*cmds, *player_cmds}:
     print(__doc__)
     sys.exit(1)
 cmd = sys.argv[1]
@@ -1339,15 +1353,15 @@ S = SERVICES[SVC]
 slot_opt, args = option(args, "--slot", ["main", "trial"])
 SLOT = slot_opt or "main"
 every = SVC == "netflix" and slot_opt is None and args == sys.argv[2:]  # status without --service: all services
-if at_home():
-    if cmd not in home_cmds:
+if at_player():
+    if cmd not in player_cmds:
         die(f"{cmd} runs only on lead's machine, not on home")
     if SLOT != "main":
         die("home has no trial slot")
     if cmd == "status":
         h_status(every)
     else:
-        home_cmds[cmd](args)
+        player_cmds[cmd](args)
 elif cmd not in cmds:
     die(f"{cmd} runs only on home")
 elif cmd == "status":

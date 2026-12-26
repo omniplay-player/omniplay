@@ -37,67 +37,95 @@ triage，2026-12-27。來源：qa 在 #1044（APPLETV-DETAIL）驗收時交 tria
 - 列出的數量大多是 6，和總數無關（8、10、50 都是 6）。這表示服務每次回固定數量，不是程式的篩選少讀了。
 - `2yhce9h1` 列出 11 集，第 1 季 5 集，所以第 2 季也有 6 集。回應跨了 2 季，不是只回第 1 季的前幾集。[推論]
 - 網頁版直接開劇頁時，不送這個請求，資料在 HTML 的 `serialized-server-data`，集的 shelf 有全部的集（qa 第 2.1 節）。所以 HTML 這條路沒有分頁的問題，但格式和 API 不同。
-- 分頁的欄位名稱（例如 `data.nextToken`）沒有觀察過。[待觀察]
+- 分頁的方式見第 4.1 節（APPLETV-OBS10）：回應沒有下一頁的欄位，網頁版自己算 `nextToken`。
 
-## 4. 修正
+## 4. 修正（2026-12-27 依 APPLETV-OBS10 改寫）
 
-### 4.1 做法：照回應的下一頁欄位讀完全部
+### 4.1 網頁版的做法（OBS10）
 
-1. `AppleCatalog::show`：送第 1 次請求後，看回應有沒有下一頁的值。有就帶它再送 1 次，直到沒有下一頁為止。
-2. 下一頁的欄位名稱與參數名稱照第 5 節的觀察決定。觀察前不猜名稱。
-3. 上限：
-   - 最多 30 頁（目前最多 50 集，1 頁 6 集要 9 頁）。
-   - 同一個下一頁的值出現 2 次時停止。
-   - 1 頁沒有新的集時停止。
-4. 合併：照集的 `id` 去掉重複。再照（季、集）排序，因為第 3.2 節顯示順序不一定從第 1 集開始。
-5. `playables` 也照每一頁合併（`found`）。
-6. 停在上限時，照目前讀到的顯示，不當成錯誤。log 寫 `stopped=limit`。
+- 第 1 次：和程式現在的請求相同，`includeSeasonSummary=true`。回應有 `seasonSummaries`、`selectedEpisodeIndex`、`totalEpisodeCount`，`episodes` 只有 6 集。
+- 之後每次讀 10 集：`nextToken=<起點>:<數量>`，依序是 `0:10`、`10:10`、…、`40:10`。
+- 回應沒有下一頁的欄位。網頁版自己算 `nextToken`。[推論] 它用 `totalEpisodeCount` 決定讀到哪裡。
+- 第 2 次以後的參數和第 1 次不同：
+  - 多了 `nextToken`，與 `selectedSeasonEpisodesOnly=false`。
+  - `includeSeasonSummary` 改成 `false`。
+  - 少了 `ctx_agid` 與 `ctx_brand`。程式的 `show` 本來就不送這 2 個。
+- 第 2 次以後的回應沒有 `seasonSummaries` 與 `selectedEpisodeIndex`。
+- `0:10` 從第 1 集讀起，所以和第 1 次的 6 集重複。
 
-### 4.2 log
+### 4.2 做法：照網頁版送同一種請求（決定 74）
 
-- 改成 `[appletv] show seasons=<n> episodes=<列出>/<總數> playable=<n> pages=<n> stopped=<end|limit|repeat|empty>`。
-- 第 1 頁的 `data` 只記 key 名稱 1 次：`[appletv] episodes data keys=<名稱,…>`。不記值。合併後，qa 用這一行確認欄位和觀察的相同。
+1. 第 1 次請求不改：照現在的參數送，讀 `seasonSummaries`、`episodes`、`playables`、`totalEpisodeCount`。
+2. 第 1 次的 `episodes` 數量已經等於 `totalEpisodeCount` 時，不送下一頁（例如 4/4 那部劇）。
+3. 否則從 `start = 0` 開始，每次送 1 個請求：
+   - 參數：第 1 次的共用參數，加 `nextToken=<start>:10`、`selectedSeasonEpisodesOnly=false`、`includeSeasonSummary=false`。
+   - 每頁 10 集，和網頁版相同。不用更大的數量。
+   - 送完後 `start` 加 10。
+4. 停止的條件，任何 1 個成立就停止：
+   - `start` 大於或等於 `totalEpisodeCount`（`stopped=end`）。
+   - 這一頁的 `episodes` 是 0 集（`stopped=empty`）。
+   - 已經送了 30 頁，也就是 300 集（`stopped=limit`）。
+   - 這一頁的請求失敗或回應不能解析（`stopped=error`）。
+- 注意：一頁的集全部和已讀的重複時，不停止，繼續讀下一頁。第 1 次的集可能在中間（例如 `2yhce9h1`），只看重複會太早停止。結束只靠 `start` 與總數。
+5. 第 1 次的回應沒有 `totalEpisodeCount` 時，不送下一頁，照現在的做法顯示，log 寫 `stopped=no_total`。不從 `seasonSummaries` 推算總數。
+6. 合併：
+   - 照集的 `id` 去掉重複，先讀到的留下。
+   - 每頁的 `playables` 都收進來（現在的 `episode_playable`）。
+   - 最後照（季、集）排序。第 1 次的 6 集不一定從第 1 集開始（`2yhce9h1` 跨 2 季）。
+7. 季清單與每季集數只用第 1 次回應的 `seasonSummaries`。之後的回應沒有這個欄位。
+8. 停在 `limit`、`empty`、`error` 時，照已經讀到的集顯示，不把整個詳細頁當成錯誤。
+9. 依序送出：前 1 頁回來後，才送下 1 頁。網頁版在捲動時才送，程式在開詳細頁時一次讀完。頁數照總數算，50 集是 1 + 5 次。
 
-### 4.3 不改的部分
+### 4.3 log
 
-- 不改用 HTML 的 `serialized-server-data`。電影頁的 HTML 也還有 `playables=0` 的問題（#1036），先用 API 的分頁。
-- `episodes` 仍回 `next: None`：全部的集在 `show` 已經讀完。
+- 改成 `[appletv] show seasons=<n> episodes=<列出>/<總數> playable=<n> pages=<n> stopped=<end|empty|limit|error|no_total|none>`。
+  - `pages` 是全部的請求數，含第 1 次。
+  - `none`：第 1 次就讀完，沒有送下一頁。
+- 第 1 次回應的 `data` key 名稱記 1 次：`[appletv] episodes data keys=<名稱,…>`。不記值。合併後，qa 用這一行確認欄位和 OBS10 相同。
+- 不記 `nextToken` 以外的參數值。`nextToken` 是 `數字:數字`，可以記在 `stopped=error` 那一行，方便找出是哪一頁。
 
-### 4.4 同檔
+### 4.4 不改的部分
 
-- `src/appletv_catalog.rs` 現在有 PR #1116（APPLETV-SEARCH）在改。照決定 192，pm 排在 #1116 之後，或從它的分支開工。
+- 不改用 HTML 的 `serialized-server-data`。電影頁的 HTML 也還有 `playables=0` 的問題（#1036）。
+- `episodes`（591 行）仍回 `next: None`：全部的集在 `show` 已經讀完。
 
-## 5. 先要觀察的事（qa，不用租約）
+### 4.5 同檔
 
-- 測試瀏覽器 9339，不加 `--play`，不播放。
-- 在 `umc.cmc.6wsi780s` 的劇頁上，從別的頁面點進去（頁內換頁），讓網頁版送 `uts/v3/shows/<id>/episodes`。做法和 APPLETV-OBS7 的 A 相同。
-- 記這幾項（只記名稱、數量與值的形式，不記內容）：
-  1. 這個 API 送出的查詢參數名稱。
-  2. 回應 `data` 的 key 名稱。
-  3. 每次回應的 `data.episodes` 數量。
-  4. 網頁版有沒有送第 2 次以上的請求，第 2 次多了哪個參數，它的值是什麼形式（例如 `數字:數字`）。
-  5. 回應裡哪個欄位的值和第 4 項的參數值相同。
-- 網頁版只在捲動集清單時送下一頁的話，記下捲動後的請求。
-- 結果寫在 `docs/qa/APPLETV-OBS10.md`。
+- `src/appletv_catalog.rs` 現在有 PR #1116（#1045 APPLETV-SEARCH）在改。照決定 192，排在它之後，或從它的分支開工。
+
+## 5. 觀察（已完成）
+
+- qa 已做 APPLETV-OBS10，結果在 `docs/qa/APPLETV-OBS10.md`。第 4.1 節照它的結果寫。
+- 原本假設「回應有下一頁的欄位」，OBS10 顯示不成立，網頁版自己算 `nextToken`。
 
 ## 6. 測試（`cargo test`，假的 HTTP 伺服器）
 
-1. 3 頁的回應：依序是 6 集、6 集、2 集。只有最後 1 頁沒有下一頁的值。
-   - 結果：列出 14 集，送 3 次請求，`pages=3 stopped=end`。
-2. 下一頁的值重複：送 2 次後停止，`stopped=repeat`。
-3. 第 2 頁沒有新的集：停止，`stopped=empty`，不重複列出。
-4. 第 1 頁跨 2 季、順序不是從第 1 集開始：結果照（季、集）排序。
-5. 每頁的 `playables` 都收進來：每集都能播放。
-6. log 沒有網址的查詢值與下一頁的值。
+1. 50 集的劇：
+   - 第 1 次回 6 集，有 `totalEpisodeCount=50` 與 5 季的 `seasonSummaries`。
+   - `nextToken=0:10`～`40:10` 各回 10 集。
+   - 結果：列出 50 集，送 6 次請求，`pages=6 stopped=end`。
+2. 下一頁的請求參數：
+   - 有 `nextToken=<start>:10`、`selectedSeasonEpisodesOnly=false`、`includeSeasonSummary=false`。
+   - 沒有 `ctx_agid`、`ctx_brand`。
+   - 第 1 次的請求和現在相同。
+3. 第 1 次已讀完（4 集，`totalEpisodeCount=4`）：只送 1 次，`pages=1 stopped=none`。
+4. 第 1 次沒有 `totalEpisodeCount`：只送 1 次，`stopped=no_total`。
+5. 某 1 頁回 0 集：停止，`stopped=empty`，已讀到的集照常顯示。
+6. 30 集的劇，第 1 次回 11 集（第 11～21 集），`10:10` 那一頁全部重複：繼續讀到結束，`stopped=end`，不重複列出。
+7. 第 3 頁回 HTTP 500：停止，`stopped=error`，前 2 頁的集照常顯示，詳細頁不是錯誤。
+8. 總數 400：送到 30 頁停止，`stopped=limit`。
+9. 第 1 次的 6 集跨 2 季、不是從第 1 集開始：結果照（季、集）排序，沒有重複。
+10. 每頁的 `playables` 都收進來：每集都能播放。
+11. log 沒有網址的查詢值。`nextToken` 只在 `stopped=error` 那一行出現。
 
 ## 7. 驗收（qa，合併後，不用租約）
 
 - 開第 2 節的 6 部劇。每部 `episodes=<列出>/<總數>` 的列出數等於總數。
 - `6wsi780s` 第 1 季的頁面是 10 集，`2yhce9h1` 第 1 季是 8 集。
+- `6wsi780s` 的 log 是 `pages=6 stopped=end`，`4v3f5ood` 是 `pages=1 stopped=none`。
 - 不播放。
 
 ## 8. 順序
 
-1. qa 先做第 5 節的觀察（APPLETV-OBS10）。
-2. pm 依結果開 issue。Scope：`src/appletv_catalog.rs`、`src/appletv_catalog/tests.rs`。
-3. 排在 PR #1116 之後（第 4.4 節）。
+1. pm 開 issue。Scope：`src/appletv_catalog.rs`、`src/appletv_catalog/tests.rs`。
+2. 排在 PR #1116 之後（第 4.5 節）。

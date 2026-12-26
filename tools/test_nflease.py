@@ -1234,18 +1234,20 @@ class Compat(unittest.TestCase):
 
 # TD-NFLEASE-WIN (issue #469). Fake ssh: runs the home side of the tool on this machine. Files in its
 # directory make it fail: `offline` (ssh cannot connect), `drop` (cut before the command runs),
-# `mute` (the command runs, the reply is lost).
+# `mute` (the command runs, the reply is lost). The word before the command is the host; its ticket is
+# in the directory of that name (no host: home).
 FAKE_SSH = """import os, shlex, subprocess, sys
 from pathlib import Path
 here = Path(__file__).parent
 remote = sys.argv[-1]
+host = sys.argv[-2] if len(sys.argv) > 2 else "home"
 with open(here / "ssh.log", "a", encoding="utf-8") as f:
-    f.write(remote + "\\n")
+    f.write(host + ": " + remote + "\\n")
 if (here / "offline").exists() or (here / "drop").exists():
     sys.exit(255)
 words = shlex.split(remote)
 rest = words[next(i for i, w in enumerate(words) if w.endswith("nflease.py")) + 1:]
-env = {**os.environ, "NF_LEASE_DIR": str(here / "home"), "NF_LEASE_ROLE": "home"}
+env = {**os.environ, "NF_LEASE_DIR": str(here / host), "NF_LEASE_ROLE": "home"}
 env.pop("HERDR_PANE_ID", None)
 r = subprocess.run([sys.executable, "-I", os.environ["FAKE_TOOL"], *rest], env=env, input=sys.stdin.buffer.read(),
                    capture_output=True, timeout=60)
@@ -1330,16 +1332,19 @@ class Home(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
         (self.dir / "local").mkdir(parents=True)
         (self.dir / "home").mkdir()
+        (self.dir / "x1").mkdir()
         for name, text in (("ssh.py", FAKE_SSH), ("herdr.py", FAKE_HERDR_PY), ("play.py", FAKE_HOME_PLAY)):
             (self.dir / name).write_text(text, encoding="utf-8")
         self.env = {**os.environ, "NF_LEASE_GAP": "0", "NF_STOP_WAIT": "2", "NF_REVOKE_WAIT": "15",
                     "NF_HOME_SSH": shlex.join([Path(sys.executable).as_posix(), "-I", (self.dir / "ssh.py").as_posix()]),
                     "NF_HOME_ROOT": "some dir/omniplay", "NF_HOME_PYTHON": "py-on-home", "FAKE_TOOL": str(TOOL),
-                    "HERDR_BIN_PATH": str(self.dir / "herdr.py"), "HERDR_LOG": str(self.dir / "herdr.log")}
+                    "HERDR_BIN_PATH": str(self.dir / "herdr.py"), "HERDR_LOG": str(self.dir / "herdr.log"),
+                    "NF_WATCHDOG_DIR": str(self.dir / "watchdog")}  # not the real one: a real paused-home refuses
+        self.env.update(NF_X1_SSH=self.env["NF_HOME_SSH"] + " x1", NF_X1_ROOT="x1 dir/omniplay", NF_X1_PYTHON="py-on-x1")
         self.env.pop("NF_LEASE_ADMIN", None)
 
     def tool(self, side, args, pane):
-        env = {**self.env, "NF_LEASE_DIR": str(self.dir / side), "NF_LEASE_ROLE": side}
+        env = {**self.env, "NF_LEASE_DIR": str(self.dir / side), "NF_LEASE_ROLE": "local" if side == "local" else "home"}
         env.pop("HERDR_PANE_ID", None)
         if pane:
             env["HERDR_PANE_ID"] = pane
@@ -1661,6 +1666,99 @@ class Home(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("holder", self.local())
         self.assertIn("license unverified", self.local()["home_unreleased"])
+
+    # TD-NFLEASE-X1 (issue #945): the same ticket for x1; 1 lease across home and x1.
+
+    def grant_x1(self):
+        rc, out, err = self.lead("grant", "QA-X", HP, "--machine", "x1", "--seconds", "10")
+        self.assertEqual(rc, 0, out + err)
+        return out
+
+    def lines(self, name):
+        f = self.dir / name
+        return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+    def test_20_x1_flow(self):
+        self.assertRegex(self.grant_x1(), rf"^granted QA-X to x1 {HP} until \d\d:\d\d, 10 s\n$")
+        self.assertEqual(self.local()["holder"]["machine"], "x1")
+        self.assertEqual(self.json("x1/ticket-netflix.json")["state"], "ready")
+        self.assertEqual(self.ticket(), {})  # nothing on home
+        self.assertEqual(self.lines("ssh.log"), ['x1: py-on-x1 -I -X utf8 "x1 dir/omniplay/tools/nflease.py" receive --service netflix'])
+        self.assertIn(f"--machine x1 agent prompt {HP} NETFLIX 核准 QA-X（x1，", self.lines("herdr.log")[0])
+        self.assertRegex(self.lead("status")[1], rf"(?m)^holder: QA-X {HP} .* machine=x1 state=ready$")
+        self.assertIn(f"ticket: QA-X {HP} state=ready", self.call("x1", ["status"], HP)[1])
+        self.assertIn("lease is held by QA-X on x1", self.call("local", ["run", "--", "x"], HP)[1])
+        self.assertIn("the lease is used on x1", self.call("local", ["return"], HP)[1])
+        rc, out, err = self.call("x1", self.play("ok", "rel"), HP)
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.lead("collect")
+        self.assertEqual((rc, out), (0, f"collected QA-X from x1 {HP}: ticket ended, license released\n"), err)
+        self.assertNotIn("holder", self.local())
+        self.assertTrue(all(x.startswith("x1: ") for x in self.lines("ssh.log")), self.lines("ssh.log"))
+
+    @LINUX_ONLY
+    def test_21_machine_settings(self):
+        """Without NF_*_SSH, NF_*_PYTHON, NF_*_ROOT: the values of MACHINES, with a fake `ssh` in PATH."""
+        for k in [k for k in self.env if re.fullmatch(r"NF_(HOME|X1)_(SSH|PYTHON|ROOT)", k)]:
+            del self.env[k]
+        ssh = self.dir / "bin/ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(self.dir / "ssh.py"))} "$@"\n')
+        ssh.chmod(0o755)
+        self.env["PATH"] = f"{ssh.parent}:{self.env['PATH']}"
+        for m in ("x1", "home"):
+            with self.subTest(m):
+                rc, out, err = self.lead("grant", "QA-M", HP, "--machine", m)
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(self.lines("ssh.log")[-1],
+                                 f'{m}: python -I -X utf8 "Projects/omniplay/tools/nflease.py" receive --service netflix')
+                self.assertTrue(self.lines("herdr.log")[-1].startswith(f"--machine {m} agent prompt {HP} "))
+                self.assertEqual(self.lead("collect")[0], 0)
+
+    def test_22_one_ticket_across_machines(self):
+        for first, other in (("x1", "home"), ("home", "x1")):
+            with self.subTest(first=first):
+                self.assertEqual(self.lead("grant", "QA-1", HP, "--machine", first)[0], 0)
+                calls = len(self.lines("ssh.log"))
+                rc, out, _ = self.lead("grant", "QA-2", HP, "--machine", other)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"lease already held by QA-1 {HP} on {first}", out)
+                self.assertEqual(len(self.lines("ssh.log")), calls)  # the other machine was not asked
+                self.assertEqual(self.local()["holder"]["machine"], first)
+                rc, out, err = self.lead("revoke", "test")
+                self.assertEqual((rc, out), (0, f"revoked QA-1 from {first} {HP}: ticket revoked, not used\n"), err)
+                self.assertTrue(self.lines("ssh.log")[-1].startswith(f"{first}: "))
+                self.assertIn(f"--machine {first} agent prompt {HP} NETFLIX 租約 QA-1 已收回", self.lines("herdr.log")[-1])
+
+    def test_23_paused_machine(self):
+        flag = self.dir / "watchdog/paused-home"
+        flag.parent.mkdir()
+        flag.write_text("")
+        for who in (self.lead, self.coord):
+            rc, out, _ = who("grant", "QA-H", HP, "--machine", "home")
+            self.assertEqual(rc, 1)
+            self.assertIn("home is paused", out)
+            self.assertIn("paused-home", out)
+        self.assertEqual((self.local(), self.lines("ssh.log")), ({}, []))
+        self.grant_x1()
+        (flag.parent / "paused-x1").write_text("")  # paused later: the lease can still come back
+        self.assertEqual(self.lead("collect")[0], 0)
+        self.assertIn("x1 is paused", self.lead("grant", "QA-X", HP, "--machine", "x1")[1])
+
+    def test_24_x1_unreleased_blocks_all(self):
+        self.grant_x1()
+        self.call("x1", self.play("ok"), HP)
+        rc, out, err = self.lead("collect")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"QA-X x1 {HP}", err)
+        self.assertIn("UNRELEASED (x1; ", self.lead("status")[1])
+        for args in (["grant", "QA-L", A], ["grant", "QA-H", HP, "--machine", "home"]):
+            rc, out, _ = self.lead(*args)
+            self.assertEqual(rc, 1)
+            self.assertIn("license unreleased", out)
+        self.assertEqual(self.lead("confirm")[0], 0)
+        self.assertNotIn("home_unreleased_on", self.local())
+        self.grant()
 
 
 FAKE_ROLES = {"coordinator": "w9:pC", "lead": "w9:pL", "platform": "w9:pP", "qa": "w9:pQ"}

@@ -175,10 +175,11 @@ fn plain_name(v: Option<&Value>) -> &str {
 /// id, and an id can look like a plain name.
 fn known_key(k: &str) -> &str {
     const ENDS: [&str; 5] = ["Renderer", "Endpoint", "Command", "ViewModel", "Metadata"];
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
         "videoId",
         "externalVideoId",
         "playerVars",
+        "player_response",
         "content",
         "contents",
         "items",
@@ -192,7 +193,7 @@ fn known_key(k: &str) -> &str {
         "innertubeCommand",
     ];
     let letters = (3..=48).contains(&k.len()) && k.starts_with(|c: char| c.is_ascii_lowercase()) && k.bytes().all(|b| b.is_ascii_alphabetic());
-    if letters && (ENDS.iter().any(|e| k.ends_with(e)) || NAMES.contains(&k)) { k } else { "?" }
+    if NAMES.contains(&k) || letters && ENDS.iter().any(|e| k.ends_with(e)) { k } else { "?" }
 }
 
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -232,13 +233,19 @@ fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str
 /// An item of a list in a path of keys.
 const LIST: &str = "[i]";
 
-/// The path (key names) of each key at any depth that names a video: `playerVars`, or a video id
+/// A key whose value the player can play. The third one, `instreamVideoAdRenderer`, is looked for
+/// before an item counts as one without a video.
+fn is_player_key(k: &str) -> bool {
+    k == "playerVars" || k == "player_response"
+}
+
+/// The path (key names) of each key at any depth that names a video: a player key, or a video id
 /// (`videoId`, `externalVideoId`, `video_id`). `at` is the path of `v`; a list is [`LIST`].
 fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'a str>>) {
     match v {
         Value::Object(m) => m.iter().for_each(|(k, x)| {
             at.push(k);
-            if k == "playerVars" || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") {
+            if is_player_key(k) || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") {
                 out.push(at.clone());
             }
             video_key_paths(x, at, out);
@@ -253,27 +260,33 @@ fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'
     }
 }
 
-/// Why `it` is not a slot of the web page above its feed, for the log (decision 244): key names
-/// only, no value. None when it is one.
-fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
+/// If `it` is a slot of the web page above its feed. Only a key the player can play makes it a
+/// video ad: a video id alone is the video that the banner is about (decision 246).
+/// Ok: it is one, with the paths of its video ids for the log. Err: why it is not, for the log.
+/// Both have key names only, no value (decision 244).
+fn above_feed(it: &Value, slot_type: &str) -> Result<Option<String>, String> {
     const LAYOUT: &str = "aboveFeedAdLayoutRenderer";
     /// The end of a longer path is kept: it tells if the video is only a link.
     const MAX_KEYS: usize = 8;
     const MAX_PATHS: usize = 4;
     if slot_type != "SLOT_TYPE_ABOVE_FEED" {
-        return Some("other slotType".to_string());
+        return Err("other slotType".to_string());
     }
     if find_first(it, LAYOUT).is_none() {
-        return Some(format!("no {LAYOUT}"));
+        return Err(format!("no {LAYOUT}"));
     }
     let mut found = Vec::new();
     video_key_paths(it, &mut Vec::new(), &mut found);
     if found.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let paths: std::collections::BTreeSet<String> = found
+    let is_player_path = |path: &[&str]| path.last().is_some_and(|k| is_player_key(k));
+    let plays = found.iter().any(|path| is_player_path(path));
+    // The player keys come first (false < true), so MAX_PATHS does not hide the reason of a stop.
+    let paths: std::collections::BTreeSet<(bool, String)> = found
         .iter()
         .map(|path| {
+            let is_id = !is_player_path(path);
             let path = &path[path.iter().position(|k| *k == LAYOUT).unwrap_or(0)..];
             let mut keys: Vec<String> = Vec::new();
             for k in path {
@@ -283,11 +296,12 @@ fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
                 }
             }
             let cut = keys.len().saturating_sub(MAX_KEYS);
-            format!("{}{}", if cut > 0 { "..." } else { "" }, keys[cut..].join("."))
+            (is_id, format!("{}{}", if cut > 0 { "..." } else { "" }, keys[cut..].join(".")))
         })
         .collect();
     let more = if paths.len() > MAX_PATHS { format!(" (+{} more)", paths.len() - MAX_PATHS) } else { String::new() };
-    Some(format!("video key {}{more}", paths.into_iter().take(MAX_PATHS).collect::<Vec<_>>().join(" ")))
+    let text = format!("video key {}{more}", paths.into_iter().take(MAX_PATHS).map(|(_, path)| path).collect::<Vec<_>>().join(" "));
+    if plays { Err(text) } else { Ok(Some(text)) }
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
@@ -436,9 +450,10 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 // The controls of an ad (decisions 231, 233). In a mid-roll response any other item
                 // without a video may be an ad: the video does not go on without it.
                 let controls = slot_type == "SLOT_TYPE_IN_PLAYER" && event == "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED";
-                // A slot of the web page above its feed, outside the player (decision 243).
-                match not_above_feed(it, slot_type) {
-                    Some(why) if one_break && !controls => p.not_known.push(format!("item without a video ({line}; not above the feed: {why})")),
+                // A slot of the web page above its feed, outside the player (decisions 243, 246).
+                match above_feed(it, slot_type) {
+                    Err(why) if one_break && !controls => p.not_known.push(format!("item without a video ({line}; not above the feed: {why})")),
+                    Ok(Some(paths)) => p.without_video.push(format!("{line} ({paths})")),
                     _ => p.without_video.push(line),
                 }
             } else if c.unknown > 0 {
@@ -1952,27 +1967,45 @@ pub(crate) mod tests {
         assert_eq!((pl.preroll.len(), pl.without_video.len()), (1, 0));
         // An ad that cannot be played stops.
         assert_eq!(ad(json!({})).unplayable, 1);
-        for key in ["videoId", "externalVideoId", "video_id", "playerVars"] {
+        for key in ["playerVars", "player_response"] {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"newVideoRenderer": {key: "x"}}}))]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
+            assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.newVideoRenderer.{key})")), "{pl:?}");
+        }
+    }
+
+    /// Decision 246: the video id of a banner is the video it is about, not one for the player. In
+    /// another slot it still stops.
+    #[test]
+    fn a_video_id_in_a_banner_above_the_feed_is_only_logged() {
+        for key in ["fooVideoId", "videoId", "externalVideoId", "video_id"] {
+            let layout = json!({"aboveFeedAdLayoutRenderer": {"renderingContent": {"topBannerImageTextIconButtonedLayoutViewModel": {key: "SECRETVIDEO"}}}});
+            let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", layout.clone())]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len(), pl.unplayable), (0, 1, 0), "{key}");
+            assert!(pl.only_without_video(), "{pl:?}");
+            let pl = midroll(&[slot("SLOT_TYPE_X", layout)]);
             assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
         }
     }
 
-    /// Decision 244: the stop tells which key names a video, without its value.
+    /// Decision 244: the log tells which key names a video, without its value.
     #[test]
-    fn a_slot_above_the_feed_that_stops_logs_the_path_of_the_video_key() {
+    fn a_slot_above_the_feed_logs_the_path_of_the_video_key() {
         let why = |layout: Value| {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", layout)]);
-            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
-            assert!(!pl.not_known[0].contains("SECRETVIDEO"), "{pl:?}");
-            pl.not_known[0].split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string()
+            assert_eq!(pl.not_known.len() + pl.without_video.len(), 1, "{pl:?}");
+            assert!(!format!("{pl:?}").contains("SECRETVIDEO"), "{pl:?}");
+            match pl.not_known.first() {
+                Some(line) => line.split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string(),
+                None => pl.without_video[0].split_once(" (").unwrap().1.trim_end_matches(')').to_string(),
+            }
         };
         let link = json!({"watchEndpoint": {"videoId": "SECRETVIDEO"}});
         assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"content": link}})), "video key aboveFeedAdLayoutRenderer.content.watchEndpoint.videoId");
-        // Each path once, also from a list.
+        // Each path once, also from a list. The key that stops is first.
         assert_eq!(
             why(json!({"aboveFeedAdLayoutRenderer": {"items": [link, link], "newVideoRenderer": {"playerVars": "video_id=SECRETVIDEO"}}})),
-            "video key aboveFeedAdLayoutRenderer.items[i].watchEndpoint.videoId aboveFeedAdLayoutRenderer.newVideoRenderer.playerVars"
+            "video key aboveFeedAdLayoutRenderer.newVideoRenderer.playerVars aboveFeedAdLayoutRenderer.items[i].watchEndpoint.videoId"
         );
         // The last 8 keys of a longer path.
         assert_eq!(
@@ -1993,13 +2026,13 @@ pub(crate) mod tests {
         for key in ["dQw4w9WgXcQ", "abcdefghijk", "dQw4w9WgXcQRenderer", "AbcRenderer", "https://x.test/Renderer", &"Ab3".repeat(20), &long] {
             for link in ["watchEndpoint", "navigationEndpoint", "urlEndpoint"] {
                 let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {key: {link: {"videoId": "SECRETVIDEO"}}}}))]);
-                assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
-                assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.?.{link}.videoId)")), "{pl:?}");
+                assert_eq!((pl.not_known.len(), pl.without_video.len()), (0, 1), "{pl:?}");
+                assert!(pl.without_video[0].ends_with(&format!(" (video key aboveFeedAdLayoutRenderer.?.{link}.videoId)")), "{pl:?}");
             }
         }
         // The video id right below the key.
         let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"dQw4w9WgXcQ": {"videoId": "SECRETVIDEO"}}}))]);
-        assert!(pl.not_known[0].ends_with("video key aboveFeedAdLayoutRenderer.?.videoId)"), "{pl:?}");
+        assert!(pl.without_video[0].ends_with("(video key aboveFeedAdLayoutRenderer.?.videoId)"), "{pl:?}");
     }
 
     #[test]

@@ -4407,3 +4407,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 同一個任務 2 邊都要寫時，技術段落與審查重點分「結構」「硬界線」2 節，2 節都有了才改 ready。
 4. architect 不寫程式碼、不合併、不派工、不碰登入狀態。和 lead 意見不同交 lead 決定。
 5. KICKOFF：`handoff/KICKOFF-architect.md`（含現在移交的 7 項）。coordinator 開 tab。`AGENTS.md` 角色表與 autoflow 交 pm 走 PR（可以和決定 259、261 的文件修改同一個 PR）。
+
+**決定 263：API key 的預算（2026-12-28，使用者「預算每月 200 美金」，經 secondary-quiz 轉達）**
+
+1. `~/.config/claude-oauth/api.token` 這把 key 由 netflix-linux-poc 與 secondary-quiz 共用，每期 $200。期間與金額照 `~/.config/claude-api/budget`（使用者維護，agent 不改）。本期是 2026-12-27～2027-01-19。
+2. 使用者的目標是每期用完。2 個專案不固定分配，照需要用。統計看共用帳本 `~/Projects/netflix-linux-poc/api-usage/usage.jsonl` 與 `claude-api status`。
+3. 每次 `claude -p` 不設費用上限（補充 3 照舊）。只加 1 個下限：`claude-api status` 的剩餘金額低於 $2 時，`review_run.py`（與之後的 `qa_run.py`）不起程序，結果是 `ERROR`，platform 改開 review tab。
+4. 用量落後時（剩餘金額除以剩餘天數明顯高於實際每天的用量），lead 把可以交出的非互動工作改用 `claude -p`。第 2 批（py 任務的 swe、triage，決定 257）在 review 觀察期穩定後優先做。
+5. 2 個專案的 coordinator 每週對齊 1 次用量。本期快用完而 2 邊都還要用時，交 lead 與 secondary-quiz 的 coordinator 商量，不問使用者。

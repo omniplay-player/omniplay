@@ -91,7 +91,9 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 
 - 只 prompt `idle` 或 `done` 的 pane。`working` 與 `blocked` 不 prompt。
 - 同一個角色、同一件事，15 分鐘內只 prompt 1 次。紀錄在 `~/.cache/omniplay/watchdog/state.json`。
-- herdr 或 `gh` 失敗時，其他檢查照跑。stderr 印 1 行，結束碼 1。
+- 本機的 herdr 或 `gh` 失敗時，其他檢查照跑。stderr 印 1 行，結束碼 1。
+- 遠端機器的 herdr 失敗時，等 5 s 再試 1 次。2 次都失敗時，這次巡邏只印 1 行警告。同一台機器連續 2 次巡邏都失敗，才算錯誤，結束碼 1（決定 241）。
+- 錯誤訊息附上失敗指令的 stderr 最後 1 行，最多 200 字，不含家目錄路徑與像 token 的字串。
 - 每次執行寫心跳 `~/.cache/omniplay/watchdog/heartbeat`。一般模式發現心跳超過 15 分鐘沒更新，印 `WATCHDOG-STALE`。
 - 機器暫停：`~/.cache/omniplay/watchdog/paused-<機器>` 存在時（例如 `paused-home`），看門狗不 prompt、不讀那台機器的 pane，也不檢查它的佇列。本機用 `paused-local`。lead 或 coordinator 照使用者的指示建立或刪除這個檔。
 - 看門狗不讀登入狀態，不存 pane 畫面，只比對 `/login` 與 `token revoked`。

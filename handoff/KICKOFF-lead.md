@@ -4354,3 +4354,8 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 1. key 在 `~/.config/claude-oauth/api.token`（使用者的 claude-oauth 工具，600／700）。`review_run.py` 直接讀這個檔，不另存。補充 1 第 2 點的位置作廢。
 2. 不改 `~/.claude.json`。卡在 API key 的確認時算 `ERROR`，lead 再決定。
 3. `-p` 只在本機跑。
+
+**決定 257 補充 3：`claude -p` 不設費用上限（2026-12-27，使用者「暫時不用設上限。 剛開始使用」）**
+
+1. 不加 `--max-budget-usd`，不設每日上限。
+2. 照舊記每次的 `total_cost_usd`，`status` 列當日合計。上限之後由使用者決定。

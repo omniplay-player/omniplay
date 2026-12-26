@@ -42,7 +42,7 @@ os.environ.pop("NF_ROLES_FILE", None)  # the expected panes are the repo's; Role
 FAKE_PLAY = """import sys
 for w in sys.argv[1:]:
     print({"ok": "license ok: 3 usable key(s)", "dok": "[disney] license 1234 bytes (service certificate: no)",
-           "rel": "license released"}[w], file=sys.stderr, flush=True)
+           "aok": "[appletv] license 1234 bytes", "rel": "license released"}[w], file=sys.stderr, flush=True)
 """
 FAKE_HERDR = """#!/bin/sh
 printf '%s\\n' "$*" >> "$HERDR_LOG"
@@ -86,7 +86,7 @@ class Env:
 
 @LINUX_ONLY
 class Services(unittest.TestCase):
-    """REQ-MSV-030: one lease per service; the leases of 2 services at the same time."""
+    """REQ-MSV-030: one lease per service; the leases of different services at the same time."""
 
     def test_two_services(self):
         e = Env("two")
@@ -107,8 +107,8 @@ class Services(unittest.TestCase):
         lines = out.splitlines()
         self.assertRegex(lines[0], rf"^holder: M4-A {A} since .* expires \d\d:\d\d$")
         self.assertRegex(lines[1], rf"^disney holder: M4-B {B} since .* expires \d\d:\d\d$")
-        self.assertEqual(len(lines), 2, out)
-        self.assertEqual(e.run("status", "--service", "disney")[1].splitlines(), lines[1:])
+        self.assertEqual(lines[2:], ["appletv holder: none"], out)
+        self.assertEqual(e.run("status", "--service", "disney")[1].splitlines(), lines[1:2])
         self.assertEqual(e.run("status", "--service", "netflix")[1].splitlines(), lines[:1])
         self.assertEqual(sorted(p.name for p in (e.dir / "state").glob("lease*.json")), ["lease-disney.json", "lease.json"])
         msgs = e.messages()
@@ -138,7 +138,7 @@ class Services(unittest.TestCase):
             with self.subTest(args=args):
                 rc, out, _ = e.run(*args, admin=True)
                 self.assertEqual(rc, 1)
-                self.assertEqual(out, "LEASE FAIL --service needs one of: netflix, disney\n")
+                self.assertEqual(out, "LEASE FAIL --service needs one of: netflix, disney, appletv\n")
         # `--service` after `--` belongs to the command, not to nflease.py
         self.assertEqual(e.run("grant", "T", A, admin=True)[0], 0)
         rc, out, err = e.run("run", "--", sys.executable, "-c", "import sys; print(sys.argv[1:])", "--service", "disney")
@@ -321,6 +321,74 @@ class Run(unittest.TestCase):
 
 
 @LINUX_ONLY
+class AppleTv(unittest.TestCase):
+    """TD-LEASE-APPLETV (issue #1006): --service appletv has its own lease, lock and gap (REQ-MSV-030)."""
+
+    SVC = ("--service", "appletv")
+
+    def test_three_services(self):
+        e = Env("atv-three")
+        self.assertEqual(e.run("grant", "M4-A", A, admin=True)[0], 0)
+        self.assertEqual(e.run("grant", "M4-B", B, "--service", "disney", admin=True)[0], 0)
+        before = e.state(), e.state("disney")
+        rc, out, _ = e.run("grant", "--self", "ATV-1", "--minutes", "30", *self.SVC)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, rf"^granted ATV-1 to {A} until \d\d:\d\d \(appletv\)\n$")
+        self.assertTrue(any(m.startswith(f"agent prompt {LEAD} APPLE TV ATV-1 自領租約") for m in e.messages()), e.messages())
+        rc, out, _ = e.run("grant", "ATV-2", B, *self.SVC, admin=True)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"lease already held by ATV-1 {A}", out)
+        lines = e.run("status")[1].splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        for line, start in zip(lines, ("holder: M4-A ", "disney holder: M4-B ", "appletv holder: ATV-1 ")):
+            self.assertTrue(line.startswith(start), line)
+        self.assertEqual(e.run("status", *self.SVC)[1].splitlines(), lines[2:])
+        self.assertEqual(sorted(p.name for p in (e.dir / "state").glob("lease*.json")),
+                         ["lease-appletv.json", "lease-disney.json", "lease.json"])
+        self.assertEqual(e.run("return", *self.SVC), (0, "returned ATV-1\n", ""))
+        self.assertTrue(e.messages()[-1].startswith(f"agent prompt {LEAD} APPLE TV 歸還 ATV-1"), e.messages())
+        self.assertEqual(e.run("grant", "ATV-2", A, *self.SVC, admin=True)[0], 0)
+        self.assertEqual(e.run("revoke", "done", *self.SVC, admin=True), (0, f"revoked ATV-2 from {A}\n", ""))
+        self.assertNotIn("holder", e.state("appletv"))
+        self.assertEqual((e.state(), e.state("disney")), before)  # never touched
+
+    def test_run(self):
+        e = Env("atv-run")
+        self.assertEqual(e.run("grant", "M4-A", A, admin=True)[0], 0)
+        rc, out, _ = e.run("run", *self.SVC, "--", "true")  # a Netflix lease is not an Apple TV lease
+        self.assertEqual((rc, out), (1, f'LEASE FAIL no lease; ask lead: herdr agent prompt {LEAD} "APPLE TV 申請 <TaskID>"\n'))
+        self.assertEqual(e.run("grant", "ATV-1", A, *self.SVC, admin=True)[0], 0)
+        self.assertEqual(e.run("run", *self.SVC, "--", *PlayOnly.ENV)[:2], (0, "only='appletv'\n"))
+        for words in (["aok", "rel"], ["ok"], ["dok"]):  # the license lines of the other services do not count
+            with self.subTest(words=words):
+                rc, _, err = e.run("run", *self.SVC, "--", *e.play(*words))
+                self.assertEqual(rc, 0, err)
+                self.assertNotIn("LEASE WARN", err)
+        self.assertNotIn("unreleased", e.state("appletv"))
+        rc, _, err = e.run("run", *self.SVC, "--", *e.play("aok"))
+        self.assertEqual(rc, 0)
+        self.assertIn("LEASE WARN APPLE TV 警告：ATV-1", err)
+        self.assertIn("[appletv] license without license released", e.state("appletv")["unreleased"])
+        self.assertNotIn("unreleased", e.state())
+        locks = {p.name for p in (e.dir / "state").glob("*.lock")}
+        self.assertLessEqual({"lease-appletv.lock", "state-appletv.lock"}, locks)
+        self.assertNotIn("lease.lock", locks)  # the Netflix playback lock was never taken
+
+    def test_gap(self):
+        e = Env("atv-gap", gap="300")
+        plays = {"netflix": "ok", "disney": "dok", "appletv": "aok"}
+        for svc in plays:
+            self.assertEqual(e.run("grant", "M4-A", A, "--service", svc, admin=True)[0], 0)
+        for svc in ("appletv", "netflix", "disney"):  # the gap of one service does not hold the others back
+            with self.subTest(svc=svc):
+                rc, out, err = e.run("run", "--service", svc, "--", *e.play(plays[svc], "rel"))
+                self.assertEqual(rc, 0, out + err)
+        rc, out, _ = e.run("run", *self.SVC, "--", *e.play("aok", "rel"))
+        self.assertEqual(rc, 1)
+        self.assertRegex(out, r"^LEASE FAIL previous playback ended \d+ s ago")
+
+
+@LINUX_ONLY
 class PlayOnly(unittest.TestCase):
     """DEF-LEASE-SVC-GUARD: `run --service S` gives the playback OMNIPLAY_PLAY_ONLY=S (main and trial slot)."""
 
@@ -365,6 +433,7 @@ for w in sys.argv[1:]:
         print({"ok": "license ok: 3 usable key(s)", "rel": "license released",
                "e123": "license failed: E123 CONCURRENT_STREAM_QUOTA_EXCEEDED",
                "dok": "[disney] license 1234 bytes (service certificate: no)",
+               "aok": "[appletv] license 1234 bytes", "aquota": "[appletv] quota: too many streams",
                "quota": "[engine] 同時播放的裝置數已達上限，已停止播放。請先停止其他裝置上的播放，再重新播放。"}[w],
               file=sys.stderr, flush=True)
 """
@@ -413,7 +482,7 @@ class Trial(unittest.TestCase):
         rc, out, _ = e.run("run", "--slot", "trial", "--", *self.fake(e, "ok", "rel"))
         self.assertEqual(rc, 1)
         self.assertEqual(sorted(p.name for p in (e.dir / "state").glob("*.json")), ["lease.json"])  # no trial state
-        self.assertEqual(len(e.run("status")[1].splitlines()), 2)  # holder + disney holder, no trial lines
+        self.assertEqual(len(e.run("status")[1].splitlines()), 3)  # holder + disney and appletv holder, no trial lines
         # `trial off` after `on`: refused again, status shows it
         self.assertEqual(e.run("trial", "on", admin=True)[0], 0)
         self.assertEqual(e.run("trial", "off", admin=True)[0], 0)
@@ -1162,6 +1231,34 @@ class Trial(unittest.TestCase):
                          ["account-disney.lock", "lease-disney-trial.lock", "lease-disney.lock",
                           "state-disney-trial.lock", "state-disney.lock"])
 
+    # TD-LEASE-APPLETV (issue #1006): the Apple TV trial slot, the same rules as Disney+.
+    def test_23_appletv_quota(self):
+        """The "[appletv] quota:" line stops the Apple TV trial and blocks only the Apple TV trial slot."""
+        svc = ("--service", "appletv")
+        e = self.env("t23", trial=False)  # Netflix: USER-BROWSE holds the main slot
+        self.assertEqual(e.run("grant", "USER-ATV", UB, *svc, admin=True)[0], 0)
+        self.assertEqual(e.run("grant", "QA-V", "qa", "--slot", "trial", *svc, admin=True),
+                         (1, "LEASE FAIL Apple TV trial is off; lead runs: nflease.py trial on --service appletv\n", ""))
+        self.assertEqual(e.run("trial", "on", *svc, admin=True), (0, "Apple TV trial on\n", ""))
+        self.assertEqual(e.run("grant", "QA-V", "qa", "--slot", "trial", *svc, admin=True)[0], 0)
+        t0 = time.time()
+        rc, out, err = e.run("run", *svc, "--slot", "trial", "--", *self.fake(e, "aok", "aquota", "wait=20", "intrel"))
+        self.assertLess(time.time() - t0, 10)
+        self.assertIn("LEASE WARN APPLE TV 試用 Quota：QA-V", err)
+        t = json.loads((e.dir / "state/lease-appletv-trial.json").read_text())
+        self.assertEqual(t["blocked"]["reason"], "Quota")
+        self.assertIn("stopped: Quota", t["blocked"]["note"])
+        self.assertEqual(e.run("return", *svc, "--slot", "trial")[0], 0)
+        self.assertRegex(e.run("status")[1], r"(?m)^appletv trial BLOCKED: Quota at ")
+        rc, out, _ = e.run("unblock", *svc, "--slot", "trial", admin=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("(10 min)", out)
+        self.assertEqual(e.state("appletv")["holder"]["task"], "USER-ATV")  # the main slot stays
+        self.assertEqual(sorted(p.name for p in (e.dir / "state").glob("*.json")),
+                         ["lease-appletv-trial.json", "lease-appletv.json", "lease.json", "trial-appletv.json"])
+        self.assertEqual(sorted(p.name for p in (e.dir / "state").glob("*-appletv*.lock")),
+                         ["account-appletv.lock", "lease-appletv-trial.lock", "state-appletv-trial.lock"])
+
 
 def start_time(pid):
     try:
@@ -1223,8 +1320,8 @@ class Compat(unittest.TestCase):
         after = steps(Env("compat-new", gap="300"))
         # the old tool wrote the lead pane into its "no lease" hint; now it comes from roles.json (LEAD-PANE)
         before = [norm(x, old).replace("herdr agent prompt w1A:p8 ", f"herdr agent prompt {LEAD} ") for x in before]
-        # the one intended change: `status` without --service also lists the other services ("disney ...")
-        after = [re.sub(r"(?m)^disney .*\n", "", norm(x, ROOT)) for x in after]
+        # the one intended change: `status` without --service also lists the other services ("disney ...", "appletv ...")
+        after = [re.sub(r"(?m)^(disney|appletv) .*\n", "", norm(x, ROOT)) for x in after]
         if os.environ.get("NF_LEASE_COMPAT_OUT"):
             Path(os.environ["NF_LEASE_COMPAT_OUT"]).write_text("\n".join(after) + "\n")
         for b, a in zip(before, after):

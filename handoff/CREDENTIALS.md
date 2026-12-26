@@ -17,7 +17,7 @@
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
 | Apple TV | `~/.cache/omniplay/appletv-test/chrome/`（Chrome，CDP `127.0.0.1:9339`，啟動時加 `--disable-extensions`） | APPLETV-OBS 與 R-APPLETV 的 T1～T4 觀察（決定 250、254、256） | 保留到 Apple TV 的第 1 個播放任務驗收完，之後由 lead 刪除 |
 | Apple TV | `~/.config/omniplay/appletv/`（omniplay 的登入狀態）與 `~/.config/omniplay/appletv/browser/`（專用的 Chrome，沒有 CDP 埠，決定 208 的做法） | omniplay 的 Apple TV 登入與播放（決定 256） | 長期保留。登入任務合併後才建立 |
-| Anthropic API key | `~/.config/omniplay/claude-p/api-key`（檔案，權限 600，目錄 700） | `claude -p` 的角色（決定 257 補充 1）。只由 `tools/review_run.py` 在起程序時讀 | 長期保留 |
+| Anthropic API key | `~/.config/claude-oauth/api.token`（使用者的 claude-oauth 工具的 `api` profile，檔案 600，目錄 700） | `claude -p` 的角色（決定 257 補充 1）。只由 `tools/review_run.py` 在起程序時讀 | 長期保留 |
 
 新增位置時，lead 先更新這張表。目錄權限設成 700。
 

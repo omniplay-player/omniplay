@@ -1,5 +1,6 @@
 //! Apple TV catalog for the browse window: the home (APPLETV-CATALOG, REQ-ATV-040, 004, 011), the
-//! details, seasons and episodes, and what a title plays (APPLETV-DETAIL, REQ-ATV-041).
+//! details, seasons and episodes, and what a title plays (APPLETV-DETAIL, REQ-ATV-041), and the
+//! search (APPLETV-SEARCH, REQ-ATV-042).
 //!
 //! - Home: the page of the region (`/<region>`) for the common parameters, then
 //!   `uts/v3/canvases/channels/tvs.sbd.4000` with them. Each shelf is a row, in the order of the
@@ -18,15 +19,18 @@
 //!   `includeSeasonSummary`. The parameters are those of the home page. Observed are only
 //!   `data.playables` and the names of the parameters (APPLETV-OBS7, APPLETV-PROGRESS-OBS 2.1);
 //!   the other field names here are to be checked by qa. A title of another kind has only what the
-//!   home gave.
+//!   home or the search gave.
 //! - Playback (`open_title`): the entry of `data.playables` of the movie or the episode, from the
 //!   answer the details page has, as the web client does. `appletv_play::open_playable` plays it.
 //! - HTTP 401 of a title request: the check of the login as for the home, then 1 more try.
-//! - No search yet.
+//! - Search: `uts/v3/search` with the parameters of the home page, `searchTerm` and
+//!   `topResultsOnly` (APPLETV-OBS9), 1 request for a term. The results are the items of
+//!   all its shelves in 1 list. `uts/v3/search/hints` is not asked for: the browse window has no
+//!   list of suggestions.
 //!
 //! No token, cookie or URL query goes to the log or an error.
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -44,6 +48,9 @@ use crate::svcconfig::ServicesConfig;
 
 const HOME: &str = "/api/uts/v3/canvases/channels/tvs.sbd.4000";
 const TITLES: &str = "/api/uts/v3";
+const SEARCH: &str = "/api/uts/v3/search";
+/// `topResultsOnly` of a search: the web client always sends this value (APPLETV-OBS9).
+const TOP_RESULTS_ONLY: &str = "true";
 /// `Row::context` of every row: no special row of the browse window.
 const CONTEXT: &str = "shelf";
 /// Width asked for a picture (`{w}` of its address), as the pictures of the other services.
@@ -53,6 +60,7 @@ const WIDE: f64 = 16.0 / 9.0;
 type Refresh = Box<dyn Fn() -> anyhow::Result<Secret> + Send + Sync>;
 
 /// What a page of the service gives for the API requests. No `Debug`: it has cookies.
+#[derive(Clone)]
 struct Session {
     params: Vec<(&'static str, String)>,
     /// `ctx_agid` of the movies that the service gave one for, by movie id.
@@ -76,6 +84,8 @@ struct State {
     /// The state is that of a login.
     account: bool,
     rows: Vec<Row>,
+    /// The search results so far, by title id: their details pages need the card.
+    found: HashMap<String, TitleRef>,
     session: Option<Arc<Session>>,
     shows: HashMap<String, Arc<Show>>,
     /// The `playables` entry of each movie and episode read, by title id.
@@ -92,6 +102,7 @@ impl State {
         self.generation += 1;
         self.epoch += 1;
         self.rows.clear();
+        self.found.clear();
         self.session = None;
         self.shows.clear();
         self.playables.clear();
@@ -332,9 +343,10 @@ impl AppleCatalog {
         })
     }
 
-    /// The title `id` as the home has it.
+    /// The title `id` as the home or a search has it.
     fn title(&self, id: &str) -> Option<TitleRef> {
-        self.current().rows.iter().flat_map(|r| &r.items).find(|t| t.id == id).cloned()
+        let st = self.current();
+        st.rows.iter().flat_map(|r| &r.items).find(|t| t.id == id).or_else(|| st.found.get(id)).cloned()
     }
 }
 
@@ -374,11 +386,25 @@ fn ctx_agids(text: &str) -> HashMap<String, String> {
 
 // ---------------------------------------------------------------- the answers
 
-/// The rows of a home answer, in its order. A shelf without a title to show is left out; `rank`
-/// is the place in the answer.
+/// The shelves of a home or search answer. `what` names it in the error.
+fn shelves<'a>(answer: &'a Value, what: &str) -> Res<&'a Vec<Value>> {
+    let list = answer.pointer("/data/canvas/shelves").and_then(Value::as_array);
+    list.ok_or_else(|| CatalogError::Parse(format!("{what}: data.canvas.shelves")))
+}
+
+/// The results of a search answer, in its order: the items of all shelves, each title once. An
+/// item that is no title (a person, a channel) has no details page and is left out.
+fn results(answer: &Value) -> Res<Vec<TitleRef>> {
+    let items = shelves(answer, "search")?.iter().filter_map(|s| s.get("items")?.as_array()).flatten();
+    let mut seen = HashSet::new();
+    Ok(items.filter_map(title).filter(|t| t.kind != Kind::Unknown && seen.insert(t.id.clone())).collect())
+}
+
+/// The rows of a home answer, in its order. The name of a row is `header.title`, else the `title`
+/// of the shelf, else empty. A shelf without a card to show is left out; `rank` is the place in
+/// the answer.
 fn rows(answer: &Value, generation: u64) -> Res<Vec<Row>> {
-    let shelves = answer.pointer("/data/canvas/shelves").and_then(Value::as_array);
-    let shelves = shelves.ok_or_else(|| CatalogError::Parse("home: data.canvas.shelves".into()))?;
+    let shelves = shelves(answer, "home")?;
     let row = |(rank, s): (usize, &Value)| {
         let items: Vec<TitleRef> = s.get("items")?.as_array()?.iter().filter_map(title).collect();
         let list_id = text(s, "id").unwrap_or_else(|| format!("shelf-{rank}"));
@@ -404,24 +430,24 @@ fn title(v: &Value) -> Option<TitleRef> {
 }
 
 /// The picture of a card from `images` (an object of `{url, width, height}` by name): the one whose
-/// form is nearest to 16:9, the form of the cards. A cover goes before another one of that form.
+/// form is nearest to 16:9, the form of the cards.
 /// Never `contentLogo`: it is the title as a logo, not a picture (REQ-ATV-040).
 fn poster(images: &Value) -> Option<Image> {
     let size = |v: &Value, n: &str| v.get(n).and_then(Value::as_f64).filter(|x| *x > 0.0);
-    let one = |(name, v): (&String, &Value)| {
+    let one = |v: &Value| {
         let form = size(v, "width").zip(size(v, "height")).map_or(WIDE, |(w, h)| w / h);
         // Steps of 0.01: nearly the same form counts as the same.
         let off = ((form - WIDE).abs() * 100.0).round() as u64;
-        Some(((off, !name.starts_with("coverArt")), form, text(v, "url")?))
+        Some((off, form, text(v, "url")?))
     };
-    let (_, form, url) = images.as_object()?.iter().filter(|(name, _)| *name != "contentLogo").filter_map(one).min_by_key(|(k, ..)| *k)?;
+    let (_, form, url) = images.as_object()?.iter().filter(|(name, _)| *name != "contentLogo").filter_map(|(_, v)| one(v)).min_by_key(|(off, ..)| *off)?;
     let (width, height) = (IMAGE_W, (f64::from(IMAGE_W) / form).round() as u32);
     // The address can be a template: size, crop code (none) and format.
     let url = url.replace("{w}", &width.to_string()).replace("{h}", &height.to_string()).replace("{c}", "").replace("{f}", "jpg");
     Some(Image { url, width, height })
 }
 
-/// The details of title `id` from `content` of its answer; `card`: the title as the home has it.
+/// The details of title `id` from `content` of its answer; `card`: the title as the home or a search has it.
 fn title_details(id: &str, kind: Kind, content: &Value, card: Option<TitleRef>) -> Res<Details> {
     let (name, picture) = card.map_or((None, None), |t| (Some(t.title), t.poster));
     let names = |n: &str| -> Vec<String> { content.get(n).and_then(Value::as_array).map_or(Vec::new(), |a| a.iter().filter_map(|g| text(g, "name")).collect()) };
@@ -573,9 +599,9 @@ impl Source for AppleCatalog {
         let answer = match kind {
             Some(Kind::Movie) => self.movie(id)?,
             Some(Kind::Show) => self.api(&self.session()?.1, &format!("{TITLES}/shows/{id}"), &[], "show")?,
-            // Only what the home gave.
+            // Only what the home or the search gave.
             _ => {
-                let card = card.ok_or_else(|| CatalogError::Api("details: the title is not in the home".into()))?;
+                let card = card.ok_or_else(|| CatalogError::Api("details: the title is not in the home or a search".into()))?;
                 return title_details(id, card.kind, &Value::Null, Some(card));
             }
         };
@@ -601,9 +627,26 @@ impl Source for AppleCatalog {
         Ok(Page { items, next: None })
     }
 
-    /// Not an empty page: that would say that the service has no such title.
-    fn search(&self, _term: &str, _from: u32) -> Res<Page<TitleRef>> {
-        Err(CatalogError::Api("Apple TV 的搜尋還沒有支援".into()))
+    /// The titles found for `term`, all in 1 page (`next` is None).
+    fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+        let term = term.trim();
+        if term.is_empty() || from != 0 {
+            return Ok(Page { items: Vec::new(), next: None });
+        }
+        let (epoch, s) = self.session()?;
+        let answer = self.api(&s, SEARCH, &[("searchTerm", term), ("topResultsOnly", TOP_RESULTS_ONLY)], "search")?;
+        drop(s);
+        let items = results(&answer)?;
+        eprintln!("[appletv] search shelves={} results={}", shelves(&answer, "search")?.len(), items.len());
+        let mut st = self.current();
+        let own_epoch = st.epoch == epoch;
+        st.kinds.extend(items.iter().map(|t| (t.id.clone(), t.kind)));
+        st.found.extend(items.iter().map(|t| (t.id.clone(), t.clone())));
+        // The movie links of the answer, as those of the home.
+        if let Some(own) = st.session.as_mut().filter(|_| own_epoch) {
+            Arc::make_mut(own).ctx_agid.extend(ctx_agids(&answer.to_string()));
+        }
+        Ok(Page { items, next: None })
     }
 
     fn continue_watching(&self) -> Res<Option<Row>> {

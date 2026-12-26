@@ -16200,7 +16200,7 @@ mod tests {
             app.next_stage(Instant::now());
             poll_until_ended(&mut app);
             assert!(matches!(app.mode, Mode::Browse), "nothing plays");
-            assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.clone()), Some(format!("無法播放：{MIDROLL_MSG}")));
+            assert_eq!(app.pop.failed, Some(format!("無法播放：{MIDROLL_MSG}")), "in the player window");
             assert_eq!(app.model.nav.yt.as_ref().unwrap().watch.as_ref().unwrap().card.video_id, "vid-090", "the page of the same video");
             nfsource::close_provider(&url);
         }

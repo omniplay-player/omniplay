@@ -13,6 +13,8 @@
 //!    `playerVars`, without a request (decision 230). An ad without one stops.
 //!    When the media server asks for a new `player` response (`RELOAD_PLAYER_RESPONSE`), the
 //!    `Reload` of the playback repeats steps 4 to 6 with its token (decision 226).
+//!    A mid-roll break is asked for during the video; [`Midrolls`] gives its ads as stages and the
+//!    video that goes on after them (decision 239).
 //! 6. Pick the formats ([`select_formats`]) and transform `n` in `serverAbrStreamingUrl`.
 //!
 //! The SABR loop (media plane) is [`crate::youtube_media`]. [`open`] joins both into an engine
@@ -32,13 +34,13 @@ use rand::Rng;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::nfsource::{AudioSource, LicenseProvider, Source};
+use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use crate::playreport::Snapshot;
 use crate::seek_index::url_for_log;
 use crate::youtube_bg::{self, Cookie};
 use crate::youtube_jsc::{self, Solver};
-use crate::youtube_media::{AdStream, Reloaded, SabrConfig, SabrMedia};
-use crate::youtube_ads::{AdBreak, Breaks};
+use crate::youtube_media::{AdAdder, AdStream, Reloaded, SabrConfig, SabrMedia};
+use crate::youtube_ads::{Ad, AdBreak, AdRun, BreakVerdict, Breaks, MidrollGate, PingSender};
 use crate::youtube_sabr::{ClientInfo, FormatId, ReloadToken};
 
 /// Text for `adPlacements` with a real or unknown ad (REQ-YT-028). A forecast only plays.
@@ -441,7 +443,7 @@ pub struct PlayerInfo {
     /// `videoDetails.lengthSeconds`; 0 when the response has none.
     pub length_s: f64,
     /// The pre-roll ads to play (Y-ADS-PLAY). Empty when the video has none.
-    pub ads: Vec<crate::youtube_ads::Ad>,
+    pub ads: Vec<Ad>,
     /// Where `ad_break` is asked for.
     pub breaks: Breaks,
 }
@@ -518,7 +520,7 @@ pub fn count_ads(items: &[Value]) -> AdCounts {
 /// The pre-roll ads of `pl`. An item that is not known stops, and with `real` (the response has a
 /// real ad) an ad that cannot be played stops too, and so does a break that cannot be asked for:
 /// no ad is left out. Logs why, names only.
-fn playable_ads(pl: crate::youtube_ads::Placements, real: bool, log: fn(&str)) -> Result<Vec<crate::youtube_ads::Ad>, Error> {
+fn playable_ads(pl: crate::youtube_ads::Placements, real: bool, log: fn(&str)) -> Result<Vec<Ad>, Error> {
     for why in &pl.no_stream {
         log(&format!("ads stop: {why}"));
     }
@@ -735,7 +737,7 @@ pub struct Prepared {
     /// Video length in seconds; 0 when not known.
     pub length_s: f64,
     /// The pre-roll ads (see [`PlayerInfo::ads`]).
-    pub ads: Vec<crate::youtube_ads::Ad>,
+    pub ads: Vec<Ad>,
     /// The breaks to ask for during the video (the one before it is done, see [`prepare`]).
     pub breaks: Breaks,
     /// The nonce of this playback, in the statistics and in `ad_break`.
@@ -824,26 +826,62 @@ fn post_twice(http: &dyn Http, url: &str, headers: &[(String, String)], body: &s
     None
 }
 
+/// The break `b` in the log.
+fn ad_break_at(b: &AdBreak) -> String {
+    format!("ad_break pos={} index={}", b.pos_ms, b.index)
+}
+
 impl AdBreaks {
-    /// One request for the break `b` at the play position `now_ms`: the verdict and the response. A
-    /// request that failed is a stop. Logs numbers and the verdict only. No cookie when not logged in.
-    fn ask(&self, http: &dyn Http, b: &AdBreak, now_ms: u64) -> (crate::youtube_ads::BreakVerdict, String) {
-        use crate::youtube_ads::{BreakVerdict, ad_break_body, ad_break_verdict};
-        let at = format!("ad_break pos={} index={}", b.pos_ms, b.index);
+    /// One request for the break `b` at the play position `now_ms`. An empty response: it failed.
+    /// Logs numbers only. No cookie when not logged in.
+    fn request(&self, http: &dyn Http, b: &AdBreak, now_ms: u64) -> String {
+        let at = ad_break_at(b);
         (self.log)(&format!("{at} params_len={} now={now_ms}", b.token.len()));
-        let body = ad_break_body(&self.client.context, b, &self.cpn, now_ms, self.sts);
+        let body = crate::youtube_ads::ad_break_body(&self.client.context, b, &self.cpn, now_ms, self.sts);
         let headers = self.client.headers(AD_BREAK_URL, true, now_s());
-        let resp = post_twice(http, AD_BREAK_URL, &headers, &body.to_string(), |e, n| (self.log)(&format!("{at} failed (try {n} of 2): {e}"))).unwrap_or_default();
-        let verdict = ad_break_verdict(&resp);
-        (self.log)(&format!("{at} verdict={}", if verdict == BreakVerdict::PlayOn { "play_on" } else { "stop" }));
+        post_twice(http, AD_BREAK_URL, &headers, &body.to_string(), |e, n| (self.log)(&format!("{at} failed (try {n} of 2): {e}"))).unwrap_or_default()
+    }
+
+    /// [`AdBreaks::request`] with the verdict on its response (no ads are read). A request that
+    /// failed is a stop.
+    fn ask(&self, http: &dyn Http, b: &AdBreak, now_ms: u64) -> (BreakVerdict, String) {
+        let resp = self.request(http, b, now_ms);
+        let verdict = crate::youtube_ads::ad_break_verdict(&resp);
+        self.log_verdict(b, &verdict);
         (verdict, resp)
+    }
+
+    fn log_verdict(&self, b: &AdBreak, v: &BreakVerdict) {
+        let v = match v {
+            BreakVerdict::PlayOn => "play_on".to_string(),
+            BreakVerdict::Stop => "stop".to_string(),
+            BreakVerdict::Ads(ads) => format!("ads n={}", ads.len()),
+        };
+        (self.log)(&format!("{} verdict={v}", ad_break_at(b)));
+    }
+
+    /// The break `b` during the video (decision 239): the ads to play, all with a stream up to
+    /// `max_height`. An ad that cannot be played or an item that is not known is a stop.
+    fn during_video(&self, http: &dyn Http, b: &AdBreak, now_ms: u64, max_height: u32) -> BreakVerdict {
+        let resp = self.request(http, b, now_ms);
+        let mut verdict = crate::youtube_ads::ad_break_verdict(&resp);
+        if verdict == BreakVerdict::Stop {
+            let pl = crate::youtube_ads::midroll_placements(&resp, max_height);
+            if pl.breaks != Breaks::default() {
+                (self.log)("ads stop: the ad_break response has other breaks");
+            } else if let Ok(ads) = playable_ads(pl, true, self.log) {
+                verdict = BreakVerdict::Ads(ads);
+            }
+        }
+        self.log_verdict(b, &verdict);
+        verdict
     }
 
     /// The break `b` before the video: the ads to play (none: the video plays), with video formats
     /// up to `max_height`.
-    fn before_video(&self, http: &dyn Http, b: &AdBreak, max_height: u32) -> Result<Vec<crate::youtube_ads::Ad>, Error> {
+    fn before_video(&self, http: &dyn Http, b: &AdBreak, max_height: u32) -> Result<Vec<Ad>, Error> {
         let (verdict, resp) = self.ask(http, b, 0);
-        if verdict == crate::youtube_ads::BreakVerdict::PlayOn {
+        if verdict == BreakVerdict::PlayOn {
             return Ok(Vec::new());
         }
         let pl = crate::youtube_ads::ad_break_placements(&resp, max_height);
@@ -920,7 +958,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
 }
 
 /// The `n` transform for the URL of each ad, as for the video's.
-fn transform_ads(ads: &mut [crate::youtube_ads::Ad], solver: &Solver) -> Result<(), Error> {
+fn transform_ads(ads: &mut [Ad], solver: &Solver) -> Result<(), Error> {
     for s in ads.iter_mut().filter_map(|a| a.stream.as_mut()) {
         s.url = transform_n(&s.url, |n| solver.n(n))?;
     }
@@ -928,7 +966,7 @@ fn transform_ads(ads: &mut [crate::youtube_ads::Ad], solver: &Solver) -> Result<
 }
 
 /// The SABR streams of the ads for the media plane. An ad that has none stops: it is not left out.
-fn ad_streams(ads: &[crate::youtube_ads::Ad], client: &Client) -> Result<Vec<AdStream>, Error> {
+fn ad_streams(ads: &[Ad], client: &Client) -> Result<Vec<AdStream>, Error> {
     ads.iter()
         .map(|a| {
             let s = a.stream.as_ref().ok_or(Error::Ads)?;
@@ -947,14 +985,14 @@ struct Reload {
     log: fn(&str),
     /// The SABR URL used now (to log whether it changed) and the ads used now.
     url: String,
-    ads: Vec<crate::youtube_ads::Ad>,
+    ads: Vec<Ad>,
     /// The ads came from `ad_break`: a new `player` response does not have them.
     ads_from_break: bool,
-    run: Option<Arc<crate::youtube_ads::AdRun>>,
+    run: Option<Arc<AdRun>>,
     /// The first response had a break before the video.
     start: bool,
     /// Gets the mid-roll breaks of the new response.
-    gate: Arc<crate::youtube_ads::MidrollGate>,
+    gate: Arc<MidrollGate>,
     /// The break after the video, to ask for at the end.
     end: Arc<Mutex<Option<AdBreak>>>,
 }
@@ -1250,6 +1288,114 @@ pub struct AdStage {
     pub m: usize,
 }
 
+impl AdStage {
+    /// The ad does not play (the user skipped one before it): its stream ends.
+    pub fn close(self) {
+        crate::nfsource::close_provider(&self.source.video.url);
+        self.source.audio.iter().for_each(|a| crate::nfsource::close_provider(&a.track.url));
+    }
+}
+
+/// The engine source of the video or of an ad.
+fn source(name: String, video: Track, audio: Track) -> Source {
+    let audio = vec![AudioSource { lang: "und".into(), name: "audio".into(), track: audio }];
+    Source { name, video, video_alternates: Vec::new(), audio, pssh: Vec::new(), license: Box::new(NoLicense) }
+}
+
+/// The ads of one break as stages, from their tracks (video, audio).
+fn ad_stages(tracks: &[(Track, Track)]) -> Vec<AdStage> {
+    let stage = |(i, (v, a)): (usize, &(Track, Track))| AdStage { source: source(format!("youtube-ad{}", i + 1), v.clone(), a.clone()), n: i + 1, m: tracks.len() };
+    tracks.iter().enumerate().map(stage).collect()
+}
+
+/// The ad break of `ads`, which sends its reports with `http`.
+fn ad_run(ads: Vec<Ad>, http: &Arc<dyn Http + Send + Sync>, client: &Client, log: fn(&str)) -> Arc<AdRun> {
+    Arc::new(AdRun::new(ads, &random_cpn(), PingSender::start(http.clone(), client.clone(), log), log))
+}
+
+/// The ads of a mid-roll break, ready to play: the video stops at the break, the stages play in
+/// order, then the video goes on ([`Midrolls::resume`]).
+pub struct Midroll {
+    /// The position of the break.
+    pub pos_ms: i64,
+    /// Where the video goes on.
+    pub resume_us: i64,
+    pub stages: Vec<AdStage>,
+    pub run: Arc<AdRun>,
+}
+
+/// The mid-roll breaks of a playback, for a player that can play them (Y-ADS-MIDROLL, decision
+/// 239). Without [`Midrolls::enable`] a real ad stops the video with `youtube_ads::MIDROLL_MSG`.
+///
+/// The player calls [`Midrolls::due`] on each pass of the video stage. When it gives a [`Midroll`],
+/// the player finishes the engine of the video (the video is not over: no final statistics), plays
+/// the stages, and starts an engine with [`Midrolls::resume`], which it seeks to `resume_us`.
+pub struct Midrolls {
+    gate: Arc<MidrollGate>,
+    adder: AdAdder,
+    /// The video's own tracks, not behind the gate.
+    video: Track,
+    audio: Track,
+    http: Arc<dyn Http + Send + Sync>,
+    client: Client,
+    bg: youtube_bg::PoTokens,
+    cache_dir: PathBuf,
+    log: fn(&str),
+    ready: Mutex<Vec<Midroll>>,
+}
+
+impl Midrolls {
+    /// This player plays the ads of the breaks. It must end the playback with
+    /// `SabrMedia::close_all`.
+    pub fn enable(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.gate.set_receiver(Box::new(move |b, ads| me.upgrade().is_some_and(|m| m.take(b, ads))));
+    }
+
+    fn take(&self, b: &AdBreak, ads: Vec<Ad>) -> bool {
+        match self.build(b, ads) {
+            Ok(m) => {
+                self.ready.lock().unwrap_or_else(|e| e.into_inner()).push(m);
+                true
+            }
+            Err(e) => {
+                (self.log)(&format!("midroll index={} failed: {e}", b.index));
+                false
+            }
+        }
+    }
+
+    /// Opens a SABR stream for each ad. No request for the media goes out before its stage starts.
+    fn build(&self, b: &AdBreak, mut ads: Vec<Ad>) -> Result<Midroll, Error> {
+        let src = load_base_js(&*self.http, &self.client, &self.bg, &self.cache_dir, self.log)?;
+        transform_ads(&mut ads, &Solver::from_base_js_cached(&src, &self.cache_dir)?)?;
+        let streams = ad_streams(&ads, &self.client)?;
+        let itag = |f: Option<&FormatId>| f.and_then(|f| f.itag).unwrap_or(0);
+        let itags: Vec<String> = streams.iter().map(|s| format!("{}+{}", itag(Some(&s.video)), itag(s.audio.first()))).collect();
+        let tracks = self.adder.add(&streams).ok_or_else(|| Error::Media("the connection is closed".into()))?;
+        (self.log)(&format!("midroll index={} pos={} ads={} itags={}", b.index, b.pos_ms, ads.len(), itags.join(",")));
+        Ok(Midroll { pos_ms: b.pos_ms, resume_us: b.pos_ms * 1000, stages: ad_stages(&tracks), run: ad_run(ads, &self.http, &self.client, self.log) })
+    }
+
+    /// The video is at a break with ads: its [`Midroll`], once. `paused`: the state of the player.
+    pub fn due(&self, paused: bool) -> Option<Midroll> {
+        let (pos_ms, resume_us) = self.gate.reached(paused)?;
+        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        let i = ready.iter().position(|m| m.pos_ms == pos_ms)?;
+        (self.log)(&format!("midroll pos={pos_ms}: the video stops, ads={}", ready[i].stages.len()));
+        Some(Midroll { resume_us, ..ready.remove(i) })
+    }
+
+    /// The video after the ads of the break at `pos_ms`: the same streams, from `resume_us` on. The
+    /// break is done; the video passes it from now on.
+    pub fn resume(&self, pos_ms: i64, resume_us: i64) -> Result<Source, Error> {
+        self.gate.played(pos_ms);
+        let wrap = |t| self.gate.wrap_from(t, Some(resume_us)).ok_or_else(|| Error::Media("no provider for a track".into()));
+        (self.log)(&format!("midroll pos={pos_ms}: the video goes on at {} ms", resume_us / 1000));
+        Ok(source("youtube".into(), wrap(&self.video)?, wrap(&self.audio)?))
+    }
+}
+
 /// What the player needs to start: the engine source, and the sink of the playback statistics.
 /// `stages` are the pre-roll ads, played before `source` in order; empty without ads. The video's
 /// statistics (`reporter`) start with the video, not with the ads.
@@ -1262,7 +1408,9 @@ pub struct Opened {
     pub reporter: Arc<StatsReporter>,
     pub stages: Vec<AdStage>,
     /// The ad break (reports, skip, view). Some when `stages` is not empty.
-    pub run: Option<Arc<crate::youtube_ads::AdRun>>,
+    pub run: Option<Arc<AdRun>>,
+    /// The ads during the video. None without [`Config::ads`].
+    pub midrolls: Option<Arc<Midrolls>>,
     /// The connection. [`SabrMedia::close_all`] ends it when the playback is over.
     pub media: Arc<SabrMedia>,
     /// Caption tracks and the PO token for the subtitle menu (Y-SUBS).
@@ -1276,39 +1424,33 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
     let mut p = prepare(cfg, video_id)?;
     let mut media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
     let breaks = AdBreaks { client: p.client.clone(), cpn: p.cpn.clone(), sts: p.sts, log: cfg.log };
-    let (asker, http) = (breaks.clone(), stats_http.clone());
-    let gate = Arc::new(crate::youtube_ads::MidrollGate::new(&p.breaks.mid, Box::new(move |b, now_ms| asker.ask(&*http, b, now_ms).0)));
+    let (asker, http, max_height) = (breaks.clone(), stats_http.clone(), p.max_height);
+    let gate = Arc::new(MidrollGate::new(&p.breaks.mid, Box::new(move |b, now_ms| asker.during_video(&*http, b, now_ms, max_height))));
     let end = Arc::new(Mutex::new(p.breaks.end.take()));
     // Only with `Config::ads`; also without a break now, a reload may add one.
     let ads_on = p.reload.is_some();
+    let midrolls = p.reload.as_ref().map(|seed| {
+        Arc::new(Midrolls {
+            gate: gate.clone(),
+            adder: media.ad_adder(),
+            video: media.video.clone(),
+            audio: media.audio.clone(),
+            http: stats_http.clone(),
+            client: p.client.clone(),
+            bg: seed.bg.clone(),
+            cache_dir: cfg.cache_dir.clone(),
+            log: cfg.log,
+            ready: Mutex::default(),
+        })
+    });
     if ads_on {
         let wrap = |t| gate.wrap(t).ok_or_else(|| Error::Media("no provider for a track".into()));
-        // `media` owns the gated tracks: `close_all` closes them, and they close the ones inside.
+        // `media` owns the gated tracks: `close_all` closes them and the ones inside.
         (media.video, media.audio) = (wrap(&media.video)?, wrap(&media.audio)?);
     }
-    let audio = vec![AudioSource { lang: "und".into(), name: "audio".into(), track: media.audio.clone() }];
-    let source = Source { name: "youtube".into(), video: media.video.clone(), video_alternates: Vec::new(), audio, pssh: Vec::new(), license: Box::new(NoLicense) };
-    let stages: Vec<AdStage> = media
-        .ads
-        .iter()
-        .enumerate()
-        .map(|(i, (v, a))| AdStage {
-            source: Source {
-                name: format!("youtube-ad{}", i + 1),
-                video: v.clone(),
-                video_alternates: Vec::new(),
-                audio: vec![AudioSource { lang: "und".into(), name: "audio".into(), track: a.clone() }],
-                pssh: Vec::new(),
-                license: Box::new(NoLicense),
-            },
-            n: i + 1,
-            m: media.ads.len(),
-        })
-        .collect();
-    let run = (!stages.is_empty()).then(|| {
-        let sender = crate::youtube_ads::PingSender::start(stats_http.clone(), p.client.clone(), cfg.log);
-        Arc::new(crate::youtube_ads::AdRun::new(p.ads.clone(), &random_cpn(), sender, cfg.log))
-    });
+    let source = source("youtube".into(), media.video.clone(), media.audio.clone());
+    let stages = ad_stages(&media.ads);
+    let run = (!stages.is_empty()).then(|| ad_run(p.ads.clone(), &stats_http, &p.client, cfg.log));
     if let Some(seed) = p.reload.take() {
         let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone(), start: !p.breaks.start.is_empty(), gate: gate.clone(), end: end.clone() };
         media.set_reloader(Box::new(move |n, token| r.run(n, token)));
@@ -1324,7 +1466,7 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
         }));
     }
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
-    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, media: Arc::new(media) })
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, midrolls, media: Arc::new(media) })
 }
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
@@ -1356,6 +1498,9 @@ struct Reporting {
     last: Option<(PlayState, u64)>,
     /// The resume second the player seeks to after the first frame (None: the first position).
     begin: Option<f64>,
+    /// The video goes on here after the ads of a break: nothing is sent before the position gets
+    /// back to it.
+    resume: Option<f64>,
 }
 
 /// How long `StatsReporter::finish` waits for the last requests.
@@ -1377,7 +1522,7 @@ impl StatsReporter {
         // No thread: the statistics are dropped, playback goes on.
         let (tx, done) = if spawned.is_ok() { (Some(tx), Some(done_rx)) } else { (None, None) };
         Arc::new(StatsReporter {
-            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, begin: None }),
+            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, begin: None, resume: None }),
             tx: Mutex::new(tx),
             on_end: Mutex::new(None),
             done: Mutex::new(done),
@@ -1411,6 +1556,12 @@ impl StatsReporter {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).begin = (pos > 0.0).then_some(pos);
     }
 
+    /// The video goes on at `pos` seconds in a new engine, after the ads of a break (REQ-YT-029). The
+    /// reports go on where they were; the new engine is no start, no seek and no change of state.
+    pub fn resume_at(&self, pos: f64) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).resume = Some(pos);
+    }
+
     fn urls(&self, s: &Snapshot) -> Vec<String> {
         let Some(pos) = s.position_s else { return Vec::new() };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1424,6 +1575,16 @@ impl StatsReporter {
         } else {
             PlayState::Playing
         };
+        if let Some(at) = st.resume {
+            // `seeks` counts from 0 in the new player: more than that is a seek of the user.
+            if pos < at - 1.0 && s.seeks == 0 {
+                return Vec::new();
+            }
+            st.resume = None;
+            if st.last.is_some() {
+                st.last = Some((state, 0));
+            }
+        }
         let mut out = Vec::new();
         if st.last.is_none() {
             // The first position is where the playback begins (0, or the resume second).
@@ -1579,7 +1740,7 @@ mod tests {
     }
 
     /// Decision 234: the forecast is not asked for, the video plays, and the break at 30 s is
-    /// asked for once when the position gets there. Only a forecast: the video goes on. A real ad or
+    /// asked for once, 10 s before it (decision 239). Only a forecast: the video goes on. A real ad or
     /// a failed request: it stops with `MIDROLL_MSG`, and no fragment past 30 s was given.
     #[test]
     fn a_forecast_plays_the_video_and_the_break_at_30_s_is_asked_for_once() {
@@ -1607,14 +1768,16 @@ mod tests {
                 t.set_clock(clock.clone());
                 t.begin(None);
             }
-            // Fragments 0 to 14 end at 30 s.
+            // Fragments 0 to 14 end at 30 s. 10 s before the break is not reached yet.
             for n in 0..15 {
-                clock.store(n * 1_800_000, Ordering::Relaxed);
+                clock.store((n * 1_800_000).min(19_900_000), Ordering::Relaxed);
                 for t in &tracks {
                     assert!(t.segment(n as usize).unwrap().is_some());
                 }
             }
             assert!(ad_break_requests(&http).is_empty(), "not before the position gets there");
+            clock.store(20_000_000, Ordering::Relaxed);
+            wait_for("the request", || ad_break_requests(&http).len() == tries);
             clock.store(29_500_000, Ordering::Relaxed);
             for t in &tracks {
                 let r = t.segment(15);
@@ -1626,7 +1789,7 @@ mod tests {
             }
             assert_eq!(ad_break_requests(&http), vec![(1, "30000".to_string(), login); tries], "a failed request is tried twice, an answer once");
             let body = http.recs().into_iter().find(|r| r.url.contains("ad_break")).unwrap().body.unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["currentMediaTimeMs"], 29_500);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["currentMediaTimeMs"], 20_000);
             let verdict = if answer == Some(FORECAST_BREAK) { "play_on" } else { "stop" };
             assert!(LOG.lock().unwrap().contains(&format!("ad_break pos=30000 index=1 verdict={verdict}")));
             assert!(answer.is_some() || LOG.lock().unwrap().iter().any(|l| l.starts_with("ad_break pos=30000 index=1 failed (try 2 of 2): ") && l.ends_with("HTTP 500")));
@@ -1661,6 +1824,300 @@ mod tests {
         assert!(ad_break_requests(&http).is_empty());
         opened.media.close_all();
         let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let t0 = Instant::now();
+        while !f() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "timeout: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    type Provider = Arc<dyn crate::nfsource::SegmentProvider>;
+
+    /// The tracks (video, audio) of `src` as a new engine starts them, and its clock.
+    fn start_tracks(src: &Source) -> ([Provider; 2], Arc<std::sync::atomic::AtomicI64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(crate::nfsource::CLOCK_UNSET));
+        let tracks = [&src.video, &src.audio[0].track].map(|t| crate::nfsource::provider_of(&t.url).unwrap());
+        for t in &tracks {
+            t.load().unwrap();
+            t.set_clock(clock.clone());
+            t.begin(None);
+        }
+        (tracks, clock)
+    }
+
+    /// The `ad_break` response with ads as Y-ADS-OBS12 saw it: `adSlots` → `instreamVideoAdRenderer` →
+    /// `playerVars` → `player_response`. The trigger event is not the one of a pre-roll ad.
+    fn ad_slots(ads: &[(&str, &str)]) -> String {
+        let slots: Vec<Value> = ads
+            .iter()
+            .map(|(id, url)| {
+                let mut item = ad_item_at(id, Some(5000), url);
+                let instream = item["adPlacementRenderer"]["renderer"].take();
+                json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": "SLOT_TYPE_PLAYER_BYTES", "triggerEvent": "SLOT_TRIGGER_EVENT_TEST"}, "fulfillmentContent": {"fulfilledLayout": instream}}})
+            })
+            .collect();
+        json!({"adThrottled": false, "adSlots": slots}).to_string()
+    }
+
+    type SabrSeen = Arc<Mutex<Vec<crate::youtube_media::tests::Seen>>>;
+
+    /// A playback of 120 s with a break at 30 s that has 2 ads.
+    struct MidrollRun {
+        e: Env,
+        http: Arc<Fake>,
+        opened: Opened,
+        video: SabrSeen,
+        ads: [SabrSeen; 2],
+    }
+
+    /// `broken_ad`: the init segment of ad 1 is broken.
+    fn midroll_run(tag: &str, login: bool, broken_ad: bool) -> MidrollRun {
+        use crate::youtube_media::tests::{Fake as Sabr, Prog, serve};
+        let prog = |id: &str, itags: [i32; 2], count: usize, corrupt_init: bool| Sabr { progs: vec![Prog { video_id: id.into(), itags, count, fim: true, corrupt_init, silent: false }], ..Sabr::default() };
+        let (url, video) = serve(prog(ID, [137, 140], 60, false));
+        let (url1, ad1) = serve(prog("adAAAAAAAA1", [160, 140], 3, broken_ad));
+        let (url2, ad2) = serve(prog("adBBBBBBBB2", [160, 140], 3, false));
+        let e = env(tag);
+        let fake = Fake::new(&breaks_player(&url));
+        fake.ad_breaks.lock().unwrap().push_back(Some(ad_slots(&[("adAAAAAAAA1", &url1), ("adBBBBBBBB2", &url2)])));
+        let http = Arc::new(fake);
+        let mut c = ad_cfg(&e, &http);
+        if !login {
+            c.cookies_file = e.dir.join("missing");
+        }
+        let opened = open(&c, ID, http.clone()).unwrap();
+        MidrollRun { e, http, opened, video, ads: [ad1, ad2] }
+    }
+
+    impl MidrollRun {
+        /// Plays the video to the break and gives what plays there. The fragment at 30 s is asked
+        /// for all the time and not given.
+        fn to_the_break(&self) -> Midroll {
+            let m = self.opened.midrolls.as_ref().unwrap();
+            m.enable();
+            let (tracks, clock) = start_tracks(&self.opened.source);
+            for n in 0..15 {
+                clock.store(n * 2_000_000, Ordering::Relaxed);
+                self.opened.reporter.observe(snap(Some(n as f64 * 2.0), false, false, 0));
+                if n == 10 {
+                    wait_for("ad_break at 20 s", || !ad_break_requests(&self.http).is_empty());
+                }
+                for t in &tracks {
+                    assert!(t.segment(n as usize).unwrap().is_some());
+                }
+                assert!(m.due(false).is_none());
+            }
+            let waiting = tracks.clone().map(|t| std::thread::spawn(move || t.segment(15)));
+            clock.store(29_950_000, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(m.due(false).is_none());
+            clock.store(30_000_000, Ordering::Relaxed);
+            let mut due = None;
+            wait_for("the break", || {
+                due = m.due(false);
+                due.is_some()
+            });
+            assert!(m.due(false).is_none(), "once");
+            assert!(waiting.iter().all(|h| !h.is_finished()), "a fragment from 30 s on was given");
+            tracks.iter().for_each(|t| t.close());
+            for h in waiting {
+                assert!(h.join().unwrap().unwrap().is_none());
+            }
+            due.unwrap()
+        }
+
+        fn watchtimes(&self) -> Vec<String> {
+            stat_urls(&self.http).into_iter().filter(|u| u.contains("/watchtime?")).collect()
+        }
+
+        fn end(self) {
+            self.opened.media.close_all();
+            no_secret_in_log();
+            let _ = std::fs::remove_dir_all(&self.e.dir);
+        }
+    }
+
+    /// REQ-YT-083 version 2, decision 239: the request 10 s before the break, the video to 30 s, ad 1,
+    /// ad 2, the video from 30 s on its own configuration; no `watchtime` during the ads, no new
+    /// `player` request, and no 2nd `ad_break` when the break is played over again.
+    #[test]
+    fn a_midroll_break_plays_its_ads_and_the_video_goes_on_from_there() {
+        for login in [true, false] {
+            let r = midroll_run(if login { "midads" } else { "midadsanon" }, login, false);
+            let m = r.to_the_break();
+            assert_eq!(ad_break_requests(&r.http), [(1, "30000".to_string(), login)]);
+            let body = r.http.recs().into_iter().find(|x| x.url.contains("ad_break")).unwrap().body.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["currentMediaTimeMs"], 20_000);
+            assert_eq!((m.pos_ms, m.resume_us), (30_000, 30_000_000));
+            assert_eq!(m.stages.iter().map(|s| (s.n, s.m, s.source.name.as_str())).collect::<Vec<_>>(), [(1, 2, "youtube-ad1"), (2, 2, "youtube-ad2")]);
+
+            // The ads, each in its own stream from 0 on.
+            let video_requests = r.video.lock().unwrap().len();
+            std::thread::sleep(Duration::from_millis(100));
+            let watch = r.watchtimes().len();
+            for (i, s) in m.stages.iter().enumerate() {
+                assert!(r.ads[i].lock().unwrap().is_empty(), "ad {} was asked for before its stage", i + 1);
+                let (tracks, clock) = start_tracks(&s.source);
+                for n in 0..3 {
+                    clock.store(n * 2_000_000, Ordering::Relaxed);
+                    m.run.observe(&snap(Some(n as f64 * 2.0), false, false, 0));
+                    for t in &tracks {
+                        assert!(t.segment(n as usize).unwrap().is_some());
+                    }
+                }
+                tracks.iter().for_each(|t| t.close());
+                let seen = r.ads[i].lock().unwrap();
+                assert_eq!((seen[0].player_ms, seen[0].ustreamer.as_deref()), (0, Some(&AD_USTREAMER[..])));
+                drop(seen);
+                assert_eq!(m.run.stage_ended(), i == 0, "is another ad next?");
+            }
+            assert_eq!(r.watchtimes().len(), watch, "a watchtime of the video during the ads");
+            assert_eq!(r.video.lock().unwrap().len(), video_requests, "a request of the video during the ads");
+
+            // The video again: a new engine, which starts at 0 and then seeks to the break.
+            r.opened.reporter.resume_at(30.0);
+            let src = r.opened.midrolls.as_ref().unwrap().resume(m.pos_ms, m.resume_us).unwrap();
+            let (tracks, clock) = start_tracks(&src);
+            r.opened.reporter.observe(snap(Some(0.0), false, false, 0));
+            tracks.iter().for_each(|t| t.begin(Some(m.resume_us)));
+            for t in &tracks {
+                assert!(t.segment(15).unwrap().is_some());
+            }
+            let first = r.video.lock().unwrap()[video_requests].clone();
+            assert!((29_000..=31_000).contains(&first.player_ms), "{}", first.player_ms);
+            assert_eq!(first.ustreamer.as_deref(), Some(&[1, 2, 3, 4][..]));
+            r.opened.reporter.observe(snap(Some(30.0), false, false, 0));
+
+            // Back to 20 s and over the break.
+            tracks.iter().for_each(|t| t.begin(Some(20_000_000)));
+            for n in 10..20 {
+                clock.store(n * 2_000_000 + 1, Ordering::Relaxed);
+                for t in &tracks {
+                    assert!(t.segment(n as usize).unwrap().is_some());
+                }
+                assert!(r.opened.midrolls.as_ref().unwrap().due(false).is_none());
+            }
+            assert_eq!(ad_break_requests(&r.http).len(), 1);
+            assert_eq!(player_requests(&r.http).iter().filter(|x| !x.url.contains("ad_break")).count(), 1);
+            r.opened.reporter.finish();
+            for u in r.watchtimes() {
+                let cmt: f64 = param(&u, "cmt").unwrap().parse().unwrap();
+                assert!((3.0..=30.0).contains(&cmt), "{u}");
+            }
+            assert!(LOG.lock().unwrap().iter().any(|l| l == "midroll index=1 pos=30000 ads=2 itags=160+140,160+140"));
+            r.end();
+        }
+    }
+
+    /// Skip in ad 1: ad 2 is not asked for, and the video goes on from the break.
+    #[test]
+    fn a_skip_in_the_first_midroll_ad_leaves_out_the_second() {
+        for login in [true, false] {
+            let r = midroll_run("midskip", login, false);
+            let mut m = r.to_the_break();
+            let (tracks, _) = start_tracks(&m.stages[0].source);
+            m.run.observe(&snap(Some(0.0), false, false, 0));
+            m.run.observe(&snap(Some(5.0), false, false, 0));
+            assert!(m.run.skip() && !m.run.stage_ended());
+            assert_eq!(m.run.phase(), crate::youtube_ads::Phase::Content);
+            tracks.iter().for_each(|t| t.close());
+            m.stages.drain(..).for_each(AdStage::close);
+            let src = r.opened.midrolls.as_ref().unwrap().resume(m.pos_ms, m.resume_us).unwrap();
+            let (tracks, _) = start_tracks(&src);
+            for t in &tracks {
+                t.begin(Some(m.resume_us));
+            }
+            for t in &tracks {
+                assert!(t.segment(15).unwrap().is_some());
+            }
+            assert!(r.ads[1].lock().unwrap().is_empty());
+            r.end();
+        }
+    }
+
+    /// An ad whose data is broken gives an error, and the video gets nothing more.
+    #[test]
+    fn a_broken_midroll_ad_is_an_error_and_the_video_does_not_go_on() {
+        for login in [true, false] {
+            let r = midroll_run("midbroken", login, true);
+            let m = r.to_the_break();
+            let n = r.video.lock().unwrap().len();
+            let ad = crate::nfsource::provider_of(&m.stages[0].source.video.url).unwrap();
+            assert!(ad.load().is_err());
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(r.video.lock().unwrap().len(), n);
+            r.end();
+        }
+    }
+
+    /// One ad of the 2 cannot be played: the video stops at the break, also with a receiver. So it
+    /// does without a receiver (the browse window).
+    #[test]
+    fn a_midroll_ad_that_cannot_be_played_or_has_no_receiver_stops() {
+        for (tag, receiver, login) in [("midbad", true, true), ("midbad", true, false), ("midnorecv", false, true), ("midnorecv", false, false)] {
+            let (url, _) = crate::youtube_media::tests::serve(sabr_40_s());
+            let e = env(tag);
+            let mut v: Value = serde_json::from_str(&ad_slots(&[("adAAAAAAAA1", "http://127.0.0.1:9/sabr"), ("adBBBBBBBB2", "http://127.0.0.1:9/sabr")])).unwrap();
+            if receiver {
+                v["adSlots"][1]["adSlotRenderer"]["fulfillmentContent"]["fulfilledLayout"]["instreamVideoAdRenderer"]["playerVars"] = json!("length_seconds=10");
+            }
+            let fake = Fake::new(&breaks_player(&url));
+            fake.ad_breaks.lock().unwrap().push_back(Some(v.to_string()));
+            let http = Arc::new(fake);
+            let mut c = ad_cfg(&e, &http);
+            if !login {
+                c.cookies_file = e.dir.join("missing");
+            }
+            let opened = open(&c, ID, http.clone()).unwrap();
+            let m = opened.midrolls.clone().unwrap();
+            if receiver {
+                m.enable();
+            }
+            let (tracks, clock) = start_tracks(&opened.source);
+            for t in &tracks {
+                assert!(t.segment(14).unwrap().is_some());
+            }
+            clock.store(29_500_000, Ordering::Relaxed);
+            for t in &tracks {
+                assert_eq!(crate::engine::start_error_text(&t.segment(15).unwrap_err(), "hint"), crate::youtube_ads::MIDROLL_MSG, "{tag}");
+            }
+            assert!(m.due(false).is_none());
+            opened.media.close_all();
+            no_secret_in_log();
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+    }
+
+    /// The new engine of a video that goes on starts at 0: no report until it is back at the break,
+    /// unless the user seeks; then the reports go on, with the same nonce.
+    #[test]
+    fn reporter_goes_on_after_a_break_without_a_report_for_the_new_engine() {
+        for user_seeks in [false, true] {
+            let e = env("goeson");
+            let http = Arc::new(Fake::new(&player_json("OK", None, good_formats())));
+            let p = prepare(&cfg(&e, &http, "ok"), ID).unwrap();
+            let rep = StatsReporter::start(Stats::new(p.tracking.clone()), 600.0, http.clone(), p.client.clone(), capture);
+            rep.observe(snap(Some(0.0), false, false, 3));
+            rep.observe(snap(Some(4.0), false, false, 3));
+            rep.resume_at(30.0);
+            rep.observe(snap(Some(0.0), false, false, 0));
+            rep.observe(snap(Some(0.0), true, false, 0));
+            if user_seeks {
+                rep.observe(snap(Some(10.0), false, false, 1));
+            } else {
+                rep.observe(snap(Some(30.0), false, false, 0));
+            }
+            rep.finish();
+            let urls = stat_urls(&http);
+            assert_eq!(urls.iter().filter(|u| u.contains("/playback?")).count(), 1, "{urls:?}");
+            let last = param(urls.last().unwrap(), "cmt");
+            assert_eq!((urls.len(), last.as_deref()), (3, Some(if user_seeks { "10.000" } else { "30.000" })), "{urls:?}");
+            assert_eq!(param(&urls[0], "cpn"), param(&urls[2], "cpn"));
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
     }
 
     /// The break after the video is asked for once, when the video played to its end.
@@ -3116,6 +3573,71 @@ mod tests {
         assert_eq!(report.error.as_deref(), Some(crate::youtube_ads::MIDROLL_MSG));
         assert!(last > 5.0 && last < 11.0, "stopped at {last}");
         assert_eq!(ad_break_requests(&http).iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["5000", "11000"]);
+        opened.media.close_all();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// The real engine with a break inside a fragment: the video stops within a frame of the
+    /// break, and a new engine goes on from there. Needs the network for the test files.
+    #[test]
+    fn the_engine_stops_at_a_break_inside_a_fragment_and_goes_on_from_it() {
+        use crate::engine::{Engine, Options};
+        use crate::youtube_media::tests::{Data, Fake as Sabr, load_file, serve};
+        const FRAME_S: f64 = 1.0 / 24.0;
+        let base = crate::trailer::CLEAR_BASE;
+        let ((vi, vs), (ai, asg)) = (load_file(&format!("{base}video_576p_1.5M_h264.mp4")), load_file(&format!("{base}audio_en_2c_128k_aac.mp4")));
+        // The middle of the 2nd video fragment.
+        let at_ms = vs[1].0 + vs[1].1 / 2;
+        let at_s = at_ms as f64 / 1000.0;
+        let (url, _seen) = serve(Sabr { per_response: 2, data: Some(Arc::new(Data { init: [vi, ai], segs: [vs, asg] })), ..Sabr::default() });
+        let e = env("midengine");
+        let mut v: Value = serde_json::from_str(&breaks_player(&url)).unwrap();
+        v["adPlacements"] = json!([placement("MILLISECONDS", &at_ms.to_string(), "adBreakServiceRenderer")]);
+        let fake = Fake::new(&v.to_string());
+        fake.ad_breaks.lock().unwrap().push_back(Some(ad_slots(&[("adAAAAAAAA1", "http://127.0.0.1:9/sabr")])));
+        let http = Arc::new(fake);
+        let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+        let midrolls = opened.midrolls.clone().unwrap();
+        midrolls.enable();
+        let start = |content| Engine::start(Options { limit_secs: f64::INFINITY, no_audio: true, inject_decode_err: Vec::new(), content }).unwrap();
+        let (engine, mut view) = start(opened.source);
+        let (t0, mut last) = (Instant::now(), 0.0f64);
+        let mut m = loop {
+            let wait = view.tick().wait.expect("the engine ended before the break");
+            assert!(t0.elapsed() < Duration::from_secs(40), "the play hangs at {last}");
+            last = view.position().unwrap_or(last);
+            if let Some(m) = midrolls.due(false) {
+                break m;
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(5)));
+        };
+        view.pause(true);
+        assert_eq!(engine.finish().error, None);
+        println!("[midroll] break at {at_s:.3}, the video stopped at {last:.3}");
+        assert!((last - at_s).abs() <= FRAME_S + 0.02, "stopped at {last}, break at {at_s}");
+        assert_eq!((m.pos_ms, m.resume_us, m.stages.len()), (at_ms, at_ms * 1000, 1));
+        m.stages.drain(..).for_each(AdStage::close);
+
+        let (engine, mut view) = start(midrolls.resume(m.pos_ms, m.resume_us).unwrap());
+        view.seek(m.resume_us as f64 / 1e6);
+        let (t0, mut first) = (Instant::now(), None);
+        loop {
+            let wait = view.tick().wait.expect("the engine ended after the break");
+            assert!(t0.elapsed() < Duration::from_secs(40), "the play hangs after the break");
+            // The picture tells that a frame is there; before it the position is the target.
+            if let Some(p) = view.position() {
+                let from = *first.get_or_insert(p);
+                if p > from + 1.0 {
+                    break;
+                }
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(5)));
+        }
+        let first = first.unwrap();
+        println!("[midroll] the video went on at {first:.3}");
+        assert!((first - at_s).abs() <= FRAME_S + 0.02, "went on at {first}, break at {at_s}");
+        assert_eq!(engine.finish().error, None);
+        assert_eq!(ad_break_requests(&http).len(), 1);
         opened.media.close_all();
         let _ = std::fs::remove_dir_all(&e.dir);
     }

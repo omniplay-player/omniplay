@@ -11,15 +11,19 @@
 //!   stops playback. Only `www.youtube.com` URLs carry the cookie. Logs hold the list name and
 //!   the host, never the query.
 //! - [`ad_break_verdict`]: reads a `player/ad_break` response (REQ-YT-083).
+//! - [`MidrollGate`]: holds the video's fragments at a mid-roll break until `ad_break` answered.
 //!
 //! Not sent, by decision: `log_event`, `activeView*` lists, `ad_status.js`, `pagead/id`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::nfsource::{CLOCK_UNSET, Fatal, SegmentProvider, Track, close_provider, provider_of, register_provider};
+use crate::seek_index::SegIndex;
 use crate::youtube_play::{AdCounts, Client, Http, ad_audio_format, count_ads, ustreamer_config};
 use crate::youtube_sabr::FormatId;
 
@@ -89,6 +93,13 @@ pub struct Placements {
     pub preroll: Vec<Ad>,
     /// Positions (ms) of the mid-roll breaks.
     pub midroll_ms: Vec<u64>,
+    /// A forecast or a break before the video, without an ad in the response.
+    pub start: bool,
+    /// A break after the video.
+    pub end: bool,
+    /// Breaks whose position is not known (the kind) and items of an unknown type (the renderer
+    /// names), for the log. They stop the play: a break is not left out.
+    pub not_known: Vec<String>,
     /// Items that are an ad but not a pre-roll ad this version can play.
     pub unplayable: usize,
     /// What each unplayable item is (renderer type and why), for the log.
@@ -96,7 +107,7 @@ pub struct Placements {
     /// Why a pre-roll ad has no stream (`ad<N> playerVars has no ...`), for the log: parameter
     /// names only, no value.
     pub no_stream: Vec<String>,
-    /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id. The renderer names of each, for the log.
+    /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id. The renderer names, the slot type and the trigger event of each, for the log.
     pub without_video: Vec<String>,
 }
 
@@ -111,6 +122,15 @@ impl Placements {
         } else {
             None
         }
+    }
+}
+
+/// A name from the response for the log; text that is not a plain name shows as `?`.
+fn plain_name(v: Option<&Value>) -> &str {
+    match v.and_then(Value::as_str) {
+        None => "-",
+        Some(s) if (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => s,
+        Some(_) => "?",
     }
 }
 
@@ -250,16 +270,28 @@ pub fn parse_placements(player: &Value, streams: bool) -> Placements {
         let trigger = it.pointer("/adSlotRenderer/adSlotMetadata/triggerEvent").or_else(|| it.pointer("/adSlotRenderer/fulfillmentContent/fulfillmentTriggerEvent")).and_then(Value::as_str);
         let preroll = kind == Some("AD_PLACEMENT_KIND_START") || trigger == Some("SLOT_TRIGGER_EVENT_BEFORE_CONTENT");
         if renderers.is_empty() {
-            // Forecast, mid-roll marker or a slot without an ad now.
-            if count_ads(std::slice::from_ref(it)).real > 0 {
+            // Forecast, break position or a slot without an ad now.
+            let c = count_ads(std::slice::from_ref(it));
+            let names = || {
                 let mut names = std::collections::BTreeSet::new();
                 renderer_names(it, &mut names);
-                p.without_video.push(names.into_iter().collect::<Vec<_>>().join("+"));
+                names.into_iter().collect::<Vec<_>>().join("+")
+            };
+            if c.real > 0 {
+                let meta = find_first(it, "adSlotMetadata");
+                let slot_type = plain_name(meta.and_then(|m| m.get("slotType")));
+                let event = plain_name(meta.and_then(|m| m.get("triggerEvent")).or_else(|| find_first(it, "fulfillmentTriggerEvent")));
+                p.without_video.push(format!("{} slotType={slot_type} triggerEvent={event}", names()));
+            } else if c.unknown > 0 {
+                p.not_known.push(format!("item ({})", names()));
             }
-            if let Some(ms) = it.pointer("/adPlacementRenderer/config/adPlacementConfig/adTimeOffset/offsetStartMilliseconds").and_then(as_u64)
-                && kind != Some("AD_PLACEMENT_KIND_START")
-            {
-                p.midroll_ms.push(ms);
+            let offset = it.pointer("/adPlacementRenderer/config/adPlacementConfig/adTimeOffset/offsetStartMilliseconds").and_then(as_u64);
+            match (kind, offset) {
+                (Some("AD_PLACEMENT_KIND_START"), _) => p.start |= c.forecast_only + c.breaks > 0,
+                (Some("AD_PLACEMENT_KIND_MILLISECONDS"), Some(ms)) => p.midroll_ms.push(ms),
+                (Some("AD_PLACEMENT_KIND_END"), _) => p.end |= c.breaks > 0,
+                _ if c.breaks > 0 => p.not_known.push(format!("break ({})", plain_name(it.pointer("/adPlacementRenderer/config/adPlacementConfig/kind")))),
+                _ => {}
             }
             continue;
         }
@@ -737,22 +769,193 @@ pub enum BreakVerdict {
     Stop,
 }
 
+/// The items of an `ad_break` response as `parse_placements` reads them.
+fn ad_break_items(v: &Value) -> Value {
+    json!({"adPlacements": v.get("playerAds"), "adSlots": v.get("adSlots")})
+}
+
 /// Reads an `ad_break` response with the rule of REQ-YT-028: only `clientForecastingAdRenderer`
-/// items are a forecast. `adThrottled: true` means no ad. A response that is not JSON stops
-/// (better to stop than to skip an ad).
+/// items are a forecast. A response without items (`adThrottled: true`) means no ad; items count
+/// also beside `adThrottled`. A response that is not a JSON object stops (better to stop than to
+/// skip an ad).
 pub fn ad_break_verdict(resp: &str) -> BreakVerdict {
-    let Ok(v) = serde_json::from_str::<Value>(resp) else { return BreakVerdict::Stop };
-    if v.get("adThrottled").and_then(Value::as_bool) == Some(true) {
-        return BreakVerdict::PlayOn;
+    let Some(v) = serde_json::from_str::<Value>(resp).ok().filter(Value::is_object) else { return BreakVerdict::Stop };
+    let v = ad_break_items(&v);
+    let lists: Vec<&Value> = ["adPlacements", "adSlots"].iter().map(|k| &v[*k]).filter(|l| !l.is_null()).collect();
+    if lists.iter().any(|l| !l.is_array()) {
+        return BreakVerdict::Stop;
     }
-    let mut items: Vec<Value> = Vec::new();
-    for key in ["adSlots", "playerAds"] {
-        if let Some(a) = v.get(key).and_then(Value::as_array) {
-            items.extend(a.iter().cloned());
+    let items: Vec<Value> = lists.into_iter().filter_map(Value::as_array).flatten().cloned().collect();
+    let AdCounts { real, unknown, breaks, .. } = count_ads(&items);
+    if real + unknown + breaks > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
+}
+
+/// The ads of an `ad_break` response for the break before the video.
+pub fn ad_break_placements(resp: &str) -> Placements {
+    let v = serde_json::from_str::<Value>(resp).unwrap_or(Value::Null);
+    parse_placements(&ad_break_items(&v), true)
+}
+
+/// A break is asked for when the play position is this close to the first fragment it holds. The
+/// engine needs data ahead of its clock: without the lead it would wait at each break, or its
+/// clock could stop just before the fragment and never get there.
+const BREAK_LEAD_US: i64 = 2_000_000;
+/// How often a held fragment looks at the clock.
+const GATE_POLL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Not asked yet.
+    None,
+    /// The request is out.
+    Asked,
+    Got(BreakVerdict),
+}
+
+struct Midroll {
+    at_ms: u64,
+    index: u32,
+    answer: Answer,
+}
+
+impl Midroll {
+    fn at_us(&self) -> i64 {
+        i64::try_from(self.at_ms).unwrap_or(i64::MAX).saturating_mul(1000)
+    }
+}
+
+/// Sends `ad_break` for the break (index, position in ms). Blocks until the answer.
+pub type AskBreak = Box<dyn Fn(u32, u64) -> BreakVerdict + Send + Sync>;
+
+/// The mid-roll breaks of one playback (REQ-YT-083). It sits between the engine and the video's
+/// tracks ([`MidrollGate::wrap`]): a fragment that goes past a break is given to the engine only
+/// after `ad_break` said there is no ad. Fragments are whole, so the one that holds the break
+/// waits too, and the request goes out when the play position comes near that fragment. An answer
+/// is kept: each break is asked for once, also after a seek back. A real ad, or a request that
+/// failed, ends the play with [`MIDROLL_MSG`].
+pub struct MidrollGate {
+    breaks: Mutex<Vec<Midroll>>,
+    cv: Condvar,
+    ask: AskBreak,
+}
+
+impl MidrollGate {
+    /// `at_ms`: the positions. The break index counts from 1 (0 is the break before the video).
+    pub fn new(at_ms: &[u64], ask: AskBreak) -> MidrollGate {
+        let breaks = at_ms.iter().zip(1..).map(|(ms, index)| Midroll { at_ms: *ms, index, answer: Answer::None }).collect();
+        MidrollGate { breaks: Mutex::new(breaks), cv: Condvar::new(), ask }
+    }
+
+    /// `t` behind the gate. None: `t` has no provider.
+    pub fn wrap(self: &Arc<Self>, t: &Track) -> Option<Track> {
+        let inner = provider_of(&t.url)?;
+        let track = GatedTrack { inner, inner_url: t.url.clone(), gate: self.clone(), st: Mutex::new(GatedState { index: None, job: 0, closed: false, target_us: 0, clock: None, stale_us: CLOCK_UNSET }) };
+        Some(Track { url: register_provider(Arc::new(track)), sidx: t.sidx })
+    }
+
+    /// Waits until every break before `end_us` is answered. `due`: may a request go out now?
+    /// None: the caller's job is over, and `pass` gives false. Error: the play stops.
+    fn pass(&self, end_us: i64, due: impl Fn() -> Option<bool>) -> anyhow::Result<bool> {
+        let mut st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let Some(due) = due() else { return Ok(false) };
+            let Some(i) = st.iter().position(|b| b.at_us() < end_us && b.answer != Answer::Got(BreakVerdict::PlayOn)) else { return Ok(true) };
+            match st[i].answer {
+                Answer::Got(_) => return Err(Fatal(MIDROLL_MSG.into()).into()),
+                Answer::None if due => {
+                    st[i].answer = Answer::Asked;
+                    let (index, at_ms) = (st[i].index, st[i].at_ms);
+                    drop(st);
+                    let verdict = (self.ask)(index, at_ms);
+                    st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
+                    st[i].answer = Answer::Got(verdict);
+                    self.cv.notify_all();
+                }
+                _ => st = self.cv.wait_timeout(st, GATE_POLL).unwrap_or_else(|e| e.into_inner()).0,
+            }
         }
     }
-    let AdCounts { real, unknown, .. } = count_ads(&items);
-    if real + unknown > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
+}
+
+struct GatedState {
+    index: Option<SegIndex>,
+    /// Counts the `begin` calls: a wait of an older job ends.
+    job: u64,
+    closed: bool,
+    /// Where the job starts.
+    target_us: i64,
+    clock: Option<Arc<AtomicI64>>,
+    /// The clock when the job began: the position before a seek, until the clock moves.
+    stale_us: i64,
+}
+
+/// A track of the video behind the [`MidrollGate`].
+struct GatedTrack {
+    inner: Arc<dyn SegmentProvider>,
+    inner_url: String,
+    gate: Arc<MidrollGate>,
+    st: Mutex<GatedState>,
+}
+
+impl GatedTrack {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GatedState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl SegmentProvider for GatedTrack {
+    fn service(&self) -> &'static str {
+        self.inner.service()
+    }
+
+    fn load(&self) -> anyhow::Result<(Vec<u8>, SegIndex)> {
+        let (init, index) = self.inner.load()?;
+        self.lock().index = Some(index.clone());
+        Ok((init, index))
+    }
+
+    fn begin(&self, target_us: Option<i64>) {
+        let mut st = self.lock();
+        st.job += 1;
+        st.target_us = target_us.unwrap_or(0);
+        st.stale_us = st.clock.as_ref().map_or(CLOCK_UNSET, |c| c.load(Ordering::Relaxed));
+        drop(st);
+        self.inner.begin(target_us);
+    }
+
+    fn position(&self, us: i64) {
+        self.inner.position(us);
+    }
+
+    fn set_clock(&self, clock: Arc<AtomicI64>) {
+        self.lock().clock = Some(clock.clone());
+        self.inner.set_clock(clock);
+    }
+
+    fn segment(&self, i: usize) -> anyhow::Result<Option<Arc<[u8]>>> {
+        let (job, bounds) = {
+            let st = self.lock();
+            (st.job, st.index.as_ref().and_then(|x| x.bounds_us(i)))
+        };
+        let Some((start_us, end_us)) = bounds else { return Ok(None) };
+        let due = || {
+            let st = self.lock();
+            if st.closed || st.job != job {
+                return None;
+            }
+            let clock = st.clock.as_ref().map(|c| c.load(Ordering::Relaxed)).filter(|c| *c != CLOCK_UNSET && *c != st.stale_us);
+            Some(start_us <= clock.unwrap_or(st.target_us).saturating_add(BREAK_LEAD_US))
+        };
+        if !self.gate.pass(end_us, due)? {
+            return Ok(None);
+        }
+        self.inner.segment(i)
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        close_provider(&self.inner_url);
+    }
 }
 
 #[cfg(test)]
@@ -868,7 +1071,10 @@ mod tests {
         let slot = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someLayoutRenderer": {"text": "secret"}}}}});
         let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com"))], "adSlots": [slot]});
         let pl = parse_placements(&p, true);
-        assert_eq!((pl.preroll.len(), pl.without_video), (1, vec!["adSlotRenderer+someLayoutRenderer".to_string()]));
+        assert_eq!((pl.preroll.len(), pl.without_video), (1, vec!["adSlotRenderer+someLayoutRenderer slotType=- triggerEvent=-".to_string()]));
+        let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": "SLOT_TYPE_IN_PLAYER", "triggerEvent": "https://secret.example/?t=1"}}});
+        let pl = parse_placements(&json!({"adSlots": [slot]}), true);
+        assert_eq!(pl.without_video, ["adSlotRenderer slotType=SLOT_TYPE_IN_PLAYER triggerEvent=?"]);
     }
 
     #[test]
@@ -1103,11 +1309,126 @@ mod tests {
         assert_eq!(ad_break_verdict(r#"{"playerAds":[{"adPlacementRenderer":{"renderer":{"instreamVideoAdRenderer":{}}}}]}"#), BreakVerdict::Stop);
         assert_eq!(ad_break_verdict(r#"{"playerAds":[{"x":{"clientForecastingAdRenderer":{}}}]}"#), BreakVerdict::PlayOn);
         assert_eq!(ad_break_verdict("not json"), BreakVerdict::Stop);
+        assert_eq!(ad_break_verdict("[]"), BreakVerdict::Stop);
+        assert_eq!(ad_break_verdict(r#"{"adSlots":{}}"#), BreakVerdict::Stop);
+        // An ad beside `adThrottled` is not skipped.
+        assert_eq!(ad_break_verdict(r#"{"adThrottled":true,"adSlots":[{"adSlotRenderer":{}}]}"#), BreakVerdict::Stop);
     }
 
     #[test]
     fn ad_break_body_has_the_documented_fields() {
         let b = ad_break_body(&json!({"client": {}}), "vid", 1, 120_000, "N");
         assert_eq!((b["videoId"].as_str(), b["breakPositionMs"].as_str(), b["clientPlaybackNonce"].as_str()), (Some("vid"), Some("120000"), Some("N")));
+    }
+
+    /// Fragments of 5 s; notes the ones the engine side got.
+    struct Five(Mutex<Vec<usize>>);
+    impl SegmentProvider for Five {
+        fn service(&self) -> &'static str {
+            "test"
+        }
+        fn load(&self) -> anyhow::Result<(Vec<u8>, SegIndex)> {
+            let fragments = (0..20).map(|i| crate::seek_index::Fragment { start: i * 5, dur: 5, offset: 0, size: 1 }).collect();
+            Ok((Vec::new(), SegIndex { timescale: 1, fragments }))
+        }
+        fn begin(&self, _: Option<i64>) {}
+        fn position(&self, _: i64) {}
+        fn segment(&self, i: usize) -> anyhow::Result<Option<Arc<[u8]>>> {
+            self.0.lock().unwrap().push(i);
+            Ok(Some(Arc::from([0u8])))
+        }
+        fn close(&self) {}
+    }
+
+    type Asked = Arc<Mutex<Vec<(u32, u64)>>>;
+
+    fn gated(at_ms: &[u64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>) {
+        let (five, asked) = (Arc::new(Five(Mutex::default())), Asked::default());
+        let a = asked.clone();
+        let gate = Arc::new(MidrollGate::new(at_ms, Box::new(move |i, ms| {
+            a.lock().unwrap().push((i, ms));
+            verdict
+        })));
+        let t = gate.wrap(&Track { url: register_provider(five.clone()), sidx: None }).unwrap();
+        let p = provider_of(&t.url).unwrap();
+        let clock = Arc::new(AtomicI64::new(CLOCK_UNSET));
+        p.load().unwrap();
+        p.set_clock(clock.clone());
+        p.begin(None);
+        (five, p, t.url, asked, clock)
+    }
+
+    /// Fragment `i` in a thread of its own; it must still wait after 200 ms.
+    fn held(p: &Arc<dyn SegmentProvider>, i: usize) -> std::thread::JoinHandle<anyhow::Result<Option<Arc<[u8]>>>> {
+        let p = p.clone();
+        let h = std::thread::spawn(move || p.segment(i));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!h.is_finished(), "fragment {i} was not held");
+        h
+    }
+
+    #[test]
+    fn a_break_is_asked_once_near_its_fragment_and_not_again_after_a_seek_back() {
+        let (five, p, url, asked, clock) = gated(&[30_000], BreakVerdict::PlayOn);
+        for i in 0..6 {
+            assert!(p.segment(i).unwrap().is_some());
+        }
+        clock.store(27_000_000, Ordering::Relaxed);
+        let h = held(&p, 6);
+        assert!(asked.lock().unwrap().is_empty() && !five.0.lock().unwrap().contains(&6));
+        clock.store(28_100_000, Ordering::Relaxed);
+        assert!(h.join().unwrap().unwrap().is_some());
+        assert_eq!(*asked.lock().unwrap(), [(1, 30_000)]);
+        p.begin(Some(20_000_000));
+        for i in 4..9 {
+            assert!(p.segment(i).unwrap().is_some());
+        }
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        close_provider(&url);
+    }
+
+    /// The fragment 30 to 35 s holds a break at 32 s: it waits whole, and nothing after it passes.
+    #[test]
+    fn a_real_ad_stops_and_no_fragment_past_the_break_is_given() {
+        let (five, p, url, asked, clock) = gated(&[32_000], BreakVerdict::Stop);
+        assert!(p.segment(5).unwrap().is_some());
+        clock.store(29_000_000, Ordering::Relaxed);
+        for i in [6, 6] {
+            let e = p.segment(i).unwrap_err();
+            assert_eq!(e.downcast_ref::<Fatal>().unwrap().0, MIDROLL_MSG);
+        }
+        assert_eq!((five.0.lock().unwrap().clone(), asked.lock().unwrap().len()), (vec![5], 1));
+        close_provider(&url);
+    }
+
+    #[test]
+    fn a_seek_past_breaks_asks_for_each_and_a_seek_back_does_not_use_the_old_clock() {
+        let (_, p, url, asked, clock) = gated(&[30_000, 60_000, 90_000], BreakVerdict::PlayOn);
+        clock.store(1_000_000, Ordering::Relaxed);
+        p.begin(Some(71_000_000));
+        assert!(p.segment(14).unwrap().is_some());
+        assert_eq!(*asked.lock().unwrap(), [(1, 30_000), (2, 60_000)]);
+        // The clock still has the position before the seek: the break at 90 s is not due.
+        clock.store(89_000_000, Ordering::Relaxed);
+        p.begin(Some(20_000_000));
+        let h = held(&p, 18);
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        // A new job, or the end of the track, ends the wait.
+        p.begin(Some(20_000_000));
+        assert!(h.join().unwrap().unwrap().is_none());
+        let h = held(&p, 18);
+        close_provider(&url);
+        assert!(h.join().unwrap().unwrap().is_none());
+    }
+
+    #[test]
+    fn break_positions_are_sorted_by_kind() {
+        let item = |kind: &str, ms: &str| json!({"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": kind, "adTimeOffset": {"offsetStartMilliseconds": ms}}}, "renderer": {"adBreakServiceRenderer": {"getAdBreakUrl": "SECRET"}}}});
+        let p = json!({"adPlacements": [item("AD_PLACEMENT_KIND_START", "0"), item("AD_PLACEMENT_KIND_MILLISECONDS", "30000"), item("AD_PLACEMENT_KIND_END", "-1")]});
+        let pl = parse_placements(&p, true);
+        assert_eq!((pl.start, pl.midroll_ms.clone(), pl.end, pl.not_known.len()), (true, vec![30_000], true, 0));
+        // A break without a known place is not left out.
+        let p = json!({"adPlacements": [item("AD_PLACEMENT_KIND_NEW", "5"), item("AD_PLACEMENT_KIND_MILLISECONDS", "x"), {"newRenderer": {}}]});
+        assert_eq!(parse_placements(&p, true).not_known, ["break (AD_PLACEMENT_KIND_NEW)", "break (AD_PLACEMENT_KIND_MILLISECONDS)", "item (newRenderer)"]);
     }
 }

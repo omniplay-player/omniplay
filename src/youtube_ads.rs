@@ -178,11 +178,12 @@ fn plain_name(v: Option<&Value>) -> &str {
 /// id, and an id can look like a plain name.
 fn known_key(k: &str) -> &str {
     const ENDS: [&str; 5] = ["Renderer", "Endpoint", "Command", "ViewModel", "Metadata"];
-    const NAMES: [&str; 15] = [
+    const NAMES: [&str; 16] = [
         "videoId",
         "externalVideoId",
         "playerVars",
         "player_response",
+        "playerResponse",
         "content",
         "contents",
         "items",
@@ -267,7 +268,7 @@ const LIST: &str = "[i]";
 /// A key whose value the player can play. The third one, `instreamVideoAdRenderer`, is looked for
 /// before an item counts as one without a video.
 fn is_player_key(k: &str) -> bool {
-    k == "playerVars" || k == "player_response"
+    matches!(k, "playerVars" | "player_response" | "playerResponse")
 }
 
 /// The path (key names) of each key at any depth that names a video: a player key, or a video id
@@ -646,39 +647,28 @@ pub struct AdPlayer {
     progress_done: Vec<bool>,
     last_pos_ms: u64,
     cpn: String,
-    /// How many ads at the end of `ads` no list names ([`AdPlayer::add_unlisted`]).
-    unlisted: usize,
 }
 
 impl AdPlayer {
     /// `ads` empty: the phase is [`Phase::Content`].
     pub fn new(ads: Vec<Ad>, cpn: &str) -> AdPlayer {
         let phase = if ads.is_empty() { Phase::Content } else { Phase::Ad };
-        let mut p = AdPlayer { ads, idx: 0, phase, started: false, quartiles: 0, progress_done: Vec::new(), last_pos_ms: 0, cpn: cpn.to_string(), unlisted: 0 };
+        let mut p = AdPlayer { ads, idx: 0, phase, started: false, quartiles: 0, progress_done: Vec::new(), last_pos_ms: 0, cpn: cpn.to_string() };
         p.reset_ad();
         p
     }
 
-    /// One more ad after the others, that the server sends but no list names (decision 218). There is
-    /// no data about it: no skip time, so no button, and no `pings`. Call it before the first ad plays.
-    pub fn add_unlisted(&mut self, video_id: String, length_ms: Option<u64>) {
-        self.ads.push(Ad { video_id, length_ms, skip_ms: None, pings: Pings::default(), stream: None });
-        self.unlisted += 1;
-        self.phase = Phase::Ad;
-    }
-
     /// The ads of a new `player` response (decision 226): the same count; the ads that are over and
-    /// one that already started keep their data, and so do the unlisted ones. False: they do not fit, nothing changes.
+    /// one that already started keep their data. False: they do not fit, nothing changes.
     pub fn replace(&mut self, new: Vec<Ad>) -> bool {
         if self.phase != Phase::Ad {
             return true;
         }
-        let listed = self.ads.len() - self.unlisted;
-        let keep = (self.idx + usize::from(self.started)).min(listed);
-        if new.len() != listed || new.iter().zip(&self.ads).take(keep).any(|(n, o)| n.video_id != o.video_id) {
+        let keep = self.idx + usize::from(self.started);
+        if new.len() != self.ads.len() || new.iter().zip(&self.ads).take(keep).any(|(n, o)| n.video_id != o.video_id) {
             return false;
         }
-        self.ads.splice(keep..listed, new.into_iter().skip(keep));
+        self.ads.splice(keep.., new.into_iter().skip(keep));
         if !self.started {
             self.reset_ad();
         }
@@ -932,11 +922,6 @@ impl AdRun {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RunState> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// See [`AdPlayer::add_unlisted`].
-    pub fn add_unlisted(&self, video_id: String, length_ms: Option<u64>) {
-        self.lock().player.add_unlisted(video_id, length_ms);
     }
 
     /// True once the user skipped an ad of this break.
@@ -1734,31 +1719,6 @@ pub(crate) mod tests {
         assert_eq!(ids(&p), ["adEEEEEEEE5", "adFFFFFFFF6"]);
     }
 
-    /// Decision 218: an ad that no list names has no button and no pings, plays last, and stays when a
-    /// new `player` response replaces the listed ads.
-    #[test]
-    fn an_unlisted_ad_has_no_button_and_no_pings_and_stays_after_a_reload() {
-        let mut p = AdPlayer::new(two_ads(), "N");
-        p.add_unlisted("adUUUUUUUU9".into(), Some(8000));
-        assert_eq!(p.view().unwrap().m, 3);
-        assert!(p.replace(two_ads()) && !p.replace(two_ads()[..1].to_vec()));
-        p.on_position(0);
-        p.complete();
-        p.on_position(0);
-        p.complete();
-        assert_eq!(p.phase(), Phase::Ad);
-        assert!(p.on_position(0).is_empty() && p.replace(two_ads()));
-        assert!(p.on_position(7500).is_empty() && p.event(AdEvent::Pause).is_empty());
-        assert_eq!(p.view(), Some(AdView { n: 3, m: 3, remaining_s: Some(1), skip: SkipUi::None }));
-        assert!(!p.can_skip() && p.skip().is_none());
-        assert!(p.complete().is_empty());
-        assert_eq!(p.phase(), Phase::Content);
-        // Alone, and without a known length.
-        let mut p = AdPlayer::new(Vec::new(), "N");
-        p.add_unlisted("adUUUUUUUU9".into(), None);
-        assert_eq!(p.view(), Some(AdView { n: 1, m: 1, remaining_s: None, skip: SkipUi::None }));
-    }
-
     #[test]
     fn new_format_slot_and_broken_ad() {
         let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"fulfilledLayout": {"playerBytesAdLayoutRenderer": {"renderingContent": {"instreamVideoAdRenderer": renderer("adCCCCCCCC3", None, 8, "www.youtube.com")}}}}}});
@@ -2100,7 +2060,7 @@ pub(crate) mod tests {
         assert_eq!((pl.preroll.len(), pl.without_video.len()), (1, 0));
         // An ad that cannot be played stops.
         assert_eq!(ad(json!({})).unplayable, 1);
-        for key in ["playerVars", "player_response"] {
+        for key in ["playerVars", "player_response", "playerResponse"] {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"newVideoRenderer": {key: "x"}}}))]);
             assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
             assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.newVideoRenderer.{key})")), "{pl:?}");

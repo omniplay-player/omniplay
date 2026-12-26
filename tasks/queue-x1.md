@@ -28,10 +28,10 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 |---|---|---|---|---|---|---|
 | 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | ready（x1，win-lead 派，決定 235）：#754、#732 都已合併，從 origin/main 開工 | #876 | — |
 | 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | ready（x1，win-lead 派，決定 235）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔 | #877 | — |
-| 33 | DEF-WIN-LOGIN-10053 | swe | 登入流程的錯誤處理（lead 定） | pending（需 lead 定 Scope）：`login netflix` 沒登入就關視窗，印原始 OS 錯誤 10053（#792）；改成看得懂的訊息、結束碼不是 0 | — | lead 定 Scope |
-| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfdash.rs` 等（lead 定） | pending（需 lead）：#764 之後跳轉恢復 1.1～1.7 s 變 2.4～3.1 s（#625），保留規則要不要改由 lead 決定 | — | lead 決定 |
+| 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`（需要時加 `src/bin/omniplay/commands/login.rs`） | ready（x1，win-lead 派，lead `lead-x1-534-answer.md`）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用 | #942 | — |
+| 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
-| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235） | #744 | — |
+| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235）。lead：`--paste` 與登入後讀目錄未實測，要補，和第 10 列 #627 第 2 步、第 18 列 #672 同一次請使用者配合，win-lead 列清單在 #534 留言 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |
@@ -94,3 +94,4 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 2026-12-26 pm（lead `home-pause.md`，使用者要求）：home 暫停。第 31、32 列（原本可派）與第 29、27、12 列（等實機驗收）改暫停，不改派到 winni。恢復由 lead 通知。本機照常。
 2026-12-26 pm（lead 決定 235）：由 `tasks/queue-home.md` 併成本檔。第 31、32 列改 ready（x1）；第 29、27、12 列的實機驗收改在 x1。第 10、18 列照舊暫停，由 win-lead 判斷能不能在 x1 做。
 2026-12-26 pm（win-lead #534 交接）：新增第 33 列 DEF-WIN-LOGIN-10053、第 34 列 TD-WIN-SEEK-RECOVERY（都等 lead）。第 31 列 #876、第 32 列 #877 早已登錄。
+2026-12-26 pm（lead `lead-x1-534-answer.md`）：第 33 列開 #942（ready），第 34 列開 #943（等第 32 列 PASS）。第 29 列 #744 的 2 項補驗和 #627、#672 一起請使用者配合。

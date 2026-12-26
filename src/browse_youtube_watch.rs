@@ -29,7 +29,7 @@
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, name_link, picture, progress_bar, shown_cards, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, card_colors, length_text, name_link, picture, progress_bar, shade, shown_cards, stats_line, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::settings::MembersOnly;
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
@@ -604,7 +604,12 @@ impl Watch {
     /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (REQ-PLAY-075): the neighbor in
     /// the playlist; outside a playlist only the next one, the first related video.
     pub fn can_step(&self, next: bool) -> bool {
-        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.related_len() > 0)
+        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.next_related().is_some())
+    }
+
+    /// The first recommended video that everyone can play (REQ-YT-193 (b)).
+    fn next_related(&self) -> Option<&YtCard> {
+        self.data.as_ref()?.related.iter().find(|c| !c.members_only)
     }
 
     /// The page of that video, which asks to play it at once.
@@ -612,7 +617,7 @@ impl Watch {
         if self.list.is_some() || !next {
             return self.in_playlist(next);
         }
-        let card = self.data.as_ref()?.related.first()?.clone();
+        let card = self.next_related()?.clone();
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, None, None, self.positions.clone());
         w.play_now();
         Some(w)
@@ -1538,16 +1543,16 @@ impl Watch {
                         badge(&col.p, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&col.p, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&col.p, c, thumb, st::WATCH_REL_RADIUS);
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     let mut ty = thumb.top();
-                    ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), Color32::WHITE, tw, 2).max(20.0) + 3.0;
+                    ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), title, tw, 2).max(20.0) + 3.0;
                     if !c.channel.is_empty() {
-                        paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), st::TEXT_DIM, tw, 1);
+                        paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), dim, tw, 1);
                     }
                     let name = Pos2::new(tx, ty);
                     ty += 18.0;
-                    if let Some(t) = stats_text(c) {
-                        paint_font(&col.p, Pos2::new(tx, ty), &t, small.clone(), st::TEXT_DIM, tw, 1);
-                    }
+                    stats_line(&col.p, Pos2::new(tx, ty), c, small.clone(), dim, tw);
                     if col.press(Item::Related(i), 0, Rect::from_min_size(thumb.min, Vec2::new(w, pic.y))) {
                         col.p.rect_stroke(thumb, st::WATCH_REL_RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
                     }

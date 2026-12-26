@@ -81,6 +81,7 @@ use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::browse_accounts as acct;
 use crate::browse_settings as bset;
+use crate::youtube_play::MEMBERS_ONLY_MSG;
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
@@ -8206,6 +8207,13 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(msg, now);
         }
+        if req.id.service == ServiceId::YouTube && msg == MEMBERS_ONLY_MSG {
+            // Known only from the answer to the play: the overlay closes, the page says it (REQ-YT-194 (a)).
+            // The whole text is compared: an error with a prefix before MEMBERS_ONLY_MSG does not match.
+            self.over.via = "error";
+            self.model.notice = Some((msg, now));
+            return;
+        }
         let text = format!("無法播放：{msg}");
         if req.id.service == ServiceId::YouTube {
             // On the error screen of the play overlay; the browse view stays (REQ-YT-150).
@@ -8785,7 +8793,7 @@ impl App {
     /// Open the settings screen (from the profile menu, UX-MERGED-MODE).
     fn open_settings(&mut self) {
         if self.settings_ui.is_none() {
-            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services());
+            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services(), self.model.nav.yt.as_ref().map(|y| y.members_only()));
             // Windows only (REQ-XPL-037): the 檢查新版 row.
             sc.update_on = self.upd.active().then(|| self.upd.enabled());
             self.settings_ui = Some(sc);
@@ -8802,6 +8810,16 @@ impl App {
                 self.model.set_view_mode(m);
                 eprintln!("{}", bset::log_line(m, "switch"));
                 if let Err(w) = bset::save(&crate::settings::file(), m) {
+                    eprintln!("{w}");
+                }
+            }
+            Some(bset::Action::ChooseMembers(m)) => {
+                self.settings_ui = None;
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.set_members_only(m);
+                }
+                eprintln!("[ui] members-only={} source=switch", m.name());
+                if let Err(w) = bset::save_members(&crate::settings::file(), m) {
                     eprintln!("{w}");
                 }
             }
@@ -8898,7 +8916,7 @@ impl App {
 
     /// Keys of the settings screen.
     fn settings_input(&mut self) {
-        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
+        let keys = [(Key::ArrowUp, bset::Key::Up), (Key::ArrowDown, bset::Key::Down), (Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
         let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
         for k in hit {
             let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
@@ -9898,8 +9916,11 @@ impl App {
         y.reload_nudge();
     }
 
-    /// The log lines of the YouTube pages.
+    /// The log lines of the YouTube pages, and the notice of a members-only card (REQ-YT-193 (b)).
     fn yt_logs(&mut self, now: Instant) {
+        if self.model.nav.yt.as_mut().is_some_and(|y| y.take_blocked()) {
+            self.model.notice = Some((MEMBERS_ONLY_MSG.to_string(), now));
+        }
         let lines: Vec<String> = self.model.nav.yt.as_mut().map(|y| std::mem::take(&mut y.logs)).unwrap_or_default();
         for l in lines {
             self.say(now, l);
@@ -17167,6 +17188,43 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![TitleKey::new(ServiceId::YouTube, "vid-001")]);
         assert_eq!(app.over.failed.as_deref(), Some("無法播放：test opener"));
         assert!(app.model.notice.is_none());
+    }
+
+    /// REQ-YT-194 (a): the play finds out that the video is for members. The notice, without the
+    /// error screen of the overlay.
+    #[test]
+    fn youtube_members_only_at_the_start_is_a_notice() {
+        let mut app = yt_app();
+        app.flow.yt_opener = Some(Arc::new(|_: &TitleKey| Err(anyhow!("{}", crate::youtube_play::Error::MembersOnly))));
+        yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+        app.overlay_sync(Instant::now());
+        assert!(app.over.open);
+        poll_until_ended(&mut app);
+        assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
+        assert!(app.over.failed.is_none() && !app.overlay());
+        app.overlay_sync(Instant::now());
+        assert!(!app.over.open);
+    }
+
+    /// REQ-YT-193 (b), REQ-YT-191 (3): the notice of a members-only card, with no play; the
+    /// settings screen opens on the choice in use.
+    #[test]
+    fn youtube_members_only_card_and_setting() {
+        use crate::browse_youtube::Sec;
+        use crate::settings::MembersOnly;
+        let mut app = yt_app();
+        let y = app.model.nav.yt.as_mut().unwrap();
+        y.leave();
+        y.enter();
+        y.poll();
+        y.set_members_only(MembersOnly::Dim);
+        let i = y.cards_of(&Sec::Home).iter().position(|c| c.members_only).expect("a members-only card");
+        y.activate(i);
+        app.yt_poll(Instant::now());
+        assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
+        assert!(matches!(app.mode, Mode::Browse) && !app.overlay());
+        app.open_settings();
+        assert_eq!(app.settings_ui.unwrap().members.unwrap().current, MembersOnly::Dim);
     }
 
     /// REQ-PLAY-078: `/` opens the YouTube search from the top bar too, as on the home.

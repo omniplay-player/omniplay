@@ -48,7 +48,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Apple TV（CDP 9339，已登入，無頭，`--mute-audio`） | qa（APPLETV-OBS2） | 照 `wt/lead-build/appletv-plan.md` 的 OBS2。租約用 `nflease.py --service appletv`。只播 1 部正片開頭 60 s，不截圖、不讀 cookie | 今天 24:00，或觀察完通知 lead 歸還 |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

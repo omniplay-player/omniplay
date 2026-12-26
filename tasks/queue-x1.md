@@ -26,9 +26,9 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | ready（x1，win-lead 派，決定 235）：#754、#732 都已合併，從 origin/main 開工 | #876 | — |
-| 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | ready（x1，win-lead 派，決定 235）：#764 已合併，從 origin/main 開工。先查根因。和第 31 列改不同的檔 | #877 | — |
-| 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`（需要時加 `src/bin/omniplay/commands/login.rs`） | ready（x1，win-lead 派，lead `lead-x1-534-answer.md`）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用 | #942 | — |
+| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | In Progress（x1 swe-454，win-lead 派，決定 235）：x1 commit e14abdb6 已完成，coordinator 代開 PR | #876 | — |
+| 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | In Progress（x1 swe-455，win-lead 派，決定 235）：從 origin/main 開工，先查根因。第 34 列同檔，排在後面 | #877 | — |
+| 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`（需要時加 `src/bin/omniplay/commands/login.rs`） | In Progress（x1 swe-456，win-lead 派）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用 | #942 | — |
 | 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235）。lead：`--paste` 與登入後讀目錄未實測，要補，和第 10 列 #627 第 2 步、第 18 列 #672 同一次請使用者配合，win-lead 列清單在 #534 留言 | #744 | — |
@@ -95,3 +95,4 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 2026-12-26 pm（lead 決定 235）：由 `tasks/queue-home.md` 併成本檔。第 31、32 列改 ready（x1）；第 29、27、12 列的實機驗收改在 x1。第 10、18 列照舊暫停，由 win-lead 判斷能不能在 x1 做。
 2026-12-26 pm（win-lead #534 交接）：新增第 33 列 DEF-WIN-LOGIN-10053、第 34 列 TD-WIN-SEEK-RECOVERY（都等 lead）。第 31 列 #876、第 32 列 #877 早已登錄。
 2026-12-26 pm（lead `lead-x1-534-answer.md`）：第 33 列開 #942（ready），第 34 列開 #943（等第 32 列 PASS）。第 29 列 #744 的 2 項補驗和 #627、#672 一起請使用者配合。
+2026-12-26 pm（coordinator 轉 win-lead）：第 31～33 列改 In Progress（x1 swe-454～456）。

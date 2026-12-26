@@ -220,7 +220,7 @@ gpu drivers=radeon reason=boot-vga-0x1002 vulkan=true
 
 `omniplay play` 與 `omniplay browse` 用帳號的 cookie 連到服務。第一次使用前，先執行 `omniplay login netflix` 存入 cookie。
 
-`omniplay login <服務>` 的服務有 `netflix`、`disney` 與 `youtube`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
+`omniplay login <服務>` 的服務有 `netflix`、`disney`、`youtube` 與 `appletv`。沒有給服務，或服務名稱不正確時，程式在 stderr 列出可用的服務，結束碼是 2。
 
 `omniplay login netflix` 開專用的瀏覽器視窗。使用者在視窗裡登入，程式自己取得並存下登入結果。程式不問帳號密碼。
 
@@ -411,6 +411,48 @@ omniplay login youtube --paste    貼上瀏覽器的 Cookie 標頭（輸入不�
 - cookie 的值不可截圖，也不可貼到終端機以外的地方。
 
 登出：`omniplay logout youtube` 刪除 cookie 檔。沒有檔案時也正常結束，結束碼是 0。
+
+### 2.3 Apple TV
+
+`omniplay login appletv` 用專用瀏覽器登入 Apple TV（REQ-ATV-001）。程式不問帳號、密碼與驗證碼。沒有貼上的方式。
+
+```
+omniplay login appletv            專用瀏覽器登入
+omniplay login appletv --check    檢查登入，不開視窗
+```
+
+登入步驟：
+
+1. 執行 `omniplay login appletv`。程式開 1 個專用瀏覽器視窗，載入 `https://tv.apple.com/`。
+2. 在視窗內按網頁的登入按鈕。
+3. 輸入帳號、密碼與驗證碼。
+4. 等視窗自動關閉。程式在 stderr 印 `[appletv] login ok names=<數量>`，結束碼是 0。
+
+結果：
+
+- 登入資料在 `~/.config/omniplay/appletv/cookies.json`。目錄權限是 700，檔案權限是 600。
+- 程式只保存播放與目錄需要的 9 個 cookie，丟掉其他 cookie。
+- 專用瀏覽器的設定檔在 `~/.config/omniplay/appletv/browser/`。下次登入沿用這個設定檔。
+- 有設 `XDG_CONFIG_HOME` 時，2 個位置都改到 `$XDG_CONFIG_HOME/omniplay/appletv/`。
+
+檢查登入：執行 `omniplay login appletv --check`。登入有效時，程式在 stdout 印 1 行，結束碼是 0：
+
+```
+[appletv] login ok names=9 region=tw web token ok=1
+```
+
+`region` 是帳號的地區。登入失效時，程式先在背景更新 1 次登入，最多 30 s。
+
+下列訊息的結束碼都是 1：
+
+| 訊息 | 處理 |
+|---|---|
+| `找不到瀏覽器` | 安裝 Chrome 或 Chromium，再執行 1 次。 |
+| `5 分鐘內沒有登入，瀏覽器已關閉。` | 再執行 `omniplay login appletv`。 |
+| `[appletv] not logged in` | 執行 `omniplay login appletv`。 |
+| `Apple TV 登入已失效，請執行 omniplay login appletv` | 執行 `omniplay login appletv`。終端機提示設定檔的登入已失效時，先在視窗內登出，再登入。 |
+| `無法取得服務網頁的 token` | 檢查網路，再執行 1 次。 |
+| `讀不到帳號的地區` | 檢查網路與帳號的訂閱，再執行 1 次。 |
 
 ## 3. 播放
 

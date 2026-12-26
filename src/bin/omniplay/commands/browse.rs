@@ -1156,6 +1156,7 @@ mod tests {
 
     /// The opener: one connect (login page, SDK configuration), then the playback requests and
     /// the fixture playlists. The second playback reuses the account (no second connect).
+    #[cfg_attr(windows, ignore = "Windows 版不支援 Disney+")]
     #[test]
     fn disney_opener_opens() {
         let net = FakeNet::new();
@@ -1182,6 +1183,7 @@ mod tests {
     /// UX-TRAILER-DSN: the trailer opener and the title opener share one account (one connect).
     /// The trailer: ad plan, then `mediaPayload` (no `getPage`, no `getDeeplink`); the encrypted
     /// source named `trailer`, the playback screen of a trailer. An ad plan: its message.
+    #[cfg_attr(windows, ignore = "Windows 版不支援 Disney+")]
     #[test]
     fn disney_trailer_shares_the_account() {
         let net = FakeNet::new();
@@ -1210,6 +1212,7 @@ mod tests {
     }
 
     /// The 4 errors of lead decision 5: the `disney_play` message, no service name, no token.
+    #[cfg_attr(windows, ignore = "Windows 版不支援 Disney+")]
     #[test]
     fn disney_opener_errors() {
         let quota = ("/playback/ctr-regular", 403, fixture!("play_error_quota.json"));
@@ -1248,6 +1251,7 @@ mod tests {
     }
 
     /// A failed connect: the general message; the next playback connects again.
+    #[cfg_attr(windows, ignore = "Windows 版不支援 Disney+")]
     #[test]
     fn disney_opener_connect_failure() {
         let net = FakeNet::new();

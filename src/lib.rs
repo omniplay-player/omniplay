@@ -88,6 +88,7 @@ pub mod ui;
 pub mod update;
 pub mod userenv;
 pub mod video_out;
+pub mod web_ua;
 pub mod window_state;
 pub mod youtube_ads;
 pub mod youtube_bg;

@@ -2,13 +2,14 @@
 //!
 //! The `player` response lists the tracks in `captions.playerCaptionsTracklistRenderer
 //! .captionTracks[]`. The menu gets one entry per track. A track is downloaded only when the
-//! user picks it (`ui::SubSrc::Text`): `baseUrl` with `fmt=vtt` and `pot=<PO token>`, sent with
-//! the same `Http` and cookies as the `player` request. The answer is WebVTT for `subs::parse`.
+//! user picks it (`ui::SubSrc::Text`): `baseUrl` with `fmt=vtt`, `pot=<PO token>`, `potc=1` and
+//! `c=WEB`, sent with the same `Http` and cookies as the `player` request. The answer is WebVTT
+//! for `subs::parse`. Without `c` YouTube answers HTTP 200 with an empty body.
 //! Without a PO token, or without tracks, the list is empty and no request is sent. A failed
 //! download only fails that track. Nothing goes to the log but the language code and the
 //! result: no URL, token or cookie. No translation (`tlang`).
 use crate::ui::{SubSource, SubSrc, SubText};
-use crate::youtube_play::{Client, Http};
+use crate::youtube_play::{Client, Http, WEB_CLIENT_NAME};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -65,18 +66,30 @@ pub fn label(t: &Track) -> String {
     if t.asr { format!("{}（自動產生）", t.name) } else { t.name.clone() }
 }
 
-/// `baseUrl` with `fmt=vtt` and `pot=<token>`; an old `fmt`, `pot` or `tlang` is dropped.
+/// `baseUrl` with `fmt=vtt`, `pot=<token>`, `potc=1` and `c=WEB`, as the web player sends them.
+/// An old value of these, and `tlang`, is dropped.
 pub fn subtitle_url(base: &str, po_token: &str) -> Option<String> {
     let mut u = url::Url::parse(base).ok()?;
-    let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| !matches!(k.as_ref(), "fmt" | "pot" | "tlang")).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-    u.query_pairs_mut().clear().extend_pairs(keep).append_pair("fmt", "vtt").append_pair("pot", po_token);
+    let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| !matches!(k.as_ref(), "fmt" | "pot" | "potc" | "c" | "tlang")).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    u.query_pairs_mut()
+        .clear()
+        .extend_pairs(keep)
+        .append_pair("fmt", "vtt")
+        .append_pair("pot", po_token)
+        .append_pair("potc", "1")
+        .append_pair("c", WEB_CLIENT_NAME);
     Some(u.into())
 }
 
-/// The download of one track: the WebVTT text.
+/// The download of one track: the WebVTT text. An empty body is an error of its own; `Http`
+/// returns only the body of a 2xx answer, so the exact status and content type are not known here.
 fn fetch(http: &dyn Http, client: &Client, t: &Track, po_token: &str) -> Result<String, String> {
     let url = subtitle_url(&t.base_url, po_token).ok_or("bad caption url")?;
-    http.request("GET", &url, &client.page_headers(&url), None).map_err(|e| e.to_string())
+    let text = http.request("GET", &url, &client.page_headers(&url), None).map_err(|e| e.to_string())?;
+    if text.is_empty() {
+        return Err("空的回應（HTTP 2xx，0 bytes）".into());
+    }
+    Ok(text)
 }
 
 /// The `ui::Config::subs_later` of YouTube. Empty list when there is no PO token or no track.
@@ -136,6 +149,11 @@ mod tests {
         Captions { tracks: parse_tracks(&resp()), po_token: po.into(), client: Client::new("UA", &[], &ctx).unwrap() }
     }
 
+    /// The values of the query parameter `key` in `url`.
+    fn values(url: &str, key: &str) -> Vec<String> {
+        url::Url::parse(url).unwrap().query_pairs().filter(|(k, _)| k == key).map(|(_, v)| v.into_owned()).collect()
+    }
+
     fn get(s: &SubSource) -> Result<String, String> {
         match &s.src {
             SubSrc::Text(t) => t.get(),
@@ -171,5 +189,35 @@ mod tests {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: true });
         let list = subs_later(Some(captions("TOK")), http)();
         assert!(get(&list[0]).is_err());
+    }
+
+    #[test]
+    fn url_has_client_and_potc_once() {
+        let u = subtitle_url("https://www.youtube.com/api/timedtext?v=x&lang=en", "TOK").unwrap();
+        for (k, v) in [("c", "WEB"), ("potc", "1"), ("pot", "TOK"), ("fmt", "vtt"), ("v", "x"), ("lang", "en")] {
+            assert_eq!(values(&u, k), [v], "{k}");
+        }
+    }
+
+    #[test]
+    fn url_replaces_old_client_and_potc() {
+        let u = subtitle_url("https://www.youtube.com/api/timedtext?c=X&v=x&potc=0&caps=asr", "TOK").unwrap();
+        assert_eq!(values(&u, "c"), ["WEB"]);
+        assert_eq!(values(&u, "potc"), ["1"]);
+        assert_eq!(values(&u, "caps"), ["asr"]);
+    }
+
+    #[test]
+    fn empty_answer_has_its_own_error() {
+        struct Empty;
+        impl Http for Empty {
+            fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, Error> {
+                Ok(String::new())
+            }
+        }
+        let list = subs_later(Some(captions("TOK")), Arc::new(Empty))();
+        let e = get(&list[0]).unwrap_err();
+        assert!(e.starts_with("空的回應"), "{e}");
+        assert!(!e.contains("WEBVTT") && !e.contains("TOK") && !e.contains("http"), "{e}");
     }
 }

@@ -1051,23 +1051,30 @@ fn description_of(root: &Value) -> Option<String> {
     all(root, "attributedDescriptionBodyText").into_iter().find_map(|b| b.get("content").and_then(Value::as_str)).map(str::to_string)
 }
 
-/// Chapters: the engagement panel list first, the player bar markers second. [不確定]
+/// Chapters: the chapter panel first, the player bar markers last. An answer can have the same
+/// items again as cards in the description panel (DEF-YT-WATCH-CLIP), so only the first
+/// `macroMarkersListRenderer` with items counts; without one, a repeated item counts once.
 fn chapters_of(root: &Value) -> Res<Vec<Chapter>> {
     let bad = || protocol("chapters");
-    let mut items = all(root, "macroMarkersListItemRenderer");
+    const ITEM: &str = "macroMarkersListItemRenderer";
+    let panel = all(root, "macroMarkersListRenderer").into_iter().map(|l| all(l, ITEM)).find(|l| !l.is_empty());
+    let one_list = panel.is_some();
+    let items = panel.unwrap_or_else(|| all(root, ITEM));
     if !items.is_empty() {
-        return items
-            .drain(..)
-            .map(|i| {
-                let title = i.get("title").and_then(text).ok_or_else(bad)?;
-                let start = i
-                    .get("onTap")
-                    .and_then(|t| t.get("watchEndpoint")?.get("startTimeSeconds")?.as_u64())
-                    .or_else(|| i.get("timeDescription").and_then(text).and_then(|t| clock(&t)))
-                    .ok_or_else(bad)?;
-                Ok(Chapter { title, start_secs: start })
-            })
-            .collect();
+        let mut out: Vec<Chapter> = Vec::new();
+        for i in items {
+            let title = i.get("title").and_then(text).ok_or_else(bad)?;
+            let start_secs = i
+                .get("onTap")
+                .and_then(|t| t.get("watchEndpoint")?.get("startTimeSeconds")?.as_u64())
+                .or_else(|| i.get("timeDescription").and_then(text).and_then(|t| clock(&t)))
+                .ok_or_else(bad)?;
+            let c = Chapter { title, start_secs };
+            if one_list || !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        return Ok(out);
     }
     all(root, "chapterRenderer")
         .into_iter()
@@ -2184,6 +2191,25 @@ mod tests {
         assert_eq!(s.len(), 1, "no comment request on watch");
         assert_eq!(s[0].path, "/youtubei/v1/next");
         assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] watch chapters=3 related=2 comments=有"));
+    }
+
+    /// DEF-YT-WATCH-CLIP: the chapter panel and the description panel have the same 7 items.
+    #[test]
+    fn chapters_in_two_panels_are_listed_once() {
+        let items: Vec<Value> = (0..7u64)
+            .map(|i| json!({"macroMarkersListItemRenderer": {"title": {"simpleText": format!("part {i}")}, "timeDescription": {"simpleText": "0:00"}, "onTap": {"watchEndpoint": {"startTimeSeconds": i * 60}}}}))
+            .collect();
+        let panel = |c: Value| json!({"engagementPanelSectionListRenderer": {"content": c}});
+        let chapters = panel(json!({"macroMarkersListRenderer": {"contents": items.clone()}}));
+        let description = panel(json!({"structuredDescriptionContentRenderer": {"items": [{"horizontalCardListRenderer": {"cards": items.clone()}}]}}));
+        let want: Vec<Chapter> = (0..7u64).map(|i| Chapter { title: format!("part {i}"), start_secs: i * 60 }).collect();
+        // Either order of the panels.
+        assert_eq!(chapters_of(&json!({"engagementPanels": [chapters.clone(), description.clone()]})).unwrap(), want);
+        assert_eq!(chapters_of(&json!({"engagementPanels": [description.clone(), chapters]})).unwrap(), want);
+        // No chapter panel: the repeated cards count once.
+        assert_eq!(chapters_of(&json!({"engagementPanels": [description.clone(), description]})).unwrap(), want);
+        // The current chapter at 0 s is the first one: only one item starts there.
+        assert_eq!(want.iter().rposition(|c| c.start_secs == 0), Some(0));
     }
 
     #[cfg(unix)]

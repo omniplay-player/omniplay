@@ -64,7 +64,7 @@ pub const DEFAULT_MAX_HEIGHT: u32 = 1080;
 /// The web client's numeric name for the `X-Youtube-Client-Name` header.
 const WEB_CLIENT_ID: &str = "1";
 /// Reported to the web client rule: the only `clientName` accepted in the helper's context.
-const WEB_CLIENT_NAME: &str = "WEB";
+pub(crate) const WEB_CLIENT_NAME: &str = "WEB";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -94,6 +94,8 @@ pub enum Error {
     Cache(String),
     /// The media connection could not start.
     Media(String),
+    /// The video is at a mid-roll break whose ads cannot be played (decision 242).
+    Midroll,
 }
 
 impl fmt::Display for Error {
@@ -112,6 +114,7 @@ impl fmt::Display for Error {
             Error::NoFormat => f.write_str(NO_FORMAT_MSG),
             Error::Cache(e) => write!(f, "無法寫入快取：{e}"),
             Error::Media(e) => write!(f, "無法開始播放：{e}"),
+            Error::Midroll => f.write_str(crate::youtube_ads::MIDROLL_MSG),
         }
     }
 }
@@ -540,6 +543,9 @@ fn playable_ads(pl: crate::youtube_ads::Placements, real: bool, log: fn(&str)) -
 }
 
 fn log_not_listed(pl: &crate::youtube_ads::Placements, log: fn(&str)) {
+    for names in &pl.beside_ad {
+        log(&format!("ad item has unknown renderers beside the ad: {names}"));
+    }
     for (i, names) in pl.without_video.iter().enumerate() {
         log(&format!("ad{} not listed: the item has no video id ({names})", pl.preroll.len() + i + 1));
     }
@@ -933,7 +939,13 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let ads_from_break = !info.breaks.start.is_empty() && info.ads.is_empty();
     if ads_from_break {
         let breaks = AdBreaks { client: client.clone(), cpn: cpn.clone(), sts, log };
+        // One request for each position (REQ-FML-034).
+        let mut asked = std::collections::BTreeSet::new();
         for b in &info.breaks.start {
+            if !asked.insert(b.pos_ms) {
+                log(&format!("{} not asked for: the same position as the one before", ad_break_at(b)));
+                continue;
+            }
             info.ads.extend(breaks.before_video(cfg.http, b, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT))?);
         }
     }
@@ -1383,8 +1395,14 @@ impl Midrolls {
     }
 
     /// The video is at a break with ads: its [`Midroll`], once. `paused`: the state of the player.
+    /// At a break that stops the play the [`Midroll`] has no stages, and [`Midrolls::resume`] gives
+    /// the error: the engine of the video ends now and no other one starts (decision 242).
     pub fn due(&self, paused: bool) -> Option<Midroll> {
         let (pos_ms, resume_us) = self.gate.reached(paused)?;
+        if self.gate.stops_at(pos_ms) {
+            (self.log)(&format!("midroll pos={pos_ms}: the play stops, its ads cannot be played"));
+            return Some(Midroll { pos_ms, resume_us, stages: Vec::new(), run: ad_run(Vec::new(), &self.http, &self.client, self.log) });
+        }
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
         let i = ready.iter().position(|m| m.pos_ms == pos_ms)?;
         (self.log)(&format!("midroll pos={pos_ms}: the video stops, ads={}", ready[i].stages.len()));
@@ -1392,8 +1410,11 @@ impl Midrolls {
     }
 
     /// The video after the ads of the break at `pos_ms`: the same streams, from `resume_us` on. The
-    /// break is done; the video passes it from now on.
+    /// break is done; the video passes it from now on. [`Error::Midroll`]: the play stops at it.
     pub fn resume(&self, pos_ms: i64, resume_us: i64) -> Result<Source, Error> {
+        if self.gate.stops_at(pos_ms) {
+            return Err(Error::Midroll);
+        }
         self.gate.played(pos_ms);
         let wrap = |t| self.gate.wrap_from(t, Some(resume_us)).ok_or_else(|| Error::Media("no provider for a track".into()));
         (self.log)(&format!("midroll pos={pos_ms}: the video goes on at {} ms", resume_us / 1000));
@@ -2161,6 +2182,58 @@ mod tests {
             no_secret_in_log();
             let _ = std::fs::remove_dir_all(&e.dir);
         }
+    }
+
+    /// Decision 242: the engine has the fragments up to 40 s when a new `player` response adds a break
+    /// at 30 s that stops. The play stops at 30 s with `MIDROLL_MSG`, and nothing starts the video again.
+    #[test]
+    fn a_break_added_after_its_fragments_were_given_stops_the_play() {
+        let (url, _) = crate::youtube_media::tests::serve(sabr_40_s());
+        let e = env("midlate");
+        let mut v: Value = serde_json::from_str(&breaks_player(&url)).unwrap();
+        v["adPlacements"] = json!([]);
+        let fake = Fake::new(&v.to_string());
+        fake.ad_breaks.lock().unwrap().push_back(Some(r#"{"adSlots":[{"adSlotRenderer":{}}]}"#.into()));
+        let http = Arc::new(fake);
+        let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+        let m = opened.midrolls.clone().unwrap();
+        m.enable();
+        let (tracks, clock) = start_tracks(&opened.source);
+        for n in 0..20usize {
+            clock.store((n as i64 * 2_000_000).min(28_000_000), Ordering::Relaxed);
+            assert!(tracks.iter().all(|t| t.segment(n).unwrap().is_some()));
+        }
+        // As `Reload::run` does.
+        let new = placement("MILLISECONDS", "30000", "adBreakServiceRenderer");
+        let new = crate::youtube_ads::parse_placements(&json!({"adPlacements": [new]}), Some(1080)).breaks.mid;
+        assert_eq!(m.gate.add(&new), 1);
+        wait_for("the answer", || m.gate.stops_at(30_000));
+        clock.store(29_958_000, Ordering::Relaxed);
+        assert!(m.due(false).is_none(), "one frame before the break");
+        clock.store(30_000_000, Ordering::Relaxed);
+        let due = m.due(false).expect("the play stops");
+        assert_eq!((due.pos_ms, due.stages.len()), (30_000, 0));
+        let err = m.resume(due.pos_ms, due.resume_us).err().unwrap();
+        assert_eq!(err.to_string(), crate::youtube_ads::MIDROLL_MSG);
+        assert_eq!(ad_break_requests(&http).len(), 1);
+        opened.media.close_all();
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// REQ-FML-034, decision 240: 2 breaks before the video at the same position are asked for once.
+    #[test]
+    fn two_start_breaks_at_one_position_are_asked_for_once() {
+        let e = env("startonce");
+        let mut v: Value = serde_json::from_str(&start_break_player("http://127.0.0.1:9/sabr")).unwrap();
+        let first = v["adPlacements"][0].clone();
+        v["adPlacements"].as_array_mut().unwrap().insert(1, first);
+        let http = Fake::new(&v.to_string());
+        let p = prepare(&ad_cfg(&e, &http), ID).unwrap();
+        assert_eq!((p.breaks.start.len(), p.ads.len()), (2, 0));
+        assert_eq!(ad_break_requests(&http), [(0, "0".to_string(), true)]);
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
     }
 
     /// REQ-FML-033 (c): beside an ad that can be played, only the controls of an ad

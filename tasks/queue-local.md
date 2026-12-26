@@ -10,7 +10,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 187 | TD-ADS-BREAK-KEYS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | Done（cb3ccfb5，PR #935）：驗收 1、2 由 CI 與審查確認；決定 222 檢查 PASS（登入 shown=1155、未登入 shown=1158，結束碼 0） | #934 | 第 186 列合併（合併前） |
 | 188 | Y-ADS-OBS11 | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-ADS-OBS11.md`）：網頁不為片頭送 `ad_break`，7 個都是 `breakIndex=1` 的片中位置。內文沒有 `videoId`，有 `params`（等於 `getAdBreakUrl` 的 token）。等 lead 寫 #932 Redo 的第 1 件 | #932 | — |
 | 189 | Y-ADS-AD-FORMAT | swe | `src/youtube_ads.rs`（`parse_stream`）、`src/youtube_play.rs`、`src/youtube_media.rs` | Done（d94d6eb6，PR #937，`docs/qa/Y-ADS-AD-FORMAT.md`）。#932 驗收 3 的 VP9 278 部分已解決；HTTP 500 部分看第 190 列 | #936 | 第 187 列合併（合併前） |
-| 190 | Y-ADS-BREAK-PARAMS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | Merged（9972c0d6，PR #940）。等 qa 驗收，和第 186 列 #932 的 Redo 驗收一起做；通過後 pm 決定第 86 列 #869 的 hold | #938 | 第 189 列合併（合併前） |
+| 190 | Y-ADS-BREAK-PARAMS | swe | `src/youtube_ads.rs`、`src/youtube_play.rs` | Done（9972c0d6，PR #940，`docs/qa/Y-ADS-BREAK-PARAMS.md`）。第 186 列 #932 驗收 3 重驗進行中，結果出來後 pm 決定第 86 列 #869 的 hold | #938 | 第 189 列合併（合併前） |
 | 191 | TD-PATROL-X1 | py（工具） | `tools/patrol.py`、`tools/test_patrol.py` | Merged（615e07d4，PR #941）。coordinator 確認看門狗讀到 queue-x1 後 pm 判 Done | #939 | — |
 | 192 | TD-NFLEASE-X1 | py（工具） | `tools/nflease.py`、`tools/test_nflease.py`、`handoff/NETFLIX-SESSION.md` | 進行中（swe-457，py，基底 origin/main，lead 審查重點已交 platform，決定 236）：遠端機器改成清單（home、x1），票上記機器，1 次只有 1 張票，`paused-<machine>` 時拒絕。不播 Netflix | #945 | — |
 | 193 | DOC-USAGE-WIN-LOGIN | py（文件） | `docs/usage.md` | 進行中（swe-458，py，基底 origin/main，決定 237）：Windows 指令表的 `login netflix` 列改成專用瀏覽器視窗的說明，不寫 cookie 的取得方式與 `--paste` | #946 | — |

@@ -59,3 +59,17 @@
 ## 6. 假資料
 
 `tests/fixtures/browse/gen-youtube.py` 在首頁、搜尋、頻道頁（`channel-videos0`）與觀看頁的推薦清單（`watch-default`）各放 1 張會員專屬卡片，id 是 `vid-m01` 到 `vid-m04`。設定是「隱藏」時，這些卡片不顯示。
+
+## 7. 截圖
+
+用假資料與 debug build，視窗 1280 x 720。檔案在 `docs/design/UX-MEMBERS-DIM/`。
+
+| 檔案 | 內容 |
+|---|---|
+| `home-notice.png` | 首頁：一般卡片與變暗的卡片並列，按 `Enter` 後的提示 |
+| `search.png` | 搜尋：標示自己 1 行 |
+| `channel.png` | 頻道頁 |
+| `watch-notice.png` | 觀看頁的推薦清單，點卡片後的提示 |
+| `settings.png` | 設定畫面的「會員專屬影片」 |
+
+假資料模式讀的設定檔是 `$XDG_CONFIG_HOME/omniplay/fake/settings.json`，不是 `$XDG_CONFIG_HOME/omniplay/settings.json`。

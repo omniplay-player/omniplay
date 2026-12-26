@@ -140,6 +140,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | w1A:p1F1 | design-524 | UX-MEMBERS-DIM | #1081 | — | design cargo 一般 UX，基底 origin/main（含 7fede2ec），browse.rs 等 PR #1080，開工中 | d95673e0-b145-48f6-a09e-b7247aa05834 |
 | 本機 | w1A:p1F2 | swe-525 | Y-MEMBERS-SHELF | #1083 | — | cargo 低優先一般，只改 youtube_catalog.rs，基底 origin/main，開工中 | 532681bf-7623-49ad-9f2b-9e084a1c24a1 |
+| 本機 | w1A:p1F3 | swe-526 | DOC-BUILD-OUT-VARTMP | #1084 | — | py，只改 docs/workflow/issues.md（決定 264），基底 origin/main，開工中 | 26d267ea-eb7e-404f-9638-49eac4a4ea35 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-27 03:55 watchdog 失敗：pane 名稱掉了且 cwd 不在專案 clone。04:1x 已在 C:\Users\HOME\Projects\omniplay 用 --resume 38339262 重開並命名 win-lead，patrol 恢復 OK | — |

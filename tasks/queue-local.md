@@ -59,7 +59,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 236 | Y-HOME-STYLE-MOCK | designer（只有文件） | `docs/design/Y-HOME-STYLE-MOCK.html` | Done（PR #1022，0601f58a，只有文件：示意稿與使用者確認紀錄，第 3 版「左圖右文」、畫頭像）。實作是第 242 列 #1023 | #1012 | — |
 | 237 | Y-HOME-LOOK-QA | qa | —（實測，文件） | Done（qa `docs/qa/Y-HOME-LOOK-QA.md`，eca866e8）：3 點都不是缺陷，不交 triage。(1) 灰色方塊是左側導覽「首頁」的底色，照 `docs/design/Y-UI.md` 第 3.1 節。(2) 標籤列下緣硬切有重現，但設計沒有規定樣式，已交 designer-492 在第 236 列的示意稿處理。(3)「節目」沒有重現，是截圖範圍造成的 | — | — |
 | 238 | TD-OVERLAY-MENU-CLOSE | design | `src/ui.rs`、`docs/design/Y-OVERLAY-PLAY.md`（「／」的寫法） | Done（PR #1017，8b7baeb8，0.25.0；qa `docs/qa/TD-OVERLAY-MENU-CLOSE.md`：決定 222 與第 1、2 項通過） | #1015 | — |
-| 239 | TD-MENU-OUTSIDE-CLICK | design | `src/context_menu.rs` | Merged（PR #1020，ed0ba06d，0.25.0）：等 qa（REQ-UX-073：右鍵選單開著時外面左右鍵都只關選單；標題列按鈕照 REQ-YT-152 (i)）。PASS 判 Done，FAIL 判 Redo | #1018 | — |
+| 239 | TD-MENU-OUTSIDE-CLICK | design | `src/context_menu.rs` | Done（PR #1020，ed0ba06d，0.25.0；qa `docs/qa/TD-MENU-OUTSIDE-CLICK.md`：決定 222 與選單外按下通過） | #1018 | — |
 | 240 | DEF-YT-CHANNEL-TABS | swe | `src/browse_youtube.rs` | 進行中（swe-498，基底 origin/Y-CHANNEL，PR 加 `merge:hold` 到 #1019 合併，swe，cargo，中優先，lead `lead-1019-obs.md`）：PR #1019 審查的 2 項建議。(1) 切分頁時給 `s.rev` 新的值，舊回應丟掉，同 1 批只出現 1 次。(2) 1 頁全被濾掉但有下一頁時自動載入，最多連續 3 頁，log `youtube channel tab=<videos\。2026-12-27 #1019 合併（57e1a5ca），PR 的 `merge:hold` 可以拿掉。REQ-YT-172 改成第 1 頁之後最多再載入 3 頁，共 4 個請求（lead `lead-1025-req.md`） |playlists> autoload page=<n>`。sa 補 REQ-YT-172。基底：#1019 合併後的 origin/main，或從 `origin/Y-CHANNEL` 開工（#1019 已 PASS，決定 186，`merge:hold`） | — | 第 234 列 #1019 PASS（已達成） |
 | 241 | Y-HOME-AVATAR-OBS | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-HOME-AVATAR-OBS.md`）：路徑和 lead 推測的相同（`metadata.lockupMetadataViewModel.image.decoratedAvatarViewModel.avatar.avatarViewModel.image.sources[].url`）。影片卡片 36/36 有頭像（68x68，1 筆 source），播放清單與廣告的卡片沒有。已轉 sa 寫 REQ | — | — |
 | 242 | Y-HOME-STYLE | design | `src/youtube_catalog.rs`（頭像）、`src/browse_youtube.rs`（版面、標籤、捲動對齊）、`docs/design/Y-HOME-STYLE.md` | pending（design，cargo，lead `lead-home-style-v3.md`）：YouTube 首頁改成示意稿第 3 版「左圖右文」，回應有頭像欄位時畫頭像（只用回應裡的欄位，不另外送請求，REQ-YT-105）。需求 REQ-YT-180～183（第 12.17 節），lead 確認 181 (e)、182 (a)（150 ms 後對齊，200 ms 內，有新輸入時停下）與 183 (e)。`youtube_catalog.rs` 與 `browse_youtube.rs` 和第 240 列同檔時照決定 192 排 | #1023 | 第 240 列 #1021（PR #1025）合併（同檔，決定 192，lead 不給例外） |
@@ -699,3 +699,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（決定 254 補充 4）：第 243 列 APPLETV-OBS3 Done（/tw 能拿到 license）。第 227 列 R-APPLETV #1024 ready（py）。
 2026-12-27 pm：第 227 列 #1024 派給 swe-501，改進行中（基底 origin/main 已確認）。
 2026-12-27 pm（platform-merge）：第 236 列 #1012 Done（0601f58a）。第 242 列 #1023 只剩等 PR #1025。
+2026-12-27 pm（qa）：第 239 列 #1018 Done。

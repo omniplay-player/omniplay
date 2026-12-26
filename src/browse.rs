@@ -6629,6 +6629,8 @@ enum OverlayBtn {
     Maximize,
     Restore,
     Close,
+    /// The channel name: a text, not a round button.
+    Channel,
 }
 
 /// The round button `b` with its centre at `c`, as the ones of the open card (REQ-STY-005). Gives `b`
@@ -6640,6 +6642,7 @@ fn overlay_button(ui: &mut egui::Ui, c: Pos2, b: OverlayBtn) -> Option<OverlayBt
         OverlayBtn::Maximize => "最大化",
         OverlayBtn::Restore => "還原",
         OverlayBtn::Close => "關閉",
+        OverlayBtn::Channel => return None,
     };
     let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(CARD_BTN)), egui::Id::unique(("player-overlay-btn", b)), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
@@ -6665,6 +6668,7 @@ fn overlay_button(ui: &mut egui::Ui, c: Pos2, b: OverlayBtn) -> Option<OverlayBt
             p.line_segment([at(-0.9, -0.9), at(0.9, 0.9)], s);
             p.line_segment([at(-0.9, 0.9), at(0.9, -0.9)], s);
         }
+        OverlayBtn::Channel => {}
     }
     resp.clicked().then_some(b)
 }
@@ -7312,6 +7316,7 @@ impl App {
             Some(OverlayBtn::Maximize) => self.over.max = true,
             Some(OverlayBtn::Restore) => self.over.max = false,
             Some(OverlayBtn::Expand) => self.overlay_expand(now),
+            Some(OverlayBtn::Channel) => self.overlay_channel(now),
             None => {}
         }
         self.ctx.request_repaint_after(Duration::from_millis(if hit.is_some() { 0 } else { 1000 }));
@@ -7339,14 +7344,26 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(0.0));
             let g = p.layout_job(job);
             let mid = y + th::CARD_BTN / 2.0 + th::CARD_TEXT_GAP + (n + 0.5) * th::CARD_LINE_H;
-            p.galley(Pos2::new(x, mid - g.size().y / 2.0), g, color);
-            mid
+            let r = Rect::from_min_size(Pos2::new(x, mid - g.size().y / 2.0), g.size());
+            p.galley(r.min, g, color);
+            (mid, r)
         };
         line(0.0, left, &card.title, Color32::WHITE);
-        line(1.0, left, &card.channel, th::CARD_TEXT);
+        let name = line(1.0, left, &card.channel, th::CARD_TEXT).1;
+        // The channel name opens the channel page (REQ-YT-170 (a)).
+        if yt.is_some_and(|y| y.playing_channel().is_some()) {
+            let resp = ui.interact(name, egui::Id::unique(("player-overlay-btn", OverlayBtn::Channel)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                line(1.0, left, &card.channel, Color32::WHITE);
+                p.hline(name.x_range(), name.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
+            }
+            if resp.clicked() {
+                hit = Some(OverlayBtn::Channel);
+            }
+        }
         if let Some((text, share)) = self.overlay_place(card) {
             let w = p.layout_no_wrap(text.clone(), FontId::proportional(th::FONT_CARD_LINE), th::CARD_TEXT).size().x;
-            let mid = line(2.0, right - w - 1.0, &text, th::CARD_TEXT);
+            let mid = line(2.0, right - w - 1.0, &text, th::CARD_TEXT).0;
             let track = Rect::from_min_max(Pos2::new(left, mid - th::PROGRESS_H / 2.0), Pos2::new(right - w - th::CARD_TEXT_GAP, mid + th::PROGRESS_H / 2.0));
             home::draw_progress(p, track, share);
         }
@@ -7379,6 +7396,19 @@ impl App {
         }
         if let Some(y) = self.model.nav.yt.as_mut() {
             y.expand();
+        }
+        self.model.home.head.focus = None;
+        self.yt_logs(now);
+    }
+
+    /// The channel name: the page is the channel of the video that plays; the play goes on
+    /// (REQ-YT-170 (a)).
+    fn overlay_channel(&mut self, now: Instant) {
+        if !self.model.nav.youtube_on || self.model.page() != PageKind::Home {
+            self.yt_enter(now);
+        }
+        if let Some(y) = self.model.nav.yt.as_mut() {
+            y.open_playing_channel();
         }
         self.model.home.head.focus = None;
         self.yt_logs(now);
@@ -9715,6 +9745,10 @@ impl App {
         if !editing {
             want.extend([(Key::ArrowLeft, Yk::Left), (Key::ArrowRight, Yk::Right), (Key::Slash, Yk::Search)]);
             want.extend(PageKey::waiting(&self.ctx).into_iter().map(|(k, p)| (k, Yk::Page(p))));
+            // Back from a channel page (REQ-YT-174).
+            if self.model.nav.yt.as_ref().is_some_and(|y| y.shows_channel()) {
+                want.push((Key::Backspace, Yk::Esc));
+            }
         }
         let keys: Vec<Yk> = want.into_iter().filter(|(k, _)| take(*k)).map(|(_, y)| y).collect();
         if !editing && take(Key::Q) {
@@ -16059,7 +16093,7 @@ mod tests {
         use crate::browse_youtube_watch::Watch;
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
-        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         let mut w = Watch::open(src, Arc::new(|| {}), false, card);
         w.poll();
@@ -17207,6 +17241,36 @@ mod tests {
             t.yt().zone = crate::browse_youtube::Zone::Grid;
             t.key(Key::Enter);
             assert!(t.open() && t.yt().watch.is_none());
+        }
+
+        /// REQ-YT-170 (a), REQ-YT-174: the channel name of the card opens the channel page and the
+        /// play goes on. `Backspace` ends the play first, then it goes back, as `Esc` does.
+        #[test]
+        fn the_channel_name_of_the_card_opens_the_channel() {
+            let mut t = Win::new();
+            t.frames(2);
+            let _alive = t.play(1);
+            t.press(OverlayBtn::Channel);
+            t.yt().poll();
+            t.frames(2);
+            assert!(t.open() && t.plays() && t.yt().shows_channel());
+            assert_eq!(t.yt().channel().unwrap().id, "UCfake2");
+            t.key(Key::Backspace);
+            t.until_over();
+            assert!(!t.open() && t.yt().shows_channel(), "only the play is over");
+            t.key(Key::Backspace);
+            assert_eq!((t.yt().shows_channel(), t.yt().cur.clone()), (false, Sec::Home));
+
+            // From another page of the window: the YouTube tab with the channel.
+            let _alive = t.play(0);
+            t.app.yt_leave(Instant::now());
+            t.frames(2);
+            t.press(OverlayBtn::Channel);
+            assert!(t.app.model.nav.youtube_on && t.yt().shows_channel() && t.plays());
+            t.key(Key::Q);
+            t.until_over();
+            t.key(Key::Escape);
+            assert_eq!(t.yt().cur, Sec::Home);
         }
 
         /// The card grows from the picture in 200 ms, and does not take a press before it is there.

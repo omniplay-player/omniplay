@@ -1,0 +1,22 @@
+{
+ "name": "夜市料理研究室",
+ "avatar": "posters/p01.png",
+ "handle": "@nightmarket-lab",
+ "facts": [
+  "1.2萬位訂閱者",
+  "66 部影片"
+ ],
+ "subscribed": true,
+ "tabs": [
+  {
+   "kind": "videos",
+   "title": "影片",
+   "params": "channel-videos1"
+  },
+  {
+   "kind": "playlists",
+   "title": "播放清單",
+   "params": "channel-lists1"
+  }
+ ]
+}

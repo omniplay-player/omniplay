@@ -1,0 +1,13 @@
+{
+ "handle": "@fake",
+ "facts": [
+  "881位訂閱者"
+ ],
+ "tabs": [
+  {
+   "kind": "videos",
+   "title": "影片",
+   "params": "channel-videos0"
+  }
+ ]
+}

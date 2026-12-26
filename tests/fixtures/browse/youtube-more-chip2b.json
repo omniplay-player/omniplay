@@ -4,6 +4,7 @@
    "id": "vid-400",
    "title": "在山城用柴火煮一鍋湯",
    "channel": "小島日記",
+   "channel_id": "UCfake4",
    "length": 895,
    "thumbnail": "backdrops/b1.png",
    "views": "51 萬次觀看",
@@ -13,6 +14,7 @@
    "id": "vid-401",
    "title": "三十分鐘做完的夜市小吃",
    "channel": "Quiet Lab",
+   "channel_id": "UCfake5",
    "length": 1032,
    "thumbnail": "backdrops/b2.png",
    "views": "50 萬次觀看",
@@ -22,6 +24,7 @@
    "id": "vid-402",
    "title": "Harbor Notes 港邊的一天",
    "channel": "山城手作",
+   "channel_id": "UCfake0",
    "length": 1169,
    "thumbnail": "backdrops/b0.png",
    "views": "49 萬次觀看",
@@ -31,6 +34,7 @@
    "id": "vid-403",
    "title": "週末單車環島第 3 天",
    "channel": "夜市料理研究室",
+   "channel_id": "UCfake1",
    "length": 1306,
    "thumbnail": "backdrops/b1.png"
   }

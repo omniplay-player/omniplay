@@ -2,7 +2,7 @@
 """Generate the YouTube fake of `omniplay browse --fake tests/fixtures/browse` (Y-UI).
 
 Output (next to this file): youtube-home.json, youtube-more-*.json, youtube-subscriptions.json,
-youtube-playlists.json, youtube-playlist-*.json, youtube-search.json, youtube-chips.json, youtube-watch-*.json
+youtube-playlists.json, youtube-playlist-*.json, youtube-search.json, youtube-chips.json, youtube-channel-*.json, youtube-watch-*.json
 (not vid-090 to vid-092: these are the playlist of Y-AUTOPLAY-NEXT), youtube-comments-*.json. Thumbnails are the
 16:9 backdrops of gen.py, avatars are its posters (no logo, no brand colour). Every name and text is made up.
 Some cards have no views or age, some no summary (the answer has them only sometimes).
@@ -28,6 +28,7 @@ def card(n, ch=None, views=True, summary=False, length=None):
         "id": f"vid-{n:03d}",
         "title": TITLES[i],
         "channel": CHANNELS[(ch if ch is not None else n) % len(CHANNELS)],
+        "channel_id": f"UCfake{(ch if ch is not None else n) % len(CHANNELS)}",
         "length": length if length is not None else 95 + n * 137 % 3600,
         "thumbnail": f"backdrops/b{n % 3}.png",
     }
@@ -74,6 +75,45 @@ put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in [*range(70, 82)
 put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
 put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
 put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
+
+
+# The channel pages (Y-CHANNEL): youtube-channel-<id>.json, youtube-<params>.json for the first page of a tab.
+# UCfake1: videos (30 + 30 + 6) and playlists (30 + 2). UCfake2: playlists only. UCfake3: no tab. The others
+# (-default) have videos only, no name (the one of the link stays), no picture and no number of videos.
+def of_channel(first, n):
+    cards = [card(k) for k in range(first, first + n)]
+    for c in cards:  # the service gives no channel name here
+        del c["channel"], c["channel_id"]
+    return cards
+
+
+def tab(kind, title, params):
+    return {"kind": kind, "title": title, "params": params}
+
+
+def lists(first, n):
+    return [{"id": f"PLfake{k % 4 + 1}", "title": f"{TITLES[k % len(TITLES)]}（第 {k} 輯）", "count": k * 3 + 2, "thumbnail": f"backdrops/b{k % 3}.png"} for k in range(first, first + n)]
+
+
+put("youtube-channel-UCfake1.json", {
+    "name": "夜市料理研究室", "avatar": "posters/p01.png", "handle": "@nightmarket-lab", "facts": ["1.2萬位訂閱者", "66 部影片"], "subscribed": True,
+    "tabs": [tab("videos", "影片", "channel-videos1"), tab("playlists", "播放清單", "channel-lists1")],
+})
+put("youtube-channel-UCfake2.json", {
+    "name": "Harbor Notes", "avatar": "posters/p02.png", "handle": "@harbor-notes", "facts": ["105位訂閱者"],
+    "tabs": [tab("playlists", "播放清單", "channel-lists2")],
+})
+put("youtube-channel-UCfake3.json", {"name": "週末單車隊", "avatar": "posters/p03.png", "handle": "@weekend-ride", "facts": ["3位訂閱者"], "tabs": []})
+put("youtube-channel-default.json", {"handle": "@fake", "facts": ["881位訂閱者"], "tabs": [tab("videos", "影片", "channel-videos0")]})
+first = of_channel(500, 30)
+first[1]["progress"] = 25
+put("youtube-channel-videos1.json", {"cards": first, "next": "channel1b"})
+put("youtube-more-channel1b.json", {"cards": of_channel(530, 30), "next": "channel1c"})
+put("youtube-more-channel1c.json", {"cards": of_channel(560, 6)})
+put("youtube-channel-videos0.json", {"cards": of_channel(600, 4)})
+put("youtube-channel-lists1.json", {"playlists": lists(1, 30), "next": "channellists1b"})
+put("youtube-more-channellists1b.json", {"playlists": lists(31, 2)})
+put("youtube-channel-lists2.json", {"playlists": lists(1, 3)})
 
 
 # The watch pages (Y-UI-WATCH): youtube-watch-<id>.json, youtube-watch-default.json and

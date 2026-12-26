@@ -1499,8 +1499,10 @@ mod tests {
         Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) })
     }
 
+    type Renew = fn(&NetflixLogin);
+
     /// DEF-NF-STICKY-NETWORK: `drop_msl` and `reload` on a login that is "not logged in".
-    const RENEW: [(&str, fn(&NetflixLogin)); 2] = [("drop_msl", |nf| PlayLogin::drop_msl(nf)), ("reload", |nf| nf.reload())];
+    const RENEW: [(&str, Renew); 2] = [("drop_msl", |nf| PlayLogin::drop_msl(nf)), ("reload", |nf| nf.reload())];
 
     /// A network error after `drop_msl` or `reload` is not kept: the first playback shows it (1
     /// connect), the next one connects again and has the login. The second playback is checked at

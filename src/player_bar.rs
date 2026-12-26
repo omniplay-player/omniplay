@@ -13,6 +13,7 @@ use crate::ui::{epoch, Player};
 use crate::youtube_ads::{AdView, SkipUi};
 use crate::youtube_catalog::Chapter;
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Re-exported for `ui.rs` (TD-UI-THEME).
@@ -125,22 +126,25 @@ impl Player {
         let time_font = FontId::proportional(st.font_time);
         let widest = painter.layout_no_wrap(dur.map_or("--:--".into(), fmt_time), time_font.clone(), BAR_TEXT);
         let cy = row.top() - st.track_gap;
-        // Right of the time: the title of the chapter (REQ-YT-067 (b)). Its box is as wide as the
-        // longest title, so the track keeps its length at the next chapter. An ad has none: the
-        // track is the ad then.
-        let chapters = if self.in_ad() || dur.is_none() { Vec::new() } else { self.chapters.clone() };
-        let chapter_text = |c: &Chapter| format!("• {}", c.title);
-        let chapter_w = chapters
-            .iter()
-            .map(|c| painter.layout_no_wrap(chapter_text(c), time_font.clone(), BAR_TEXT).size().x)
-            .fold(0.0, f32::max)
-            .min(row.width() * CHAPTER_MAX_W)
-            .ceil();
-        let time_right = row.right() - if chapters.is_empty() { 0.0 } else { chapter_w + st.time_gap };
-        let time = Rect::from_min_max(Pos2::new(time_right - widest.size().x, cy - widest.size().y / 2.0), Pos2::new(time_right, cy + widest.size().y / 2.0));
         // Top on a whole point, so an odd track height is not split over 2 pixel rows.
         let top = (cy - st.track_h / 2.0).floor();
-        let track = Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(time.left() - st.time_gap, top + st.track_h));
+        // Right of the time: the title of the chapter (REQ-YT-067 (b)). An ad has none: the track is
+        // the ad then.
+        let key = ChapterKey { dur, row, time_w: widest.size().x, font: st.font_time, ppp: ui.ctx().pixels_per_point(), on: !self.in_ad() && dur.is_some() };
+        let cb = match &self.chapter_bar {
+            Some(c) if c.key == key => c.clone(),
+            _ => {
+                #[cfg(test)]
+                {
+                    self.chapter_builds += 1;
+                }
+                let c = Arc::new(ChapterBar::new(&self.chapters, key, top, st, &painter));
+                self.chapter_bar = Some(c.clone());
+                c
+            }
+        };
+        let (time_right, track) = (cb.time_right, cb.track);
+        let time = Rect::from_min_max(Pos2::new(time_right - widest.size().x, cy - widest.size().y / 2.0), Pos2::new(time_right, cy + widest.size().y / 2.0));
         let cy = track.center().y;
         rects.push(("track", track));
 
@@ -166,9 +170,8 @@ impl Player {
         let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
         // Bottom to top (PLAY-BUFFER-BAR): the track, the buffered part from 0, the played part.
         // In one piece, or one for each chapter (REQ-YT-067 (a)).
-        let segs = segments(&chapters, dur, track);
         let fill = |to: f32, c: Color32| {
-            for s in segs.iter().filter(|s| s.left() < to) {
+            for s in cb.segs.iter().filter(|s| s.left() < to) {
                 painter.rect_filled(s.with_max_x(s.right().min(to)), st.track_radius, c);
             }
         };
@@ -191,9 +194,9 @@ impl Player {
         let left = dur.map_or("--:--".into(), |d| fmt_time(d - pos));
         painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, left, time_font, BAR_TEXT);
         rects.push(("time", time));
-        if let Some(c) = chapter_at(&chapters, pos) {
+        if let Some((_, title)) = chapter_at(&cb.titles, pos) {
             let r = Rect::from_min_max(Pos2::new(time.right() + st.time_gap, time.top()), Pos2::new(row.right(), time.bottom()));
-            let label = egui::Label::new(egui::RichText::new(chapter_text(c)).size(st.font_time).color(BAR_TEXT)).truncate().selectable(false);
+            let label = egui::Label::new(egui::RichText::new(title).size(st.font_time).color(BAR_TEXT)).truncate().selectable(false);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
             ui.add(label);
             rects.push(("chapter", r));
@@ -350,9 +353,7 @@ impl Player {
         let style = rects.map_or(String::new(), |_| format!(" {}", style_s(bar.width())));
         let bar = match rects {
             Some(v) => {
-                let track = v.iter().find(|(n, _)| *n == "track").map(|(_, r)| *r);
-                let n = track.map_or(1, |t| segments(&self.chapters, self.view.duration().filter(|d| *d > 0.0), t).len());
-                let segs = if self.chapters.is_empty() || self.in_ad() { String::new() } else { format!(" segments={n}") };
+                let segs = self.chapter_bar.as_ref().filter(|c| !c.titles.is_empty()).map_or(String::new(), |c| format!(" segments={}", c.segs.len()));
                 let s: Vec<String> = v.iter().map(|(n, r)| format!("{n}={}", rect_s(*r))).collect();
                 format!("bar={} {}", rect_s(bar), s.join(" ")) + &segs
             }
@@ -607,6 +608,45 @@ fn other_button(p: &egui::PointerState) -> bool {
 const CHAPTER_GAP: f32 = 2.0;
 const CHAPTER_MAX_W: f32 = 0.25;
 
+/// What the chapters' part of the bar is made from, next to the chapters: a change makes it again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChapterKey {
+    dur: Option<f64>,
+    row: Rect,
+    /// The width of the time box.
+    time_w: f32,
+    font: f32,
+    ppp: f32,
+    /// False: no chapters now (an ad, or no length).
+    on: bool,
+}
+
+/// The progress track and the chapters on it, kept from frame to frame (`Player::chapter_bar`).
+pub(crate) struct ChapterBar {
+    key: ChapterKey,
+    /// The start second and the text of each chapter.
+    titles: Vec<(u64, String)>,
+    /// The right end of the time.
+    time_right: f32,
+    track: Rect,
+    /// One piece without chapters.
+    segs: Vec<Rect>,
+}
+
+impl ChapterBar {
+    /// The title box is as wide as the longest title, so the track keeps its length at the next
+    /// chapter.
+    fn new(chapters: &[Chapter], key: ChapterKey, top: f32, st: &BarStyle, painter: &egui::Painter) -> ChapterBar {
+        let chapters = if key.on { chapters } else { &[] };
+        let titles: Vec<_> = chapters.iter().map(|c| (c.start_secs, format!("• {}", c.title))).collect();
+        let width = |t: &str| painter.layout_no_wrap(t.into(), FontId::proportional(key.font), BAR_TEXT).size().x;
+        let title_w = titles.iter().map(|(_, t)| width(t)).fold(0.0, f32::max).min(key.row.width() * CHAPTER_MAX_W).ceil();
+        let time_right = key.row.right() - if titles.is_empty() { 0.0 } else { title_w + st.time_gap };
+        let track = Rect::from_min_max(Pos2::new(key.row.left(), top), Pos2::new(time_right - key.time_w - st.time_gap, top + st.track_h));
+        ChapterBar { key, titles, time_right, track, segs: segments(chapters, key.dur, track) }
+    }
+}
+
 /// The pieces of the progress bar `track`: one for each chapter, as wide as it is long. The gap is
 /// around the start of the chapter, so a time has the same place as on a track in one piece. A
 /// chapter that starts at or after the end `dur` has none.
@@ -626,8 +666,8 @@ fn segments(chapters: &[Chapter], dur: Option<f64>, track: Rect) -> Vec<Rect> {
 }
 
 /// The chapter that `pos` is in: the last one that started. The first one goes from 0.
-fn chapter_at(chapters: &[Chapter], pos: f64) -> Option<&Chapter> {
-    chapters.iter().rfind(|c| c.start_secs as f64 <= pos).or(chapters.first())
+fn chapter_at(titles: &[(u64, String)], pos: f64) -> Option<&(u64, String)> {
+    titles.iter().rfind(|c| c.0 as f64 <= pos).or(titles.first())
 }
 
 /// The bar stays shown: paused, ended, a menu is open or the progress bar is dragged.
@@ -731,7 +771,6 @@ pub(crate) fn fmt_time(secs: f64) -> String {
 mod tests {
     use super::*;
 
-    /// REQ-YT-121 (6): the key text of the back button.
     fn chapters(starts: &[u64]) -> Vec<Chapter> {
         starts.iter().map(|s| Chapter { title: format!("第 {s} 秒"), start_secs: *s, thumbnail: None }).collect()
     }
@@ -759,11 +798,11 @@ mod tests {
     /// REQ-YT-067 (2).
     #[test]
     fn chapter_of_a_position() {
-        let c = chapters(&[0, 40, 100]);
+        let c = [0, 40, 100].map(|s| (s, format!("{s}")));
         for (pos, want) in [(0.0, 0), (39.9, 0), (40.0, 1), (50.0, 1), (100.0, 2), (160.0, 2)] {
             assert_eq!(chapter_at(&c, pos), Some(&c[want]), "{pos}");
         }
-        assert_eq!(chapter_at(&chapters(&[5, 40]), 1.0).map(|c| c.start_secs), Some(5));
+        assert_eq!(chapter_at(&[(5, String::new()), (40, String::new())], 1.0).map(|c| c.0), Some(5));
         assert_eq!(chapter_at(&[], 1.0), None);
     }
 

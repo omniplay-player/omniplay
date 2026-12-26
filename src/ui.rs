@@ -446,6 +446,11 @@ pub struct Player {
     pub(crate) bar_text: String,
     /// The chapters of the video, sorted (`set_chapters`, REQ-YT-067). Empty: none.
     pub(crate) chapters: Vec<Chapter>,
+    /// The progress track with the chapters, from the last draw. None: make it again.
+    pub(crate) chapter_bar: Option<Arc<crate::player_bar::ChapterBar>>,
+    /// How often `chapter_bar` was made.
+    #[cfg(test)]
+    pub(crate) chapter_builds: u32,
     /// The title bar of the player window (`set_title_bar`, docs/design/Y-POPUP-PLAY.md).
     title_bar: crate::app_window::Chrome,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
@@ -601,6 +606,9 @@ impl Player {
             video_layout: String::new(),
             bar_text: cfg.bar_title.text(),
             chapters: Vec::new(),
+            chapter_bar: None,
+            #[cfg(test)]
+            chapter_builds: 0,
             title_bar: Default::default(),
             inject: VecDeque::new(),
             script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
@@ -866,6 +874,7 @@ impl Player {
     pub fn set_chapters(&mut self, chapters: &[Chapter]) {
         if self.chapters != chapters {
             self.chapters = chapters.to_vec();
+            self.chapter_bar = None;
             eprintln!("[ui] chapters count={}", chapters.len());
         }
     }
@@ -3986,6 +3995,33 @@ pub(crate) mod tests {
         w.p.set_chapters(&[]);
         assert!(title(&mut w).is_empty());
         assert_eq!(word(&w, "track="), plain);
+    }
+
+    /// The chapters' part of the bar is made once and kept: not again while the video plays or the
+    /// same chapters come, but for other chapters, another size and an ad.
+    #[test]
+    fn chapters_are_not_laid_out_on_each_frame() {
+        let mut w = Win::new(true);
+        let ch = chapters(&[(0, "開場"), (25, "準備")]);
+        w.p.set_chapters(&ch);
+        w.frame(Vec::new());
+        let n = w.p.chapter_builds;
+        for _ in 0..5 {
+            w.p.set_chapters(&ch);
+            w.frame(Vec::new());
+        }
+        w.paused_at(30.0);
+        assert_eq!(bar_texts(&mut w).iter().filter(|t| *t == "• 準備").count(), 1);
+        assert_eq!(w.p.chapter_builds, n);
+        w.p.set_chapters(&ch[..1]);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 1);
+        w.key(Key::F);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 2);
+        w.p.set_ad_stage(1, 1);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 3);
     }
 
     /// The title bar of the player window: a drag moves it, a double click maximizes and

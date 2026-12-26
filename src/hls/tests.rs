@@ -406,3 +406,23 @@ fn segment_uri_not_in_errors() {
     let e = parse_media("#EXTM3U\n#EXTINF:x hmac=SIG,\na.m4s\n", "https://h/v.m3u8").unwrap_err();
     assert_eq!(format!("{e:#}"), "segment 1: bad EXTINF duration");
 }
+
+/// APPLETV-PLAY: `HDCP-LEVEL`, the Widevine keys once each, and the kept playlist texts.
+#[test]
+fn hdcp_keys_and_kept_texts() {
+    let m = parse_master("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,HDCP-LEVEL=TYPE-0\na\n#EXT-X-STREAM-INF:BANDWIDTH=1\nb\n", B).unwrap();
+    assert_eq!(m.variants.iter().map(|v| v.hdcp_level.as_deref()).collect::<Vec<_>>(), [Some("TYPE-0"), None]);
+    let p = media(fixture!("axinom-video.m3u8"));
+    assert_eq!(widevine_keys(&p).len(), 1);
+    assert!(widevine_keys(&media(fixture!("key-fairplay.m3u8"))).is_empty());
+
+    let agent = ureq::agent();
+    let url = "http://127.0.0.1:9/kept.m3u8";
+    let kept = keep_texts(vec![(url.into(), "one".into())]);
+    let again = keep_texts(vec![(url.into(), "one".into())]);
+    drop(kept);
+    assert_eq!(fetch_text(&agent, url).unwrap(), "one");
+    assert!(fetch_text(&agent, "http://127.0.0.1:9/other.m3u8").is_err());
+    drop(again);
+    assert!(fetch_text(&agent, url).is_err());
+}

@@ -469,6 +469,7 @@ omniplay play --fake
 - Netflix 的網址，路徑有 `/watch/<id>` 或 `/title/<id>`，例如 `omniplay play https://www.netflix.com/watch/80000000`。
 - `--fake`：播公開測試內容 Sintel，不連到服務，也不需要登入。用在開發測試，見第 9 節。
 - Disney+ 的 id 或網址，見 3.2 節。
+- Apple TV 的電影網址，見 3.2.1 節。
 
 程式依參數選服務。只有數字時，程式當作 Netflix 的影片 id。Netflix 的網址時，程式取出 `/watch/` 或 `/title/` 後面的數字。程式不認得參數時，在 stderr 印 1 行錯誤，結束碼是 2。錯誤以 `無法播放：不認得的網址或 id：` 開頭。
 
@@ -556,6 +557,31 @@ Netflix 的音軌選法（REQ-PLAY-065）：
 | 1 | 發生錯誤 |
 | 2 | 不認得的網址或 id（`omniplay play`） |
 | 130 | 用 Ctrl-C 或 SIGTERM 結束 |
+
+### 3.2.1 Apple TV
+
+先執行 `omniplay login appletv` 登入（見 2.3 節）。
+
+指令：
+
+```
+omniplay play https://tv.apple.com/<地區>/movie/<片名>/umc.cmc.<id>
+```
+
+- 第 1 版只支援電影的網址。網址是 `episode` 或 `show` 時，程式顯示 `無法播放：第 1 版只支援電影的網址。`，結束碼是 2。
+- 程式一律用帳號的地區。網址的地區和帳號不同時，程式改用帳號的地區。
+- 影片只用 H.264，而且只選服務標示不需要 HDCP 的畫質。觀察到的最大值是 864×432。
+- 第 1 版沒有字幕，也不回報觀看進度。服務的「繼續觀看」不會更新。
+- 結束播放時，程式送出釋放授權的請求，再關閉 CDM 的工作階段。服務確認時，log 有 `[appletv] license released`。沒有確認時，log 有 `[appletv] sessions closed n=<數量>`。
+
+| 訊息 | 處理方法 |
+|---|---|
+| `需要登入。請先執行 omniplay login appletv，再重新播放。` | 執行 `omniplay login appletv`。 |
+| `讀不到帳號的地區` | 檢查網路，再播放 1 次。 |
+| `你的地區沒有這部影片` | 改播帳號的地區有的影片。 |
+| `沒有可以播放的畫質` | 這部影片不能用這台電腦播放。 |
+| `服務沒有發出播放授權（代碼 <數字>），已停止播放。` | 記下代碼，再回報問題。 |
+| `服務拒絕了播放清單（HTTP <數字>），已停止播放。` | 記下數字，再回報問題。 |
 
 ### 3.3 播放速度
 

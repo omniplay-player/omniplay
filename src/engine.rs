@@ -3267,8 +3267,8 @@ fn cdm_main(
             }
             cdm_loop(c, sh, &mut v, &mut a, pcm.as_deref())
         },
-        |l| {
-            l.release();
+        |l, c| {
+            l.release_with(c);
         },
     );
     // Close the channels first so the GUI and the audio decoder see the end.
@@ -3336,7 +3336,7 @@ fn licensed<C, L: ?Sized>(
     lic: &mut L,
     get: impl FnOnce(&mut L, &mut C) -> Result<()>,
     run: impl FnOnce(&mut C) -> Result<()>,
-    release: impl FnOnce(&mut L),
+    release: impl FnOnce(&mut L, &mut C),
 ) {
     // Set before the stop check: a `shutdown` that runs between the check and the request
     // still sees it and prints the wait message (G7-PLAY review N2).
@@ -3359,7 +3359,7 @@ fn licensed<C, L: ?Sized>(
             sh.fail(format!("解密或解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
         }
     }
-    release(lic);
+    release(lic, c);
 }
 
 fn cdm_loop<D: Dec>(c: &mut D, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>) -> Result<()> {
@@ -4178,7 +4178,7 @@ mod tests {
                 runs += 1;
                 end(sh)
             },
-            |l| l.released += 1,
+            |l, _| l.released += 1,
         );
         (l, runs, sh.error.lock().unwrap().clone())
     }
@@ -4227,7 +4227,7 @@ mod tests {
                 Ok(())
             },
             |_| Ok(()),
-            |_| {},
+            |_, _| {},
         );
         assert!(seen && !sh.licensing.load(Ordering::SeqCst));
     }

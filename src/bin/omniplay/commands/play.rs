@@ -4,6 +4,8 @@
 //! `/play/<id>`) or id (`entity-<id>` or the bare UUID). A URL is split per RFC 3986 and its
 //! host picks the service (DEF-PLAY-URL). Anything else: 1 line on stderr,
 //! exit code 2.
+//! Apple TV: only a movie URL (`tv.apple.com/<region>/movie/<name>/umc.cmc.<id>`, REQ-ATV-020),
+//! `run_appletv`, `appletv_play::open`. No subtitles and no progress reports.
 //!
 //! Disney+ (`run_disney`, `disney_open`, shared with `browse`): login data and endpoints -> ad
 //! plan check -> playback URL -> HLS playlists -> `Engine::start` with `DisneyLicense`; progress
@@ -37,7 +39,7 @@ use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
 use super::disney_open;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
-use omniplay::{disney_play, events, netflix, nfsource, testcontent};
+use omniplay::{appletv_auth, appletv_play, disney_play, events, netflix, nfsource, testcontent};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -55,6 +57,7 @@ const UNKNOWN_EXIT: i32 = 2;
 enum Target {
     Netflix(u64),
     Disney(disney_play::TitleRef),
+    AppleTv(appletv_play::Movie),
 }
 
 /// Service and title id of a `play` argument: a number (a Netflix id); a Disney+ id
@@ -62,7 +65,8 @@ enum Target {
 /// (no `<scheme>://` at the start: `https://` is put in front). A URL with userinfo (`user@`) is
 /// refused. The host (lowercase) picks the service: netflix.com or a subdomain, with
 /// `/watch/<id>` or `/title/<id>` in the path; disneyplus.com or a subdomain
-/// (`disney_play::parse_url` of scheme, host and path only). The error is the one line for the
+/// (`disney_play::parse_url` of scheme, host and path only); tv.apple.com
+/// (`appletv_play::parse_url`, movies only). The error is the one line for the
 /// user, without the userinfo, query and fragment of the argument (`shown_arg`). All steps use
 /// the argument as the `url` crate reads it (`url_clean`).
 fn parse_target(arg: &str) -> Result<Target, String> {
@@ -70,7 +74,7 @@ fn parse_target(arg: &str) -> Result<Target, String> {
     let arg = arg.as_str();
     let unknown = || {
         let shown = shown_arg(arg);
-        format!("無法播放：不認得的網址或 id：{shown}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>。")
+        format!("無法播放：不認得的網址或 id：{shown}。可用：Netflix 的 /watch/<id> 或 /title/<id> 網址或數字 id；Disney+ 的 /browse/entity-<id> 或 /play/<id> 網址，或 entity-<id>；Apple TV 的 /movie/ 網址。")
     };
     let id = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
     if let Some(n) = id(arg) {
@@ -101,7 +105,11 @@ fn parse_target(arg: &str) -> Result<Target, String> {
     if under("disneyplus.com") {
         return disney_play::parse_url(&format!("https://{host}{}", url.path())).map(Target::Disney).ok_or_else(unknown);
     }
-    Err(unknown())
+    match appletv_play::parse_url(&url) {
+        Some(Ok(m)) => Ok(Target::AppleTv(m)),
+        Some(Err(text)) => Err(format!("無法播放：{text}。")),
+        None => Err(unknown()),
+    }
 }
 
 /// Length of `<scheme>://` at the start of `arg` (RFC 3986: a letter, then letters, digits,
@@ -167,16 +175,19 @@ pub fn run(args: &[String]) -> Result<()> {
         None => run_fake(opacity),
         Some(Target::Netflix(id)) => run_netflix(id, opacity),
         Some(Target::Disney(t)) => run_disney(t, opacity),
+        Some(Target::AppleTv(m)) => run_appletv(m, opacity),
     }
 }
 
 /// The play guard of `t` under `only` (`playguard::check`, DEF-LEASE-SVC-GUARD).
 fn guard(only: Option<&str>, t: &Target) -> Result<(), omniplay::playguard::Refused> {
     let service = match t {
-        Target::Netflix(_) => omniplay::service::ServiceId::Netflix,
-        Target::Disney(_) => omniplay::service::ServiceId::Disney,
+        Target::Netflix(_) => omniplay::service::ServiceId::Netflix.name(),
+        Target::Disney(_) => omniplay::service::ServiceId::Disney.name(),
+        // No `ServiceId` yet (APPLETV-CATALOG).
+        Target::AppleTv(_) => "appletv",
     };
-    omniplay::playguard::check(only, service.name())
+    omniplay::playguard::check(only, service)
 }
 
 /// The parts of an opened Disney+ title for `play`. `log` gets the `[disney] audio default` line
@@ -208,6 +219,32 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
         // The old engine is finished: its end event goes out before the new start event.
         disney_play::wait_sent();
         let (source, cfg, report) = open(&account).map_err(|e| e.to_string())?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        start(source, cfg, report, &cur).map_err(|e| e.to_string())
+    });
+    play(0, source, cfg, report, since, restart, current)
+}
+
+/// An Apple TV movie (REQ-ATV-020). No subtitles (REQ-ATV-029) and no progress reports: the
+/// observer drops each snapshot (REQ-ATV-030).
+fn run_appletv(m: appletv_play::Movie, opacity: u8) -> Result<()> {
+    eprintln!("[play] service=appletv title {} (movie)", m.id);
+    // 1 client for the retries too: it keeps the web token in memory.
+    let client = Arc::new(appletv_auth::Client::production());
+    let since = Instant::now();
+    let open = Arc::new(move || -> Result<(nfsource::Source, ui::Config, PlayReport)> {
+        let source = appletv_play::open(&client, &m)?;
+        let cfg = disney_open::config(&m.id, Vec::new(), audio_names(&source), opacity);
+        Ok((source, cfg, PlayReport::new(Link::observer(Arc::new(|_| {})), Title::default())))
+    });
+    let (source, cfg, report) = open()?;
+    exit_if_interrupted();
+    let current = Current::default();
+    let cur = current.clone();
+    let restart: Restart = Arc::new(move |cancelled| {
+        let (source, cfg, report) = open().map_err(|e| e.to_string())?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
@@ -522,6 +559,42 @@ mod tests {
             Ok(Target::Disney(t)) => assert_eq!(t, disney_play::TitleRef::Deeplink("00000000-0000-4000-8000-000000000002".into())),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// REQ-ATV-020: a movie URL of any region; other title pages are refused with their own text.
+    #[test]
+    fn appletv_targets() {
+        for arg in ["https://tv.apple.com/tw/movie/a-name/umc.cmc.1abc", "tv.apple.com/us/movie/%E5%BD%B1/umc.cmc.1abc?ctx=x#y", "https://TV.APPLE.COM/tw/movie/a/umc.cmc.1abc/"] {
+            match parse_target(arg) {
+                Ok(Target::AppleTv(m)) => assert_eq!(m.id, "umc.cmc.1abc", "{arg}"),
+                other => panic!("{arg}: {other:?}"),
+            }
+        }
+        for kind in ["episode", "show"] {
+            let e = parse_target(&format!("https://tv.apple.com/tw/{kind}/a/umc.cmc.1abc")).unwrap_err();
+            assert!(e.contains("第 1 版只支援電影的網址"), "{e}");
+        }
+        let unknown = [
+            "https://tv.apple.com/tw",
+            "https://tv.apple.com/tw/movie/a/umc.cmc.",
+            "https://tv.apple.com/tw/clip/a/umc.cmc.1abc",
+            "https://www.apple.com/tw/movie/a/umc.cmc.1abc",
+            "https://tv.apple.com.example.com/tw/movie/a/umc.cmc.1abc",
+            "https://user@tv.apple.com/tw/movie/a/umc.cmc.1abc",
+            "umc.cmc.1abc",
+        ];
+        for arg in unknown {
+            assert!(parse_target(arg).unwrap_err().contains("不認得的網址"), "{arg}");
+        }
+    }
+
+    /// REQ-ATV-020 (2): `OMNIPLAY_PLAY_ONLY=appletv` plays only Apple TV.
+    #[test]
+    fn appletv_guard() {
+        let atv = parse_target("https://tv.apple.com/tw/movie/a/umc.cmc.1abc").unwrap();
+        assert_eq!(guard(Some("appletv"), &atv), Ok(()));
+        assert_eq!(guard(Some("netflix"), &atv).unwrap_err().log_line(), "[play] refused service=appletv only=netflix");
+        assert_eq!(guard(Some("appletv"), &Target::Netflix(1)).unwrap_err().log_line(), "[play] refused service=netflix only=appletv");
     }
 
     #[test]

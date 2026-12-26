@@ -226,6 +226,27 @@ class Services(unittest.TestCase):
         self.assertIn("NETFLIX 申請", d[1])
         self.assertIn("--service disney", d[1])
 
+    def test_appletv(self):
+        """REQ-ATV-028: tv.apple.com needs the Apple TV lease, not that of another service."""
+        path = "tv.apple.com/tw/movie/x/umc.cmc.abc"
+        la = f"python3 -I {ROOT}/tools/nflease.py run --service appletv --"
+        for target, need in [(f"https://{path}", {"appletv"}), (path, {"appletv"}), (f"https://TV.Apple.com/{path[13:]}", {"appletv"}),
+                             ("https://tv%2Eapple.com/tw/movie/x/umc.cmc.abc", {"appletv"}),
+                             ("https://tv.apple.com.example.com/x", {"appletv"}), ("https://www.apple.com/x", set())]:
+            with self.subTest(target=target):
+                self.assertEqual(g.target_services(target), need)
+                self.assertEqual(kind(f"{H} omniplay play '{target}'"), "lease" if need else "allow")
+                self.assertEqual(kind(f"{la} {H} omniplay play '{target}'"), "allow")
+                if need:
+                    for other in (L, LD):
+                        self.assertEqual(kind(f"{other} {H} omniplay play '{target}'"), "lease")
+        self.assertEqual(kind(f"{la} {H} omniplay play 81205851"), "lease")
+        self.assertEqual(kind(f"{la} {H} omniplay play {E}"), "lease")
+        d = g.decide(f"{H} omniplay play https://{path}", OTHER, ROOT)
+        self.assertIn("nflease.py run --service appletv --", d[1])
+        self.assertIn("return --service appletv", d[1])
+        self.assertNotIn("NETFLIX 申請", d[1])
+
     def test_trial_slot(self):
         """NF-LEASE-TRIAL (REQ-MSV-032): `run --slot trial` is a Netflix lease; the message names the slot."""
         LT = f"python3 -I {ROOT}/tools/nflease.py run --slot trial --"

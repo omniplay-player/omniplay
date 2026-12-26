@@ -25,6 +25,12 @@ MAIN = "/home/u/Projects/netflix-linux-poc/netflix-linux-poc"
 WT = "/home/u/Projects/netflix-linux-poc/wt"
 
 
+def setUpModule():
+    p = mock.patch.object(patrol.time, "sleep")  # no real wait before the second try of a remote herdr
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 def ag(pane, status="idle", name=None, cwd=MAIN, agent="claude", ws=None):
     return {"pane_id": pane, "workspace_id": ws or pane.split(":")[0], "name": name, "agent_status": status,
             "cwd": cwd, "foreground_cwd": cwd, "agent": agent}
@@ -675,6 +681,120 @@ class RemoteLines(unittest.TestCase):
         self.queue("x1", 0)
         (self.state / "state.json").unlink()  # no cooldown
         self.assertFalse([t for t in self.act(quiet=True)[3] if t.startswith("停滯告警")])
+
+
+class RemoteFlaky(unittest.TestCase):
+    """TD-PATROL-REMOTE-FLAKY (#956): herdr on x1 fails now and then; everything else works."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "tasks").mkdir()
+        (self.root / "tasks/queue-x1.md").write_text("| 1 | T-1 | swe | x | ready | #1 | — |\n", encoding="utf-8")
+
+    def act(self, *tries, now=NOW):
+        """One patrol. tries: the result of each `herdr --machine x1 agent list` (True: works); all must be used.
+        Returns (exit code, stderr, prompts sent to x1, sleeps)."""
+        tries, prompts = list(tries), []
+
+        def fake(cmd, timeout=60):
+            if cmd[:3] == ["herdr", "--machine", "x1"]:
+                if "prompt" in cmd:
+                    prompts.append(cmd[-1])
+                elif not tries.pop(0):
+                    raise RuntimeError("herdr --machine x1 exit 1: connection reset")
+                return json.dumps({"result": {"agents": [RemoteLines.WIN_LEAD]}})
+            if cmd[:2] == ["gh", "api"]:
+                return json.dumps({"sha": "abc", "commit": {"committer": {"date": "1970-01-01T00:00:00Z"}}})
+            return "[]" if cmd[0] == "gh" else ""
+
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "ROOT", self.root), \
+                mock.patch.object(patrol, "STATE_DIR", self.root / "state"), \
+                mock.patch.object(patrol, "read_btime", lambda: None), \
+                mock.patch.object(patrol.time, "sleep") as sleep, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = patrol.run_act(ROLES2, [ag("w1A:p8", "idle")], [], now=now)
+        self.assertEqual(tries, [])
+        return code, err.getvalue(), prompts, [c.args[0] for c in sleep.call_args_list]
+
+    def count(self):
+        return json.loads((self.root / "state/state.json").read_text(encoding="utf-8"))["remote_fail"]["x1"]
+
+    def test_second_try_works(self):
+        code, err, prompts, sleeps = self.act(False, True)
+        self.assertEqual((code, sleeps, self.count()), (0, [5], 0))
+        self.assertNotIn("x1 herdr", err)
+        self.assertEqual(prompts, ["x1 佇列有 1 項 ready。請派工"])
+
+    def test_first_failed_patrol_only_warns(self):
+        self.act(True)
+        code, err, _, _ = self.act(False, False, now=NOW + 300)
+        self.assertEqual((code, self.count()), (0, 1))
+        self.assertEqual(err.count("warning: x1 herdr: herdr --machine x1 exit 1: connection reset"), 1)
+
+    def test_second_failed_patrol_is_an_error(self):
+        self.act(False, False)
+        code, err, _, _ = self.act(False, False, now=NOW + 300)
+        self.assertEqual((code, self.count()), (1, 2))
+        self.assertIn("patrol --act: x1 herdr:", err)
+        self.assertNotIn("warning", err)
+
+    def test_both_tries_share_the_time_budget(self):
+        for used, timeouts in ((17, [45, 23]), (45, [45])):  # 17 s: herdr gives up; 45 s: a hung call
+            clock, seen = [100], []
+
+            def fake(cmd, timeout=60):
+                seen.append(timeout)
+                clock[0] += used
+                raise subprocess.TimeoutExpired(cmd, timeout)
+
+            with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol.time, "monotonic", lambda: clock[0]), \
+                    mock.patch.object(patrol.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+                    self.assertRaises(subprocess.TimeoutExpired):
+                patrol.remote_agents("x1")
+            self.assertEqual(seen, timeouts)
+
+    def test_success_resets_the_count(self):
+        self.act(False, False)
+        self.assertEqual(self.act(True, now=NOW + 300)[0], 0)
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.act(False, False, now=NOW + 600)[0], 0)
+        self.assertEqual(self.count(), 1)
+
+
+class ShError(unittest.TestCase):
+    def message(self, stderr, cmd=("herdr", "--machine", "x1", "agent")):
+        r = subprocess.CompletedProcess(cmd, 1, stdout="", stderr=stderr)
+        with mock.patch.object(patrol.subprocess, "run", return_value=r), self.assertRaises(RuntimeError) as c:
+            patrol.sh(list(cmd))
+        return str(c.exception)
+
+    def test_last_stderr_line_without_home(self):
+        home = str(Path.home())
+        self.assertEqual(self.message(f"first\nno socket {home}/.config/h.sock\n\n"),
+                         "herdr --machine x1 exit 1: no socket ~/.config/h.sock")
+        self.assertEqual(self.message("open C:\\Users\\u\\h.sock"), "herdr --machine x1 exit 1: open ~\\h.sock")
+        self.assertNotIn(home, self.message("x", cmd=("python3", "-I", f"{home}/p/tools/pr_queue.py")))
+        self.assertEqual(self.message(""), "herdr --machine x1 exit 1")
+
+    def test_timeout_of_a_local_command_prints_no_home(self):
+        def fake(cmd, timeout=60):
+            raise subprocess.TimeoutExpired([f"{Path.home()}/p/tools/pr_queue.py"], timeout)
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "sh", fake), \
+                mock.patch.object(patrol, "STATE_DIR", Path(d)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(patrol.run_act(ROLES2, [], [], now=NOW), 1)
+        self.assertIn("ready-to-merge: Command", err.getvalue())
+        self.assertNotIn(str(Path.home()), err.getvalue())
+
+    def test_tokens_removed_and_200_chars(self):
+        for secret in ("ghp_" + "a1" * 10, "Q7" * 20, "eyJhbGci.eyJzdWIi.c2ln"):
+            self.assertNotIn(secret, self.message(f"bad {secret} here"))
+        for text in ("GH_TOKEN=hunter2", "Authorization: Bearer hunter2", "https://u:hunter2@host/x"):
+            self.assertNotIn("hunter2", self.message(text))
+        self.assertEqual(self.message("ab " * 200).split(": ", 1)[1], ("ab " * 200)[:200])
 
 
 class LoginRe(unittest.TestCase):

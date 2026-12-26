@@ -15,7 +15,8 @@
 are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
 ~/.cache/omniplay/watchdog). A file paused-<machine> there (paused-home, paused-x1) stops all
 action on that machine. The remote lines are REMOTE_LINES; a line without a queue file is skipped.
-Exit code 1 when herdr or gh failed.
+Exit code 1 when herdr or gh failed. herdr on a remote machine is tried twice per run; a run where both
+fail only warns, and the second such run in a row is an error (decision 241).
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
@@ -187,6 +188,11 @@ BOOT_TEXT = "本機重開機，請讀交接檔接著做中斷的工作"
 LOCAL_SLOTS = CAP
 REMOTE_LINES = [("home", "tasks/queue-home.md"), ("x1", "tasks/queue-x1.md")]  # (herdr machine, queue file), decision 235
 PROJECT_DIRS = ("netflix-linux-poc", "omniplay")  # directory names of this project's clones; on x1 it is omniplay
+REMOTE_RETRY_WAIT = 5  # s between the two tries of herdr on a remote machine (decision 241)
+# s for both tries and the wait, per machine; all remote lines must fit in TimeoutStartSec=120 of the service.
+# Measured on x1 (2026-12-26): a good call takes 13-38 s, herdr gives up on a bad one after 17 s.
+REMOTE_BUDGET = 45
+REMOTE_FAIL_MAX = 2  # failed patrols in a row before a remote machine counts as an error
 PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
 LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
@@ -362,7 +368,8 @@ def load_state(d=None):
         st = json.loads((Path(d or STATE_DIR) / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         st = {}
-    return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {}), "boot": dict(st.get("boot") or {})}
+    return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {}), "boot": dict(st.get("boot") or {}),
+            "remote_fail": dict(st.get("remote_fail") or {})}
 
 
 def save_state(st, now, d=None):
@@ -381,15 +388,45 @@ def track_idle(state, panes, now):
     state["idle_since"] = keep
 
 
+HOME_RE = re.compile(r"""(?:[A-Za-z]:)?[\\/]+(?:home|Users)[\\/]+[^\\/\s:'"]+""")
+SECRET_RE = re.compile(
+    r"(?i:(?:token|password|passwd|secret|api[_-]?key|authorization|cookie)\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?\S+)"
+    r"|(?i:\bbearer\s+\S+)"
+    r"|(?<=://)[^/\s@]+(?=@)"  # user:password in a URL
+    r"|\b(?:gh[a-z]_|github_pat_|sk-|eyJ)[\w.-]+"
+    r"|[A-Za-z0-9_-]{32,}|[A-Za-z0-9+/]{40,}=*")
+
+
+def redact(text):
+    """text without home directory paths and without strings that look like a token."""
+    return SECRET_RE.sub("[redacted]", HOME_RE.sub("~", text.replace(str(Path.home()), "~")))
+
+
 def sh(cmd, timeout=60):
     r = subprocess.run(cmd, capture_output=True, timeout=timeout, **UTF8)
     if r.returncode != 0:
-        raise RuntimeError(f"{' '.join(cmd[:3])} exit {r.returncode}")
+        last = redact(((r.stderr or "").strip().splitlines() or [""])[-1])[:200]  # redact first: a cut token may not match
+        raise RuntimeError(redact(f"{' '.join(cmd[:3])} exit {r.returncode}") + (f": {last}" if last else ""))
     return r.stdout
 
 
-def gather(roles, agents, swe, errors, now):
-    """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty."""
+def remote_agents(machine):
+    """This project's agent rows on a remote machine. A failure is tried once more after REMOTE_RETRY_WAIT,
+    but not when a hung call used up REMOTE_BUDGET."""
+    end = time.monotonic() + REMOTE_BUDGET
+    for last_try in (False, True):
+        try:
+            out = sh(herdr_cmd(machine, "agent", "list"), timeout=end - time.monotonic())
+            return [a for a in json.loads(out)["result"]["agents"] if in_project(a)]
+        except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            if last_try or time.monotonic() + REMOTE_RETRY_WAIT >= end:
+                raise
+        time.sleep(REMOTE_RETRY_WAIT)
+
+
+def gather(roles, agents, swe, errors, now, state):
+    """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty.
+    state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
          "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": []}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
@@ -439,13 +476,19 @@ def gather(roles, agents, swe, errors, now):
                     f["inprog"].append((i["number"], a["pane_id"]))
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         errors.append(f"in-progress issues: {e}")
+    fails = state["remote_fail"]
+    state["remote_fail"] = {m: 0 for m in f["remote"]}  # a paused machine is not checked: its count is dropped
     for machine, r in f["remote"].items():
         try:
-            rows = [a for a in json.loads(sh(herdr_cmd(machine, "agent", "list")))["result"]["agents"] if in_project(a)]
+            rows = remote_agents(machine)
             r["status"] = {a["pane_id"]: a["agent_status"] for a in rows}
             r["win_lead"] = next((a["pane_id"] for a in rows if "win-lead" in (a.get("name") or "")), None)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-            errors.append(f"{machine} herdr: {e}")
+            n = state["remote_fail"][machine] = fails.get(machine, 0) + 1
+            if n >= REMOTE_FAIL_MAX:
+                errors.append(f"{machine} herdr: {e} ({n} patrols in a row)")
+            else:
+                print(f"patrol --act: warning: {machine} herdr: {redact(str(e))}", file=sys.stderr)
         else:
             if r["ready"] and not r["win_lead"]:
                 errors.append(f"{machine}: no win-lead")
@@ -487,7 +530,7 @@ def run_act(roles, agents, swe, now=None):
         print("patrol --act: no /proc/stat btime (Windows): reboot check skipped", file=sys.stderr)
     local = {a["pane_id"]: a["agent_status"] for a in agents if a.get("workspace_id") == WS and a.get("agent")}
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
-    f = gather(roles, agents, swe, errors, now)
+    f = gather(roles, agents, swe, errors, now, state)
     remote = {m: r["status"] for m, r in f["remote"].items()}
     status_of = lambda t: (remote.get(t[0], {}) if t[0] else local).get(t[1])
     sent = 0
@@ -509,12 +552,12 @@ def run_act(roles, agents, swe, now=None):
     if booted:
         print(f"REBOOT {btime} prompted={booted}")
     for e in errors:
-        print(f"patrol --act: {e}", file=sys.stderr)
+        print(f"patrol --act: {redact(e)}", file=sys.stderr)
     try:
         save_state(state, now)
         (STATE_DIR / "heartbeat").write_text(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} prompts={sent} errors={len(errors)}\n", encoding="utf-8")
     except OSError as e:
-        print(f"patrol --act: state: {e}", file=sys.stderr)
+        print(f"patrol --act: state: {redact(str(e))}", file=sys.stderr)
         errors.append("state")
     return 1 if errors else 0
 

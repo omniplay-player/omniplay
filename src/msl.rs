@@ -135,29 +135,48 @@ fn now() -> u64 {
 
 /// The login cookies. Clones share the session cookies (`NetflixId`, `SecureNetflixId`): a
 /// profile switch replaces them (`set_session`) and the catalog, the `Msl` and every later
-/// request use the new values.
+/// request use the new values. A reply that replaces them does the same (`rotate`).
 #[derive(Clone)]
 pub struct Cookies {
-    session: Arc<RwLock<(String, String)>>,
+    session: Arc<RwLock<Session>>,
+    /// Held while the memory and then the file change, so both end with the same values.
+    saving: Arc<Mutex<()>>,
+    /// The login data file that `rotate` writes. Only `load` sets it: other cookies (tests, a
+    /// login that is not saved yet) are never written.
+    file: Option<PathBuf>,
     pub nfvdid: Option<String>,
+}
+
+struct Session {
+    netflix_id: String,
+    secure_netflix_id: String,
+    /// Every `NetflixId` of this login and profile: the first one and its rotations.
+    /// `set_session` starts a new list, so a late reply to a request of the session before a
+    /// profile switch does not bring that session back.
+    issued: Vec<String>,
 }
 
 impl Cookies {
     pub fn new(netflix_id: String, secure_netflix_id: String, nfvdid: Option<String>) -> Self {
-        Cookies { session: Arc::new(RwLock::new((netflix_id, secure_netflix_id))), nfvdid }
+        let session = Session { issued: vec![netflix_id.clone()], netflix_id, secure_netflix_id };
+        Cookies { session: Arc::new(RwLock::new(session)), saving: Arc::default(), file: None, nfvdid }
     }
     pub fn load() -> Result<Self> {
-        let p = config_dir().join("cookies.json");
+        Self::load_from(config_dir().join("cookies.json"))
+    }
+    fn load_from(p: PathBuf) -> Result<Self> {
         let v: Value = serde_json::from_slice(&std::fs::read(&p).with_context(|| format!("read {} (run `omniplay login netflix`)", p.display()))?)?;
         let g = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-        Ok(Cookies::new(
+        let c = Cookies::new(
             g("NetflixId").ok_or_else(|| anyhow!("NetflixId missing"))?,
             g("SecureNetflixId").ok_or_else(|| anyhow!("SecureNetflixId missing"))?,
             g("nfvdid"),
-        ))
+        );
+        Ok(Cookies { file: Some(p), ..c })
     }
     fn session(&self) -> (String, String) {
-        self.session.read().unwrap_or_else(|e| e.into_inner()).clone()
+        let g = self.session.read().unwrap_or_else(|e| e.into_inner());
+        (g.netflix_id.clone(), g.secure_netflix_id.clone())
     }
     /// The `NetflixId` value. Never log it.
     pub fn netflix_id(&self) -> String {
@@ -171,11 +190,52 @@ impl Cookies {
     pub fn set_session(&self, netflix_id: Option<String>, secure_netflix_id: Option<String>) {
         let mut g = self.session.write().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = netflix_id {
-            g.0 = v;
+            g.netflix_id = v;
         }
         if let Some(v) = secure_netflix_id {
-            g.1 = v;
+            g.secure_netflix_id = v;
         }
+        g.issued = vec![g.netflix_id.clone()];
+    }
+    /// `set_session`, then `save_session_cookies` to `file` (None: memory only).
+    pub fn replace_session(&self, file: Option<&Path>, netflix_id: Option<String>, secure_netflix_id: Option<String>) -> std::result::Result<bool, &'static str> {
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.set_session(netflix_id.clone(), secure_netflix_id.clone());
+        file.map_or(Ok(false), |f| save_session_cookies(f, netflix_id.as_deref(), secure_netflix_id.as_deref()))
+    }
+    /// Take the new session cookies of a reply (its `Set-Cookie` values) to a request with the
+    /// `Cookie` header `sent`: first in memory (all clones), then in the login data file. The
+    /// reply is dropped when `sent` is of the session before a `set_session`. Returns the log
+    /// line, names only; None: nothing changed.
+    fn rotate(&self, sent: &str, set_cookie: &[&str]) -> Option<String> {
+        let (nid, snid) = session_set_cookies(set_cookie);
+        if nid.is_none() && snid.is_none() {
+            return None;
+        }
+        let sent = sent.split(';').find_map(|c| c.trim().strip_prefix("NetflixId="))?;
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        {
+            let mut g = self.session.write().unwrap_or_else(|e| e.into_inner());
+            if !g.issued.iter().any(|v| v == sent) {
+                return None;
+            }
+            if let Some(v) = nid.as_ref().filter(|v| **v != g.netflix_id) {
+                g.netflix_id = v.clone();
+                g.issued.push(v.clone());
+                changed = true;
+            }
+            if let Some(v) = snid.as_ref().filter(|v| **v != g.secure_netflix_id) {
+                g.secure_netflix_id = v.clone();
+                changed = true;
+            }
+        }
+        let saved = self.file.as_deref().is_some_and(|f| save_session_cookies(f, nid.as_deref(), snid.as_deref()) == Ok(true));
+        if !changed && !saved {
+            return None;
+        }
+        let names: Vec<&str> = [("NetflixId", &nid), ("SecureNetflixId", &snid)].into_iter().filter(|(_, v)| v.is_some()).map(|(n, _)| n).collect();
+        Some(format!("[netflix] cookie rotated names={} saved={}", names.join(","), u8::from(saved)))
     }
     /// `Cookie` header value. Never log it.
     pub fn header(&self) -> String {
@@ -189,13 +249,15 @@ impl Cookies {
 }
 
 /// The new `NetflixId` and `SecureNetflixId` values of `Set-Cookie` header values (the last one
-/// of each name). Attributes and other cookies are ignored; an empty value is not a new value.
+/// of each name). Other cookies are ignored; an empty value or a removal (`is_removal`) is not a
+/// new value.
 pub fn session_set_cookies<S: AsRef<str>>(set_cookie: &[S]) -> (Option<String>, Option<String>) {
     let (mut a, mut b) = (None, None);
     for h in set_cookie {
         let Some((name, rest)) = h.as_ref().split_once('=') else { continue };
-        let value = rest.split(';').next().unwrap_or("").trim();
-        if value.is_empty() {
+        let (value, attributes) = rest.split_once(';').unwrap_or((rest, ""));
+        let value = value.trim();
+        if value.is_empty() || is_removal(attributes, now()) {
             continue;
         }
         match name.trim() {
@@ -207,17 +269,69 @@ pub fn session_set_cookies<S: AsRef<str>>(set_cookie: &[S]) -> (Option<String>, 
     (a, b)
 }
 
+/// The `Set-Cookie` attributes remove the cookie: `Max-Age` of 0 or less, or `Expires` not after
+/// `now` (Unix seconds). An attribute that cannot be read is ignored, as a browser does.
+fn is_removal(attributes: &str, now: u64) -> bool {
+    attributes.split(';').filter_map(|a| a.split_once('=')).any(|(k, v)| {
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "max-age" => v.parse::<i64>().is_ok_and(|s| s <= 0),
+            "expires" => cookie_date(v).is_some_and(|t| t <= now as i64),
+            _ => false,
+        }
+    })
+}
+
+/// Unix seconds of a cookie date: `Wed, 01 Jan 2031 00:00:00 GMT`, also with `-` in the date and
+/// a 2-digit year (RFC 6265 section 5.1.1).
+fn cookie_date(s: &str) -> Option<i64> {
+    let parts: Vec<&str> = s.split([' ', ',', '-']).filter(|p| !p.is_empty()).collect();
+    let [_, day, month, year, time, ..] = parts[..] else { return None };
+    let day: i64 = day.parse().ok().filter(|d| (1..=31).contains(d))?;
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let month = months.iter().position(|m| month.eq_ignore_ascii_case(m))? as i64 + 1;
+    let year = match year.parse::<i64>().ok().filter(|y| (0..=9999).contains(y))? {
+        y @ 0..=69 => y + 2000,
+        y @ 70..=99 => y + 1900,
+        y => y,
+    };
+    let hms: Vec<i64> = time.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [h, m, sec] = hms[..] else { return None };
+    // Days since 1970-01-01, with years that start in March (the leap day is the last day).
+    let y = if month <= 2 { year - 1 } else { year };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * ((month + 9) % 12) + 2) / 5 + day - 1 - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
+}
+
 /// Write the new session cookies into the login data file `path`: the other fields stay as they
-/// are, mode 600, a temporary file in the same directory, then rename. `Err` is the kind of the
-/// failure (`read`, `parse`, `write`, `rename`), never a path or a value.
-pub fn save_session_cookies(path: &Path, netflix_id: Option<&str>, secure_netflix_id: Option<&str>) -> std::result::Result<(), &'static str> {
+/// are, mode 600, a temporary file in the same directory, then rename. `<path>.lock` is locked
+/// from the read to the rename, so of 2 programs the later one wins and the file stays whole.
+/// `Ok(false)`: the file has these values already and is not written. `Err` is the kind of the
+/// failure (`read`, `lock`, `parse`, `write`, `rename`), never a path or a value.
+pub fn save_session_cookies(path: &Path, netflix_id: Option<&str>, secure_netflix_id: Option<&str>) -> std::result::Result<bool, &'static str> {
+    // No login data file (logged out): no lock file is made.
+    if !path.exists() {
+        return Err("read");
+    }
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    // The lock ends when `lock` is dropped.
+    let lock = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), 0o600).open(lock).map_err(|_| "lock")?;
+    lock.lock().map_err(|_| "lock")?;
     let bytes = std::fs::read(path).map_err(|_| "read")?;
     let mut v: Value = serde_json::from_slice(&bytes).map_err(|_| "parse")?;
     let obj = v.as_object_mut().ok_or("parse")?;
+    let mut changed = false;
     for (k, val) in [("NetflixId", netflix_id), ("SecureNetflixId", secure_netflix_id)] {
-        if let Some(val) = val {
+        if let Some(val) = val
+            && obj.get(k).and_then(Value::as_str) != Some(val)
+        {
             obj.insert(k.into(), Value::String(val.into()));
+            changed = true;
         }
+    }
+    if !changed {
+        return Ok(false);
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp{}", std::process::id()));
@@ -232,10 +346,12 @@ pub fn save_session_cookies(path: &Path, netflix_id: Option<&str>, secure_netfli
         let _ = std::fs::remove_file(&tmp);
         return Err("write");
     }
-    std::fs::rename(&tmp, path).map_err(|_| {
+    // An own write: the watch of the re-login screen does not take it for a new login.
+    crate::disney_auth::rename_own(&tmp, path).map_err(|_| {
         let _ = std::fs::remove_file(&tmp);
         "rename"
-    })
+    })?;
+    Ok(true)
 }
 
 /// Values scraped from netflix.com/browse reactContext.
@@ -352,8 +468,9 @@ impl Site {
 
     /// `fetch_from` with another client's User-Agent.
     pub fn fetch_as(agent: &ureq::Agent, url: &str, c: &Cookies, user_agent: &str) -> std::result::Result<Site, SiteError> {
-        let resp = agent.get(url).set("User-Agent", user_agent).set("Cookie", &c.header()).call();
-        log_set_cookies("site", &resp);
+        let sent = c.header();
+        let resp = agent.get(url).set("User-Agent", user_agent).set("Cookie", &sent).call();
+        take_set_cookies("site", url, c, &sent, &resp);
         let resp = resp.map_err(|e| match e {
             ureq::Error::Status(..) => SiteError::Other(format!("site request: {e}")),
             e => SiteError::Network(net_err("site", e).to_string()),
@@ -535,15 +652,30 @@ fn set_cookie_line(seen: &Mutex<BTreeSet<String>>, req: &str, headers: &[&str]) 
     seen.lock().unwrap_or_else(|e| e.into_inner()).insert(line.clone()).then_some(line)
 }
 
-/// Log which cookies the service replaces in the reply of a `req` request (`set_cookie_line`).
-/// The new values are not used (DEF-NF-205000, lead decision 1).
-pub(crate) fn log_set_cookies(req: &str, resp: &std::result::Result<ureq::Response, ureq::Error>) {
+/// Log which cookies the service replaces in the reply of a `req` request to `url`
+/// (`set_cookie_line`), and use the new session cookies (`Cookies::rotate`). `sent` is the
+/// `Cookie` header of the request.
+pub(crate) fn take_set_cookies(req: &str, url: &str, cookies: &Cookies, sent: &str, resp: &std::result::Result<ureq::Response, ureq::Error>) {
     static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if let Ok(resp) | Err(ureq::Error::Status(_, resp)) = resp
-        && let Some(l) = set_cookie_line(&SEEN, req, &resp.all("set-cookie"))
+    let (Ok(resp) | Err(ureq::Error::Status(_, resp))) = resp else { return };
+    let set = resp.all("set-cookie");
+    if let Some(l) = set_cookie_line(&SEEN, req, &set) {
+        eprintln!("{l}");
+    }
+    // A redirect to another page (`/browse` to `/login`): its cookies are of a visitor.
+    if same_page(url, resp.get_url())
+        && let Some(l) = cookies.rotate(sent, &set)
     {
         eprintln!("{l}");
     }
+}
+
+/// The last path segments are equal: `/browse` and `/tw/browse` are the same page.
+fn same_page(a: &str, b: &str) -> bool {
+    fn last(u: &str) -> Option<&str> {
+        u.split(['?', '#']).next()?.trim_end_matches('/').rsplit('/').next()
+    }
+    last(a) == last(b)
 }
 
 fn msg_id() -> u64 {
@@ -556,14 +688,15 @@ fn http_post(agent: &ureq::Agent, what: &str, url: &str, body: &str, c: &Cookies
     // Test-only fault injection (`NFVIEW_INJECT_NET_ERR=..:msl`, REQ-PLAY-092): every MSL
     // request (handshake, manifest, license, release) fails like a network error, before sending.
     crate::netinject::check(crate::netinject::Scope::Msl).map_err(|e| anyhow!("{what} request failed: {e}"))?;
+    let sent = c.header();
     let resp = agent
         .post(url)
         .set("User-Agent", user_agent)
         .set("Content-Type", "text/plain")
         .set("Accept", "*/*")
-        .set("Cookie", &c.header())
+        .set("Cookie", &sent)
         .send_string(body);
-    log_set_cookies("msl", &resp);
+    take_set_cookies("msl", url, c, &sent, &resp);
     match resp {
         Ok(r) => r.into_string().map_err(|e| net_err(what, e)),
         Err(ureq::Error::Status(code, r)) => bail!("{what} request: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(body_max).collect::<String>()),
@@ -932,6 +1065,184 @@ mod tests {
         assert_eq!(session_set_cookies(&h), (Some("c".into()), Some("b".into())));
         assert_eq!(session_set_cookies(&["nfvdid=1", "NetflixIdX=2"]), (None, None));
         assert_eq!(session_set_cookies::<&str>(&[]), (None, None));
+        // Removals are not new values.
+        for gone in ["Max-Age=0", "max-age=-1", "Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Path=/; expires=Thu, 01-Jan-1970 00:00:10 GMT"] {
+            assert_eq!(session_set_cookies(&[format!("NetflixId=x; {gone}")]), (None, None), "{gone}");
+        }
+        for kept in ["Max-Age=60", "Expires=Fri, 01 Jan 9999 00:00:00 GMT", "Expires=soon", "Secure"] {
+            assert_eq!(session_set_cookies(&[format!("NetflixId=x; {kept}")]), (Some("x".into()), None), "{kept}");
+        }
+    }
+
+    #[test]
+    fn cookie_date_values() {
+        assert_eq!(cookie_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(cookie_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(cookie_date("Sun, 06-Nov-94 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(cookie_date("Thu, 29 Feb 2024 12:00:00 GMT"), Some(1_709_208_000));
+        for bad in ["", "soon", "Thu, 01 Foo 1970 00:00:00 GMT", "Thu, 01 Jan 1970 00:00 GMT", "Thu, 99 Jan 1970 00:00:00 GMT"] {
+            assert_eq!(cookie_date(bad), None, "{bad}");
+        }
+    }
+
+    const OLD_FILE: &str = r#"{"NetflixId":"FAKE-OLD-1","SecureNetflixId":"FAKE-OLD-2","nfvdid":"FAKE-KEEP","extra":[1,2]}"#;
+
+    /// A temporary login data file with fake cookies, and the cookies loaded from it.
+    fn rotate_setup(name: &str) -> (PathBuf, PathBuf, Cookies) {
+        let dir = std::env::temp_dir().join(format!("omniplay-rotate-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        std::fs::write(&file, OLD_FILE).unwrap();
+        let c = Cookies::load_from(file.clone()).unwrap();
+        (dir, file, c)
+    }
+
+    fn file_json(file: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    /// A local server that gives these replies (after `HTTP/1.1 `), one per connection.
+    fn replies(list: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            for r in list {
+                let (mut s, _) = l.accept().unwrap();
+                // Read the whole request: the headers, then `Content-Length` bytes.
+                let mut req = Vec::new();
+                let mut buf = [0; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let len = head.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
+                    if n == 0 || body.len() >= len {
+                        break;
+                    }
+                }
+                std::io::Write::write_all(&mut s, format!("HTTP/1.1 {r}").as_bytes()).unwrap();
+            }
+        });
+        (base, h)
+    }
+
+    const NEW_COOKIES: &str = "Set-Cookie: NetflixId=FAKE-NEW-1; Domain=.netflix.com; Path=/; Max-Age=3600; HttpOnly\r\nSet-Cookie: SecureNetflixId=FAKE-NEW-2; Path=/; Secure\r\nSet-Cookie: gsid=FAKE-OTHER; Path=/\r\nSet-Cookie: nfvdid=FAKE-OTHER; Path=/\r\n";
+    const END: &str = "Content-Length: 2\r\nConnection: close\r\n\r\nok";
+
+    #[test]
+    fn msl_reply_rotates_memory_and_file() {
+        let (dir, file, c) = rotate_setup("msl");
+        let clone = c.clone();
+        let (base, server) = replies(vec![format!("200 OK\r\n{NEW_COOKIES}{END}")]);
+        assert_eq!(http_post(&http_agent(Duration::from_secs(5)), "license", &format!("{base}/license"), "{}", &c, UA, 100).unwrap(), "ok");
+        server.join().unwrap();
+        assert_eq!(clone.header(), "NetflixId=FAKE-NEW-1; SecureNetflixId=FAKE-NEW-2; nfvdid=FAKE-KEEP");
+        assert_eq!(file_json(&file), json!({"NetflixId":"FAKE-NEW-1","SecureNetflixId":"FAKE-NEW-2","nfvdid":"FAKE-KEEP","extra":[1,2]}));
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["cookies.json", "cookies.json.lock"], "no temporary file");
+        #[cfg(unix)]
+        for n in names {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join(&n)).unwrap().permissions().mode() & 0o777, 0o600, "{n}");
+        }
+        // A write of this program is no new login.
+        assert!(!crate::disney_auth::external_change(&file, None).1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browse_page_rotates_but_a_redirect_to_login_does_not() {
+        let (dir, file, c) = rotate_setup("site");
+        let (base, server) = replies(vec![
+            "302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            format!("200 OK\r\n{NEW_COOKIES}{END}"),
+            format!("200 OK\r\n{NEW_COOKIES}{END}"),
+        ]);
+        let agent = http_agent(Duration::from_secs(5));
+        let url = format!("{base}/browse");
+        assert!(matches!(Site::fetch_from(&agent, &url, &c), Err(SiteError::NotLoggedIn(_))));
+        assert_eq!(c.netflix_id(), "FAKE-OLD-1");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_FILE);
+        assert!(Site::fetch_from(&agent, &url, &c).is_err());
+        server.join().unwrap();
+        assert_eq!(c.netflix_id(), "FAKE-NEW-1");
+        assert_eq!(file_json(&file)["SecureNetflixId"], "FAKE-NEW-2");
+        assert!(same_page("https://h/browse", "https://h/tw/browse?x=/login"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removal_same_value_and_other_names_do_not_write() {
+        let (dir, file, c) = rotate_setup("same");
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let sent = c.header();
+        for set in [
+            vec!["NetflixId=x; Max-Age=0", "SecureNetflixId=y; Expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+            vec!["NetflixId=FAKE-OLD-1; Path=/", "SecureNetflixId=FAKE-OLD-2"],
+            vec!["gsid=x", "nfvdid=y", "profilesNewSession=0"],
+        ] {
+            assert_eq!(c.rotate(&sent, &set), None, "{set:?}");
+        }
+        assert_eq!(c.header(), sent);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), OLD_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_writers_leave_a_whole_file() {
+        let (dir, file, _) = rotate_setup("race");
+        std::thread::scope(|s| {
+            for w in ["A", "B"] {
+                // Separate loads, as 2 programs: they share only the file and its lock.
+                let c = Cookies::load_from(file.clone()).unwrap();
+                s.spawn(move || {
+                    for i in 0..50 {
+                        let (a, b) = (format!("NetflixId=FAKE-{w}-{i}"), format!("SecureNetflixId=FAKE-{w}-{i}"));
+                        let line = c.rotate(&c.header(), &[&a, &b]);
+                        assert_eq!(line.as_deref(), Some("[netflix] cookie rotated names=NetflixId,SecureNetflixId saved=1"));
+                    }
+                });
+            }
+        });
+        let v = file_json(&file);
+        assert_eq!(v["NetflixId"], v["SecureNetflixId"], "both of the same writer");
+        assert!(["FAKE-A-49", "FAKE-B-49"].contains(&v["NetflixId"].as_str().unwrap()));
+        assert_eq!((&v["nfvdid"], &v["extra"]), (&json!("FAKE-KEEP"), &json!([1, 2])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotate_log_has_names_only() {
+        let (dir, file, c) = rotate_setup("log");
+        let a = c.rotate(&c.header(), &["SecureNetflixId=FAKE-NEW-2; Path=/; Secure"]).unwrap();
+        assert_eq!(a, "[netflix] cookie rotated names=SecureNetflixId saved=1");
+        // Logged out: the new value stays in memory and no file is made.
+        std::fs::remove_file(&file).unwrap();
+        let b = c.rotate(&c.header(), &["NetflixId=FAKE-NEW-1; Path=/"]).unwrap();
+        assert_eq!(b, "[netflix] cookie rotated names=NetflixId saved=0");
+        assert_eq!(c.netflix_id(), "FAKE-NEW-1");
+        assert!(!file.exists());
+        assert!(!a.contains("FAKE") && !b.contains("FAKE"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reply to a request from before a profile switch does not bring the old profile back; a
+    /// reply to a request from before a rotation counts.
+    #[test]
+    fn late_reply_after_a_switch_is_dropped() {
+        let (dir, file, c) = rotate_setup("switch");
+        let before = c.header();
+        assert!(c.rotate(&before, &["NetflixId=FAKE-R1"]).is_some());
+        assert!(c.rotate(&before, &["NetflixId=FAKE-R2"]).is_some());
+        assert_eq!(c.replace_session(Some(&file), Some("FAKE-P2".into()), None), Ok(true));
+        assert_eq!(c.rotate(&before, &["NetflixId=FAKE-R3"]), None);
+        assert_eq!(c.netflix_id(), "FAKE-P2");
+        assert_eq!(file_json(&file)["NetflixId"], "FAKE-P2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -946,10 +1257,11 @@ mod tests {
         std::fs::write(&f, "[1]").unwrap();
         assert_eq!(save_session_cookies(&f, Some("a"), None), Err("parse"));
         std::fs::write(&f, r#"{"NetflixId":"o1","SecureNetflixId":"o2","nfvdid":"k"}"#).unwrap();
-        save_session_cookies(&f, None, Some("n2")).unwrap();
+        assert_eq!(save_session_cookies(&f, None, Some("n2")), Ok(true));
+        assert_eq!(save_session_cookies(&f, None, Some("n2")), Ok(false));
         let v: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
         assert_eq!(v, json!({"NetflixId":"o1","SecureNetflixId":"n2","nfvdid":"k"}));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the file and its lock");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

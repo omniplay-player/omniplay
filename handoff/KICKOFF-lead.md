@@ -4359,3 +4359,21 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 
 1. 不加 `--max-budget-usd`，不設每日上限。
 2. 照舊記每次的 `total_cost_usd`，`status` 列當日合計。上限之後由使用者決定。
+
+**決定 257 補充 4：`claude-api`、模型與審查者的工具界線（2026-12-27，使用者的通用規則與「review 使用 haiku」）**
+
+1. `review_run.py` 執行 `~/.local/bin/claude-api`，自己不讀 key 檔。`CLAUDE_API_NOTE='review PR#<N>'`，花費記進 `claude-api` 的帳本。補充 2 第 1 點的「`review_run.py` 直接讀」作廢。
+2. 模型是 `--model haiku`。`--setting-sources project`，不載入使用者的設定。
+3. 允許清單拿掉 `Bash(rg:*)`。審查專用的 PreToolUse hook 擋下 `--output`、`--pre`、`--ext-diff`、`--textconv`、git 的 `-c`、重新導向、管線與指令串接，以及主 tree 以外的 Read、Grep、Glob。理由：PR 內容來自公開 repo，可能有提示注入。
+4. 前 5 個 PR 是觀察期。漏抓硬界線 1 次，或 2 個以上 `NO_VERDICT`，lead 判斷要不要回報使用者改模型。
+5. 全文：`wt/lead-build/lead-1037-reply.md`。
+
+**決定 258：Apple TV 登入與第 1 個播放任務的切分（2026-12-27）**
+
+1. 網頁 token（`authorization`）：執行時不帶 cookie 讀 `tv.apple.com` 的 HTML 與同網域 JS 取得，只放記憶體。不寫檔，不寫進原始碼。找不到就停止。
+2. 觀看狀態的回報（REQ-ATV-030）另開 APPLETV-PROGRESS，排在 APPLETV-PLAY 之後。APPLETV-PLAY 不送 `np/play/json`。
+3. `ServiceId` 加 Apple TV 移到 APPLETV-CATALOG。播放的 `playguard` 用字串 `appletv`。
+4. 第 1 版的登入失效訊號是 `me/account` 的 HTTP 401。qa 遇到真實的失效時再確認。測試不登出。
+5. 停止：`LicenseProvider` 加有預設值的 `release_with(cdm)`。Apple TV 用音訊的 PSSH 開 1 個 session 取得 challenge，送 1 個 `stop`，再 `close_all`。其他服務的行為不變。
+6. #1036 開工前要有 APPLETV-OBS5：集的主清單來源、`sf` 與目錄參數的來源。
+7. 全文：issue #1035、#1036 的 lead 技術段落，`wt/lead-build/lead-atv-003-030.md`。

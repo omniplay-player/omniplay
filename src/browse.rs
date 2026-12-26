@@ -2558,7 +2558,7 @@ pub struct SearchState {
     /// The results are one merged list (UX-MERGED-LIST, REQ-MSV-074): merged mode and 2
     /// services or more. Set by `Model::search_sync`.
     pub merged: bool,
-    /// The filter of the merged list (a copy of `Model::list_filter`).
+    /// The filter of the merged list: `Model::list_filter`, or all when its service is not here.
     pub filter: crate::merge::ListFilter,
     /// The cards of the merged list before the filter, in the order shown: service and title id.
     order: Vec<(ServiceId, String)>,
@@ -2608,6 +2608,11 @@ impl SearchState {
             out.push(Shown { title: None, service: allowed.first().map_or(ServiceId::Netflix, |g| g.service), load, results: cards });
         }
         out
+    }
+
+    /// The items of the filter: all, and the services searched (REQ-MSV-074).
+    pub fn filter_items(&self) -> Vec<crate::merge::ListFilter> {
+        crate::merge::ListFilter::search_items(self.groups.iter().map(|g| g.service))
     }
 
     /// The filter is drawn: merged results.
@@ -5092,7 +5097,9 @@ impl Model {
             s.since = None;
             s.last_log = None;
         }
-        s.filter = self.list_filter;
+        let filters = s.filter_items();
+        s.filter = self.list_filter.within(&filters);
+        s.filter_focus = s.filter_focus.map(|f| f.within(&filters));
         if !merged {
             return;
         }
@@ -5124,7 +5131,7 @@ impl Model {
         if let Some(f) = self.search.filter_focus {
             match dir {
                 Dir::Left | Dir::Right => {
-                    let n = f.neighbour(dir == Dir::Right);
+                    let n = f.neighbour(&self.search.filter_items(), dir == Dir::Right);
                     self.search.filter_focus = Some(n);
                     self.log(now, format!("focus page=search filter={}", n.name()));
                     return;
@@ -5137,7 +5144,7 @@ impl Model {
                 Dir::Down => self.search.filter_focus = None,
             }
         } else if self.search.focus.is_none() && dir == Dir::Down && self.search.filter_shown() {
-            let f = self.list_filter;
+            let f = self.search.filter;
             self.search.filter_focus = Some(f);
             self.log(now, format!("focus page=search filter={}", f.name()));
             return;
@@ -5166,8 +5173,8 @@ impl Model {
             // Up from the first row of the results: the filter.
             s.focus = None;
             s.top = 0;
-            s.filter_focus = Some(self.list_filter);
-            let f = self.list_filter;
+            let f = s.filter;
+            s.filter_focus = Some(f);
             self.log(now, format!("focus page=search filter={}", f.name()));
             return;
         }
@@ -10750,18 +10757,18 @@ impl App {
             // The merged 我的清單 page: the filter of the list in the same strip (UX-MERGED-LIST).
             None if self.model.filter_shown() => {
                 let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
-                let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
-                let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
+                let labels: Vec<&str> = crate::merge::ListFilter::MY.iter().map(|f| f.label()).collect();
+                let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::MY.iter().position(|x| *x == f);
                 let focus = match self.model.home.head.focus {
                     Some(Focus::Filter(f)) => at(f),
                     _ => None,
                 };
                 let edge = crate::theme::home::band_style(area.width()).left;
-                let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, area.left() + edge, &labels, at(self.model.list_filter), focus, "list-filter");
-                filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+                let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, area.left() + edge, &labels, at(self.model.my_filter()), focus, "list-filter");
+                filter_hit = hit.map(|i| crate::merge::ListFilter::MY[i]);
                 if self.layout_log {
                     let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
-                    self.layout("filter", format!("[ui] layout filter page=my sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+                    self.layout("filter", format!("[ui] layout filter page=my sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.my_filter()).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
                 }
                 Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
             }
@@ -11307,13 +11314,14 @@ impl App {
         let mut filter_hit = None;
         if self.model.search.filter_shown() && !self.model.search.groups.is_empty() {
             let strip = Rect::from_min_size(res.min, Vec2::new(res.width(), crate::theme::switch::STRIP_H));
-            let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
-            let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
-            let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, res.left() + MARGIN, &labels, at(self.model.list_filter), self.model.search.filter_focus.and_then(at), "list-filter");
-            filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+            let items = self.model.search.filter_items();
+            let labels: Vec<&str> = items.iter().map(|f| f.label()).collect();
+            let at = |f: crate::merge::ListFilter| items.iter().position(|x| *x == f);
+            let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, res.left() + MARGIN, &labels, at(self.model.search.filter), self.model.search.filter_focus.and_then(at), "list-filter");
+            filter_hit = hit.map(|i| items[i]);
             if self.layout_log {
                 let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
-                self.layout("filter", format!("[ui] layout filter page=search sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+                self.layout("filter", format!("[ui] layout filter page=search sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.search.filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
             }
             res = Rect::from_min_max(Pos2::new(res.left(), strip.bottom()), res.max);
         }
@@ -21380,12 +21388,72 @@ mod tests {
         let mut m = start();
         services.iter().zip([2, 1, 3]).for_each(|(s, n)| answer(&mut m, *s, n));
         assert_eq!(ids(&m), ["netflix-0", "disney-0", "appletv-0", "netflix-1", "appletv-1", "appletv-2"]);
+        // REQ-MSV-074 (7): the filter by the keys to Apple TV: its cards in its order, no request.
+        assert_eq!(m.search.filter_items(), [ListFilter::All, ListFilter::Netflix, ListFilter::Disney, ListFilter::AppleTv]);
+        m.out.clear();
+        m.search_move(Dir::Down, t);
+        (0..4).for_each(|_| m.search_move(Dir::Right, t));
+        assert_eq!(m.search.filter_focus, Some(ListFilter::AppleTv), "the last item stays");
+        m.enter(t);
+        assert_eq!(ids(&m), ["appletv-0", "appletv-1", "appletv-2"]);
+        assert!(m.logs.iter().any(|l| l == "[ui] merged list page=search filter=appletv items=3"), "{:?}", m.logs);
+        assert!(m.out.is_empty(), "no request");
+        // Apple TV removed: its item goes, the list shows all.
+        m.remove_service(ServiceId::AppleTv, t);
+        m.search_sync();
+        assert_eq!(m.search.filter_items(), [ListFilter::All, ListFilter::Netflix, ListFilter::Disney]);
+        assert_eq!((m.search.filter, ids(&m).len()), (ListFilter::All, 3));
         let mut m = start();
         answer(&mut m, ServiceId::Netflix, 2);
         m.search.focus = Some((0, 0));
         answer(&mut m, ServiceId::AppleTv, 1);
         answer(&mut m, ServiceId::Disney, 1);
         assert_eq!(ids(&m), ["netflix-0", "netflix-1", "appletv-0", "disney-0"]);
+    }
+
+    /// REQ-MSV-074 (8): Netflix and Apple TV only: no Disney+ item, and a Disney+ filter from
+    /// before shows all.
+    #[test]
+    fn merged_search_filter_lists_only_the_services_added() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::AppleTv], t);
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        m.list_filter = ListFilter::Disney;
+        m.open_search(t);
+        m.search_edit("x".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert!(m.search.filter_shown());
+        let labels: Vec<&str> = m.search.filter_items().iter().map(|f| f.label()).collect();
+        assert_eq!(labels, ["全部", "Netflix", "Apple TV"]);
+        assert_eq!(m.search.filter, ListFilter::All);
+        // One service: no filter.
+        let mut one = Model::new(&[ServiceId::AppleTv], t);
+        one.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        one.open_search(t);
+        one.search_edit("x".into(), t);
+        one.tick(t + DEBOUNCE);
+        assert!(!one.search.filter_shown());
+    }
+
+    /// UX-MERGED-FILTER-ATV: the filter is Apple TV (from the search page): 我的清單 is the same
+    /// as with 全部, also when it showed one service before.
+    #[test]
+    fn my_list_with_the_appletv_filter_is_all() {
+        let (mut m, _, t) = my_page();
+        let all = my_cards(&m);
+        m.set_list_filter(ListFilter::Disney, t);
+        assert_ne!(my_cards(&m), all);
+        for v in m.home.mix.since.values_mut() {
+            *v = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        }
+        m.open_search(t);
+        m.set_list_filter(ListFilter::AppleTv, t);
+        m.open_page(NavPage::My, t);
+        m.sync_mix();
+        assert_eq!((m.list_filter, m.my_filter()), (ListFilter::AppleTv, ListFilter::All));
+        assert_eq!(my_cards(&m), all);
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Filter(ListFilter::All)));
     }
 
     /// REQ-MSV-074: 2 services, a card already shown (Netflix's first), then more of both: the

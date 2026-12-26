@@ -2,7 +2,8 @@
 //! details page in the same window (B3-PLAY).
 //! Services (M1): the home page has one section per service. Netflix is always there. Disney+
 //! is there when its login data file exists (only its presence is checked; `disney_auth` reads
-//! the tokens). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
+//! the tokens). On Windows the Disney+ section is always there and says it is not supported
+//! (DEF-DSN-WIN-ENTRY). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
 //! `netflix_opener`, Disney+ `disney_opener`; the log line `play service=<name>` names it.
 //! `--fake <dir>` reads a fake catalog (tests/fixtures/browse) and sends nothing to any service;
 //! both services are there when `dir` has the Disney+ fake (`disney-home.json`), whatever the
@@ -204,8 +205,12 @@ pub fn run(args: &[String]) -> Result<()> {
             // Disney+: only whether the login data file is there (its content is read by
             // `disney_auth` at the first catalog request).
             let login = disney_auth::login_file();
-            // Not on Windows: its playback needs the CDM and its requests say Linux (REQ-XPL-025).
-            if login.exists() && !cfg!(windows) {
+            // Windows: not supported (its playback needs the CDM, REQ-XPL-025). The section is
+            // there, with or without a login, and says so (`DisneyLazy::catalog`): no opener.
+            if cfg!(windows) {
+                let lazy = Arc::new(DisneyLazy::new(login, Arc::default()));
+                services.insert(ServiceId::Disney, Service { source: lazy, opener: None, trailer: None });
+            } else if login.exists() {
                 eprintln!("[browse] service=disney logged in: added");
                 let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
                 let account = DisneyAccount::new(net, login.clone());
@@ -516,6 +521,10 @@ impl DisneyLazy {
     }
 
     fn catalog(&self) -> Res<Arc<DisneyCatalog>> {
+        // DEF-DSN-WIN-ENTRY: no request and no login data read; the screen shows this text.
+        if cfg!(windows) {
+            return Err(CatalogError::Api(disney_auth::DisneyError::UnsupportedOs.to_string()));
+        }
         let mut g = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = &*g {
             return Ok(c.clone());
@@ -1122,12 +1131,12 @@ mod tests {
             omniplay::subs_twterms::init(&mut a);
             windows::supported(&a)
         };
-        for argv in [&[][..], &["browse"], &["browse", "--fake", "tests/fixtures/browse"], &["--sub-twterms", "on", "browse"], &["test-play", "20"], &["login", "netflix"]] {
+        for argv in [&[][..], &["browse"], &["browse", "--fake", "tests/fixtures/browse"], &["--sub-twterms", "on", "browse"], &["test-play", "20"], &["login", "netflix"], &["login", "disney"]] {
             assert!(runs(argv), "{argv:?}");
         }
         for argv in [
             &["--sub-twterms", "on", "catalog", "home", "--fake"][..],
-            &["login", "disney"],
+            &["login", "youtube"],
             &["play", "--fake", "80000000"],
             &["test-poster", "https://example.com/a.jpg"],
         ] {
@@ -1679,6 +1688,19 @@ mod tests {
     fn disney_lazy_pages_make_no_catalog() {
         let lazy = DisneyLazy::new(PathBuf::from("/nonexistent/omniplay-test/login.json"), Arc::new(BrowseProfile::default()));
         assert_eq!(lazy.pages(), [NavPage::Shows, NavPage::Movies, NavPage::My]);
+        assert!(lazy.catalog.lock().unwrap().is_none());
+    }
+
+    /// DEF-DSN-WIN-ENTRY: on Windows each catalog request of the section answers "not
+    /// supported"; no catalog is made (no request).
+    #[cfg(windows)]
+    #[test]
+    fn windows_disney_section_is_not_supported() {
+        let lazy = DisneyLazy::new(PathBuf::from("no-such-login.json"), Arc::default());
+        let want = CatalogError::Api("Windows 版還不支援 Disney+".into());
+        assert_eq!(lazy.home(1, 1).err(), Some(want.clone()));
+        assert_eq!(lazy.search("x", 0).err(), Some(want.clone()));
+        assert_eq!(lazy.page(NavPage::Shows, 1, 1).err(), Some(PageError::Failed(want)));
         assert!(lazy.catalog.lock().unwrap().is_none());
     }
 }

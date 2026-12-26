@@ -166,8 +166,16 @@ impl Placements {
 fn plain_name(v: Option<&Value>) -> &str {
     match v.and_then(Value::as_str) {
         None => "-",
-        Some(s) if (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => s,
-        Some(_) => "?",
+        Some(s) => plain(s),
+    }
+}
+
+/// `s`, or `?` when it is not a plain name.
+fn plain(s: &str) -> &str {
+    if (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        s
+    } else {
+        "?"
     }
 }
 
@@ -205,14 +213,52 @@ fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str
     }
 }
 
-/// A key at any depth that names a video: `playerVars`, or a video id (`videoId`,
-/// `externalVideoId`, `video_id`).
-fn names_a_video(v: &Value) -> bool {
+/// The path (key names) of each key at any depth that names a video: `playerVars`, or a video id
+/// (`videoId`, `externalVideoId`, `video_id`). `at` is the path of `v`.
+fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'a str>>) {
     match v {
-        Value::Object(m) => m.iter().any(|(k, x)| k == "playerVars" || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") || names_a_video(x)),
-        Value::Array(a) => a.iter().any(names_a_video),
-        _ => false,
+        Value::Object(m) => m.iter().for_each(|(k, x)| {
+            at.push(k);
+            if k == "playerVars" || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") {
+                out.push(at.clone());
+            }
+            video_key_paths(x, at, out);
+            at.pop();
+        }),
+        Value::Array(a) => a.iter().for_each(|x| video_key_paths(x, at, out)),
+        _ => {}
     }
+}
+
+/// Why `it` is not a slot of the web page above its feed, for the log (decision 244): key names
+/// only, no value. None when it is one.
+fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
+    const LAYOUT: &str = "aboveFeedAdLayoutRenderer";
+    /// The end of a longer path is kept: it tells if the video is only a link.
+    const MAX_KEYS: usize = 8;
+    const MAX_PATHS: usize = 4;
+    if slot_type != "SLOT_TYPE_ABOVE_FEED" {
+        return Some("other slotType".to_string());
+    }
+    if find_first(it, LAYOUT).is_none() {
+        return Some(format!("no {LAYOUT}"));
+    }
+    let mut found = Vec::new();
+    video_key_paths(it, &mut Vec::new(), &mut found);
+    if found.is_empty() {
+        return None;
+    }
+    let paths: std::collections::BTreeSet<String> = found
+        .iter()
+        .map(|path| {
+            let path = &path[path.iter().position(|k| *k == LAYOUT).unwrap_or(0)..];
+            let cut = path.len().saturating_sub(MAX_KEYS);
+            let keys: Vec<&str> = path[cut..].iter().map(|k| plain(k)).collect();
+            format!("{}{}", if cut > 0 { "..." } else { "" }, keys.join("."))
+        })
+        .collect();
+    let more = if paths.len() > MAX_PATHS { format!(" (+{} more)", paths.len() - MAX_PATHS) } else { String::new() };
+    Some(format!("video key {}{more}", paths.into_iter().take(MAX_PATHS).collect::<Vec<_>>().join(" ")))
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
@@ -362,11 +408,9 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 // without a video may be an ad: the video does not go on without it.
                 let controls = slot_type == "SLOT_TYPE_IN_PLAYER" && event == "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED";
                 // A slot of the web page above its feed, outside the player (decision 243).
-                let above_feed = slot_type == "SLOT_TYPE_ABOVE_FEED" && find_first(it, "aboveFeedAdLayoutRenderer").is_some() && !names_a_video(it);
-                if one_break && !controls && !above_feed {
-                    p.not_known.push(format!("item without a video ({line})"));
-                } else {
-                    p.without_video.push(line);
+                match not_above_feed(it, slot_type) {
+                    Some(why) if one_break && !controls => p.not_known.push(format!("item without a video ({line}; not above the feed: {why})")),
+                    _ => p.without_video.push(line),
                 }
             } else if c.unknown > 0 {
                 p.not_known.push(format!("item ({})", names()));
@@ -1883,6 +1927,32 @@ pub(crate) mod tests {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"newVideoRenderer": {key: "x"}}}))]);
             assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
         }
+    }
+
+    /// Decision 244: the stop tells which key names a video, without its value.
+    #[test]
+    fn a_slot_above_the_feed_that_stops_logs_the_path_of_the_video_key() {
+        let why = |layout: Value| {
+            let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", layout)]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
+            assert!(!pl.not_known[0].contains("SECRETVIDEO"), "{pl:?}");
+            pl.not_known[0].split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string()
+        };
+        let link = json!({"watchEndpoint": {"videoId": "SECRETVIDEO"}});
+        assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"x": link}})), "video key aboveFeedAdLayoutRenderer.x.watchEndpoint.videoId");
+        // Each path once, also from a list.
+        assert_eq!(
+            why(json!({"aboveFeedAdLayoutRenderer": {"x": [link, link], "y": {"playerVars": "video_id=SECRETVIDEO"}}})),
+            "video key aboveFeedAdLayoutRenderer.x.watchEndpoint.videoId aboveFeedAdLayoutRenderer.y.playerVars"
+        );
+        // The last 8 keys of a longer path; a key that is not a plain name is not shown.
+        assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"a": {"b": {"c": {"d": {"e": {"SECRETVIDEO-": link}}}}}}})), "video key ...a.b.c.d.e.?.watchEndpoint.videoId");
+        let many = json!({"a": link, "b": link, "c": link, "d": link, "e": link, "f": link});
+        let many = why(json!({"aboveFeedAdLayoutRenderer": many}));
+        assert!(many.ends_with(".d.watchEndpoint.videoId (+2 more"), "{many}");
+        assert_eq!(why(json!({"newAdLayoutRenderer": {"x": link}})), "no aboveFeedAdLayoutRenderer");
+        let pl = midroll(&[slot("SLOT_TYPE_X", json!({"aboveFeedAdLayoutRenderer": {}}))]);
+        assert!(pl.not_known[0].ends_with("; not above the feed: other slotType)"), "{pl:?}");
     }
 
     #[test]

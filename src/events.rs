@@ -196,6 +196,12 @@ pub struct Reporter {
     last: Input,
 }
 
+/// `sessionId`: unix seconds * 10000 + a random `r` in 1..=10001. `r` >= 10000 carries into
+/// the next second.
+fn session_id(secs: u64, r: u64) -> u64 {
+    secs * 10000 + r
+}
+
 impl Reporter {
     /// Log lines go to stderr.
     pub fn new(session: Session, sender: impl Sender) -> Reporter {
@@ -210,7 +216,7 @@ impl Reporter {
             .spawn(move || worker(s2, sender))
             .expect("spawn events thread");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let session_id = now.as_secs() * 10000 + rand::thread_rng().gen_range(1..=10001u64);
+        let session_id = session_id(now.as_secs(), rand::thread_rng().gen_range(1..=10001u64));
         let t0 = Instant::now();
         Reporter {
             session,
@@ -752,12 +758,24 @@ mod tests {
 
     // --- params ---
 
+    fn unix_secs() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    #[test]
+    fn session_id_range() {
+        assert_eq!(session_id(1_798_304_839, 1), 17_983_048_390_001);
+        assert_eq!(session_id(1_798_304_839, 10001), 17_983_048_400_001);
+    }
+
     #[test]
     fn params_full() {
+        let before = unix_secs();
         let mut t = setup_with(Session { in_my_list: true, ..session() }, vec![], "");
         t.tick(0, play(0));
         t.tick(10, Input { paused: true, ..play(10) });
         let p = t.params();
+        let after = unix_secs();
         let keys: Vec<&str> = p[0].as_object().unwrap().keys().map(String::as_str).collect();
         let mut want = vec![
             "event", "xid", "position", "clientTime", "sessionStartTime", "videoTrackId", "audioTrackId",
@@ -771,8 +789,7 @@ mod tests {
         assert_eq!(p[0]["trackId"], "14170286");
         assert_eq!(p[0]["sessionId"], p[0]["appId"]);
         let sid: u64 = p[0]["sessionId"].as_str().unwrap().parse().unwrap();
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-        assert!(sid / 10000 + 2 >= secs && sid / 10000 <= secs, "sessionId {sid}");
+        assert!(before * 10000 < sid && sid <= after * 10000 + 10001, "sessionId {sid}, {before}..={after}");
         assert_eq!(p[0]["sessionStartTime"], p[0]["clientTime"]);
         assert_eq!(p[1]["sessionStartTime"], p[0]["clientTime"]);
         assert_eq!(p[1]["clientTime"].as_u64().unwrap() - p[0]["clientTime"].as_u64().unwrap(), 10_000);

@@ -3038,6 +3038,35 @@ mod tests {
         assert_eq!(m.top_bar_lines(), [Line::Expired(1)]);
     }
 
+    /// UX-EXPIRED-ROW-TOP: the order of the lines of the page. Merged: the bars right under the
+    /// billboard, then the rows, no title or bar further down. Split: at the top of the section.
+    #[test]
+    fn expired_bars_in_the_page_order() {
+        use crate::browse_settings::ViewMode::{Merged, Split};
+        let (nf, ds) = (ServiceId::Netflix, ServiceId::Disney);
+        for (expired, bars) in [(vec![ds], vec![Line::Expired(1)]), (vec![nf, ds], vec![Line::Expired(0), Line::Expired(1)])] {
+            let (mut m, _) = expired_home(&expired, Merged);
+            let lay = crate::browse::home_layout(&m);
+            let n = bars.len();
+            assert_eq!(lay[..n].iter().map(|l| l.0).collect::<Vec<_>>(), bars);
+            assert_eq!(lay[0].1, BILLBOARD_H + crate::theme::browse::PAGE_PAD);
+            assert_eq!(lay[n].0, Line::Row(0));
+            assert!(lay[n..].iter().all(|(l, _)| matches!(l, Line::Row(_))), "{lay:?}");
+            // In view with no scroll.
+            assert!(m.home.scroll == 0.0 && lay[n].1 <= m.home.view_h);
+            // The same with no rows of the expired services.
+            m.unmix();
+            m.home.rows.retain(|r| !expired.contains(&r.service));
+            let lay = crate::browse::home_layout(&m);
+            assert_eq!(lay[..n].iter().map(|l| l.0).collect::<Vec<_>>(), bars);
+            assert!(lay[n..].iter().all(|(l, _)| matches!(l, Line::Row(_))), "{lay:?}");
+        }
+        let (m, _) = expired_home(&[ds], Split);
+        let lines: Vec<Line> = crate::browse::home_layout(&m).into_iter().map(|l| l.0).collect();
+        let at = lines.iter().position(|l| *l == Line::Expired(1)).unwrap();
+        assert_eq!((lines[0], lines[at - 1], lines[at + 1]), (Line::Title(0), Line::Title(1), Line::Row(m.rows_of(ds).start)));
+    }
+
     /// UX-EXPIRED-ROW-TOP: billboard, bars, first row and back with the arrows; Enter on a button
     /// opens the re-login screen of its service.
     #[test]

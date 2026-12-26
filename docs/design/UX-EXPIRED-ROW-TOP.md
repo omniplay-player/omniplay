@@ -59,3 +59,15 @@
 
 - `src/browse_home.rs`：`Model::top_bars`（哪些服務的列在上方）、`Model::top_bar_lines`（版面的行）、`Model::top_bar_key`（焦點）。
 - `src/browse.rs` 的 `home_layout`：先放 `top_bar_lines`，各分區不再放同一個服務的標題與列。
+
+## 5. 截圖
+
+假資料，視窗 1280×720。圖在 `docs/design/UX-EXPIRED-ROW-TOP/`。
+
+| 圖 | 內容 |
+|---|---|
+| `k-disney.png` | 驗收 (k)：Disney+ 啟動時失效，沒有捲動 |
+| `k-focus.png` | 焦點在「重新登入」按鈕 |
+| `l-both.png` | 驗收 (l)：2 個服務都失效。沒有快取，所以沒有主打區與片子列 |
+| `m-after-start.png` | 驗收 (m)：播放時才發現 Disney+ 失效 |
+| `n-split.png` | 驗收 (n)：拆開模式，捲到頁尾的 Disney+ 分區 |

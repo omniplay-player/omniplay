@@ -3,8 +3,8 @@
 //! Services (M1): the home page has one section per service. Netflix is always there. Disney+
 //! is there when its login data file exists (only its presence is checked; `disney_auth` reads
 //! the tokens). Apple TV is there when its login data file exists or `services.json` has a region
-//! for it (REQ-ATV-011 (c)); its titles do not play yet (APPLETV-DETAIL). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
-//! `netflix_opener`, Disney+ `disney_opener`; the log line `play service=<name>` names it.
+//! for it (REQ-ATV-011 (c)). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
+//! `netflix_opener`, Disney+ `disney_opener`, Apple TV `appletv_opener`; the log line `play service=<name>` names it.
 //! `--fake <dir>` reads a fake catalog (tests/fixtures/browse) and sends nothing to any service;
 //! both services are there when `dir` has the Disney+ fake (`disney-home.json`), whatever the
 //! login data. Every fake Netflix title plays the public Sintel test content with its subtitle
@@ -226,8 +226,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 eprintln!("[browse] service=appletv added");
                 let atv = Arc::new(atv);
                 let file = atv.login_file();
-                // The playback from this window is APPLETV-DETAIL (REQ-ATV-041).
-                services.insert(ServiceId::AppleTv, Service { source: atv.clone(), opener: None, trailer: None });
+                services.insert(ServiceId::AppleTv, Service { source: atv.clone(), opener: Some(appletv_opener(atv.clone(), opacity)), trailer: None });
                 auth.insert(ServiceId::AppleTv, Auth { file, reload: Arc::new(move || atv.reload()), cache_dir: Arc::new(|| None) });
             }
         }
@@ -455,6 +454,17 @@ fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_ope
             Some(disney_play::PlayError::Auth) => CatalogError::NotLoggedIn(ServiceId::Disney.name()).into(),
             _ => e,
         })
+    })
+}
+
+/// Real account: `AppleCatalog::open_title` of a movie or an episode (REQ-ATV-041). No subtitles
+/// (REQ-ATV-029) and no progress reports: the observer drops each snapshot (REQ-ATV-030).
+fn appletv_opener(catalog: Arc<AppleCatalog>, opacity: u8) -> Opener {
+    Arc::new(move |key: &TitleKey| {
+        let source = catalog.open_title(&key.id)?;
+        let audio = source.audio.iter().map(|a| a.name.clone()).collect();
+        let cfg = disney_open::config(&key.id, Vec::new(), audio, opacity);
+        Ok(Opened { source, cfg, link: playreport::Link::observer(Arc::new(|_| {})), audio_source: None, quality: None, ads: None })
     })
 }
 

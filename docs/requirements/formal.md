@@ -70,8 +70,8 @@
 | REQ-FML-030 | 廣告沒結束前，正片的分段不交給 engine 播放（REQ-YT-080）。片頭廣告包含沒有 `adPlacements`、但 `MEDIA_HEADER` 的影片 id 不是正片的分段（決定 218）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-031 | 不跳過廣告：正片開始播之前，每則排定的廣告都是「播完」或「使用者按了服務允許的略過」。播放器自己不改變廣告的狀態（REQ-YT-022）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 | REQ-FML-032 | 略過：只有略過時間到了以後，略過的 action 才能發生。略過後，同一時段的下一則廣告不播（REQ-YT-081）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
-| REQ-FML-033 | 失敗就停止：廣告的分段缺失或解碼失敗時，整部影片停止，之後沒有正片的分段交給 engine（REQ-YT-084）。不認得的 renderer、SSAP、有實際廣告的 `ad_break` 回應，也停止（REQ-YT-028、083 第 1 版）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
-| REQ-FML-034 | `ad_break`：同一個時間位置最多送 1 次。回應只有預測時，照常播放（REQ-YT-083）。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
+| REQ-FML-033 | 失敗就停止：廣告的分段缺失或解碼失敗時，整部影片停止，之後沒有正片的分段交給 engine（REQ-YT-084）。不認得的 renderer、SSAP 也停止（REQ-YT-028）。有實際廣告的 `ad_break` 回應，依 Y-ADS-MIDROLL 合併前後處理（lead 確認，`wt/lead-build/lead-formal-ads.md`）： (a) Y-ADS-MIDROLL 合併前：停止（REQ-YT-083 第 1 版）。 (b) Y-ADS-MIDROLL 合併後：照 REQ-YT-083 第 2 版播廣告。廣告播完後，正片從片中的位置接著播。 (c) 合併後仍然停止的情況：有任何 1 則廣告不能播、有不認得的項目、`ad_break` 沒有答案。 FORMAL-ADS 照開工時 main 的行為建模，只含 (a)。(b) 與 (c) 在 Y-ADS-MIDROLL 合併後由另 1 個任務加進模型。 | (a)：FORMAL-ADS 的模型，TLC 的 invariant 檢查通過。 (b)、(c)：加進片中廣告播放的模型，TLC 的 invariant 檢查通過。 | FORMAL-ADS（(a)）、FORMAL-ADS-MIDROLL（(b)、(c)）[不確定：任務 ID 由 pm 在 Y-ADS-MIDROLL 合併時開] |
+| REQ-FML-034 | `ad_break`：同一個時間位置最多詢問 1 次（lead 確認，`wt/lead-build/lead-formal-ads.md`）。 (a) 1 次詢問最多 2 個 HTTP 請求。第 1 個請求沒有收到回應時，再送 1 次。2 次都沒有回應時，停止（REQ-YT-028）。 (b) 收到回應以後，不再送請求。這個時段有答案以後，使用者往回跳、再播過這個位置，也不再詢問。 (c) 回應只有預測時，照常播放（REQ-YT-083）。 (d) 正片開始播以後，正片 stage 重取的回應才出現片頭廣告的位置時，不詢問（REQ-YT-083 第 (3) 點，lead 決定 240 第 3 點 (c)）。 模型：1 個 `Ask` action 代表 1 次詢問。重試用 1 個非決定的結果表示：有回應或沒有回應。HTTP 請求數不放進狀態。 | TLC 的 invariant 檢查通過：每個時間位置的 `Ask` 最多 1 次。 | FORMAL-ADS |
 | REQ-FML-035 | liveness：分段都送到、沒有失敗、沒有停止的情況時，正片最後會開始播。公平性假設：分段的送達是 WF。 | TLC 的 temporal property 檢查通過。 | FORMAL-ADS |
 | REQ-FML-036 | 廣告期間的跳轉 action（拖曳進度條、左右鍵、數字鍵）不改播放位置（REQ-YT-081，使用者要求（lead 確認，`wt/lead-build/reply-formal-req.md`））。 | TLC 的 invariant 檢查通過。 | FORMAL-ADS |
 

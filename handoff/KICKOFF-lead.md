@@ -4022,3 +4022,22 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 選片畫面在 BROWSE 合併前，照舊停在 `MIDROLL_MSG`。
 4. 開工條件：PR #869 合併後，從 origin/main 開工。不用等 #869 合併後的 qa。
 5. 任務內容：`wt/lead-build/y-ads-midroll.md`。決定 238 第 4 點的 blocked 解除。
+
+**決定 240：FORMAL-ADS（PR #953）找到的 main 不一致（2026-12-26）**
+
+1. 清單沒有列出的片頭廣告（REQ-FML-030）：已有 #871，照舊排在 #864 後面。
+2. 廣告失敗後按 `Enter`，正片會開始播（REQ-FML-033、REQ-YT-084）：成立時等於失敗後跳過廣告，開修正任務 DEF-YT-AD-FAIL-SKIP（swe，本機 cargo，高優先）。
+   - 規則：廣告的 stage 失敗以後，沒有任何 action 能開始下一個 stage。整部影片停止，顯示 `ADS_MSG`。
+   - 做法：
+     - 開始下一個 stage 前（`StageCtx::start_next`、`browse.rs` 的 `next_stage`），檢查上 1 個 engine 的錯誤與網路錯誤。有錯誤就停止。
+     - `Player::pass` 先檢查錯誤，再處理略過。有錯誤時略過沒有作用。
+     - 監看執行緒設定旗標前的空檔（最多 250 ms）也要擋住：判斷用 engine 自己的錯誤，不只用旗標。
+   - 一併修第 3 點 (a)。
+   - 單元測試：(1) 略過時間到了以後解碼失敗，再按 `Enter`：沒有下一個 stage，結果是 `ADS_MSG`。(2) 分段收不到，在旗標設定前按 `Enter`：同 (1)。(3) 選片畫面的廣告分段收不到：顯示錯誤，不接著播清單的下一部。
+   - 驗收由 review 與 CI 確認。qa 只做決定 222 的播放檢查。
+   - Scope：`src/ui.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/browse.rs`。和 #864 同檔（`ui.rs`、`yt_play.rs`），#864 PASS 後從它的分支開工（決定 186），排在 #871 前面。
+   - review 判定第 2 點不成立時，pm 關閉任務。
+3. 讀程式看到的差異：
+   - (a) 選片畫面的廣告分段收不到時，用 `ended` 關閉，沒有錯誤，清單會接著播下一部：違反 REQ-YT-084，併進第 2 點的任務。
+   - (b) 2 個時間相同的片頭位置各問 1 次：違反 REQ-FML-034。併進 Y-ADS-2B-FOLLOW（#878）：同一個位置只問 1 次。
+   - (c) 正片 stage 重取的回應第 1 次出現片頭位置時不問：維持現狀。正片已經開始，片頭廣告的時間已過。請 sa 在 REQ-YT-083 寫明，FORMAL-ADS 的模型照這個寫。

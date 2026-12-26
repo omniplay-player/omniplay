@@ -665,9 +665,10 @@ impl AdPlayer {
         out
     }
 
-    /// The user leaves during an ad: `closePings`.
+    /// The user leaves during an ad: `closePings`. An ad that has not started (it loads) sends
+    /// nothing: the user did not see it (lead, PR #970).
     pub fn close(&mut self) -> Vec<Fire> {
-        let out = self.event(AdEvent::Close);
+        let out = if self.started { self.event(AdEvent::Close) } else { Vec::new() };
         self.phase = Phase::Content;
         out
     }
@@ -754,9 +755,14 @@ impl PingSender {
 
     /// Waits for the queue, at most [`FINISH_WAIT`].
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`PingSender::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(d) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = d.recv_timeout(FINISH_WAIT);
+            let _ = d.recv_timeout(wait);
         }
     }
 }
@@ -865,7 +871,7 @@ impl AdRun {
         self.sender.send(fires);
     }
 
-    /// The user left during an ad: `closePings`.
+    /// The user left during an ad: `closePings`, when it has started.
     pub fn close(&self) {
         let fires = self.lock().player.close();
         self.sender.send(fires);
@@ -881,8 +887,13 @@ impl AdRun {
 
     /// Sends the queue, then ends (at most 3 s).
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`AdRun::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         (self.log)("ad run finish");
-        self.sender.finish();
+        self.sender.finish_within(wait);
     }
 }
 

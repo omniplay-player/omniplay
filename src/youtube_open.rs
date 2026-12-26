@@ -11,7 +11,7 @@
 //! the video from there (`browse::AtBreak`, Y-ADS-MIDROLL-BROWSE). Nothing goes
 //! to the log except the existing `youtube_play` lines: no cookie, token or URL.
 use crate::browse::{AdPlan, AtBreak, Break, Opened, Opener, PlanStage, PlayEnd, StageSource};
-use crate::nfsource::Source;
+use crate::nfsource::{LicenseProvider, Source};
 use crate::playreport::{Link, Snapshot};
 use crate::ui;
 use crate::youtube_ads::AdRun;
@@ -20,7 +20,9 @@ use crate::youtube_play::{self, AdStage, Config, Http, Midroll, Midrolls, Select
 use crate::youtube_subs::Captions;
 use anyhow::anyhow;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The `ui::Config::subs_later` type.
 type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
@@ -140,13 +142,24 @@ impl Video {
     fn stage(self: &Arc<Self>, source: StageSource, start_us: Option<i64>) -> PlanStage {
         let at_break = AtBreak::default();
         let (me, b) = (self.clone(), at_break.clone());
+        let stopped: Arc<AtomicBool> = Arc::default();
+        let (video, at, st) = (self.clone(), at_break.clone(), stopped.clone());
+        let source = move || {
+            let s = source()?;
+            Ok(Source { license: Box::new(EngineEnd { inner: s.license, video, at_break: at, stopped: st }), ..s })
+        };
         let subs = crate::youtube_subs::subs_later(Some(self.captions.clone()), self.http.clone());
         PlanStage {
-            source,
+            source: Box::new(source),
             ad: None,
             start_us,
             cfg: config(Some(subs)),
-            link: Link::observer(Arc::new(move |s| me.observe(&b, s))),
+            link: Link::observer(Arc::new(move |s| {
+                // After an error the player still has its keys: nothing is played, nothing is sent.
+                if !stopped.load(Ordering::SeqCst) {
+                    me.observe(&b, s);
+                }
+            })),
             quality: Some(quality_hook(self.media.clone(), self.qualities.clone())),
             at_break: Some(at_break),
         }
@@ -178,13 +191,50 @@ impl Video {
         Break { run, stages, resume_s: resume_us as f64 / 1e6 }
     }
 
-    /// The play is over: the last statistics and ad reports go out, the connection closes.
+    /// The play is over: the last statistics and ad reports go out, the connection closes. The
+    /// window waits for this: `FINISH_WAIT` is the limit for all of them together.
     fn finish(&self) {
-        self.reporter.finish();
+        let end = Instant::now() + youtube_play::FINISH_WAIT;
+        let left = || end.saturating_duration_since(Instant::now());
+        self.reporter.finish_within(left());
         for run in self.runs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            run.finish();
+            run.finish_within(left());
         }
         self.media.close_all();
+    }
+}
+
+/// The license of a stage of the video. The engine drops it when it stops, also on an error while
+/// the player still shows: the statistics of the video end there. Not at a mid-roll break: the
+/// video goes on after the ads.
+struct EngineEnd {
+    inner: Box<dyn LicenseProvider>,
+    video: Arc<Video>,
+    at_break: AtBreak,
+    stopped: Arc<AtomicBool>,
+}
+
+impl LicenseProvider for EngineEnd {
+    fn license(&mut self, cdm: &mut crate::cdm::Cdm, pssh: &[u8]) -> anyhow::Result<()> {
+        self.inner.license(cdm, pssh)
+    }
+    fn release(&mut self) -> bool {
+        self.inner.release()
+    }
+    fn clear_manifest(&self) -> bool {
+        self.inner.clear_manifest()
+    }
+    fn manifest_expiry(&self) -> Option<f64> {
+        self.inner.manifest_expiry()
+    }
+}
+
+impl Drop for EngineEnd {
+    fn drop(&mut self) {
+        if !self.at_break.is_over() {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.video.reporter.close();
+        }
     }
 }
 
@@ -308,7 +358,8 @@ mod tests {
     }
 
     fn source(name: &str) -> Source {
-        Source { name: name.into(), ..crate::testcontent::sintel().source() }
+        let license = Box::new(crate::trailer::TrailerLicense { clear_manifest: true, inner: None });
+        Source { name: name.into(), license, ..crate::testcontent::sintel().source() }
     }
 
     fn client() -> youtube_play::Client {
@@ -316,7 +367,7 @@ mod tests {
     }
 
     /// The ads `names` as 1 break: their stages and run. Each has a `closePings` URL.
-    fn ads(names: &[&str], http: &Arc<Urls>) -> (Vec<AdStage>, Arc<AdRun>) {
+    fn ads<H: Http + Send + Sync + 'static>(names: &[&str], http: &Arc<H>) -> (Vec<AdStage>, Arc<AdRun>) {
         use crate::youtube_ads::{Ad, PingSender, PingUrl, Pings};
         let ad = |id: &&str| {
             let url = PingUrl { url: format!("https://www.youtube.com/close-{id}"), offset_ms: None };
@@ -327,7 +378,7 @@ mod tests {
         (stages, Arc::new(run))
     }
 
-    fn video(breaks: Arc<FakeBreaks>, http: &Arc<Urls>) -> Arc<Video> {
+    fn video<H: Http + Send + Sync + 'static>(breaks: Arc<FakeBreaks>, http: &Arc<H>) -> Arc<Video> {
         use crate::youtube_media::SabrConfig;
         use crate::youtube_sabr::FormatId;
         let fid = |i: i32| FormatId { itag: Some(i), last_modified: Some(7), xtags: None };
@@ -430,6 +481,86 @@ mod tests {
         drop(plan);
         assert_eq!((http.count("/watchtime"), http.count("/close-ad1")), (1, 1), "{:?}", http.0.lock().unwrap());
         assert!(v.media.ad_adder().add(&[]).is_none(), "closed at the end of the play");
+    }
+
+    /// REQ-YT-029: the engine of the video stops on an error (it drops its license), the error screen
+    /// shows: a pause and a seek there send no `watchtime`, and no break starts.
+    #[test]
+    fn no_statistics_after_the_engine_of_the_video_failed() {
+        let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+        let mut o = video(breaks.clone(), &http).open(source("video"), Vec::new(), None).unwrap();
+        let plan = o.ads.take().unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        assert!(o.source.license.clear_manifest(), "the clear path stays");
+        drop(o.source);
+        let (stages, run) = ads(&["ad1"], &http);
+        *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+        for (paused, seeks, at) in [(true, 0, 5.0), (false, 1, 60.0)] {
+            link.tick(Snapshot { position_s: Some(at), paused, seeks, ..Default::default() });
+        }
+        assert!(!plan.at_break.as_ref().unwrap().is_over());
+        drop(plan);
+        assert_eq!(http.count("/watchtime"), 1);
+    }
+
+    /// The engine of the video that stops at a break does not end the statistics: they go on after the ads.
+    #[test]
+    fn the_statistics_go_on_after_the_break() {
+        let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+        let mut o = video(breaks.clone(), &http).open(source("video"), Vec::new(), None).unwrap();
+        let mut plan = o.ads.take().unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        let (stages, run) = ads(&["ad1"], &http);
+        *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+        pass(&link, 30.0);
+        drop(o.source);
+        let again = plan.at_break.take().unwrap().take().unwrap().stages.pop_back().unwrap();
+        let src = (again.source)().unwrap();
+        let link = report(again.link);
+        pass(&link, 30.0);
+        pass(&link, 45.0);
+        drop(src);
+        drop(plan);
+        assert_eq!(http.count("/watchtime"), 3, "at 5, 30 and 45 s");
+    }
+
+    /// Answers nothing while the test holds the lock.
+    struct Hangs(Arc<Mutex<()>>);
+    impl Http for Hangs {
+        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, youtube_play::Error> {
+            drop(self.0.lock());
+            Ok(String::new())
+        }
+    }
+
+    /// The end of the play waits `FINISH_WAIT` for the statistics and 3 ad breaks together, not for each.
+    #[test]
+    fn the_end_of_the_play_has_one_time_limit() {
+        let lock = Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let http = Arc::new(Hangs(lock.clone()));
+        let v = video(Arc::default(), &http);
+        let mut o = v.open(source("video"), Vec::new(), None).unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        for _ in 0..3 {
+            let (stages, run) = ads(&["ad1"], &http);
+            v.ad_stages(stages, &run);
+            run.observe(&Snapshot { position_s: Some(1.0), ..Default::default() });
+            run.close();
+        }
+        let t = Instant::now();
+        drop(o.source);
+        drop(o.ads.take());
+        let took = t.elapsed();
+        drop(held);
+        let max = youtube_play::FINISH_WAIT;
+        assert!(took >= max && took < max + std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]

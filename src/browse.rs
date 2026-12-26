@@ -15418,19 +15418,28 @@ mod tests {
 
     /// An ad with a skip time of 5 s; it played 5 s.
     fn ad_run() -> Arc<crate::youtube_ads::AdRun> {
-        ad_run_of(1)
+        let run = ad_run_of(1, Arc::new(NoHttp));
+        play_5_s(&run);
+        run
     }
 
-    /// `n` ads like the one of `ad_run`; the first one plays.
-    fn ad_run_of(n: usize) -> Arc<crate::youtube_ads::AdRun> {
-        use crate::youtube_ads::{Ad, AdRun, PingSender};
-        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
-        let ad = Ad { video_id: "ad1".into(), length_ms: Some(10_000), skip_ms: Some(5000), pings: Default::default(), stream: None };
-        let run = Arc::new(AdRun::new(vec![ad; n], "N", PingSender::start(Arc::new(NoHttp), client, |_| {}), |_| {}));
+    /// The ad of `run` that is next plays 5 s.
+    fn play_5_s(run: &crate::youtube_ads::AdRun) {
         for s in [0.0, 5.0] {
             run.observe(&playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
         }
-        run
+    }
+
+    /// `n` ads like the one of `ad_run`, not started. Each has a URL for its start, end and close.
+    fn ad_run_of(n: usize, http: Arc<dyn crate::youtube_play::Http + Send + Sync>) -> Arc<crate::youtube_ads::AdRun> {
+        use crate::youtube_ads::{Ad, AdRun, PingSender, PingUrl, Pings};
+        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
+        let ad = |i| {
+            let list = |name: &str, ev: &str| (name.to_string(), vec![PingUrl { url: format!("https://www.youtube.com/{ev}-{i}"), offset_ms: None }]);
+            let pings = Pings([list("startPings", "start"), list("completePings", "complete"), list("closePings", "close")].into());
+            Ad { video_id: format!("ad{i}"), length_ms: Some(10_000), skip_ms: Some(5000), pings, stream: None }
+        };
+        Arc::new(AdRun::new((1..=n).map(ad).collect(), "N", PingSender::start(http, client, |_| {}), |_| {}))
     }
 
     fn ad_state(run: Option<Arc<crate::youtube_ads::AdRun>>, cur: Option<(usize, usize)>, rest: VecDeque<PlanStage>) -> AdState {
@@ -15611,10 +15620,22 @@ mod tests {
         /// The break of the video, at 40 s.
         const AT: f64 = 40.0;
 
+        /// Notes what the ads report: the last part of the URLs.
+        #[derive(Default)]
+        struct Pings(Mutex<Vec<String>>);
+        impl crate::youtube_play::Http for Pings {
+            fn request(&self, _: &str, url: &str, _: &[(String, String)], _: Option<&str>) -> std::result::Result<String, crate::youtube_play::Error> {
+                self.0.lock().unwrap().push(url.rsplit('/').next().unwrap().to_string());
+                Ok(String::new())
+            }
+        }
+
         /// A play with a break of 2 ads.
         struct Play {
             app: App,
             run: Arc<crate::youtube_ads::AdRun>,
+            /// All of them once the play is over.
+            pings: Arc<Pings>,
             /// The media of the stages that come: the 2 ads, then the video.
             media: VecDeque<ui::tests::FakeMedia>,
             /// The source of the video after the break was asked for.
@@ -15628,7 +15649,8 @@ mod tests {
             let (mut app, _) = app_in_an_ad(Some(Default::default()));
             app.end_play("Esc");
             app.model.nav.yt.as_mut().unwrap().set_position(7.0);
-            let run = ad_run_of(2);
+            let pings: Arc<Pings> = Arc::default();
+            let run = ad_run_of(2, pings.clone());
             let media: VecDeque<ui::tests::FakeMedia> = (0..3).map(|_| Default::default()).collect();
             let stage = |ad, i: usize| no_segments_stage(ad, Some(Arc::downgrade(&media[i].alive)));
             let again: Arc<AtomicBool> = Arc::default();
@@ -15653,8 +15675,9 @@ mod tests {
             }));
             let mut ads = ad_state(None, None, VecDeque::new());
             let ends: Arc<std::sync::atomic::AtomicU32> = Arc::default();
-            let e = ends.clone();
+            let (e, r) = (ends.clone(), run.clone());
             ads._end = PlayEnd::new(move || {
+                r.finish();
                 e.fetch_add(1, Ordering::SeqCst);
             });
             let mut media = media;
@@ -15668,7 +15691,7 @@ mod tests {
                 ads.at_break = Some(at_break);
                 play_stage(&mut app, video, Some(first), ads);
             }
-            Play { app, run, media, again, ends }
+            Play { app, run, pings, media, again, ends }
         }
 
         impl Play {
@@ -15752,6 +15775,7 @@ mod tests {
             let mut p = play(false);
             p.play_to_break();
             p.next();
+            play_5_s(&p.run);
             assert!(p.run.skip());
             p.media.pop_front();
             p.next();
@@ -15760,26 +15784,35 @@ mod tests {
             p.app.end_play("Q");
         }
 
-        /// Left in an ad of the break, or between 2 stages: back on the page with no message, and the video
-        /// goes on later at its break.
+        /// Left in an ad of the break, or while one loads: back on the page with no message, and the
+        /// video goes on later at its break. Only an ad that has started sends `closePings`.
         #[test]
         fn left_in_the_break_keeps_the_place_of_the_break() {
-            for starting in [false, true] {
+            // The ads that play before, is the next one loading, and the reports.
+            for (played, loading, want) in [
+                (0, true, &[][..]),
+                (1, true, &["start-1", "complete-1"][..]),
+                (1, false, &["start-1", "close-1"][..]),
+                (2, false, &["start-1", "complete-1", "start-2", "close-2"][..]),
+            ] {
                 let mut p = play(false);
                 p.play_to_break();
-                if starting {
+                for _ in 0..played {
+                    p.next();
+                    play_5_s(&p.run);
+                }
+                if loading {
                     p.app.next_stage(Instant::now());
                     p.app.cancel_start("Esc", Instant::now());
                     p.media.clear();
                     p.app.join_pending();
                 } else {
-                    p.next();
                     p.app.end_play("Q");
-                    assert_eq!(p.run.phase(), Phase::Content, "the ad has sent its close pings");
                 }
                 assert!(matches!(p.app.mode, Mode::Browse) && p.app.model.notice.is_none());
-                assert_eq!((p.position(), p.ends.load(Ordering::SeqCst)), (AT, 1), "starting={starting}");
+                assert_eq!((p.position(), p.ends.load(Ordering::SeqCst)), (AT, 1), "{want:?}");
                 assert!(!p.again.load(Ordering::SeqCst));
+                assert_eq!(*p.pings.0.lock().unwrap(), want);
             }
         }
 

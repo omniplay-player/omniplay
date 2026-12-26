@@ -1,0 +1,58 @@
+# Y-ADS-MIDROLL 驗收（#864，PR #955）
+
+- 版本：main 57dfbc13（release build，由 git archive 建置）。
+- 日期：2026-12-26。
+- 結論：第 1 項 PASS。第 2 項 FAIL：已登入 6 次載入都沒有播到片中廣告。6 次都在 204500 收到 `stop`，原因是回應裡有 `SLOT_TYPE_ABOVE_FEED` 的項目，播放器判定「不認得」。第 3 項（未登入）2 個位置都是 `play_on`，照規定不算 FAIL。
+
+## 播放前的觀看位置
+
+- 用選片畫面搜尋 `ykSHce1y3xQ`，開詳細頁後按播放。log 是 `youtube play request start=0`，1 s 內離開。
+- 搜尋結果的卡片沒有帶觀看位置，所以這個值不代表帳號的位置。
+- 已知最後的位置：Y-ADS-OBS12 第 2 輪第 2 次（12:27），網頁的正片播到 127332 ms。
+
+## 第 1 項：決定 222 播放檢查
+
+指令：`yt-play aqz-KE-bpKQ 20`。
+
+| 狀態 | 結束碼 | 畫面 | part 46 |
+|---|---|---|---|
+| 已登入 | 0 | shown=1158 dropped=0 | 0 |
+| 未登入（暫時 HOME） | 0 | shown=1157 dropped=0 | 0 |
+
+## 第 2、3 項：片中廣告
+
+指令：`yt-play ykSHce1y3xQ 230`，不設 `OMNIPLAY_YT_ADS`。已登入 5 次，加 1 次在視窗開啟 90 s 時縮小視窗（`NFVIEW_UI_SCRIPT=90:minimize`）。未登入 1 次。
+
+| 執行 | 片頭廣告 | 113566（index 1） | 204500（index 2） | 正片畫面 | 結果 | 結束碼 |
+|---|---|---|---|---|---|---|
+| login-1 | 播完，shown=144 | `play_on` | `stop` | 4735，198.01 s | 片中廣告訊息 | 1 |
+| login-2 | 播完，shown=144 | `play_on` | `stop` | 4720，198.06 s | 片中廣告訊息 | 1 |
+| login-3 | 播完，shown=144 | `play_on` | `stop` | 4738，197.90 s | 片中廣告訊息 | 1 |
+| login-4 | 播完，shown=144 | `play_on` | `stop` | 4738，197.94 s | 片中廣告訊息 | 1 |
+| login-5 | 播完，shown=144 | `play_on` | `stop` | 4738，197.94 s | 片中廣告訊息 | 1 |
+| login-min | 播完，shown=144 | `play_on` | `stop` | 4738，197.92 s | 片中廣告訊息 | 1 |
+| anon-1 | 播完，shown=144 | `play_on` | `play_on` | 5503，229.80 s | 播到 230 s | 0 |
+
+- 7 次都沒有 `midroll index=` 與 `the video goes on at` 的 log。片中廣告的播放路徑沒有執行到。
+- 聲音停止的誤差、接著播的位置與視窗縮小時的廣告播放，這次都量不到。
+- 縮小視窗那次的 log 有 `minimize`。之後照常播到約 198 s，和其他 5 次相同。
+
+### 204500 的 `stop` 原因
+
+6 次的 log 都相同：
+
+- `ads stop: not known:` 後面有 3 個 `item without a video`。3 個都是 `aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer`，`slotType=SLOT_TYPE_ABOVE_FEED`。2 個的 `triggerEvent=SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED`，1 個的值在寫 log 時過濾成 `<long>`。
+- 同一個回應還有 4 個 `not listed: the item has no video id`（ad3～ad6）。這 4 個是 `inPlayerAdLayoutRenderer` 的項目，`slotType=SLOT_TYPE_IN_PLAYER`。
+- 回應裡沒有能播的影片廣告。如果有，log 會有 `midroll index=2 pos=204500 ads=`。
+- 播放在約 198 s 停止，沒有播過 204500。畫面顯示「這部影片有片中廣告，播放器還不支援」。
+
+### 和網頁的比較
+
+- Y-ADS-OBS12 的網頁在 204500 收到的回應有 `playerAds`，沒有 `adSlots`，正片照常播。
+- `SLOT_TYPE_ABOVE_FEED` 看起來是頁面上方的版位，不是播放器裡的影片。網頁遇到這種項目會不會停，這次沒有觀察。
+- 要 lead 判斷：這種項目要不要照 REQ-YT-028 的「不認得就停止」處理。
+
+## 記錄規則
+
+- log 寫檔前已過濾。只記欄位名稱、鍵名、itag、長度、數量、位置、verdict、影片 id。
+- 沒有記 cookie、token、`visitorData` 與 URL 參數值。沒有截圖。

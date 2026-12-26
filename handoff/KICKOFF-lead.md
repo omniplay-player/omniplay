@@ -4228,3 +4228,12 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 5. 第 1 個播放任務一定要同時改 `tools/hooks/display_guard.py`（加 `appletv` 與網域）。現在的 hook 把 `https://tv.apple.com` 判成不需要租約。
 6. 唯讀 agent 的初步觀察：未登入能播加密的預告片，用 `com.widevine.alpha`，robustness 是空的（L3），HLS（hls.js）。
 7. 計畫全文：`wt/lead-build/appletv-plan.md`。
+
+**決定 251：YouTube 改成在同一個視窗裡疊一層播放（2026-12-26，使用者更正 Y-POPUP-PLAY）**
+
+1. 使用者更正：「不是這種獨立的 popup，是在原本畫面跳出看影片那種」。v0.24.0 的第 2 個系統視窗（#985，決定 247）不是使用者要的。
+2. 做法：拿掉第 2 個 viewport，播放器畫在主視窗的 1 個模態疊層。按全螢幕才把主視窗切成全螢幕。Netflix 與 Disney+ 不改。
+3. 保留 #985 的狀態模型、換片、接著播與 #995 的章節進度條。疊層只留 ×，不畫最小化與最大化。
+4. 拿掉 #996 的 `catch_unwind`（決定 249 作廢）與 `Which::YouTube`。REQ-YT-122、REQ-YT-141 的視窗大小共用不再需要。
+5. 決定 247 的 immediate viewport 與 CPU 量測不再適用。
+6. 技術段落：`wt/lead-build/y-overlay-play.md`。

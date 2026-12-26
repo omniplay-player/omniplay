@@ -17,6 +17,7 @@
   - #983、#878：qa 實測。
 - 出版條件結果：PASS（qa `docs/qa/v0.24.0.md`，2026-12-26，main bc35d8d1 的 release build，到 e6242090 只改文件）。決定 222 檢查已登入 1152 格、未登入 1153 格，結束碼都是 0；選片畫面開了播放視窗，觀看頁的捲動位置 240 不變。pm 請 platform-merge 出 0.24.0。
 - 出版完成後，coordinator 照之前的安排通知唯讀分頁（版本與網址）。
+- 出版結果：2026-12-26 platform-merge 出版完成，tag `v0.24.0`（294a1e0f），https://github.com/omniplay-player/omniplay/releases/tag/v0.24.0 ，附檔 5 個。tar.gz 的出版驗收由 qa 做。
 
 ## v0.23.0：含 PR #869（Y-ADS-PLAY-2B）的版本（pm，2026-12-26，已出版，tag 2a1ca3e4，platform `platform-869-postmerge.md`、lead r869-merge）
 

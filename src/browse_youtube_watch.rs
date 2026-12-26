@@ -29,7 +29,8 @@
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, name_link, picture, progress_bar, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, name_link, picture, progress_bar, shown_cards, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::settings::MembersOnly;
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
 use crate::youtube_resume::Positions;
@@ -205,6 +206,10 @@ pub struct Watch {
     pub data: Option<WatchData>,
     /// The texts of the web layout, from the same answer. Empty before it.
     pub meta: WatchMeta,
+    /// Every recommended video of the answer; `data` has the ones that are shown.
+    related_all: Vec<YtCard>,
+    /// How the members-only videos are shown (REQ-YT-191).
+    members_only: MembersOnly,
     info_rev: u64,
     /// 更多 was pressed.
     pub desc_open: bool,
@@ -280,6 +285,7 @@ impl Watch {
     /// until this video's own answer comes (REQ-YT-092). `positions`: the ones of this run.
     pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>, positions: Positions) -> Watch {
         let (tx, rx) = channel();
+        let members_only = source.members_only();
         let mut w = Watch {
             source,
             wake,
@@ -292,6 +298,8 @@ impl Watch {
             info: Info::Loading,
             data: None,
             meta: WatchMeta::default(),
+            related_all: Vec::new(),
+            members_only,
             info_rev: 0,
             desc_open: false,
             desc_rows: 0,
@@ -335,6 +343,17 @@ impl Watch {
         }
         w.request_info();
         w
+    }
+
+    /// The choice changed (REQ-YT-191): the recommended videos are shown again, with no request.
+    pub fn set_members_only(&mut self, mode: MembersOnly) {
+        self.members_only = mode;
+        if let Some(d) = self.data.as_mut() {
+            d.related = shown_cards(&self.related_all, mode);
+        }
+        if matches!(self.focus, Item::Related(_) | Item::RelatedChannel(_)) {
+            self.focus = self.last_left;
+        }
     }
 
     fn run(&self, work: impl FnOnce() + Send + 'static) {
@@ -384,7 +403,7 @@ impl Watch {
                 Reply::Info { rev, res } if rev == self.info_rev => {
                     changed = true;
                     match *res {
-                        Ok((d, mut meta)) => {
+                        Ok((mut d, mut meta)) => {
                             self.logs.push(format!("youtube watch reply chapters={} related={} comments={}", d.chapters.len(), d.related.len(), d.comments.is_some()));
                             if d.playlist.is_some() {
                                 self.plist = d.playlist.clone();
@@ -392,6 +411,8 @@ impl Watch {
                             if meta.description.is_empty() {
                                 meta.description = text_parts(&d.description);
                             }
+                            self.related_all = std::mem::take(&mut d.related);
+                            d.related = shown_cards(&self.related_all, self.members_only);
                             self.data = Some(d);
                             self.meta = meta;
                             self.info = Info::Ready;
@@ -601,7 +622,7 @@ impl Watch {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
         let n = self.playlist_neighbor(next)?;
         let index = if next { p.current_index + 1 } else { p.current_index - 1 };
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None };
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
@@ -1608,7 +1629,7 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None, avatar: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {

@@ -137,6 +137,40 @@ pub fn saved_volume(loaded: io::Result<Settings>) -> (i32, bool, Option<String>)
     (volume, muted, (!warn.is_empty()).then(|| warn.join("; ")))
 }
 
+/// `settings.json` field of the members-only videos of YouTube (REQ-YT-191): `"hide"` or `"dim"`.
+pub const YT_MEMBERS_ONLY: &str = "yt_members_only";
+
+/// How the pages show a video that is for members of its channel only (REQ-YT-191).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MembersOnly {
+    /// The card is not shown.
+    #[default]
+    Hide,
+    /// The card is shown dimmed.
+    Dim,
+}
+
+impl MembersOnly {
+    /// The value in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            MembersOnly::Hide => "hide",
+            MembersOnly::Dim => "dim",
+        }
+    }
+}
+
+impl Settings {
+    /// `YT_MEMBERS_ONLY`. Missing, another value or not a string: `Hide`.
+    pub fn members_only(&self) -> MembersOnly {
+        if self.str(YT_MEMBERS_ONLY) == Some(MembersOnly::Dim.name()) { MembersOnly::Dim } else { MembersOnly::Hide }
+    }
+
+    pub fn set_members_only(&mut self, v: MembersOnly) {
+        self.set_str(YT_MEMBERS_ONLY, v.name());
+    }
+}
+
 /// Create `tmp` (0600, must not exist), write `v`, flush to disk.
 fn write_new(tmp: &Path, v: &Value) -> io::Result<()> {
     let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(tmp)?;
@@ -227,6 +261,26 @@ mod tests {
         assert_eq!(back.str("view_mode"), Some("merged"));
         std::fs::write(&p, r#"{"view_mode":3}"#).unwrap();
         assert_eq!(Settings::load(&p).unwrap().str("view_mode"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// REQ-YT-191 (1), (2), (4).
+    #[test]
+    fn settings_members_only() {
+        let d = tmpdir("members");
+        let p = d.join("settings.json");
+        assert_eq!(Settings::load(&p).unwrap().members_only(), MembersOnly::Hide);
+        for v in [MembersOnly::Dim, MembersOnly::Hide] {
+            let mut s = Settings::load(&p).unwrap();
+            s.set_members_only(v);
+            s.save(&p).unwrap();
+            assert_eq!(Settings::load(&p).unwrap().members_only(), v);
+        }
+        for bad in [r#"{"yt_members_only":"abc"}"#, r#"{"yt_members_only":true}"#] {
+            std::fs::write(&p, bad).unwrap();
+            assert_eq!(Settings::load(&p).unwrap().members_only(), MembersOnly::Hide, "{bad}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), bad, "not written again");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -670,7 +670,8 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 
 | 情況 | 訊息 |
 |---|---|
-| `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
+| 頻道會員專屬的影片，帳號不是會員 | `這是頻道會員專屬的影片，加入會員後才能看。`（只送 1 次播放請求，不重試） |
+| `playabilityStatus` 不是 `OK`（其他情況） | `這部影片不能播放：` 加服務給的原因 |
 | 有不能播的廣告項目 | `這部影片有廣告，播放器還不支援廣告` |
 | 片中廣告有 1 則以上不能播，`ad_break` 的回應有不認得的項目，或 `ad_break` 沒有答案（請求失敗 2 次） | `這部影片有片中廣告，播放器還不支援` |
 | 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
@@ -1031,6 +1032,20 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 只有 1 個服務時，設定畫面沒有這個選擇。
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
 - 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
+
+### 4.9.1.1 YouTube 的會員專屬影片
+
+`settings.json` 的 `yt_members_only` 決定選片畫面怎麼顯示頻道會員專屬的影片（REQ-YT-191）。
+
+| 值 | 畫面 |
+|---|---|
+| `"hide"`（預設） | 不顯示。清單的影片都是會員專屬時，清單頁顯示「這個播放清單只有會員專屬影片」 |
+| `"dim"` | 顯示。目前的樣式和一般卡片相同 |
+
+- 沒有這個欄位、值不是上面 2 個，或型別不是字串時，用 `"hide"`。程式不改寫檔案。
+- 設定畫面還沒有這個選項。修改檔案後，重新啟動 `omniplay`。
+- 規則用在首頁、訂閱、搜尋、播放清單、頻道頁與觀看頁的推薦清單。
+- log 的 `[youtube] catalog skipped live=<n> shorts=<n> members=<n>` 有會員專屬卡片的數量。2 種設定都印。
 
 ### 4.9.2 合併模式的首頁
 

@@ -51,6 +51,8 @@ const AD_AUDIO_ITAG: u32 = 140;
 pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
 /// Text for a `player` answer that asks for a login (`LOGIN_REQUIRED`, REQ-YT-095): playback stops.
 pub const NOT_LOGGED_IN_MSG: &str = "YouTube 要求登入才能播放這部影片，可以先執行 omniplay login youtube";
+/// Text for a video that is for members of the channel only (REQ-YT-194).
+pub const MEMBERS_ONLY_MSG: &str = "這是頻道會員專屬的影片，加入會員後才能看。";
 /// Text for a missing or failing helper.
 pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
 /// Text for protocol parse failures (decision 68 L5).
@@ -82,6 +84,8 @@ pub enum Error {
     Http(String),
     /// `playabilityStatus` is not `OK`. `reason` is the service's text for the user.
     Playability { status: String, reason: String },
+    /// The video is for members of the channel only (REQ-YT-194). Not tried again.
+    MembersOnly,
     /// A field of a service response is missing or has the wrong type.
     Protocol(&'static str),
     /// The `n` transform or `base.js` parse failed.
@@ -108,6 +112,7 @@ impl fmt::Display for Error {
             Error::Http(e) => write!(f, "YouTube 請求失敗：{e}"),
             Error::Playability { status, reason } if reason.is_empty() => write!(f, "這部影片不能播放（{status}）"),
             Error::Playability { reason, .. } => write!(f, "這部影片不能播放：{reason}"),
+            Error::MembersOnly => f.write_str(MEMBERS_ONLY_MSG),
             Error::Protocol(field) => write!(f, "{PROTOCOL_MSG}（{field}）"),
             Error::Js(_) => f.write_str(PROTOCOL_MSG),
             Error::Ads => f.write_str(ADS_MSG),
@@ -573,6 +578,10 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         std::thread::spawn(|| {
             let _ = crate::youtube_login::refresh_once();
         });
+    }
+    let offer = v.pointer("/playabilityStatus/errorScreen/playerLegacyDesktopYpcOfferRenderer/offerId").and_then(Value::as_str);
+    if status == "UNPLAYABLE" && offer == Some("sponsors_only_video") {
+        return Err(Error::MembersOnly);
     }
     if status != "OK" {
         let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
@@ -3180,6 +3189,27 @@ mod tests {
         let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
         assert_eq!(err, Error::NotLoggedIn);
         assert_eq!(err.to_string(), NOT_LOGGED_IN_MSG);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// REQ-YT-194: `UNPLAYABLE` with the members offer has its own error, after 1 `player` request.
+    #[test]
+    fn members_only_video_stops_with_one_player_request() {
+        let e = env("members");
+        let answer = |status: &str, offer: &str| {
+            let mut v: Value = serde_json::from_str(&player_json(status, None, vec![])).unwrap();
+            v["playabilityStatus"]["errorScreen"] = json!({"playerLegacyDesktopYpcOfferRenderer": {"itemTitle": "Members-only content", "offerId": offer}});
+            v.as_object_mut().unwrap().remove("streamingData");
+            v.to_string()
+        };
+        let http = Fake::new(&answer("UNPLAYABLE", "sponsors_only_video"));
+        let err = prepare(&cfg(&e, &http, "ok"), ID).unwrap_err();
+        assert_eq!(err, Error::MembersOnly);
+        assert_eq!(err.to_string(), "這是頻道會員專屬的影片，加入會員後才能看。");
+        assert_eq!(http.recs().iter().filter(|r| r.url.contains("/youtubei/v1/player")).count(), 1);
+        // Another offer, or no offer: the general error.
+        assert!(matches!(parse_player(&answer("UNPLAYABLE", "other"), 1080), Err(Error::Playability { .. })));
+        assert!(matches!(parse_player(&player_json("UNPLAYABLE", None, vec![]), 1080), Err(Error::Playability { .. })));
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 

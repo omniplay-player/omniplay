@@ -31,7 +31,7 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 | 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`（需要時加 `src/bin/omniplay/commands/login.rs`） | In Progress（x1 swe-456，win-lead 派）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用 | #942 | — |
 | 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
-| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235）。lead：`--paste` 與登入後讀目錄未實測，要補，和第 10 列 #627 第 2 步、第 18 列 #672 同一次請使用者配合，win-lead 列清單在 #534 留言 | #744 | — |
+| 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。等 win-lead 在 x1 實機驗收（決定 235）。lead 決定 237：`--paste` 不適用（Windows 用專用瀏覽器登入），登入後讀目錄照 win-lead 清單第 3 步驗；第 4 步後 qa 在 Linux 播 1 部 Disney+ 確認名額（其間 Disney+ 租約不發給別人）；第 5 步睡眠另約時間 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
 | 1 | UX-CARD-ART 合併 main | swe | — | Merged（aeb596fe，PR #556） | #552 | — |
 | 2 | X1-windows-play 試驗 | win-lead | —（實機） | 完成（#534 第 49 則）：只剩 (4)，見第 18 列 | #534 | — |

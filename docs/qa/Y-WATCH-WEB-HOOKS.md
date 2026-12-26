@@ -63,9 +63,33 @@
 
 ## 3. 播放中按時間戳跳過片中位置
 
-- 等 TD-WATCH-LAYOUT-LOG 合併後實測（lead 決定）。
-- 已知：ykSHce1y3xQ 的 `youtube watch reply chapters=40`，說明有時間戳。
+- 版本：main 67202910。已登入，ykSHce1y3xQ，`NFVIEW_UI_LAYOUT=1`。帳號在這部影片的觀看位置因此改變。
+- 說明裡的時間戳：
+  - 展開說明後，log 是 `shown=32 desc_drawn=32 chapters_drawn=40 stamps_active=0`，沒有 `item=timestamp#k` 的行。
+  - 這部影片說明的內文沒有時間戳連結。時間位置在 40 張章節卡（`item=chapter#i`）。
+  - 章節卡和時間戳走同一個跳轉（`take_jump`），所以用章節卡做這項。
+- 步驟：
+  1. 展開說明。按播放器區開播。
+  2. 播放中切回選片視窗。捲到章節卡。
+  3. 按第 11 張章節卡（`i=10`，start=1590）。
+- 做了 2 次，結果相同：
+
+| 時間點 | log（第 1 次） |
+|---|---|
+| 按章節卡 | `youtube chapter jump i=10 start=1590`，接著 `youtube jump start=1590` |
+| 跳轉 | `seek to 1590.000s`，`seek via=timestamp target=1590.000 from=40.924` |
+| 片中位置 | 1590 s 之前的 12 個片中位置（113.566 s、204.500 s ... 1525.000 s）都是 `verdict=play_on` |
+| 接著播 | `seek frame shown pts=1590.000 ... latency=1317ms`，之後播放位置從 1590 s 往後增加（30 s 後約 1618 s） |
+
+- 通過的部分：
+  - 播放中按 204.5 s 以後的位置，log 有 `youtube jump start=N`。
+  - 播放器沒有重新開始，直接跳到 N，第 1 格的 pts 是 1590.000，誤差 0 s。
+- 沒有看到的部分：
+  - 2 次都沒有片中廣告。服務對 12 個片中位置都回 `verdict=play_on`，所以 log 沒有廣告的 `stage over` 與 `the video goes on at`。
+  - 第 2 次連片頭廣告也沒有。
+  - 有沒有片中廣告由服務決定。#1002 那次 204.5 s 有片中廣告，這次沒有。
+- 判定：跳轉通過。「跳轉後先播片中廣告，再從 N 接著播」這段，服務沒有送廣告，沒有確認。依 lead 的方法交 lead 判斷。
 
 ## 待辦
 
-- TD-WATCH-LAYOUT-LOG 合併後，補第 2 項（廣告中畫出的說明行數、留言、標題）與第 3 項。
+- 第 3 項的廣告部分：服務送片中廣告時再確認，或由 lead 決定。

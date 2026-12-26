@@ -4270,3 +4270,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 4. 頻道頁先送只帶 `browseId` 的 `browse`，再用 `tabs[]` 裡的 `params` 開「影片」或「播放清單」。不寫死 `params`。分頁用網址最後一段判斷。
 5. 頁面放新檔 `src/browse_youtube_channel.rs`。排在 #1008 合併後。
 6. 全文：`wt/lead-build/lead-resume-channel-obs.md`。
+
+**決定 254：Apple TV 在 Linux 的正片（2026-12-26，APPLETV-OBS2）**
+
+1. 正片的 license 請求被 Apple 的伺服器拒絕（`status=-1002`），沒有發 license。請求的等級是 L3，是 Linux Chrome 的最高等級。
+2. 依決定 56 與 REQ-XPL-025，不宣稱較高的安全等級。初步判定 Linux 不可行。
+3. 用 `tools/headless.sh` 跑非無頭的 Chrome 再試 1 次（APPLETV-OBS2B），排除無頭模式的影響。還是被拒就判定不可行。
+4. R-APPLETV 取消，不派 swe。OBS2B 後 lead 寫最後的判定，告訴使用者。其他平台以後另開觀察任務。
+5. 全文：`wt/lead-build/lead-appletv-obs2.md`。

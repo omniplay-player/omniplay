@@ -612,8 +612,23 @@ def close_cred(expired, lead, now, state, lead_status):
                 print(f"patrol --act: prompt {lead}: {redact(str(x2))}", file=sys.stderr)
 
 
+def qa_slot_dead():
+    """True when no run of tools/qa_run.py can be alive: no lock file, or a complete one whose process is gone. An empty,
+    unreadable or incomplete file is not enough: qa_run.py makes the file before it writes the slot."""
+    slot = qa_run.read_slot()
+    if slot:
+        return not slot["alive"]
+    try:
+        (qa_run.RUNS / "slot-1.lock").stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def stop_qa_display(errors):
-    """Stop the headless display of qa-p when no live run of tools/qa_run.py uses it: a run that was killed leaves it on.
+    """Stop the headless display of qa-p when its run is gone: a run that was killed leaves it on.
     The display is looked up before the slot: a run fills its slot before it starts the display, and stops the display
     before it clears the slot."""
     if paused(""):
@@ -623,8 +638,7 @@ def stop_qa_display(errors):
             return
     except (RuntimeError, OSError, subprocess.TimeoutExpired):  # exit 1: not running; no pgrep: Windows
         return
-    slot = qa_run.read_slot()
-    if slot and slot["alive"]:
+    if not qa_slot_dead():
         return
     try:
         rc = qa_run.display(ROOT, "--stop")

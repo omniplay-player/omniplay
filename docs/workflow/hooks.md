@@ -148,7 +148,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `pr_queue.py ready-to-merge` 有項目 | platform-merge | PR 編號與 head |
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
 | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | platform | PR 編號與名額。同 1 次審查的同 1 個問題只通知 1 次 |
-| `tools/qa_run.py` 的 qa-p 跑超過 65 分鐘，或鎖檔有紀錄但程序不在 | pm | TaskID、issue 與原因。同 1 次執行的同 1 個問題只通知 1 次。看門狗不停止也不重起 qa-p。名額沒有活著的程序、`nftest-qa` 顯示還在時，看門狗停止這個顯示 |
+| `tools/qa_run.py` 的 qa-p 跑超過 65 分鐘，或鎖檔有紀錄但程序不在 | pm | TaskID、issue 與原因。同 1 次執行的同 1 個問題只通知 1 次。看門狗不停止也不重起 qa-p。`nftest-qa` 顯示還在，而且鎖檔不存在或鎖檔的程序不在時，看門狗停止這個顯示。鎖檔是空的或讀不到時不停止，下 1 次巡查再看 |
 | `tools/cred_browser.py` 的瀏覽器過期 | 持有者與 lead | 服務、埠、TaskID。同 1 次到期各通知 1 次。過期 30 分鐘後，看門狗關閉它並通知。關閉失敗時通知 lead 1 次 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |

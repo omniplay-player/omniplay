@@ -899,13 +899,14 @@ class QaRuns(unittest.TestCase):
         self.sent, self.stopped, self.display_on, self.stop_rc = [], [], False, 0
         for p in (mock.patch.object(patrol.qa_run, "RUNS", self.d), mock.patch.object(patrol, "STATE_DIR", self.d),
                   mock.patch.object(patrol.review_run, "start_ticks", lambda pid: 7),
-                  mock.patch.object(patrol.qa_run, "display", self.display)):
+                  mock.patch.object(patrol.qa_run.subprocess, "run", self.run_cmd)):
             p.start()
             self.addCleanup(p.stop)
 
-    def display(self, root, *cmd):
-        self.stopped.append(cmd)
-        return self.stop_rc
+    def run_cmd(self, cmd, env=None, **kw):
+        """Only qa_run.display() gets here: act() replaces patrol.sh. Without NF_HEADLESS headless.sh stops the shared nftest."""
+        self.stopped.append((Path(cmd[0]).name, *cmd[1:], env.get("NF_HEADLESS")))
+        return subprocess.CompletedProcess(cmd, self.stop_rc)
 
     def slot(self, started, alive=True):
         (self.d / "slot-1.lock").write_text(json.dumps({"id": "T-1", "issue": 13, "pid": 5, "ticks": 7 if alive else 8,
@@ -975,14 +976,26 @@ class QaRuns(unittest.TestCase):
         self.act()
         self.assertEqual(self.stopped, [])  # a live run, also a slow one, keeps it
         self.slot(NOW - 60, alive=False)
-        self.act()
-        self.assertEqual(self.stopped, [("--stop",)])
-        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"NF_HEADLESS": "nftest"}):
+            self.act()
+        self.assertEqual(self.stopped, [("headless.sh", "--stop", "nftest-qa")])
+        (self.d / "slot-1.lock").unlink()
         self.act()
         self.assertEqual(len(self.stopped), 2)
         (self.d / "paused-local").touch()
         self.act()
         self.assertEqual(len(self.stopped), 2)
+
+    def test_unclear_slot_stops_nothing(self):
+        """qa_run.py may be writing the slot: the next patrol looks again."""
+        self.display_on = True
+        for text in ("", '{"id": "T-1", "iss', '{"id": "T-1"}'):
+            (self.d / "slot-1.lock").write_text(text, encoding="utf-8")
+            self.act()
+        (self.d / "slot-1.lock").unlink()
+        (self.d / "slot-1.lock").mkdir()  # it exists and cannot be read
+        self.act()
+        self.assertEqual((self.stopped, self.sent), ([], []))
 
     def test_failed_stop_is_an_error(self):
         self.display_on, self.stop_rc = True, 1

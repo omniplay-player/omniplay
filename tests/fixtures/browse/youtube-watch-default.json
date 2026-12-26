@@ -1,5 +1,27 @@
 {
- "description": "這支影片沒有專屬的假資料。\n說明有 4 行。\n連結只顯示文字：https://example.com/a\n第 4 行。",
+ "description": "這支影片沒有專屬的假資料。\n說明有 4 行，00:39 是時間戳。\n連結只顯示文字：https://example.com/a\n第 4 行，02:24 也是時間戳。",
+ "views": "觀看次數：1,397次",
+ "date": "2026年12月20日",
+ "relative_date": "6 天前",
+ "tags": [
+  "#假影片",
+  "#測試"
+ ],
+ "avatar": "posters/p03.png",
+ "subscribers": "3,480位訂閱者",
+ "subscribed": false,
+ "comment_count": "4",
+ "comment_sorts": [
+  {
+   "title": "熱門",
+   "token": "c3",
+   "selected": true
+  },
+  {
+   "title": "最新",
+   "token": "c3new"
+  }
+ ],
  "chapters": [],
  "related": {
   "cards": [

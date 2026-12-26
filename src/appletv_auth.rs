@@ -19,6 +19,7 @@ use url::Url;
 use crate::disney_auth::{Secret, USER_AGENT};
 
 const WEB: &str = "https://tv.apple.com/";
+const ORIGIN: &str = "https://tv.apple.com";
 const ACCOUNT: &str = "https://amp-api.music.apple.com/v1/me/account?meta=subscription";
 /// The JS file that has the web token (APPLETV-OBS4 section 1.3): `<prefix><hash>.js`.
 const TOKEN_CHUNK: &str = "CommerceModalContainer~";
@@ -66,7 +67,17 @@ pub struct Headers {
 }
 
 impl Headers {
-    /// `me/account` and the main playlist.
+    /// `me/account`: the names of APPLETV-OBS6 section 2.2. `priority` and `accept-encoding` are
+    /// left to the HTTP library.
+    pub fn account(&self) -> Vec<(&'static str, String)> {
+        let mut h = self.media();
+        h.push(("sec-ch-ua", sec_ch_ua()));
+        let fixed = [("origin", ORIGIN), ("accept-language", "en-US"), ("sec-fetch-dest", "empty"), ("sec-fetch-mode", "cors"), ("sec-fetch-site", "cross-site")];
+        h.extend(fixed.map(|(k, v)| (k, v.to_string())));
+        h
+    }
+
+    /// The main playlist.
     pub fn media(&self) -> Vec<(&'static str, String)> {
         self.with("media-user-token")
     }
@@ -92,6 +103,17 @@ fn browser_headers() -> Vec<(&'static str, String)> {
         ("sec-ch-ua-mobile", "?0".to_string()),
         ("sec-ch-ua-platform", "\"Linux\"".to_string()),
     ]
+}
+
+/// The major version of Chrome in a User-Agent.
+fn chrome_major(ua: &str) -> &str {
+    ua.split("Chrome/").nth(1).and_then(|v| v.split('.').next()).unwrap_or("")
+}
+
+/// `sec-ch-ua` with the version of `USER_AGENT` (REQ-XPL-025: the real browser family).
+fn sec_ch_ua() -> String {
+    let v = chrome_major(USER_AGENT);
+    format!("\"Chromium\";v=\"{v}\", \"Google Chrome\";v=\"{v}\"")
 }
 
 /// HTTP client of the service. The web token lives in this value, not in a file.
@@ -177,22 +199,31 @@ impl Client {
         (b.len() as u64 <= MAX_BODY).then(|| String::from_utf8_lossy(&b).into_owned())
     }
 
-    /// One `me/account` request. HTTP 401 is `LoginExpired`; no background update here.
-    pub fn region_once(&self, user_token: &Secret) -> Result<Region, AuthError> {
+    /// One `me/account` request: the HTTP status (`None`: no answer) and the region of a 200.
+    pub fn account(&self, user_token: &Secret) -> Result<(Option<u16>, Option<Region>), AuthError> {
         let mut req = self.agent.get(&self.account);
-        for (k, v) in self.headers(user_token)?.media() {
+        for (k, v) in self.headers(user_token)?.account() {
             req = req.set(k, &v);
         }
-        let r = match req.call() {
-            Ok(r) if r.status() == 200 => r,
-            Ok(r) => return Err(AuthError::NoRegion(Some(r.status()))),
-            Err(ureq::Error::Status(401, _)) => return Err(AuthError::LoginExpired),
-            Err(ureq::Error::Status(s, _)) => return Err(AuthError::NoRegion(Some(s))),
+        match req.call() {
+            Ok(r) if r.status() == 200 => {
+                let v: Option<Value> = serde_json::from_reader(r.into_reader().take(MAX_BODY)).ok();
+                Ok((Some(200), v.as_ref().and_then(region_of)))
+            }
+            Ok(r) => Ok((Some(r.status()), None)),
+            Err(ureq::Error::Status(s, _)) => Ok((Some(s), None)),
             // The transport error is dropped: its text can quote a header.
-            Err(ureq::Error::Transport(_)) => return Err(AuthError::NoRegion(None)),
-        };
-        let v: Value = serde_json::from_reader(r.into_reader().take(MAX_BODY)).map_err(|_| AuthError::NoRegion(None))?;
-        region_of(&v).ok_or(AuthError::NoRegion(None))
+            Err(ureq::Error::Transport(_)) => Ok((None, None)),
+        }
+    }
+
+    /// The region from 1 request. HTTP 401 is `LoginExpired`; no background update here.
+    pub fn region_once(&self, user_token: &Secret) -> Result<Region, AuthError> {
+        match self.account(user_token)? {
+            (_, Some(r)) => Ok(r),
+            (Some(401), _) => Err(AuthError::LoginExpired),
+            (status, _) => Err(AuthError::NoRegion(status.filter(|s| *s != 200))),
+        }
     }
 
     /// Tests: a client for a local server.
@@ -493,6 +524,28 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert!(header(&q[0], "media-user-token") == Some(USER));
         assert!(header(&q[0], "authorization").is_some() && header(&q[0], "cookie").is_none());
+        // The names of APPLETV-OBS6, and only those (`host` and `connection` are HTTP/1.1 itself).
+        const OBS6: &[&str] = &[
+            "accept", "accept-encoding", "accept-language", "authorization", "media-user-token", "origin", "referer", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+            "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "user-agent",
+        ];
+        let mut names: Vec<String> = q[0].lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, _)| k.to_ascii_lowercase()).filter(|k| k != "host" && k != "connection").collect();
+        names.sort();
+        assert_eq!(names, OBS6);
+        for (k, v) in [
+            ("origin", "https://tv.apple.com"),
+            ("referer", "https://tv.apple.com/"),
+            ("sec-ch-ua-mobile", "?0"),
+            ("sec-ch-ua-platform", "\"Linux\""),
+            ("sec-fetch-dest", "empty"),
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            assert_eq!(header(&q[0], k), Some(v), "{k}");
+        }
+        let major = chrome_major(header(&q[0], "user-agent").unwrap());
+        assert!(major.parse::<u32>().is_ok());
+        assert_eq!(header(&q[0], "sec-ch-ua").unwrap().matches(&format!("v=\"{major}\"")).count(), 2);
     }
 
     /// REQ-ATV-011 (a): no region is an error, never a default. Only 401 asks for a refresh.

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::appletv_auth::{account_region, AuthError, Client};
+use crate::appletv_auth::{account_region, Client};
 use crate::disney_auth::Secret;
 use crate::login_browser::{self, Cdp, Guarded, GET_COOKIES, NO_BROWSER};
 use crate::youtube_login::{Clock, SysClock, LOGIN_TIMEOUT, REFRESH_TIMEOUT};
@@ -206,7 +206,9 @@ pub fn login() -> Result<()> {
 /// without this question a new login would end at once with the expired one. Any other failure
 /// does not stop the login.
 fn still_valid(client: &Client, c: &Cookies) -> bool {
-    let ok = client.region_once(&c.user_token()) != Err(AuthError::LoginExpired);
+    let Ok((status, _)) = client.account(&c.user_token()) else { return true };
+    eprintln!("[appletv] login check status={}", status.map_or("none".to_string(), |s| s.to_string()));
+    let ok = status != Some(401);
     if !ok {
         eprintln!("這個設定檔的 Apple TV 登入已失效。請在視窗內登出，再登入 1 次。");
     }

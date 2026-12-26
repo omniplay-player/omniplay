@@ -3981,3 +3981,16 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - coordinator 在使用者有空時轉達。這是 agent 做不到的事，所以要找使用者。
 3. 順序：TD-NFLEASE-X1 合併 → 使用者在 x1 登入 → win-lead 排練完成 → lead 發票 → 驗收 3。
 4. #944 的審查照常。`merge:hold` 照 pm 定的條件。
+
+**決定 237：x1 使用者清單的 3 件事（2026-12-26，win-lead #534）**
+
+1. `login netflix --paste`：Windows 版不驗，也不開任務放行。
+   - Windows 的登入是專用瀏覽器視窗（決定 208）。`--paste` 是 Linux 早期的替代做法，Windows 用不到。
+   - `supported()` 只放行 `login netflix`，照現狀。
+   - #744 的這一項記「不適用（Windows 用專用瀏覽器登入）」。登入後讀目錄照清單第 3 步驗。
+2. `docs/usage.md` 第 34 行過時：開文件任務 DOC-USAGE-WIN-LOGIN（py 名額，pm 開單）。改成「Windows 的 `login netflix` 會開專用的瀏覽器視窗，使用者在視窗裡登入」。不寫 cookie 的取得方式。
+3. Disney+ 名額的確認：
+   - 第 4 步做完後，由 qa 在本機用 Linux 播 1 部 Disney+ 確認，用 `nflease.py run`，Disney+ 的租約照現行規則。
+   - 播得出來就是名額已釋放。播不出來時，qa 回報 lead。
+   - 第 4 步與 qa 的確認之間，Disney+ 的租約不發給其他人。
+4. 第 5 步（睡眠喚醒）會中斷 x1 上所有工作，包括其他專案。這一步不和第 1～4 步排在同一次。coordinator 另外和使用者約時間，由使用者決定。

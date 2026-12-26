@@ -25,11 +25,13 @@ use crate::player_menu::{Menu, MenuKind};
 use crate::playreport::{PlayReport, Snapshot};
 use crate::subs;
 use crate::subs_render;
+use crate::theme::browse::TOP_BAR;
 use crate::theme::player::{
-    E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
+    BAR_BG, E123_BG, E123_BUTTON, E123_GAP, E123_PAD, FONT_E123, FONT_E123_BUTTON, FONT_MESSAGE, FONT_NOTICE, FONT_POST_PLAY, FONT_WAIT, MESSAGE_BG, NOTICE_BG, POST_PLAY_ARROW, POST_PLAY_BG, POST_PLAY_HEIGHT, POST_PLAY_HOVER, POST_PLAY_MARGIN, POST_PLAY_PAD, RADIUS_E123, RADIUS_MESSAGE, RADIUS_NOTICE, RADIUS_POST_PLAY, RADIUS_WAIT, SUB_BAR_GAP, WAIT_BG, WIDGET_ACTIVE_BG, WIDGET_HOVERED_BG, WIDGET_INACTIVE_BG, WINDOW_FILL,
 };
 use crate::media::Media;
 use crate::video_out::VideoOut;
+use crate::youtube_catalog::Chapter;
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, Event, FontId, Id, Key, LayerId, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui::emath::TSTransform;
@@ -442,6 +444,15 @@ pub struct Player {
     video_layout: String,
     /// Control bar text (`Config::bar_title`).
     pub(crate) bar_text: String,
+    /// The chapters of the video, sorted (`set_chapters`, REQ-YT-067). Empty: none.
+    pub(crate) chapters: Vec<Chapter>,
+    /// The progress track with the chapters, from the last draw. None: make it again.
+    pub(crate) chapter_bar: Option<Arc<crate::player_bar::ChapterBar>>,
+    /// How often `chapter_bar` was made.
+    #[cfg(test)]
+    pub(crate) chapter_builds: u32,
+    /// The title bar of the player window (`set_title_bar`, docs/design/Y-POPUP-PLAY.md).
+    title_bar: crate::app_window::Chrome,
     /// Test actions from `NFVIEW_UI_SCRIPT`, in time order (time since start).
     script: VecDeque<(Duration, String)>,
     /// Pointer events of `move=` and `tap=` actions, one group per frame (`raw_input`).
@@ -594,6 +605,11 @@ impl Player {
             last_layout: String::new(),
             video_layout: String::new(),
             bar_text: cfg.bar_title.text(),
+            chapters: Vec::new(),
+            chapter_bar: None,
+            #[cfg(test)]
+            chapter_builds: 0,
+            title_bar: Default::default(),
             inject: VecDeque::new(),
             script: if embedded { Default::default() } else { parse_script(&std::env::var("NFVIEW_UI_SCRIPT").unwrap_or_default()) },
             clock_seen: false,
@@ -851,6 +867,76 @@ impl Player {
     pub fn set_windowed(&mut self) {
         self.windowed = true;
         self.set_speeds(&crate::atempo::SPEEDS_YOUTUBE);
+    }
+
+    /// The chapters of the video (REQ-YT-067 (a), (b)). They can come after the start: the caller
+    /// gives what it knows on each frame.
+    pub fn set_chapters(&mut self, chapters: &[Chapter]) {
+        if self.chapters != chapters {
+            self.chapters = chapters.to_vec();
+            self.chapter_bar = None;
+            eprintln!("[ui] chapters count={}", chapters.len());
+        }
+    }
+
+    /// The player window has no system title bar (`client`): the top of the video is one.
+    pub fn set_title_bar(&mut self, client: bool) {
+        self.title_bar.set_decorated(!client);
+    }
+
+    /// The title bar in the playback area `area`. None: not in this window, or in fullscreen.
+    fn title_rect(&self, area: Rect) -> Option<Rect> {
+        (self.windowed && self.title_bar.client() && !self.fullscreen).then(|| Rect::from_min_size(area.min, Vec2::new(area.width(), TOP_BAR)))
+    }
+
+    /// The colour of the title bar, from the control bar colour down to nothing: the window
+    /// buttons (drawn by the browse window) can be seen on a bright picture.
+    fn paint_title_bar(&self, ui: &egui::Ui, area: Rect) {
+        let Some(r) = self.title_rect(area) else { return };
+        let mut m = egui::Mesh::default();
+        for (p, c) in [(r.left_top(), BAR_BG), (r.right_top(), BAR_BG), (r.right_bottom(), Color32::TRANSPARENT), (r.left_bottom(), Color32::TRANSPARENT)] {
+            m.colored_vertex(p, c);
+        }
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(0, 2, 3);
+        ui.painter().add(m);
+    }
+
+    /// The free part of the title bar, as the top bar of the browse window (REQ-UX-101 (a),
+    /// (b)): a drag moves the window, a double click maximizes or restores it. After the video,
+    /// before the buttons that are above it. Not with a menu open: the press closes that.
+    fn title_bar_input(&mut self, ui: &egui::Ui, area: Rect) {
+        use crate::app_window::{BarAct, BarFrame};
+        let Some(r) = self.title_rect(area).filter(|_| self.menu.is_none()) else { return };
+        let resp = ui.interact(r, Id::unique("player-title-bar"), Sense::click());
+        let (on, double_clicked) = (resp.is_pointer_button_down_on(), resp.double_clicked());
+        let f = self.ctx.input(|i| BarFrame {
+            pressed: (on && i.pointer.primary_pressed()).then(|| i.pointer.press_origin()).flatten(),
+            held: i.pointer.primary_down().then(|| i.pointer.latest_pos()).flatten(),
+            gone: i.events.iter().any(|e| matches!(e, Event::PointerGone)),
+            double_clicked,
+        });
+        match self.title_bar.bar_input(f) {
+            Some(BarAct::Move) => {
+                if self.layout_log {
+                    eprintln!("[ui] window move start");
+                }
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                // The window system keeps the release: without this one egui holds the button down.
+                if let Some(pos) = f.held {
+                    self.inject.push_back(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+                    self.ctx.request_repaint();
+                }
+            }
+            Some(BarAct::ToggleMaximize) => {
+                if self.layout_log {
+                    eprintln!("[ui] window toggle maximize");
+                }
+                let max = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            }
+            None => {}
+        }
     }
 
     /// The window buttons of the player window show: with the control bar, and on every screen
@@ -1791,6 +1877,7 @@ impl Player {
             return;
         }
         ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::BLACK);
+        self.title_bar_input(ui, ui.max_rect());
         if draw_back_to_browse(ui) {
             self.leave_post_play("post-play-click", now);
             return;
@@ -2082,6 +2169,8 @@ impl Player {
         }
         if let Some(msg) = self.view.error().filter(|m| net.as_ref() != Some(m)) {
             let msg = self.error_text(msg);
+            self.paint_title_bar(ui, area);
+            self.title_bar_input(ui, area);
             if self.e123() {
                 // E123 with the retry button (G7-RETRY).
                 self.draw_e123(ui, &msg, now);
@@ -2101,7 +2190,11 @@ impl Player {
         if self.start_loading {
             paint_loading(ui, area, false);
         }
+        let title = show_bar || self.start_loading;
         let show_bar = show_bar && !self.start_loading;
+        if title {
+            self.paint_title_bar(ui, area);
+        }
         let bar = bar_rect(area);
         let mut sub_area = None;
         let vrect = self.video.video_rect(area);
@@ -2145,8 +2238,9 @@ impl Player {
             self.draw_error(ui, self.net_text());
         }
 
-        // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar.
-        let back = self.embedded.then(|| back_rect(area));
+        // Back button, top left (REQ-BRW-024): only in the browse window, shown with the bar. The
+        // player window has none: its × closes it (REQ-YT-142 (e)).
+        let back = (self.embedded && !self.windowed).then(|| back_rect(area));
 
         // Video area: single click = pause (after the double-click wait), double click =
         // fullscreen, press and move = drag the window (`VideoPointer`).
@@ -2166,6 +2260,9 @@ impl Player {
             }
         }
 
+        if title {
+            self.title_bar_input(ui, area);
+        }
         let rects = if show_bar {
             Some(self.draw_bar(ui, bar, back))
         } else {
@@ -3364,6 +3461,9 @@ pub(crate) mod tests {
         ctx: egui::Context,
         p: Player,
         fullscreen: bool,
+        maximized: bool,
+        /// The window system was asked to move the window.
+        moves: u32,
         t: f64,
         /// A focused text field next to the player.
         text: Option<String>,
@@ -3398,7 +3498,7 @@ pub(crate) mod tests {
             if youtube {
                 p.set_windowed();
             }
-            let mut w = Win { ctx, p, fullscreen: false, t: 0.0, text: None, state: PlayerState::Running };
+            let mut w = Win { ctx, p, fullscreen: false, maximized: false, moves: 0, t: 0.0, text: None, state: PlayerState::Running };
             w.frame(vec![Event::PointerMoved(Pos2::new(500.0, 300.0))]);
             w
         }
@@ -3410,7 +3510,9 @@ pub(crate) mod tests {
         fn frame(&mut self, events: Vec<Event>) {
             self.t += 0.05;
             let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.t), events, ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(self.fullscreen);
+            let v = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (v.fullscreen, v.maximized) = (Some(self.fullscreen), Some(self.maximized));
+            self.p.raw_input(&mut raw);
             let (p, state, text) = (&mut self.p, &mut self.state, &mut self.text);
             let mut out = self.ctx.run_ui(raw, |ui| {
                 *state = p.update_over(ui);
@@ -3420,8 +3522,11 @@ pub(crate) mod tests {
             });
             out.textures_delta.clear();
             for c in &out.viewport_output[&egui::ViewportId::ROOT].commands {
-                if let egui::ViewportCommand::Fullscreen(on) = c {
-                    self.fullscreen = *on;
+                match c {
+                    egui::ViewportCommand::Fullscreen(on) => self.fullscreen = *on,
+                    egui::ViewportCommand::Maximized(on) => self.maximized = *on,
+                    egui::ViewportCommand::StartDrag => self.moves += 1,
+                    _ => {}
                 }
             }
         }
@@ -3839,21 +3944,142 @@ pub(crate) mod tests {
         }
     }
 
-    /// REQ-YT-121 (5): the back button, `Q` and `Backspace` end the play, in the window and in
-    /// fullscreen.
+    fn chapters(v: &[(u64, &str)]) -> Vec<Chapter> {
+        v.iter().map(|(s, t)| Chapter { title: t.to_string(), start_secs: *s, thumbnail: None }).collect()
+    }
+
+    /// The texts of the control bar in the next frame.
+    fn bar_texts(w: &mut Win) -> Vec<String> {
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, w.size())), time: Some(w.t), ..Default::default() };
+        let p = &mut w.p;
+        let mut out = w.ctx.run_ui(raw, |ui| {
+            p.update_over(ui);
+        });
+        out.textures_delta.clear();
+        let mut v = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut v));
+        v
+    }
+
+    /// REQ-YT-067 (a), (b): the chapters come after the start; the title follows the position,
+    /// the track keeps its length; none in an ad and for a video without chapters.
+    #[test]
+    fn chapters_on_the_control_bar() {
+        let mut w = Win::new(true);
+        w.paused_at(10.0);
+        let title = |w: &mut Win| bar_texts(w).into_iter().filter(|t| t.starts_with('•')).collect::<Vec<_>>();
+        let word = |w: &Win, name: &str| w.p.last_layout.split(' ').find(|x| x.starts_with(name)).map(String::from);
+        assert!(title(&mut w).is_empty());
+        assert_eq!((word(&w, "chapter="), word(&w, "segments=")), (None, None));
+        let plain = word(&w, "track=");
+        w.p.set_chapters(&chapters(&[(0, "開場"), (25, "準備"), (60, "完成與心得")]));
+        assert_eq!(title(&mut w), ["• 開場"]);
+        let track = word(&w, "track=");
+        assert!(track != plain && word(&w, "chapter=").is_some());
+        assert_eq!(word(&w, "segments=").as_deref(), Some("segments=3"));
+        for (t, want) in [(24.9, "• 開場"), (25.0, "• 準備"), (99.0, "• 完成與心得")] {
+            w.paused_at(t);
+            assert_eq!(title(&mut w), [want]);
+            assert_eq!(word(&w, "track="), track);
+        }
+        w.p.set_ad_stage(1, 1);
+        assert!(title(&mut w).is_empty() && word(&w, "segments=").is_none());
+        w.p.ad_stage = None;
+        w.p.set_chapters(&[]);
+        assert!(title(&mut w).is_empty());
+        assert_eq!(word(&w, "track="), plain);
+    }
+
+    /// The chapters' part of the bar is made once and kept: not again while the video plays or the
+    /// same chapters come, but for other chapters, another size and an ad.
+    #[test]
+    fn chapters_are_not_laid_out_on_each_frame() {
+        let mut w = Win::new(true);
+        let ch = chapters(&[(0, "開場"), (25, "準備")]);
+        w.p.set_chapters(&ch);
+        w.frame(Vec::new());
+        let n = w.p.chapter_builds;
+        for _ in 0..5 {
+            w.p.set_chapters(&ch);
+            w.frame(Vec::new());
+        }
+        w.paused_at(30.0);
+        assert_eq!(bar_texts(&mut w).iter().filter(|t| *t == "• 準備").count(), 1);
+        assert_eq!(w.p.chapter_builds, n);
+        w.p.set_chapters(&ch[..1]);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 1);
+        w.key(Key::F);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 2);
+        w.p.set_ad_stage(1, 1);
+        w.frame(Vec::new());
+        assert_eq!(w.p.chapter_builds, n + 3);
+    }
+
+    /// The title bar of the player window: a drag moves it, a double click maximizes and
+    /// restores, one click does not pause. Not in fullscreen and not under a system title bar.
+    #[test]
+    fn title_bar_of_the_player_window() {
+        let at = Pos2::new(300.0, 40.0);
+        let mut w = Win::new(true);
+        w.p.set_title_bar(true);
+        for on in [true, false] {
+            w.click(at);
+            w.click(at);
+            assert!(w.maximized == on && !w.fullscreen);
+            w.t += 2.0;
+        }
+        w.click(at);
+        std::thread::sleep(DOUBLE_CLICK);
+        w.frame(Vec::new());
+        assert!(!w.p.view.is_paused());
+        w.t += 2.0;
+        let press = |pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        w.frame(vec![press(at)]);
+        w.frame(vec![Event::PointerMoved(at + Vec2::new(4.0, 0.0))]);
+        assert_eq!(w.moves, 0);
+        w.frame(vec![Event::PointerMoved(at + Vec2::new(20.0, 0.0))]);
+        w.frame(Vec::new());
+        assert_eq!(w.moves, 1);
+        assert!(!w.ctx.input(|i| i.pointer.any_down()), "the release is ours");
+        // A menu: the press only closes it.
+        w.t += 2.0;
+        w.key(Key::A);
+        w.click(at);
+        assert!(w.p.menu.is_none() && w.moves == 1 && !w.maximized);
+        for client in [true, false] {
+            let mut w = Win::new(true);
+            w.p.set_title_bar(client);
+            if client {
+                w.key(Key::F);
+            }
+            w.click(at);
+            w.click(at);
+            assert!(!w.maximized && w.fullscreen != client, "the double click of the video");
+        }
+    }
+
+    /// REQ-YT-121 (5), REQ-YT-142 (e): `Q` and `Backspace` end the play, in the window and in
+    /// fullscreen. There is no back button.
     #[test]
     fn youtube_back_ways() {
         for full in [false, true] {
-            for (key, via) in [(None, "button"), (Some(Key::Q), "Q"), (Some(Key::Backspace), "Backspace")] {
+            for (key, via) in [(Key::Q, "Q"), (Key::Backspace, "Backspace")] {
                 let mut w = Win::new(true);
                 if full {
                     w.key(Key::F);
                 }
                 w.frame(Vec::new());
-                match key {
-                    Some(k) => w.key(k),
-                    None => w.click(w.control("back")),
-                }
+                assert!(w.p.last_layout.contains(" play=") && !w.p.last_layout.contains(" back="));
+                w.key(key);
                 assert_eq!(w.state, PlayerState::Closed(via));
                 assert_eq!(w.fullscreen, full, "the window goes, or the next video keeps it");
             }
@@ -3902,6 +4128,11 @@ pub(crate) mod tests {
         assert!(w.p.menu.is_none() && w.playing());
         w.key(Key::Escape);
         assert_eq!(w.state, PlayerState::Closed("Esc"));
+        // They keep the back button: their window has no ×.
+        let mut w = Win::new(false);
+        w.frame(Vec::new());
+        w.click(w.control("back"));
+        assert_eq!(w.state, PlayerState::Closed("button"));
     }
 
     /// DEF-PAUSE-EXPIRE 6.1 (e): after a reopen, a manifest or license failure shows the expiry

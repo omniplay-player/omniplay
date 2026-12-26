@@ -7059,6 +7059,8 @@ impl App {
         if let Mode::Playing(p) = &mut self.mode {
             // The playlist panel can come after the start (REQ-YT-092).
             p.player.set_plays_on(self.model.nav.yt.as_ref().is_some_and(|y| y.can_autoplay()));
+            p.player.set_chapters(self.model.nav.yt.as_ref().map_or(&[], |y| y.playing_chapters(&p.req.id.id)));
+            p.player.set_title_bar(self.pop.chrome.client());
             let state = p.player.update(ui, frame);
             buttons = p.player.window_buttons_shown();
             match state {
@@ -16760,6 +16762,32 @@ mod tests {
                     t.app.join_pending();
                 }
             }
+        }
+
+        /// REQ-YT-067: the player gets the chapters when they come, also after the start, keeps them
+        /// when the page is left, and gets those of the next video.
+        #[test]
+        fn the_player_gets_the_chapters() {
+            let mut t = Two::new();
+            t.play(0);
+            let data = t.yt().watch.as_mut().unwrap().data.take();
+            t.frame();
+            assert!(playing(&mut t.app).player.chapters.is_empty());
+            let mut data = data.unwrap();
+            data.chapters = [0, 40].map(|s| crate::youtube_catalog::Chapter { title: format!("{s}"), start_secs: s, thumbnail: None }).to_vec();
+            let want = data.chapters.clone();
+            t.yt().watch.as_mut().unwrap().data = Some(data);
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want);
+            t.yt().leave();
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want);
+            t.yt().activate(1);
+            t.yt().poll();
+            t.yt().watch.as_mut().unwrap().data.as_mut().unwrap().chapters = want[..1].to_vec();
+            t.play_shown();
+            t.frame();
+            assert_eq!(playing(&mut t.app).player.chapters, want[..1]);
         }
 
         /// REQ-YT-143: another video in the same window, in fullscreen too. The old play is over first.

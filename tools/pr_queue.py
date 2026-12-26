@@ -37,7 +37,7 @@ HIGH_RISK = re.compile(
     r"|vendor/.*"
     r"|tools/nflease\.py"
     r"|tools/hooks/.*"
-    r"|tools/(issue|review_run|patrol|release|agent_[^/]*)\.py"
+    r"|tools/(issue|review_run|qa_run|patrol|release|agent_[^/]*)\.py"
     r"|\.github/workflows/.*)$", re.I)
 DEP_FILE = re.compile(r"(^|/)(Cargo\.toml|Cargo\.lock|\.cargo/config(\.toml)?)$")
 DEP_TABLES = ("dependencies", "build-dependencies", "dev-dependencies")

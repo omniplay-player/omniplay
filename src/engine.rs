@@ -84,7 +84,8 @@ use crate::nfsource::{self, LicenseProvider, Source, Track};
 use crate::testcontent;
 use crate::{cdm, mp4};
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{HashMap, VecDeque};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -387,6 +388,19 @@ struct Shared {
     /// The clock in µs (`View::last_clock`), for the provider's next server request
     /// (`SegmentProvider::position`). UNSET until the clock has a value.
     play_us: Arc<AtomicI64>,
+    /// What the key id log has printed (DEF-ATV-KEY-DIAG).
+    key_log: Mutex<KeyLog>,
+    /// The `pssh` of `Source::pssh` for the same log.
+    src_pssh: mp4::PsshInfo,
+}
+
+/// State of the key id log lines (`Shared::log_init`, `Shared::log_license`).
+#[derive(Default)]
+struct KeyLog {
+    /// SHA-256 of each moov that has its line.
+    inits: HashSet<[u8; 32]>,
+    /// The license line was printed.
+    license: bool,
 }
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
@@ -541,6 +555,19 @@ impl Shared {
             fetched: [AtomicBool::new(false), AtomicBool::new(false)],
             service: None,
             play_us: Arc::new(AtomicI64::new(UNSET)),
+            key_log: Mutex::new(KeyLog::default()),
+            src_pssh: mp4::PsshInfo::default(),
+        }
+    }
+    /// True the first time `moov` is seen in this playback: seeks send the same one again.
+    fn new_init(&self, moov: &[u8]) -> bool {
+        self.key_log.lock().unwrap().inits.insert(Sha256::digest(moov).into())
+    }
+    /// Print the keys of the license, once per playback (before the first stop for a key that
+    /// is not usable in it).
+    fn log_license(&self, keys: &[(Vec<u8>, u32)]) {
+        if !std::mem::replace(&mut self.key_log.lock().unwrap().license, true) {
+            eprintln!("{}", license_line(keys));
         }
     }
     /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): record the first
@@ -1034,6 +1061,7 @@ impl Engine {
         } else {
             *shared.lowres.get_mut().unwrap() = Lowres::Wait;
         }
+        shared.src_pssh = mp4::PsshInfo::of(&content.pssh);
         shared.service = nfsource::provider_of(&content.video.url).map(|p| p.service());
         let sh = Arc::new(shared);
         let audio = if opts.no_audio {
@@ -3561,6 +3589,12 @@ impl VideoTrack {
         }
         match sh.frag_recv(VIDEO, &self.rx) {
             Ok(Msg::Init(g, moov, t, seq)) if g == self.g => {
+                // A moov that does not parse gets its error below, as before.
+                if sh.new_init(&moov)
+                    && let Ok(vi) = mp4::video_info(&moov)
+                {
+                    eprintln!("{}", init_line(seq, vi.crypto.as_ref(), &vi.pssh, &sh.src_pssh, &c.keys()));
+                }
                 let action = init_action(self.info.is_some(), self.fed_since_init, (self.track, &self.moov), (t, &moov));
                 // Another init segment of the same file (HLS part): its key must be in the
                 // license; no new license is asked (DEF-DSN-MULTIMAP, decision 54).
@@ -3569,6 +3603,7 @@ impl VideoTrack {
                     && t == self.track
                     && let Err(m) = key_licensed(&c.keys(), mp4::video_info(&moov)?.crypto.as_ref(), seq)
                 {
+                    sh.log_license(&c.keys());
                     sh.fail(m);
                     self.done = true;
                     return Ok(false);
@@ -3849,6 +3884,40 @@ fn init_action(configured: bool, fed: bool, cur: (usize, &[u8]), new: (usize, &[
     }
 }
 
+/// First 8 hex characters of the SHA-256 of a key id: the only form of a key id in the log.
+fn kid_hash(kid: &[u8]) -> String {
+    Sha256::digest(kid)[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `items` joined with commas; `none` when there is no item.
+fn log_list(items: impl Iterator<Item = String>, none: &str) -> String {
+    let v: Vec<String> = items.collect();
+    if v.is_empty() { none.into() } else { v.join(",") }
+}
+
+/// Log line of a new init segment from fragment `seq`: its key id, whether that key is usable
+/// in the license, the `pssh` boxes of its moov (`moov`), and the key ids and box versions of
+/// the init data that the license was asked with (`src`, one version per Widevine box).
+/// A clear segment has `kid=- licensed=0`.
+fn init_line(seq: u32, crypto: Option<&mp4::TrackCrypto>, moov: &mp4::PsshInfo, src: &mp4::PsshInfo, keys: &[(Vec<u8>, u32)]) -> String {
+    let licensed = crypto.is_some_and(|cr| keys.iter().any(|(id, st)| id[..] == cr.kid[..] && *st == cdm::KEY_USABLE));
+    let hashes = |p: &mp4::PsshInfo, none| log_list(p.kids.iter().map(|k| kid_hash(k)), none);
+    format!(
+        "[engine] init fragment={seq} kid={} licensed={} moov_pssh={} moov_kids={} src_pssh_kid={} src_pssh_ver={}",
+        crypto.map_or("-".into(), |cr| kid_hash(&cr.kid)),
+        u8::from(licensed),
+        moov.count,
+        hashes(moov, "-"),
+        hashes(src, "none"),
+        log_list(src.versions.iter().map(u8::to_string), "none")
+    )
+}
+
+/// Log line of all keys of the license with their CDM status (`cdm::KEY_USABLE` is 0).
+fn license_line(keys: &[(Vec<u8>, u32)]) -> String {
+    format!("[engine] license kids={}", log_list(keys.iter().map(|(id, st)| format!("{}:{st}", kid_hash(id))), "-"))
+}
+
 /// Error message when the key of an init segment from fragment `seq` (`crypto`, None: clear)
 /// is not a usable key of the license (`cdm::Cdm::keys`).
 fn key_licensed(keys: &[(Vec<u8>, u32)], crypto: Option<&mp4::TrackCrypto>, seq: u32) -> Result<(), String> {
@@ -3973,6 +4042,9 @@ impl AudioTrack {
         match sh.frag_recv(AUDIO, &self.rx) {
             Ok(Msg::Init(g, moov, track, seq)) if g == self.g => {
                 let ai = mp4::audio_info(&moov)?;
+                if sh.new_init(&moov) {
+                    eprintln!("{}", init_line(seq, ai.crypto.as_ref(), &ai.pssh, &sh.src_pssh, &c.keys()));
+                }
                 // The libav path: an encrypted track stops the play (no other path, decision 54).
                 if ai.crypto.is_some() && c.path() == "libav" {
                     eprintln!("[engine] audio init segment from fragment {seq} is encrypted on the libav path: stopped");
@@ -3987,6 +4059,7 @@ impl AudioTrack {
                     && moov != self.moov
                     && let Err(m) = key_licensed(&c.keys(), ai.crypto.as_ref(), seq)
                 {
+                    sh.log_license(&c.keys());
                     sh.fail(m);
                     self.done = true;
                     return Ok(false);
@@ -5346,7 +5419,7 @@ mod tests {
 
     fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
         let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
-        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto }
+        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh: mp4::PsshInfo::default() }
     }
 
     /// UX-TRAILER-BTN (lead decision 126): the libav path only with a clear manifest (the
@@ -5815,6 +5888,56 @@ mod tests {
         assert_eq!(key_licensed(&keys, enc.crypto.as_ref(), 3), Ok(()));
         assert!(key_licensed(&[(vec![1u8; 16], cdm::KEY_USABLE)], enc.crypto.as_ref(), 3).unwrap_err().contains("金鑰不在授權中"));
         assert!(key_licensed(&[(vec![7u8; 16], 3)], enc.crypto.as_ref(), 3).is_err());
+    }
+
+    /// DEF-ATV-KEY-DIAG: the log lines have only SHA-256 prefixes, no key id (hex or base64)
+    /// and no PSSH; each moov gets one line per playback.
+    #[test]
+    fn key_log_lines_have_only_hashes() {
+        use base64::prelude::{Engine as _, BASE64_STANDARD as B64};
+        let wv = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+        let (track, other, blocked) = ([7u8; 16], [0xa1u8; 16], [0xc3u8; 16]);
+        let data = [&[0x12, 16][..], &other].concat();
+        let wv_box = bx(b"pssh", &[&[0; 4][..], &wv, &(data.len() as u32).to_be_bytes(), &data].concat());
+        let pr_box = bx(b"pssh", &[&[0; 4][..], &[0x9a; 16], &[0; 4]].concat());
+        let mut moov = bx(b"moov", &[wv_box.clone(), pr_box].concat());
+        let n = moov.len();
+        let (_, pssh) = mp4::rewrite_moov(&mut moov, 0, n).unwrap();
+        let vi = vinfo(576, Some(b"cbcs"));
+
+        let keys = [(other.to_vec(), cdm::KEY_USABLE), (blocked.to_vec(), 2)];
+        let src = mp4::PsshInfo::of(&wv_box);
+        let init = init_line(3, vi.crypto.as_ref(), &pssh, &src, &keys);
+        let (ht, ho, hb) = (kid_hash(&track), kid_hash(&other), kid_hash(&blocked));
+        assert_eq!(init, format!("[engine] init fragment=3 kid={ht} licensed=0 moov_pssh=2 moov_kids={ho} src_pssh_kid={ho} src_pssh_ver=0"));
+        // All keys with their status, not only the usable ones.
+        let license = license_line(&keys);
+        assert_eq!(license, format!("[engine] license kids={ho}:0,{hb}:2"));
+        // The key id of a version 1 box comes from its KID list.
+        let v1 = bx(b"pssh", &[&[1, 0, 0, 0][..], &wv, &[0, 0, 0, 1], &other, &[0; 4]].concat());
+        let l = init_line(3, None, &pssh, &mp4::PsshInfo::of(&v1), &keys);
+        assert!(l.ends_with(&format!(" src_pssh_kid={ho} src_pssh_ver=1")), "{l}");
+        // Known value: sha256 of 16 zero bytes starts with 374708ff.
+        assert_eq!(kid_hash(&[0; 16]), "374708ff");
+        // licensed=1 only with a usable key, as `key_licensed`.
+        for (st, want) in [(cdm::KEY_USABLE, "licensed=1"), (2, "licensed=0")] {
+            assert!(init_line(3, vi.crypto.as_ref(), &pssh, &src, &[(track.to_vec(), st)]).contains(want));
+        }
+        let clear = init_line(1, None, &Default::default(), &Default::default(), &keys);
+        assert_eq!(clear, "[engine] init fragment=1 kid=- licensed=0 moov_pssh=0 moov_kids=- src_pssh_kid=none src_pssh_ver=none");
+        assert_eq!(license_line(&[]), "[engine] license kids=-");
+
+        for line in [&init, &license, &l] {
+            for k in [track, other, blocked] {
+                let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+                assert!(!line.to_lowercase().contains(&hex) && !line.contains(&B64.encode(k)), "{line}");
+            }
+            assert!(!line.contains(&B64.encode(&wv_box)) && !line.contains(&B64.encode(&data)), "{line}");
+        }
+
+        let sh = Shared::new(0);
+        let (a, b) = (tagged_moov(1), tagged_moov(2));
+        assert_eq!([&a, &b, &a, &b].map(|m| sh.new_init(m)), [true, true, false, false]);
     }
 
     // DEF-DSN-MULTIMOOF: HLS segments with more than one moof + mdat (triage

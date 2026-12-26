@@ -7,6 +7,9 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::Read;
 
+const WIDEVINE_SYSTEM: [u8; 16] = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+/// Limit of `PsshInfo::kids` (network input).
+const MAX_PSSH_KIDS: usize = 64;
 const PIFF_SENC: [u8; 16] = [0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14, 0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4];
 
 #[derive(Clone, Debug)]
@@ -17,6 +20,41 @@ pub struct TrackCrypto {
     pub const_iv: Vec<u8>,
     pub crypt: u32,
     pub skip: u32,
+}
+
+/// The `pssh` boxes of a moov or of the init data of a source. For the diagnostic log only: the key ids are never printed as
+/// they are (DEF-ATV-KEY-DIAG).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PsshInfo {
+    /// Number of `pssh` boxes, all DRM systems.
+    pub count: usize,
+    /// Key ids of the Widevine boxes, each once, in box order, at most `MAX_PSSH_KIDS`.
+    pub kids: Vec<[u8; 16]>,
+    /// Box version of each Widevine box, in box order.
+    pub versions: Vec<u8>,
+}
+
+impl PsshInfo {
+    /// The boxes in `boxes` (CENC init data: `pssh` boxes one after the other).
+    pub fn of(boxes: &[u8]) -> Self {
+        let mut p = Self::default();
+        for (t, s, hl, e) in children_prefix(boxes, 0, boxes.len()).0 {
+            if &t == b"pssh" {
+                p.add(&boxes[s + hl..e]);
+            }
+        }
+        p
+    }
+
+    /// Count one `pssh` box with the body `b` (after the box header). A bad field ends the
+    /// read of its key ids, never an error: only the log uses the result.
+    fn add(&mut self, b: &[u8]) {
+        self.count += 1;
+        if b.get(4..20).is_some_and(|id| id == WIDEVINE_SYSTEM) {
+            self.versions.push(b[0]);
+            let _ = read_widevine_kids(b, &mut self.kids);
+        }
+    }
 }
 
 pub struct EncSample<'a> {
@@ -94,12 +132,71 @@ fn find<'a>(c: &'a [Child], t: &[u8; 4]) -> Option<&'a Child> {
     c.iter().find(|x| &x.0 == t)
 }
 
-/// Rewrite the init segment (moov) in place; return the track's crypto info.
-pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<TrackCrypto>> {
+/// Add to `kids` the key ids of the Widevine `pssh` box body `b`: the KID list of a version 1
+/// box, then the `key_ids` (field 2) of the WidevinePsshData message. None at a bad field.
+fn read_widevine_kids(b: &[u8], kids: &mut Vec<[u8; 16]>) -> Option<()> {
+    let mut add = |k: &[u8]| {
+        if let Ok(k) = <[u8; 16]>::try_from(k)
+            && kids.len() < MAX_PSSH_KIDS
+            && !kids.contains(&k)
+        {
+            kids.push(k);
+        }
+    };
+    // fullbox(4) SystemID(16), version 1: KID_count(4) KID(16 each), then DataSize(4) Data
+    let mut o = 20;
+    if b[0] > 0 {
+        let n = u32_in(b, o, b.len()).ok()? as usize;
+        let list = field(b, o + 4, n.checked_mul(16)?, b.len()).ok()?;
+        list.as_chunks::<16>().0.iter().for_each(|k| add(k));
+        o += 4 + list.len();
+    }
+    let n = u32_in(b, o, b.len()).ok()? as usize;
+    let mut d = field(b, o + 4, n, b.len()).ok()?;
+    while !d.is_empty() {
+        let tag = varint(&mut d)?;
+        let len = match tag & 7 {
+            0 => {
+                varint(&mut d)?;
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut d)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        let v = d.get(..len)?;
+        if tag == (2 << 3 | 2) {
+            add(v);
+        }
+        d = &d[len..];
+    }
+    Some(())
+}
+
+/// Take one protobuf varint from the front of `d`.
+fn varint(d: &mut &[u8]) -> Option<u64> {
+    let mut v = 0u64;
+    for i in 0..10 {
+        let (&b, rest) = d.split_first()?;
+        *d = rest;
+        v |= u64::from(b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Rewrite the init segment (moov) in place; return the track's crypto info and what the
+/// `pssh` boxes held before they became `free`.
+pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<(Option<TrackCrypto>, PsshInfo)> {
     let mut crypto = None;
+    let mut pssh = PsshInfo::default();
     let moov = children(buf, start + 8, end)?;
-    for (t, s, _, e) in &moov {
+    for (t, s, hl, e) in &moov {
         if t == b"pssh" {
+            pssh.add(&buf[s + hl..*e]);
             buf[s + 4..s + 8].copy_from_slice(b"free");
         }
         if t != b"trak" {
@@ -155,7 +252,7 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<T
             }
         }
     }
-    Ok(crypto)
+    Ok((crypto, pssh))
 }
 
 pub struct FragSample {
@@ -422,6 +519,7 @@ pub struct VideoInfo {
     /// `av1C` record of an AV1 track (`av01`); empty for H.264.
     pub av1c: Vec<u8>,
     pub crypto: Option<TrackCrypto>,
+    pub pssh: PsshInfo,
 }
 
 /// Timescale of an mdhd box at `hs..he`.
@@ -433,8 +531,8 @@ fn mdhd_timescale(m: &[u8], hs: usize, he: usize) -> Result<u32> {
 pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
-    let crypto = rewrite_moov(&mut m, 0, n)?;
-    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto };
+    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
+    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh };
     for (t, s, _, e) in children(&m, 8, n)? {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
@@ -517,7 +615,7 @@ pub fn process_stream(
         match &b[4..8] {
             b"moov" => {
                 let n = b.len();
-                crypto = rewrite_moov(&mut b, 0, n)?;
+                crypto = rewrite_moov(&mut b, 0, n)?.0;
                 emit(b)?;
             }
             b"moof" => {
@@ -564,7 +662,7 @@ pub fn init_kid(buf: &[u8]) -> Option<[u8; 16]> {
     let (_, s, _, e) = *children_prefix(buf, 0, buf.len()).0.iter().find(|x| &x.0 == b"moov")?;
     let mut m = buf[s..e].to_vec();
     let n = m.len();
-    rewrite_moov(&mut m, 0, n).ok().flatten().map(|c| c.kid)
+    rewrite_moov(&mut m, 0, n).ok().and_then(|(c, _)| c).map(|c| c.kid)
 }
 
 /// SPS/PPS from avcC as Annex B, plus the NAL length size. Stops at the first
@@ -614,6 +712,7 @@ pub struct AudioInfo {
     pub asc: Vec<u8>,
     pub timescale: u32,
     pub crypto: Option<TrackCrypto>,
+    pub pssh: PsshInfo,
 }
 
 /// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each) that must end before `end`.
@@ -631,8 +730,8 @@ fn desc_len(b: &[u8], o: &mut usize, end: usize) -> Result<usize> {
 pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
-    let crypto = rewrite_moov(&mut m, 0, n)?;
-    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto };
+    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
+    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto, pssh };
     for (t, s, _, e) in children(&m, 8, n)? {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
@@ -815,6 +914,80 @@ mod tests {
         assert!(format!("{e:#}").contains("加密的 AV1"), "{e:#}");
     }
 
+    /// `pssh` box body of `system`, version 1 with `v1` as its KID list, or 0 when empty.
+    fn pssh(system: [u8; 16], v1: &[[u8; 16]], data: &[u8]) -> Vec<u8> {
+        let mut b = vec![u8::from(!v1.is_empty()), 0, 0, 0];
+        b.extend(system);
+        if !v1.is_empty() {
+            b.extend((v1.len() as u32).to_be_bytes());
+            b.extend(v1.concat());
+        }
+        b.extend((data.len() as u32).to_be_bytes());
+        b.extend(data);
+        b
+    }
+
+    /// WidevinePsshData: algorithm (varint field 1), `kids` (field 2), provider (field 3).
+    fn wv_data(kids: &[[u8; 16]]) -> Vec<u8> {
+        let mut d = vec![0x08, 1];
+        for k in kids {
+            d.extend([0x12, 16]);
+            d.extend(k);
+        }
+        d.extend([0x1a, 2, b'x', b'y']);
+        d
+    }
+
+    /// DEF-ATV-KEY-DIAG: 2 `pssh` (Widevine and another system) are counted, only the
+    /// Widevine key id is read, and the output bytes are only the renamed box types.
+    #[test]
+    fn moov_pssh_is_reported_and_still_freed() {
+        let playready = [0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95];
+        // `names`: the types of the pssh, encv and sinf boxes, before and after.
+        let moov = |names: [&[u8; 4]; 3]| {
+            let mut e = vec![0; 78];
+            e.extend(bx(names[2], &[bx(b"frma", b"avc1"), tenc(8, &[])].concat()));
+            let mut m = moov_with(&[0; 24], &bx(names[1], &e));
+            m.extend(bx(names[0], &pssh(WIDEVINE_SYSTEM, &[], &wv_data(&[[0xa1; 16]]))));
+            m.extend(bx(names[0], &pssh(playready, &[[0xb2; 16]], &wv_data(&[[0xb3; 16]]))));
+            let n = m.len() as u32;
+            m[..4].copy_from_slice(&n.to_be_bytes());
+            m
+        };
+        let mut m = moov([b"pssh", b"encv", b"sinf"]);
+        let n = m.len();
+        let (crypto, p) = rewrite_moov(&mut m, 0, n).unwrap();
+        assert_eq!(crypto.unwrap().kid, [0x11; 16]);
+        assert_eq!(p, PsshInfo { count: 2, kids: vec![[0xa1; 16]], versions: vec![0] });
+        assert_eq!(m, moov([b"free", b"avc1", b"free"]));
+    }
+
+    #[test]
+    fn widevine_kids_cases() {
+        let widevine_kids = |body: &[u8]| PsshInfo::of(&bx(b"pssh", body)).kids;
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        // Version 1 list and message: each key once.
+        let v1 = pssh(WIDEVINE_SYSTEM, &[a], &wv_data(&[a, b]));
+        assert_eq!(widevine_kids(&v1), [a, b]);
+        // Cut anywhere: no panic, never a key that is not there.
+        for n in 0..v1.len() {
+            assert!(widevine_kids(&v1[..n]).iter().all(|k| *k == a || *k == b));
+        }
+        // A huge KID count or field length ends the read.
+        let mut bad = v1.clone();
+        bad[20..24].fill(0xff);
+        assert!(widevine_kids(&bad).is_empty());
+        let huge = [&[0x12][..], &[0xff; 9], &[1]].concat();
+        assert!(widevine_kids(&pssh(WIDEVINE_SYSTEM, &[], &huge)).is_empty());
+        // A bad pssh does not fail the moov.
+        let mut m = bx(b"moov", &bx(b"pssh", &[0; 3]));
+        let n = m.len();
+        assert_eq!(rewrite_moov(&mut m, 0, n).unwrap().1, PsshInfo { count: 1, ..Default::default() });
+        // At most MAX_PSSH_KIDS.
+        let many: Vec<[u8; 16]> = (0..100).map(|i| [i; 16]).collect();
+        assert_eq!(widevine_kids(&pssh(WIDEVINE_SYSTEM, &[], &wv_data(&many))).len(), MAX_PSSH_KIDS);
+    }
+
     #[test]
     fn box_fields_out_of_bounds() {
         let rw = |mut m: Vec<u8>| {
@@ -823,7 +996,7 @@ mod tests {
         };
         let frma = bx(b"frma", b"avc1");
         // A good encv: crypto info read, entry renamed.
-        let c = rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(8, &[])]))).unwrap().unwrap();
+        let c = rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(8, &[])]))).unwrap().0.unwrap();
         assert_eq!((c.iv_size, c.kid, &c.scheme), (8, [0x11; 16], b"cenc"));
         // frma shorter than its 4-byte field.
         assert!(rw(moov_with(&[0; 24], &encv(&[bx(b"frma", b"av")]))).is_err());

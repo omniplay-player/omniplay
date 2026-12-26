@@ -5,8 +5,9 @@
 //!   the services of the home page: the home sections, the pages 節目 / 電影 / 我的清單 and the
 //!   search of the top bar never ask it (REQ-YT-060). The tab is in the bar only when the window
 //!   has a `YtSource` (`browse::Options::youtube`): not on Windows.
-//! - The page: a left list of 3 items (首頁, 訂閱, 播放清單) and the main area. 首頁 and 訂閱 are
-//!   grids of video cards, 播放清單 is a grid of playlists, a playlist is a grid of its videos,
+//! - The page: a left list of 3 items (首頁, 訂閱, 播放清單) and the main area. 首頁 is 2 columns of
+//!   cards with the text at the right of the picture, and its chips are under the left list
+//!   (Y-HOME-STYLE, `docs/design/Y-HOME-STYLE.md`). 訂閱 is a grid of video cards, 播放清單 is a grid of playlists, a playlist is a grid of its videos,
 //!   the search is a list of rows. Read only: no 訂閱 or 加入清單 button.
 //! - The channel page (Y-CHANNEL, `browse_youtube_channel`, `docs/design/Y-CHANNEL.md`) is a grid
 //!   page too, with a header of its own. A press on a channel name opens it over the page shown.
@@ -100,6 +101,8 @@ pub struct YtCard {
     pub resume_secs: Option<u64>,
     /// The watched share of the progress bar, 0..=100. None: no bar.
     pub progress_pct: Option<u8>,
+    /// The picture of the channel, drawn on the home only (REQ-YT-183). None: not drawn.
+    pub avatar: Option<String>,
 }
 
 impl YtCard {
@@ -112,7 +115,7 @@ impl YtCard {
 impl From<yc::Card> for YtCard {
     fn from(c: yc::Card) -> YtCard {
         let some = |t: String| Some(t).filter(|t| !t.is_empty());
-        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, channel_id: c.channel_id, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct }
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, channel_id: c.channel_id, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct, avatar: c.avatar }
     }
 }
 
@@ -485,6 +488,7 @@ impl FakeYt {
                     summary: text(c, "summary"),
                     resume_secs: c.get("resume").and_then(|n| n.as_u64()),
                     progress_pct: c.get("progress").and_then(|n| n.as_u64()).map(|p| p.min(100) as u8),
+                    avatar: self.picture(c, "avatar"),
                 })
             })
             .collect();
@@ -773,15 +777,15 @@ struct SecState {
     /// Next pages without a card, in a row.
     empty_pages: u32,
     focus: usize,
-    /// The position of the page: 1 pane, `page` (Y-SCROLL-PARITY).
-    scroll: Scroll<1>,
+    /// The positions: `page` (Y-SCROLL-PARITY), and the `chips` of the home.
+    scroll: Scroll<2>,
     /// The focused item comes into view at the next draw.
     reveal: bool,
     /// The page keys for the next draw, which knows the height of the page.
     page_keys: Vec<PageKey>,
     /// `step=skeleton` was logged for this request (REQ-YT-101).
     skeleton_logged: bool,
-    /// The chip bar of the home (REQ-YT-130 to 132). Empty: no bar.
+    /// The chips of the home (REQ-YT-130, 181). Empty: none.
     chips: Vec<yc::Chip>,
     /// The selected chip, and the one with the keyboard focus (`Zone::Chips`).
     chip: usize,
@@ -790,17 +794,21 @@ struct SecState {
     chip_reveal: bool,
 }
 
+/// The panes of `SecState::scroll`.
+const PAGE: usize = 0;
+const CHIPS: usize = 1;
+
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
+        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page", "chips"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
     }
 
-    /// The cards go and the page loads again as `rev`: the chip bar, its selection and its
+    /// The cards go and the page loads again as `rev`: the chips, their selection and their
     /// position stay (REQ-YT-131).
     fn restart(&mut self, rev: u64) {
         let old = std::mem::replace(self, SecState::new(rev));
         (self.chips, self.chip, self.chip_focus, self.chip_reveal) = (old.chips, old.chip, old.chip_focus, old.chip_reveal);
-        self.scroll.take_strip(old.scroll);
+        self.scroll.take_pane(CHIPS, old.scroll);
     }
 
     /// Take the token of a next page. `s.next` is still the token that asked for it. The reason
@@ -836,7 +844,7 @@ pub enum Zone {
     Nav(usize),
     /// An item of the main area (`SecState::focus`).
     Grid,
-    /// A chip above the cards of the home (`SecState::chip_focus`).
+    /// A chip of the home, under the left list (`SecState::chip_focus`).
     Chips,
     /// An item of the header of a channel page.
     Head(Head),
@@ -916,6 +924,100 @@ pub fn metrics(main_w: f32) -> Metrics {
     let card_w = ((room - st::GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let thumb_h = (card_w * 9.0 / 16.0).round();
     Metrics { cols, card_w, thumb_h, row_h: thumb_h + st::TEXT_H + st::ROW_GAP }
+}
+
+/// The left list of the home and its chips (REQ-YT-181), and the cards of the home (REQ-YT-180):
+/// `docs/design/Y-HOME-STYLE.md`. The colours are the ones of `theme::youtube`.
+pub mod home {
+    use super::*;
+
+    /// The left list. The other pages keep `st::NAV_W`.
+    pub const NAV_W: f32 = 260.0;
+    /// A chip: its height, its text, the space at the left and the right of the text.
+    pub const CHIP_H: f32 = 44.0;
+    pub const FONT_CHIP: f32 = 16.0;
+    pub const CHIP_PAD: f32 = 18.0;
+    /// The space above the line over the chips, under it, and under the last chip.
+    pub const CHIPS_GAP: f32 = 12.0;
+
+    /// The main area in a window 1920 wide: the sizes below are for it.
+    const FULL_W: f32 = 1920.0 - NAV_W;
+    /// Below this main width there is one column.
+    pub const TWO_COLS_W: f32 = 900.0;
+    const PAD: f32 = 48.0;
+    const COL_GAP: f32 = 48.0;
+    const THUMB_W: f32 = 340.0;
+    const TEXT_GAP: f32 = 22.0;
+    /// The picture grows with a wider window up to this much.
+    const MAX_GROW: f32 = 1.5;
+    /// The space over the first row and between two rows, for every width.
+    pub const ROW_GAP: f32 = 36.0;
+
+    /// The channel picture and the space at its right.
+    pub const AVATAR: f32 = yc::CARD_AVATAR as f32;
+    pub const AVATAR_GAP: f32 = 12.0;
+    pub const FONT_TITLE: f32 = 20.0;
+    pub const TITLE_LINE_H: f32 = 30.0;
+    pub const TITLE_ROWS: usize = 3;
+    pub const TITLE_GAP: f32 = 10.0;
+    pub const FONT_META: f32 = 16.0;
+    pub const META_LINE_H: f32 = 26.0;
+    /// The space over the text, and the whole text: a card is at least this high.
+    pub const TEXT_TOP: f32 = 2.0;
+    pub const TEXT_H: f32 = TEXT_TOP + TITLE_ROWS as f32 * TITLE_LINE_H + TITLE_GAP + 2.0 * META_LINE_H;
+
+    /// The geometry of the cards in a main area. `row_h`: from the top of a row to the next one.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Cards {
+        pub cols: usize,
+        pub pad: f32,
+        pub card_w: f32,
+        pub col_gap: f32,
+        pub thumb: Vec2,
+        pub text_gap: f32,
+        pub row_h: f32,
+    }
+
+    pub fn cards(main_w: f32) -> Cards {
+        let two = main_w >= TWO_COLS_W;
+        // One column is as a column of the narrowest window with two.
+        let k = main_w / if two { FULL_W } else { TWO_COLS_W };
+        let less = k.min(1.0);
+        let (pad, col_gap) = ((PAD * less).round(), (COL_GAP * less).round());
+        let cols = if two { 2 } else { 1 };
+        let card_w = ((main_w - 2.0 * pad - col_gap * (cols - 1) as f32) / cols as f32).floor().max(120.0);
+        let w = (THUMB_W * if two { k.min(MAX_GROW) } else { less }).round();
+        let thumb = Vec2::new(w, (w * 9.0 / 16.0).round());
+        Cards { cols, pad, card_w, col_gap, thumb, text_gap: (TEXT_GAP * less).round(), row_h: thumb.y.max(TEXT_H) + ROW_GAP }
+    }
+
+    /// The bold face of the UI font when it is installed, else the regular one.
+    pub fn bold(ctx: &egui::Context, size: f32) -> FontId {
+        let name = egui::FontFamily::Name(crate::subs_render::FAMILY_BOLD.into());
+        if ctx.fonts(|f| f.definitions().families.contains_key(&name)) { FontId::new(size, name) } else { FontId::proportional(size) }
+    }
+
+    /// The title at `pos`, at most `TITLE_ROWS` rows. Returns its height.
+    pub fn title(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, width: f32) -> f32 {
+        let format = egui::TextFormat { line_height: Some(TITLE_LINE_H), ..egui::TextFormat::simple(bold(ui.ctx(), FONT_TITLE), Color32::WHITE) };
+        let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+        job.wrap = egui::text::TextWrapping { max_width: width, max_rows: TITLE_ROWS, break_anywhere: false, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        let h = g.size().y;
+        p.galley(pos, g, Color32::WHITE);
+        h
+    }
+
+    /// The channel picture of a card, or a grey circle while it is not there (REQ-YT-183 (e)).
+    pub fn avatar(p: &egui::Painter, at: Pos2, tex: Option<TextureId>) {
+        let r = Rect::from_min_size(at, Vec2::splat(AVATAR));
+        match tex {
+            Some(t) => browse_home::rounded_image(p, t, r, AVATAR / 2.0),
+            None => {
+                p.circle_filled(r.center(), AVATAR / 2.0, st::THUMB_BG);
+            }
+        }
+    }
 }
 
 /// The height of a search row (the picture is 16:9).
@@ -1128,18 +1230,23 @@ impl Yt {
         self.secs.get(&Sec::Home).map_or((&[], 0), |s| (&s.chips, s.chip))
     }
 
-    /// The shown page has a chip bar.
+    /// The shown page has chips.
     fn has_chips(&self) -> bool {
         self.secs.get(&self.cur).is_some_and(|s| !s.chips.is_empty())
     }
 
-    /// The keyboard goes to the selected chip.
-    fn focus_chips(&mut self) {
+    /// The keyboard goes to chip `i`, or the last one.
+    fn focus_chip(&mut self, i: usize) {
         if let Some(s) = self.secs.get_mut(&self.cur) {
-            s.chip_focus = s.chip;
+            s.chip_focus = i.min(s.chips.len().saturating_sub(1));
             s.chip_reveal = true;
             self.zone = Zone::Chips;
         }
+    }
+
+    /// The width of the left list of the page shown.
+    fn nav_w(&self) -> f32 {
+        if self.cur == Sec::Home { home::NAV_W } else { st::NAV_W }
     }
 
     /// Send the request `ask` of the page `sec`, whose state has `rev`.
@@ -1798,6 +1905,7 @@ impl Yt {
     fn cols(&self) -> usize {
         match self.cur {
             Sec::Search => 1,
+            Sec::Home => home::cards(self.view.x - self.nav_w()).cols,
             _ => metrics(self.view.x - st::NAV_W).cols,
         }
     }
@@ -1854,16 +1962,12 @@ impl Yt {
             Zone::Nav(i) => match k {
                 Key::Up if i == 0 => return KeyOut::Bar,
                 Key::Up => self.zone = Zone::Nav(i - 1),
-                Key::Down => self.zone = Zone::Nav((i + 1).min(NAV.len() - 1)),
+                Key::Down if i + 1 < NAV.len() => self.zone = Zone::Nav(i + 1),
+                // The chips are under the list (REQ-YT-181 (e)).
+                Key::Down if self.has_chips() => self.focus_chip(0),
                 Key::Enter => self.pick_nav(i),
-                Key::Right => {
-                    // Only onto a page that has an item to stand on.
-                    if self.secs.get(&self.cur).is_some_and(|s| s.load == Load::Ready && s.len() > 0) {
-                        self.zone = Zone::Grid;
-                    } else if self.has_chips() {
-                        self.focus_chips();
-                    }
-                }
+                // Only onto a page that has an item to stand on.
+                Key::Right if self.secs.get(&self.cur).is_some_and(|s| s.load == Load::Ready && s.len() > 0) => self.zone = Zone::Grid,
                 _ => {}
             },
             Zone::Chips if self.has_chips() => return self.chip_key(k),
@@ -1877,22 +1981,16 @@ impl Yt {
         KeyOut::None
     }
 
-    /// A key on the chip bar (REQ-YT-132).
+    /// A key on the chips under the left list (REQ-YT-181 (e)).
     fn chip_key(&mut self, k: Key) -> KeyOut {
-        let cols = self.cols();
         let Some(s) = self.secs.get_mut(&self.cur) else { return KeyOut::None };
         let at = s.chip_focus.min(s.chips.len() - 1);
         match k {
-            Key::Up => return KeyOut::Bar,
-            Key::Left if at == 0 => self.zone = Zone::Nav(self.nav_index().unwrap_or(0)),
-            Key::Left | Key::Right => {
-                s.chip_focus = if k == Key::Left { at - 1 } else { (at + 1).min(s.chips.len() - 1) };
-                s.chip_reveal = true;
-            }
-            Key::Down if s.load == Load::Ready && !s.cards.is_empty() => {
-                if s.focus >= cols {
-                    s.focus = 0;
-                }
+            Key::Up if at == 0 => self.zone = Zone::Nav(NAV.len() - 1),
+            Key::Up => self.focus_chip(at - 1),
+            Key::Down => self.focus_chip(at + 1),
+            Key::Right if s.load == Load::Ready && !s.cards.is_empty() => {
+                s.focus = 0;
                 s.reveal = true;
                 self.zone = Zone::Grid;
             }
@@ -1919,18 +2017,18 @@ impl Yt {
         let at = s.focus.min(n.saturating_sub(1));
         match k {
             Key::Left if at % cols == 0 => {
-                if cur != Sec::Search {
+                if !s.chips.is_empty() {
+                    let chip = s.chip;
+                    self.focus_chip(chip);
+                } else if cur != Sec::Search {
                     self.zone = Zone::Nav(nav_i);
                 }
+                return KeyOut::None;
             }
             Key::Left => s.focus = at - 1,
             Key::Right if at + 1 < n && (at + 1) % cols != 0 => s.focus = at + 1,
             Key::Right => {}
             Key::Up if at >= cols => s.focus = at - cols,
-            Key::Up if !s.chips.is_empty() => {
-                self.focus_chips();
-                return KeyOut::None;
-            }
             Key::Up if matches!(cur, Sec::Channel(_)) => {
                 let tab = self.channel().filter(|c| !c.tabs().is_empty()).map(|c| Head::Tab(c.tab));
                 self.zone = Zone::Head(tab.unwrap_or(Head::Back));
@@ -2085,7 +2183,7 @@ impl Yt {
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(area);
         // The left list.
-        let nav = Rect::from_min_size(area.min, Vec2::new(st::NAV_W, area.height()));
+        let nav = Rect::from_min_size(area.min, Vec2::new(self.nav_w(), area.height()));
         p.rect_filled(nav, 0.0, st::NAV_BG);
         let shown = self.nav_index();
         let mut pick = None;
@@ -2201,10 +2299,10 @@ pub(crate) fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
 /// `wheel_inertia` in `browse.rs` for `Scroller::Page`.
 pub(crate) mod yscroll {
     use crate::browse_pagekeys::PageKey;
-    use crate::browse_scroll::{self as bs, Flick, Gesture, Origin, ScrollAnim, Scroller, Src, Under};
-    use crate::theme::{flick, scroll::{PAGE, STEP}};
+    use crate::browse_scroll::{self as bs, Flick, Gesture, Origin, ScrollAnim, Src, Under};
+    use crate::theme::{flick, scroll::STEP};
     use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     /// One part of a page that scrolls up and down on its own.
     #[derive(Debug)]
@@ -2227,62 +2325,24 @@ pub(crate) mod yscroll {
         }
     }
 
-    /// The chip bar: it scrolls sideways and rests at its stops, as a row of cards rests at a card
-    /// (`docs/design/Y-HOME-CHIPS.md` section 4).
-    #[derive(Debug, Default)]
-    struct Strip {
-        anim: ScrollAnim,
-        /// The position of this frame.
-        pos: f32,
-        max: f32,
-        /// Where it was drawn last. None: no bar.
-        rect: Option<Rect>,
-        /// The positions with a chip at the left end, rising, and `max`.
-        stops: Vec<f32>,
-        /// The part of a sideways wheel notch that did not move yet (REQ-UX-053).
-        wheel: f32,
-    }
-
-    impl Strip {
-        /// The name in the `[ui]` lines.
-        const NAME: &'static str = "row=0";
-
-        /// The stop nearest to `x`.
-        fn near(&self, x: f32) -> f32 {
-            self.stops.iter().copied().min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(0.0)
-        }
-
-        /// The stop `n` chips on (negative: back) from the target.
-        fn step(&self, n: i32) -> f32 {
-            let mut at = self.anim.target();
-            for _ in 0..n.unsigned_abs() {
-                let next = if n > 0 { self.stops.iter().find(|s| **s > at + 0.5) } else { self.stops.iter().rev().find(|s| **s < at - 0.5) };
-                at = next.copied().unwrap_or(at);
-            }
-            at
-        }
-
-        /// Held at `x`, on the way to the nearest stop.
-        fn hold(&mut self, x: f32) {
-            let x = x.clamp(0.0, self.max);
-            self.anim.hold(x, self.near(x));
-        }
-
-        /// A fling stops where it is, then the bar goes to the nearest stop.
-        fn stop(&mut self, now: Instant) -> Option<Origin> {
-            let o = self.anim.origin()?;
-            self.hold(self.anim.pos(now));
-            self.anim.snap(STEP, now);
-            Some(o)
-        }
-    }
+    /// Pane 0 rests between two rows (REQ-YT-182, `docs/design/Y-HOME-STYLE.md` section 4). The
+    /// movement starts this long after the last scroll input or the end of a fling, and takes
+    /// `ALIGN` (with a frame between them: 350 ms).
+    const REST: Duration = Duration::from_millis(150);
+    const ALIGN: Duration = Duration::from_millis(180);
 
     /// The `N` panes of a page and its gesture. The one under the pointer scrolls; the first one
     /// when there is none.
     #[derive(Debug)]
     pub struct Scroll<const N: usize> {
         panes: [Pane; N],
-        strip: Strip,
+        /// Pane 0 has rows: their height, and the position with the last loaded row at the lower
+        /// edge. None: it stops anywhere.
+        rows: Option<(f32, f32)>,
+        /// The last scroll input of pane 0, or the last frame of its movement. None: it rests
+        /// between two rows, or is on the way (`aligning`).
+        touched: Option<Instant>,
+        aligning: bool,
         flick: Flick,
         /// The pane of the gesture.
         on: usize,
@@ -2293,7 +2353,7 @@ pub(crate) mod yscroll {
 
     impl<const N: usize> Scroll<N> {
         pub fn new(names: [&'static str; N]) -> Self {
-            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), strip: Strip::default(), flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
+            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), rows: None, touched: None, aligning: false, flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
         }
 
         /// The position of pane `i` in this frame.
@@ -2317,64 +2377,79 @@ pub(crate) mod yscroll {
             for p in &mut self.panes {
                 p.anim.jump(p.pos);
             }
-            self.strip.anim.jump(self.strip.near(self.strip.pos));
+            if std::mem::take(&mut self.aligning) {
+                self.touched = Some(Instant::now());
+            }
             self.flick = Flick::default();
         }
 
-        /// The chip bar of `old`, where it is; what moves it goes on.
-        pub fn take_strip(&mut self, old: Self) {
-            self.strip = old.strip;
+        /// Pane `i` of `old`, where it is; what moves it goes on.
+        pub fn take_pane(&mut self, i: usize, mut old: Self) {
+            std::mem::swap(&mut self.panes[i], &mut old.panes[i]);
         }
 
-        /// The position and the target of the chip bar in this frame.
-        pub fn strip(&self) -> (f32, f32) {
-            (self.strip.pos, self.strip.anim.target())
-        }
-
-        /// The chip bar is drawn in `rect`: `content` points of chips, with `stops` (rising, from
-        /// 0) for the left end.
-        pub fn place_strip(&mut self, rect: Rect, content: f32, stops: impl Iterator<Item = f32>, now: Instant) {
-            let s = &mut self.strip;
-            s.rect = Some(rect);
-            s.max = (content - rect.width()).max(0.0);
-            s.stops = stops.filter(|x| *x < s.max).chain([s.max]).collect();
-            s.pos = s.anim.pos(now);
-            if s.pos > s.max || s.anim.target() > s.max {
-                s.anim.jump(s.max);
-                s.pos = s.max;
-            }
-        }
-
-        /// A key moved the focus to a chip from `left` to `right`: into view between the end
-        /// buttons, `edge` wide.
-        pub fn reveal_strip(&mut self, left: f32, right: f32, edge: f32, now: Instant) {
-            let s = &mut self.strip;
-            let (at, view) = (s.anim.target(), s.rect.map_or(0.0, |r| r.width()));
-            let to = if left - edge < at { left - edge } else { at.max(right + edge - view) };
-            s.anim.scroll_to(to.clamp(0.0, s.max), STEP, now);
-        }
-
-        /// An end button: one page of the bar less the 2 buttons (`edge` wide), to a stop.
-        pub fn page_strip(&mut self, right: bool, edge: f32, now: Instant) {
-            let s = &mut self.strip;
-            let (at, page) = (s.anim.target(), s.rect.map_or(0.0, |r| r.width()) - 2.0 * edge);
-            let to = if right {
-                s.stops.iter().rev().copied().find(|x| *x > at + 0.5 && *x <= at + page)
-            } else {
-                s.stops.iter().copied().find(|x| *x < at - 0.5 && *x >= at - page)
-            };
-            let to = to.unwrap_or_else(|| s.step(if right { 1 } else { -1 }));
-            s.anim.scroll_to(to, PAGE, now);
-        }
-
-        /// `end_frame` of the chip bar, which is drawn also while the page has no card.
-        pub fn end_strip(&mut self, ctx: &egui::Context, now: Instant) {
-            if self.t0.is_some()
-                && let Some(f) = self.strip.anim.frame(now)
+        /// Pane 0 has rows `h` apart, the first one at 0, and with the last loaded row at the
+        /// lower edge it is at `end`. Before `place`. Another height (the window changed): the
+        /// same row stays at the top.
+        pub fn set_rows(&mut self, h: f32, end: f32, now: Instant) {
+            if let Some((old, _)) = self.rows
+                && old != h
             {
-                eprintln!("{}", bs::log_line(Strip::NAME, f, 1.0));
+                let p = &mut self.panes[0];
+                p.anim.jump(p.anim.pos(now) / old * h);
+                (self.touched, self.aligning) = (Some(now), false);
             }
-            if self.strip.anim.settle(now) {
+            self.rows = Some((h, end.max(0.0)));
+        }
+
+        /// Where pane 0 rests near `x`: the nearest place between two rows, or an end of the page;
+        /// up when two are as near. `x` itself without rows.
+        pub fn rest(&self, x: f32) -> f32 {
+            let Some((h, end)) = self.rows else { return x };
+            let max = self.panes[0].max;
+            let up = (x / h).floor() * h;
+            let mut stops = [up, up + h, end, max];
+            stops.sort_by(f32::total_cmp);
+            let near = |a: f32, b: f32| if (b - x).abs() < (a - x).abs() - 0.01 { b } else { a };
+            stops.into_iter().filter(|s| *s <= max).reduce(near).unwrap_or(max)
+        }
+
+        /// A scroll input on pane `i`: the way to a row ends where it is, and the wait starts again.
+        fn touch(&mut self, i: usize, now: Instant) {
+            if i != 0 || self.rows.is_none() {
+                return;
+            }
+            if std::mem::take(&mut self.aligning) {
+                let p = &mut self.panes[0];
+                p.anim.jump(p.anim.pos(now));
+            }
+            self.touched = Some(now);
+        }
+
+        /// Pane 0 stopped, and nothing holds it: after `REST` it goes to the nearest row.
+        fn align(&mut self, ctx: &egui::Context, now: Instant) {
+            let Some(since) = self.touched else { return };
+            // The next event wakes the window.
+            if self.flick.g.is_some() {
+                return;
+            }
+            if self.panes[0].anim.running() {
+                self.touched = Some(now);
+                return;
+            }
+            let due = since + REST;
+            if now < due {
+                ctx.request_repaint_after(due - now);
+                return;
+            }
+            self.touched = None;
+            let at = self.panes[0].anim.pos(now);
+            let to = self.rest(at);
+            if to != at {
+                let p = &mut self.panes[0];
+                p.anim.hold(at, to);
+                p.anim.snap(ALIGN, now);
+                self.aligning = true;
                 ctx.request_repaint();
             }
         }
@@ -2391,7 +2466,6 @@ pub(crate) mod yscroll {
             for p in &mut self.panes {
                 p.rect = None;
             }
-            self.strip.rect = None;
         }
 
         /// Pane `i` is drawn in `rect` with `content` points of content. More content (the next
@@ -2413,9 +2487,16 @@ pub(crate) mod yscroll {
         /// A key moved the focus to an item of pane `i` from `top` to `bottom` in its content:
         /// scroll until it is in view (REQ-YT-111). Counted from the target, so quick keys add up.
         pub fn reveal(&mut self, i: usize, top: f32, bottom: f32, now: Instant) {
-            let (at, view) = (self.target(i), self.panes[i].rect.map_or(0.0, |r| r.height()));
+            let (at, view) = (self.target(i), self.view(i));
             if top < at {
                 self.key_to(i, top, now);
+            } else if let Some((h, end)) = self.rows.filter(|_| i == 0) {
+                if bottom > at + view {
+                    // The first place between two rows with the item in view, not past its top.
+                    let to = bottom - view;
+                    let stop = [(to / h).ceil() * h, end, self.panes[0].max].into_iter().filter(|s| *s >= to).fold(top, f32::min);
+                    self.key_to(i, stop, now);
+                }
             } else if bottom > at + view {
                 self.key_to(i, bottom - view + crate::theme::youtube::BOTTOM_PAD / 2.0, now);
             }
@@ -2423,12 +2504,14 @@ pub(crate) mod yscroll {
 
         /// A key scrolls pane `i` to `to`.
         pub fn key_to(&mut self, i: usize, to: f32, now: Instant) {
+            self.touch(i, now);
             let p = &mut self.panes[i];
             p.anim.scroll_to(p.keep(to), STEP, now);
         }
 
         /// Page key `k` on pane `i`, which `End` scrolls to `end`: the target before and after it.
         pub fn page_key(&mut self, i: usize, k: PageKey, end: f32, now: Instant) -> (f32, f32) {
+            self.touch(i, now);
             let p = &mut self.panes[i];
             let (old, view) = (p.anim.target(), p.rect.map_or(0.0, |r| r.height()));
             let from = p.anim.page_from(k.target(0.0, view, 0.0), now);
@@ -2450,15 +2533,26 @@ pub(crate) mod yscroll {
         /// After the panes took their positions: the `[ui] scroll` lines, the end of the finished
         /// animations, and the next frame while one runs (none after that: idle CPU).
         pub fn end_frame(&mut self, ctx: &egui::Context, now: Instant) {
-            for p in &mut self.panes {
-                if self.t0.is_some()
-                    && let Some(f) = p.anim.frame(now)
-                {
-                    eprintln!("{}", bs::log_line(p.name, f, 1.0));
-                }
-                if p.anim.settle(now) {
-                    ctx.request_repaint();
-                }
+            for i in 0..N {
+                self.end_pane(i, ctx, now);
+            }
+        }
+
+        /// `end_frame` of pane `i` only.
+        pub fn end_pane(&mut self, i: usize, ctx: &egui::Context, now: Instant) {
+            let p = &mut self.panes[i];
+            if self.t0.is_some()
+                && let Some(f) = p.anim.frame(now)
+            {
+                eprintln!("{}", bs::log_line(p.name, f, 1.0));
+            }
+            let runs = p.anim.settle(now);
+            if runs {
+                ctx.request_repaint();
+            }
+            if i == 0 {
+                self.aligning &= runs;
+                self.align(ctx, now);
             }
         }
 
@@ -2482,13 +2576,11 @@ pub(crate) mod yscroll {
         pub fn input(&mut self, ctx: &egui::Context, now: Instant, on: bool, t0: Option<Instant>) -> Vec<String> {
             self.t0 = t0;
             self.flick.no_click = false;
-            if on && (self.panes[0].rect.is_some() || self.strip.rect.is_some()) {
+            if on && self.panes.iter().any(|p| p.rect.is_some()) {
                 self.events(ctx, now);
             } else {
-                self.drop_gesture(now);
                 self.flick = Flick::default();
             }
-            self.strip.pos = self.strip.anim.pos(now);
             for p in &mut self.panes {
                 p.pos = p.anim.pos(now);
             }
@@ -2497,15 +2589,7 @@ pub(crate) mod yscroll {
 
         /// What is under `at`, for a gesture.
         fn under(&self, at: Option<Pos2>) -> Under {
-            let row = at.is_some_and(|q| self.strip.rect.is_some_and(|r| r.contains(q))).then_some(0);
-            Under { page: self.panes[0].rect.is_some(), row, ep: false }
-        }
-
-        /// The gesture ends without a release: a held chip bar goes to its stop.
-        fn drop_gesture(&mut self, now: Instant) {
-            if let Some(Some(Scroller::Row(_))) = self.flick.g.take().and_then(|g| g.on) {
-                self.strip.anim.snap(STEP, now);
-            }
+            Under { page: self.panes[self.pane_at(at)].rect.is_some(), row: None, ep: false }
         }
 
         fn events(&mut self, ctx: &egui::Context, now: Instant) {
@@ -2514,7 +2598,7 @@ pub(crate) mod yscroll {
             // The release went to a screen over the page: that drag is over.
             let released = |e: &Event| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. });
             if !down && self.flick.g.as_ref().is_some_and(|g| !g.pad) && !events.iter().any(released) {
-                self.drop_gesture(now);
+                self.flick.g = None;
             }
             // The touchpad fingers left without `End` (lead decision 115).
             if let Some(last) = self.flick.g.as_ref().filter(|g| g.pad).map(|g| g.last) {
@@ -2534,11 +2618,10 @@ pub(crate) mod yscroll {
                     Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => {
                         // A press on a wheel movement stops it and still clicks (DEF-FLING-CLICK).
                         self.flick.stopped = self.stop_flings(now) == Some(Origin::Drag);
-                        self.drop_gesture(now);
-                        let (pane, under) = (self.panes.iter().position(|p| p.rect.is_some_and(|r| r.contains(pos))), self.under(Some(pos)));
-                        if pane.is_some() || under.row.is_some() {
-                            self.on = pane.unwrap_or(0);
-                            self.flick.g = Some(Gesture::press(pos.to_vec2(), under, now));
+                        self.flick.g = None;
+                        if let Some(i) = self.pane_under(Some(pos)) {
+                            self.take_hold(i, now);
+                            self.flick.g = Some(Gesture::press(pos.to_vec2(), self.under(Some(pos)), now));
                         }
                     }
                     Event::PointerMoved(pos) if !pad => self.drag_move(pos.to_vec2(), now),
@@ -2551,8 +2634,7 @@ pub(crate) mod yscroll {
                     }
                     Event::MouseWheel { phase: TouchPhase::Start, .. } => {
                         self.stop_flings(now);
-                        self.drop_gesture(now);
-                        self.on = self.pane_at(hover);
+                        self.take_hold(self.pane_at(hover), now);
                         self.flick.g = Some(Gesture::pan(self.under(hover), now));
                     }
                     Event::MouseWheel { phase: TouchPhase::Move, unit, delta, .. } if pad => {
@@ -2576,9 +2658,6 @@ pub(crate) mod yscroll {
                         };
                         if modifiers.shift || delta.x.abs() > delta.y.abs() {
                             self.stop_flings(now);
-                        } else {
-                            // Up and down: a fling of the bar stops, one of the page goes on.
-                            self.strip.stop(now);
                         }
                         if modifiers.shift {
                             dx += (delta.x + delta.y) * f;
@@ -2587,7 +2666,7 @@ pub(crate) mod yscroll {
                         }
                     }
                     // The page keys add to the movement of the page (REQ-PLAY-079).
-                    ref e if PageKey::pressed(e) => drop(self.strip.stop(now)),
+                    ref e if PageKey::pressed(e) => {}
                     Event::Key { pressed: true, .. } => {
                         self.stop_flings(now);
                     }
@@ -2596,27 +2675,20 @@ pub(crate) mod yscroll {
             }
             if py != 0.0 && dy.abs() >= dx.abs() {
                 self.wheel(self.pane_at(hover), -py, now);
-            } else if dx != 0.0 && self.under(hover).row.is_some() {
-                self.strip_wheel(-dx, now);
             }
         }
 
-        /// `d` notches of the sideways wheel on the chip bar, forward positive: 1 chip for each
-        /// whole notch; a turn drops the rest (REQ-UX-053).
-        fn strip_wheel(&mut self, d: f32, now: Instant) {
-            let s = &mut self.strip;
-            if s.wheel * d < 0.0 {
-                s.wheel = 0.0;
+        /// The hand is on pane `i`: a movement to a row stops there.
+        fn take_hold(&mut self, i: usize, now: Instant) {
+            self.on = i;
+            if self.aligning {
+                self.touch(i, now);
             }
-            s.wheel += d;
-            let n = s.wheel.trunc();
-            s.wheel -= n;
-            let to = s.step(n as i32);
-            s.anim.scroll_to(to, STEP, now);
         }
 
         /// `d` points of the wheel, forward positive (`App::wheel_inertia`).
         fn wheel(&mut self, i: usize, d: f32, now: Instant) {
+            self.touch(i, now);
             let p = &mut self.panes[i];
             if p.rect.is_none() {
                 return;
@@ -2630,19 +2702,16 @@ pub(crate) mod yscroll {
             let p = &mut self.panes[self.on];
             let Some(g) = self.flick.g.as_mut() else { return };
             let decided = g.to(cur, now);
-            let row = matches!(g.on, Some(Some(Scroller::Row(_))));
             if decided.is_some() {
-                g.start = if row { self.strip.anim.pos(now) } else { p.anim.pos(now) };
+                g.start = p.anim.pos(now);
             }
             let to = g.start + g.offset();
-            if row {
-                self.strip.hold(to);
-            } else if let Some(Some(_)) = g.on {
+            if let Some(Some(_)) = g.on {
                 p.anim.jump(p.keep(to));
+                self.touch(self.on, now);
             }
             if let Some(d) = decided {
                 let what = match d {
-                    Some(Scroller::Row(_)) => Strip::NAME,
                     Some(_) => self.panes[self.on].name,
                     None => "none",
                 };
@@ -2656,13 +2725,12 @@ pub(crate) mod yscroll {
             if !g.pad {
                 self.flick.no_click = g.on.is_some();
             }
-            let Some(Some(s)) = g.on else { return };
+            if self.touched.is_some() {
+                self.touch(self.on, now);
+            }
+            let Some(Some(_)) = g.on else { return };
             let v = g.speed(end, flick::SPEED_WINDOW).clamp(-flick::MAX_SPEED, flick::MAX_SPEED);
             self.ui(|t| format!("fling v={:.0} src={} t={:.3} last={:.3}", v.abs(), src.name(), t(now), t(g.last)));
-            if let Scroller::Row(_) = s {
-                self.release_strip(v, src, now);
-                return;
-            }
             let p = &mut self.panes[self.on];
             let at = p.anim.pos(now);
             self.logs.push(format!("youtube drag end {} pos={at:.1} v={v:.0} src={}", p.name, src.name()));
@@ -2673,24 +2741,9 @@ pub(crate) mod yscroll {
             p.anim.fling(to, bs::fling_time(at, to, v, flick::FLING), now);
         }
 
-        /// The bar was let go at the speed `v`: one move to the stop nearest to the natural end
-        /// of the fling, as a row of cards (`App::release`).
-        fn release_strip(&mut self, v: f32, src: Src, now: Instant) {
-            let s = &mut self.strip;
-            let at = s.anim.pos(now);
-            self.logs.push(format!("youtube drag end {} pos={at:.1} v={v:.0} src={}", Strip::NAME, src.name()));
-            let to = s.near(bs::fling_end(at, v, flick::FLING).clamp(0.0, s.max));
-            let time = bs::fling_time(at, to, v, flick::FLING + STEP);
-            if v.abs() < flick::MIN_SPEED || time.is_zero() {
-                s.anim.snap(STEP, now);
-            } else {
-                s.anim.fling(to, time, now);
-            }
-        }
-
         /// Stop every fling and wheel movement where it is (`App::stop_flings`): what started it.
         fn stop_flings(&mut self, now: Instant) -> Option<Origin> {
-            let mut any = self.strip.stop(now);
+            let mut any = None;
             for p in &mut self.panes {
                 let Some(o) = p.anim.origin() else { continue };
                 any = Some(if any == Some(Origin::Drag) { Origin::Drag } else { o });
@@ -2725,9 +2778,14 @@ pub(crate) mod skel {
 
     /// How many skeleton cards fill one screen of `body_h` points in a main area `main_w` wide:
     /// the grid pages, a whole number of rows; the search page, a number of rows.
-    pub fn count(search: bool, main_w: f32, body_h: f32) -> usize {
-        if search {
-            return (body_h / search_row_h()).ceil().max(1.0) as usize;
+    pub fn count(sec: &Sec, main_w: f32, body_h: f32) -> usize {
+        match sec {
+            Sec::Search => return (body_h / search_row_h()).ceil().max(1.0) as usize,
+            Sec::Home => {
+                let m = home::cards(main_w);
+                return m.cols * ((body_h - home::ROW_GAP) / m.row_h).ceil().max(1.0) as usize;
+            }
+            _ => {}
         }
         let m = metrics(main_w);
         m.cols * (body_h / m.row_h).ceil().max(1.0) as usize
@@ -2752,6 +2810,15 @@ pub(crate) mod skel {
         bars(p, x, y + m.thumb_h + st::TEXT_TOP + 3.0, m.card_w, 4, c);
     }
 
+    /// One card of the home at `(x, y)`: the picture box, the circle and 4 bars at its right.
+    pub fn home_card(p: &egui::Painter, x: f32, y: f32, m: &home::Cards, c: Color32) {
+        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), m.thumb), st::RADIUS, c);
+        let tx = x + m.thumb.x + m.text_gap;
+        p.circle_filled(Pos2::new(tx + home::AVATAR / 2.0, y + home::TEXT_TOP + home::AVATAR / 2.0), home::AVATAR / 2.0, c);
+        let tx = tx + home::AVATAR + home::AVATAR_GAP;
+        bars(p, tx, y + 8.0, x + m.card_w - tx, 4, c);
+    }
+
     /// One row of the search page at `(x, y)`: the picture box and 3 bars at its right.
     pub fn row(p: &egui::Painter, x: f32, y: f32, main_w: f32, c: Color32) {
         let thumb_h = (st::SEARCH_THUMB_W * 9.0 / 16.0).round();
@@ -2770,14 +2837,16 @@ impl Yt {
 
     /// REQ-YT-101: the page waits for its first answer. Skeleton cards fill the body.
     fn draw_skeleton(&mut self, ctx: &egui::Context, main: Rect, body: Rect, p: &egui::Painter) {
-        let search = self.cur == Sec::Search;
-        let n = skel::count(search, main.width(), body.height());
+        let n = skel::count(&self.cur, main.width(), body.height());
         let c = Self::skeleton_color(ctx);
         let bp = p.with_clip_rect(body.intersect(p.clip_rect()));
-        let mt = metrics(main.width());
+        let (mt, hm) = (metrics(main.width()), home::cards(main.width()));
         for i in 0..n {
-            if search {
+            if self.cur == Sec::Search {
                 skel::row(&bp, main.left() + st::PAD, body.top() + i as f32 * search_row_h(), main.width(), c);
+            } else if self.cur == Sec::Home {
+                let (row, col) = (i / hm.cols, i % hm.cols);
+                skel::home_card(&bp, main.left() + hm.pad + col as f32 * (hm.card_w + hm.col_gap), body.top() + home::ROW_GAP + row as f32 * hm.row_h, &hm, c);
             } else {
                 let (row, col) = (i / mt.cols, i % mt.cols);
                 skel::card(&bp, main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), body.top() + row as f32 * mt.row_h, &mt, c);
@@ -2801,7 +2870,11 @@ impl Yt {
             s.scroll.clear();
         }
         let mut head_h = st::HEAD_H;
-        if cur == Sec::Search {
+        let on_home = cur == Sec::Home;
+        if on_home {
+            // No heading: the cards start under the top bar (REQ-YT-181 (a)).
+            head_h = 0.0;
+        } else if cur == Sec::Search {
             self.draw_field(ui, main);
         } else if self.shows_channel() {
             head_h = channel::HEAD_H;
@@ -2832,9 +2905,8 @@ impl Yt {
             body.min.y += NOTICE_H;
         }
         if self.has_chips() {
-            let bar = Rect::from_min_size(body.min, Vec2::new(body.width(), st::CHIP_BAR_H));
-            self.draw_chips(ui, bar, now);
-            body.min.y += st::CHIP_BAR_H;
+            let top = main.top() + st::NAV_PAD + NAV.len() as f32 * (st::NAV_ITEM_H + 4.0) - 4.0 + home::CHIPS_GAP;
+            self.draw_chips(ui, Rect::from_min_max(Pos2::new(main.left() - home::NAV_W, top.min(main.bottom())), Pos2::new(main.left(), main.bottom())), now);
         }
         if cur == Sec::Home && self.status().is_none() && self.secs.get(&cur).is_some_and(|s| s.nudge) {
             let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), NOTICE_H));
@@ -2864,8 +2936,16 @@ impl Yt {
         }
         let bp = ui.painter_at(body);
         let search = cur == Sec::Search;
-        let mt = metrics(main.width());
-        let (cols, row_h) = if search { (1, search_row_h()) } else { (mt.cols, mt.row_h) };
+        let (mt, hm) = (metrics(main.width()), home::cards(main.width()));
+        let (cols, row_h) = if search {
+            (1, search_row_h())
+        } else if on_home {
+            (hm.cols, hm.row_h)
+        } else {
+            (mt.cols, mt.row_h)
+        };
+        // The space over the first row, under a row, and under the last one.
+        let (above, gap, under) = if on_home { (home::ROW_GAP, home::ROW_GAP, -home::ROW_GAP) } else { (0.0, st::ROW_GAP, st::BOTTOM_PAD) };
         let bar = self.bar_focus;
         let editing = self.editing;
         let ring = self.zone == Zone::Grid && self.keyed && !editing && !bar;
@@ -2880,16 +2960,20 @@ impl Yt {
         // jump up between the two (REQ-YT-112 (b)).
         let end_h = if s.ended() { END_H } else { 0.0 };
         // The end of the page is near: the next page (REQ-YT-062).
-        let ask = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && s.scroll.pos(0) + view_h + st::MORE_ROWS * row_h >= rows as f32 * row_h + st::BOTTOM_PAD;
+        let ask = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && s.scroll.pos(PAGE) + view_h + st::MORE_ROWS * row_h >= above + rows as f32 * row_h + under;
         let more_row = s.more || ask;
-        let content_h = (rows + usize::from(more_row)) as f32 * row_h + end_h + st::BOTTOM_PAD;
-        s.scroll.place(0, body, content_h, now);
+        let content_h = above + (rows + usize::from(more_row)) as f32 * row_h + end_h + under;
+        // `End`: the last loaded row, not the row of skeletons under it.
+        let end = content_h - if more_row { row_h } else { 0.0 } - view_h;
+        if on_home {
+            s.scroll.set_rows(row_h, end, now);
+        }
+        s.scroll.place(PAGE, body, content_h, now);
         for k in page_keys {
-            // `End`: the last loaded row, not the row of skeletons under it.
-            let end = content_h - if more_row { row_h } else { 0.0 } - view_h;
-            let (old, at) = s.scroll.page_key(0, k, end, now);
-            let items: Vec<(f32, f32)> = (0..rows).map(|r| (r as f32 * row_h, row_h - st::ROW_GAP)).collect();
-            if let Some(r) = k.focus(&items, (s.focus / cols) as f32 * row_h - old, at, view_h) {
+            let (old, at) = s.scroll.page_key(PAGE, k, end, now);
+            let items: Vec<(f32, f32)> = (0..rows).map(|r| (above + r as f32 * row_h, row_h - gap)).collect();
+            // In view also after the page rests between two rows (REQ-YT-182).
+            if let Some(r) = k.focus(&items, above + (s.focus / cols) as f32 * row_h - old, s.scroll.rest(at), view_h) {
                 s.focus = (r * cols + s.focus % cols).min(n - 1);
             }
         }
@@ -2897,15 +2981,15 @@ impl Yt {
             s.reveal = false;
             let top = (s.focus / cols) as f32 * row_h;
             // The last row comes into view with the line under it.
-            let bottom = top + row_h - st::ROW_GAP + if s.focus / cols + 1 == rows { end_h } else { 0.0 };
-            s.scroll.reveal(0, top, bottom, now);
+            let bottom = above + top + row_h - gap + if s.focus / cols + 1 == rows { end_h } else { 0.0 };
+            s.scroll.reveal(PAGE, top, bottom, now);
         }
         // The animated position: the cards, and the end of the page below (REQ-YT-112 (a)).
-        let (scroll, target, focus) = (s.scroll.pos(0), s.scroll.target(0), s.focus);
+        let (scroll, target, focus) = (s.scroll.pos(PAGE), s.scroll.target(PAGE), s.focus);
         let no_click = s.scroll.no_click();
-        s.scroll.end_frame(ctx, now);
-        let first = (scroll / row_h).floor() as usize;
-        let last = (((scroll + view_h) / row_h).ceil() as usize).min(rows);
+        s.scroll.end_pane(PAGE, ctx, now);
+        let first = ((scroll - above) / row_h).floor().max(0.0) as usize;
+        let last = (((scroll + view_h - above) / row_h).ceil() as usize).min(rows);
         let mut clicked = None;
         let mut to_channel = None;
         self.thumbs.clear();
@@ -2915,11 +2999,13 @@ impl Yt {
                 if i >= n {
                     break;
                 }
-                let (x, y) = if search { (main.left() + st::PAD, body.top() - scroll + row as f32 * row_h) } else { (main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), body.top() - scroll + row as f32 * row_h) };
+                let y = body.top() - scroll + above + row as f32 * row_h;
+                let x = main.left() + if on_home { hm.pad + col as f32 * (hm.card_w + hm.col_gap) } else { st::PAD + col as f32 * (mt.card_w + st::GAP) };
                 let hit;
                 let thumb;
                 // The channel name of the card: its place and the widest width.
                 let mut name = None;
+                let name_font = if on_home { home::FONT_META } else { st::FONT_META };
                 if search {
                     let c = &s.cards[i];
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(st::SEARCH_THUMB_W, (st::SEARCH_THUMB_W * 9.0 / 16.0).round()));
@@ -2949,6 +3035,35 @@ impl Yt {
                         badge(&bp, thumb, &format!("{n} 部影片"));
                     }
                     paint_text(ui, &bp, Pos2::new(x, y + mt.thumb_h + st::TEXT_TOP), &l.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
+                } else if on_home {
+                    let c = &s.cards[i];
+                    thumb = Rect::from_min_size(Pos2::new(x, y), hm.thumb);
+                    hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(hm.card_w, row_h - gap));
+                    picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
+                    if c.length_secs > 0 {
+                        badge(&bp, thumb, &length_text(c.length_secs));
+                    }
+                    progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    let mut tx = thumb.right() + hm.text_gap;
+                    if let Some(url) = &c.avatar {
+                        home::avatar(&bp, Pos2::new(tx, y + home::TEXT_TOP), tex(ctx, &format!("avatar {url}"), url));
+                        tx += home::AVATAR + home::AVATAR_GAP;
+                    }
+                    let tw = (hit.right() - tx).max(40.0);
+                    let mut ty = y + home::TEXT_TOP;
+                    ty += home::title(ui, &bp, Pos2::new(tx, ty), &c.title, tw) + home::TITLE_GAP;
+                    // The text in the middle of its line.
+                    let font = FontId::proportional(home::FONT_META);
+                    let lead = (home::META_LINE_H - ui.fonts_mut(|f| f.row_height(&font))) / 2.0;
+                    if !c.channel.is_empty() {
+                        let at = Pos2::new(tx, ty + lead);
+                        name = Some((at, tw));
+                        paint_text(ui, &bp, at, &c.channel, home::FONT_META, st::NAV_TEXT, tw, 1);
+                        ty += home::META_LINE_H;
+                    }
+                    if let Some(t) = stats_text(c) {
+                        paint_text(ui, &bp, Pos2::new(tx, ty + lead), &t, home::FONT_META, st::NAV_TEXT, tw, 1);
+                    }
                 } else {
                     let c = &s.cards[i];
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
@@ -2984,7 +3099,7 @@ impl Yt {
                 if let Some((at, w)) = name
                     && let Some((id, c)) = s.cards.get(i).and_then(|c| Some((c.channel_id.as_ref()?, &c.channel)))
                     && !c.is_empty()
-                    && name_link(ui, &bp, body, at, c, FontId::proportional(st::FONT_META), w, egui::Id::unique(("yt-card-channel", cur.name(), i)))
+                    && name_link(ui, &bp, body, at, c, FontId::proportional(name_font), w, egui::Id::unique(("yt-card-channel", cur.name(), i)))
                     && !no_click
                 {
                     to_channel = Some((i, id.clone(), c.clone()));
@@ -2996,20 +3111,29 @@ impl Yt {
         }
         if more_row {
             let c = Self::skeleton_color(ctx);
-            let y = body.top() - scroll + rows as f32 * row_h;
+            let y = body.top() - scroll + above + rows as f32 * row_h;
             for col in 0..cols {
                 if search {
                     skel::row(&bp, main.left() + st::PAD, y, main.width(), c);
+                } else if on_home {
+                    skel::home_card(&bp, main.left() + hm.pad + col as f32 * (hm.card_w + hm.col_gap), y, &hm, c);
                 } else {
                     skel::card(&bp, main.left() + st::PAD + col as f32 * (mt.card_w + st::GAP), y, &mt, c);
                 }
             }
         }
         if end_h > 0.0 {
-            let y = body.top() - scroll + rows as f32 * row_h + end_h / 2.0;
+            let y = body.top() - scroll + above + rows as f32 * row_h + under.min(0.0) + end_h / 2.0;
             bp.text(Pos2::new(body.center().x, y), Align2::CENTER_CENTER, END_OF_LIST, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
         }
-        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}{}", cur.name(), n, cols, if search { st::SEARCH_THUMB_W } else { mt.card_w }, if search { search_row_h() } else { mt.thumb_h }, focus, target, if more_row { " skeleton_row=1" } else { "" }, if end_h > 0.0 { " end=1" } else { "" }));
+        let pic = if search {
+            Vec2::new(st::SEARCH_THUMB_W, search_row_h())
+        } else if on_home {
+            hm.thumb
+        } else {
+            Vec2::new(mt.card_w, mt.thumb_h)
+        };
+        self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}{}", cur.name(), n, cols, pic.x, pic.y, focus, target, if more_row { " skeleton_row=1" } else { "" }, if end_h > 0.0 { " end=1" } else { "" }));
         if ask {
             self.request(cur.clone(), true);
         }
@@ -3031,76 +3155,46 @@ impl Yt {
         }
     }
 
-    /// The chip bar of the shown page in `bar`, with its end buttons (REQ-YT-131,
-    /// `docs/design/Y-HOME-CHIPS.md`), and its clicks.
-    fn draw_chips(&mut self, ui: &mut egui::Ui, bar: Rect, now: Instant) {
+    /// The chips of the home in `area` of the left list, under a line (REQ-YT-181,
+    /// `docs/design/Y-HOME-STYLE.md`), and their clicks. They scroll up and down on their own.
+    fn draw_chips(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant) {
         let ring = self.zone == Zone::Chips && self.cur_focus_visible();
         let Some(s) = self.secs.get_mut(&self.cur) else { return };
-        let p = ui.painter_at(bar);
-        // The chips from the left end of the content.
-        let mut x = st::PAD;
-        let mut chips = Vec::with_capacity(s.chips.len());
-        for (i, c) in s.chips.iter().enumerate() {
-            let color = if i == s.chip { st::CHIP_SELECTED_TEXT } else { Color32::WHITE };
-            let text = p.layout_no_wrap(c.text.clone(), FontId::proportional(st::FONT_CHIP), color);
-            let w = text.size().x + 2.0 * st::CHIP_PAD_X;
-            chips.push((x, w, text, color));
-            x += w + st::CHIP_GAP;
+        ui.painter_at(area).hline(area.left() + st::NAV_PAD..=area.right() - st::NAV_PAD, area.top() + 0.5, Stroke::new(1.0, st::NAV_SELECTED));
+        let view = Rect::from_min_max(Pos2::new(area.left(), area.top() + 1.0), area.max);
+        let p = ui.painter_at(view);
+        let top = |i: usize| home::CHIPS_GAP + i as f32 * home::CHIP_H;
+        s.scroll.place(CHIPS, view, top(s.chips.len()) + home::CHIPS_GAP, now);
+        if std::mem::take(&mut s.chip_reveal) {
+            // The first one comes with the space above it.
+            let at = top(s.chip_focus);
+            s.scroll.reveal(CHIPS, at - home::CHIPS_GAP, at + home::CHIP_H, now);
         }
-        let content = x - st::CHIP_GAP + st::PAD;
-        let edge = st::CHIP_ARROW_W;
-        s.scroll.place_strip(bar, content, chips.iter().map(|(x, ..)| (x - edge).max(0.0)), now);
-        if std::mem::take(&mut s.chip_reveal)
-            && let Some((x, w, ..)) = chips.get(s.chip_focus)
-        {
-            s.scroll.reveal_strip(*x, x + w, edge, now);
-        }
-        let ((pos, _), no_click) = (s.scroll.strip(), s.scroll.no_click());
-        let max = (content - bar.width()).max(0.0);
-        let (left, right) = (pos > 0.5, pos < max - 0.5);
-        // The part of the bar that the buttons do not cover.
-        let open = Rect::from_min_max(Pos2::new(bar.left() + if left { edge } else { 0.0 }, bar.top()), Pos2::new(bar.right() - if right { edge } else { 0.0 }, bar.bottom()));
+        let (pos, no_click) = (s.scroll.pos(CHIPS), s.scroll.no_click());
         let mut picked = None;
-        for (i, (x, w, text, color)) in chips.into_iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(bar.left() + x - pos, bar.top() + st::CHIP_TOP), Vec2::new(w, st::CHIP_H));
-            let vis = r.intersect(open);
+        for (i, c) in s.chips.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(view.left() + st::NAV_PAD, view.top() + top(i) - pos), Vec2::new(view.width() - 2.0 * st::NAV_PAD, home::CHIP_H));
+            let vis = r.intersect(view);
             if !vis.is_positive() {
                 continue;
             }
             let resp = ui.interact(vis, egui::Id::unique(("yt-chip", i)), Sense::click());
-            let bg = if i == s.chip {
-                st::CHIP_SELECTED
+            let color = if i == s.chip { st::CHIP_SELECTED_TEXT } else { st::NAV_TEXT };
+            if i == s.chip {
+                p.rect_filled(r, st::NAV_RADIUS, st::CHIP_SELECTED);
             } else if resp.hovered() {
-                st::CHIP_HOVER
-            } else {
-                st::CHIP_BG
-            };
-            p.rect_filled(r, st::CHIP_RADIUS, bg);
-            p.galley(r.center() - text.size() / 2.0, text, color);
+                p.rect_filled(r, st::NAV_RADIUS, st::NAV_HOVER);
+            }
+            let lead = (home::CHIP_H - ui.fonts_mut(|f| f.row_height(&FontId::proportional(home::FONT_CHIP)))) / 2.0;
+            paint_text(ui, &p, r.min + Vec2::new(home::CHIP_PAD, lead), &c.text, home::FONT_CHIP, color, r.width() - 2.0 * home::CHIP_PAD, 1);
             if ring && i == s.chip_focus {
-                browse_home::focus_ring(&p, r, st::CHIP_RADIUS);
+                browse_home::focus_ring(&p, r, st::NAV_RADIUS);
             }
             if resp.clicked() && !no_click {
                 picked = Some(i);
             }
         }
-        for (on, forward) in [(left, false), (right, true)] {
-            if !on {
-                continue;
-            }
-            let at = if forward { bar.right() - edge } else { bar.left() };
-            let r = Rect::from_min_size(Pos2::new(at, bar.top()), Vec2::new(edge, bar.height()));
-            let resp = ui.interact(r, egui::Id::unique(("yt-chip-page", forward)), Sense::click());
-            p.rect_filled(r, 0.0, crate::theme::browse::BG);
-            let (c, d) = (Pos2::new(r.center().x, bar.top() + st::CHIP_TOP + st::CHIP_H / 2.0), if forward { 4.0 } else { -4.0 });
-            let stroke = Stroke::new(2.5, if resp.hovered() { Color32::WHITE } else { st::NAV_TEXT });
-            p.line_segment([Pos2::new(c.x - d, c.y - 8.0), Pos2::new(c.x + d, c.y)], stroke);
-            p.line_segment([Pos2::new(c.x + d, c.y), Pos2::new(c.x - d, c.y + 8.0)], stroke);
-            if resp.clicked() && !no_click {
-                s.scroll.page_strip(forward, edge, now);
-            }
-        }
-        s.scroll.end_strip(ui.ctx(), now);
+        s.scroll.end_pane(CHIPS, ui.ctx(), now);
         if let Some(i) = picked {
             self.keyed = false;
             self.zone = Zone::Chips;
@@ -3596,6 +3690,7 @@ mod tests {
         y.key(Key::Esc);
         assert!(!y.editing && y.cur == Sec::Home);
         y.zone = Zone::Grid;
+        y.view = Vec2::new(1280.0, 640.0);
         y.key(Key::Right);
         y.key(Key::Enter);
         assert_eq!(y.take_play().map(|p| p.0), Some(second), "it plays at once");
@@ -3717,8 +3812,8 @@ mod tests {
             for (w, h) in sizes {
                 let line = draw_once(&mut y, &ctx, w, h);
                 let n = skeleton_of(&line).unwrap_or_else(|| panic!("{name} {w}x{h}: no skeleton in {line}"));
-                let body_h = h - 80.0 - st::HEAD_H;
-                assert_eq!(n, skel::count(name == "search", w - st::NAV_W, body_h), "{name} {w}x{h}");
+                let body_h = h - 80.0 - if name == "home" { 0.0 } else { st::HEAD_H };
+                assert_eq!(n, skel::count(&y.cur, w - y.nav_w(), body_h), "{name} {w}x{h}");
                 counts.push(n);
             }
             assert!(counts[1] > counts[0], "{name}: {counts:?}");
@@ -3739,7 +3834,7 @@ mod tests {
             let spy = Spy::new(Some(state));
             let mut y = Yt::new(spy, Arc::new(|| {})).sync();
             y.enter();
-            assert_eq!(skeleton_of(&draw_once(&mut y, &ctx, 1280.0, 720.0)), Some(skel::count(false, 1280.0 - st::NAV_W, 720.0 - 80.0 - st::HEAD_H)));
+            assert_eq!(skeleton_of(&draw_once(&mut y, &ctx, 1280.0, 720.0)), Some(skel::count(&Sec::Home, 1280.0 - home::NAV_W, 720.0 - 80.0)));
             y.poll();
             let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
             assert_eq!((skeleton_of(&line), y.status().map(|s| s.0)), (None, Some(text)), "{state}");
@@ -3921,8 +4016,8 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut y, _) = yt(None);
         let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
-        let m = metrics(1280.0 - st::NAV_W);
-        assert!(line.contains(&format!("card={:.0}x{:.0}", m.card_w, m.thumb_h)), "{line}");
+        let m = home::cards(1280.0 - home::NAV_W);
+        assert!(line.contains(&format!("card={:.0}x{:.0}", m.thumb.x, m.thumb.y)), "{line}");
         y.open_page(0);
         assert!(y.watch.is_some());
         assert_eq!(y.opened.as_deref(), Some("vid-001"));
@@ -4324,8 +4419,9 @@ mod tests {
         y.key(Key::Up);
         y.key(Key::Up);
         assert_eq!(y.key(Key::Up), KeyOut::Bar);
-        // The grid of the home page: 2 columns at the default size (780 wide main area).
+        // The home page: 2 columns.
         y.pick_nav(0);
+        y.view = Vec2::new(1280.0, 640.0);
         let cols = y.cols();
         assert_eq!(cols, 2);
         y.key(Key::Right);
@@ -4356,10 +4452,10 @@ mod tests {
         let (mut y, _) = yt(None);
         y.zone = Zone::Grid;
         y.view = Vec2::new(220.0 + 1060.0, 600.0);
-        assert_eq!(y.cols(), 3);
-        // 12 cards, 3 per line: the last line is full. Remove 1: a line of 2.
+        assert_eq!(y.cols(), 2);
+        // 12 cards, 2 per line: the last line is full. Remove 1: a line of 1.
         y.secs.get_mut(&Sec::Home).unwrap().cards.pop();
-        y.secs.get_mut(&Sec::Home).unwrap().focus = 7;
+        y.secs.get_mut(&Sec::Home).unwrap().focus = 9;
         y.key(Key::Down);
         assert_eq!(y.focus_of(&Sec::Home), 10);
         y.key(Key::Down);
@@ -4392,11 +4488,18 @@ mod tests {
         y: Yt,
         ctx: egui::Context,
         now: Instant,
+        size: Vec2,
+        /// The shapes of the last frame.
+        shapes: Vec<egui::Shape>,
     }
 
     impl Win {
         fn new(y: Yt) -> Win {
-            let mut w = Win { y, ctx: egui::Context::default(), now: Instant::now() };
+            Win::sized(y, 1280.0, 720.0)
+        }
+
+        fn sized(y: Yt, w: f32, h: f32) -> Win {
+            let mut w = Win { y, ctx: egui::Context::default(), now: Instant::now(), size: Vec2::new(w, h), shapes: Vec::new() };
             // The watch page is measured by the first frame and in range from the second on.
             w.frame(0, vec![]);
             w.frame(0, vec![]);
@@ -4406,7 +4509,7 @@ mod tests {
         /// One frame `ms` later, as the window does it: the scroll input, the key, the drawing.
         fn frame(&mut self, ms: u64, events: Vec<Event>) {
             self.now += Duration::from_millis(ms);
-            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let screen = Rect::from_min_size(Pos2::ZERO, self.size);
             let (y, now) = (&mut self.y, self.now);
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut out = self.ctx.run_ui(input, |ui| {
@@ -4424,6 +4527,7 @@ mod tests {
                 y.draw(ui, Rect::from_min_max(Pos2::new(0.0, 80.0), screen.max), now, &mut |_, _, _| None);
             });
             out.textures_delta.clear();
+            self.shapes = out.shapes.into_iter().map(|s| s.shape).collect();
         }
 
         /// The position and target of pane `i` of the shown page.
@@ -4476,6 +4580,11 @@ mod tests {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
     }
 
+    /// Where the shown page rests near `x`: the home between two rows (REQ-YT-182).
+    fn rest(w: &Win, x: f32) -> f32 {
+        if w.y.watch.is_some() { x } else { w.y.secs[&w.y.cur].scroll.rest(x) }
+    }
+
     fn rising(v: &[f32]) -> bool {
         v.windows(2).all(|w| w[1] >= w[0])
     }
@@ -4483,7 +4592,10 @@ mod tests {
     /// Every scrolling page with its pane and a place over it: the home, the search results, a
     /// playlist, the 2 columns of the watch page.
     fn pages() -> Vec<(&'static str, Win, usize, f32)> {
-        let home = yt(None).0;
+        // Two pages of cards: more than 3 screens.
+        let mut home = yt(None).0;
+        home.request(Sec::Home, true);
+        home.poll();
         let mut search = yt(None).0;
         search.open_search();
         search.query = "x".into();
@@ -4525,7 +4637,7 @@ mod tests {
             // The other way: it brakes, then goes back; no jump.
             let before = w.at(i).0;
             w.frame(16, vec![notch(1.0)]);
-            let v = w.run(i, 640);
+            let v = w.run(i, 1200);
             assert!((v[0] - before).abs() < 70.0 && v.windows(2).all(|p| (p[1] - p[0]).abs() < 70.0), "{name}: {before} {v:?}");
             assert!(w.at(i).0 < to && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
             // The end: no way past it, and no way back.
@@ -4552,14 +4664,15 @@ mod tests {
             w.drag(x, 600.0, -10.0, 30);
             assert_eq!(w.at(i), (300.0, 300.0), "{name}");
             w.frame(200, vec![button(x, 300.0, false)]);
-            w.run(i, 200);
-            assert_eq!(w.at(i), (300.0, 300.0), "{name}: too slow to go on");
+            w.run(i, 400);
+            let still = rest(&w, 300.0);
+            assert_eq!(w.at(i), (still, still), "{name}: too slow to go on");
             assert_eq!(open(&w), page, "{name}: a drag opens nothing");
             // 200 points in 50 ms: it goes on, then a press stops it and opens nothing.
             w.drag(x, 600.0, -20.0, 10);
             w.frame(1, vec![button(x, 400.0, false)]);
             let v = w.run(i, 200);
-            assert!(rising(&v) && *v.last().unwrap() > 550.0, "{name}: {v:?}");
+            assert!(rising(&v) && *v.last().unwrap() > still + 250.0, "{name}: {v:?}");
             w.frame(16, vec![button(x, 400.0, true)]);
             let at = w.at(i);
             assert_eq!(at.0, at.1, "{name}");
@@ -4575,22 +4688,22 @@ mod tests {
     fn click_and_drag_threshold() {
         let start = || {
             let mut w = Win::new(yt(None).0);
-            w.frame(16, vec![moved(400.0, 300.0)]);
+            w.frame(16, vec![moved(400.0, 220.0)]);
             w
         };
         for (d, opens) in [(4.0, true), (10.0, false)] {
             let mut w = start();
-            w.frame(16, vec![button(400.0, 300.0, true)]);
-            w.frame(16, vec![moved(400.0, 300.0 - d)]);
-            w.frame(16, vec![button(400.0, 300.0 - d, false)]);
+            w.frame(16, vec![button(400.0, 220.0, true)]);
+            w.frame(16, vec![moved(400.0, 220.0 - d)]);
+            w.frame(16, vec![button(400.0, 220.0 - d, false)]);
             assert_eq!(w.y.take_play().is_some(), opens, "{d}");
         }
         let mut w = start();
         w.frame(16, vec![notch(-1.0)]);
         w.frame(80, vec![]);
-        w.frame(16, vec![button(400.0, 300.0, true)]);
+        w.frame(16, vec![button(400.0, 220.0, true)]);
         assert_eq!(w.at(0).0, w.at(0).1);
-        w.frame(16, vec![button(400.0, 300.0, false)]);
+        w.frame(16, vec![button(400.0, 220.0, false)]);
         assert!(w.y.take_play().is_some());
     }
 
@@ -4625,7 +4738,7 @@ mod tests {
     #[test]
     fn arrow_keys_scroll_smoothly() {
         for (name, mut w, i, _) in pages() {
-            let view = 720.0 - 80.0 - if i == 1 || name == "watch" { st::WATCH_BACK_H } else { st::HEAD_H } - if name == "home" { st::CHIP_BAR_H } else { 0.0 };
+            let view = 720.0 - 80.0 - if i == 1 || name == "watch" { st::WATCH_BACK_H } else if name == "home" { 0.0 } else { st::HEAD_H };
             match name {
                 "watch" => w.y.watch.as_mut().unwrap().focus = watch::Item::Comments,
                 "related" => w.y.watch.as_mut().unwrap().focus = watch::Item::Related(0),
@@ -4645,7 +4758,11 @@ mod tests {
             assert!(!w.y.logs.iter().any(|l| l.contains("fling") || l.contains("drag")), "{name}");
             // The focused item is in view.
             let (top, h) = match name {
-                "home" | "playlist" => {
+                "home" => {
+                    let m = home::cards(1280.0 - home::NAV_W);
+                    (home::ROW_GAP + (w.y.focus_of(&w.y.cur) / m.cols) as f32 * m.row_h, m.row_h - home::ROW_GAP)
+                }
+                "playlist" => {
                     let m = metrics(1280.0 - st::NAV_W);
                     ((w.y.focus_of(&w.y.cur) / m.cols) as f32 * m.row_h, m.row_h - st::ROW_GAP)
                 }
@@ -4658,10 +4775,18 @@ mod tests {
         }
     }
 
-    /// The rows of the grid of `w`: columns, row height, view height.
-    fn grid_of(name: &str) -> (usize, f32, f32) {
-        let view = 720.0 - 80.0 - st::HEAD_H - if name == "home" { st::CHIP_BAR_H } else { 0.0 };
-        if name == "search" { (1, search_row_h(), view) } else { (metrics(1280.0 - st::NAV_W).cols, metrics(1280.0 - st::NAV_W).row_h, view) }
+    /// The rows of the grid of page `name`: columns, row height, view height, and the space over
+    /// the first row, under a row and under the last one.
+    fn grid_of(name: &str) -> (usize, f32, f32, [f32; 3]) {
+        let (view, grid, m) = (720.0 - 80.0, [0.0, st::ROW_GAP, st::BOTTOM_PAD], metrics(1280.0 - st::NAV_W));
+        match name {
+            "home" => {
+                let m = home::cards(1280.0 - home::NAV_W);
+                (m.cols, m.row_h, view, [home::ROW_GAP, home::ROW_GAP, -home::ROW_GAP])
+            }
+            "search" => (1, search_row_h(), view - st::HEAD_H, grid),
+            _ => (m.cols, m.row_h, view - st::HEAD_H, grid),
+        }
     }
 
     /// REQ-PLAY-079 on the grid pages: `Page Down` is one view, the focus stays in its column and
@@ -4670,20 +4795,21 @@ mod tests {
     #[test]
     fn page_keys_on_the_grid_pages() {
         for (name, mut w, i, _) in pages().into_iter().take(3) {
-            let (cols, row_h, view) = grid_of(name);
+            let (cols, row_h, view, [above, gap, under]) = grid_of(name);
             let cur = w.y.cur.clone();
             let col = 1.min(cols - 1);
             w.y.secs.get_mut(&cur).unwrap().focus = col;
             w.frame(16, vec![key(egui::Key::PageDown)]);
             let max = w.y.secs[&cur].len().div_ceil(cols) as f32 * row_h;
-            assert_eq!(w.at(i).1, view.min(max + st::BOTTOM_PAD - view), "{name}");
-            let v = w.run(i, 800);
-            assert!(rising(&v) && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
+            assert_eq!(w.at(i).1, view.min(above + max + under - view), "{name}");
+            let v = w.run(i, 1200);
+            // The first 800 ms: then the home goes to a row.
+            assert!(rising(&v[..50]) && w.at(i).0 == w.at(i).1, "{name}: {v:?}");
             let f = w.y.focus_of(&cur);
-            let top = (f / cols) as f32 * row_h;
-            assert!(f % cols == col && top >= w.at(i).0 - 0.5 && top + row_h - st::ROW_GAP <= w.at(i).0 + view + 0.5, "{name}: {f}");
+            let top = above + (f / cols) as f32 * row_h;
+            assert!(f % cols == col && top >= w.at(i).0 - 0.5 && top + row_h - gap <= w.at(i).0 + view + 0.5, "{name}: {f}");
             w.frame(16, vec![key(egui::Key::PageUp)]);
-            w.run(i, 800);
+            w.run(i, 1200);
             let f = w.y.focus_of(&cur);
             assert_eq!((w.at(i), f % cols), ((0.0, 0.0), col), "{name}");
             for (k, f) in [(egui::Key::PageUp, f), (egui::Key::Home, col)] {
@@ -4695,7 +4821,7 @@ mod tests {
             let f = w.y.focus_of(&cur);
             assert!(f / cols == (n - 1) / cols && (f % cols == col || f == n - 1), "{name}: {f} of {n}");
             let end = w.at(i).1;
-            assert!((f / cols) as f32 * row_h + row_h - st::ROW_GAP <= end + view, "{name}: the row is in view");
+            assert!(above + (f / cols) as f32 * row_h + row_h - gap <= end + view, "{name}: the row is in view");
             assert_eq!(*w.run(i, 2500).last().unwrap(), end, "{name}");
             w.frame(16, vec![key(egui::Key::Home)]);
             assert_eq!((w.at(i).1, w.y.focus_of(&cur)), (0.0, col), "{name}");
@@ -4714,11 +4840,13 @@ mod tests {
         w.frame(16, vec![key(egui::Key::End)]);
         assert_eq!(w.y.zone, Zone::Grid);
         let (f, end) = (w.y.focus_of(&Sec::Home), w.at(0).1);
+        // The new cards come before it stops: then the end is no place to rest (REQ-YT-182).
         for _ in 0..100 {
             w.frame(16, vec![]);
             w.y.poll();
         }
-        assert_eq!((more(&spy), w.at(0), w.y.focus_of(&Sec::Home)), (1, (end, end), f));
+        let still = rest(&w, end);
+        assert_eq!((more(&spy), w.at(0), w.y.focus_of(&Sec::Home)), (1, (still, still), f));
         assert!(w.y.cards_of(&Sec::Home).len() > n);
         w.frame(16, vec![key(egui::Key::End)]);
         assert!(w.at(0).1 > end && w.y.focus_of(&Sec::Home) > f);
@@ -4838,10 +4966,13 @@ mod tests {
         w.run(0, 200);
         w.y.key(Key::Esc);
         w.frame(16, vec![]);
-        assert_eq!(w.at(0), (at, at), "back at the same place, nothing goes on");
+        w.run(0, 400);
+        let still = rest(&w, at);
+        assert!((still - at).abs() <= home::cards(1280.0 - home::NAV_W).row_h / 2.0);
+        assert_eq!(w.at(0), (still, still), "back at the same place, only the row it stopped in is made whole");
     }
 
-    // ---- Y-HOME-CHIPS (REQ-YT-130 to 132) ----
+    // ---- Y-HOME-CHIPS (REQ-YT-130, 132) ----
 
     /// Calls after the ones in `n`.
     fn asked(spy: &Spy, n: usize) -> Vec<String> {
@@ -4857,28 +4988,20 @@ mod tests {
         (t, y.layout_line.clone().unwrap_or_default())
     }
 
-    /// REQ-YT-131: the bar is one line between the heading and the cards; without chips the cards
-    /// start under the heading.
+    /// REQ-YT-181 (a): with or without chips the cards start at the same place.
     #[test]
-    fn chip_bar_is_drawn_only_when_the_home_has_chips() {
+    fn chips_are_drawn_only_when_the_home_has_them() {
         let first = "三十分鐘做完的夜市小吃";
         let at = |t: &[(String, Pos2)], s: &str| t.iter().find(|(x, _)| x == s).map(|(_, p)| *p);
         let (mut y, _) = yt(None);
         assert_eq!((y.chips().0.len(), y.chips().1), (20, 0));
         let (with, line) = texts(&mut y);
-        let (all, food, card) = (at(&with, "全部").unwrap(), at(&with, "料理").unwrap(), at(&with, first).unwrap());
-        assert!(all.y == food.y && all.x < food.x && all.y > st::HEAD_H && all.y < st::HEAD_H + st::CHIP_BAR_H && card.y > all.y, "{all} {food} {card}");
-        assert!(line.ends_with(" chips=20 chip=0"), "{line}");
+        assert!(at(&with, "全部").is_some() && line.ends_with(" chips=20 chip=0"), "{line}");
         let (mut y, _) = yt(Some("nochips"));
         let (without, line) = texts(&mut y);
         assert_eq!((y.load_of(&Sec::Home), at(&without, "全部")), (Some(Load::Ready), None));
-        assert_eq!(at(&without, first).unwrap().y, card.y - st::CHIP_BAR_H, "no empty line");
-        assert!(!line.contains("chip"), "{line}");
-        // The other pages have no bar.
-        let (mut y, _) = yt(None);
-        y.pick_nav(1);
-        y.poll();
-        assert!(at(&texts(&mut y).0, "全部").is_none());
+        assert_eq!(at(&without, first), at(&with, first));
+        assert!(at(&with, first).is_some() && !line.contains("chip"), "{line}");
     }
 
     /// REQ-YT-130, 131: a chip replaces the cards, its own next page follows, the selected chip
@@ -4926,7 +5049,7 @@ mod tests {
     }
 
     /// REQ-YT-131: a failed chip shows the status under the bar; F5 and the way back ask for the
-    /// same chip; the keyboard reaches the bar.
+    /// same chip; the keyboard reaches the chips.
     #[test]
     fn a_failed_chip_keeps_the_bar() {
         let (mut y, spy) = yt(None);
@@ -4943,29 +5066,35 @@ mod tests {
         y.poll();
         assert_eq!(asked(&spy, 1), ["chip:chip20", "chip:chip20", "subscriptions", "chip:chip20"]);
         y.key(Key::Right);
-        assert_eq!(y.zone, Zone::Chips);
-        y.key(Key::Down);
+        assert_eq!(y.zone, Zone::Nav(0), "no card to go to");
+        for _ in 0..3 {
+            y.key(Key::Down);
+        }
+        assert_eq!((y.zone, y.secs[&Sec::Home].chip_focus), (Zone::Chips, 0));
+        y.key(Key::Right);
         assert_eq!(y.zone, Zone::Chips, "no card to go to");
-        y.key(Key::Left);
+        for _ in 0..18 {
+            y.key(Key::Down);
+        }
         y.key(Key::Enter);
         y.poll();
         assert_eq!((y.chips().1, y.load_of(&Sec::Home)), (18, Some(Load::Ready)));
     }
 
-    /// REQ-YT-132: up to the selected chip, sideways, `Enter`, down to the first card; the
-    /// choice stays after the watch page and the subscriptions, with no request.
+    /// REQ-YT-181 (4), REQ-YT-132 (2), (3): from the first column to the selected chip, down,
+    /// `Enter`, to the first card; the choice stays after the watch page and the subscriptions, with no request.
     #[test]
     fn chip_keys_and_the_choice_stays() {
         let (mut y, spy) = yt(None);
         y.zone = Zone::Grid;
-        assert_eq!((y.key(Key::Up), y.zone), (KeyOut::None, Zone::Chips));
-        y.key(Key::Right);
-        y.key(Key::Right);
+        assert_eq!((y.key(Key::Left), y.zone), (KeyOut::None, Zone::Chips));
+        y.key(Key::Down);
+        y.key(Key::Down);
         assert_eq!(y.chips().1, 0, "the focus alone selects nothing");
         y.key(Key::Enter);
         y.poll();
         assert_eq!((y.chips().1, y.zone), (2, Zone::Chips));
-        y.key(Key::Down);
+        y.key(Key::Right);
         assert_eq!((y.zone, y.focus_of(&Sec::Home)), (Zone::Grid, 0));
         let cards = ids(&y, &Sec::Home);
         assert_eq!(cards[0], "vid-230");
@@ -4976,136 +5105,405 @@ mod tests {
         y.pick_nav(0);
         assert_eq!((y.chips().1, ids(&y, &Sec::Home)), (2, cards));
         assert_eq!(asked(&spy, 1), ["chip:chip3", "watch:vid-230:-", "subscriptions"]);
-        // Up on the bar goes to the top bar, left of the first chip to the list.
+        // Up from the first cards goes to the top bar; the list and the chips are one column.
         y.zone = Zone::Grid;
+        assert_eq!((y.key(Key::Up), y.zone), (KeyOut::Bar, Zone::Grid));
+        y.key(Key::Left);
         y.key(Key::Up);
-        assert_eq!(y.key(Key::Up), KeyOut::Bar);
-        for _ in 0..3 {
-            y.key(Key::Left);
-        }
-        assert_eq!(y.zone, Zone::Nav(0));
+        y.key(Key::Up);
+        y.key(Key::Up);
+        assert_eq!(y.zone, Zone::Nav(2));
+        y.key(Key::Down);
+        assert_eq!((y.zone, y.secs[&Sec::Home].chip_focus, y.chips().1), (Zone::Chips, 0, 2));
         // A new window starts with the chip of the answer.
         assert_eq!(yt(None).0.chips().1, 0);
     }
 
-    /// REQ-YT-131, REQ-UX-068 (2), REQ-UX-069 (3): the wheel moves one chip, a drag and a fling
-    /// rest at a chip, the buttons move a page; the cards stay; a drag picks nothing.
-    #[test]
-    fn chip_bar_scrolls_sideways() {
-        let strip = |w: &Win| w.y.secs[&Sec::Home].scroll.strip();
-        let side = |dx: f32| Event::MouseWheel { unit: MouseWheelUnit::Line, delta: Vec2::new(dx, 0.0), phase: TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
-        let run = |w: &mut Win, ms: u64| {
-            let mut v = vec![strip(w).0];
-            for _ in 0..ms / 16 {
-                w.frame(16, vec![]);
-                v.push(strip(w).0);
-            }
-            v
-        };
-        let y0 = 80.0 + st::HEAD_H + st::CHIP_BAR_H / 2.0;
-        let mut w = Win::new(yt(None).0);
-        w.frame(16, vec![moved(700.0, y0), side(-1.0)]);
-        let one = strip(&w).1;
-        assert!(one > 0.0);
-        let v = run(&mut w, 224);
-        assert!(rising(&v) && v.iter().filter(|p| **p > 0.0 && **p < one).count() >= 8 && strip(&w).0 == one, "{v:?}");
-        // Small amounts add up to a notch.
-        for _ in 0..3 {
-            w.frame(16, vec![side(-0.3)]);
-        }
-        assert_eq!(strip(&w).1, one);
-        w.frame(16, vec![side(-0.3)]);
-        assert!(strip(&w).1 > one);
-        run(&mut w, 320);
-        // Back to the start: no way past it.
-        for _ in 0..4 {
-            w.frame(16, vec![side(1.0)]);
-        }
-        run(&mut w, 400);
-        assert_eq!(strip(&w), (0.0, 0.0));
-        // A slow drag of 200 follows the hand, then rests at a stop.
-        w.frame(16, vec![moved(700.0, y0), button(700.0, y0, true)]);
-        for k in 1..=20 {
-            w.frame(10, vec![moved(700.0 - 10.0 * k as f32, y0)]);
-        }
-        assert_eq!(strip(&w).0, 200.0);
-        w.frame(200, vec![button(500.0, y0, false)]);
-        run(&mut w, 320);
-        let (at, to) = strip(&w);
-        assert!(at == to && (at - 200.0).abs() < 80.0, "{at} {to}");
-        // A fast one goes on, and a press only stops it.
-        w.frame(16, vec![button(700.0, y0, true)]);
-        for k in 1..=5 {
-            w.frame(10, vec![moved(700.0 - 20.0 * k as f32, y0)]);
-        }
-        w.frame(1, vec![button(600.0, y0, false)]);
-        // The stop is near (26 points), so the fling takes about 26 ms (REQ-UX-099): the press
-        // comes 21 ms after the release, while it still moves.
-        let v = run(&mut w, 16);
-        assert!(rising(&v) && *v.last().unwrap() > at + 110.0 && strip(&w).0 < strip(&w).1, "{v:?}");
-        w.frame(5, vec![button(600.0, y0, true)]);
-        w.frame(16, vec![button(600.0, y0, false)]);
-        run(&mut w, 320);
-        assert_eq!(strip(&w).0, strip(&w).1);
-        assert_eq!((w.at(0), w.y.chips().1), ((0.0, 0.0), 0), "the page stays, nothing is picked");
-        // The left button: back by pages to the start. The right one: 400 ms.
-        for _ in 0..4 {
-            w.frame(16, vec![moved(240.0, y0), button(240.0, y0, true)]);
-            w.frame(16, vec![button(240.0, y0, false)]);
-            run(&mut w, 480);
-        }
-        assert_eq!(strip(&w), (0.0, 0.0));
-        let chip = w.y.chips().1;
-        w.frame(16, vec![moved(1260.0, y0), button(1260.0, y0, true)]);
-        w.frame(16, vec![button(1260.0, y0, false)]);
-        let v = run(&mut w, 304);
-        assert!(rising(&v) && strip(&w).0 < strip(&w).1, "{v:?}");
-        run(&mut w, 200);
-        assert!(strip(&w).0 == strip(&w).1);
-        assert_eq!(w.y.chips().1, chip, "a button is no chip");
-        // Up and down over the bar scrolls the page.
-        w.frame(16, vec![moved(700.0, y0), notch(-1.0)]);
-        assert_eq!(w.at(0).1, 120.0);
+    // ---- Y-HOME-STYLE (REQ-YT-180 to 183) ----
+
+    /// The home with `n` cards in a window of 1920 x 1080, and no next page.
+    fn style(n: usize) -> Win {
+        let (mut y, _) = yt(None);
+        let s = y.secs.get_mut(&Sec::Home).unwrap();
+        let (cards, chip) = (s.cards.clone(), yc::Chip { text: "第 21 個".into(), token: Some("chip19".into()), selected: false });
+        s.cards = cards.iter().cycle().take(n).cloned().collect();
+        s.next = None;
+        s.chips.push(chip);
+        Win::sized(y, 1920.0, 1080.0)
     }
 
-    /// The bar scrolls while its page waits or failed, stays where it is over a pick, and the
-    /// keyboard brings each chip into view.
+    impl Win {
+        /// The texts of the last frame: text, place, rows.
+        fn texts(&self) -> Vec<(String, Pos2, usize)> {
+            self.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some((t.galley.text().to_string(), t.pos, t.galley.rows.len())) } else { None }).collect()
+        }
+
+        fn text(&self, s: &str) -> Pos2 {
+            self.texts().iter().find(|(t, ..)| t == s).unwrap_or_else(|| panic!("no {s}")).1
+        }
+
+        fn circles(&self) -> Vec<(Pos2, f32)> {
+            self.shapes.iter().filter_map(|s| if let egui::Shape::Circle(c) = s { Some((c.center, c.radius)) } else { None }).collect()
+        }
+
+        /// The pointer is over the cards, then `n` notches down.
+        fn notches(&mut self, n: u32) {
+            self.frame(16, vec![moved(1000.0, 600.0)]);
+            for _ in 0..n {
+                self.frame(16, vec![notch(-1.0)]);
+            }
+        }
+
+        /// Frames until the page moves no more by itself (not the way to a row): the position there.
+        fn until_still(&mut self) -> f32 {
+            for _ in 0..300 {
+                self.frame(16, vec![]);
+                let (at, to) = self.at(PAGE);
+                if at == to {
+                    return at;
+                }
+            }
+            panic!("it does not stop");
+        }
+
+        /// The upper edge of the cards is between two rows, and cuts no card.
+        fn assert_between_rows(&self) {
+            let (at, h) = (self.at(PAGE).0, home::cards(1920.0 - home::NAV_W).row_h);
+            assert_eq!(self.at(PAGE).1, at, "it rests");
+            assert!((at / h - (at / h).round()).abs() < 0.001, "{at} of {h}");
+            for (_, r) in &self.y.thumbs {
+                assert!(r.bottom() <= 80.5 || r.top() >= 80.0 + home::ROW_GAP - 0.5, "{r}");
+            }
+        }
+    }
+
+    /// REQ-YT-180 (1) to (4) and `docs/design/Y-HOME-STYLE.md` section 2.
     #[test]
-    fn chip_bar_position_over_a_pick_and_with_keys() {
-        let strip = |w: &Win| w.y.secs[&Sec::Home].scroll.strip();
-        let mut w = Win::new(yt(None).0);
-        w.y.zone = Zone::Grid;
-        w.y.key(Key::Up);
-        for _ in 0..19 {
-            w.y.key(Key::Right);
-            w.frame(16, vec![]);
-        }
-        for _ in 0..20 {
-            w.frame(16, vec![]);
-        }
-        let end = strip(&w);
-        assert!(end.0 > 0.0 && end.0 == end.1);
-        w.y.key(Key::Right);
+    fn home_cards_are_two_columns_with_the_text_at_the_right() {
+        let mut w = style(12);
+        w.y.secs.get_mut(&Sec::Home).unwrap().cards[1].title = "很長的標題".repeat(40);
         w.frame(16, vec![]);
-        assert_eq!(strip(&w), end, "the last chip is at the end");
-        w.y.key(Key::Enter);
-        w.frame(16, vec![]);
-        assert_eq!((w.y.load_of(&Sec::Home), strip(&w)), (Some(Load::Loading), end));
+        let (a, b, c) = (w.y.thumb(0), w.y.thumb(1), w.y.thumb(2));
+        assert_eq!((a.size(), a.left(), a.top()), (Vec2::new(340.0, 191.0), 260.0 + 48.0, 80.0 + 36.0));
+        assert_eq!((a.top(), a.left()), (b.top(), c.left()), "2 columns");
+        assert_eq!(b.left() - (a.left() + 758.0), 48.0, "the space between the columns");
+        assert_eq!(c.top() - a.bottom(), 36.0, "the space between the rows");
+        // The title: 3 of its rows, the last one ends with an ellipsis, beside the picture.
+        let long = w.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = s { t.galley.text().starts_with("很長").then(|| t.clone()) } else { None }).unwrap();
+        assert_eq!((long.galley.rows.len(), long.galley.size().y), (3, 90.0));
+        assert!(long.galley.elided);
+        assert!(long.galley.rows[2].glyphs.last().is_some_and(|g| g.chr == '…'));
+        assert!(long.pos.x > b.right() && long.pos.x + long.galley.size().x <= 1920.0 - 48.0);
+        // The cards are in the order of the answer, no heading.
+        let shown: Vec<_> = w.y.thumbs.iter().map(|(i, _)| *i).collect();
+        assert!(shown.windows(2).all(|p| p[0] < p[1]) && !w.texts().iter().any(|(t, ..)| t == "推薦影片"));
+        // The play grows from the picture of the second column.
+        w.frame(16, vec![moved(b.right() + 100.0, b.center().y), button(b.right() + 100.0, b.center().y, true)]);
+        w.frame(16, vec![button(b.right() + 100.0, b.center().y, false)]);
+        assert!(w.y.take_play().is_some());
+        assert_eq!(w.y.from, Some(b));
+    }
+
+    /// The sizes of the home in other windows (`docs/design/Y-HOME-STYLE.md` section 2).
+    #[test]
+    fn home_card_metrics() {
+        let m = home::cards(1660.0);
+        assert_eq!((m.cols, m.pad, m.col_gap, m.card_w, m.thumb, m.row_h), (2, 48.0, 48.0, 758.0, Vec2::new(340.0, 191.0), 227.0));
+        let mut last = 0.0;
+        for win in [500.0, 800.0, 1100.0, 1160.0, 1280.0, 1600.0, 1920.0, 2560.0, 3840.0] {
+            let main = win - home::NAV_W;
+            let m = home::cards(main);
+            assert_eq!(m.cols, if main < home::TWO_COLS_W { 1 } else { 2 }, "{win}");
+            assert!(m.cols as f32 * m.card_w + (m.cols - 1) as f32 * m.col_gap + 2.0 * m.pad <= main + 0.5, "{win}: {m:?}");
+            assert!(m.row_h - home::ROW_GAP >= home::TEXT_H.max(m.thumb.y), "{win}");
+            let text = m.card_w - m.thumb.x - m.text_gap - home::AVATAR - home::AVATAR_GAP;
+            assert!(win < 800.0 || text >= 120.0, "{win}: {text}");
+            assert!(m.cols == 1 || m.thumb.x >= last, "{win}");
+            last = if m.cols == 1 { 0.0 } else { m.thumb.x };
+        }
+        assert_eq!(home::cards(2300.0 * 2.0).thumb.x, 510.0, "the widest picture");
+    }
+
+    /// REQ-YT-181 (1), (2), (3): the chips are under the left list, one under the other; the wheel
+    /// over them moves only them; a press picks one. Only the home has them and the wider list.
+    #[test]
+    fn chips_are_under_the_left_list() {
+        let mut w = style(40);
+        let chip = |w: &Win, i: usize| w.ctx.read_response(egui::Id::unique(("yt-chip", i))).map(|r| r.interact_rect);
+        let (one, two) = (chip(&w, 0).unwrap(), chip(&w, 1).unwrap());
+        assert_eq!((one.height(), two.top() - one.top(), one.left(), one.right()), (44.0, 44.0, 12.0, 248.0));
+        let nav = w.text("播放清單");
+        assert!(one.top() > nav.y + 17.0, "{one} under {nav}");
+        assert!(w.texts().iter().all(|(t, p, _)| t != "料理" || p.x < home::NAV_W));
+        assert_eq!(w.y.thumb(0).top(), 80.0 + home::ROW_GAP, "nothing over the cards");
+        // The wheel over the chips.
+        w.frame(16, vec![moved(130.0, 700.0), notch(-1.0)]);
+        w.run(PAGE, 800);
+        assert!(w.y.secs[&Sec::Home].scroll.pos(CHIPS) > 0.0 && chip(&w, 5).unwrap().top() < two.top() + 4.0 * home::CHIP_H);
+        assert_eq!((w.at(PAGE), w.text("播放清單")), ((0.0, 0.0), nav));
+        // A drag moves them too, and picks nothing.
+        w.drag(130.0, 700.0, 10.0, 30);
+        w.frame(200, vec![button(130.0, 1000.0, false)]);
+        w.run(PAGE, 800);
+        assert_eq!((w.y.secs[&Sec::Home].scroll.pos(CHIPS), w.y.chips().1), (0.0, 0));
+        // They scroll while the page waits, and stay where they are over a pick.
+        let at = chip(&w, 2).unwrap().center();
+        w.frame(16, vec![moved(at.x, at.y), button(at.x, at.y, true)]);
+        w.frame(16, vec![button(at.x, at.y, false)]);
+        assert_eq!((w.y.chips().1, w.y.load_of(&Sec::Home), w.y.zone), (2, Some(Load::Loading), Zone::Chips));
+        w.frame(16, vec![notch(-1.0)]);
+        w.run(PAGE, 800);
+        let pos = w.y.secs[&Sec::Home].scroll.pos(CHIPS);
+        assert!(pos > 0.0);
         w.y.poll();
         w.frame(16, vec![]);
-        assert_eq!(strip(&w), end);
-        let y0 = 80.0 + st::HEAD_H + st::CHIP_BAR_H / 2.0;
-        w.frame(16, vec![moved(700.0, y0), Event::MouseWheel { unit: MouseWheelUnit::Line, delta: Vec2::new(1.0, 0.0), phase: TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
-        assert!(strip(&w).1 < end.1, "the failed page");
-        // A click picks the chip under the pointer.
-        for _ in 0..20 {
-            w.frame(16, vec![]);
+        assert_eq!((ids(&w.y, &Sec::Home)[0].as_str(), w.y.secs[&Sec::Home].scroll.pos(CHIPS)), ("vid-230", pos));
+        // The other pages keep their list and have no chip.
+        w.y.pick_nav(1);
+        w.y.poll();
+        w.frame(16, vec![]);
+        assert_eq!(w.y.thumb(0).left(), st::NAV_W + st::PAD);
+        assert!(!w.texts().iter().any(|(t, ..)| t == "料理") && w.texts().iter().any(|(t, ..)| t == "訂閱的最新影片"));
+    }
+
+    /// REQ-YT-181 (4), (4b): from the first column to the selected chip, which comes into view.
+    #[test]
+    fn the_selected_chip_comes_into_view() {
+        let mut w = style(40);
+        let shown = |w: &Win, i: usize| w.ctx.read_response(egui::Id::unique(("yt-chip", i))).map_or(0.0, |r| r.interact_rect.height());
+        // No click: the chips stay at the top.
+        w.y.secs.get_mut(&Sec::Home).unwrap().chip = 20;
+        w.frame(16, vec![]);
+        assert!(shown(&w, 20) < home::CHIP_H);
+        w.y.zone = Zone::Grid;
+        w.y.key(Key::Left);
+        assert_eq!((w.y.zone, w.y.secs[&Sec::Home].chip_focus), (Zone::Chips, 20));
+        w.run(PAGE, 400);
+        assert_eq!(shown(&w, 20), home::CHIP_H);
+        // To the first card, also from further down.
+        w.y.secs.get_mut(&Sec::Home).unwrap().focus = 9;
+        w.y.key(Key::Right);
+        assert_eq!((w.y.zone, w.y.focus_of(&Sec::Home)), (Zone::Grid, 0));
+    }
+
+    /// REQ-YT-182 (1), (2), (3): after the wheel, a fling and the arrow keys the page stops between
+    /// two rows, 150 ms after it stopped and in 200 ms.
+    #[test]
+    fn the_home_stops_between_two_rows() {
+        for n in [1, 2, 5] {
+            let mut w = style(40);
+            w.notches(n);
+            let at = w.until_still();
+            assert!(at > 0.0);
+            assert!(w.run(PAGE, 128).iter().all(|p| *p == at), "{n}: it waits");
+            let v = w.run(PAGE, 224);
+            let near = (at / 227.0).round() * 227.0;
+            assert!(rising(&v) || rising(&v.iter().rev().copied().collect::<Vec<_>>()), "{n}: {v:?}");
+            assert_eq!(w.at(PAGE).0, near, "{n}: from {at}");
+            w.assert_between_rows();
         }
-        let at = strip(&w);
-        w.frame(16, vec![button(700.0, y0, true)]);
-        w.frame(16, vec![button(700.0, y0, false)]);
-        assert!(w.y.chips().1 != 19 && w.y.zone == Zone::Chips);
-        assert_eq!(strip(&w), at, "a click does not move the bar");
+        let mut w = style(40);
+        w.drag(1000.0, 900.0, -20.0, 10);
+        w.frame(1, vec![button(1000.0, 700.0, false)]);
+        assert!(w.until_still() > 200.0);
+        w.run(PAGE, 352);
+        w.assert_between_rows();
+        // The keys go straight to such a place, with the focused card in view.
+        let mut w = style(40);
+        w.y.zone = Zone::Grid;
+        for row in 1..12 {
+            w.frame(16, vec![key(egui::Key::ArrowDown)]);
+            w.run(PAGE, 320);
+            w.assert_between_rows();
+            let r = w.y.thumb(row * 2);
+            assert!(r.top() >= 80.0 && r.bottom() <= 1080.0, "{row}: {r}");
+        }
+        assert!(w.at(PAGE).0 > 0.0);
+        w.run(PAGE, 400);
+        w.assert_between_rows();
+        w.frame(16, vec![key(egui::Key::PageUp)]);
+        w.run(PAGE, 1504);
+        w.assert_between_rows();
+        let r = w.y.thumb(w.y.focus_of(&Sec::Home));
+        assert!(r.top() >= 80.0 && r.bottom() <= 1080.0, "{r}");
+    }
+
+    /// REQ-YT-182 (4): at the end the last row is whole, and it stays there.
+    #[test]
+    fn the_end_of_the_home_shows_the_last_row() {
+        let mut w = style(40);
+        w.notches(60);
+        w.until_still();
+        let at = w.at(PAGE);
+        w.run(PAGE, 800);
+        assert_eq!(w.at(PAGE), at);
+        assert_eq!(w.y.thumb(39).bottom(), 1080.0 - END_H, "over 沒有更多影片");
+        // While there is more: `End` puts the last loaded row at the lower edge.
+        w.y.secs.get_mut(&Sec::Home).unwrap().more = true;
+        w.frame(16, vec![key(egui::Key::Home)]);
+        w.run(PAGE, 2000);
+        w.frame(16, vec![key(egui::Key::End)]);
+        w.run(PAGE, 2000);
+        assert_eq!(w.y.thumb(39).bottom(), 1080.0);
+    }
+
+    /// REQ-YT-182 (5), (6), (c): nothing moves under the hand; a notch on the way to a row stops it
+    /// where it is and counts from there.
+    #[test]
+    fn the_hand_and_the_wheel_win_over_the_rows() {
+        let mut w = style(40);
+        w.drag(1000.0, 900.0, -10.0, 30);
+        assert_eq!(w.at(PAGE), (300.0, 300.0));
+        assert!(w.run(PAGE, 800).iter().all(|p| *p == 300.0), "held");
+        w.frame(16, vec![button(1000.0, 600.0, false)]);
+        w.run(PAGE, 352);
+        assert_eq!(w.at(PAGE).0, 227.0);
+        // The fingers rest on the touchpad (less than its 100 ms without an event).
+        w.frame(16, vec![wheel(MouseWheelUnit::Point, TouchPhase::Start, 0.0)]);
+        for _ in 0..30 {
+            w.frame(16, vec![wheel(MouseWheelUnit::Point, TouchPhase::Move, -2.0)]);
+        }
+        assert_eq!(w.at(PAGE), (287.0, 287.0));
+        w.frame(200, vec![]);
+        w.run(PAGE, 800);
+        w.assert_between_rows();
+
+        let mut w = style(40);
+        w.notches(1);
+        w.until_still();
+        w.run(PAGE, 240);
+        let (at, to) = w.at(PAGE);
+        assert!(at > 120.0 && at < to, "on the way: {at} {to}");
+        w.frame(1, vec![notch(1.0)]);
+        let (now, to) = w.at(PAGE);
+        assert!((now - at).abs() < 12.0 && (to - (now - 120.0)).abs() < 12.0, "{at}: {now} {to}");
+        w.until_still();
+        w.run(PAGE, 352);
+        w.assert_between_rows();
+        // A press on the way stops it as well.
+        let mut w = style(40);
+        w.notches(1);
+        w.until_still();
+        w.run(PAGE, 240);
+        w.frame(1, vec![button(1000.0, 600.0, true)]);
+        assert!(w.at(PAGE).0 == w.at(PAGE).1 && w.at(PAGE).0 < 227.0);
+    }
+
+    /// REQ-YT-182 (7): as near up as down goes up; the ends of the page are places to rest too.
+    #[test]
+    fn a_tie_goes_up() {
+        let mut s: Scroll<1> = Scroll::new(["page"]);
+        let now = Instant::now();
+        assert_eq!(s.rest(113.5), 113.5, "a page without rows");
+        s.set_rows(227.0, 900.0, now);
+        s.place(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 1000.0)), 2000.0, now);
+        for (x, to) in [(113.5, 0.0), (113.0, 0.0), (114.0, 227.0), (340.5, 227.0), (960.0, 1000.0), (1000.0, 1000.0), (900.0, 900.0)] {
+            assert_eq!(s.rest(x), to, "{x}");
+        }
+        // Another row height: the same row stays at the top.
+        s.key_to(0, 454.0, now);
+        let later = now + Duration::from_secs(1);
+        s.set_rows(200.0, 900.0, later);
+        s.place(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 1000.0)), 2000.0, later);
+        assert!((s.pos(0) - 400.0).abs() < 0.1, "{}", s.pos(0));
+    }
+
+    /// REQ-YT-183 (1), (2), (4), (5): the circle is between the picture and the title; a card without
+    /// the field has none and its text starts there; a next page has them too.
+    #[test]
+    fn channel_pictures_of_the_home_cards() {
+        let mut w = style(12);
+        {
+            let cards = &mut w.y.secs.get_mut(&Sec::Home).unwrap().cards;
+            (cards[0].title, cards[1].title, cards[1].avatar) = ("有頭像".into(), "沒有頭像".into(), None);
+        }
+        w.frame(16, vec![]);
+        let (a, b) = (w.y.thumb(0), w.y.thumb(1));
+        let (c, r) = *w.circles().iter().find(|(c, _)| c.y < 200.0).unwrap();
+        assert_eq!((r, c.x - r), (18.0, a.right() + 22.0));
+        assert!(c.x + r < w.text("有頭像").x);
+        assert_eq!(w.text("沒有頭像").x - b.right(), c.x - r - a.right(), "no empty place");
+        assert!(!w.circles().iter().any(|(c, _)| c.x > b.right() && c.y < 200.0));
+        // The next page.
+        let (mut y, _) = yt(None);
+        assert!(y.cards_of(&Sec::Home)[11].avatar.is_none());
+        y.request(Sec::Home, true);
+        y.poll();
+        assert!(y.cards_of(&Sec::Home)[12..].iter().all(|c| c.avatar.is_some()));
+        // Only on the home.
+        y.pick_nav(1);
+        y.poll();
+        y.secs.get_mut(&Sec::Subs).unwrap().cards[0].avatar = Some("x".into());
+        assert!(Win::new(y).circles().is_empty());
+    }
+
+    /// REQ-YT-183 (3), (4) with the picture loader of the window: the only requests are the pictures
+    /// of the answer, with no cookie; a 404 is asked for once and leaves the grey circle.
+    #[test]
+    fn channel_pictures_come_from_the_answer_only() {
+        use crate::poster::{Config, Key as PicKey, Posters, State};
+        use std::hash::{Hash, Hasher};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { return };
+                let (mut head, mut buf) = (Vec::new(), [0u8; 2048]);
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&head).to_lowercase());
+                let _ = c.write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let (mut y, spy) = yt(None);
+        let s = y.secs.get_mut(&Sec::Home).unwrap();
+        s.cards.truncate(2);
+        s.next = None;
+        for (i, c) in s.cards.iter_mut().enumerate() {
+            (c.thumbnail, c.avatar) = (format!("{base}/thumb{i}"), Some(format!("{base}/avatar{i}")));
+        }
+        let dir = tmp("avatars");
+        let posters = Posters::new(Config { cache_dir: dir.clone(), allow_http: true, retry_delay: Duration::from_millis(1), ..Config::default() });
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+        let frame = |y: &mut Yt| {
+            let mut failed = 0;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                y.draw(ui, screen, Instant::now(), &mut |_, id, url| {
+                    let mut h = std::hash::DefaultHasher::new();
+                    id.hash(&mut h);
+                    failed += u32::from(matches!(posters.get(PicKey { video_id: h.finish(), width: 0, height: 0 }, url), State::Failed));
+                    None
+                })
+            });
+            out.textures_delta.clear();
+            let circles = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == 18.0 && c.fill == st::THUMB_BG)).count();
+            (failed, circles, y.thumb(0), y.thumb(1))
+        };
+        let first = frame(&mut y);
+        assert_eq!(first.1, 2, "the circle before the picture");
+        let t0 = Instant::now();
+        let mut last = first;
+        while last.0 < 4 && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+            last = frame(&mut y);
+        }
+        assert_eq!(last, (4, 2, first.2, first.3), "the same layout after the 404");
+        frame(&mut y);
+        let seen = seen.lock().unwrap();
+        let mut paths: Vec<&str> = seen.iter().filter_map(|h| h.lines().next()?.split(' ').nth(1)).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["/avatar0", "/avatar1", "/thumb0", "/thumb1"]);
+        assert!(seen.iter().all(|h| h.starts_with("get ") && !h.contains("cookie:")), "{seen:?}");
+        assert_eq!(spy.calls(), ["home"], "no request to the service for them");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A channel with 2 tabs. Every playlists page but the one at `list_at` has no playlist, as one

@@ -70,6 +70,8 @@ pub struct Card {
     /// The watched share of the progress bar, 0..=100 (`startPercent`, or
     /// `percentDurationWatched` of a `videoRenderer`). None: no bar (REQ-YT-161).
     pub progress_pct: Option<u8>,
+    /// The picture of the channel (REQ-YT-183). None: the answer has none.
+    pub avatar: Option<String>,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -923,6 +925,19 @@ fn lockup_channel(r: &Value) -> Option<String> {
     })
 }
 
+/// The drawn size of the channel picture of a card (REQ-YT-183).
+pub const CARD_AVATAR: u64 = 36;
+
+/// The channel picture of a video lockup: of its sources the one with the width nearest to
+/// `CARD_AVATAR` (qa `docs/qa/Y-HOME-AVATAR-OBS.md`: there is one, 68 wide).
+fn lockup_avatar(r: &Value) -> Option<String> {
+    let list = r.pointer("/metadata/lockupMetadataViewModel/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")?.as_array()?;
+    list.iter()
+        .filter_map(|t| Some((t.get("width").and_then(Value::as_u64).unwrap_or(0), t.get("url")?.as_str().filter(|u| !u.is_empty())?)))
+        .min_by_key(|(w, _)| w.abs_diff(CARD_AVATAR))
+        .map(|(_, u)| u.to_string())
+}
+
 #[derive(Default)]
 struct Skipped {
     live: u32,
@@ -988,7 +1003,7 @@ fn card(r: &Value) -> Res<Card> {
     let resume_secs = r.pointer("/navigationEndpoint/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
     // `isWatched` without a percent gives no bar (REQ-YT-161), so it is not read.
     let progress_pct = percent(r.get("thumbnailOverlays"), &["/thumbnailOverlayResumePlaybackRenderer/percentDurationWatched"]);
-    Ok(Card { video_id, title, channel, channel_id: card_channel(r), length_secs, thumbnail, views, published, resume_secs, progress_pct })
+    Ok(Card { video_id, title, channel, channel_id: card_channel(r), length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: None })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -1087,7 +1102,7 @@ fn card_of_lockup(r: &Value, on_channel: bool) -> Res<Card> {
         r.pointer("/contentImage/thumbnailViewModel/overlays"),
         &["/thumbnailBottomOverlayViewModel/progressBar/thumbnailOverlayProgressBarViewModel/startPercent", "/thumbnailOverlayProgressBarViewModel/startPercent"],
     );
-    Ok(Card { video_id, title, channel, channel_id, length_secs, thumbnail, views, published, resume_secs, progress_pct })
+    Ok(Card { video_id, title, channel, channel_id, length_secs, thumbnail, views, published, resume_secs, progress_pct, avatar: lockup_avatar(r) })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -1867,7 +1882,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), channel_id: None, length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), channel_id: None, length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None, avatar: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -2459,6 +2474,34 @@ mod tests {
         assert_eq!((c.resume_secs, c.progress_pct), (None, None));
     }
 
+    /// REQ-YT-183 (a), (c), (f): the channel picture of a card, on the first page and on a next
+    /// page; none without the field.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_the_channel_picture() {
+        const SOURCES: &str = "/richItemRenderer/content/lockupViewModel/metadata/lockupMetadataViewModel";
+        let with = |id: &str, sources: Value| {
+            let mut v = lockup(id, "LOCKUP_CONTENT_TYPE_VIDEO", "10:29");
+            v.pointer_mut(SOURCES).unwrap()["image"] = json!({"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": sources}}}}});
+            v
+        };
+        let items = vec![
+            with("one", json!([{"url": "https://img.test/a68.jpg", "width": 68, "height": 68}])),
+            with("many", json!([{"url": "https://img.test/a176.jpg", "width": 176}, {"url": "https://img.test/a48.jpg", "width": 48}, {"url": "https://img.test/a88.jpg", "width": 88}])),
+            with("empty", json!([])),
+            with("no-url", json!([{"width": 68}])),
+            lockup("none", "LOCKUP_CONTENT_TYPE_VIDEO", "10:29"),
+        ];
+        let want = [Some("https://img.test/a68.jpg"), Some("https://img.test/a48.jpg"), None, None, None];
+        let first = json!({"contents": {"richGridRenderer": {"contents": items}}});
+        let next = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": items}}]});
+        for body in [first, next] {
+            let (p, log) = shape(&body, Kind::Browse, false);
+            assert_eq!(p.cards.iter().map(|c| c.avatar.as_deref()).collect::<Vec<_>>(), want);
+            assert!(!log.contains("img.test"), "{log}");
+        }
+    }
+
     /// REQ-YT-161: the bar inside the bottom overlay, next to the length badge.
     #[cfg(unix)]
     #[test]
@@ -2515,7 +2558,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), channel_id: None, length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), channel_id: None, length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None, avatar: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));

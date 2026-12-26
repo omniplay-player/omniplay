@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-mockup="Y-HOME-STYLE-MOCK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Y-HOME-STYLE-MOCK YouTube 首頁示意稿（5 版）</title>
+<style>
+/* 灰階都取自 src/theme.rs 的 theme::youtube 與 theme::home。g190 取自 NAV_TEXT。 */
+:root{--bg:rgb(18,18,18);--nav:rgb(20,20,20);--sel:rgb(56,56,56);--hov:rgb(36,36,36);--chip:rgb(44,44,44);--chiph:rgb(62,62,62);
+--on:rgb(235,235,235);--onT:rgb(15,15,15);--dim:rgb(160,160,160);--soft:rgb(190,190,190);--card:rgb(24,24,24);--track:rgb(90,90,90);--done:rgb(225,225,225)}
+*{box-sizing:border-box}
+html{scroll-padding-top:120px}
+body{margin:0;background:rgb(32,32,32);color:#fff;font:16px/1.65 "Noto Sans CJK TC","Noto Sans TC",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #fff;outline-offset:3px}
+
+/* 說明頁 */
+.bar{position:sticky;top:0;z-index:50;background:rgb(32,32,32);padding:10px 24px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;border-bottom:1px solid rgb(62,62,62)}
+.bar h1{font-size:18px;margin:0;font-weight:700}
+.tabs,.seg{display:flex;flex-wrap:wrap;gap:4px}
+.tabs button,.seg button{padding:5px 14px;border-radius:8px;color:var(--soft)}
+.tabs button:hover,.seg button:hover{background:var(--sel);color:#fff}
+.tabs [aria-pressed=true],.seg [aria-pressed=true]{background:var(--on);color:var(--onT);font-weight:700}
+.bar a{color:#fff;margin-left:auto}
+.wrap{padding:16px 24px 0}
+.about{display:grid;grid-template-columns:minmax(220px,auto) 1fr;gap:4px 28px;align-items:baseline;margin:0 auto 12px}
+.about h2{font-size:24px;margin:0;line-height:1.4}
+.about p{margin:0;color:rgb(215,215,215);max-width:96ch}
+.frame{position:relative;overflow:hidden;margin:0 auto;background:var(--bg);box-shadow:0 0 0 1px rgb(80,80,80)}
+.small{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:28px auto 0}
+.small h3{font-size:16px;margin:0 0 2px}
+.small p{margin:0 0 8px;color:var(--soft);font-size:14px;min-height:3.3em}
+.small .frame{width:100%}
+.facts{margin:40px auto 0;max-width:1200px}
+.facts h2,.decide h2{font-size:22px;margin:0 0 8px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;min-width:820px}
+th,td{text-align:left;padding:9px 14px 9px 0;border-bottom:1px solid rgb(62,62,62);vertical-align:top}
+th{font-weight:500;color:var(--soft)}
+td:first-child{font-weight:700;white-space:nowrap}
+.facts p{color:var(--soft);max-width:80ch}
+@media(max-width:1000px){.small,.about{grid-template-columns:1fr}.small p{min-height:0}}
+
+/* omniplay 視窗，固定 1920×1080，再縮放 */
+.app{width:1920px;height:1080px;position:absolute;left:0;top:0;transform-origin:0 0;background:var(--bg);color:#fff;line-height:1.35;overflow:hidden;user-select:none}
+.top{position:absolute;inset:0 0 auto;height:80px;background:#000;display:flex;align-items:center;gap:6px;padding:0 60px;font-size:18px;z-index:6}
+.top b{font-size:24px;margin-right:26px}
+.top span{padding:0 18px;height:44px;line-height:44px;border-radius:24px;color:rgb(179,179,179)}
+.top .on{background:rgb(51,51,51);color:#fff}
+.top .r{margin-left:auto}
+.body{position:absolute;inset:80px 0 0 0}
+.nav{position:absolute;left:0;top:0;bottom:0;width:220px;background:var(--nav);padding:12px;font-size:17px;color:var(--soft)}
+.nav div.i{height:48px;line-height:48px;padding:0 18px;border-radius:10px}
+.nav .i.on{background:var(--sel);color:#fff}
+.main{position:absolute;left:220px;right:0;top:0;bottom:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--track) transparent}
+.still .main,.still .list,.still .cats{overflow:hidden}
+.head{font-size:26px;font-weight:700}
+
+.chips{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none}
+.chips button,.cats button{flex:none;height:36px;line-height:36px;padding:0 14px;border-radius:10px;background:var(--chip);font-size:15px;white-space:nowrap}
+.chips button:hover{background:var(--chiph)}
+.chips .on,.chips .on:hover{background:var(--on);color:var(--onT)}
+
+/* 卡片 */
+.c{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;width:100%;min-width:0}
+.pic{display:block;position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:rgb(38,38,38)}
+.pic svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.len{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);border-radius:4px;padding:1px 6px;font-size:13px;font-variant-numeric:tabular-nums}
+.pg{position:absolute;left:0;right:0;bottom:0;height:var(--ph,4px);background:rgba(0,0,0,.55)}
+.pg i{display:block;height:100%;background:var(--done)}
+.has .len{bottom:calc(8px + var(--ph,4px))}
+.c:hover .pic{box-shadow:0 0 0 2px var(--dim)}
+.c:focus-visible{outline:none}.c:focus-visible .pic{box-shadow:0 0 0 3px #fff}
+.tx{display:flex;gap:12px;min-width:0}
+.tx>span:last-child{min-width:0;flex:1;display:block}
+.av{display:none;flex:none;width:36px;height:36px;border-radius:50%;margin-top:2px;text-align:center;line-height:36px;font-size:15px;font-weight:700;color:#fff}
+.avatars .av{display:block}
+.t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.m{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 現在 v0.24.0 */
+.v0 .head{position:sticky;top:0;height:64px;line-height:64px;padding:0 32px;background:var(--bg);z-index:3;font-weight:400}
+.v0 .chips{position:sticky;top:64px;z-index:3;height:60px;padding:8px 32px 16px;background:var(--bg)}
+.v0 .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:24px 20px;padding:0 32px 32px}
+.v0 .c{height:275px}.v0 .pic{--ph:3px}
+.v0 .tx{padding-top:10px}.v0 .t{font-size:16px;line-height:21px;margin-bottom:3px}.v0 .m{font-size:14px;line-height:19px;color:var(--dim)}
+
+/* 1 寬鬆四欄：標題捲走，標籤列留下，下緣淡出 */
+.v1 .head{padding:28px 48px 8px}
+.v1 .chips{padding:12px 48px;height:60px}
+.v1 .stick{position:sticky;top:0;z-index:3;background:var(--bg)}
+.v1 .stick::after{content:"";position:absolute;left:0;right:0;top:100%;height:36px;background:linear-gradient(var(--bg),transparent);opacity:0;pointer-events:none}
+.v1 .moved .stick::after{opacity:1}
+.v1 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:48px 32px;padding:16px 48px 64px}
+.v1 .pic{border-radius:14px}
+.v1 .tx{padding-top:14px}.v1 .t{font-size:18px;line-height:26px;font-weight:700;margin-bottom:6px}.v1 .m{font-size:15px;line-height:23px;color:var(--soft)}
+
+/* 2 大圖開場：沒有左邊導覽，標籤列有底色與線 */
+.v2 .main{left:0}
+.v2 .hero{position:relative;height:560px}
+.v2 .hero .pic{position:absolute;right:0;top:0;width:996px;height:560px;border-radius:0;aspect-ratio:auto}
+.v2 .hero .pic::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,var(--bg),transparent 42%),linear-gradient(0deg,var(--bg),transparent 24%)}
+.v2 .hero .len,.v2 .hero .pg{display:none}
+.v2 .sub{position:absolute;left:60px;top:22px;display:flex;gap:34px;font-size:18px;color:var(--soft);z-index:1}
+.v2 .sub .on{color:#fff;font-weight:700;border-bottom:3px solid #fff}
+.v2 .lead{position:absolute;left:60px;top:128px;width:850px;z-index:1}
+.v2 .lead .t{font-size:42px;line-height:56px;font-weight:700;margin-bottom:16px;-webkit-line-clamp:2}
+.v2 .lead .m{font-size:19px;line-height:30px;color:rgb(215,215,215)}
+.v2 .lead .bar2{height:4px;width:420px;background:var(--track);margin:24px 0 8px}.v2 .bar2 i{display:block;height:100%;background:var(--done)}
+.go{display:inline-block;margin-top:20px;height:52px;line-height:52px;padding:0 34px;border-radius:26px;background:#fff;color:#000;font-size:19px;font-weight:700}
+.v2 .stick{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid transparent}
+.v2 .chips{padding:14px 60px;height:64px}
+.v2 .moved .stick{background:rgb(30,30,30);border-color:var(--track)}
+.v2 .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:40px 16px;padding:20px 60px 64px}
+.v2 .pic{border-radius:12px}
+.v2 .tx{padding-top:12px}.v2 .t{font-size:17px;line-height:24px;font-weight:700;-webkit-line-clamp:1;margin-bottom:4px}.v2 .m{font-size:15px;line-height:22px;color:var(--soft)}
+
+/* 3 左圖右文：標籤改成左邊的直排分類 */
+.v3 .nav{width:260px;display:flex;flex-direction:column}
+.v3 .cats{flex:1;overflow-y:auto;scrollbar-width:none;border-top:1px solid var(--sel);margin-top:12px;padding-top:12px}
+.v3 .cats button{display:block;width:100%;height:44px;line-height:44px;background:none;padding:0 18px;font-size:16px;color:var(--soft)}
+.v3 .cats button:hover{background:var(--hov)}
+.v3 .cats .on,.v3 .cats .on:hover{background:var(--on);color:var(--onT)}
+.v3 .main{left:260px}
+.v3 .grid{display:grid;grid-template-columns:1fr 1fr;gap:36px 48px;padding:36px 48px 64px}
+.v3 .main{scroll-snap-type:y mandatory;scroll-padding-top:36px}.v3 .grid .c{scroll-snap-align:start}
+.v3 .c{flex-direction:row;gap:22px}
+.v3 .c .pic{flex:none;width:340px;align-self:flex-start}
+.v3 .tx{flex:1;flex-direction:row-reverse;justify-content:flex-end;padding-top:2px}
+.v3 .tx .av{order:1}
+.v3 .t{font-size:20px;line-height:30px;font-weight:700;-webkit-line-clamp:3;margin-bottom:10px}.v3 .m{font-size:16px;line-height:26px;color:var(--soft)}
+
+/* 4 劇院：左邊大圖，右邊清單 */
+.v4 .nav{width:112px;padding:12px 8px;font-size:15px}.v4 .nav div.i{padding:0;text-align:center}
+.v4 .main{left:112px;overflow:hidden}
+.v4 .big{position:absolute;left:40px;top:32px;width:1120px}
+.v4 .big .c .pic{--ph:6px;border-radius:14px}
+.v4 .big .len{font-size:18px;padding:3px 10px}
+.v4 .big .tx{padding-top:22px}.v4 .big .av{width:52px;height:52px;line-height:52px;font-size:20px}
+.v4 .big .t{font-size:32px;line-height:44px;font-weight:700;margin-bottom:8px}.v4 .big .m{font-size:18px;line-height:30px;color:rgb(215,215,215)}
+.v4 .side{position:absolute;left:1200px;right:0;top:0;bottom:0;display:flex;flex-direction:column}
+.v4 .stick{flex:none;border-bottom:1px solid var(--track)}
+.v4 .chips{padding:14px 40px 14px 12px;height:64px}
+.v4 .list{flex:1;overflow-y:auto;padding:16px 28px 40px 0;scrollbar-width:thin;scrollbar-color:var(--track) transparent}
+.v4 .list .c{flex-direction:row;gap:16px;padding:12px;border-radius:14px}
+.v4 .list .c.cur{background:var(--sel)}
+.v4 .list .tx{flex:1}
+.v4 .list .pic{flex:none;width:224px;align-self:flex-start}
+.v4 .list .av{display:none}
+.v4 .list .t{font-size:16px;line-height:23px;font-weight:700;margin-bottom:6px}.v4 .list .m{font-size:14px;line-height:22px;color:var(--soft)}
+
+/* 5 大小混排：標籤列是浮在內容上的 1 條 */
+.v5 .grid{padding:92px 56px 64px;display:grid;gap:56px}
+.v5 .set{display:grid;grid-template-columns:repeat(4,1fr);gap:32px 28px}
+.v5 .set .c:first-child{grid-column:span 2;grid-row:span 2}
+.v5 .set:nth-child(even) .c:first-child{grid-column:3/span 2;grid-row:1/span 2}
+.v5 .pic{border-radius:12px}
+.v5 .tx{padding-top:12px}.v5 .t{font-size:17px;line-height:24px;font-weight:700;margin-bottom:4px}.v5 .m{font-size:15px;line-height:22px;color:var(--soft)}
+.v5 .set .c:first-child .t{font-size:26px;line-height:37px;margin-bottom:6px}.v5 .set .c:first-child .m{font-size:17px;line-height:27px}
+.v5 .set .c:first-child .pic{--ph:6px;border-radius:16px}
+.v5 .set .c:not(:first-child) .m.s{display:none}
+.v5 .stick{position:absolute;left:276px;right:71px;top:16px;z-index:3;border-radius:18px}
+.v5 .stick::before{content:"";position:absolute;inset:-16px -71px -40px -56px;background:linear-gradient(var(--bg) 55%,transparent);opacity:0;pointer-events:none}
+.v5 .moved+.stick::before{opacity:1}
+.v5 .moved+.stick .chips{box-shadow:0 0 0 1px var(--track),0 10px 28px rgba(0,0,0,.75)}
+.v5 .chips{position:relative;padding:10px;height:56px;background:rgb(30,30,30);border-radius:18px;box-shadow:0 0 0 1px var(--sel)}
+
+/* 展開卡：尺寸照 docs/design/Y-OVERLAY-PLAY.md */
+.ov{position:absolute;z-index:5;background:var(--card);border-radius:0 0 12px 12px;box-shadow:0 12px 48px rgba(0,0,0,.75);display:flex;flex-direction:column}
+.ov .pic{border-radius:0;flex:1;aspect-ratio:auto;min-height:0}
+.ov .ctl{position:absolute;left:0;right:0;bottom:0;height:114px;padding:24px 20px 0;background:linear-gradient(transparent,rgba(0,0,0,.8));font-size:16px}
+.ov .ctl .line{height:4px;background:rgba(255,255,255,.35)}.ov .line i{display:block;height:100%;background:#fff}
+.ov .ctl .row{display:flex;gap:30px;align-items:center;height:70px}
+.ov .ctl .row :nth-child(3){margin-left:auto}
+.ov .info{flex:none;height:145px;padding:16px;font-size:15px;line-height:21px;color:rgb(188,188,188)}
+.ov .btns{display:flex;gap:8px;margin-bottom:12px}
+.ov .btns button{width:38px;height:38px;border-radius:50%;border:2px solid rgb(140,140,140);background:rgba(42,42,42,.6);display:grid;place-items:center}
+.ov .btns button:hover{border-color:#fff}
+.ov .btns button:nth-child(2){margin-left:auto}
+.ov svg.ic{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2}
+.app .ov .info .t{-webkit-line-clamp:1;font-size:15px;line-height:21px;margin:0;color:#fff;font-weight:700}
+.ov .pos{display:flex;gap:16px;align-items:center}.ov .pos .line{flex:1;height:4px;background:rgb(128,128,128)}
+.ov.max{border-radius:0;box-shadow:none}.ov.max .info{height:0;padding:0}.ov.max .btns{position:absolute;right:20px;top:20px}.ov.max .btns button:first-child,.ov.max .info>:not(.btns){display:none}
+@media(prefers-reduced-motion:no-preference){.ov.grow{animation:grow .2s ease-out}@keyframes grow{from{transform:translate(var(--dx),var(--dy)) scale(var(--sc));opacity:.6}}}
+
+/* 表單 */
+.decide{max-width:1200px;margin:48px auto 80px;padding:0;background:none;border:0;color:#fff;font:inherit}
+.decide fieldset{border:0;border-top:1px solid rgb(80,80,80);margin:0;padding:16px 0;display:block}
+.decide legend{font-weight:700;font-size:18px;float:left;width:100%;margin-bottom:8px;padding:0}
+.decide .opts{clear:both;display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:4px 20px}
+.decide label{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:8px;min-height:44px;cursor:pointer}
+.decide label:hover{background:rgb(44,44,44)}.decide label:has(:checked){background:var(--sel)}
+.decide input{accent-color:#fff;width:18px;height:18px;flex:none}
+.decide textarea:not([hidden]){clear:both;display:block;width:100%;background:var(--bg);color:#fff;border:1px solid var(--track);border-radius:8px;padding:10px;font:inherit}
+.decide textarea[hidden],.decide [hidden]{display:none}
+.decide .dz-b{margin-top:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.decide .dz-b button{background:#fff;color:#000;font-weight:700;border-radius:24px;padding:0 32px;min-height:48px}
+.decide .dz-ok{color:#fff}.decide .dz-err{color:#fff;text-decoration:underline}
+.decide .dz-fb{background:var(--bg);color:#fff;padding:12px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>YouTube 首頁示意稿</h1>
+  <div class="tabs" id="tabs" role="group" aria-label="版本"></div>
+  <div class="seg" id="seg" role="group" aria-label="大圖顯示的狀態">
+    <button data-s="top">頂端</button><button data-s="mid">捲動中</button><button data-s="open">展開卡</button>
+  </div>
+  <div class="seg"><button id="avb" aria-pressed="false">頭像（待確認）</button></div>
+  <a href="#form">到確認表單</a>
+</div>
+
+<div class="wrap">
+  <div class="about"><h2 id="name"></h2><p id="trade"></p></div>
+  <div class="frame" id="big"></div>
+  <div class="small">
+    <div><h3>捲動時的交界</h3><p id="edge"></p><div class="frame" id="s1"></div></div>
+    <div><h3>展開卡</h3><p id="open"></p><div class="frame" id="s2"></div></div>
+    <div><h3>有頻道頭像時（待確認）</h3><p>首頁回應可能有頭像欄位，還沒有實測。沒有這個欄位時，照大圖的樣子不畫，也不另送請求。</p><div class="frame" id="s3"></div></div>
+  </div>
+
+  <section class="facts">
+    <h2>5 版比較</h2>
+    <div class="scroll"><table><thead><tr><th>版本</th><th>頂端完整看到的影片</th><th>縮圖寬</th><th>左右間距</th><th>標題字級</th><th>標籤列</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <p>視窗大小是 1920×1080。大圖可以捲動，也可以點卡片與標籤。縮圖是色塊，標題與頻道是虛構的。進度條在縮圖下緣，長度是看過的百分比。</p>
+  </section>
+
+  <form class="decide" id="form" data-mockup="Y-HOME-STYLE-MOCK">
+    <h2>請選 1 版</h2>
+    <fieldset data-decision="version" data-type="single" data-required="true"><legend>1. 版本</legend>
+      <div class="opts">
+        <label><input type="radio" name="version" value="V1"> 1 寬鬆四欄（建議）</label>
+        <label><input type="radio" name="version" value="V2"> 2 大圖開場</label>
+        <label><input type="radio" name="version" value="V3"> 3 左圖右文</label>
+        <label><input type="radio" name="version" value="V4"> 4 劇院</label>
+        <label><input type="radio" name="version" value="V5"> 5 大小混排</label>
+        <label><input type="radio" name="version" value="MIX"> 混用，下面分別選</label>
+      </div><textarea data-note="version" hidden></textarea></fieldset>
+    <div id="mix" hidden></div>
+    <fieldset data-decision="avatar" data-type="single" data-required="true"><legend>2. 回應有頭像欄位時</legend>
+      <div class="opts">
+        <label><input type="radio" name="avatar" value="yes" checked> 畫頭像（建議）</label>
+        <label><input type="radio" name="avatar" value="no"> 不畫頭像</label>
+      </div><textarea data-note="avatar" hidden></textarea></fieldset>
+    <fieldset data-decision="other" data-type="note"><legend>3. 備註（選填）</legend>
+      <textarea data-note="other" rows="3" aria-label="備註"></textarea></fieldset>
+    <div class="dz-b"><button type="submit">送出</button><span class="dz-s" role="status" aria-live="polite"></span></div>
+    <pre class="dz-fb" hidden></pre>
+  </form>
+</div>
+
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const W = 1920, H = 1080;
+
+const VERS = [
+ { n: '現在', name: '現在（v0.24.0）', trade: '5 欄卡片格，用來對照，不在選項裡。', edge: '縮圖在標籤列的下緣直接切掉。', open: '從點的卡片放大，蓋住約 3 欄。', chip: '固定在上方，沒有分隔' },
+ { n: '1 寬鬆四欄', name: '1 寬鬆四欄', trade: '最接近現在的操作，縮圖和字都變大。取捨：一次看到的影片比現在少。', edge: '標題捲走，只留標籤列。縮圖在標籤列下方淡出。', open: '蓋住約 3 欄。旁邊的卡片還看得到。', chip: '固定在上方，下緣淡出' },
+ { n: '2 大圖開場', name: '2 大圖開場', trade: '第 1 部推薦用大圖介紹，樣子接近 Netflix 頁。取捨：大圖占掉半個畫面，要捲動才看得到更多影片。', edge: '大圖捲走後，標籤列停在上方，換成較亮的底色加 1 條線。', open: '點大圖或卡片都從那個位置放大。首頁沒有左邊導覽，展開卡的位置更靠近點的卡片。', chip: '在大圖下面，捲動後固定，下緣 1 條線' },
+ { n: '3 左圖右文', name: '3 左圖右文', trade: '標題可以排 3 行，幾乎不會截斷，適合看字選片。取捨：縮圖占的面積小，畫面比較像清單。', edge: '標籤改成左邊的直排分類。捲動停在列與列之間，上緣不會切到半張縮圖或半行字。', open: '從左邊的縮圖放大。另一欄的標題還讀得到。', chip: '左邊直排，捲動停在整列' },
+ { n: '4 劇院', name: '4 劇院', trade: '左邊的大圖顯示目前指到的影片，適合用方向鍵慢慢挑。取捨：整體瀏覽最慢，而且縮圖放大後會比較糊。', edge: '標籤列只在右邊清單的上面，用 1 條線分開。左邊的大圖不捲動。', open: '點左邊的大圖時，幾乎在原地開始播放，右邊的清單還能點。', chip: '在右邊清單上面，下緣 1 條線' },
+ { n: '5 大小混排', name: '5 大小混排', trade: '每 5 部有 1 部放大，視線有停留的地方。取捨：放大只看順序，不代表更推薦，而且左右交錯讓掃視變慢。', edge: '標籤列是浮在內容上的 1 條，外圍有陰影。縮圖和字靠近它時先淡出。', open: '從大卡片放大時變化小，從小卡片放大時變化大。', chip: '浮在內容上，陰影加淡出' },
+];
+
+/* 虛構的資料：標題、頻道、秒數、觀看次數、上傳時間、進度 % */
+const D = [
+ ['清晨五點的港口：漁船回來以前，市場裡發生的事','海風日誌',1284,'觀看次數：8.4萬次','2 天前',34],
+ ['用一把手鋸做出不搖晃的椅子','木屑工作室',2215,'觀看次數：21萬次','3 週前',0],
+ ['環島第七天，逆風六十公里','單車慢慢騎',1862,'觀看次數：3.2萬次','5 天前',0],
+ ['三種麵粉做同一款吐司，差別比想像中大：從揉麵、發酵到出爐的完整比較','小島烘焙',967,'觀看次數：46萬次','1 個月前',78],
+ ['在陽台種番茄的一百天','頂樓菜園',743,'觀看次數：12萬次','4 個月前',0],
+ ['老相機修復：快門簾換新','暗房筆記',1530,'觀看次數：1.9萬次','6 天前',0],
+ ['雨天適合聽的鋼琴，一小時','Quiet Lab',3612,'觀看次數：98萬次','1 年前',52],
+ ['山屋過夜前要準備什麼','稜線以上',1105,'觀看次數：7.7萬次','2 週前',0],
+ ['為什麼橋墩要做成圓的','結構課',688,'觀看次數：33萬次','8 個月前',0],
+ ['夜市攤車的一天：備料、開火、收攤','巷口食堂',1476,'觀看次數：15萬次','3 天前',12],
+ ['From sketch to print: a poster in one afternoon','Paper & Ink',892,'觀看次數：5.1萬次','1 週前',0],
+ ['把舊牛仔褲改成工具袋','針線盒',1021,'觀看次數：2.4萬次','9 天前',0],
+ ['冬天的湖面為什麼會唱歌','聲音採集者',534,'觀看次數：64萬次','2 年前',0],
+ ['新手也能看懂的星空：先找到這三顆','暗空計畫',1190,'觀看次數：18萬次','5 個月前',90],
+ ['一鍋到底的番茄燉飯','小島烘焙',611,'觀看次數：9.3萬次','4 天前',0],
+ ['火車穿過隧道的十二個瞬間','軌道旁',825,'觀看次數：4.8萬次','3 週前',0],
+ ['手沖咖啡：水溫差五度，味道差多少','午後兩點',949,'觀看次數：27萬次','7 個月前',0],
+ ['在家練習的十五分鐘伸展','慢動作教室',905,'觀看次數：112萬次','1 年前',41],
+ ['燈塔管理員的最後一個月','海風日誌',2748,'觀看次數：39萬次','6 個月前',0],
+ ['木刻版畫入門：刀怎麼握','Paper & Ink',1327,'觀看次數：2.2萬次','2 週前',0],
+ ['我們走進一座停產的玻璃工廠','舊廠巡禮',1984,'觀看次數：13萬次','1 個月前',0],
+ ['溪邊紮營的選點方法','稜線以上',772,'觀看次數：6.6萬次','11 天前',23],
+ ['給貓做一座會轉的書架','木屑工作室',1643,'觀看次數：55萬次','3 個月前',0],
+ ['下班後的二十公里夜騎','單車慢慢騎',1398,'觀看次數：1.4萬次','1 天前',0],
+ ['隧道是怎麼挖通的','結構課',1156,'觀看次數：71萬次','10 個月前',0],
+];
+const CHIPS = ['全部','料理','單車','港口散步','手作木工','鋼琴','露營','天文','建築','攝影','縫紉','烘焙','鐵道','版畫','咖啡','園藝','伸展','聲音','玻璃','最近上傳'];
+/* 色塊縮圖：天空、遠景、近景 */
+const PAL = [['#2f4a5c','#c98f5a','#1d2a33'],['#a98a66','#6b4f38','#d9c4a0'],['#7fa3a8','#3f5e52','#d8d2bf'],['#c9b28f','#8c5f43','#efe3cc'],['#5f7d55','#a94f3d','#2b3d2c'],
+ ['#3a3a42','#8d8d96','#1c1c22'],['#28304a','#5a6488','#141a2c'],['#8fa4bf','#4c5a70','#e6e8ea'],['#6d8896','#b9b3a4','#33424b'],['#40314a','#d0a04c','#1f1826']];
+const art = i => { const p = PAL[(i * 7 + (i / 10 | 0)) % 10], k = i % 5, x = 20 + (i * 37) % 110;
+  const s = ['<circle cx="'+x+'" cy="38" r="15" fill="'+p[1]+'"/><path d="M0 62L50 50L104 60L160 46V90H0Z" fill="'+p[2]+'"/>',
+   '<rect x="'+(x/2)+'" y="26" width="52" height="64" fill="'+p[1]+'"/><rect y="70" width="160" height="20" fill="'+p[2]+'"/>',
+   '<path d="M0 90L'+x+' 24L160 90Z" fill="'+p[1]+'"/><path d="M0 90L40 58L96 90Z" fill="'+p[2]+'"/>',
+   '<circle cx="80" cy="50" r="30" fill="'+p[1]+'"/><circle cx="80" cy="50" r="17" fill="'+p[2]+'"/>',
+   '<path d="M0 30H160V52H0Z" fill="'+p[1]+'"/><path d="M0 64H160V90H0Z" fill="'+p[2]+'"/><rect x="'+x+'" y="14" width="12" height="62" fill="'+p[2]+'"/>'][k];
+  return '<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="160" height="90" fill="'+p[0]+'"/>'+s+'</svg>'; };
+const tm = s => { const h = s / 3600 | 0, m = (s / 60 | 0) % 60, z = String(s % 60).padStart(2, '0'); return h ? h + ':' + String(m).padStart(2, '0') + ':' + z : m + ':' + z; };
+const esc = s => s.replace(/&/g, '&amp;');
+const pic = i => { const d = D[i]; return '<span class="pic' + (d[5] ? ' has' : '') + '">' + art(i) + '<span class="len">' + tm(d[2]) + '</span>' + (d[5] ? '<span class="pg"><i style="width:' + d[5] + '%"></i></span>' : '') + '</span>'; };
+const text = i => { const d = D[i]; return '<span class="tx"><span class="av" style="background:' + PAL[(i * 3 + 1) % 10][0] + '">' + esc(d[1][0]) + '</span><span><span class="t">' + esc(d[0]) + '</span><span class="m">' + esc(d[1]) + '</span><span class="m s">' + d[3] + ' · ' + d[4] + '</span></span></span>'; };
+const card = i => '<button class="c" data-i="' + i + '">' + pic(i) + text(i) + '</button>';
+const bigOf = i => card(i) + '<button class="go" data-i="' + i + '">' + (D[i][5] ? '繼續播放' : '播放') + '</button>';
+const all = (a = 0) => D.map((_, i) => i).slice(a).map(card).join('');
+const chipB = CHIPS.map((c, i) => '<button data-chip class="' + (i ? '' : 'on') + '">' + c + '</button>').join('');
+const chips = '<div class="chips">' + chipB + '</div>', stick = '<div class="stick">' + chips + '</div>';
+const items = '<div class="i on">首頁</div><div class="i">訂閱</div><div class="i">播放清單</div>', nav = '<div class="nav">' + items + '</div>';
+const head = '<div class="head">推薦影片</div>';
+
+const BODY = [
+ () => nav + '<div class="main">' + head + chips + '<div class="grid">' + all() + '</div></div>',
+ () => nav + '<div class="main">' + head + stick + '<div class="grid">' + all() + '</div></div>',
+ () => { const d = D[0]; return '<div class="main"><div class="hero"><div class="sub"><span class="on">首頁</span><span>訂閱</span><span>播放清單</span></div>' + pic(0) +
+   '<div class="lead"><span class="t">' + d[0] + '</span><span class="m">' + d[1] + '</span><span class="m">' + d[3] + ' · ' + d[4] + '</span><div class="bar2"><i style="width:' + d[5] + '%"></i></div><span class="m">已看 ' + tm(d[2] * d[5] / 100 | 0) + '／' + tm(d[2]) + '</span><button class="go" data-i="0">繼續播放</button></div></div>' + stick + '<div class="grid">' + all(1) + '</div></div>'; },
+ () => '<div class="nav">' + items + '<div class="cats">' + chipB + '</div></div><div class="main"><div class="grid">' + all() + '</div></div>',
+ () => nav + '<div class="main"><div class="big">' + bigOf(0) + '</div><div class="side">' + stick + '<div class="list">' + all() + '</div></div></div>',
+ () => { let h = ''; for (let a = 0; a < D.length; a += 5) h += '<div class="set">' + D.slice(a, a + 5).map((_, k) => card(a + k)).join('') + '</div>'; return nav + '<div class="main"><div class="grid">' + h + '</div></div>' + stick; },
+];
+/* 「捲動中」的捲動量，與「展開卡」示範點的卡片（可見卡片的 data-i） */
+const MID = [150, 210, 690, 227, 170, 250], PICK = [7, 5, 2, 2, 0, 1];
+
+const IC = { down: '<path d="M3 6l6 6 6-6"/>', max: '<path d="M3 3h12v12H3z"/>', x: '<path d="M3 3l12 12M15 3L3 15"/>' };
+const ic = k => '<svg class="ic" viewBox="0 0 18 18" aria-hidden="true">' + IC[k] + '</svg>';
+
+const scroller = (app, v) => $(v === 4 ? '.list' : '.main', app);
+function build(el, v, avatars, still) {
+  const app = document.createElement('div');
+  app.className = 'app v' + v + (avatars ? ' avatars' : '') + (still ? ' still' : '');
+  app.innerHTML = '<div class="top"><b>OmniPlay</b><span>首頁</span><span>節目</span><span>電影</span><span>最新熱門</span><span>我的清單</span><span>按照語言瀏覽</span><span class="on">YouTube</span><span class="r">通知</span><span>搜尋</span><span>設定檔</span></div><div class="body">' + BODY[v]() + '</div>';
+  if (still) app.inert = true;
+  el.replaceChildren(app);
+  fit(el);
+  const sc = scroller(app, v), mark = () => sc.classList.toggle('moved', sc.scrollTop > 4 && (v !== 2 || sc.scrollTop >= 556));
+  sc.addEventListener('scroll', mark, { passive: true });
+  if (v === 4) $('.list .c', app).classList.add('cur');
+  return app;
+}
+function fit(el) { const a = el.firstElementChild; if (a) { const k = el.clientWidth / W; el.style.height = H * k + 'px'; a.style.transform = 'scale(' + k + ')'; } }
+function rectIn(app, el) { const a = app.getBoundingClientRect(), r = el.getBoundingClientRect(), k = a.width / W; return { x: (r.left - a.left) / k, y: (r.top - a.top) / k, w: r.width / k, h: r.height / k }; }
+
+function openCard(app, i, src, grow) {
+  $('.ov', app)?.remove();
+  const d = D[i], r = rectIn(app, src), w = 1152, h = 648 + 145, m = 24;
+  const x = Math.min(Math.max(r.x + r.w / 2 - w / 2, m), W - m - w), y = Math.min(Math.max(r.y + r.h / 2 - h / 2, 80 + m), H - m - h);
+  const pct = d[5] || 1, line = '<div class="line"><i style="width:' + pct + '%"></i></div>', pos = tm(d[2] * pct / 100 | 0);
+  const o = document.createElement('div');
+  o.className = 'ov' + (grow ? ' grow' : '');
+  const place = max => Object.assign(o.style, max ? { left: 0, top: '80px', width: W + 'px', height: H - 80 + 'px' } : { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  place(false);
+  o.style.setProperty('--dx', r.x + r.w / 2 - x - w / 2 + 'px'); o.style.setProperty('--dy', r.y + r.h / 2 - y - h / 2 + 'px'); o.style.setProperty('--sc', r.w / w);
+  o.innerHTML = '<div class="pic">' + art(i) + '<div class="ctl">' + line + '<div class="row"><span>暫停</span><span>' + pos + ' / ' + tm(d[2]) + '</span><span>字幕</span><span>全螢幕</span></div></div></div>' +
+    '<div class="info"><div class="btns"><button aria-label="觀看頁" title="觀看頁">' + ic('down') + '</button><button data-max aria-label="最大化" title="最大化">' + ic('max') + '</button><button data-close aria-label="關閉" title="關閉">' + ic('x') + '</button></div><span class="t">' + esc(d[0]) + '</span><div>' + esc(d[1]) + '</div><div class="pos">' + line + '<span>' + pos + ' / ' + tm(d[2]) + '</span></div></div>';
+  app.append(o);
+  $('[data-close]', o).onclick = () => { o.remove(); if (app === cur) setSeg('mid'); };
+  $('[data-max]', o).onclick = e => { const b = e.currentTarget, on = o.classList.toggle('max'); o.classList.remove('grow'); place(on); b.title = on ? '還原' : '最大化'; b.setAttribute('aria-label', b.title); };
+}
+function state(app, v, s) {
+  $('.ov', app)?.remove();
+  const sc = scroller(app, v);
+  sc.scrollTop = s === 'top' ? 0 : s === 'open' && v === 2 ? 420 : MID[v];
+  sc.dispatchEvent(new Event('scroll'));
+  if (s === 'open') openCard(app, PICK[v], $('.c[data-i="' + PICK[v] + '"] .pic', app), false);
+}
+
+let v = 1, av = false, cur = null, st = 'top';
+const setSeg = s => { st = s; $$('#seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === s)); };
+function sizeBig() { const b = $('#big'), h = Math.max(innerHeight - 190, 420); b.style.width = Math.min(document.documentElement.clientWidth - 48, h * 16 / 9) + 'px'; $('.about').style.maxWidth = $('.small').style.maxWidth = b.style.width; fit(b); }
+function show() {
+  const V = VERS[v];
+  $$('#tabs button').forEach((b, i) => b.setAttribute('aria-pressed', i === v));
+  $('#name').textContent = V.name; $('#trade').textContent = V.trade; $('#edge').textContent = V.edge; $('#open').textContent = V.open;
+  $('#avb').setAttribute('aria-pressed', av);
+  sizeBig();
+  cur = build($('#big'), v, av, false); state(cur, v, st); setSeg(st);
+  state(build($('#s1'), v, false, true), v, 'mid');
+  state(build($('#s2'), v, false, true), v, 'open');
+  state(build($('#s3'), v, true, true), v, 'top');
+}
+VERS.forEach((V, i) => { const b = document.createElement('button'); b.textContent = V.n; b.onclick = () => { v = i; st = 'top'; show(); }; $('#tabs').append(b); });
+$$('#seg button').forEach(b => b.onclick = () => { setSeg(b.dataset.s); state(cur, v, st); });
+$('#avb').onclick = () => { av = !av; show(); };
+
+const big = $('#big');
+big.addEventListener('click', e => {
+  const c = e.target.closest('[data-chip]');
+  if (c) { $$('[data-chip]', cur).forEach(x => x.classList.toggle('on', x === c)); const sc = scroller(cur, v); sc.scrollTop = 0; return; }
+  const k = e.target.closest('[data-i]');
+  if (k) { openCard(cur, +k.dataset.i, k.classList.contains('go') ? $('.hero .pic, .big .pic', cur) : $('.pic', k), true); setSeg('open'); }
+});
+/* 劇院：指到或用鍵盤移到右邊的卡片時，換左邊的大圖 */
+const focusBig = e => { if (v !== 4) return; const k = e.target.closest('.list .c'); if (!k || k.classList.contains('cur')) return; $$('.list .cur', cur).forEach(x => x.classList.remove('cur')); k.classList.add('cur'); $('.big', cur).innerHTML = bigOf(+k.dataset.i); };
+big.addEventListener('mouseover', focusBig); big.addEventListener('focusin', focusBig);
+addEventListener('keydown', e => { const o = e.key === 'Escape' && $('.ov', cur); if (o) (o.classList.contains('max') ? $('[data-max]', o) : $('[data-close]', o)).click(); });
+addEventListener('resize', () => { sizeBig(); ['#s1', '#s2', '#s3'].forEach(s => fit($(s))); });
+
+/* 比較表：數字從畫面量，不手寫 */
+function measure() {
+  const box = document.createElement('div'); box.className = 'frame'; box.style.cssText = 'width:1920px;position:absolute;left:-9999px;top:0'; document.body.append(box);
+  $('#rows').innerHTML = VERS.map((V, i) => {
+    const app = build(box, i, false, true), cs = $$(i === 4 ? '.list .c' : '.c', app), r = cs.map(c => rectIn(app, c));
+    const n = r.filter(q => q.y >= 80 && q.y + q.h <= H + 1).length + (i === 2 ? 1 : 0);
+    const ws = [...new Set($$('.pic', app).map(p => Math.round(rectIn(app, p).w)))].sort((a, b) => b - a);
+    const same = r.find((q, k) => k && Math.abs(q.y - r[0].y) < 2);
+    const gap = same ? Math.round(same.x - r[0].x - r[0].w) : '單欄';
+    const fs = [...new Set($$('.t', app).map(t => parseFloat(getComputedStyle(t).fontSize)))].sort((a, b) => b - a);
+    return '<tr><td>' + V.n + '</td><td>' + n + '</td><td>' + ws.join('、') + '</td><td>' + gap + '</td><td>' + fs.join('、') + '</td><td>' + V.chip + '</td></tr>';
+  }).join('');
+  box.remove();
+}
+
+/* 混用：分區選版本。只在選「混用」時顯示與必填 */
+const mix = $('#mix');
+[['mix_layout', '卡片的排法'], ['mix_chips', '標籤列的位置與交界'], ['mix_nav', '首頁、訂閱、播放清單的位置'], ['mix_text', '文字的大小與行數']].forEach(([k, l]) => {
+  const f = document.createElement('fieldset'); f.dataset.decision = k; f.dataset.type = 'single';
+  f.innerHTML = '<legend>混用：' + l + '</legend><div class="opts">' + VERS.slice(1).map((V, i) => '<label><input type="radio" name="' + k + '" value="V' + (i + 1) + '"> ' + V.n + '</label>').join('') + '</div><textarea data-note="' + k + '" hidden></textarea>';
+  mix.append(f);
+});
+$('#form').addEventListener('change', e => { if (e.target.name !== 'version') return; const on = e.target.value === 'MIX'; mix.hidden = !on; $$('fieldset', mix).forEach(f => { f.dataset.required = on; if (!on) $$('input', f).forEach(i => i.checked = false); }); });
+
+const q = new URLSearchParams(location.search); if (q.has('v')) v = +q.get('v') || 0; if (q.has('s')) st = q.get('s');
+measure(); show();
+})();
+</script>
+<script src="_confirm.js"></script>
+</body>
+</html>

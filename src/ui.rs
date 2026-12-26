@@ -491,6 +491,8 @@ pub struct Player {
     pub(crate) ad_logged: Option<usize>,
     /// The ad stage ended, or was skipped: the caller starts the next stage.
     pub(crate) stage_done: bool,
+    /// The caller ends this stage by setting it (`set_stage_over`).
+    stage_over: Option<Arc<AtomicBool>>,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -612,6 +614,7 @@ impl Player {
             quality_pick: None,
             viewport_sent: None,
             stage_done: false,
+            stage_over: None,
             closed_fs: false,
             report: None,
             seeks: 0,
@@ -709,6 +712,12 @@ impl Player {
     /// The ad break of this play: the bar shows the ad label and the skip button from it.
     pub fn set_ad_run(&mut self, run: Option<Arc<crate::youtube_ads::AdRun>>) {
         self.ad_run = run;
+    }
+
+    /// The caller sets `over` when this playback stops for the next stage: `PlayerState::NextStage`,
+    /// and nothing more is shown or heard of it (the video at a mid-roll break, Y-ADS-MIDROLL).
+    pub fn set_stage_over(&mut self, over: Arc<AtomicBool>) {
+        self.stage_over = Some(over);
     }
 
     /// What the bar shows for the ad that plays now. None outside an ad stage.
@@ -1948,6 +1957,14 @@ impl Player {
             let position_s = self.video.video_rect(Rect::ZERO).and(v.position());
             r.tick(Snapshot { position_s, paused: v.is_paused(), ended: v.ended(), audio_track: v.audio_track(), seeks: self.seeks });
         }
+        if self.stage_over.as_ref().is_some_and(|o| o.load(std::sync::atomic::Ordering::SeqCst)) {
+            // The frame of this tick may be past the end of the stage: it is not drawn. The pause
+            // stops the sound now, not when the engine is finished.
+            eprintln!("[ui] t={:.3} stage over pos={:.3}", self.secs(now), self.view.position().unwrap_or(0.0));
+            self.view.pause(true);
+            self.stage_done = true;
+            return;
+        }
         if let Some((w, h)) = self.view.picture() {
             if self.video.video_rect(Rect::ZERO).is_none() {
                 eprintln!("[ui] t={:.3} epoch={:.3} first frame (picture under the UI layer)", self.secs(now), epoch());
@@ -2353,6 +2370,8 @@ pub struct Session {
     pub ad_stage: Option<(usize, usize)>,
     /// The ad break of an ad stage (`Player::set_ad_run`).
     pub ad_run: Option<Arc<crate::youtube_ads::AdRun>>,
+    /// `Player::set_stage_over`.
+    pub stage_over: Option<Arc<AtomicBool>>,
     /// `Player::set_speeds`.
     pub speeds: &'static [f64],
 }
@@ -2453,6 +2472,9 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
                 }
                 None => p.enable_reopen(),
             }
+            if let Some(o) = first.stage_over {
+                p.set_stage_over(o);
+            }
             p.report = first.report;
             Ok(Box::new(Retrying {
                 stage: Stage::Playing(Box::new(p), first.engine),
@@ -2494,7 +2516,7 @@ impl Retrying {
         self.spawn(work, script, now);
     }
 
-    /// The ad stage is over (Y-ADS-PLAY): its engine is finished first, then the next stage (the
+    /// The stage is over (an ad, or the video at a mid-roll break; Y-ADS-PLAY): its engine is finished first, then the next stage (the
     /// next ad, or the video) starts. The loading screen shows between them.
     fn next_stage(&mut self, now: Instant) {
         let Some(next) = self.r.next_stage.clone() else { return };
@@ -2503,7 +2525,7 @@ impl Retrying {
         drop(p);
         (self.r.set_stopper)(None);
         self.join_pending();
-        eprintln!("[play] next stage after the ad");
+        eprintln!("[play] next stage");
         let finish = self.r.finish.clone();
         let work = crate::browse::retry_work(engine, move |e| finish(e, "stage"), move |c| next(c));
         self.spawn(work, script, now);
@@ -2622,6 +2644,9 @@ impl Retrying {
                     }
                     (None, None) if self.reopened => p.after_reopen(false),
                     (None, None) => p.enable_reopen(),
+                }
+                if let Some(o) = st.stage_over {
+                    p.set_stage_over(o);
                 }
                 p.report = st.report;
                 self.stage = Stage::Playing(Box::new(p), st.engine);
@@ -3533,6 +3558,23 @@ mod tests {
         w.p.context_pick("tracks", Instant::now());
         assert!(w.p.menu.is_none() && w.p.sel.is_none());
         assert!(w.p.context_items().iter().all(|i| i.code != "tracks"));
+    }
+
+    /// Y-ADS-MIDROLL: the caller ends the stage of the video. The player asks for the next stage, shows
+    /// no error, and is paused; before that the video is no ad (a seek works).
+    #[test]
+    fn stage_over_gives_the_next_stage_and_no_error() {
+        let mut w = Win::new(true);
+        let over = Arc::new(AtomicBool::new(false));
+        w.p.set_stage_over(over.clone());
+        w.frame(Vec::new());
+        let at = w.pos();
+        w.key(Key::L);
+        assert!(w.playing() && w.pos() > at && w.p.ad_stage.is_none());
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        w.frame(Vec::new());
+        assert_eq!(w.state, PlayerState::NextStage);
+        assert!(w.p.view.is_paused());
     }
 
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,

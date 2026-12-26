@@ -26,6 +26,8 @@
 //! - With pre-roll ads there are several SABR streams: the video's and one for each ad, each with
 //!   its own URL, configuration, cookie and contexts ([`Conn`], decision 230). Request #1 is the
 //!   video's, as the web client sends it; the requests of an ad stage are that ad's.
+//! - The ads of a mid-roll break come during the playback ([`AdAdder`], decision 239): more streams
+//!   of the same kind. The video's stream stays as it is and goes on after them.
 //! - A server-inserted ad (`CUEPOINT_LIST`, SSAP) stops playback (REQ-YT-028). This module
 //!   does not look for ads, and it does not skip any segment (REQ-CLR-007). A
 //!   [`ProtocolChanged`] error stops playback with the text "服務協定改變" (REQ-YT-011).
@@ -41,7 +43,7 @@ use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// Stream numbers.
@@ -127,7 +129,8 @@ pub struct AdStream {
     pub ustreamer_config: Vec<u8>,
     /// Request headers for `url`.
     pub headers: Vec<(String, String)>,
-    /// The ad's AAC 140: f16 of the requests of an ad stage names the ones of all ads (decision 221).
+    /// The ad's AAC 140: f16 of the requests of an ad stage names the ones of all ads of its break
+    /// (decision 221).
     pub audio: Vec<FormatId>,
     /// The ad's video format: f17 of the requests of its stage (decision 233).
     pub video: FormatId,
@@ -209,7 +212,43 @@ pub struct SabrMedia {
     inner: Arc<Inner>,
 }
 
+/// Adds the ads of a mid-roll break to a running [`SabrMedia`] (Y-ADS-MIDROLL). It does not keep
+/// the connection alive.
+pub struct AdAdder(Weak<Inner>);
+
+impl AdAdder {
+    /// A new SABR stream for each ad of one break, and its tracks (video, audio). No request goes
+    /// out before a track loads. None: the connection is closed.
+    pub fn add(&self, ads: &[AdStream]) -> Option<Vec<(Track, Track)>> {
+        let inner = self.0.upgrade()?;
+        let mut st = inner.lock();
+        if st.closed {
+            return None;
+        }
+        let audio = all_audio(ads);
+        let first = st.conns.len();
+        for a in ads {
+            st.conns.push(Conn::of_ad(a, &audio));
+            st.s.push(Stream::new(FormatId::default()));
+            st.s.push(Stream::new(FormatId::default()));
+            st.ads.push(a.video_id.clone());
+        }
+        drop(st);
+        Some((first..first + ads.len()).map(|p| (Inner::track(&inner, 2 * p), Inner::track(&inner, 2 * p + 1))).collect())
+    }
+}
+
+/// The audio formats of the ads of one break, in play order.
+fn all_audio(ads: &[AdStream]) -> Vec<FormatId> {
+    ads.iter().flat_map(|a| a.audio.clone()).collect()
+}
+
 impl SabrMedia {
+    /// See [`AdAdder`].
+    pub fn ad_adder(&self) -> AdAdder {
+        AdAdder(Arc::downgrade(&self.inner))
+    }
+
     /// The size of the play window in logical pixels, sent as f18 and f19 of the next requests.
     pub fn set_viewport(&self, width: i32, height: i32) {
         self.inner.lock().viewport = Some((width, height));
@@ -239,6 +278,7 @@ impl SabrMedia {
             streams.push(s(FormatId::default()));
         }
         let n_ads = cfg.ads.len();
+        let ad_audio = all_audio(&cfg.ads);
         let main = Conn { url: cfg.url, ustreamer: cfg.ustreamer_config, headers: cfg.headers, cookie: cfg.playback_cookie, ..Conn::default() };
         let st = State {
             epoch: 0,
@@ -248,7 +288,7 @@ impl SabrMedia {
             err_pause: false,
             play_ms: 0,
             clock: None,
-            conns: std::iter::once(main).chain(cfg.ads.iter().map(Conn::of_ad)).collect(),
+            conns: std::iter::once(main).chain(cfg.ads.iter().map(|a| Conn::of_ad(a, &ad_audio))).collect(),
             idle: 0,
             backoff_total: Duration::ZERO,
             requests: 0,
@@ -257,14 +297,14 @@ impl SabrMedia {
             active: VIDEO,
             viewport: cfg.extra.viewport,
             bandwidth: None,
-            ad_audio: cfg.ads.iter().flat_map(|a| a.audio.clone()).collect(),
+            prerolls: n_ads,
             ads: cfg.ads.into_iter().map(|a| a.video_id).collect(),
             reloads: 0,
         };
-        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
+        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), urls: Mutex::default(), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
         let t = inner.clone();
         std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
-        let track = |k| Track { url: crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k })), sidx: None };
+        let track = |k| Inner::track(&inner, k);
         let ads = (0..n_ads).map(|p| (track(2 + 2 * p), track(3 + 2 * p))).collect();
         Ok(SabrMedia { video: track(VIDEO), audio: track(AUDIO), ads, inner })
     }
@@ -305,8 +345,10 @@ impl SabrMedia {
         st.closed = true;
         self.inner.cv.notify_all();
         drop(st);
-        for t in [&self.video, &self.audio].into_iter().chain(self.ads.iter().flat_map(|(v, a)| [v, a])) {
-            crate::nfsource::close_provider(&t.url);
+        // `video` and `audio` may be tracks around the connection's own (`MidrollGate::wrap`).
+        let own = std::mem::take(&mut *self.inner.urls.lock().unwrap());
+        for url in [&self.video.url, &self.audio.url].into_iter().chain(&own) {
+            crate::nfsource::close_provider(url);
         }
     }
 }
@@ -327,6 +369,13 @@ impl SegmentProvider for SabrTrack {
         let mut st = self.inner.lock();
         st.err = None;
         st.err_pause = false;
+        if st.active / 2 != self.k / 2 {
+            // Another stage: the position and the clock of the one before say nothing about it.
+            st.play_ms = 0;
+            st.clock = None;
+            st.idle = 0;
+            st.backoff_total = Duration::ZERO;
+        }
         st.active = self.k;
         st.s[self.k].want_init = true;
         self.inner.cv.notify_all();
@@ -585,6 +634,8 @@ struct Conn {
     /// f17 of an ad's stream ([`AdStream::video`]). Not used for the video's own stream: its
     /// format is in [`State::s`].
     ad_video: FormatId,
+    /// f16 of an ad's stream: the audio formats of all ads of its break ([`AdStream::audio`]).
+    ad_audio: Vec<FormatId>,
     cookie: Option<Vec<u8>>,
     /// The contexts of `SABR_CONTEXT_UPDATE` parts, sent back in `StreamerContext`.
     ctx: sabr::SabrContexts,
@@ -596,8 +647,8 @@ struct Conn {
 
 impl Conn {
     /// A new stream of an ad: no cookie and no contexts.
-    fn of_ad(a: &AdStream) -> Conn {
-        Conn { url: a.url.clone(), ustreamer: a.ustreamer_config.clone(), headers: a.headers.clone(), ad_video: a.video.clone(), ..Conn::default() }
+    fn of_ad(a: &AdStream, ad_audio: &[FormatId]) -> Conn {
+        Conn { url: a.url.clone(), ustreamer: a.ustreamer_config.clone(), headers: a.headers.clone(), ad_video: a.video.clone(), ad_audio: ad_audio.to_vec(), ..Conn::default() }
     }
 
     /// The URL and the configuration of a new `player` response. The cookie and the contexts stay.
@@ -638,9 +689,9 @@ struct State {
     viewport: Option<(i32, i32)>,
     /// The measured download rate in bytes/s of the last response that brought media. None: none yet.
     bandwidth: Option<i64>,
-    /// The ads' audio formats, in the order of the ads ([`AdStream::audio`]).
-    ad_audio: Vec<FormatId>,
-    /// The video ids of the pre-roll ads (`SabrConfig::ads`; a reload may replace them).
+    /// How many of `ads` are pre-roll ads; the ones after them came from [`AdAdder`].
+    prerolls: usize,
+    /// The video ids of the ads by phase - 1 (`SabrConfig::ads`; a reload may replace them).
     ads: Vec<String>,
     /// `player` requests repeated so far ([`MAX_RELOADS`]).
     reloads: u32,
@@ -657,7 +708,18 @@ impl State {
         if self.requests == 0 { 0 } else { self.active / 2 }
     }
 
-    /// The playback has pre-roll ads (Config::ads).
+    /// The phase (from 1) of the ad with this `video_id`. The same ad may come in 2 breaks: the one
+    /// of the stage that plays wins.
+    fn ad_phase(&self, video_id: Option<&str>) -> Option<usize> {
+        let v = video_id?;
+        let now = self.active / 2;
+        if now > 0 && self.ads[now - 1] == v {
+            return Some(now);
+        }
+        self.ads.iter().position(|a| a == v).map(|i| i + 1)
+    }
+
+    /// The playback has ads (`SabrConfig::ads`, [`AdAdder`]).
     fn has_ads(&self) -> bool {
         self.conns.len() > 1
     }
@@ -669,14 +731,14 @@ impl State {
     /// Takes the ads of a new `player` response. False: they do not fit the stages, so nothing
     /// may play (an ad would be skipped, or a stage would have no ad).
     /// - An ad that played, or that plays with its init segment received, must be the same one.
-    /// - In the video stage the ads are over: the list is not used. A video that started without
-    ///   an ad and has one now stops.
+    /// - In the video stage, and in the ads of a mid-roll break, the pre-roll ads are over: the list
+    ///   is not used. A video that started without an ad and has one now stops.
     fn replace_ads(&mut self, new: Vec<AdStream>) -> bool {
         let phase = self.active / 2;
-        if phase == 0 {
-            return new.is_empty() || !self.ads.is_empty();
+        if phase == 0 || phase > self.prerolls {
+            return new.is_empty() || self.prerolls > 0;
         }
-        if new.len() != self.ads.len() {
+        if new.len() != self.prerolls {
             return false;
         }
         let changed: Vec<usize> = (1..=new.len()).filter(|&p| new[p - 1].video_id != self.ads[p - 1]).collect();
@@ -692,15 +754,15 @@ impl State {
         for &p in &changed {
             self.conns[p] = Conn::default();
         }
-        self.ad_audio = new.iter().flat_map(|a| a.audio.clone()).collect();
-        self.ads.clear();
+        let ad_audio = all_audio(&new);
         for (i, a) in new.into_iter().enumerate() {
             // An ad that has its video init segment stays with the format of that segment.
             if self.s[2 * (i + 1)].init.is_none() {
                 self.conns[i + 1].ad_video = a.video;
             }
+            self.conns[i + 1].ad_audio = ad_audio.clone();
             self.conns[i + 1].renew(a.url, a.ustreamer_config, a.headers, self.requests);
-            self.ads.push(a.video_id);
+            self.ads[i] = a.video_id;
         }
         true
     }
@@ -717,6 +779,8 @@ struct Inner {
     f72: Option<QualityLimits>,
     /// See [`SabrMedia::set_reloader`]. Used by the connection thread only; never taken while `st` is held.
     reloader: Mutex<Option<Reloader>>,
+    /// The `Track::url` of every track of the connection, for [`SabrMedia::close_all`].
+    urls: Mutex<Vec<String>>,
     /// Log the shape of each request and response (decision 228).
     shape_log: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -820,6 +884,13 @@ struct Open {
 }
 
 impl Inner {
+    /// The track at index `k` of [`State::s`].
+    fn track(inner: &Arc<Inner>, k: usize) -> Track {
+        let url = crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k }));
+        inner.urls.lock().unwrap().push(url.clone());
+        Track { url, sidx: None }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.st.lock().unwrap()
     }
@@ -998,7 +1069,7 @@ impl Inner {
             initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
             buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(conn.ustreamer.clone()),
-            selected_audio_format_ids: if ad { st.ad_audio.clone() } else { ids(AUDIO) },
+            selected_audio_format_ids: if ad { conn.ad_audio.clone() } else { ids(AUDIO) },
             selected_video_format_ids: if ad { vec![conn.ad_video.clone()] } else { ids(VIDEO) },
             streamer_context: Some({
                 let (sabr_contexts, unsent_sabr_contexts) = conn.ctx.prepare();
@@ -1129,7 +1200,8 @@ impl Inner {
             })
             .collect();
         let selected = if req.stream > 0 {
-            format!("selected audio (f16) n={} itags {:?}, video (f17) itag {}", st.ad_audio.len(), st.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), st.conns[req.stream].ad_video.itag.unwrap_or(0))
+            let c = &st.conns[req.stream];
+            format!("selected audio (f16) n={} itags {:?}, video (f17) itag {}", c.ad_audio.len(), c.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), c.ad_video.itag.unwrap_or(0))
         } else {
             selected_text(&st)
         };
@@ -1232,7 +1304,7 @@ impl Inner {
     /// whose kind (video or audio) the handler type of the segment tells later.
     fn route(&self, st: &mut State, h: &MediaHeader, itag: Option<i32>, is_init: bool) -> (Option<usize>, Option<(usize, FormatId)>) {
         let by_itag = |st: &State, p: usize| (2 * p..2 * p + 2).find(|&k| st.s[k].format.itag.is_some() && st.s[k].format.itag == itag);
-        let ad = h.video_id.as_deref().and_then(|v| st.ads.iter().position(|a| a == v)).map(|i| i + 1);
+        let ad = st.ad_phase(h.video_id.as_deref());
         let Some(p) = ad else {
             let is_video = match (&h.video_id, &self.video_id) {
                 (Some(a), Some(b)) => a == b,
@@ -1261,8 +1333,8 @@ impl Inner {
     /// The class of a `video_id` for the log (the id itself is not printed): `main`, `ad<N>` or
     /// `unknown`. The same rule as `route`.
     fn video_class(&self, st: &State, video_id: Option<&str>) -> String {
-        if let Some(i) = video_id.and_then(|v| st.ads.iter().position(|a| a == v)) {
-            return format!("ad{}", i + 1);
+        if let Some(p) = st.ad_phase(video_id) {
+            return format!("ad{p}");
         }
         match (video_id, &self.video_id) {
             (Some(a), Some(b)) if a != b => "unknown".into(),
@@ -1470,7 +1542,7 @@ pub(crate) mod tests {
     #[derive(Debug, Clone)]
     pub(crate) struct Seen {
         pub(crate) path: String,
-        player_ms: i64,
+        pub(crate) player_ms: i64,
         /// (itag, first, last) segment numbers of the buffered ranges.
         buffered: Vec<(i32, i32, i32)>,
         init_ids: Vec<i32>,
@@ -1553,15 +1625,17 @@ pub(crate) mod tests {
         out
     }
 
-    /// The response of the fake server with programs.
-    fn prog_response(fake: &Fake, ranges: &[(i32, i32, i32)], init_ids: &[i32], n: usize) -> Vec<u8> {
+    /// The response of the fake server with programs. A format without a buffered range gets
+    /// the fragments from the position on.
+    fn prog_response(fake: &Fake, player_ms: i64, ranges: &[(i32, i32, i32)], init_ids: &[i32], n: usize) -> Vec<u8> {
         let mut out = Vec::new();
         let mut hid = 0u8;
         let mut next_id = || {
             hid += 1;
             hid
         };
-        let end_of = |itag: i32| ranges.iter().filter(|r| r.0 == itag).map(|r| r.2).max().unwrap_or(0);
+        let before = (player_ms / SEG_MS) as i32;
+        let end_of = |itag: i32| ranges.iter().filter(|r| r.0 == itag).map(|r| r.2).max().unwrap_or(before);
         let whole = |p: &Prog| p.itags.iter().all(|t| end_of(*t) as usize >= p.count);
         let last = fake.progs.len() - 1;
         let sent_whole = fake.done.lock().unwrap().clone();
@@ -1726,7 +1800,7 @@ pub(crate) mod tests {
         if fake.reload.is_some() || !fake.progs.is_empty() {
             let out = match fake.reload {
                 Some(t) => reload_response(t),
-                None => prog_response(fake, &ranges, &init_ids, n),
+                None => prog_response(fake, st.player_time_ms.unwrap_or(0), &ranges, &init_ids, n),
             };
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.yt-ump\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len()).as_bytes());
             let _ = c.write_all(&out);
@@ -2308,7 +2382,7 @@ pub(crate) mod tests {
             let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads, ..config(url.into()) }).unwrap();
             let stream = usize::from(with_ads);
             let id = if with_ads { AD1 } else { VID };
-            let body = prog_response(&Fake { require_ctx: true, progs: vec![prog(id, [301, 302], 3)], ..Fake::default() }, &[], &[], 1);
+            let body = prog_response(&Fake { require_ctx: true, progs: vec![prog(id, [301, 302], 3)], ..Fake::default() }, 0, &[], &[], 1);
             assert!(body.len() < 64 << 10, "one chunk");
             let req = Req { epoch: 0, serial: 1, stream, url: String::new(), headers: Vec::new(), body: Vec::new(), player_ms: 0, fields: String::new() };
             let r = m.inner.read_response(&req, EndsWindow(&m.inner, std::io::Cursor::new(body)), Instant::now(), &mut ResponseReader::new());

@@ -127,3 +127,19 @@
 - license 伺服器拒絕了 Linux Chrome 的 Widevine L3 正片請求（`status=-1002`）。依決定 55 與硬界線，不能改用其他路徑。
 - 預告片沒有加密，可以播（APPLETV-OBS1）。正片有加密，不能播。
 - `-1002` 是什麼意思，這次沒有資料可以確認，例如是不是安全等級不夠。
+
+## 8. APPLETV-OBS2B：非無頭的 Chrome（決定 254 第 2 節）
+
+- 日期：2026-12-26，22:33～22:34。
+- 瀏覽器：lead 用 `tools/headless.sh` 啟動的非無頭 Chrome（私有的 Wayland 顯示，`appletv-test` 設定檔，`--mute-audio`，CDP 9339）。`navigator.userAgent` 沒有 `Headless`。
+- 租約：`grant --self APPLETV-OBS2B --minutes 20 --service appletv`，用 `nflease.py run` 執行。22:34 歸還。
+- 片子：同 1 集，只試 1 次。按鈕是「Resume」（OBS2 留下的狀態）。
+
+| 項目 | 結果 |
+|---|---|
+| `fpsRequest` | 2 次，狀態碼 200，回應 134、135 bytes |
+| 回應的 `status` | 2 個 key 都是 -1002 |
+| EME 的 `update` | 沒有。順序和 OBS2 相同：`setServerCertificate`、2 個 `createSession`、2 個 `generateRequest`、2 個 `message`、2 個 `close()` |
+| 畫面 | 按播放約 5 s 後出現「An Error Occurred」 |
+
+- 判定：非無頭也是 `-1002`。license 伺服器拒絕的原因不是無頭模式。

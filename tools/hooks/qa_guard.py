@@ -25,7 +25,6 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I leaves it out
-import review_guard
 
 PLAYER = "./target/release/omniplay"
 DISPLAY = "nftest-qa"  # started by qa_run.py with the real HOME, stopped at the end
@@ -170,6 +169,8 @@ def check_bash(root, run, cmd):
 
 def check(root, run, inp):
     """The reason to deny, or None."""
+    global review_guard
+    import review_guard  # not at the top: a hook that fails to start denies nothing, main() turns this into a deny
     root, run = os.path.realpath(root), os.path.realpath(run)
     work = os.path.join(run, "work")
     tool, args = inp["tool_name"], inp.get("tool_input") or {}
@@ -187,7 +188,7 @@ def check(root, run, inp):
 def main():
     try:
         reason = check(sys.argv[1], sys.argv[2], json.loads(sys.stdin.buffer.read().decode("utf-8")))
-    except Exception as e:  # fail closed
+    except BaseException as e:  # fail closed, also for SystemExit
         reason = f"檢查失敗（{type(e).__name__}）"
     if reason:
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

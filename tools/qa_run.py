@@ -9,7 +9,8 @@
 <issue> is the issue [<TaskID>] or [vX.Y.Z]. start: 1 run at a time. It returns at once; a background process (own session, cwd = main tree) runs claude for at
 most 60 min, sorts the run into one of 4 results, commits the report and prompts pm:
   PASS, FAIL    claude ended well and a new qa-p comment with this verdict is on the issue
-  NO_VERDICT    claude ended well, no new verdict
+  NO_VERDICT    claude ended well, no new verdict; also when claude was not started, because the player of the main
+                tree does not contain the merge commit of every merged PR that closes the issue, or there is no such PR
   ERROR         exit code not 0 (124 = timeout), is_error, no JSON, no display, or the issue could not be read; also
                 when claude was not started (decision 263): `claude-api status` shows less than $2 left, it fails,
                 or it does not end in 30 s
@@ -104,7 +105,7 @@ PROMPT = """請執行 issue #{issue} 的{what}
 
 python3 tools/issue.py comment {issue} --role qa --body-file {work}/report.md
 """
-MERGED = """- 主 tree 的執行檔是 `{version}`。用 `git log` 確認它的 commit 含有要測的改動。沒有含時，不留言，直接結束並說明。
+MERGED = """- 主 tree 的執行檔是 `{version}`。工具已確認它含有這個任務合併的 commit。
 - 依據：issue #{issue} 的驗收條件（`gh issue view {issue} --comments`）。逐條實測。
 """
 RELEASE = """- 工具已做完機械檢查，結果在 {work}/release/checks.txt。先讀它，把每 1 行寫進報告。有 FAIL 時判定是 FAIL。
@@ -162,8 +163,10 @@ def notify_pm(text):
 # ---- environments ---------------------------------------------------------
 
 def base_env():
-    """Our environment without a key and without the variables that change omniplay or the headless display."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(("OMNIPLAY_", "NFVIEW_", "NF_HEADLESS")) and k not in KEYS}
+    """Our environment without a key and without the variables that change omniplay or the headless display: qa_guard.py
+    checks only the values on the command line, not inherited ones."""
+    drop = ("OMNIPLAY_", "NFVIEW_", "NFPLAY_", "NF_HEADLESS")
+    return {k: v for k, v in os.environ.items() if not k.startswith(drop) and k not in KEYS}
 
 
 def home_vars(home):
@@ -249,7 +252,7 @@ def c_start(a):
     values = {"issue": a.issue, "work": run / "work", "id": a.id, "version": version}
     prompt = PROMPT.format(**values, brief=brief, task=(RELEASE if release else MERGED).format(**values),
                            what=f"出版檢查（{a.id}）。" if release else f"合併後實測（{a.id}）。")
-    job = {"id": a.id, "issue": a.issue, "started": now, "run": str(run), "root": str(root), "slot": slot, "prompt": prompt,
+    job = {"id": a.id, "issue": a.issue, "started": now, "run": str(run), "root": str(root), "slot": slot, "prompt": prompt, "version": version,
            "release": str(release) if release else None}
     with open(run / "run.log", "w", encoding="utf-8") as log:
         p = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_run"], cwd=root, stdin=subprocess.PIPE,
@@ -422,6 +425,32 @@ def budget_problem():
     return f"API 剩餘金額不足 ${rr.MIN_LEFT:g}，沒有起 qa-p" if float(left[0].replace(",", "")) < rr.MIN_LEFT else None
 
 
+def merged_prs(issue):
+    """[(PR, merge commit)] of the merged PRs that close the issue."""
+    out = []
+    for ref in issue_info(issue, "closedByPullRequestsReferences")["closedByPullRequestsReferences"]:
+        pr = rr.pr_info(ref["number"], "state,mergeCommit")
+        if pr["state"] == "MERGED":
+            out.append((ref["number"], pr["mergeCommit"]["oid"]))
+    return out
+
+
+def player_problem(version, issue, root):
+    """Why the player of the main tree cannot be used to test the issue, None when it contains the merged work."""
+    m = re.search(r"\(([0-9a-f]{7,40})\)$", version, re.A)
+    if not m:
+        return "執行檔太舊或無法確認：--version 沒有 commit，沒有起 qa-p"
+    prs = rr.retry(lambda: merged_prs(issue))
+    if not prs:
+        return f"執行檔太舊或無法確認：找不到 issue #{issue} 合併的 PR，沒有起 qa-p"
+    for pr, commit in prs:
+        # Exit code 1: not an ancestor. 128: one of the commits is not in this repo. Both mean no.
+        if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, m.group(1)], timeout=60,
+                          stdin=subprocess.DEVNULL).returncode != 0:
+            return f"執行檔太舊：{m.group(1)} 不含 PR #{pr} 的合併 commit {commit[:8]}，沒有起 qa-p"
+    return None
+
+
 def run_claude(job):
     """(exit code, stdout, stderr), through unnamed files as in tools/review_run.py."""
     run, env = Path(job["run"]), base_env()
@@ -445,10 +474,11 @@ def c_run(_):
     if not job:
         return  # start failed before it wrote the slot
     task, issue, run, root = job["id"], job["issue"], Path(job["run"]), Path(job["root"])
-    notes, rc, out, verdict, read_ok = [], None, "", None, False
+    notes, rc, out, verdict, read_ok, stale = [], None, "", None, False, None
     try:
         old = {i for i, _ in rr.retry(lambda: verdicts(issue))}
-        problem = budget_problem()
+        stale = None if job["release"] else player_problem(job["version"], issue, root)
+        problem = stale or budget_problem()
         if problem:
             print(f"qa_run: {problem}", file=sys.stderr)
             notes.append(problem)
@@ -475,7 +505,7 @@ def c_run(_):
         data = None
     if not isinstance(data, dict):
         data = None
-    result = rr.outcome(rc, data, verdict, read_ok)
+    result = "NO_VERDICT" if stale else rr.outcome(rc, data, verdict, read_ok)
     if rc:
         notes.append("逾時" if rc in (124, 137) else f"結束碼 {rc}")
     if result == "ERROR" and verdict:

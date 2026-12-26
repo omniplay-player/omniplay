@@ -2,6 +2,7 @@
 """Tests of qa_guard.py (issue #1048). Run: python3 -I -B tools/hooks/test_qa_guard.py"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -257,6 +258,20 @@ class Guard(unittest.TestCase):
         for data in (b"", b"{}", b'{"tool_name": "Read", "tool_input": {}}', b'{"tool_name": "Bash", "tool_input": {"command": "git log"}}'):
             self.assertEqual(self.hook(data, "qa_guard.py", *dirs)["permissionDecision"], "deny", data)
         self.assertEqual(self.hook(self.data("git log"))["permissionDecision"], "deny")  # no directories
+
+    def test_broken_review_guard_denies_every_tool(self):
+        """The hook runs from a copy: without review_guard.py, then with one that cannot be imported."""
+        copy = self.d / "hooks"
+        copy.mkdir()
+        shutil.copy(os.path.join(HERE, "qa_guard.py"), copy)
+        write = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(self.work / "a")}, "cwd": str(self.root)}).encode()
+        for text in (None, "x = (", "raise RuntimeError", "raise SystemExit(0)"):
+            if text:
+                (copy / "review_guard.py").write_text(text, encoding="utf-8")
+            for data in (self.data("git log"), write):
+                with self.subTest(text, data=data):
+                    out = self.hook(data, str(copy / "qa_guard.py"), str(self.root), str(self.run_dir))
+                    self.assertEqual((out or {}).get("permissionDecision"), "deny")
 
 
 if __name__ == "__main__":

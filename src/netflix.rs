@@ -926,6 +926,12 @@ pub fn is_e123_message(shown: &str) -> bool {
     shown == E123_MESSAGE
 }
 
+/// The error of a playback (`View::error`) is the expired login (`license_error`,
+/// DEF-NF-MIDPLAY-RELOGIN).
+pub fn is_login_expired_message(shown: &str) -> bool {
+    shown == LOGIN_EXPIRED
+}
+
 fn license_message(full: &str) -> &'static str {
     if is_e123(full) {
         E123_MESSAGE
@@ -1093,6 +1099,9 @@ mod tests {
         assert!(!e.expired && e.message.starts_with("無法取得影片資訊。"));
         assert_eq!(license_error(reauth()).to_string(), LOGIN_EXPIRED);
         assert_eq!(license_error(other()).to_string(), license_message("m"));
+        // DEF-NF-MIDPLAY-RELOGIN: `browse` knows it by the text the engine shows.
+        assert!(is_login_expired_message(&format!("{:#}", license_error(reauth().context("license request")))));
+        assert!(!is_login_expired_message(&license_error(other()).to_string()) && !is_login_expired_message(E123_MESSAGE));
     }
 
     #[test]

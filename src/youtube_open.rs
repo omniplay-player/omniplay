@@ -47,7 +47,7 @@ pub fn opener() -> Opener {
             log: youtube_play::log_stderr,
         };
         // The error text is the message for the user (`youtube_play::Error` Display).
-        let opened = youtube_play::open(&cfg, &key.id, http.clone()).map_err(|e| anyhow!("{e}"))?;
+        let opened = youtube_play::open_sized(&cfg, &key.id, http.clone(), Some(window_viewport())).map_err(|e| anyhow!("{e}"))?;
         if let Some((_, secs)) = START.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, _)| *id == key.id) {
             opened.reporter.set_start(f64::from(secs));
         }
@@ -79,14 +79,21 @@ pub fn opener() -> Opener {
     })
 }
 
+/// The window size in logical pixels until the player tells the real one (Y-ADS-REQ2): request #1
+/// goes out in `youtube_play::open_sized`, before there is a player.
+fn window_viewport() -> (i32, i32) {
+    let [w, h] = crate::theme::window_size();
+    (w.round() as i32, h.round() as i32)
+}
+
 /// The quality menu of a video: the heights (high to low) with their itags, and the call that
 /// sets the format of the SABR connection (`youtube_play::set_quality`). `ui::Player::pick_quality`
 /// then loads the video track again from the position (Y-QUALITY-MENU, REQ-YT-091).
 fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityHook {
     let choices = qualities.iter().map(|q| (q.height, q.itag)).collect();
-    let (m, size) = (media.clone(), crate::theme::window_size());
+    let (m, (w, h)) = (media.clone(), window_viewport());
     // The window of `yt-play` has this size until the player tells the real one (Y-ADS-REQ2).
-    m.set_viewport(size[0].round() as i32, size[1].round() as i32);
+    m.set_viewport(w, h);
     ui::QualityHook { choices, set: Box::new(move |itag| youtube_play::set_quality(&media, &qualities, itag)), viewport: Some(Box::new(move |w, h| m.set_viewport(w, h))) }
 }
 

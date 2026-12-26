@@ -838,11 +838,13 @@ impl State {
     /// - An ad that played, or that plays with its init segment received, must be the same one.
     /// - In the video stage, and in the ads of a mid-roll break, the pre-roll ads are over: the list
     ///   is not used. A video that started without an ad and has one now stops.
-    /// - The ads that no list names stay: they are not in the new response either.
+    /// - The ads that no list names stay: they are not in the new response either. Before the first
+    ///   of them plays, a list that names an ad now does not fit: the stages have no such ad.
     fn replace_ads(&mut self, new: Vec<AdStream>) -> bool {
         let phase = self.active / 2;
         if phase == 0 || phase > self.prerolls {
-            return new.is_empty() || self.prerolls > 0;
+            let ad_stage_ran = self.s[2..].iter().any(|s| s.want_init);
+            return new.is_empty() || self.prerolls > self.unlisted() || ad_stage_ran;
         }
         if new.len() != self.prerolls - self.unlisted() {
             return false;
@@ -1682,7 +1684,7 @@ pub(crate) mod tests {
         init_ids: Vec<i32>,
         cookie: Option<Vec<u8>>,
         contexts: Vec<sabr::SabrContext>,
-        abr: ClientAbrState,
+        pub(crate) abr: ClientAbrState,
         pub(crate) ustreamer: Option<Vec<u8>>,
         /// f16 and f17.
         pub(crate) audio_ids: Vec<FormatId>,
@@ -1721,6 +1723,8 @@ pub(crate) mod tests {
         pub(crate) done: Arc<Mutex<Vec<usize>>>,
         /// Every response is only a `RELOAD_PLAYER_RESPONSE` part with this token.
         pub(crate) reload: Option<&'static str>,
+        /// With `progs`: the responses after this number have nothing of the first program.
+        pub(crate) first_until: Option<usize>,
         /// Every response starts with a part 67 (4 bytes).
         pub(crate) part_67: bool,
         /// With `progs`: in front of the cookie and, with `require_ctx`, of the context value.
@@ -1779,7 +1783,8 @@ pub(crate) mod tests {
         let last = fake.progs.len() - 1;
         let sent_whole = fake.done.lock().unwrap().clone();
         if let Some((i, p)) = fake.progs.iter().enumerate().find(|(i, p)| !whole(p) && !sent_whole.contains(i)) {
-            if !p.silent {
+            let silent = p.silent || (i == 0 && fake.first_until.is_some_and(|k| n > k));
+            if !silent {
                 for (k, itag) in p.itags.iter().enumerate() {
                     if !init_ids.contains(itag) {
                         if p.fim {
@@ -1796,7 +1801,7 @@ pub(crate) mod tests {
                     }
                 }
             }
-            if !p.silent && p.itags.iter().all(|t| end_of(*t) as usize + 1 >= p.count) {
+            if !silent && p.itags.iter().all(|t| end_of(*t) as usize + 1 >= p.count) {
                 fake.done.lock().unwrap().push(i);
             }
             if fake.prefetch_last && i != last {
@@ -2668,6 +2673,52 @@ pub(crate) mod tests {
         assert!(m.inner.lock().replace_ads(listed()) && !m.inner.lock().replace_ads(Vec::new()));
         play_stage(&m.ads[1].0, &m.ads[1].1, [301, 302], 3);
         play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
+        m.close_all();
+    }
+
+    /// The ad was found, then the server sends nothing more of it: no media at all, or only the
+    /// video's. The ad stage ends with an error after a few requests, and the video is not given.
+    #[test]
+    fn an_ad_in_no_list_that_stops_coming_is_an_error_and_the_video_gets_nothing() {
+        for prefetch_last in [false, true] {
+            let fake = Fake { progs: vec![prog(OTHER, [301, 302], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], first_until: Some(1), prefetch_last, ..Fake::default() };
+            let (mut m, seen) = other_ad_media(fake, Vec::new());
+            assert_eq!(m.find_unlisted().len(), 1);
+            let tracks = [&m.ads[0].0, &m.ads[0].1].map(|t| provider_of(&t.url).unwrap());
+            for (t, itag) in tracks.iter().zip([301, 302]) {
+                t.load().unwrap();
+                t.begin(None);
+                assert_eq!(&*t.segment(0).unwrap().unwrap(), &seg_bytes(itag, 0)[..]);
+            }
+            for t in &tracks {
+                let (t, (tx, rx)) = (t.clone(), std::sync::mpsc::channel());
+                std::thread::spawn(move || drop(tx.send(t.segment(1))));
+                let e = rx.recv_timeout(Duration::from_secs(10)).expect("the wait ends").unwrap_err();
+                assert!(fatal_of(&e).is_none() && format!("{e:#}").contains("no data the tracks need"), "{e:#}");
+            }
+            let n = seen.lock().unwrap().len();
+            assert!((IDLE_RESPONSES as usize + 1..=3 * IDLE_RESPONSES as usize + 3).contains(&n), "{n} requests");
+            let st = m.inner.lock();
+            assert_eq!(st.s[0].ahead.contains_key(&0), prefetch_last, "the video's fragment is held");
+            assert!(!st.video_given && st.s[..2].iter().all(|s| s.segs.is_empty() && s.last.is_none()));
+            drop(st);
+            m.close_all();
+        }
+    }
+
+    /// Request #1 brings an ad in no list and asks for a new `player` response: a list that names an ad
+    /// now stops, as there is no stage for it. Once the ad stage ran the list is not used.
+    #[test]
+    fn a_new_list_with_an_ad_before_the_unlisted_ad_plays_does_not_fit() {
+        let fake = Fake { progs: vec![prog(OTHER, [301, 302], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+        let (mut m, _) = other_ad_media(fake, Vec::new());
+        m.find_unlisted();
+        let listed = || vec![ad(AD1, "http://127.0.0.1:9/", 303, vec![fid(304)])];
+        assert!(m.inner.lock().replace_ads(Vec::new()));
+        assert!(!m.inner.lock().replace_ads(listed()));
+        play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+        provider_of(&m.video.url).unwrap().load().unwrap();
+        assert!(m.inner.lock().replace_ads(listed()));
         m.close_all();
     }
 

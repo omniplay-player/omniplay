@@ -1422,8 +1422,17 @@ pub struct Opened {
 /// it tells whether an ad comes that no list names (decision 218). `stats_http` sends the statistics requests on a
 /// thread of its own, and a repeated `player` request ([`Reload`]).
 pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>) -> Result<Opened, Error> {
+    open_sized(cfg, video_id, stats_http, None)
+}
+
+/// [`open`] for a player that knows its window: `viewport` (logical pixels) is f18 and f19 from
+/// request #1 on, which goes out here, before the player can call `SabrMedia::set_viewport`.
+pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>, viewport: Option<(i32, i32)>) -> Result<Opened, Error> {
     let mut p = prepare(cfg, video_id)?;
     let mut media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
+    if let Some((w, h)) = viewport {
+        media.set_viewport(w, h);
+    }
     let breaks = AdBreaks { client: p.client.clone(), cpn: p.cpn.clone(), sts: p.sts, log: cfg.log };
     let (asker, http, max_height) = (breaks.clone(), stats_http.clone(), p.max_height);
     let gate = Arc::new(MidrollGate::new(&p.breaks.mid, Box::new(move |b, now_ms| asker.during_video(&*http, b, now_ms, max_height))));
@@ -3586,6 +3595,31 @@ mod tests {
             opened.media.close_all();
             no_secret_in_log();
             assert!(!LOG.lock().unwrap().iter().any(|l| l.contains("adUUUUUUUU9")));
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+    }
+
+    /// Request #1 goes out in `open`. The browse window gives its size, so f18 and f19 are in it as in
+    /// every later request; `yt-play` gives none and sends none.
+    #[test]
+    fn request_1_has_the_window_size_of_the_browse_window() {
+        use crate::youtube_media::tests::serve;
+        for size in [Some((1280, 720)), None] {
+            let (url, seen) = serve(sabr_40_s());
+            let e = env("viewport");
+            let mut v: Value = serde_json::from_str(&player_json("OK", None, vec![avc(137, 576, 1_500_000), aac(140, 128_000)])).unwrap();
+            v["streamingData"]["serverAbrStreamingUrl"] = json!(url);
+            let http = Arc::new(Fake::new(&v.to_string()));
+            let c = ad_cfg(&e, &http);
+            let opened = match size {
+                Some(_) => open_sized(&c, ID, http.clone(), size),
+                None => open(&c, ID, http.clone()),
+            }
+            .unwrap();
+            let r = seen.lock().unwrap().clone();
+            assert_eq!(r.len(), 1);
+            assert_eq!((r[0].abr.client_viewport_width, r[0].abr.client_viewport_height), (size.map(|s| s.0), size.map(|s| s.1)));
+            opened.media.close_all();
             let _ = std::fs::remove_dir_all(&e.dir);
         }
     }

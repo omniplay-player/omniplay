@@ -1984,7 +1984,7 @@ impl Player {
             raw.events.extend(group);
             self.ctx.request_repaint();
         }
-        self.ctxmenu.raw_input(&mut raw.events);
+        self.ctxmenu.raw_input_except(&mut raw.events, |p| on_window_button(&self.ctx, p));
         if self.windowed {
             self.menu_press(&mut raw.events);
         }
@@ -2061,7 +2061,6 @@ impl Player {
         if let Some(((), code)) = self.ctxmenu.draw(&self.ctx) {
             self.context_pick(code, now);
         }
-        self.ctxmenu.end_frame(&self.ctx);
     }
 
     /// Run a picked menu item: the same function as its key or button (REQ-UX-076).
@@ -2499,7 +2498,7 @@ impl VideoPointer {
 }
 
 /// `pos` is on a window button that the app draws in its top bar (`app_window::draw_buttons`).
-fn on_window_button(ctx: &egui::Context, pos: Pos2) -> bool {
+pub(crate) fn on_window_button(ctx: &egui::Context, pos: Pos2) -> bool {
     crate::app_window::WinButton::ALL.iter().any(|b| ctx.read_response(Id::unique(("window-button", b.name()))).is_some_and(|r| r.rect.contains(pos)))
 }
 

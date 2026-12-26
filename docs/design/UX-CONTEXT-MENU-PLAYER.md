@@ -56,7 +56,8 @@
 | 游標 | 不隱藏。游標跟控制列一起隱藏，所以同上 |
 | 按鍵 | 全部由選單處理（方向鍵、`Enter`、`Esc`）。播放器收不到，所以 `Space` 不暫停，`Esc` 不離開全螢幕 |
 | 滾輪 | 選單拿掉，播放器收不到 |
-| 左鍵按在選單外面 | 關閉選單（`reason=outside`）。這次按下與放開不交給播放器：不暫停，不算雙擊的 1 下，不拖動視窗，不按控制列的按鈕 |
+| 左鍵或右鍵按在選單外面 | 關閉選單（`reason=outside`）。這次按下與放開不交給播放器：不暫停，不算雙擊的 1 下，不拖動視窗，不按控制列的按鈕，不開新選單 |
+| 左鍵按在標題列的最小化、最大化、× | 關閉選單（`reason=outside`），按鈕第 1 下就作用（REQ-UX-073） |
 
 右鍵不觸發左鍵的動作：
 
@@ -68,11 +69,11 @@
 
 照 `UX-CONTEXT-MENU-BROWSE.md` 第 6 節：
 
-1. `raw_input_hook`：`Player::raw_input` 加入腳本的事件，再呼叫 `Host::raw_input`。獨立視窗由 `Standalone`、`Retrying` 呼叫。選片視窗內播放時，由選片視窗的 `raw_input_hook` 呼叫。
+1. `raw_input_hook`：`Player::raw_input` 加入腳本的事件，再呼叫 `Host::raw_input_except`。獨立視窗由 `Standalone`、`Retrying` 呼叫。選片視窗內播放時，由選片視窗的 `raw_input_hook` 呼叫。
 2. `run_script` 之後、播放器處理按鍵之前（`next_pass`、`skip_pass`、`keys` 之前）：`Host::keys`。
 3. 畫完影片、控制列、選集面板與「跳過片頭」按鈕之後：影片畫面收到右鍵的點選時呼叫 `open`。按下的位置在控制列或返回按鈕內時不開。
 4. `take_key_open` 為真時，在影片畫面的左上角呼叫 `open`。
-5. `draw`，再 `end_frame`。
+5. `draw`。
 
 ## 6. log 與腳本
 
@@ -82,7 +83,7 @@ log 照 REQ-UX-073，不印片名與 id：
 [ui] context open at=player items=pause,tracks,fullscreen,back
 [ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>
 [ui] context pick=<代號>
-[ui] context close reason=<pick、esc、outside、focus 或 reopen>
+[ui] context close reason=<pick、esc、outside 或 focus>
 ```
 
 選項目的結果用現有的 log 確認：`pause via=context`、`play via=context`、`menu panel …`、`fullscreen=true via=context`、`back via=context`、`quit via=context`。

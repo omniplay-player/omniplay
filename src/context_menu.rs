@@ -6,12 +6,11 @@
 //! screen: the screen gets the picked item code back with its own target `T`.
 //!
 //! Calls of one frame (the screen does them in this order):
-//! 1. `raw_input` in `raw_input_hook` (presses outside, window focus, wheel).
+//! 1. `raw_input_except` in `raw_input_hook` (presses outside, window focus, wheel).
 //! 2. `keys` after the script keys went in, before the page takes keys.
 //! 3. The page: `open` on a right click (`Response::secondary_clicked`) on a place.
 //! 4. `take_key_open`: when true, `open` at the top left of the focused element.
 //! 5. `draw`: the menu, and the item clicked.
-//! 6. `end_frame`.
 //!
 //! `NFVIEW_UI_LAYOUT=1` (`Host::log`): `[ui] context open|pick|close` and
 //! `[ui] layout context` lines; no title or id.
@@ -128,7 +127,7 @@ pub struct Host<T> {
     key_open: bool,
     /// Wheel lines over the menu not yet used.
     wheel: f32,
-    /// The last pointer position seen by `raw_input`.
+    /// The last pointer position seen by `raw_input_except`.
     pointer: Option<Pos2>,
 }
 
@@ -150,11 +149,6 @@ impl<T> Host<T> {
     /// The menu rectangle (None: no menu).
     pub fn rect(&self) -> Option<Rect> {
         self.menu.as_ref().map(|m| m.rect)
-    }
-
-    /// `raw_input_except` with no place that keeps its press.
-    pub fn raw_input(&mut self, events: &mut Vec<Event>) {
-        self.raw_input_except(events, |_| false);
     }
 
     /// The raw input of the frame (before egui sees it). With a menu open: a primary or
@@ -366,10 +360,6 @@ impl<T> Host<T> {
         });
         self.pick(clicked?)
     }
-
-    /// Nothing is left to do at the end of the frame: `raw_input` closes the menu. The screens
-    /// still call it.
-    pub fn end_frame(&mut self, _ctx: &egui::Context) {}
 }
 
 /// The menu key, or Shift+F10 (no other modifier).
@@ -447,6 +437,13 @@ mod tests {
 
     fn press(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
         Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }
+    }
+
+    impl Host<u8> {
+        /// With no place that keeps its press.
+        fn raw_input(&mut self, events: &mut Vec<Event>) {
+            self.raw_input_except(events, |_| false);
+        }
     }
 
     fn host() -> Host<u8> {

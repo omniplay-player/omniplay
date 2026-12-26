@@ -93,9 +93,8 @@
 | `Enter` | 執行焦點的項目，關閉選單（`reason=pick`）。沒有焦點時不做事 |
 | 左鍵點項目 | 執行該項目，關閉選單（`reason=pick`） |
 | `Esc` | 關閉選單（`reason=esc`） |
-| 左鍵按在選單外面 | 關閉選單（`reason=outside`）。這次按下與放開不交給頁面：不開詳細頁，不按按鈕，不開始拖曳 |
-| 右鍵按在選單外面，放開的位置是第 1 節的位置 | 關閉舊選單（`reason=reopen`），在新位置開新選單 |
-| 右鍵按在選單外面，放開的位置不是第 1 節的位置 | 關閉選單（`reason=outside`） |
+| 左鍵或右鍵按在選單外面 | 關閉選單（`reason=outside`）。這次按下與放開不交給頁面：不開詳細頁，不按按鈕，不開始拖曳，不開新選單 |
+| 左鍵按在標題列的最小化、最大化、× | 關閉選單（`reason=outside`），按鈕第 1 下就作用（REQ-UX-073） |
 | 右鍵按在選單裡面 | 不做事 |
 | 視窗失去焦點 | 關閉選單（`reason=focus`） |
 | 選單開著時，畫面被換掉（例如第 1 節的其他畫面開啟） | 關閉選單（`reason=focus`） |
@@ -124,7 +123,7 @@
 | 開啟 | `[ui] context open at=<card、episode 或 player> items=<代號,…>` |
 | 開啟（版面） | `[ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>` |
 | 選項目 | `[ui] context pick=<代號>` |
-| 關閉 | `[ui] context close reason=<pick、esc、outside、focus 或 reopen>` |
+| 關閉 | `[ui] context close reason=<pick、esc、outside 或 focus>` |
 
 - log 不印片名與 id。
 - 選項目的結果用現有的 log 確認，例如 `card play id=…`、`play request id=…`、`list send …`、`focus page=…`。
@@ -146,17 +145,17 @@
 
 ```rust
 pub struct Item { pub code: &'static str, pub label: String }
-pub enum Reason { Pick, Esc, Outside, Focus, Reopen }
+pub enum Reason { Pick, Esc, Outside, Focus }
 pub struct Host<T> { pub log: bool, … }   // T：畫面自己的目標，例如哪張卡片
 
 impl<T> Host<T> {
     pub fn is_open(&self) -> bool;
-    pub fn raw_input(&mut self, events: &mut Vec<egui::Event>);           // raw_input_hook 中呼叫
+    // raw_input_hook 中呼叫。keeps：選單外面照常收到按下的位置（標題列的按鈕）
+    pub fn raw_input_except(&mut self, events: &mut Vec<egui::Event>, keeps: impl Fn(egui::Pos2) -> bool);
     pub fn keys(&mut self, ctx: &egui::Context, can_open: bool) -> Option<(T, &'static str)>;
     pub fn take_key_open(&mut self) -> bool;                               // 選單鍵或 Shift+F10
     pub fn open(&mut self, ctx: &egui::Context, at: &'static str, items: Vec<Item>, anchor: egui::Pos2, screen: egui::Rect, via_key: bool, target: T);
     pub fn draw(&mut self, ctx: &egui::Context) -> Option<(T, &'static str)>;
-    pub fn end_frame(&mut self, ctx: &egui::Context);
     pub fn close(&mut self, reason: Reason);
 }
 pub fn place(anchor: egui::Pos2, size: egui::Vec2, screen: egui::Rect) -> egui::Rect;
@@ -164,12 +163,11 @@ pub fn place(anchor: egui::Pos2, size: egui::Vec2, screen: egui::Rect) -> egui::
 
 每 1 格的呼叫順序：
 
-1. `raw_input_hook`：`raw_input`。處理選單外面的按下、視窗失去焦點、滾輪。左鍵按在外面時，拿掉這次按下與之後的放開，關閉選單。
+1. `raw_input_hook`：`raw_input_except`。處理選單外面的按下、視窗失去焦點、滾輪。左鍵或右鍵按在外面時，關閉選單，拿掉這次按下與之後的放開。`keeps` 為真的位置不拿掉。
 2. 腳本的按鍵加入之後、頁面處理按鍵之前：`keys`。選單開著時，拿掉這一格所有的按鍵與文字，處理方向鍵、`Enter`、`Esc`。選單關著、`can_open` 為真時，拿掉選單鍵與 `Shift`+`F10`，記住要用鍵盤開啟。回傳選到的項目。
-3. 畫頁面。位置收到右鍵的點選（`Response::secondary_clicked`）時，呼叫 `open`。舊選單以 `reason=reopen` 關閉。
+3. 畫頁面。位置收到右鍵的點選（`Response::secondary_clicked`）時，呼叫 `open`。
 4. 頁面畫完：`take_key_open` 為真，而且有焦點元件時，用焦點元件的左上角呼叫 `open`。
 5. `draw`：畫選單，回傳左鍵點到的項目。
-6. `end_frame`：右鍵按在外面、放開時沒有開新選單，以 `reason=outside` 關閉。
 
 `keys` 與 `draw` 回傳項目時，元件已經印 `pick=` 與 `close reason=pick`。畫面只要執行項目。
 

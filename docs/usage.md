@@ -1862,7 +1862,8 @@ tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse 
 - 播放畫面用鍵盤開啟時，選單開在影片畫面的左上角。
 - 鍵盤：焦點在卡片或集上時，按選單鍵或 `Shift`+`F10`。選單開在焦點元件的左上角，第 1 項有焦點。
 - 操作：上鍵、下鍵移動焦點，`Enter` 或左鍵執行。`Esc`、點選單外面、視窗失去焦點時關閉。
-- 點選單外面只關閉選單。點到的卡片或按鈕不動作。
+- 在選單外面按左鍵或右鍵，只關閉選單。點到的卡片或按鈕不動作，右鍵也不開新的選單。要在另 1 個位置開選單時，再按 1 次右鍵。
+- 標題列的最小化、最大化與 × 除外：按第 1 下就作用，選單同時關閉。
 - 選單開著時，按鍵、文字輸入與滾輪都不交給頁面。關閉後，焦點在開選單前的元件。
 - 選單開著時，在選單上按住左鍵拖動，頁面與排不捲動，正在慣性捲動的排也不停。
 - 選單的右邊或下面放不下時，往左或往上開。
@@ -1877,7 +1878,7 @@ tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse 
   - 播放畫面選項目的結果，用現有的行確認：`pause via=context`、`play via=context`、`menu panel open`、`fullscreen=<true|false> via=context`、`back via=context`、`quit via=context`。
   - `[ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>`。
   - `[ui] context pick=<項目代號>`。
-  - `[ui] context close reason=<pick、esc、outside、focus 或 reopen>`。`reopen` 是在另 1 個位置按右鍵，開了新的選單。
+  - `[ui] context close reason=<pick、esc、outside 或 focus>`。
   - log 不印片名與 id。
 
 ## 5. 字幕

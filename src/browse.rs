@@ -11219,7 +11219,6 @@ impl App {
         if let Some((t, code)) = self.ctxmenu.draw(&self.ctx) {
             self.context_pick(t, code, now);
         }
-        self.ctxmenu.end_frame(&self.ctx);
     }
 
     /// Run item `code` of the menu of `t`: the same function as its existing button or key.
@@ -11291,8 +11290,9 @@ impl eframe::App for App {
         }
         // The edges of the window go before everything (REQ-UX-102).
         edge_resize(&mut self.chrome, ctx, raw, !matches!(self.mode, Mode::External(_)), self.layout_log);
-        // The right-click menu: presses outside it, the window focus, the wheel.
-        self.ctxmenu.raw_input(&mut raw.events);
+        // The right-click menu: presses outside it (the window buttons work, REQ-UX-073), the
+        // window focus, the wheel.
+        self.ctxmenu.raw_input_except(&mut raw.events, |p| crate::ui::on_window_button(ctx, p));
         // The player's right-click menu (UX-CONTEXT-MENU-PLAYER); no menu open: no change.
         if let Mode::Playing(p) = &mut self.mode {
             p.player.raw_input(raw);
@@ -13181,6 +13181,45 @@ mod tests {
         assert!(app.flick.g.is_none() && !app.flick.no_click, "no gesture under the menu");
         assert!(app.scroll.page.flinging(), "the fling goes on");
         assert_eq!((app.scroll.page.target(), app.model.home.scroll), (target, target));
+    }
+
+    /// REQ-UX-073 (5b): with the right-click menu open, a window button works at the first click and
+    /// the menu closes. The top bar next to the buttons is outside the menu: only the menu closes.
+    #[test]
+    fn window_buttons_work_under_context_menu() {
+        use crate::app_window::{WinButton, button_rect};
+        let mut app = wheel_app();
+        app.model.nav.win_buttons = true;
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 720.0));
+        let bar = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 80.0));
+        // One frame: the raw input, then the window buttons and the menu. Gives the window commands.
+        let frame = |app: &mut App, events: Vec<Event>| {
+            let mut raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let ctx = app.ctx.clone();
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            ctx.begin_pass(raw);
+            app.chrome_buttons(bar, Instant::now());
+            app.context_frame(screen, Instant::now());
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.viewport_output.into_values().flat_map(|v| v.commands).collect::<Vec<_>>()
+        };
+        let mut click = |at: Pos2| {
+            frame(&mut app, Vec::new());
+            app.ctxmenu.open(&app.ctx, "card", vec![crate::context_menu::Item::new("play", "播放")], Pos2::new(600.0, 300.0), screen, false, CtxTarget::Episode(0));
+            frame(&mut app, vec![moved(at.x, at.y)]);
+            assert!(app.ctxmenu.is_open());
+            let mut got = frame(&mut app, vec![button(at.x, at.y, true)]);
+            assert!(!app.ctxmenu.is_open(), "{at}");
+            got.extend(frame(&mut app, vec![button(at.x, at.y, false)]));
+            got
+        };
+        let at = |b| button_rect(bar, home::bar_pad(bar.width()), b);
+        use egui::ViewportCommand as C;
+        for (b, want) in [(WinButton::Minimize, C::Minimized(true)), (WinButton::Maximize, C::Maximized(true)), (WinButton::Close, C::Close)] {
+            assert_eq!(click(at(b).center()), vec![want]);
+        }
+        assert_eq!(click(at(WinButton::Minimize).left_center() - Vec2::new(20.0, 0.0)), vec![]);
     }
 
     /// REQ-UX-069 (4): a press that moves 4 px is a click; 10 px is a drag (no click).

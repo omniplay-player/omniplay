@@ -48,7 +48,9 @@ Windows 上 `display_guard.py` 的差別：
   - 拒絕重新導向、管線、`;`、`&`、反引號、`$`、反斜線、大括號與換行。
   - 拒絕 `--output`、`--pre`、`--ext-diff`、`--textconv`、`--no-index` 與它們的縮寫，以及 `-c`。
   - 拒絕主 tree 以外的路徑，以及 `gh` 參數裡的 `env`（`--jq` 可以印出環境變數）。
+  - 拒絕單引號以外的展開字元：`(`、`)`、`{`、`}`、`*`、`?`、`[`、`]`、`!`、`~`。heredoc 的內文不檢查。
 - heredoc 只放行 `python3 tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。
+  - 判定只能送到這次的 PR：`<PR>` 要等於環境變數 `REVIEW_GUARD_PR`，由 `review_run.py` 設定。沒有這個變數，或值不是正整數時，拒絕所有判定。
 - 檢查失敗時拒絕。拒絕的原因不寫路徑。
 - 允許清單加新的 Bash 指令時，`review_run.py` 的 `ALLOWED` 與 `review_guard.py` 的 `PREFIXES` 要一起改。
 

@@ -13,13 +13,14 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | 角色 | pane | agent 名稱 | 做 | 不做 |
 |---|---|---|---|---|
 | coordinator | `w1A:pCP` | （使用者對話的 session） | 對使用者回報、依佇列派本機名額（建 worktree、開 swe 與 design tab）、關 tab、維護 `tasks/inflight.md`、處理卡住的 agent、維護本檔 | 不讀不改程式碼、不寫 issue 內文、不排序 |
-| lead | `w1A:pAT` | `nf-lead` | 技術決策、「需 lead」任務的技術段落、高風險 PR 的審查重點、出版的技術判斷、管理各服務的登入狀態（`handoff/CREDENTIALS.md`）、租約的例外（`docs/process/autoflow.md` 第 6.2 節） | 不寫程式碼、不合併、不派一般任務 |
-| pm | `w1A:p9` | `nf-pm` | `tasks/backlog.md` 唯一登錄者、維護 `tasks/queue-local.md` 與 `tasks/queue-home.md` 的排序與狀態、照 REQ 寫一般任務的 issue 內文、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
+| lead | `w1A:pAT` | `nf-lead` | 硬界線與可行性的裁決、高風險任務的技術段落（`docs/process/autoflow.md` 第 2 節第 3 點，決定 259）、高風險 PR 的審查重點、出版的技術判斷、登入狀態與租約的守門（`handoff/CREDENTIALS.md`、租約的例外見 autoflow 第 6.2 節）、新服務第 1 次的登入設計、architect 的設計有爭議時的最終決定 | 不寫程式碼、不合併、不派一般任務、不接一般的功能需求與缺陷回報（決定 261） |
+| architect | `w1A:p1DV` | `nf-architect` | 架構設計與跨模組介面、高風險任務中架構類的技術段落（新服務第 1 個播放路徑的結構、共用介面、流程工具）、高風險 PR 審查重點的「結構」一節、TLA+（決定 225）、技術債規畫（決定 262，`docs/process/autoflow.md` 第 1.1 節） | 不寫程式碼、不合併、不派工、不排序、不碰登入狀態 |
+| pm | `w1A:p9` | `nf-pm` | 接功能需求與改版意見（範圍、排序、交 sa 寫 REQ、開任務）、回答進度問題（決定 261）、`tasks/backlog.md` 唯一登錄者、維護 `tasks/queue-local.md` 與 `tasks/queue-home.md` 的排序與狀態、照 REQ 寫一般任務的 issue 內文、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
-| triage | `w1A:pB` | `nf-triage` | 查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 lead 派工 | 不直接改 main |
+| triage | `w1A:pB` | `nf-triage` | 接缺陷回報（決定 261），查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 pm 開任務。屬於高風險 8 項時，pm 標「需 lead」，lead 寫技術段落 | 不直接改 main |
 | platform | `w1A:pC` | `nf-platform` | 審查（決定 192）：收 PR 通知、查衝突與 CI、用 `tools/review_run.py` 起審查、處理判定、FAIL 退回、重審比對（review 後只多 1 個乾淨的合併 main commit 不重審，其他先用 `tools/rereview.py`）。PASS 後 prompt platform-merge「PR #N PASS，head <sha>」 | 不改功能程式碼、不合併、不 push |
 | platform-merge | `w1A:pX3` | `nf-platform-merge` | 合併（決定 192）：review PASS 且 head 的 CI 通過後用 `tools/issue.py merge` 在主 tree 合併（決定 191）、push、pick、`tools/release.py`（cut、rc、promote）、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107）。KICKOFF 是 `handoff/KICKOFF-platform-merge.md` | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
-| qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約 | 不改程式碼 |
+| qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約；TD-CRED-BROWSER 合併後，用 `tools/cred_browser.py` 自己開關登入的測試瀏覽器（決定 261） | 不改程式碼 |
 | swe-N | 臨時 tab | `swe-N` 或 `nf-swe-N` | 在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。完整測試看 PR 的 CI（決定 191） | 不碰主 tree、不合併、不播 Netflix、本機不跑完整 `cargo test --release` 與 release build |
 | design-N | 臨時 tab | `design-N` | UI/UX 的規畫與實作：選片畫面、詳細頁、播放器控制列、設定檔畫面的版面與樣式。先寫 `docs/design/<TaskID>.md`（版面、尺寸、狀態、互動），再在自己的 worktree 改 code、`cargo check`、clippy、單一測試、commit。要看畫面時才 debug build（`tools/headless.sh`） | 不碰主 tree、不合併、不播 Netflix、不改 UI 以外的程式碼、本機不跑完整 `cargo test --release` 與 release build |
 | designer（示意稿） | 臨時 tab | `design-N` | UI 示意稿（mockup）專用（決定 198，`docs/process/autoflow.md` 第 3.3 節）。coordinator 在本機開，worktree 照 design 的規則。tab 內用 `/frontend-design:frontend-design` skill 做示意稿。多版本要有版面上的實質差異，每版附 1 句取捨說明。頁面有 mockup-confirm 確認表單，做完直接 `xdg-open` 開給使用者。使用者送出表單後開 PR，結果交 sa 寫 REQ。只有文件，不佔 cargo 名額 | 不改程式碼、不用任何服務的商標、標誌、品牌配色與專用字型、示意稿確認前不實作對應的 UI |
@@ -32,7 +33,8 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 - 多台機器（決定 194，`docs/process/autoflow.md` 第 9 節）：目前 mxl、x1 暫停不用（補充 2），遠端工作只用 home 的 4 個名額。恢復時：mxl 跑不需要 CDM、帳號、畫面的 swe 與 py（coordinator 派，2 個名額，nice 加 cgroup 上限，獨立 clone，回報經 issue）。x1 與 winni 歸 win-lead（x1 開發 Windows target，winni 只驗收）。
 - 派工避開同檔（決定 192，autoflow 第 4.5 節第 4 點）：2 個 ready 項目改同一個主要檔案時不同時派。後一個等前一個 PASS 後從它的分支開工（決定 186），或排到後面。
 - review PASS 就合併（決定 203）。
-- 需求範圍、排序由 pm 決定。技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
+- 唯讀分頁的轉交（決定 261）：功能需求與進度問題給 pm（`w1A:p9`），缺陷給 triage（`w1A:pB`），技術問題或高風險給 lead（`w1A:pAT`）。
+- 需求範圍、排序由 pm 決定。架構由 architect 設計。硬界線與有爭議的技術做法由 lead 決定。只有破壞性操作、資源上限、要使用者帳號操作的事才上報 coordinator。
 - 出版（cut、rc、promote）由 pm、platform-merge、qa、lead 自己完成，不問使用者，也不等使用者手動確認 rc（使用者要求）。規則見 `docs/workflow/release.md` 的「自主出版」。
 
 ## 流程
@@ -47,11 +49,11 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 
 1. sa 把需求寫成 `docs/requirements/<主題>.md`，每條有 REQ-ID 與驗收條件，完成後通知 pm。
 2. pm 在 `tasks/backlog.md` 登錄任務與狀態（`Pending → In Progress → Merged → Done`，失敗 `Redo`），排進佇列。
-3. pm 開 issue：`tools/issue.py open <TaskID> --title <摘要> --role swe --body-file <檔>`。內文照下方「派工內容範本」。「需 lead」的任務（`docs/process/autoflow.md` 第 2 節第 3 點）由 lead 寫技術段落。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
+3. pm 開 issue：`tools/issue.py open <TaskID> --title <摘要> --role swe --body-file <檔>`。內文照下方「派工內容範本」。只有高風險的任務標「需 lead」（`docs/process/autoflow.md` 第 2 節第 3 點的 8 項，決定 259），由 lead 或 architect 寫技術段落。其他任務 pm 直接開 issue。任務 ID 格式：`<里程碑>-<名稱>`，例如 `G3-VIDEO`。
 4. coordinator 從 main 建 worktree：`git worktree add ../wt/<TaskID>-swe-N/netflix-linux-poc -b <TaskID> origin/main`。分支名稱就是 Task ID。
 5. coordinator 開 tab：`python3 -I tools/agent_tab.py swe-N <agent 名稱> <worktree> issue:<N>`。腳本處理信任資料夾的確認畫面，等 agent 就緒後送出「請執行 issue #N」。agent 名稱和其他 workspace 重複時，改用 `nf-swe-N`。之後更新 `tasks/inflight.md`，在 issue 留言 `--status in-progress` 並通知 pm。home 由 win-lead 照同樣步驟自己派。
 6. swe 在 worktree commit 後，執行主 tree 的 `tools/issue.py pr <N> --body-file <結果與證據> --notify platform`，開 PR 並通知 platform。內文寫改了什麼與本機做過的檢查，不貼本機完整測試的輸出（決定 191）。不用貼 CI 的連結與結果，也不用等 CI 跑完（決定 191 補充）：審查者自己執行 `gh pr checks <PR>`，把輸出貼在判定裡。內文沒有 CI 連結不算 FAIL。之後 coordinator 用 `tools/agent_close.py` 關 tab，worktree 保留。
-7. platform 查衝突與 CI。有衝突時退回作者合併 main。CI 過、沒有衝突時，platform 在 issue 留 `--status review`，執行 `python3 -I tools/review_run.py start <PR>`（決定 257，有審查重點時加 `--brief <檔>`）。工具在背景起 `claude -p`，模型是 `haiku`（使用者決定），cwd 是主 tree。review 的 `claude -p` 用 API key 計費，經 `claude-api` 執行，不用 OAuth token。審查結束後通知 platform 結果：`PASS`、`FAIL`、`NO_VERDICT` 或 `ERROR`。後 2 種的處理見 `docs/process/autoflow.md` 第 4.0.1 節。高風險 PR 先請 lead 寫審查重點。review 用 `gh pr diff` 審查，測試結果引用 CI，不在本機重跑（決定 191）。判定用 1 個單獨的指令送出，內文走標準輸入：`tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。review 沒有 Write 工具，不先寫判定檔。review 沒有 tab 要關。
+7. platform 查衝突與 CI。有衝突時退回作者合併 main。CI 過、沒有衝突時，platform 在 issue 留 `--status review`，執行 `python3 -I tools/review_run.py start <PR>`（決定 257，有審查重點時加 `--brief <檔>`）。工具在背景起 `claude -p`，模型是 `haiku`（使用者決定），cwd 是主 tree。review 的 `claude -p` 用 API key 計費，經 `claude-api` 執行，不用 OAuth token。審查結束後通知 platform 結果：`PASS`、`FAIL`、`NO_VERDICT` 或 `ERROR`。後 2 種的處理見 `docs/process/autoflow.md` 第 4.0.1 節。高風險 PR 先請 lead 寫審查重點，「結構」一節由 architect 寫。其他 PR 直接起審查。review 用 `gh pr diff` 審查，測試結果引用 CI，不在本機重跑（決定 191）。判定用 1 個單獨的指令送出，內文走標準輸入：`tools/issue.py review <PR> PASS|FAIL --body-file - <<'EOF'`。review 沒有 Write 工具，不先寫判定檔。review 沒有 tab 要關。
 8. 判定 FAIL：platform 在 issue 留言寫要修的項目，用 `--resume` 開回作者的 tab（session id 在 `handoff/closed-agents.md`）。swe 修完再執行一次 `issue.py pr`，同一個 PR 會更新。作者合併 main 後的重審，platform 先用 range-diff 比對（`docs/process/autoflow.md` 第 4.1 節）。
 9. 判定 PASS：platform prompt platform-merge「PR #N PASS，head <sha>」，platform-merge 執行 `tools/issue.py merge <PR>`（決定 192）：PR head 已含最新 main 且這個 head 的 CI 通過時直接合併；否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併（決定 191，autoflow 第 4.4 節第 4 點）。合併後 push，關閉 issue。之後寫測試報告，刪除 swe 的 worktree（分支保留），通知 qa 與 pm。失敗時不合併，在 issue 留言並通知作者。 只有機械式衝突時，platform-merge 自己解，不退回 swe。範圍只有 5 種：`src/lib.rs` 與 `commands/mod.rs` 的清單行（2 邊都保留，照字母序）、`Cargo.lock`（用 `cargo update -w` 重新產生）、`docs/usage.md` 中 2 邊各自新增的段落（2 邊都保留）、同一行 `use` 的匯入清單 2 邊各加了不同名稱（取聯集，照原本的排序，CI 的 clippy 沒有 `unused import` 警告才算解完）、同一個結構初始值或結構定義的欄位清單 2 邊各新增不同欄位（只新增、沒有刪除或改值時才算；取聯集，加在原本加的位置，不重排其他欄位；合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案> struct init)`，PR 留言列出 2 邊各加的欄位，決定 187）。在 `../wt/platform-merge` 把 main 合併進功能分支，`cargo check` 通過後 push 功能分支，等 CI 通過才合併。regress 只在改到播放、解碼、CDM 路徑時本機跑（決定 191）。合併訊息寫 `<TaskID>: merge main (mechanical conflict: <檔案>)`。其他衝突照舊退回 swe。規則見 lead 決定 107 與補充（第 5 種見決定 187，`handoff/KICKOFF-lead.md`）。
 10. qa 依 issue 的驗收條件與一行試播，用主 tree 的執行檔實測，寫 `docs/qa/<TaskID>.md`，在 issue 留言結果並通知 pm。
@@ -92,9 +94,9 @@ sa（REQ）→ pm（backlog、佇列、issue 內文）→ coordinator（worktree
 
 - 新增 omniplay 指令：新增 `src/bin/omniplay/commands/<名稱>.rs`，再在 `commands/mod.rs` 的清單加一行，依字母序插入。
 - 新增模組：新增 `src/<名稱>.rs`，在 `src/lib.rs` 加一行 `pub mod`，依字母序插入。
-- lead 在派工前先建好空檔與清單項目。swe 只改交接單 Scope 列出的檔案。
+- swe 自己新增檔案與清單行（決定 259）。其他檔案只改 issue 的 Scope 列出的。
 - 要改 Scope 以外的檔案時，先在 Reply 區說明理由並通知 lead，不要自己改。
-- 新增相依套件時，在 Reply 區列出套件名稱與版本。
+- 新增相依套件時，在 PR 內文列出套件名稱與版本。這個 PR 算高風險 PR。
 
 ## 硬界線（沿用 `docs/player/spec.md`、`docs/gui/spec.md`）
 

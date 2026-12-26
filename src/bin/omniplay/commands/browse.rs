@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail [<service>.]<op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
-  --fake-fail ops: home row details seasons episodes search continue all; services: netflix (default) disney";
+  --fake-fail ops: home row details seasons episodes search continue play all; services: netflix (default) disney";
 
 /// The options of `browse`, as parsed.
 struct Args {
@@ -127,7 +127,10 @@ pub fn run(args: &[String]) -> Result<()> {
             posters.allow_http = true;
             let f = Arc::new(f);
             let fc = f.clone();
-            let opener: Opener = Arc::new(move |key: &TitleKey| fake_open(key, fc.content(&key.id) == Some("angel"), opacity));
+            let opener: Opener = Arc::new(move |key: &TitleKey| {
+                fc.play_gate()?;
+                fake_open(key, fc.content(&key.id) == Some("angel"), opacity)
+            });
             // UX-TRAILER-BTN: the fake trailers play public test content (`trailer::fake_open`).
             let ft = f.clone();
             let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(ft.trailer_content(&key.id), opacity));
@@ -145,12 +148,14 @@ pub fn run(args: &[String]) -> Result<()> {
                 d.fail.extend(FakeFail::of(&fails, ServiceId::Disney));
                 d.cache_base = Some(base.clone());
                 eprintln!("[browse] fake catalog service=disney rows={} fail={:?}", d.row_count(), d.fail);
+                let d = Arc::new(d);
+                let dp = d.clone();
                 let opener: Opener = Arc::new(move |key: &TitleKey| {
+                    dp.play_gate()?;
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
                     disney_open::open_test(&key.id, opacity)
                 });
                 // UX-TRAILER-DSN: the fake trailers play public test content, as the Netflix fake.
-                let d = Arc::new(d);
                 let dt = d.clone();
                 let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(dt.trailer_content(&key.id), opacity));
                 services.insert(ServiceId::Disney, Service { source: d, opener: Some(opener), trailer: Some(trailer) });
@@ -274,8 +279,12 @@ fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
 fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        let (msl, site) = live_msl(&login)?;
-        let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
+        let ((msl, site), (source, title, ids, intro, recap)) = open_or_refresh(
+            || live_msl(&login),
+            |(msl, _)| netflix::open_title(msl.clone(), id),
+            || login.live().is_ok_and(|l| netflix::background_refresh(&l.cookies)),
+            || login.drop_msl(),
+        )?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
@@ -283,9 +292,39 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     })
 }
 
+/// Open a title with the session of `session` (DEF-NF-205000). When the service wants a new
+/// login: `refresh` (the background update, once per run); when it worked, `renew` (drop the old
+/// session) and open 1 more time with a new session. Still expired, or no update: `NotLoggedIn`.
+fn open_or_refresh<S, T>(
+    session: impl Fn() -> Result<S>,
+    open: impl Fn(&S) -> std::result::Result<T, netflix::OpenError>,
+    refresh: impl FnOnce() -> bool,
+    renew: impl FnOnce(),
+) -> Result<(S, T)> {
+    let attempt = || -> Result<std::result::Result<(S, T), netflix::OpenError>> {
+        let s = session()?;
+        Ok(open(&s).map(|t| (s, t)))
+    };
+    let mut r = attempt()?;
+    if let Err(e) = &r
+        && e.expired
+    {
+        eprintln!("[browse] service=netflix play: login expired, background update");
+        if refresh() {
+            renew();
+            r = attempt()?;
+        }
+    }
+    r.map_err(|e| {
+        let expired = e.expired;
+        let shown = user_error(e.detail, e.message);
+        if expired { CatalogError::NotLoggedIn(ServiceId::Netflix.name()).into() } else { shown }
+    })
+}
+
 /// The `Msl` of the login (one per login, made at the first playback) and the shared `Site`.
 fn live_msl(login: &NetflixLogin) -> Result<(Arc<Msl>, Arc<RwLock<Site>>)> {
-    let live = login.live().map_err(|_| anyhow!("登入已失效。請執行 {} 重新登入。", browse_relogin::login_command(ServiceId::Netflix)))?;
+    let live = login.live().map_err(|_| anyhow!(netflix::LOGIN_EXPIRED))?;
     let (cookies, site) = (&live.cookies, &live.site);
     let mut g = live.msl.lock().unwrap_or_else(|e| e.into_inner());
     let msl = match &*g {
@@ -349,11 +388,15 @@ impl DisneyAccount {
 }
 
 /// Real account: `disney_open::open` with the shared `DisneyAccount`. Errors as the play command:
-/// the message on the details page.
+/// the message on the details page. Login expired (`PlayError::Auth`): `NotLoggedIn`, for the
+/// re-login screen (DEF-NF-205000).
 fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_open::Playlists) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let t = disney_open::title_ref(&key.id).ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        disney_open::open(&account.get()?, &t, opacity, &playlists)
+        disney_open::open(&account.get()?, &t, opacity, &playlists).map_err(|e| match e.downcast_ref() {
+            Some(disney_play::PlayError::Auth) => CatalogError::NotLoggedIn(ServiceId::Disney.name()).into(),
+            _ => e,
+        })
     })
 }
 
@@ -803,6 +846,13 @@ impl NetflixLogin {
         l
     }
 
+    /// The next playback makes a new `Msl` (handshake) with the shared cookies.
+    fn drop_msl(&self) {
+        if let Ok(l) = self.live() {
+            *l.msl.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     fn catalog(&self) -> Res<Arc<Catalog>> {
         Ok(self.live()?.catalog.clone())
     }
@@ -1171,13 +1221,16 @@ mod tests {
             ("region", vec![me(false), page(), deeplink.clone(), region], PlayError::Region),
             ("auth", vec![me(false), page(), ("/deeplink", 401, fixture!("play_error_auth.json"))], PlayError::Auth),
         ];
+        let expired = CatalogError::NotLoggedIn("disney").to_string();
         for (name, script, want) in cases {
             let net = FakeNet::new();
             let opener = disney_opener(DisneyAccount::new(net.clone(), login_file(name)), 0, playlists());
             net.push(connect_script());
             net.push(script);
             let msg = open_err(&opener);
-            assert_eq!(msg, want.to_string(), "{name}");
+            // Login expired: the type for the re-login screen; the others: their message.
+            let want = if want == PlayError::Auth { expired.clone() } else { want.to_string() };
+            assert_eq!(msg, want, "{name}");
             assert_eq!(net.left(), 0, "{name}");
             for bad in ["Disney", ACCESS, REFRESH] {
                 assert!(!msg.contains(bad), "{name}: {msg}");
@@ -1185,11 +1238,12 @@ mod tests {
         }
         // Login expired: the message names the login command.
         assert!(PlayError::Auth.to_string().contains("omniplay login disney"));
-        // No login data file: the same message, before any playback request.
+        // No login data file: expired too, before any playback request.
         let net = FakeNet::new();
         let opener = disney_opener(DisneyAccount::new(net.clone(), std::env::temp_dir().join("omniplay-m3-none/login.json")), 0, playlists());
         net.push(connect_script());
-        assert_eq!(open_err(&opener), PlayError::Auth.to_string());
+        let e = opener(&key()).err().unwrap();
+        assert_eq!(e.downcast_ref::<CatalogError>(), Some(&CatalogError::NotLoggedIn("disney")));
         assert_eq!(net.left(), 0);
     }
 
@@ -1353,6 +1407,63 @@ mod tests {
         assert!(netflix::refresh_tried());
         nf.reload();
         assert!(!netflix::refresh_tried());
+    }
+
+    /// DEF-NF-205000: `open_or_refresh` with a fake session (a number per handshake), opener and
+    /// background update. `opens`: the result of each open ("expired", another error, or ok).
+    /// Returns the result, the sessions the opens used, and the number of updates.
+    fn refresh_case(tried: &AtomicBool, slot: &Mutex<Option<u32>>, update_ok: bool, opens: &[&str]) -> (Result<(u32, ())>, Vec<u32>, u32) {
+        let (used, updates, made) = (Mutex::new(Vec::new()), std::cell::Cell::new(0), std::cell::Cell::new(slot.lock().unwrap().unwrap_or(0)));
+        let r = open_or_refresh(
+            || {
+                Ok(*slot.lock().unwrap().get_or_insert_with(|| {
+                    made.set(made.get() + 1);
+                    made.get()
+                }))
+            },
+            |s| {
+                let mut u = used.lock().unwrap();
+                u.push(*s);
+                match opens[u.len() - 1] {
+                    "ok" => Ok(()),
+                    m => Err(netflix::OpenError { detail: anyhow!("detail"), message: if m == "expired" { netflix::LOGIN_EXPIRED } else { "other" }, expired: m == "expired" }),
+                }
+            },
+            || {
+                netflix::once(tried, || {
+                    updates.set(updates.get() + 1);
+                    update_ok
+                })
+            },
+            || *slot.lock().unwrap() = None,
+        );
+        (r, used.into_inner().unwrap(), updates.get())
+    }
+
+    #[test]
+    fn expired_play_refreshes_once_and_opens_again() {
+        let not_logged_in = |r: Result<(u32, ())>| r.unwrap_err().downcast_ref::<CatalogError>() == Some(&CatalogError::NotLoggedIn("netflix"));
+        // Updated: a new handshake (session 2), 1 more open.
+        let (tried, slot) = (AtomicBool::new(false), Mutex::new(None));
+        let (r, used, n) = refresh_case(&tried, &slot, true, &["expired", "ok"]);
+        assert_eq!((r.unwrap().0, used, n), (2, vec![1, 2], 1));
+        // Expired again in the same run: no second update.
+        let (r, used, n) = refresh_case(&tried, &slot, true, &["expired"]);
+        assert!(not_logged_in(r));
+        assert_eq!((used, n), (vec![2], 0));
+        // The update failed: no second open.
+        let (r, used, n) = refresh_case(&AtomicBool::new(false), &Mutex::new(None), false, &["expired"]);
+        assert!(not_logged_in(r));
+        assert_eq!((used, n), (vec![1], 1));
+        // The second open fails: no third one.
+        let (r, used, n) = refresh_case(&AtomicBool::new(false), &Mutex::new(None), true, &["expired", "expired"]);
+        assert!(not_logged_in(r));
+        assert_eq!((used, n), (vec![1, 2], 1));
+        let (r, used, _) = refresh_case(&AtomicBool::new(false), &Mutex::new(None), true, &["expired", "other"]);
+        assert_eq!((r.unwrap_err().to_string(), used), ("other".to_string(), vec![1, 2]));
+        // Another error: its message, no update.
+        let (r, used, n) = refresh_case(&AtomicBool::new(false), &Mutex::new(None), true, &["other"]);
+        assert_eq!((r.unwrap_err().to_string(), used, n), ("other".to_string(), vec![1], 0));
     }
 
     /// A network failure at the first use stays not started: the next call connects again.

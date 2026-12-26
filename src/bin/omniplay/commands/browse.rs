@@ -2,7 +2,8 @@
 //! details page in the same window (B3-PLAY).
 //! Services (M1): the home page has one section per service. Netflix is always there. Disney+
 //! is there when its login data file exists (only its presence is checked; `disney_auth` reads
-//! the tokens). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
+//! the tokens). Apple TV is there when its login data file exists or `services.json` has a region
+//! for it (REQ-ATV-011 (c)); its titles do not play yet (APPLETV-DETAIL). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
 //! `netflix_opener`, Disney+ `disney_opener`; the log line `play service=<name>` names it.
 //! `--fake <dir>` reads a fake catalog (tests/fixtures/browse) and sends nothing to any service;
 //! both services are there when `dir` has the Disney+ fake (`disney-home.json`), whatever the
@@ -25,6 +26,7 @@
 use super::disney_open;
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
+use omniplay::appletv_catalog::AppleCatalog;
 use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Service, Services, Source};
 use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
@@ -216,6 +218,17 @@ pub fn run(args: &[String]) -> Result<()> {
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
                 auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || lazy.reload()), cache_dir: remembered_cache(&base, ServiceId::Disney) });
+            }
+            // Apple TV: its login data, or a region for the catalog without a login. Not on
+            // Windows: no login there.
+            let atv = AppleCatalog::production();
+            if !cfg!(windows) && atv.wanted() {
+                eprintln!("[browse] service=appletv added");
+                let atv = Arc::new(atv);
+                let file = atv.login_file();
+                // The playback from this window is APPLETV-DETAIL (REQ-ATV-041).
+                services.insert(ServiceId::AppleTv, Service { source: atv.clone(), opener: None, trailer: None });
+                auth.insert(ServiceId::AppleTv, Auth { file, reload: Arc::new(move || atv.reload()), cache_dir: Arc::new(|| None) });
             }
         }
     }
@@ -602,7 +615,7 @@ impl Source for DisneyLazy {
 fn parse_expired(s: &str) -> Vec<ServiceId> {
     let mut out = Vec::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        match [ServiceId::Netflix, ServiceId::Disney].into_iter().find(|id| id.name() == part) {
+        match [ServiceId::Netflix, ServiceId::Disney, ServiceId::AppleTv].into_iter().find(|id| id.name() == part) {
             Some(id) if !out.contains(&id) => out.push(id),
             Some(_) => {}
             None => eprintln!("[browse] NFVIEW_FAKE_AUTH_EXPIRED: unknown service id, ignored"),
@@ -1350,6 +1363,7 @@ mod tests {
         assert_eq!(parse_expired("netflix,disney"), [ServiceId::Netflix, ServiceId::Disney]);
         assert_eq!(parse_expired(" disney , hulu,,disney "), [ServiceId::Disney]);
         assert_eq!(parse_expired("Disney"), Vec::<ServiceId>::new());
+        assert_eq!(parse_expired("appletv"), [ServiceId::AppleTv]);
     }
 
     /// The injection: every call is "not logged in", the inner source is not asked. A reload

@@ -1,7 +1,8 @@
 //! Apple TV playback tests with a local HTTP server and a fake CDM. All values are made up.
 use super::*;
+use crate::appletv_web::PARAMS;
 use crate::appletv_auth::testutil::{header, jwt, now, NOW, PAGE};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 

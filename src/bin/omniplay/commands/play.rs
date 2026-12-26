@@ -184,8 +184,7 @@ fn guard(only: Option<&str>, t: &Target) -> Result<(), omniplay::playguard::Refu
     let service = match t {
         Target::Netflix(_) => omniplay::service::ServiceId::Netflix.name(),
         Target::Disney(_) => omniplay::service::ServiceId::Disney.name(),
-        // No `ServiceId` yet (APPLETV-CATALOG).
-        Target::AppleTv(_) => "appletv",
+        Target::AppleTv(_) => omniplay::service::ServiceId::AppleTv.name(),
     };
     omniplay::playguard::check(only, service)
 }

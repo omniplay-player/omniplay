@@ -156,7 +156,7 @@ pub fn shown_cards(all: &[YtCard], mode: MembersOnly) -> Vec<YtCard> {
 }
 
 /// The saved choice for the members-only videos. A file that cannot be read: the default.
-fn saved_members_only() -> MembersOnly {
+pub fn saved_members_only() -> MembersOnly {
     Settings::load(&crate::settings::file()).unwrap_or_default().members_only()
 }
 
@@ -473,16 +473,23 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 pub struct FakeYt {
     dir: PathBuf,
     state: Option<String>,
+    members_only: MembersOnly,
 }
 
 impl FakeYt {
     /// None: the directory has no `youtube-home.json` (the window has no YouTube tab).
     pub fn load(dir: &Path) -> Option<FakeYt> {
-        dir.join(FAKE_HOME).is_file().then(|| FakeYt { dir: dir.to_path_buf(), state: std::env::var(FAKE_STATE_ENV).ok().filter(|s| !s.is_empty()) })
+        dir.join(FAKE_HOME).is_file().then(|| FakeYt { dir: dir.to_path_buf(), state: std::env::var(FAKE_STATE_ENV).ok().filter(|s| !s.is_empty()), members_only: MembersOnly::default() })
     }
 
     pub fn with_state(mut self, state: Option<&str>) -> FakeYt {
         self.state = state.map(str::to_string);
+        self
+    }
+
+    /// The fake reads no settings file: the caller gives the choice (`browse --fake`: the saved one).
+    pub fn with_members_only(mut self, mode: MembersOnly) -> FakeYt {
+        self.members_only = mode;
         self
     }
 
@@ -595,7 +602,7 @@ impl FakeYt {
 
 impl YtSource for FakeYt {
     fn members_only(&self) -> MembersOnly {
-        saved_members_only()
+        self.members_only
     }
     /// `youtube-cookies.txt` of the fake directory: touch it to log in again.
     fn login_file(&self) -> Option<PathBuf> {
@@ -1568,6 +1575,8 @@ impl Yt {
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
     fn open_watch(&mut self, card: YtCard, list: Option<String>) {
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.halt();
@@ -1907,6 +1916,7 @@ impl Yt {
 
     fn replace_watch(&mut self, to: Option<Watch>) -> bool {
         let Some(mut w) = to else { return false };
+        w.set_members_only(self.members_only);
         // The user left the page of the video before, or a channel page covers it.
         if self.kept.is_some() || (!self.shows_playing() && self.playing_layer().is_some()) {
             self.kept = Some(w);
@@ -2184,6 +2194,8 @@ impl Yt {
         let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
         // It plays at once in the play overlay; this page stays (REQ-YT-150).
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.play_now();
         self.halt();
         self.kept = Some(w);
@@ -5665,14 +5677,15 @@ mod tests {
     struct Members {
         mode: MembersOnly,
         first: Vec<&'static str>,
-        /// The page `more` gives, when there is one.
+        /// The page `more` gives, when there is one. It has a next page (the same cards again)
+        /// when all its cards are for members.
         more: Option<Vec<&'static str>>,
         asked: Mutex<Vec<&'static str>>,
     }
 
     impl Members {
         fn page(&self, ids: &[&str], next: bool) -> Page {
-            let of = |id: &&str| YtCard { video_id: id.to_string(), members_only: id.starts_with('m'), ..Pages::page(1, None).cards[0].clone() };
+            let of = |id: &&str| YtCard { video_id: id.to_string(), title: id.to_string(), members_only: id.starts_with('m'), ..Pages::page(1, None).cards[0].clone() };
             Page { cards: ids.iter().map(of).collect(), next: next.then(|| Continuation { kind: YcKind::Browse, token: "t".into() }), ..Pages::page(0, None) }
         }
         fn open(mode: MembersOnly, first: Vec<&'static str>, more: Option<Vec<&'static str>>, sec: Sec) -> (Yt, Arc<Members>) {
@@ -5705,8 +5718,13 @@ mod tests {
             self.home()
         }
         fn more(&self, _: &Continuation) -> Res<Page> {
-            self.asked.lock().unwrap().push("more");
-            Ok(self.page(self.more.as_ref().unwrap(), false))
+            let mut asked = self.asked.lock().unwrap();
+            asked.push("more");
+            let ids = self.more.as_ref().unwrap();
+            let mut page = self.page(ids, ids.iter().all(|id| id.starts_with('m')));
+            // A token of its own: the same one again also ends the search.
+            page.next.iter_mut().for_each(|n| n.token = format!("t{}", asked.len()));
+            Ok(page)
         }
         fn watch(&self, _: &str) -> Res<WatchData> {
             let related = self.page(&self.first, false).cards;
@@ -5730,6 +5748,49 @@ mod tests {
         assert_eq!(ids(&Members::open(MembersOnly::Dim, vec!["a", "m1"], None, Sec::Home).0, &Sec::Home), ["a", "m1"]);
     }
 
+    /// The fake has the default choice, whatever the settings file of the user says, and the one
+    /// that the caller gives.
+    #[test]
+    fn the_fake_does_not_read_the_settings_file() {
+        let fake = || FakeYt::load(&fixtures()).unwrap().with_state(None);
+        let shows_members = |f: FakeYt| {
+            let mut y = Yt::new(Arc::new(f), Arc::new(|| {})).sync();
+            y.enter();
+            y.poll();
+            (y.members_only(), y.cards_of(&Sec::Home).iter().any(|c| c.members_only))
+        };
+        assert_eq!(shows_members(fake()), (MembersOnly::Hide, false));
+        assert_eq!(shows_members(fake().with_members_only(MembersOnly::Dim)), (MembersOnly::Dim, true));
+    }
+
+    /// REQ-YT-192 (2): a row of 12 members-only videos leaves no title and no gap: the page is
+    /// drawn as the one without the row.
+    #[test]
+    fn a_row_of_members_only_videos_is_not_shown() {
+        const ROW: [&str; 12] = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"];
+        let with_row = || [&["a", "b"][..], &ROW, &["c"]].concat();
+        let (mut y, _) = Members::open(MembersOnly::Hide, with_row(), None, Sec::Home);
+        assert_eq!(ids(&y, &Sec::Home), ["a", "b", "c"]);
+        let (mut without, _) = Members::open(MembersOnly::Hide, vec!["a", "b", "c"], None, Sec::Home);
+        let drawn = texts(&mut y);
+        assert_eq!(drawn, texts(&mut without));
+        assert!(drawn.0.iter().any(|(t, _)| t == "c"));
+        // The row is drawn when it is not hidden.
+        let (mut dim, _) = Members::open(MembersOnly::Dim, with_row(), None, Sec::Home);
+        assert!(texts(&mut dim).0.iter().any(|(t, _)| t == "m1"));
+    }
+
+    /// REQ-YT-192: 3 next pages with members-only cards only end the search for a card that is
+    /// shown. There is no request for a 4th one.
+    #[test]
+    fn autoload_ends_after_three_pages_of_members_only_videos() {
+        let (mut y, src) = Members::open(MembersOnly::Hide, vec!["m1"], Some(vec!["m2", "m3"]), Sec::Home);
+        y.poll();
+        assert_eq!(*src.asked.lock().unwrap(), ["page", "more", "more", "more"]);
+        assert_eq!(y.logs.iter().filter(|l| l.contains(" autoload page=")).count(), 3, "{:?}", y.logs);
+        assert_eq!((y.load_of(&Sec::Home), y.cards_of(&Sec::Home).len()), (Some(Load::Ready), 0));
+    }
+
     /// The recommended videos of the watch page follow the same rule, and so does the next video.
     #[test]
     fn members_only_related_videos_are_hidden() {
@@ -5740,6 +5801,42 @@ mod tests {
         assert_eq!(related(&y), ["a", "b"]);
         y.set_members_only(MembersOnly::Dim);
         assert_eq!(related(&y), ["a", "m1", "b"]);
+    }
+
+    /// A watch page that opens after the choice changed has the new choice, also when the source
+    /// still gives the old one (`browse --fake`): from a card, from
+    /// the video before and from a recommended video.
+    #[test]
+    fn a_new_watch_page_has_the_changed_members_only_choice() {
+        let related = |w: Option<&watch::Watch>| w.unwrap().data.as_ref().unwrap().related.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>();
+        for (from, to, want) in [(MembersOnly::Hide, MembersOnly::Dim, vec!["a", "m1", "b"]), (MembersOnly::Dim, MembersOnly::Hide, vec!["a", "b"])] {
+            let open = || {
+                let (mut y, _) = Members::open(from, vec!["a", "m1", "b"], None, Sec::Home);
+                y.set_members_only(to);
+                y
+            };
+            let mut y = open();
+            y.open_page(want.len() - 1);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
+            assert_eq!(related(y.watch.as_ref()), want);
+            assert!(y.step_video(true));
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // A recommended video.
+            let out = y.watch.as_mut().unwrap().activate(watch::Item::Related(want.len() - 1));
+            y.apply_watch(out);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // The video plays over the page.
+            let mut y = open();
+            y.activate(0);
+            y.poll();
+            y.kept.as_mut().unwrap().poll();
+            assert_eq!(related(y.kept.as_ref()), want);
+        }
     }
 
     /// REQ-YT-193 (b), (d): a click (`activate`) or `Enter` on a members-only card asks for nothing

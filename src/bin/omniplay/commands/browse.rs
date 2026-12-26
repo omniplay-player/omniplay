@@ -152,7 +152,7 @@ pub fn run(args: &[String]) -> Result<()> {
             #[cfg(not(windows))]
             if let Some(y) = omniplay::browse_youtube::FakeYt::load(&dir) {
                 eprintln!("[browse] fake catalog service=youtube");
-                youtube = Some(Arc::new(y));
+                youtube = Some(Arc::new(y.with_members_only(omniplay::browse_youtube::saved_members_only())));
                 // Y-WINDOWED-PLAY: every fake video plays Sintel, no YouTube request.
                 youtube_opener = Some(Arc::new(move |key: &TitleKey| fake_open(key, false, opacity)));
             }

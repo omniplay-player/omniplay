@@ -138,7 +138,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
-| 本機 | w1A:p1E3 | swe-510 | DEF-NF-205000 | #1054 | — | cargo 最優先，使用者遇到的缺陷，高風險（登入狀態），基底 origin/main，開工中 | c6724f6f-72e5-4332-b823-aff6416a4a43 |
 | 本機 | w1A:p1E5 | swe-511 | APPLETV-PLAY | #1036 | — | cargo 高風險（新服務第 1 個播放路徑），基底 origin/main（含 d7ce2714），開工中 | b397cc8f-6671-4956-8335-f284f31d10d3 |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |

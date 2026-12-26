@@ -1157,7 +1157,7 @@ impl Yt {
         let term = self.query.trim().to_string();
         let of = self.layers.iter().find(|l| Sec::Channel(l.id) == sec).map(|l| &l.channel);
         let (tab, channel) = (of.and_then(Channel::shown_tab).cloned(), of.map(|c| c.id.clone()).unwrap_or_default());
-        let (lists, public) = (self.secs.get(&sec).is_some_and(|s| !s.lists.is_empty()), self.list_of_channel());
+        let (lists, public) = (tab.as_ref().is_some_and(|t| t.kind == yc::ChannelTabKind::Playlists), self.list_of_channel());
         let sec2 = sec.clone();
         let work = move || {
             let res = match (&sec2, &ask) {
@@ -1207,6 +1207,7 @@ impl Yt {
             let line: String;
             match r.res {
                 Ok(Data::Page(p)) if more => {
+                    s.load = Load::Ready;
                     s.more = false;
                     let stop = s.take_next(p.cards.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
                     line = format!("youtube reply page={} more=true cards={} next={}{stop}", r.sec.name(), p.cards.len(), s.next.is_some());
@@ -1229,6 +1230,7 @@ impl Yt {
                     }
                 }
                 Ok(Data::Lists(l)) if more => {
+                    s.load = Load::Ready;
                     s.more = false;
                     let stop = s.take_next(l.lists.is_empty(), l.next).map(|why| format!(" stop={why}")).unwrap_or_default();
                     line = format!("youtube reply page={} more=true playlists={} next={}{stop}", r.sec.name(), l.lists.len(), s.next.is_some());
@@ -1251,13 +1253,15 @@ impl Yt {
                         l.channel.set_info(info);
                     }
                 }
-                Err(e) if more => {
+                // Not while `autoload` looks for the first item: that page failed as a whole.
+                Err(e) if more && s.load == Load::Ready => {
                     s.more = false;
                     s.more_failed = true;
                     line = format!("youtube reply page={} more=true failed={}", r.sec.name(), Fail::of(&e).name());
                 }
                 Err(e) => {
                     let f = Fail::of(&e);
+                    s.more = false;
                     s.load = Load::Failed(f);
                     line = match e {
                         Error::Http(code) => format!("youtube reply page={} failed={} status={code}", r.sec.name(), f.name()),
@@ -1268,6 +1272,8 @@ impl Yt {
             self.log(line);
             if ask_tab {
                 self.send(r.sec, r.rev, Ask::First);
+            } else {
+                self.autoload(r.sec);
             }
         }
         if logged_out && !self.refresh_started {
@@ -1438,12 +1444,27 @@ impl Yt {
         }
     }
 
+    /// A tab of a channel page without an item that is shown, but with a next page: ask for it, and
+    /// the page stays `Loading` until an item comes (REQ-YT-172). `take_next` ends it after
+    /// `MAX_EMPTY_PAGES` next pages.
+    fn autoload(&mut self, sec: Sec) {
+        let Some(tab) = self.layers.iter().find(|l| Sec::Channel(l.id) == sec).and_then(|l| l.channel.shown_tab()).map(|t| t.kind.path()) else { return };
+        let Some(s) = self.secs.get_mut(&sec).filter(|s| s.load == Load::Ready && s.len() == 0 && s.next.is_some()) else { return };
+        s.load = Load::Loading;
+        // The first page is page 1.
+        let page = s.empty_pages + 2;
+        self.log(format!("youtube channel tab={tab} autoload page={page}"));
+        self.request(sec, true);
+    }
+
     /// Tab `i` of the channel page (REQ-YT-172). One that was loaded is as it was left.
     fn pick_tab(&mut self, i: usize) {
         let cur = self.cur.clone();
+        let rev = self.next_rev();
         let Some(l) = self.layers.last_mut().filter(|l| l.channel.tab != i && i < l.channel.tabs().len()) else { return };
         if let Some(mut s) = self.secs.remove(&cur).filter(|s| s.load == Load::Ready) {
-            // The answer to a request on its way is dropped (`rev`): it is asked for again.
+            // The answer to a request on its way is dropped (new `rev`): it is asked for again.
+            s.rev = rev;
             s.more = false;
             s.scroll.halt();
             l.parked.insert(l.channel.tab, s);
@@ -5085,5 +5106,116 @@ mod tests {
         w.frame(16, vec![button(700.0, y0, false)]);
         assert!(w.y.chips().1 != 19 && w.y.zone == Zone::Chips);
         assert_eq!(strip(&w), at, "a click does not move the bar");
+    }
+
+    /// A channel with 2 tabs. Every playlists page but the one at `list_at` has no playlist, as one
+    /// with podcasts only; `fail`: the next pages fail.
+    struct Filtered {
+        list_at: usize,
+        fail: bool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Filtered {
+        fn lists(&self, n: usize) -> ListPage {
+            let lists = if n == self.list_at { vec![YtPlaylist { id: "PLfake1".into(), title: "x".into(), count: None, thumbnail: None }] } else { Vec::new() };
+            ListPage { lists, next: (n != self.list_at).then(|| Continuation { kind: YcKind::Browse, token: format!("p{}", n + 1) }) }
+        }
+    }
+
+    impl YtSource for Filtered {
+        fn home(&self) -> Res<Page> {
+            Ok(Pages::page(1, None))
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.home()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            Ok(Vec::new())
+        }
+        fn playlist(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn search(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn channel(&self, id: &str) -> Res<yc::ChannelInfo> {
+            let tab = |kind: yc::ChannelTabKind| yc::ChannelTab { kind, title: kind.path().into(), browse_id: id.into(), params: "x".into() };
+            Ok(yc::ChannelInfo { name: None, avatar: None, handle: None, facts: Vec::new(), subscribed: false, tabs: vec![tab(yc::ChannelTabKind::Videos), tab(yc::ChannelTabKind::Playlists)] })
+        }
+        fn channel_videos(&self, _: &yc::ChannelTab) -> Res<Page> {
+            Ok(Pages::page(2, Some("v2")))
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.asked.lock().unwrap().push(next.token.clone());
+            Ok(Pages::page(3, None))
+        }
+        fn channel_playlists(&self, _: &yc::ChannelTab) -> Res<ListPage> {
+            Ok(self.lists(1))
+        }
+        fn more_playlists(&self, next: &Continuation) -> Res<ListPage> {
+            self.asked.lock().unwrap().push(next.token.clone());
+            if self.fail { Err(Error::Network) } else { Ok(self.lists(next.token[1..].parse().unwrap())) }
+        }
+    }
+
+    /// The channel page of `Filtered` with its videos tab.
+    fn filtered(list_at: usize, fail: bool) -> (Yt, Arc<Filtered>) {
+        let src = Arc::new(Filtered { list_at, fail, asked: Mutex::default() });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.open_channel("UCfake1".into(), "x".into(), "card");
+        y.poll();
+        assert_eq!(y.cards_of(&y.cur).len(), 2);
+        (y, src)
+    }
+
+    /// The next page of the videos is on its way, the user goes to the playlists and back: its
+    /// late answer is dropped, so the cards of the page asked for again are there once.
+    #[test]
+    fn a_late_next_page_is_not_added_twice_after_a_tab_change() {
+        let (mut y, src) = filtered(1, false);
+        y.request(y.cur.clone(), true);
+        y.pick_tab(1);
+        y.pick_tab(0);
+        y.request(y.cur.clone(), true);
+        y.poll();
+        assert_eq!(*src.asked.lock().unwrap(), ["v2", "v2"]);
+        assert_eq!(y.cards_of(&y.cur).len(), 2 + 3);
+        // The late answers of the videos and of the playlists tab that was left.
+        assert_eq!(y.logs.iter().filter(|l| l.contains("reply dropped page=channel")).count(), 2, "{:?}", y.logs);
+    }
+
+    /// REQ-YT-172: the first page has podcasts only and a token, the second one a playlist.
+    #[test]
+    fn a_tab_without_a_shown_item_loads_the_next_page() {
+        let (mut y, src) = filtered(2, false);
+        y.zone = Zone::Head(Head::Tab(1));
+        y.pick_tab(1);
+        y.poll();
+        assert_eq!((y.lists_of(&y.cur).len(), y.status()), (1, None));
+        assert_eq!(*src.asked.lock().unwrap(), ["p2"]);
+        assert_eq!(y.zone, Zone::Head(Head::Tab(1)));
+        assert_eq!(y.logs.iter().filter(|l| l.contains("autoload")).collect::<Vec<_>>(), ["youtube channel tab=playlists autoload page=2"]);
+    }
+
+    /// REQ-YT-172: 3 next pages without a playlist end it. Until then the page is loading.
+    #[test]
+    fn autoload_ends_after_three_pages_and_shows_a_failure() {
+        let (mut y, src) = filtered(9, false);
+        y.zone = Zone::Head(Head::Tab(1));
+        y.pick_tab(1);
+        assert_eq!(y.status(), Some((LOADING, "")));
+        y.poll();
+        assert_eq!(*src.asked.lock().unwrap(), ["p2", "p3", "p4"]);
+        assert_eq!((y.status(), y.zone), (Some((EMPTY_LISTS, "")), Zone::Head(Head::Tab(1))));
+        assert_eq!(y.logs.iter().filter(|l| l.contains(" autoload page=")).count(), 3);
+        // A page that fails is no empty tab: the error is shown, and F5 loads the tab again.
+        let (mut y, src) = filtered(2, true);
+        y.pick_tab(1);
+        y.poll();
+        assert_eq!(y.load_of(&y.cur), Some(Load::Failed(Fail::Network)));
+        y.retry();
+        y.poll();
+        assert_eq!(*src.asked.lock().unwrap(), ["p2", "p2"]);
     }
 }

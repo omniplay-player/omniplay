@@ -4295,3 +4295,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 唯讀 agent 照使用者的要求，用全新的 Google Chrome 設定檔（非無頭）讓使用者登入後試播 1 次。結果出來前 qa 不做 OBS3。之後 qa 做 APPLETV-OBS3：先記區域、`navigator.webdriver`、Widevine 版本，再試帳號區域的網址。之後依結果請使用者協助。
 4. 界線不變：不改 User-Agent，不偽造裝置與安全等級，不讀使用者自己的瀏覽器設定檔。
 5. 全文：`wt/lead-build/lead-appletv-obs3.md`。
+
+**決定 254 補充 3：Apple TV 在 Linux 可以播，上限約 SD（2026-12-27）**
+
+1. 唯讀 agent 照使用者的要求，在使用者桌面用新的 Google Chrome 設定檔試播。正片的 `fpsRequest` 是 `status=0`，播出 26.9 s，丟幀 0。
+2. 判定：可行。Linux Chrome 的 Widevine L3，正片上限約 864 寬（SD）。不為了更高畫質改身分。
+3. `navigator.webdriver` 是 false，自動化的條件排除。區域是 TW，OBS2 是 US。OBS2 被拒的原因由 qa 的 OBS3 用 `/tw` 確認。
+4. R-APPLETV 恢復，派 swe（py），排在 OBS3 後：路徑是網頁的公開協定加 CDM 的 `DecryptAndDecodeFrame`。
+5. 全文：`wt/lead-build/lead-appletv-feasible.md`。

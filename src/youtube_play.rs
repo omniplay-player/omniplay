@@ -64,7 +64,7 @@ pub const DEFAULT_MAX_HEIGHT: u32 = 1080;
 /// The web client's numeric name for the `X-Youtube-Client-Name` header.
 const WEB_CLIENT_ID: &str = "1";
 /// Reported to the web client rule: the only `clientName` accepted in the helper's context.
-const WEB_CLIENT_NAME: &str = "WEB";
+pub(crate) const WEB_CLIENT_NAME: &str = "WEB";
 
 // ---------------------------------------------------------------------------
 // Errors

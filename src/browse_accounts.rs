@@ -244,14 +244,17 @@ pub fn close_own_browser(profile: &Path) {
     let _ = profile;
 }
 
-/// Remove the login data file of `service`. Netflix: under the lock of the session cookie writes
-/// (`msl::save_session_cookies`), so a write in progress does not bring the file back.
-fn remove_login_file(service: ServiceId, file: &Path) -> std::io::Result<()> {
-    let _lock = match service {
-        ServiceId::Netflix => Some(crate::msl::lock_login_file(file)?),
-        _ => None,
-    };
-    std::fs::remove_file(file)
+/// The lock of the writes of the login data file, for the services whose background writes take it
+/// (Netflix: `msl::save_session_cookies`, Apple TV: `appletv_login`), so a write in progress does
+/// not bring the file back. None: another service, or no directory (never logged in).
+fn lock_login(service: ServiceId, file: &Path) -> std::io::Result<Option<std::fs::File>> {
+    if !matches!(service, ServiceId::Netflix | ServiceId::AppleTv) {
+        return Ok(None);
+    }
+    match crate::msl::lock_login_file(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => r.map(Some),
+    }
 }
 
 /// REQ-MSV-087: remove the login data files and `browser/` of `service`. Other services are not
@@ -274,16 +277,20 @@ pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Dura
             std::thread::sleep(POLL);
         }
     }
-    match remove_login_file(service, &dirs.login_file(service)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("登入資料刪不掉。請檢查檔案的權限後再試。".to_string()),
+    let file = dirs.login_file(service);
+    let no_delete = |_| "登入資料刪不掉。請檢查檔案的權限後再試。".to_string();
+    // Held until the login data and the profile are gone.
+    let lock = lock_login(service, &file).map_err(no_delete)?;
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(no_delete(e)),
+        _ => {}
     }
     match std::fs::remove_dir_all(&profile) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("專用設定檔目錄刪不乾淨。登入資料已刪除，請關閉使用它的程式後再登出一次。".to_string()),
     }
+    drop(lock);
     crate::login_lastok::forget_in(&dirs.lastok, service);
     reload();
     Ok(())
@@ -680,6 +687,30 @@ mod tests {
         // No directory (never logged in): a logout is not an error.
         std::fs::remove_dir_all(&dirs.netflix).unwrap();
         logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An Apple TV login data write has the lock: the logout waits, then deletes the file and the
+    /// profile.
+    #[test]
+    fn logout_appletv_waits_for_the_login_lock() {
+        let d = tmp("atv-lock");
+        let dirs = Dirs::under(&d);
+        let (file, browser) = (dirs.login_file(ServiceId::AppleTv), dirs.browser(ServiceId::AppleTv));
+        std::fs::create_dir_all(&browser).unwrap();
+        std::fs::write(&file, "fake").unwrap();
+        let lock = crate::msl::lock_login_file(&file).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| logout(&dirs, ServiceId::AppleTv, &|_| {}, Duration::from_millis(200), &|| {}));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished() && file.exists() && browser.exists(), "the logout waits for the lock");
+            drop(lock);
+            t.join().unwrap().unwrap();
+        });
+        assert!(!file.exists() && !browser.exists());
+        // No directory (never logged in): a logout is not an error.
+        std::fs::remove_dir_all(&dirs.appletv).unwrap();
+        logout(&dirs, ServiceId::AppleTv, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

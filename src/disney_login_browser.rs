@@ -371,6 +371,10 @@ pub fn refresh_with(http: &dyn Http, c: &dyn Connector, path: &Path, now: fn() -
 
 /// `omniplay login disney [--cdp <host:port>]`.
 pub fn login(cdp: Option<&str>) -> Result<()> {
+    // DEF-DSN-WIN-ENTRY: before the browser. `login_with` is not gated: its tests use fakes.
+    if cfg!(windows) {
+        return Err(disney_auth::DisneyError::UnsupportedOs.into());
+    }
     let log = |l: &str| eprintln!("{l}");
     login_with(&disney_auth::NetHttp::new(), &System, &mut disney_auth::TermPrompt, &disney_auth::login_file(), disney_auth::unix_now, cdp, CODE_TIMEOUT, &log)
 }
@@ -587,6 +591,16 @@ mod tests {
                 *e = serde_json::from_str(&s).unwrap();
             }
         }
+    }
+
+    /// DEF-DSN-WIN-ENTRY: no browser, no request. `--cdp` to a closed port: without the gate the
+    /// flow would not open a window either.
+    #[cfg(windows)]
+    #[test]
+    fn windows_login_stops_at_the_entry() {
+        let e = login(Some("127.0.0.1:1")).unwrap_err();
+        assert_eq!(e.downcast_ref(), Some(&disney_auth::DisneyError::UnsupportedOs));
+        assert_eq!(e.to_string(), "Windows 版還不支援 Disney+");
     }
 
     #[test]

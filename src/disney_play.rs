@@ -626,6 +626,10 @@ impl Account {
     /// Read the public login page (client id) and the SDK configuration (endpoints). The login
     /// data file is read for each request (`access`): missing gives `PlayError::Auth`.
     pub fn connect(net: Arc<dyn Net>, path: &Path) -> Result<Account> {
+        // DEF-DSN-WIN-ENTRY: before the public login page.
+        if cfg!(windows) {
+            return Err(DisneyError::UnsupportedOs.into());
+        }
         let get = |url: &str, what: &str| -> Result<Vec<u8>> {
             let headers = vec![("User-Agent".into(), disney_auth::USER_AGENT.into()), ("Accept-Language".into(), "en-US".into())];
             let (status, body) = net.send(&Request { method: "GET", url: url.into(), headers, body: None }).with_context(|| format!("Disney+ {what}"))?;
@@ -1867,7 +1871,7 @@ mod tests {
     }
 
     /// Acceptance 1: the 2 playback URL requests, after the ad plan check; Chrome on Linux.
-    #[cfg_attr(windows, ignore = "Disney+ is not supported on Windows")]
+    #[cfg_attr(windows, ignore = "Windows 版不支援 Disney+")]
     #[test]
     fn playback_url_requests() {
         let dir = tmp();

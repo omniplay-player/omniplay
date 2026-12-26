@@ -2286,6 +2286,15 @@ pub enum Load {
     Failed(String),
 }
 
+/// The text of a failed section, page or search group. "Not supported on this system"
+/// (DEF-DSN-WIN-ENTRY) is shown as it is, without the prefix of a catalog error.
+pub(crate) fn failed_text(e: &CatalogError) -> String {
+    match e {
+        CatalogError::Api(m) if *m == crate::disney_auth::DisneyError::UnsupportedOs.to_string() => m.clone(),
+        _ => e.to_string(),
+    }
+}
+
 /// Generation groups: a result is kept only when its slot's generation is unchanged. The home
 /// slot has one generation per service (`GenKey`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3180,7 +3189,7 @@ impl Model {
             }
             Err(e) => {
                 if let Some(sec) = self.section_mut(service) {
-                    sec.load = Load::Failed(e.to_string());
+                    sec.load = Load::Failed(failed_text(&e));
                 }
                 self.log(now, format!("section={} failed title={}", service.name(), service.label()));
                 self.log(now, format!("error page=home retry ({e})"));
@@ -4040,7 +4049,7 @@ impl Model {
             }
             Err(e) => {
                 g.results.clear();
-                g.load = Load::Failed(e.to_string());
+                g.load = Load::Failed(failed_text(&e));
                 format!("error page=search service={} ms={took} retry ({e})", service.name())
             }
         };
@@ -18650,6 +18659,15 @@ mod tests {
 
     /// N2 (REQ-UX-050): a failed home section can be retried by key while the other section
     /// has rows (`any_failed` is the F5 condition; Enter still opens a title).
+    /// DEF-DSN-WIN-ENTRY: "not supported" shows as it is; other errors as before.
+    #[test]
+    fn failed_text_of_unsupported_os() {
+        let e = CatalogError::Api("Windows 版還不支援 Disney+".into());
+        assert_eq!(failed_text(&e), "Windows 版還不支援 Disney+");
+        let e = CatalogError::Api("x".into());
+        assert_eq!(failed_text(&e), e.to_string());
+    }
+
     #[test]
     fn home_failed_section_retry_by_key() {
         let mut f = fake();

@@ -268,7 +268,7 @@ impl Model {
             }
             Err(PageError::Failed(e)) => {
                 if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
-                    sec.load = Load::Failed(e.to_string());
+                    sec.load = Load::Failed(crate::browse::failed_text(&e));
                 }
                 self.log(now, format!("error page={} service={} retry ({e})", kind.name(), service.name()));
             }

@@ -637,6 +637,17 @@ pub const MAX_HEIGHT: u32 = 1080;
 pub struct OpenError {
     pub detail: anyhow::Error,
     pub message: &'static str,
+    /// The service wants a new login (`msl::is_reauth`): `message` is `LOGIN_EXPIRED`.
+    pub expired: bool,
+}
+
+/// Message for the user when the Netflix login is no longer valid.
+pub const LOGIN_EXPIRED: &str = "登入已失效。請執行 omniplay login netflix 重新登入。";
+
+/// The error of the manifest request.
+fn manifest_error(detail: anyhow::Error) -> OpenError {
+    let expired = msl::is_reauth(&detail);
+    OpenError { detail, expired, message: if expired { LOGIN_EXPIRED } else { "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。" } }
 }
 
 impl std::fmt::Display for OpenError {
@@ -659,7 +670,7 @@ pub type OpenedTitle = (nfsource::Source, nfsource::NfTitle, EventIds, Option<(u
 /// The third value carries what the B4 progress reports need (B4-WIRE).
 pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<OpenedTitle, OpenError> {
     let m = fetch_manifest(msl.clone(), id, crate::DEFAULT_CDM, crate::storage_dir())
-        .map_err(|detail| OpenError { detail, message: "無法取得影片資訊。請確認影片 id 正確，並檢查網路後重新播放。" })?;
+        .map_err(manifest_error)?;
     eprintln!("manifest ok: movieId {} duration {} ms", m["movieId"], m["duration"]);
     for line in crate::nf_manifest_shape::shape_lines(&m) {
         eprintln!("{line}");
@@ -675,7 +686,7 @@ pub fn open_title(msl: std::sync::Arc<Msl>, id: u64) -> std::result::Result<Open
         None => eprintln!("[nfmanifest] recap none"),
     }
     let title = nfsource::from_manifest(&m, Some(MAX_HEIGHT))
-        .map_err(|detail| OpenError { detail, message: "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。" })?;
+        .map_err(|detail| OpenError { detail, expired: false, message: "這部影片沒有可以播放的串流（需要 H.264 影片與 AAC 音訊）。" })?;
     let (v, a) = (&title.video, &title.audio[title.default_audio]);
     eprintln!(
         "video {} {}x{} {} kbps | audio {} {} {} kbps | {} audio tracks, {} subtitle tracks",
@@ -903,7 +914,7 @@ fn is_e123(full: &str) -> bool {
 fn license_error(e: anyhow::Error) -> anyhow::Error {
     let full = format!("{e:#}");
     eprintln!("[netflix] license failed: {}", crate::seek_index::redact_queries(&full));
-    anyhow!(license_message(&full))
+    anyhow!(if msl::is_reauth(&e) { LOGIN_EXPIRED } else { license_message(&full) })
 }
 
 /// Message on the playback screen for E123. The screen shows the retry button only with it
@@ -1067,6 +1078,21 @@ mod tests {
         let m = nfsource::fake::manifest();
         let s = event_streams(&m, &nfsource::from_manifest(&m, Some(MAX_HEIGHT)).unwrap());
         assert!(s.iter().all(|x| *x == crate::events::Streams::default()));
+    }
+
+    /// DEF-NF-205000: an MSL "log in again" is an expired login, for the manifest and the
+    /// license; other errors keep their messages.
+    #[test]
+    fn reauth_is_an_expired_login() {
+        let reauth = || anyhow::Error::from(msl::MslError::Reauth { internal: Some(205000), msg: "m".into() }).context("manifest request");
+        let other = || anyhow::Error::from(msl::MslError::Other("m".into()));
+        let e = manifest_error(reauth());
+        assert_eq!((e.expired, e.message), (true, LOGIN_EXPIRED));
+        assert_eq!(LOGIN_EXPIRED, format!("登入已失效。請執行 {} 重新登入。", crate::browse_relogin::login_command(crate::service::ServiceId::Netflix)));
+        let e = manifest_error(other());
+        assert!(!e.expired && e.message.starts_with("無法取得影片資訊。"));
+        assert_eq!(license_error(reauth()).to_string(), LOGIN_EXPIRED);
+        assert_eq!(license_error(other()).to_string(), license_message("m"));
     }
 
     #[test]

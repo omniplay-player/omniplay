@@ -629,7 +629,9 @@ impl Http for UreqHttp {
         for (k, v) in headers {
             req = req.set(k, v);
         }
-        match req.send_string(body) {
+        let resp = req.send_string(body);
+        msl::log_set_cookies("shakti", &resp);
+        match resp {
             Ok(r) => {
                 let code = r.status();
                 r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))
@@ -644,7 +646,9 @@ impl Http for UreqHttp {
         for (k, v) in headers {
             req = req.set(k, v);
         }
-        match req.call() {
+        let resp = req.call();
+        msl::log_set_cookies(if url == self.browse_url { "site" } else { "shakti" }, &resp);
+        match resp {
             Ok(r) => {
                 let code = r.status();
                 r.into_string().map(|b| (code, b)).map_err(|e| transport_msg(&e))

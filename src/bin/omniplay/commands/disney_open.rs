@@ -113,7 +113,8 @@ fn audio_names(source: &Source) -> Vec<String> {
 pub fn error(e: anyhow::Error) -> anyhow::Error {
     if let Some(p) = e.downcast_ref::<disney_play::PlayError>() {
         eprintln!("[play] {p:?}");
-        return anyhow!("{p}");
+        // The type stays: `browse` opens the re-login screen for `PlayError::Auth`.
+        return anyhow::Error::new(p.clone());
     }
     let msg = format!("{e:#}");
     if msg.starts_with("這部片") {
@@ -173,6 +174,10 @@ mod tests {
 
     #[test]
     fn errors_for_the_user() {
+        // DEF-NF-205000: the same text, and the type is kept (also under a context).
+        let e = error(anyhow::Error::from(disney_play::PlayError::Auth).context("step"));
+        assert_eq!(format!("{e:#}"), format!("{}", disney_play::PlayError::Auth));
+        assert_eq!(e.downcast_ref::<disney_play::PlayError>(), Some(&disney_play::PlayError::Auth));
         let e = error(disney_play::PlayError::Quota.into());
         assert_eq!(e.to_string(), disney_play::PlayError::Quota.to_string());
         let e = error(anyhow!("這部片的加密方式不支援（x），已停止播放。"));

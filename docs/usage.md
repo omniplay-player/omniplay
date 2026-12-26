@@ -574,7 +574,7 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 
 ### 3.5 YouTube：`omniplay yt-play`
 
-`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 播放 YouTube 影片（Y-PLAY、Y-PLAY-WIRE，REQ-YT-020、021、024、026、027、028）。`[秒數]` 是播放的時間上限，沒給就播到結束。
+`omniplay yt-play <影片 id> [秒數] [--max-height <像素>]` 播放 YouTube 影片（Y-PLAY、Y-PLAY-WIRE，REQ-YT-020、021、024、026、027、028）。`[秒數]` 是正片播放的時間上限，不含廣告的時間。沒給就播到結束。
 
 前提：已執行 `omniplay login youtube`。
 
@@ -604,11 +604,18 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 |---|---|
 | `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
 | 有不能播的廣告項目 | `這部影片有廣告，播放器還不支援廣告` |
-| 播到片中廣告的位置，`ad_break` 的回應有實際廣告，或請求失敗 2 次 | `這部影片有片中廣告，播放器還不支援` |
+| 片中廣告有 1 則以上不能播，`ad_break` 的回應有不認得的項目，或 `ad_break` 沒有答案（請求失敗 2 次） | `這部影片有片中廣告，播放器還不支援` |
 | 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
 | `base.js` 的 `n` 轉換失敗 | `服務協定改變` |
 
 有片頭廣告的影片，廣告照原樣播完再接正片。服務給略過時間的廣告，時間到了可以按略過（`Enter` 或按鈕）。其餘廣告不會跳過，也不會縮短（REQ-YT-022、REQ-YT-028）。
+
+片中廣告（REQ-YT-083）：
+
+- 正片在片中廣告的位置停下。廣告照原樣播完後，正片從這個位置接著播。略過的規則和片頭廣告相同。
+- 往後跳轉跳過片中廣告的位置時，廣告照樣播完。之後正片從跳到的位置接著播。
+- 同一個位置的廣告只播 1 次。往回跳再播過這個位置時，不再播廣告。
+- 選片畫面還不能播片中廣告（#951）。有實際的片中廣告時，選片畫面停止播放，顯示 `這部影片有片中廣告，播放器還不支援`。
 
 檔案與 log：
 

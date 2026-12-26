@@ -41,7 +41,7 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 | 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | Merged（d8be40ad，PR #764）。實機 PASS（win-lead） | #625 | #685（PASS） |
 | 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。暫停前的狀態：可派（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
-| 12 | X1-WIN-NF-AUDIO | swe | — | Merged（7029520c，PR #643）。實機測 REQ-XPL-035 (3) 等 home 恢復（決定 235：實機驗收改在 x1） | #640 | — |
+| 12 | X1-WIN-NF-AUDIO | swe | — | Merged（7029520c，PR #643）。等 win-lead 在 x1 實機測 REQ-XPL-035 (3)（決定 235） | #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754）。實機 PASS（win-lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
 | 14 | TD-MERGE-GROUP | swe | — | Merged（3c7ad86b，本機 swe-302） | #661 | — |
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |

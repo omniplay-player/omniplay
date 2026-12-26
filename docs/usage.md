@@ -639,7 +639,7 @@ omniplay browse [--fake <dir>]
 - 詳細頁的演員、導演、編劇、類型、節目性質／電影性質可以點選（Netflix）。人名開人物頁，類型與性質開類型頁。Tab 與 Left／Right 可選連結，Enter 開啟，Esc 返回詳細頁。開啟失敗時停在詳細頁。Disney+ 的名稱不是連結。見 docs/design/UX-DETAIL-LINKS.md。
 - 搜尋頁：輸入片名（中文或英文），程式自動搜尋所有加入的服務。結果依服務分組。見 4.8 節。
 
-YouTube 影片開在另一個視窗，見 6.1 節的「YouTube 的播放視窗」。其他服務照下面的規則。
+YouTube 影片在同一個視窗的展開卡播放，見 6.1 節的「YouTube 的展開卡」。其他服務照下面的規則。
 
 在詳細頁按 Enter、按「播放」，或點一集，就在同一個視窗播放。開始播放後，視窗馬上換成載入畫面：黑底，中央 1 個轉圈圖示，沒有文字。載入畫面留到影片的第 1 格出現。載入畫面上沒有按鍵說明。按鍵如下：
 
@@ -2099,30 +2099,37 @@ OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
 
 播放畫面左上角有返回按鈕（往左的箭頭，滑鼠停留時出現「返回（Esc、Q）」），和控制列一起顯示與隱藏。按這個按鈕，播放器結束播放，回到詳細頁。全螢幕時，播放器先離開全螢幕。
 
-YouTube 的播放視窗（REQ-YT-140 到 145）：在 `omniplay browse` 中播放 YouTube 影片時，程式開另一個視窗播放。選片視窗留在原地，頁面、捲動位置與焦點不變。
+YouTube 的展開卡（REQ-YT-150 到 154）：在 `omniplay browse` 中按 YouTube 影片的卡片，或在卡片上按 `Enter`，影片直接在同一個視窗的展開卡播放。版面見 `docs/design/Y-OVERLAY-PLAY.md`。
 
-- 播放視窗開在一般狀態，不直接開全螢幕。大小用上次播放視窗的大小。
-- 載入畫面、錯誤畫面與播完畫面都在播放視窗裡。
-- 同時只有 1 個播放視窗。播放中再選另一部時，程式先停止舊的影片，再在同一個視窗播放新的影片。視窗的大小、位置與全螢幕狀態不變。
-- 播放清單接著播下一部時，用同一個播放視窗。
-- 播放中可以在選片視窗捲動、換頁與搜尋。按鍵只給有焦點的視窗。
-- 在選片視窗按 `Q` 或關閉選片視窗時，程式關閉 2 個視窗，然後結束。
+- 展開卡從按下的卡片放大。上方是影片，下方是按鈕、標題、頻道與進度。
+- 載入畫面、錯誤畫面與播完畫面都在展開卡裡。
+- 選片畫面不變暗。滑鼠在展開卡外面時，可以捲動、換頁與選片。頁面捲動時，展開卡不動。
+- 滑鼠移開，或點選片畫面的空白處，不會關閉展開卡。
+- 同時只播 1 部。播放中再選另一部時，程式先停止舊的影片，再播放新的影片。最大化與全螢幕的狀態不變。
+- 播放清單接著播下一部時，用同一個展開卡。
 
-播放視窗的下列按鍵不同：
+| 按鈕 | 動作 |
+|---|---|
+| 展開（往下的箭頭） | 選片畫面換成這部影片的觀看頁。影片繼續播放。 |
+| 最大化 | 影片填滿標題列以下的範圍。再按 1 次回到展開卡。視窗不變。 |
+| 關閉（×） | 結束播放，關閉展開卡 |
+
+播放中，按鍵給播放器。點了選片畫面的輸入欄後，按鍵給輸入欄。再點一下展開卡，按鍵回到播放器。下列按鍵和其他服務不同：
 
 | 按鍵 | 動作 |
 |---|---|
-| `Esc` | 選單或面板開著時，關閉它。全螢幕時，回到一般視窗。其他時候不做事，不結束播放。 |
-| `Q`、`Backspace` | 結束播放，關閉播放視窗。全螢幕時也直接關閉。輸入框有焦點時是打字與刪字。 |
-| `Alt+F4` | 結束播放，關閉播放視窗 |
+| `F` | 整個視窗切成全螢幕，或回到切換前的樣子。雙擊影片也可以。 |
+| `Esc` | 每按 1 次只做 1 件事，順序是：關閉選單、離開全螢幕、離開最大化、關閉展開卡。 |
+| `Q`、`Backspace` | 結束播放，關閉展開卡。最大化與全螢幕時也直接關閉。 |
 
-也可以點播放視窗右上角的 ×。播放視窗沒有返回按鈕。關閉播放視窗後，焦點回到選片視窗，omniplay 不結束。載入畫面、錯誤畫面與播完畫面的 `Esc`、`Q` 都關閉播放視窗。
+關閉展開卡後，選片畫面在原來的位置，omniplay 不結束。視窗標題列的 × 與 `Alt+F4` 結束 omniplay。
 
-log 有下列 3 種行：
+log 有下列 4 種行：
 
-- 開啟：`[ui] player window open service=youtube`。
-- 換影片：`[ui] player window replace service=youtube`。
-- 關閉：`[ui] player window close via=<x、wm、q、backspace、esc、back 或 quit>`。`wm` 是視窗系統關閉視窗，包括 `Alt+F4`。`back` 是「返回」按鈕，或在選片視窗開始播放其他服務的片子。`quit` 是 omniplay 結束。
+- 開啟：`[ui] player overlay open service=youtube`。
+- 樣子：`[ui] player overlay size=<card、max 或 fullscreen> rect=<x>,<y>,<寬>x<高>`。只在開啟與切換樣子時印。單位是邏輯像素。
+- 換影片：`[ui] player overlay replace service=youtube`。
+- 關閉：`[ui] player overlay close via=<x、q、backspace、esc、back 或 quit>`。`back` 是「返回瀏覽」按鈕，或開始播放其他服務的片子。`quit` 是 omniplay 結束。
 
 在 `omniplay browse` 中播放影集時，另有下列按鍵（4.5 節）：
 
@@ -2392,8 +2399,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `move=<x>,<y>` | 把滑鼠移到這個位置，單位是 point |
 | `tap=<x>,<y>` | 把滑鼠移到這個位置，再按 1 下左鍵 |
 | `drag=<x>,<y>,<dx>,<dy>` | 把滑鼠移到 `x,y`，按住左鍵，分 10 步移動 `dx,dy`，再放開。單位是 point。測試顯示沒有視窗管理員的指標，所以視窗不會真的移動。log 有 `window drag start`。 |
-| `window=player`、`window=browse` | 選擇後面的動作送到哪個視窗。YouTube 的播放視窗開啟時，預設是 `player`。 |
-| `close` | 關閉目前選的視窗，和視窗系統的關閉相同 |
+| `close` | YouTube 的展開卡開著時，關閉它，和 × 相同。其他時候關閉視窗，和視窗系統的關閉相同。 |
 | `maximize=on`、`maximize=off` | 把視窗最大化或還原。視窗最大化時，`drag=` 不移動視窗，log 有 `window drag skipped (maximized)`，沒有 `window drag start`。 |
 
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
@@ -2436,7 +2442,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `w`、`h` | 一般狀態的寬與高，邏輯像素，正整數。最大化與全螢幕時不改。 |
 | `x`、`y` | 一般狀態的視窗位置。Wayland 讀不到位置，沒有這 2 個欄位。 |
 
-- YouTube 影片開在另一個視窗（播放視窗），用 `window.player` 的大小與位置，開在一般視窗，不開在全螢幕。沒有 `player` 時，用預設的大小（1280×720）。`state` 是 `maximized` 時開成最大化。YouTube 播放中切換全螢幕，不寫入檔案。還原的 log 在 `state=` 後面有 `service=youtube`（REQ-YT-120、122）。
+- YouTube 影片在選片視窗的展開卡播放，沒有自己的視窗狀態。展開卡的最大化與全螢幕不寫入檔案（REQ-YT-151）。
 - 離開全螢幕後，視窗回到全螢幕前的大小，程式才記錄大小。播放畫面直接開在全螢幕時，回到 `window.player` 的大小。等待期間只記 `state`。超過 1.5 秒沒有回到原本的大小時，記目前的大小，log 印 `[ui] window size after fullscreen: <寬>x<高>, want <寬>x<高>, recorded as it is`。目前的大小等於全螢幕的大小時不記，這行的結尾是 `fullscreen size not recorded`。
 - 移動或改大小時，停止變動 1 秒後才寫 1 次。視窗關閉時，有未寫的變動就馬上寫。
 - 檔案壞掉、欄位缺少、`state` 不認得、`w` 或 `h` 不是正整數：用預設狀態（一般、1280×720）開啟，log 印 `[ui] window state invalid, use default`。

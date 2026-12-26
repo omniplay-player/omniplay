@@ -75,6 +75,12 @@ fn stage_error(is_ad: bool, text: String) -> String {
     youtube_play::ADS_MSG.into()
 }
 
+/// What stopped the engine of a stage. For an ad a network error counts too (lead decision 240):
+/// the watchdog may not have seen it yet. The video pauses on one, and `paused` tells it.
+fn stage_failure(is_ad: bool, fatal: Option<String>, net: Option<String>) -> Option<String> {
+    fatal.or(net.filter(|_| is_ad))
+}
+
 /// One stage of the playback.
 enum Stage {
     /// An ad, with the ad break it belongs to.
@@ -291,22 +297,24 @@ impl StageCtx {
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is
-    /// the engine's fatal error. An ad that ended sends `completePings`, one that failed
+    /// what stopped the engine (`stage_failure`). An ad that ended sends `completePings`, one that failed
     /// `errorPings` (the whole play stops, REQ-YT-084), one that was left `closePings`.
     fn stage_over(&self, via: &str, error: Option<&str>) {
         *self.t_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        let Some(run) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).last().cloned() else { return };
-        if !self.in_ad.load(Ordering::SeqCst) || run.phase() != Phase::Ad {
+        if !self.in_ad.load(Ordering::SeqCst) {
             return;
         }
-        match (via, error) {
+        if error.is_some() {
+            // Also when the ad was at its end or was skipped: no other stage follows.
+            self.ad_failed.store(true, Ordering::SeqCst);
+        }
+        let Some(run) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).last().cloned() else { return };
+        if run.phase() != Phase::Ad {
+            return;
+        }
+        match via {
             _ if self.ad_failed.load(Ordering::SeqCst) => run.fail(),
-            (_, Some(_)) => {
-                // Also when the ad was at its end: no other stage follows.
-                self.ad_failed.store(true, Ordering::SeqCst);
-                run.fail();
-            }
-            ("stage", None) => {
+            "stage" => {
                 run.stage_ended();
             }
             _ => run.close(),
@@ -398,11 +406,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let le = last_error.clone();
     let st = stages.clone();
     let finish = Arc::new(move |engine: Engine, via: &str| {
+        let net = engine.stopper().net_error();
         let report = engine.finish();
         print!("{report}");
         eprintln!("[yt-play] engine finished via={via}");
-        st.stage_over(via, report.error.as_deref());
-        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone().map(|e| stage_error(st.in_ad.load(Ordering::SeqCst), e));
+        let is_ad = st.in_ad.load(Ordering::SeqCst);
+        let error = stage_failure(is_ad, report.error, net);
+        st.stage_over(via, error.as_deref());
+        *le.lock().unwrap_or_else(|e| e.into_inner()) = error.map(|e| stage_error(is_ad, e));
     });
     let next = stages.clone();
     let retry = Retry {
@@ -704,6 +715,38 @@ mod tests {
         c.in_ad.store(true, Ordering::SeqCst);
         c.stage_over("stage", Some("broken"));
         assert_eq!(c.start_next().err().as_deref(), Some(youtube_play::ADS_MSG));
+    }
+
+    /// Lead decision 240: an ad before the video or of a break fails (decode, or segments that the
+    /// watchdog has not seen missing yet), also when a skip came first: no next stage, `ADS_MSG`.
+    #[test]
+    fn no_stage_follows_an_ad_that_failed() {
+        assert_eq!(stage_failure(false, None, Some("net".into())), None, "the video pauses");
+        for (fatal, net) in [(Some("decode".to_string()), None), (None, Some("net".to_string()))] {
+            for (preroll, skipped) in [(true, false), (true, true), (false, false), (false, true)] {
+                let (c, client) = ctx(None);
+                let m = midroll(&client);
+                let run = m.run.clone();
+                if preroll {
+                    c.enqueue(m.stages, Some(m.run), Stage::Video(source("video")));
+                } else {
+                    c.at_break(m);
+                }
+                assert!(matches!(c.next_queued(), Ok(Stage::Ad(..))));
+                c.runs.lock().unwrap().push(run.clone());
+                c.in_ad.store(true, Ordering::SeqCst);
+                for s in [0.0, 5.0] {
+                    run.observe(&omniplay::playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
+                }
+                if skipped {
+                    assert!(run.skip());
+                }
+                let error = stage_failure(true, fatal.clone(), net.clone());
+                c.stage_over("stage", error.as_deref());
+                assert_eq!(c.start_next().err().as_deref(), Some(youtube_play::ADS_MSG), "preroll={preroll} skipped={skipped}");
+                assert_eq!(names(&c).last().map(String::as_str), Some(if preroll { "video" } else { "resume 30000 30000000" }), "the video did not start");
+            }
+        }
     }
 
     #[test]

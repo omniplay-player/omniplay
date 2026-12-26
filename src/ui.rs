@@ -720,10 +720,23 @@ impl Player {
         self.stage_over = Some(over);
     }
 
-    /// What the bar shows for the ad that plays now. None outside an ad stage.
+    /// What the bar shows for the ad that plays now. None outside an ad stage. An ad that failed
+    /// has no skip (`ad_failed`): no button, and `Enter` does not take it.
     pub(crate) fn ad_view(&self) -> Option<crate::youtube_ads::AdView> {
         self.ad_stage?;
-        self.ad_run.as_ref()?.view()
+        let mut v = self.ad_run.as_ref()?.view()?;
+        if self.ad_failed() {
+            v.skip = crate::youtube_ads::SkipUi::None;
+        }
+        Some(v)
+    }
+
+    /// This playback is an ad and its engine has an error, fatal or of the network (REQ-YT-084,
+    /// lead decision 240): the whole play stops, nothing starts the next stage. Read from the
+    /// engine, because the watch thread of the caller sees a network error up to 250 ms later.
+    /// `Media::error` is None after a stop, so the network error is read on its own.
+    pub(crate) fn ad_failed(&self) -> bool {
+        self.ad_stage.is_some() && (self.view.error().is_some() || self.view.net_error().is_some())
     }
 
     /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
@@ -1044,6 +1057,10 @@ impl Player {
     /// (REQ-PLAY-014). After a network error the engine is paused, so this resumes, and the
     /// engine reconnects at the current position (REQ-PLAY-082).
     pub(crate) fn toggle_pause(&mut self, via: &str, since: Instant) {
+        if self.ad_failed() {
+            // No reconnect: a resume would clear the network error before the caller sees it.
+            return;
+        }
         if self.view.ended() {
             self.seek_to(0.0, "replay");
             self.view.pause(false);
@@ -1707,7 +1724,7 @@ impl Player {
             return;
         }
         if self.ad_stage.is_some() {
-            if self.view.ended() {
+            if self.view.ended() && !self.ad_failed() {
                 self.end_ad_stage("ended");
             }
             return;
@@ -2133,7 +2150,8 @@ impl Player {
         let Some(mut wait) = t.wait else {
             eprintln!("[ui] t={:.3} playback over; closing", self.secs(now));
             if self.embedded {
-                self.close("ended");
+                // The caller stops an ad that failed: not the end of the video (REQ-YT-084).
+                self.close(if self.ad_failed() { "error" } else { "ended" });
             } else {
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -3194,6 +3212,8 @@ mod tests {
     struct FakeMedia {
         pos: f64,
         error: Option<String>,
+        /// The errors that come while it plays: fatal, network.
+        fails: Arc<std::sync::Mutex<(Option<String>, Option<String>)>>,
         paused: bool,
         /// None: 1x.
         speed: Option<f64>,
@@ -3217,15 +3237,19 @@ mod tests {
         }
         fn set_waker(&self, _f: Box<dyn Fn() + Send + Sync>) {}
         fn error(&self) -> Option<String> {
-            self.error.clone()
+            let f = self.fails.lock().unwrap();
+            self.error.clone().or_else(|| f.0.clone()).or_else(|| f.1.clone())
         }
         fn net_error(&self) -> Option<String> {
-            None
+            self.fails.lock().unwrap().1.clone()
         }
         fn ended(&self) -> bool {
             self.pos >= 100.0
         }
         fn pause(&mut self, on: bool) {
+            if !on {
+                self.fails.lock().unwrap().1 = None;
+            }
             self.paused = on;
         }
         fn is_paused(&self) -> bool {
@@ -3575,6 +3599,66 @@ mod tests {
         w.frame(Vec::new());
         assert_eq!(w.state, PlayerState::NextStage);
         assert!(w.p.view.is_paused());
+    }
+
+    struct NoHttp;
+    impl crate::youtube_play::Http for NoHttp {
+        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, crate::youtube_play::Error> {
+            Ok(String::new())
+        }
+    }
+
+    /// Ad 1 of 1 past its skip time of 5 s, and the errors of its engine.
+    #[allow(clippy::type_complexity)]
+    fn ad_past_its_skip_time() -> (Win, Arc<crate::youtube_ads::AdRun>, Arc<std::sync::Mutex<(Option<String>, Option<String>)>>) {
+        use crate::youtube_ads::{Ad, AdRun, PingSender};
+        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
+        let ad = Ad { video_id: "ad1".into(), length_ms: Some(10_000), skip_ms: Some(5000), pings: Default::default(), stream: None };
+        let run = Arc::new(AdRun::new(vec![ad], "N", PingSender::start(Arc::new(NoHttp), client, |_| {}), |_| {}));
+        let media = FakeMedia::default();
+        let fails = media.fails.clone();
+        let mut w = Win::with(true, media);
+        w.p.set_ad_stage(1, 1);
+        w.p.set_ad_run(Some(run.clone()));
+        for s in [0.0, 5.0] {
+            run.observe(&Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
+        }
+        w.frame(Vec::new());
+        assert!(w.playing() && w.p.ad_view().unwrap().skip == crate::youtube_ads::SkipUi::Ready);
+        (w, run, fails)
+    }
+
+    /// REQ-YT-084, lead decision 240: past the skip time the ad fails to decode, or its segments
+    /// do not arrive (the watch thread of the caller has not seen it yet). `Enter`, the place of the skip
+    /// button, the play keys and the end of the streams start no next stage; the message is `ADS_MSG`.
+    /// The same for the ads before the video and in the middle: both are ad stages here.
+    #[test]
+    fn an_ad_that_failed_cannot_be_skipped() {
+        use crate::youtube_ads::Phase;
+        // Without an error, `Enter` and the button skip.
+        let button = Rect::from_min_size(Pos2::ZERO, WIN);
+        let button = Pos2::new(button.right() - crate::theme::player_skip::MARGIN_RIGHT, bar_rect(button).top() - crate::theme::player_skip::MARGIN_BOTTOM) - crate::theme::player_skip::SIZE_AD / 2.0;
+        for click in [false, true] {
+            let (mut w, run, _) = ad_past_its_skip_time();
+            if click { w.click(button) } else { w.key(Key::Enter) }
+            assert_eq!((w.state, run.phase()), (PlayerState::NextStage, Phase::Content), "click={click}");
+        }
+        for net in [false, true] {
+            let (mut w, run, fails) = ad_past_its_skip_time();
+            let e = Some("x".to_string());
+            *fails.lock().unwrap() = if net { (None, e) } else { (e, None) };
+            for k in [Key::Enter, Key::Space, Key::K, Key::Enter] {
+                w.key(k);
+            }
+            w.click(button);
+            w.p.view.seek(200.0);
+            w.p.view.tick();
+            w.p.toggle_pause("test", Instant::now());
+            w.key(Key::Enter);
+            assert_eq!((w.state, run.phase()), (PlayerState::Running, Phase::Ad), "net={net}");
+            assert!(w.p.ad_failed(), "net={net}: the error stays for the caller");
+            assert_eq!((w.p.net_text(), w.p.error_text("x".into())), (crate::youtube_play::ADS_MSG, crate::youtube_play::ADS_MSG.to_string()));
+        }
     }
 
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,

@@ -6,9 +6,13 @@
 
 | 工作 | 改前 | 改後 |
 |---|---|---|
-| 技術決策、硬界線的裁決 | lead | lead（不變） |
+| 技術決策、硬界線的裁決 | lead | lead（不變）。架構設計由 architect 做，有爭議時 lead 決定（決定 262） |
+| 功能需求、改版意見 | lead | pm 接：範圍、排序、交 sa 寫 REQ、開任務（決定 261） |
+| 缺陷回報 | lead | triage 接（決定 261） |
+| 進度問題（完工了嗎、有沒有卡住） | lead | pm 回答（決定 261） |
+| 登入的測試瀏覽器 | lead 開關 | qa 用 `tools/cred_browser.py` 自己開關（決定 261，第 1.2 節） |
 | 佇列與排序 | pm 排 backlog，lead 逐一派 | pm 維護 `tasks/queue-local.md`、`tasks/queue-home.md` |
-| issue 內文 | lead | 一般任務由 pm 照 REQ 寫。標「需 lead」的任務由 lead 寫技術段落 |
+| issue 內文 | lead | 一般任務由 pm 照 REQ 寫。標「需 lead」的任務由 lead 或 architect 寫技術段落（第 1.1 節） |
 | 本機派工（worktree、開 tab） | lead | coordinator |
 | home 派工 | lead 逐一 prompt win-lead | win-lead 自己從 `tasks/queue-home.md` 接 |
 | 起審查、處理判定 | lead | platform |
@@ -18,10 +22,47 @@
 
 lead 保留的工作：
 
-- 技術決策，「需 lead」任務的技術段落。
+- 硬界線與可行性的裁決，高風險任務的技術段落（第 2 節第 3 點）。
 - 高風險 PR 的審查重點（第 4 節）。
 - 出版的技術判斷。
-- 登入資料與帳號安全，租約例外。
+- 登入狀態與租約的守門，租約例外。
+- architect 的設計有爭議時的最終決定。
+
+### 1.1 lead 與 architect 的分工（決定 262）
+
+architect 做：
+
+- 架構設計與跨模組的介面。
+- 高風險任務中架構類的技術段落：新服務第 1 個播放路徑的結構、共用介面、流程工具。
+- 高風險 PR 審查重點的「結構」一節。
+- TLA+ 規格（決定 225）。
+- 技術債的規畫，交 pm 排佇列。
+
+architect 不寫程式碼、不合併、不派工、不排序、不碰登入狀態。
+
+同一個任務 lead 與 architect 都要寫時：
+
+1. 技術段落分 2 節：「結構」由 architect 寫，「硬界線」由 lead 寫。
+2. 2 節都有了，pm 才把任務改成 `ready`。
+3. 審查重點也分這 2 節，寫在同一個檔。2 節都有了，platform 才起審查。
+
+### 1.2 新需求與問題交給誰（決定 261）
+
+lead 只在碰到高風險（第 2 節第 3 點）或架構選擇時出面。唯讀分頁照下表轉交：
+
+| 內容 | 交給 |
+|---|---|
+| 功能需求、改版意見 | pm（`w1A:p9`） |
+| 缺陷 | triage（`w1A:pB`） |
+| 技術問題、高風險 | lead（`w1A:pAT`） |
+| 進度問題 | pm（`w1A:p9`） |
+
+triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 項時，pm 標「需 lead」，lead 寫技術段落。
+
+登入的測試瀏覽器：
+
+- TD-CRED-BROWSER 合併後，qa 用 `tools/cred_browser.py` 照規則自己開關。合併前照舊向 lead 申請。
+- lead 只留 2 種工作：新服務第 1 次的登入設計，以及規則以外的例外。
 
 ## 2. 佇列
 
@@ -42,13 +83,20 @@ lead 保留的工作：
 
 1. 只有 `ready` 的項目可以派。
 2. 每個佇列至少保持 2 個 `ready`。少於 2 個時，pm 補項目。缺技術段落時，pm 通知 lead。
-3. 下面的任務標「需 lead」：
-   - 新的服務請求或協定。
-   - 改到 DRM、license、登入資料。
-   - 新增模組或相依套件。
-   - 改到硬界線列出的行為。
-4. 其他任務由 pm 照 REQ 的驗收條件寫 issue 內文（`AGENTS.md` 的派工內容範本）。
+3. 只有高風險的任務標「需 lead」（決定 259）。技術段落寫好後改 `ready`。符合下面任何 1 項就是高風險：
+   1. 硬界線：CDM、`DecryptAndDecodeFrame`、license、MSL、DRM、解密、內容金鑰。
+   2. 登入狀態與帳號：cookie、token、帳密、登入資料檔的讀寫、`handoff/CREDENTIALS.md` 的範圍。
+   3. 身分：User-Agent、`sec-ch-ua*`、ESN、裝置資訊、送給服務的身分欄位（例如 `bundleId`、`source`）。
+   4. 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
+   5. 新服務的第 1 個播放路徑。
+   6. 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   7. 架構：改 3 個以上主要檔案的共用介面。例如 `nfsource::LicenseProvider`、`engine.rs` 的結構、`ServiceId` 以外的跨服務 trait。
+   8. Windows 受保護播放與 YouTube 沙箱（見第 4 節第 4 點）。
+4. 其他任務由 pm 照 REQ 的驗收條件直接開 issue（`AGENTS.md` 的派工內容範本）。swe 有技術疑問時，在 issue 留言問 lead。等回覆時不停工，先做能做的部分。
 5. 0.x 的修正（release 分支要 pick 的）排在最前面。
+6. swe 做到一半碰到第 3 點的範圍時，停止那個部分，在 issue 留言通知 lead 與 pm。其他部分照做。
+7. 空檔與清單行由 swe 自己新增，lead 不先建。新增模組不算高風險。
+8. 新增相依套件的任務不標「需 lead」。swe 在 PR 內文列出套件名稱與版本。這個 PR 算高風險 PR（第 4 節第 4 點）。
 
 ## 3. 派工
 
@@ -83,12 +131,14 @@ lead 保留的工作：
    - 和 main 有衝突：退回作者合併 main，不開審查。
    - CI 還沒過：等 CI，不開審查。
 3. CI 過、沒有衝突時，platform 執行 `python3 -I tools/review_run.py start <PR>`（決定 257，見第 4.0.1 節）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
-4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再起審查，並加 `--brief <審查重點檔>`。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
+4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再起審查，並加 `--brief <審查重點檔>`。「結構」一節由 architect 寫（第 1.1 節）。其他 PR 直接起審查，不等 lead。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
    - 登入與換新：檔名含 `auth`、`login`。
    - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
-   - 工具：`tools/nflease.py`、`tools/hooks/`。
+   - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
+   - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   - 新增相依套件：`Cargo.toml` 的 `[dependencies]` 有新的套件。`[build-dependencies]`、`[dev-dependencies]` 與 `[target.*]` 底下的相依套件也算。只改版本不算。`pr_queue.py` 讀不到 `Cargo.toml` 時當成高風險。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。
 5. 起審查前，issue 的最後狀態要是 `review`（先留 1 則 `--status review` 的留言）。工具給審查者的提示寫明「你是審查者，不是作者」。
 6. 判定的通知送 platform（`tools/issue.py review`，決定 205）。判定 PASS：platform prompt platform-merge，照合併佇列合併進 main（決定 203）。沒有目標任務或切線的限制。release 分支的修正照 pm 的計畫 pick。

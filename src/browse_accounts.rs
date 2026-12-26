@@ -242,6 +242,16 @@ pub fn close_own_browser(profile: &Path) {
     let _ = profile;
 }
 
+/// Remove the login data file of `service`. Netflix: under the lock of the session cookie writes
+/// (`msl::save_session_cookies`), so a write in progress does not bring the file back.
+fn remove_login_file(service: ServiceId, file: &Path) -> std::io::Result<()> {
+    let _lock = match service {
+        ServiceId::Netflix => Some(crate::msl::lock_login_file(file)?),
+        _ => None,
+    };
+    std::fs::remove_file(file)
+}
+
 /// REQ-MSV-087: remove the login data files and `browser/` of `service`. Other services are not
 /// touched. While a browser holds the profile lock, `close` runs once and the lock is awaited for
 /// at most `wait`; when it is still held, nothing is deleted. A path that is not absolute (a
@@ -262,7 +272,7 @@ pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Dura
             std::thread::sleep(POLL);
         }
     }
-    match std::fs::remove_file(dirs.login_file(service)) {
+    match remove_login_file(service, &dirs.login_file(service)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("登入資料刪不掉。請檢查檔案的權限後再試。".to_string()),
@@ -617,6 +627,32 @@ mod tests {
         }
         let r = rows(&dirs, |_| false);
         assert_eq!(r[0].state, State::LoggedOut);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A session cookie write has the lock: the logout waits, then deletes the file. A write after
+    /// the logout does not make it again.
+    #[test]
+    fn logout_netflix_waits_for_the_cookie_lock() {
+        let d = tmp("cookie-lock");
+        let dirs = Dirs::under(&d);
+        fill(&dirs);
+        let file = dirs.login_file(ServiceId::Netflix);
+        std::fs::write(&file, r#"{"NetflixId":"FAKE-1","SecureNetflixId":"FAKE-2"}"#).unwrap();
+        let lock = crate::msl::lock_login_file(&file).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(200), &|| {}));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished() && file.exists(), "the logout waits for the lock");
+            drop(lock);
+            t.join().unwrap().unwrap();
+        });
+        assert!(!file.exists());
+        assert_eq!(crate::msl::save_session_cookies(&file, ("FAKE-1", "FAKE-2"), ("FAKE-3", "FAKE-2")), Err("read"));
+        assert!(!file.exists());
+        // No directory (never logged in): a logout is not an error.
+        std::fs::remove_dir_all(&dirs.netflix).unwrap();
+        logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -4261,3 +4261,12 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 訂閱只顯示狀態，不送請求（REQ-YT-066 (g)）。廣告 renderer 照決定 248 不顯示。
 4. 先由 qa 做 Y-CHANNEL-OBS（9337，不播放），再由 sa 寫 REQ。
 5. 全文：`wt/lead-build/y-channel.md`。
+
+**決定 252 補充 1、253 補充 1：依 YT-RESUME-OBS 與 Y-CHANNEL-OBS（2026-12-26）**
+
+1. 服務約 7 分鐘後才更新卡片的進度。omniplay 在記憶體記下這次執行播過的影片的位置，這些影片一律用記憶體的值。不寫檔。
+2. 未登入的網頁版不續播。決定 252 第 3 點的本機紀錄取消，只用記憶體的值。
+3. 搜尋結果的 `videoRenderer` 也讀進度：`percentDurationWatched`、`isWatched`、`startTimeSeconds`。
+4. 頻道頁先送只帶 `browseId` 的 `browse`，再用 `tabs[]` 裡的 `params` 開「影片」或「播放清單」。不寫死 `params`。分頁用網址最後一段判斷。
+5. 頁面放新檔 `src/browse_youtube_channel.rs`。排在 #1008 合併後。
+6. 全文：`wt/lead-build/lead-resume-channel-obs.md`。

@@ -51,7 +51,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| Apple TV | qa（APPLETV-OBS6） | CDP `127.0.0.1:9339`（`~/.cache/omniplay/appletv-test/chrome/`，已登入，無頭，`--mute-audio`）。只重新整理首頁 1 次，記 `me/account` 的 header 名稱、查詢參數名稱、`meta` 的值與狀態碼。不播放 | qa 送「歸還 9339」為止 |
+| — | — | — | — |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

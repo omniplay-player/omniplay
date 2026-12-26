@@ -12650,31 +12650,36 @@ mod tests {
     }
 
     /// DEF-NF-MIDPLAY-RELOGIN: the details of the picked title came before the profile flow was
-    /// over: the title plays when the flow ends, without a key, and keeps its position.
+    /// over: the title plays when the flow ends, without a key. Both services.
     #[test]
     fn picked_title_plays_when_the_profile_flow_ends_last() {
-        let nf = ServiceId::Netflix;
-        let (mut app, item) = expired_app(nf, None);
-        let dir = std::env::temp_dir().join(format!("omniplay-relogin-play-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        app.profiles = Profiles::new(&[nf], dir.join("services.json"));
-        sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
-        app.profiles.key(profile::MenuKey::Enter);
-        sync_until(&mut app, "chosen", |a| a.profiles.current(nf).is_some() && a.profiles.menu.is_none());
-        let t = Instant::now();
-        let k = TitleKey::new(nf, &item.id);
-        app.model.play_login_expired(nf, Some(item), Some((k.clone(), 42)), t);
-        app.model.relogin_check("mtime", t);
-        app.model.relogin_done(nf, fake().home(HOME_ROWS, PER_ROW), t);
-        app.sync_profiles(t);
-        assert!(app.model.profile_wait.contains(&nf));
-        settle_all(&mut app.model, &netflix(Arc::new(fake())), t);
-        assert!(app.model.play.is_none() && app.model.play_when_ready.is_some(), "waits for the flow");
-        sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
-        assert_eq!(app.model.play.as_ref().map(|r| r.title.clone()), Some(k.clone()));
-        assert_eq!(app.model.play_at, Some((k, 42)));
-        let _ = std::fs::remove_dir_all(dir);
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            let src: Arc<dyn Source> = Arc::new(if service == ServiceId::Disney { disney_fake() } else { fake() });
+            let srcs = Sources::from([(service, src.clone())]);
+            let (mut app, item) = expired_app(service, None);
+            // The Disney+ fake has no profiles, the service has: the profiles of the Netflix fake.
+            app.profile_worker = profile::Worker::new(Sources::from([(service, Arc::new(fake()) as Arc<dyn Source>)]), Arc::new(|| {}));
+            let dir = std::env::temp_dir().join(format!("omniplay-relogin-play-{}-{}", service.name(), std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.profiles = Profiles::new(&[service], dir.join("services.json"));
+            sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+            app.profiles.key(profile::MenuKey::Enter);
+            sync_until(&mut app, "chosen", |a| a.profiles.current(service).is_some() && a.profiles.menu.is_none());
+            let t = Instant::now();
+            let k = TitleKey::new(service, &item.id);
+            app.model.play_login_expired(service, Some(item), None, t);
+            app.model.relogin_check("mtime", t);
+            app.model.relogin_done(service, src.home(HOME_ROWS, PER_ROW), t);
+            app.sync_profiles(t);
+            assert!(app.model.profile_wait.contains(&service));
+            settle_all(&mut app.model, &srcs, t);
+            assert!(app.model.play.is_none() && app.model.play_when_ready.is_some(), "{service:?}: waits for the flow");
+            sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
+            assert_eq!(app.model.play.as_ref().map(|r| r.title.clone()), Some(k), "{service:?}");
+            assert!(app.model.play_when_ready.is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).

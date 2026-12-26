@@ -358,17 +358,25 @@ fn open_or_refresh<S, T>(
     })
 }
 
+/// The message when the playback session cannot be made and the login is not the cause.
+const NO_CONNECTION: &str = "無法建立播放連線。請檢查網路後重新播放。";
+
 /// The `Msl` of the login (one per login, made at the first playback) and the shared `Site`. No
-/// login: `NotLoggedIn`, for the background update and the re-login screen.
+/// login, or it is refused: `NotLoggedIn`, for the background update and the re-login screen. A
+/// network error: its message only.
 fn live_msl(login: &NetflixLogin) -> Result<(Arc<Msl>, Arc<RwLock<Site>>)> {
-    let live = login.live().map_err(|_| CatalogError::NotLoggedIn(ServiceId::Netflix.name()))?;
+    let live = login.live().map_err(|e| if e.expired() { e.into() } else { user_error(e.into(), NO_CONNECTION) })?;
     let (cookies, site) = (&live.cookies, &live.site);
     let mut g = live.msl.lock().unwrap_or_else(|e| e.into_inner());
     let msl = match &*g {
         Some(m) => m.clone(),
         None => {
             eprintln!("site ok; MSL handshake...");
-            let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
+            let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| {
+                let refused = netflix::is_login_refused(&e);
+                let shown = user_error(e, NO_CONNECTION);
+                if refused { CatalogError::NotLoggedIn(ServiceId::Netflix.name()).into() } else { shown }
+            })?);
             eprintln!("handshake ok");
             *g = Some(m.clone());
             m
@@ -891,7 +899,7 @@ impl NetflixLogin {
 
     fn reconnect(&self) -> Res<Arc<NetflixLive>> {
         let live = (self.connect)().map_err(|e| {
-            let expired = Self::not_logged_in(&e) || e.downcast_ref::<msl::SiteError>().is_none();
+            let expired = netflix::is_login_refused(&e) || e.downcast_ref::<msl::SiteError>().is_none();
             // Not the message: it may name the file path.
             eprintln!("[browse] service=netflix reload failed not_logged_in={expired}");
             if expired { CatalogError::NotLoggedIn(ServiceId::Netflix.name()) } else { CatalogError::Network }
@@ -1607,6 +1615,29 @@ mod tests {
             let e = netflix_opener(Arc::new(nf), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap();
             assert_eq!(e.downcast_ref::<CatalogError>(), Some(&CatalogError::NotLoggedIn("netflix")));
             assert_eq!((UPDATES.load(Ordering::SeqCst), CONNECTS.load(Ordering::SeqCst)), (1, connects));
+        }
+    }
+
+    /// Lead, PR #1068: a network error of the login is not an expired login: no background update,
+    /// no re-login screen (`StartError::expired`). HTTP 401 is one.
+    #[test]
+    fn netflix_opener_network_error_is_not_an_expired_login() {
+        static UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn update(_: Option<&Cookies>) -> bool {
+            UPDATES.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+        fn other(m: &str) -> Result<Arc<NetflixLive>> {
+            Err(msl::SiteError::Other(format!("site request: https://example.invalid/browse: status code {m}")).into())
+        }
+        let cases: [(Connect, bool); 3] = [(|| Err(msl::SiteError::Network("site request timed out".into()).into()), false), (|| other("503"), false), (|| other("401"), true)];
+        for (i, (connect, expired)) in cases.into_iter().enumerate() {
+            UPDATES.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(false, connect).unwrap();
+            nf.refresh = update;
+            let e: browse::StartError = netflix_opener(Arc::new(nf), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap().into();
+            assert_eq!((e.expired, UPDATES.load(Ordering::SeqCst)), (expired, usize::from(expired)), "case {i}");
+            assert!(expired || e.msg == NO_CONNECTION, "{}", e.msg);
         }
     }
 

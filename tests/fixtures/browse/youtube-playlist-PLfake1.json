@@ -16,7 +16,8 @@
    "channel": "週末單車隊",
    "channel_id": "UCfake3",
    "length": 3482,
-   "thumbnail": "backdrops/b0.png"
+   "thumbnail": "backdrops/b0.png",
+   "members_only": true
   },
   {
    "id": "vid-052",
@@ -26,7 +27,8 @@
    "length": 3619,
    "thumbnail": "backdrops/b1.png",
    "views": "39 萬次觀看",
-   "published": "9 天前"
+   "published": "9 天前",
+   "members_only": true
   },
   {
    "id": "vid-053",
@@ -74,7 +76,8 @@
    "length": 704,
    "thumbnail": "backdrops/b0.png",
    "views": "34 萬次觀看",
-   "published": "3 天前"
+   "published": "3 天前",
+   "members_only": true
   }
  ]
 }

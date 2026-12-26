@@ -469,7 +469,7 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 /// `youtube-watch-<id>.json` (or `-default`) can also have the fields of `yc::WatchMeta`: `views`,
 /// `date`, `relative_date`, `tags` (texts with `#`), `avatar`, `subscribers`, `subscribed`,
 /// `comment_count`, `comment_sorts` (`[{"title", "token", "selected"}, ...]`), and `thumbnail` in a
-/// chapter. A comment of `youtube-comments-<token>.json` can have `avatar`, `by_channel`, `pinned`.
+/// chapter. An item of its `playlist` can have `members_only`. A comment of `youtube-comments-<token>.json` can have `avatar`, `by_channel`, `pinned`.
 pub struct FakeYt {
     dir: PathBuf,
     state: Option<String>,
@@ -698,7 +698,7 @@ impl YtSource for FakeYt {
         // The playlist panel only for a video opened from a playlist, as the service answers.
         let playlist = playlist.and_then(|_| v.get("playlist")).and_then(|p| {
             let num = |k: &str| p.get(k).and_then(|n| n.as_u64()).map(|n| n as usize);
-            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new() })).collect();
+            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new(), members_only: i.get("members_only").and_then(|b| b.as_bool()).unwrap_or(false) })).collect();
             Some(yc::PlaylistPos { current_index: num("index")?, total: num("total")?, infinite: p.get("infinite").and_then(|b| b.as_bool()).unwrap_or(false), items })
         });
         let some = |k: &str| Some(text(k)).filter(|t| !t.is_empty());
@@ -3552,11 +3552,12 @@ mod tests {
         let lists = y.lists_of(&Sec::Playlists);
         assert_eq!(lists.iter().map(|l| (l.title.as_str(), l.count)).collect::<Vec<_>>(), [("週末單車路線", Some(8)), ("夜市料理", Some(5)), ("稍後再看的長片單：從山城到海邊的所有記錄", Some(24)), ("Quiet Lab", Some(3))]);
         assert!(lists[2].thumbnail.is_none() && lists[0].thumbnail.is_some());
-        // A pick opens the playlist: one `browse` request, the cards of the file.
+        // A pick opens the playlist: one `browse` request, the cards of the file (8, without the 3
+        // members-only ones).
         y.activate(0);
         y.poll();
         assert_eq!(y.cur, Sec::Playlist("PLfake1".into()));
-        assert_eq!((y.heading(), y.cards_of(&y.cur.clone()).len(), y.nav_index()), ("週末單車路線".to_string(), 8, Some(2)));
+        assert_eq!((y.heading(), y.cards_of(&y.cur.clone()).len(), y.nav_index()), ("週末單車路線".to_string(), 5, Some(2)));
         assert_eq!(spy.calls(), ["home", "subscriptions", "playlists", "playlist:PLfake1"]);
         // Esc goes back to the list; it is not asked for again.
         y.key(Key::Esc);
@@ -3626,8 +3627,12 @@ mod tests {
 
     /// Open the playlist `PLfake4` (3 videos) at card `i`, and let the watch page answer.
     fn open_fake4(i: usize) -> (Yt, Arc<Spy>) {
+        open_playlist("PLfake4", i)
+    }
+
+    fn open_playlist(id: &str, i: usize) -> (Yt, Arc<Spy>) {
         let (mut y, spy) = yt(None);
-        y.show(Sec::Playlist("PLfake4".into()));
+        y.show(Sec::Playlist(id.into()));
         y.poll();
         y.open_page(i);
         y.poll();
@@ -3744,6 +3749,30 @@ mod tests {
             assert!(y.kept.is_some());
             y.play_over();
             assert!(y.kept.is_none() && !y.can_step(true));
+        }
+    }
+
+    /// REQ-YT-193 (b): the end of a play and `Shift`+`N`, `Shift`+`P` go past the members-only
+    /// videos of a playlist: no play and no request for them. Only such videos left: the end.
+    #[test]
+    fn a_playlist_goes_past_the_members_only_videos() {
+        let (mut y, spy) = open_playlist("PLfake1", 0);
+        for want in ["vid-053", "vid-054", "vid-055", "vid-056"] {
+            assert_eq!(end_of_play(&mut y).as_deref(), Some(want));
+        }
+        let n = spy.calls().len();
+        assert!(!y.can_step(true) && !y.step_video(true) && !y.wants_play());
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
+
+        let (mut y, step_spy) = open_playlist("PLfake1", 0);
+        for (next, want) in [(true, "vid-053"), (false, "vid-050")] {
+            assert!(y.can_step(next) && y.step_video(next));
+            assert_eq!(y.take_play(), Some((want.to_string(), 0)));
+            y.watch.as_mut().unwrap().poll();
+        }
+        for c in spy.calls().iter().chain(&step_spy.calls()) {
+            assert!(!["vid-051", "vid-052", "vid-057"].iter().any(|m| c.contains(m)), "{c}");
         }
     }
 

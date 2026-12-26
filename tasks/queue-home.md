@@ -33,7 +33,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 7 | X1-WIN-NF-TRACKS | win-lead | — | Merged（a1d4fde8，PR #595），只有文件，Done。字幕修正見第 13 列 | #594 | — |
 | 8 | X1-WIN-PKG | swe | — | 移到 `tasks/queue-local.md`（CI 可驗，home 名額已滿，決定 189 第 1 點） | #624 | X1-windows-ui 已合併 |
 | 9 | DEF-WIN-APPEND-QUOTA | swe | `src/platform/windows/mfbrowse.rs` | Merged（d8be40ad，PR #764）。實機 PASS（win-lead） | #625 | #685（PASS） |
-| 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
+| 10 | X1-WIN-DSN-FEAS | win-lead | —（實機觀察，文件） | 暫停（home 全部暫停，等 peer 通知恢復）。暫停前的狀態：可派（第 2 步，第 1 步 PASS）：明天 17:00 前或今天 22:00 後，使用者自己在 home 的 Edge 登入 Disney+；開始前 win-lead prompt lead 領 Disney+ 租約；照 #627 lead 留言多記 `/v7/playback/{scenario}` 的 DRM 與解析度欄位。#629 合併時 #627 會被關閉，pm 重新開啟 | #627 | #629 合併 |
 | 11 | X1-WIN-AUTOUPDATE | swe | — | 移到 `tasks/queue-local.md`（lead，本機 cargo，#644） | #644 | — |
 | 12 | X1-WIN-NF-AUDIO | swe | — | 暫停（home 暫停，使用者要求，2026-12-26，lead `home-pause.md`：不改派到 winni，等 lead 通知恢復）。原狀態：Merged（7029520c，PR #643）。實機測 REQ-XPL-035 (3) 等 home 恢復| #640 | — |
 | 13 | X1-WIN-NF-SUBS | swe | `src/msl.rs`（`WINDOWS_PROFILES`） | Merged（ef0721cd，PR #754）。實機 PASS（win-lead） | #747 | X1-WIN-NF-AUDIO（PASS） |
@@ -41,7 +41,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 | 15 | TD-ORG-PATHS | swe | — | Merged（d8ff05fc，本機 swe-303） | #659 | — |
 | 16 | TD-CI-RELEASE-LINUX | swe | — | Cancelled（lead `release-prs-205.md`：併進 #648；PR #679 與 #655 已關閉） | #655 | #648 PASS |
 | 17 | TD-MERGE-QUEUE | swe | — | Cancelled（lead `release-prs-205.md`：決定 192 後不需要 merge queue；PR #675 與 #666 已關閉） | #666 | #664 合併、#648 PASS |
-| 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。ready（win-lead 實機：使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程）。X1-windows-play 只剩的 (4) | #672 | — |
+| 18 | X1-WIN-SLEEP-TEST | win-lead | —（實機） | 暫停（home 全部暫停，等 peer 通知恢復）。暫停前的狀態：可派（win-lead 實機：使用者同意的時段，不在 17:00～22:00；需要 Netflix 租約；用喚醒排程）。X1-windows-play 只剩的 (4) | #672 | — |
 | 19 | UX-MERGED-LIST | design | — | 移回 `tasks/queue-local.md` 第 19 列（lead `local-fill-195b.md`：`src/browse.rs` 只給本機線） | #615 | #614 PASS |
 | 20 | DOC-0200-USAGE | py（文件） | — | Merged（77a4b8d0，PR #681） | #674 | PR #620、#651、#662 已合併 |
 | 21 | TD-CI-WIN-CLIPPY | swe | — | Merged（30144dc8，PR #731） | #673 | — |

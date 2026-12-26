@@ -21,7 +21,10 @@
 //! - `NFVIEW_UI_LAYOUT=1`: the `[ui] layout youtube watch` line has `focus=<item>` (`-`: the top
 //!   bar has the focus), and each 更多, sort order, chapter card and timestamp has a line
 //!   `[ui] layout youtube watch item=<item> rect=<x>,<y>,<w>,<h> visible=<yes|no>`. The places
-//!   are the ones in the window when the scrolling is over. Only names (`Item::log_name`) and
+//!   are the ones in the window when the scrolling is over. `desc_drawn=` (rows),
+//!   `chapters_drawn=`, `comments_drawn=`, `ad_suffix=` (the title has `AFTER_AD`) and
+//!   `stamps_active=` (a timestamp is a link) are what the draw painted (`Drawn`), so they change
+//!   in an ad; `shown=`, `chapters=` and `listed=` do not tell that. Only names (`Item::log_name`) and
 //!   numbers: no title, text, channel or video id.
 
 use crate::browse_home;
@@ -914,6 +917,16 @@ fn time_boxes(g: &egui::Galley, parts: &[TextPart], live: &dyn Fn(u64) -> bool) 
     out
 }
 
+/// What a draw painted, for the layout log (REQ-YT-070).
+#[derive(Default)]
+struct Drawn {
+    desc: usize,
+    chapters: usize,
+    comments: usize,
+    ad_suffix: bool,
+    stamps: bool,
+}
+
 /// One column while it is drawn: its items, for the clicks, the focus ring and the keys.
 struct Col<'a> {
     ui: &'a egui::Ui,
@@ -924,14 +937,17 @@ struct Col<'a> {
     /// The item with the focus ring.
     ring: Option<Item>,
     places: Vec<(Item, f32, f32)>,
-    /// The boxes for the layout log (`Item::logs_rect`), y from the top of the content.
+    /// The boxes for the layout log (`Item::logs_rect`), y from the top of the content. Empty
+    /// without `log`.
     boxes: Vec<(Item, Rect)>,
+    log: bool,
+    drawn: Drawn,
     hits: Vec<Item>,
 }
 
 impl<'a> Col<'a> {
-    fn new(ui: &'a egui::Ui, clip: Rect, scroll: f32, ring: Option<Item>) -> Col<'a> {
-        Col { ui, p: ui.painter_at(clip), clip, top: clip.top() - scroll, ring, places: Vec::new(), boxes: Vec::new(), hits: Vec::new() }
+    fn new(ui: &'a egui::Ui, clip: Rect, scroll: f32, ring: Option<Item>, log: bool) -> Col<'a> {
+        Col { ui, p: ui.painter_at(clip), clip, top: clip.top() - scroll, ring, places: Vec::new(), boxes: Vec::new(), log, drawn: Drawn::default(), hits: Vec::new() }
     }
 
     fn visible(&self, r: Rect) -> bool {
@@ -954,7 +970,8 @@ impl<'a> Col<'a> {
     /// Item `it` is at `r`: a place for the keys, and the focus ring when it has it.
     fn place(&mut self, it: Item, r: Rect, radius: f32) {
         self.places.push((it, r.top() - self.top, r.height()));
-        if it.logs_rect() {
+        self.drawn.stamps |= matches!(it, Item::Time(_) | Item::CommentTime(..));
+        if self.log && it.logs_rect() {
             self.boxes.push((it, r.translate(Vec2::new(0.0, -self.top))));
         }
         if self.ring == Some(it) {
@@ -1053,13 +1070,13 @@ impl Watch {
 
         // ---- the left column ----
         let scroll = self.scroll.pos(LEFT);
-        let mut col = Col::new(ui, left, scroll, ring);
+        let mut col = Col::new(ui, left, scroll, ring, self.layout_log);
         let mut y = self.draw_video(&mut col, tex);
         y = self.draw_box(&mut col, y, tex);
         let comments_top = y - col.top;
         y = self.draw_comments(&mut col, y, tex);
         self.left_h = y - col.top + st::BOTTOM_PAD;
-        let Col { mut places, boxes, mut hits, .. } = col;
+        let Col { mut places, boxes, drawn, mut hits, .. } = col;
 
         // The comments are asked for when they come near: in view, or the user scrolled and they
         // are less than one view away (REQ-YT-069 (b)). Opening the page alone asks for nothing.
@@ -1075,7 +1092,7 @@ impl Watch {
         }
 
         // ---- the right column ----
-        let mut col = Col::new(ui, right, self.scroll.pos(RIGHT), ring);
+        let mut col = Col::new(ui, right, self.scroll.pos(RIGHT), ring, self.layout_log);
         let y = self.draw_related(&mut col, tex);
         self.right_h = y - col.top + st::BOTTOM_PAD;
         places.append(&mut col.places);
@@ -1093,7 +1110,7 @@ impl Watch {
             hits.clear();
         }
         let mut line = format!(
-            "[ui] layout youtube watch info={} pad={side:.0} left={:.0} right={:.0} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0} focus={}",
+            "[ui] layout youtube watch info={} pad={side:.0} left={:.0} right={:.0} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0} desc_drawn={} chapters_drawn={} comments_drawn={} ad_suffix={} stamps_active={} focus={}",
             match self.info {
                 Info::Loading => "loading",
                 Info::Ready => "ready",
@@ -1113,6 +1130,11 @@ impl Watch {
             self.c_list.len(),
             self.scroll.target(LEFT),
             self.scroll.target(RIGHT),
+            drawn.desc,
+            drawn.chapters,
+            drawn.comments,
+            u8::from(drawn.ad_suffix),
+            u8::from(drawn.stamps),
             if self.bar_focus { "-".into() } else { self.focus.log_name() }
         );
         if self.layout_log {
@@ -1166,6 +1188,7 @@ impl Watch {
 
         let font = bold(&ctx, st::WATCH_TITLE_FONT);
         let title = if self.ad { title_in_ad(&col.p, &self.card.title, &font, left.width(), 2) } else { self.card.title.clone() };
+        col.drawn.ad_suffix = self.ad;
         y += paint_font(&col.p, Pos2::new(left.left(), y), &title, font, Color32::WHITE, left.width(), 2) + 10.0;
 
         // The channel: picture, name, subscribers under the name, the 已訂閱 mark (REQ-YT-066 (f),
@@ -1226,6 +1249,7 @@ impl Watch {
                 self.desc_rows = if empty { 0 } else { rich_rows(col.ui, parts, w) };
                 self.desc_shown = if self.desc_full() { self.desc_rows } else { self.desc_rows.min(st::WATCH_DESC_ROWS) };
                 if !empty {
+                    col.drawn.desc = self.desc_shown;
                     let (length, ad) = (self.card.length_secs, self.ad);
                     iy += col.rich(Pos2::new(ix, iy), parts, w, self.desc_shown, &|s| !ad && in_video(length, s), &Item::Time) + 8.0;
                 }
@@ -1309,6 +1333,7 @@ impl Watch {
             ty += paint_font(&col.p, Pos2::new(tx, ty), &length_text(c.start_secs), FontId::proportional(st::WATCH_SMALL_FONT), st::NAV_TEXT, tw, 1) + 2.0;
             paint_font(&col.p, Pos2::new(tx, ty), &c.title, FontId::proportional(st::FONT_META), Color32::WHITE, tw, 2);
             col.place(Item::Chapter(i), r, st::WATCH_REL_RADIUS);
+            col.drawn.chapters += 1;
         }
         y + chapters.len().div_ceil(cols as usize) as f32 * (ch + gap) + 4.0
     }
@@ -1362,6 +1387,7 @@ impl Watch {
         }
         for (i, c) in self.c_list.iter().enumerate() {
             y = self.draw_comment(col, y, i, c, tex) + st::WATCH_COMMENT_GAP;
+            col.drawn.comments += 1;
         }
         if self.c_more {
             y = line(&col.p, y, LOADING, st::TEXT_DIM);
@@ -2582,5 +2608,32 @@ mod tests {
         // Without `NFVIEW_UI_LAYOUT=1` no line of an item is made.
         w.layout_log = false;
         assert_eq!(log(&mut w, 720.0).1.lines().count(), 1);
+    }
+
+    #[test]
+    fn the_layout_log_has_what_an_ad_hides() {
+        // REQ-YT-070.
+        let (mut w, _) = Web::new().open();
+        w.layout_log = true;
+        w.activate(Item::Comments);
+        w.poll();
+        let ctx = egui::Context::default();
+        let drawn = |w: &mut Watch| {
+            frame(&ctx, w, TALL, vec![]);
+            frame(&ctx, w, TALL, vec![]);
+            let l = w.layout_line.clone().unwrap();
+            let line = l.lines().next().unwrap();
+            line[line.find("desc_drawn=").unwrap()..line.find(" focus=").unwrap()].to_string()
+        };
+        let folded = "desc_drawn=3 chapters_drawn=0 comments_drawn=2 ad_suffix=0 stamps_active=1";
+        assert_eq!(drawn(&mut w), folded);
+        w.toggle_desc();
+        let open = "desc_drawn=10 chapters_drawn=3 comments_drawn=2 ad_suffix=0 stamps_active=1";
+        assert_eq!(drawn(&mut w), open);
+        w.set_ad(true);
+        assert_eq!(drawn(&mut w), "desc_drawn=3 chapters_drawn=0 comments_drawn=0 ad_suffix=1 stamps_active=0");
+        assert_eq!(w.layout_line.as_ref().unwrap().lines().count(), 1, "no item line");
+        w.set_ad(false);
+        assert_eq!(drawn(&mut w), open);
     }
 }

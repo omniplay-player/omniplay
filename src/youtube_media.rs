@@ -129,6 +129,8 @@ pub struct AdStream {
     pub headers: Vec<(String, String)>,
     /// The ad's AAC 140: f16 of the requests of an ad stage names the ones of all ads (decision 221).
     pub audio: Vec<FormatId>,
+    /// The ad's video format: f17 of the requests of its stage (decision 233).
+    pub video: FormatId,
 }
 
 /// The `ClientAbrState` fields of Y-ADS-REQ3 that `OMNIPLAY_YT_ABR` turns on one by one, to find
@@ -580,6 +582,9 @@ struct Conn {
     url: String,
     ustreamer: Vec<u8>,
     headers: Vec<(String, String)>,
+    /// f17 of an ad's stream ([`AdStream::video`]). Not used for the video's own stream: its
+    /// format is in [`State::s`].
+    ad_video: FormatId,
     cookie: Option<Vec<u8>>,
     /// The contexts of `SABR_CONTEXT_UPDATE` parts, sent back in `StreamerContext`.
     ctx: sabr::SabrContexts,
@@ -592,7 +597,7 @@ struct Conn {
 impl Conn {
     /// A new stream of an ad: no cookie and no contexts.
     fn of_ad(a: &AdStream) -> Conn {
-        Conn { url: a.url.clone(), ustreamer: a.ustreamer_config.clone(), headers: a.headers.clone(), ..Conn::default() }
+        Conn { url: a.url.clone(), ustreamer: a.ustreamer_config.clone(), headers: a.headers.clone(), ad_video: a.video.clone(), ..Conn::default() }
     }
 
     /// The URL and the configuration of a new `player` response. The cookie and the contexts stay.
@@ -690,6 +695,10 @@ impl State {
         self.ad_audio = new.iter().flat_map(|a| a.audio.clone()).collect();
         self.ads.clear();
         for (i, a) in new.into_iter().enumerate() {
+            // An ad that has its video init segment stays with the format of that segment.
+            if self.s[2 * (i + 1)].init.is_none() {
+                self.conns[i + 1].ad_video = a.video;
+            }
             self.conns[i + 1].renew(a.url, a.ustreamer_config, a.headers, self.requests);
             self.ads.push(a.video_id);
         }
@@ -944,11 +953,11 @@ impl Inner {
     /// The body of a request for the SABR stream `p` (REQ-YT-010).
     fn build(&self, st: &State, p: usize) -> (Vec<u8>, i64, String) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
-        // An ad's stream: the request is the web client's. No video format is selected (the server
-        // picks the ad's, decision 212) and the audio formats are the ads' own, one of each ad
-        // (decision 221): with the video's 140 the server takes it for the video. The position, the formats with an
-        // init segment (f2) and the buffered ranges (f3) are the ones of the stage that plays
-        // (decision 213).
+        // An ad's stream: the video format is this ad's, one the player decodes (decision 233;
+        // the server picked VP9 when none was selected), and the audio formats are the ads' own,
+        // one of each ad (decision 221): with the video's 140 the server takes it for the video.
+        // The position, the formats with an init segment (f2) and the buffered ranges (f3) are the
+        // ones of the stage that plays (decision 213).
         let (ad, conn) = (p > 0, &st.conns[p]);
         let current = &st.s[2 * p..2 * p + 2];
         // The first request of a window: the server picks the fragment by the time, so the
@@ -990,7 +999,7 @@ impl Inner {
             buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
             video_playback_ustreamer_config: Some(conn.ustreamer.clone()),
             selected_audio_format_ids: if ad { st.ad_audio.clone() } else { ids(AUDIO) },
-            selected_video_format_ids: if ad { Vec::new() } else { ids(VIDEO) },
+            selected_video_format_ids: if ad { vec![conn.ad_video.clone()] } else { ids(VIDEO) },
             streamer_context: Some({
                 let (sabr_contexts, unsent_sabr_contexts) = conn.ctx.prepare();
                 StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: conn.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
@@ -1120,7 +1129,7 @@ impl Inner {
             })
             .collect();
         let selected = if req.stream > 0 {
-            format!("selected audio (f16) n={} itags {:?}, no video (f17)", st.ad_audio.len(), st.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>())
+            format!("selected audio (f16) n={} itags {:?}, video (f17) itag {}", st.ad_audio.len(), st.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), st.conns[req.stream].ad_video.itag.unwrap_or(0))
         } else {
             selected_text(&st)
         };
@@ -2121,8 +2130,8 @@ pub(crate) mod tests {
     }
 
     /// An ad at `url` with the configuration of [`config`].
-    fn ad(id: &str, url: &str, audio: Vec<FormatId>) -> AdStream {
-        AdStream { video_id: id.into(), url: url.into(), ustreamer_config: vec![1, 2, 3], headers: Vec::new(), audio }
+    fn ad(id: &str, url: &str, video: i32, audio: Vec<FormatId>) -> AdStream {
+        AdStream { video_id: id.into(), url: url.into(), ustreamer_config: vec![1, 2, 3], headers: Vec::new(), audio, video: fid(video) }
     }
 
     /// 2 ads and the video. Ad 1 has `FormatInitializationMetadata`; ad 2 has none (its init segment's
@@ -2138,7 +2147,7 @@ pub(crate) mod tests {
 
     fn ad_media(fake: Fake) -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
         let (url, seen) = serve(fake);
-        let cfg = SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, vec![ad140(11)]), ad(AD2, &url, vec![ad140(22)])], ..config(url) };
+        let cfg = SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, 301, vec![ad140(11)]), ad(AD2, &url, 303, vec![ad140(22)])], ..config(url) };
         (SabrMedia::start(cfg).unwrap(), seen)
     }
 
@@ -2222,15 +2231,15 @@ pub(crate) mod tests {
     fn a_reload_gives_the_stage_a_new_url_configuration_and_ad() {
         let (old_url, old_seen) = serve(Fake { reload: Some("FAKEtoken"), ..Fake::default() });
         let (new_url, new_seen) = serve(Fake { progs: vec![prog(AD2, [303, 304], 2)], ..Fake::default() });
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &old_url, vec![fid(302)])], ..config(old_url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &old_url, 301, vec![fid(302)])], ..config(old_url) }).unwrap();
         m.set_reloader(Box::new(move |n, token| {
             assert_eq!((n, token.0.as_str()), (1, "FAKEtoken"));
-            Ok(Reloaded { url: new_url.clone(), ustreamer_config: vec![9, 9], headers: Vec::new(), ads: vec![AdStream { ustreamer_config: vec![7], ..ad(AD2, &new_url, vec![fid(304)]) }] })
+            Ok(Reloaded { url: new_url.clone(), ustreamer_config: vec![9, 9], headers: Vec::new(), ads: vec![AdStream { ustreamer_config: vec![7], ..ad(AD2, &new_url, 303, vec![fid(304)]) }] })
         }));
         play_stage(&m.ads[0].0, &m.ads[0].1, [303, 304], 2);
         let (old, new) = (old_seen.lock().unwrap().clone(), new_seen.lock().unwrap().clone());
         assert_eq!((old.len(), old[0].ustreamer.as_deref()), (1, Some(&[1, 2, 3][..])));
-        assert!(!new.is_empty() && new.iter().all(|r| r.ustreamer.as_deref() == Some(&[7][..]) && r.audio_ids == [fid(304)]), "{new:?}");
+        assert!(!new.is_empty() && new.iter().all(|r| r.ustreamer.as_deref() == Some(&[7][..]) && r.audio_ids == [fid(304)] && r.video_ids == [fid(303)]), "{new:?}");
         assert_eq!(m.inner.lock().conns[0].ustreamer, [9, 9], "the video's own configuration");
         m.close_all();
     }
@@ -2244,7 +2253,7 @@ pub(crate) mod tests {
         let (main_url, main) = server("main-", prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS));
         let (url1, seen1) = server("ad1-", prog(AD1, [301, 302], 3));
         let (url2, seen2) = server("ad2-", prog(AD2, [303, 304], 2));
-        let ads = vec![AdStream { ustreamer_config: vec![11], ..ad(AD1, &url1, vec![fid(302)]) }, AdStream { ustreamer_config: vec![22], ..ad(AD2, &url2, vec![fid(304)]) }];
+        let ads = vec![AdStream { ustreamer_config: vec![11], ..ad(AD1, &url1, 301, vec![fid(302)]) }, AdStream { ustreamer_config: vec![22], ..ad(AD2, &url2, 303, vec![fid(304)]) }];
         let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads, ..config(main_url) }).unwrap();
         m.inner.shape_log.store(true, std::sync::atomic::Ordering::Relaxed);
         play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
@@ -2295,7 +2304,7 @@ pub(crate) mod tests {
         }
         for with_ads in [true, false] {
             let url = "http://127.0.0.1:9/";
-            let ads = if with_ads { vec![ad(AD1, url, vec![fid(302)])] } else { Vec::new() };
+            let ads = if with_ads { vec![ad(AD1, url, 301, vec![fid(302)])] } else { Vec::new() };
             let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads, ..config(url.into()) }).unwrap();
             let stream = usize::from(with_ads);
             let id = if with_ads { AD1 } else { VID };
@@ -2331,7 +2340,7 @@ pub(crate) mod tests {
     /// The server names a video that is neither an ad nor the video.
     fn other_video_media() -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
         let (url, seen) = serve(Fake { progs: vec![prog("someOtherVid", [301, 302], 3)], ..Fake::default() });
-        (SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap(), seen)
+        (SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, 301, Vec::new())], ..config(url) }).unwrap(), seen)
     }
 
     /// Before the video starts it may be an ad that is not in the list: the play stops (no ad is
@@ -2398,7 +2407,7 @@ pub(crate) mod tests {
     fn a_server_that_keeps_sending_the_video_ends_both_loads_of_an_ad_stage() {
         let fake = Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
         let (url, seen) = serve(fake);
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, 301, Vec::new())], ..config(url) }).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         for t in [&m.ads[0].0, &m.ads[0].1] {
             let (p, tx) = (provider_of(&t.url).unwrap(), tx.clone());
@@ -2417,10 +2426,10 @@ pub(crate) mod tests {
         m.close_all();
     }
 
-    /// Decision 212: an ad stage asks like the web client: no video format, audio 140. Decision 213:
-    /// the time is the position in the stage.
+    /// Decision 233: an ad stage selects the video format of its own ad (f17) and the audio 140 of
+    /// all ads (f16). Decision 213: the time is the position in the stage.
     #[test]
-    fn an_ad_stage_request_has_no_video_format_and_audio_140() {
+    fn an_ad_stage_request_has_the_video_format_of_its_ad_and_audio_140() {
         let (m, _) = ad_media(ad_fake(false));
         let body = |active: usize| {
             let mut st = m.inner.lock();
@@ -2430,29 +2439,29 @@ pub(crate) mod tests {
         };
         let (b, ms, _) = body(2);
         let req = sabr::decode_request(&b).unwrap();
-        assert!(req.selected_video_format_ids.is_empty());
+        assert_eq!(req.selected_video_format_ids, [fid(301)]);
         assert_eq!(req.selected_audio_format_ids, [ad140(11), ad140(22)]);
+        assert_eq!(sabr::decode_request(&body(4).0).unwrap().selected_video_format_ids, [fid(303)]);
         assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (7000, Some(7000)));
         // The video stage selects its own formats.
         let req = sabr::decode_request(&body(0).0).unwrap();
-        assert_eq!(req.selected_video_format_ids.len(), 1);
-        assert_eq!(req.selected_audio_format_ids[0].itag, Some(AUDIO_ITAG));
+        assert_eq!((req.selected_video_format_ids, req.selected_audio_format_ids), (vec![fid(VIDEO_ITAG)], vec![fid(AUDIO_ITAG)]));
         m.close_all();
     }
 
-    /// Decision 221: the server picks the ad's video format (135 here); the ad's audio is 140,
+    /// Decision 233: the ad's video format is selected (160); decision 221: the ad's audio is 140,
     /// the same itag as the video's audio. The ad plays, then the video.
     #[test]
-    fn an_ad_in_135_and_140_plays_before_the_video() {
-        let fake = Fake { progs: vec![prog(AD1, [135, 140], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
+    fn an_ad_in_160_and_140_plays_before_the_video() {
+        let fake = Fake { progs: vec![prog(AD1, [160, 140], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
         let (url, seen) = serve(fake);
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, vec![fid(140)])], ..config(url) }).unwrap();
-        play_stage(&m.ads[0].0, &m.ads[0].1, [135, 140], 3);
-        assert_eq!(m.inner.lock().s[2].format.itag, Some(135));
-        // On the wire: f16 is the ad's audio, no f17.
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, 160, vec![fid(140)])], ..config(url) }).unwrap();
+        play_stage(&m.ads[0].0, &m.ads[0].1, [160, 140], 3);
+        assert_eq!(m.inner.lock().s[2].format.itag, Some(160));
+        // On the wire: f16 is the ad's audio, f17 the ad's video.
         let first = seen.lock().unwrap()[1].clone();
         assert_eq!(first.audio_ids, [fid(140)]);
-        assert!(first.video_ids.is_empty());
+        assert_eq!(first.video_ids, [fid(160)]);
         play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
         m.close_all();
     }
@@ -2499,7 +2508,7 @@ pub(crate) mod tests {
     #[test]
     fn header_lines_name_the_class_the_itag_and_the_track_and_are_limited() {
         let (url, _) = serve(Fake::default());
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, 301, Vec::new())], ..config(url) }).unwrap();
         let inner = &m.inner;
         let class = |v: &str| inner.video_class(&inner.lock(), Some(v));
         assert_eq!((class(VID), class(AD1), class("other")), ("main".into(), "ad1".into(), "unknown".into()));
@@ -2704,7 +2713,7 @@ pub(crate) mod tests {
     /// The request bodies of three states: the first request; a viewport and a bandwidth known;
     /// an ad stage.
     fn bodies(cfg: SabrConfig) -> Vec<Vec<u8>> {
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &cfg.url, vec![FormatId { itag: Some(140), last_modified: None, xtags: None }])], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &cfg.url, 160, vec![FormatId { itag: Some(140), last_modified: None, xtags: None }])], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
         let mut st = m.inner.lock();
         let mut out = vec![m.inner.build(&st, 0).0];
         (st.viewport, st.bandwidth, st.play_ms) = (Some((1000, 600)), Some(500_000), 12_345);
@@ -2722,7 +2731,7 @@ pub(crate) mod tests {
 
     /// Decision 223: without `OMNIPLAY_YT_ABR` the requests are byte for byte the ones of commit
     /// 54045310 (the values below were printed by that code). The ad's one has no cookie: that is
-    /// the video's (decision 230).
+    /// the video's (decision 230). It has the ad's video format in f17 (decision 233).
     #[test]
     fn requests_without_abr_extra_are_unchanged() {
         let got: Vec<String> = bodies(config("http://127.0.0.1:9/".into())).iter().map(|b| hex(b)).collect();
@@ -2732,7 +2741,7 @@ pub(crate) mod tests {
     const UNCHANGED: [&str; 3] = [
         "0a0fe001009002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
         "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
-        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820103088c019a01110a098001018a0103322e30120409090909",
+        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820103088c018a010508a00110019a01110a098001018a0103322e30120409090909",
     ];
 
     /// Decision 223: each name adds its own fields and nothing else.

@@ -590,7 +590,7 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
     let mut breaks = Breaks::default();
     if !items.is_empty() {
         let c = count_ads(&items);
-        let pl = crate::youtube_ads::parse_placements(&v, ads_on);
+        let pl = crate::youtube_ads::parse_placements(&v, ads_on.then_some(max_height));
         if ads_on {
             log(&format!("ads forecast_only={} real={} breaks={} unknown={}", c.forecast_only, c.real, c.breaks, c.unknown));
             breaks = Breaks { start: pl.start, mid_ms: pl.midroll_ms.clone(), end: pl.end };
@@ -834,13 +834,14 @@ impl AdBreaks {
         (verdict, resp)
     }
 
-    /// The break before the video: the ads to play (none: the video plays).
-    fn before_video(&self, http: &dyn Http) -> Result<Vec<crate::youtube_ads::Ad>, Error> {
+    /// The break before the video: the ads to play (none: the video plays), with video formats up
+    /// to `max_height`.
+    fn before_video(&self, http: &dyn Http, max_height: u32) -> Result<Vec<crate::youtube_ads::Ad>, Error> {
         let (verdict, resp) = self.ask(http, 0, 0);
         if verdict == crate::youtube_ads::BreakVerdict::PlayOn {
             return Ok(Vec::new());
         }
-        let pl = crate::youtube_ads::ad_break_placements(&resp);
+        let pl = crate::youtube_ads::ad_break_placements(&resp, max_height);
         if pl.end || !pl.midroll_ms.is_empty() {
             (self.log)("ads stop: the ad_break response has other breaks");
             return Err(Error::Ads);
@@ -883,7 +884,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
     let ads_from_break = info.breaks.start && info.ads.is_empty();
     if ads_from_break {
         let breaks = AdBreaks { client: client.clone(), video_id: video_id.to_string(), cpn: cpn.clone(), log };
-        info.ads = breaks.before_video(cfg.http)?;
+        info.ads = breaks.before_video(cfg.http, cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT))?;
     }
 
     let sabr_url = transform_n(&info.sabr_url, |n| solver.n(n))?;
@@ -922,7 +923,7 @@ fn ad_streams(ads: &[crate::youtube_ads::Ad], client: &Client) -> Result<Vec<AdS
     ads.iter()
         .map(|a| {
             let s = a.stream.as_ref().ok_or(Error::Ads)?;
-            Ok(AdStream { video_id: a.video_id.clone(), url: s.url.clone(), ustreamer_config: s.ustreamer_config.clone(), headers: client.headers(&s.url, false, now_s()), audio: vec![s.audio.clone()] })
+            Ok(AdStream { video_id: a.video_id.clone(), url: s.url.clone(), ustreamer_config: s.ustreamer_config.clone(), headers: client.headers(&s.url, false, now_s()), audio: vec![s.audio.clone()], video: s.video.clone() })
         })
         .collect()
 }
@@ -1009,6 +1010,15 @@ pub(crate) fn ad_audio_format(player: &Value) -> Option<FormatId> {
         .filter_map(|f| parse_format(f).filter(|s| s.itag == AD_AUDIO_ITAG && default_aac(f, s)))
         .max_by_key(|s| s.bitrate)
         .map(|s| format_id(&s))
+}
+
+/// The video format of an ad's `player_response`, by the rules of the video itself
+/// ([`select_formats`], decision 233). The error is the list of the itags, for the log.
+pub(crate) fn ad_video_format(player: &Value, max_height: u32) -> Result<FormatId, String> {
+    let formats = player.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    select_formats(formats, max_height)
+        .map(|s| format_id(&s.video))
+        .map_err(|_| formats.iter().filter_map(|f| f.get("itag")?.as_u64()).map(|i| i.to_string()).collect::<Vec<_>>().join(","))
 }
 
 // ---------------------------------------------------------------------------
@@ -1688,7 +1698,7 @@ mod tests {
         let prog = |id: &str, itags: [i32; 2]| Prog { video_id: id.into(), itags, count: 3, fim: true, corrupt_init: false, silent: false };
         let (reload_url, _) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
         let (main_url, _) = serve(Sabr { progs: vec![prog(ID, [137, 140])], ..Sabr::default() });
-        let (ad_url, ad_seen) = serve(Sabr { progs: vec![prog("adAAAAAAAA1", [135, 140])], ..Sabr::default() });
+        let (ad_url, ad_seen) = serve(Sabr { progs: vec![prog("adAAAAAAAA1", [160, 140])], ..Sabr::default() });
         let mut ad = ad_item_at("adAAAAAAAA1", None, &ad_url);
         let instream = ad["adPlacementRenderer"]["renderer"].take();
         let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": "SLOT_TYPE_PLAYER_BYTES", "triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": instream}});
@@ -1744,7 +1754,7 @@ mod tests {
         let mut drc = aac(140, 200_000);
         drc["isDrc"] = json!(true);
         json!({
-            "streamingData": {"serverAbrStreamingUrl": sabr_url, "adaptiveFormats": [avc(135, 480, 900_000), drc, audio, aac(139, 48_000)]},
+            "streamingData": {"serverAbrStreamingUrl": sabr_url, "adaptiveFormats": [fmt_json(278, "video/webm; codecs=\"vp9\"", 144, 900_000), avc(160, 144, 100_000), drc, audio, aac(139, 48_000)]},
             "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {"videoPlaybackUstreamerConfig": AD_USTREAMER_B64}}},
         })
     }
@@ -1766,13 +1776,14 @@ mod tests {
     }
 
     /// Decision 230: no `player` request for the ads. Request #1 is the video's; the next one has
-    /// the URL and the configuration of ad 1, and f16 is the ads' 140 (decision 221), no f17.
+    /// the URL and the configuration of ad 1, and f16 is the ads' 140 (decision 221),
+    /// and f17 is the ad's H.264 160, not its VP9 278 (decision 233).
     #[test]
     fn the_ads_get_no_player_request_and_play_with_their_player_vars() {
         use crate::youtube_media::tests::{Fake as Sabr, Prog, serve};
         let prog = |id: &str, itags: [i32; 2]| Prog { video_id: id.into(), itags, count: 3, fim: true, corrupt_init: false, silent: false };
         let (main_url, main_seen) = serve(Sabr { progs: vec![prog(ID, [137, 140])], ..Sabr::default() });
-        let (ad_url, ad_seen) = serve(Sabr { progs: vec![prog("adAAAAAAAA1", [135, 140])], ..Sabr::default() });
+        let (ad_url, ad_seen) = serve(Sabr { progs: vec![prog("adAAAAAAAA1", [160, 140])], ..Sabr::default() });
         let e = env("adfmt");
         let mut v: Value = serde_json::from_str(&two_ads_player(&ad_url)).unwrap();
         v["streamingData"]["serverAbrStreamingUrl"] = json!(main_url);
@@ -1785,10 +1796,11 @@ mod tests {
         assert!(players[0].body.as_ref().unwrap().contains(ID));
         let (main, ad) = (main_seen.lock().unwrap().clone(), ad_seen.lock().unwrap().clone());
         assert_eq!((main.len(), main[0].ustreamer.as_deref()), (1, Some(&[1, 2, 3, 4][..])));
-        assert_eq!(main[0].video_ids.len(), 1);
+        let itags = |ids: &[FormatId]| ids.iter().filter_map(|f| f.itag).collect::<Vec<_>>();
+        assert_eq!((itags(&main[0].audio_ids), itags(&main[0].video_ids)), (vec![140], vec![137]));
         assert!(!ad.is_empty() && ad.iter().all(|r| r.ustreamer.as_deref() == Some(&AD_USTREAMER[..])));
         assert_eq!(ad[0].audio_ids.iter().map(|f| (f.itag, f.last_modified, f.xtags.as_deref())).collect::<Vec<_>>(), [(Some(140), Some(AD_LMT), Some("x")); 2]);
-        assert!(ad[0].video_ids.is_empty());
+        assert!(ad.iter().all(|r| itags(&r.video_ids) == [160]));
         opened.media.close_all();
         no_secret_in_log();
         let _ = std::fs::remove_dir_all(&e.dir);
@@ -1827,7 +1839,7 @@ mod tests {
         let prog = |id: &str, itags: [i32; 2]| Prog { video_id: id.into(), itags, count: 3, fim: true, corrupt_init: false, silent: false };
         let (old_url, old_seen) = serve(Sabr { reload: Some(RELOAD_TOKEN), ..Sabr::default() });
         // The new response: ad 1 is another one, ad 2 the same.
-        let (new_url, new_seen) = serve(Sabr { progs: vec![prog("adCCCCCCCC3", [135, 140])], ..Sabr::default() });
+        let (new_url, new_seen) = serve(Sabr { progs: vec![prog("adCCCCCCCC3", [160, 140])], ..Sabr::default() });
         let e = env("reload");
         let fake = Fake::new(&two_ads_player(&old_url));
         let mut second: Value = serde_json::from_str(&two_ads_player(&new_url).replace("adAAAAAAAA1", "adCCCCCCCC3")).unwrap();
@@ -1913,6 +1925,32 @@ mod tests {
             opened.media.close_all();
             let _ = std::fs::remove_dir_all(&e.dir);
         }
+    }
+
+    /// Decision 233: an ad with VP9 video only, in the `player` or the `ad_break` response, stops
+    /// before any SABR request; the log has the itags.
+    #[test]
+    fn an_ad_with_vp9_only_stops_before_sabr() {
+        use crate::youtube_media::tests::{Fake as Sabr, serve};
+        let (url, seen) = serve(Sabr::default());
+        let mut pr = ad_player_response(&url);
+        pr["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().remove(1);
+        let mut bad = ad_item("adBBBBBBBB2", None);
+        *bad.pointer_mut("/adPlacementRenderer/renderer/instreamVideoAdRenderer/playerVars").unwrap() = json!(player_vars(&pr));
+        let mut v: Value = serde_json::from_str(&two_ads_player(&url)).unwrap();
+        v["adPlacements"][1] = bad.clone();
+        let from_break = Fake::new(&breaks_player(&url));
+        from_break.ad_breaks.lock().unwrap().push_back(Some(json!({"adPlacements": [bad]}).to_string()));
+        for (i, (fake, n)) in [(Fake::new(&v.to_string()), 2), (from_break, 1)].into_iter().enumerate() {
+            let e = env(&format!("advp9{i}"));
+            let http = Arc::new(fake);
+            assert_eq!(open(&ad_cfg(&e, &http), ID, http.clone()).err(), Some(Error::Ads));
+            let line = format!("ads stop: ad{n} playerVars has no video format (itags: 278,140,140,139)");
+            assert!(LOG.lock().unwrap().contains(&line), "{line}");
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+        assert!(seen.lock().unwrap().is_empty(), "a SABR request was sent");
+        no_secret_in_log();
     }
 
     /// An ad whose `playerVars` lack a part of its stream stops: no SABR request, the video does

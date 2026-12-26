@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::nfsource::{CLOCK_UNSET, Fatal, SegmentProvider, Track, close_provider, provider_of, register_provider};
 use crate::seek_index::SegIndex;
-use crate::youtube_play::{AdCounts, Client, Http, ad_audio_format, count_ads, ustreamer_config};
+use crate::youtube_play::{AdCounts, Client, Http, ad_audio_format, ad_video_format, count_ads, ustreamer_config};
 use crate::youtube_sabr::FormatId;
 
 /// Text for a mid-roll ad that is real (REQ-YT-083).
@@ -77,12 +77,14 @@ pub struct StreamData {
     pub ustreamer_config: Vec<u8>,
     /// The audio format the player decodes (AAC 140).
     pub audio: FormatId,
+    /// The video format, picked by the rules of the video itself (decision 233).
+    pub video: FormatId,
 }
 
 impl std::fmt::Debug for StreamData {
     /// The URL and the configuration are not for logs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "StreamData {{ ustreamer_config: <{} bytes>, audio itag: {:?} }}", self.ustreamer_config.len(), self.audio.itag)
+        write!(f, "StreamData {{ ustreamer_config: <{} bytes>, audio itag: {:?}, video itag: {:?} }}", self.ustreamer_config.len(), self.audio.itag, self.video.itag)
     }
 }
 
@@ -214,13 +216,21 @@ fn length_of(vars: &[(String, String)]) -> Option<u64> {
         .map(|s| (s * 1000.0).round() as u64)
 }
 
-/// The ad's stream from `playerVars` (decision 230). The error is the name of what is missing.
-fn parse_stream(vars: &[(String, String)]) -> Result<StreamData, &'static str> {
-    let v: Value = var(vars, "player_response").and_then(|t| serde_json::from_str(t).ok()).ok_or("player_response")?;
-    let ustreamer_config = ustreamer_config(&v).ok_or("config")?;
-    let url = v.pointer("/streamingData/serverAbrStreamingUrl").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("url")?.to_string();
-    let audio = ad_audio_format(&v).ok_or("audio 140")?;
-    Ok(StreamData { url, ustreamer_config, audio })
+/// The text for [`Placements::no_stream`] when `playerVars` has no `what`.
+fn missing(vars: &[(String, String)], what: &str) -> String {
+    format!("playerVars has no {what} (keys: {})", var_names(vars))
+}
+
+/// The ad's stream from `playerVars` (decision 230), with a video format up to `max_height`. The
+/// error is the text for [`Placements::no_stream`].
+fn parse_stream(vars: &[(String, String)], max_height: u32) -> Result<StreamData, String> {
+    let no = |what: &str| missing(vars, what);
+    let v: Value = var(vars, "player_response").and_then(|t| serde_json::from_str(t).ok()).ok_or_else(|| no("player_response"))?;
+    let ustreamer_config = ustreamer_config(&v).ok_or_else(|| no("config"))?;
+    let url = v.pointer("/streamingData/serverAbrStreamingUrl").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| no("url"))?.to_string();
+    let audio = ad_audio_format(&v).ok_or_else(|| no("audio 140"))?;
+    let video = ad_video_format(&v, max_height).map_err(|itags| format!("playerVars has no video format (itags: {itags})"))?;
+    Ok(StreamData { url, ustreamer_config, audio, video })
 }
 
 /// Why an ad cannot be played.
@@ -231,19 +241,18 @@ enum BadAd {
     Stream(String),
 }
 
-fn parse_ad(r: &Value, streams: bool) -> Result<Ad, BadAd> {
+fn parse_ad(r: &Value, streams: Option<u32>) -> Result<Ad, BadAd> {
     let vars = player_vars(r);
     let external = r.get("externalVideoId").and_then(Value::as_str).filter(|s| !s.is_empty());
-    let missing = |what: &str| BadAd::Stream(format!("playerVars has no {what} (keys: {})", var_names(&vars)));
     let video_id = match (external, var(&vars, "video_id")) {
-        (Some(a), Some(b)) if streams && a != b => return Err(BadAd::Stream("externalVideoId is not the video_id of playerVars".into())),
+        (Some(a), Some(b)) if streams.is_some() && a != b => return Err(BadAd::Stream("externalVideoId is not the video_id of playerVars".into())),
         (Some(a), _) => a,
-        (None, _) if !streams => return Err(BadAd::Fields),
+        (None, _) if streams.is_none() => return Err(BadAd::Fields),
         (None, Some(b)) => b,
-        (None, None) => return Err(missing("video_id")),
+        (None, None) => return Err(BadAd::Stream(missing(&vars, "video_id"))),
     };
     let pings = parse_pings(r.get("pings").ok_or(BadAd::Fields)?);
-    let stream = if streams { Some(parse_stream(&vars).map_err(missing)?) } else { None };
+    let stream = streams.map(|h| parse_stream(&vars, h)).transpose().map_err(BadAd::Stream)?;
     let skip_ms = find_first(r, "skipOffsetMilliseconds").and_then(as_u64);
     Ok(Ad { video_id: video_id.to_string(), length_ms: length_of(&vars), skip_ms, pings, stream })
 }
@@ -251,9 +260,10 @@ fn parse_ad(r: &Value, streams: bool) -> Result<Ad, BadAd> {
 /// Reads `adPlacements` (old format) and `adSlots` (new format). A pre-roll item is
 /// `AD_PLACEMENT_KIND_START` or a slot with `SLOT_TRIGGER_EVENT_BEFORE_CONTENT`. A
 /// `clientForecastingAdRenderer` item is a forecast and gives nothing. A pre-roll item whose ad
-/// lacks its video id or `pings` counts as `unplayable`. With `streams` (`OMNIPLAY_YT_ADS=1`) the
-/// SABR stream of each ad is read too, and an ad without one is `unplayable`.
-pub fn parse_placements(player: &Value, streams: bool) -> Placements {
+/// lacks its video id or `pings` counts as `unplayable`. With `streams` (`OMNIPLAY_YT_ADS=1`;
+/// the value is the height limit of the video format) the SABR stream of each ad is read too, and
+/// an ad without one is `unplayable`.
+pub fn parse_placements(player: &Value, streams: Option<u32>) -> Placements {
     let mut p = Placements::default();
     let mut items: Vec<&Value> = Vec::new();
     for key in ["adPlacements", "adSlots"] {
@@ -790,9 +800,9 @@ pub fn ad_break_verdict(resp: &str) -> BreakVerdict {
     if real + unknown + breaks > 0 { BreakVerdict::Stop } else { BreakVerdict::PlayOn }
 }
 
-/// The ads of an `ad_break` response for the break before the video.
-pub fn ad_break_placements(resp: &str) -> Placements {
-    parse_placements(&json!({"adPlacements": ad_break_items(resp)}), true)
+/// The ads of an `ad_break` response for the break before the video. `max_height`: see [`parse_placements`].
+pub fn ad_break_placements(resp: &str, max_height: u32) -> Placements {
+    parse_placements(&json!({"adPlacements": ad_break_items(resp)}), Some(max_height))
 }
 
 /// A break is asked for when the play position is this close to the first fragment it holds. The
@@ -1003,10 +1013,18 @@ mod tests {
         url::form_urlencoded::Serializer::new(String::new()).extend_pairs([("video_id", id), ("length_seconds", &len.to_string()), ("x", "y"), ("player_response", &pr.to_string())]).finish()
     }
 
+    fn vp9(itag: u32, height: u32) -> Value {
+        json!({"itag": itag, "mimeType": "video/webm; codecs=\"vp9\"", "height": height, "bitrate": 9, "lastModified": "8"})
+    }
+
+    fn avc(itag: u32, height: u32) -> Value {
+        json!({"itag": itag, "mimeType": "video/mp4; codecs=\"avc1.4d400c\"", "height": height, "bitrate": 5, "lastModified": "9"})
+    }
+
     fn player_response(config: &str) -> Value {
         json!({
             "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {"videoPlaybackUstreamerConfig": config}}},
-            "streamingData": {"serverAbrStreamingUrl": "https://rr1.example/videoplayback?sig=SECRETSIG", "adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 1, "lastModified": "7"}]},
+            "streamingData": {"serverAbrStreamingUrl": "https://rr1.example/videoplayback?sig=SECRETSIG", "adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 1, "lastModified": "7"}, vp9(278, 144), avc(160, 144)]},
         })
     }
 
@@ -1029,7 +1047,7 @@ mod tests {
 
     fn two_ads() -> Vec<Ad> {
         let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", Some(5000), 20, "www.youtube.com")), start_item(renderer("adBBBBBBBB2", None, 10, "www.youtube.com"))]});
-        parse_placements(&p, true).preroll
+        parse_placements(&p, Some(1080)).preroll
     }
 
     #[test]
@@ -1052,11 +1070,13 @@ mod tests {
             r["playerVars"] = json!(vars(id, 8, &player_response(config)));
             // Without `externalVideoId` the id is the `video_id` of `playerVars`.
             r.as_object_mut().unwrap().remove("externalVideoId");
-            let pl = parse_placements(&json!({"adPlacements": [start_item(r)]}), true);
+            let pl = parse_placements(&json!({"adPlacements": [start_item(r)]}), Some(1080));
             assert_eq!((pl.stop_reason(), pl.preroll[0].video_id.as_str()), (None, id));
             let s = pl.preroll[0].stream.as_ref().unwrap();
             assert_eq!(s.ustreamer_config, [0xfb, 0xff, 0xfe, 7], "{config}");
             assert_eq!((s.url.as_str(), s.audio.itag, s.audio.last_modified), ("https://rr1.example/videoplayback?sig=SECRETSIG", Some(140), Some(7)));
+            // Decision 233: H.264 160, not VP9 278.
+            assert_eq!((s.video.itag, s.video.last_modified), (Some(160), Some(9)));
             assert!(!format!("{pl:?}").contains("SECRETSIG"));
         }
     }
@@ -1068,7 +1088,7 @@ mod tests {
             let mut r = renderer(id, None, 8, "www.youtube.com");
             r["externalVideoId"] = json!(external);
             r["playerVars"] = json!(player_vars);
-            let pl = parse_placements(&json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com")), start_item(r)]}), true);
+            let pl = parse_placements(&json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com")), start_item(r)]}), Some(1080));
             assert_eq!((pl.preroll.len(), pl.unplayable, pl.no_stream.clone()), (1, 1, vec![format!("ad2 {why}")]));
             assert!(pl.stop_reason().is_some());
         };
@@ -1077,6 +1097,14 @@ mod tests {
             let mut pr = player_response("AQID");
             *pr.pointer_mut(path).unwrap() = Value::Null;
             check(Some(id), vars(id, 8, &pr), &format!("playerVars has no {what} {keys}"));
+        }
+        // Decision 233: no video format the player decodes, or none up to the height limit (1080).
+        for video in [vp9(278, 144), avc(400, 1440)] {
+            let mut pr = player_response("AQID");
+            let formats = pr.pointer_mut("/streamingData/adaptiveFormats").unwrap().as_array_mut().unwrap();
+            formats.truncate(1);
+            formats.push(video.clone());
+            check(Some(id), vars(id, 8, &pr), &format!("playerVars has no video format (itags: 140,{})", video["itag"]));
         }
         check(Some(id), format!("video_id={id}&a=SECRET"), "playerVars has no player_response (keys: video_id,a)");
         check(Some(id), "player_response=%7Bcut".into(), "playerVars has no player_response (keys: player_response)");
@@ -1091,7 +1119,7 @@ mod tests {
             {"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": "AD_PLACEMENT_KIND_MILLISECONDS", "adTimeOffset": {"offsetStartMilliseconds": "120000"}}}, "renderer": {"adBreakServiceRenderer": {"getAdBreakUrl": "x"}}}},
             {"adPlacementRenderer": {"renderer": {"clientForecastingAdRenderer": {}}}}
         ]});
-        let pl = parse_placements(&p, true);
+        let pl = parse_placements(&p, Some(1080));
         assert!(pl.preroll.is_empty());
         assert_eq!((pl.midroll_ms.clone(), pl.unplayable), (vec![120_000], 0));
     }
@@ -1100,10 +1128,10 @@ mod tests {
     fn a_slot_without_a_video_is_named_for_the_log() {
         let slot = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someLayoutRenderer": {"text": "secret"}}}}});
         let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com"))], "adSlots": [slot]});
-        let pl = parse_placements(&p, true);
+        let pl = parse_placements(&p, Some(1080));
         assert_eq!((pl.preroll.len(), pl.without_video), (1, vec!["adSlotRenderer+someLayoutRenderer slotType=- triggerEvent=-".to_string()]));
         let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": "SLOT_TYPE_IN_PLAYER", "triggerEvent": "https://secret.example/?t=1"}}});
-        let pl = parse_placements(&json!({"adSlots": [slot]}), true);
+        let pl = parse_placements(&json!({"adSlots": [slot]}), Some(1080));
         assert_eq!(pl.without_video, ["adSlotRenderer slotType=SLOT_TYPE_IN_PLAYER triggerEvent=?"]);
     }
 
@@ -1131,7 +1159,7 @@ mod tests {
     fn new_format_slot_and_broken_ad() {
         let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"fulfilledLayout": {"playerBytesAdLayoutRenderer": {"renderingContent": {"instreamVideoAdRenderer": renderer("adCCCCCCCC3", None, 8, "www.youtube.com")}}}}}});
         let broken = start_item(json!({"externalVideoId": "adDDDDDDDD4"}));
-        let pl = parse_placements(&json!({"adSlots": [slot], "adPlacements": [broken]}), true);
+        let pl = parse_placements(&json!({"adSlots": [slot], "adPlacements": [broken]}), Some(1080));
         assert_eq!(pl.preroll.len(), 1);
         assert_eq!(pl.preroll[0].video_id, "adCCCCCCCC3");
         assert_eq!(pl.unplayable, 1);
@@ -1213,12 +1241,12 @@ mod tests {
 
     #[test]
     fn the_stop_reason_is_an_empty_preroll_or_the_unplayable_types() {
-        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}), true);
+        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}), Some(1080));
         assert_eq!(empty.stop_reason().as_deref(), Some("preroll is empty"));
         // A renderer in a slot that is not a pre-roll, and one that lacks its pings.
         let mid = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_AFTER_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {"externalVideoId": "x", "pings": {}}}}});
         let broken = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {}}}});
-        let r = parse_placements(&json!({"adSlots": [mid, broken]}), false).stop_reason().unwrap();
+        let r = parse_placements(&json!({"adSlots": [mid, broken]}), None).stop_reason().unwrap();
         assert!(r.starts_with("2 ad item(s) cannot be played:"), "{r}");
         assert!(r.contains("not a pre-roll") && r.contains("no externalVideoId or pings"), "{r}");
     }
@@ -1324,7 +1352,7 @@ mod tests {
     #[test]
     fn urls_come_only_from_the_pings_lists() {
         // No ping list, no request: an ad with no `pings` is not an ad this module plays.
-        let pl = parse_placements(&json!({"adPlacements": [start_item(json!({"externalVideoId": "adEEEEEEEE5", "playerVars": ""}))]}), false);
+        let pl = parse_placements(&json!({"adPlacements": [start_item(json!({"externalVideoId": "adEEEEEEEE5", "playerVars": ""}))]}), None);
         assert!(pl.preroll.is_empty());
         assert!(AdPlayer::new(Vec::new(), "C").phase() == Phase::Content);
     }
@@ -1359,7 +1387,7 @@ mod tests {
     fn ad_break_placements_reads_the_3_lists() {
         let ad = |id| start_item(renderer(id, None, 10, "www.youtube.com"));
         let mut resp = json!({"playerAds": [ad("adAAAAAAAA1")], "adPlacements": [ad("adBBBBBBBB2")], "adSlots": []});
-        let ids = |v: &Value| ad_break_placements(&v.to_string()).preroll.into_iter().map(|a| a.video_id).collect::<Vec<_>>();
+        let ids = |v: &Value| ad_break_placements(&v.to_string(), 1080).preroll.into_iter().map(|a| a.video_id).collect::<Vec<_>>();
         assert_eq!(ids(&resp), ["adAAAAAAAA1", "adBBBBBBBB2"]);
         resp["adSlots"] = json!({});
         assert!(ids(&resp).is_empty());
@@ -1560,10 +1588,10 @@ mod tests {
     fn break_positions_are_sorted_by_kind() {
         let item = |kind: &str, ms: &str| json!({"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": kind, "adTimeOffset": {"offsetStartMilliseconds": ms}}}, "renderer": {"adBreakServiceRenderer": {"getAdBreakUrl": "SECRET"}}}});
         let p = json!({"adPlacements": [item("AD_PLACEMENT_KIND_START", "0"), item("AD_PLACEMENT_KIND_MILLISECONDS", "30000"), item("AD_PLACEMENT_KIND_END", "-1")]});
-        let pl = parse_placements(&p, true);
+        let pl = parse_placements(&p, Some(1080));
         assert_eq!((pl.start, pl.midroll_ms.clone(), pl.end, pl.not_known.len()), (true, vec![30_000], true, 0));
         // A break without a known place is not left out.
         let p = json!({"adPlacements": [item("AD_PLACEMENT_KIND_NEW", "5"), item("AD_PLACEMENT_KIND_MILLISECONDS", "x"), {"newRenderer": {}}]});
-        assert_eq!(parse_placements(&p, true).not_known, ["break (AD_PLACEMENT_KIND_NEW)", "break (AD_PLACEMENT_KIND_MILLISECONDS)", "item (newRenderer)"]);
+        assert_eq!(parse_placements(&p, Some(1080)).not_known, ["break (AD_PLACEMENT_KIND_NEW)", "break (AD_PLACEMENT_KIND_MILLISECONDS)", "item (newRenderer)"]);
     }
 }

@@ -28,7 +28,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rand::Rng;
 use regex::Regex;
@@ -1347,6 +1347,7 @@ pub struct Midrolls {
     cache_dir: PathBuf,
     log: fn(&str),
     ready: Mutex<Vec<Midroll>>,
+    reporter: Arc<StatsReporter>,
 }
 
 impl Midrolls {
@@ -1388,6 +1389,8 @@ impl Midrolls {
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
         let i = ready.iter().position(|m| m.pos_ms == pos_ms)?;
         (self.log)(&format!("midroll pos={pos_ms}: the video stops, ads={}", ready[i].stages.len()));
+        // From now on until the video is back here, a stop sends no last watch-time report.
+        self.reporter.resume_at(resume_us as f64 / 1e6);
         Some(Midroll { resume_us, ..ready.remove(i) })
     }
 
@@ -1444,6 +1447,7 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
     let end = Arc::new(Mutex::new(p.breaks.end.take()));
     // Only with `Config::ads`; also without a break now, a reload may add one.
     let ads_on = p.reload.is_some();
+    let reporter = StatsReporter::start(Stats::with_cpn(p.tracking.clone(), p.cpn.clone()), p.length_s, stats_http.clone(), p.client.clone(), cfg.log);
     let midrolls = p.reload.as_ref().map(|seed| {
         Arc::new(Midrolls {
             gate: gate.clone(),
@@ -1456,6 +1460,7 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
             cache_dir: cfg.cache_dir.clone(),
             log: cfg.log,
             ready: Mutex::default(),
+            reporter: reporter.clone(),
         })
     });
     if ads_on {
@@ -1479,7 +1484,6 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
     }
     let stages = ad_stages(&media.ads);
     let run = run.filter(|_| !stages.is_empty());
-    let reporter = StatsReporter::start(Stats::with_cpn(p.tracking.clone(), p.cpn.clone()), p.length_s, stats_http.clone(), p.client.clone(), cfg.log);
     if ads_on {
         // The video is over: the answer goes to the log only.
         reporter.set_on_end(Box::new(move |pos_s| {
@@ -1495,7 +1499,8 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
 /// the start ping at the first position, a watch-time report when one is due, and at once
-/// when the state changes (pause, resume), a seek happens, or playback ends. The position is
+/// when the state changes (pause, resume), a seek happens, or playback ends or is stopped
+/// ([`StatsReporter::close`]). The position is
 /// the engine's own (`View::position`). Requests go out on a thread of its own, so a slow
 /// server never stops the player.
 pub struct StatsReporter {
@@ -1520,10 +1525,12 @@ struct Reporting {
     started: bool,
     finished: bool,
     last: Option<(PlayState, u64)>,
+    /// The position (s) of `last`.
+    last_pos: f64,
     /// The resume second the player seeks to after the first frame (None: the first position).
     begin: Option<f64>,
     /// The video goes on here after the ads of a break: nothing is sent before the position gets
-    /// back to it.
+    /// back to it. Set from the break on.
     resume: Option<f64>,
 }
 
@@ -1546,7 +1553,7 @@ impl StatsReporter {
         // No thread: the statistics are dropped, playback goes on.
         let (tx, done) = if spawned.is_ok() { (Some(tx), Some(done_rx)) } else { (None, None) };
         Arc::new(StatsReporter {
-            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, begin: None, resume: None }),
+            state: Mutex::new(Reporting { stats, len_s, started: false, finished: false, last: None, last_pos: 0.0, begin: None, resume: None }),
             tx: Mutex::new(tx),
             on_end: Mutex::new(None),
             done: Mutex::new(done),
@@ -1626,18 +1633,36 @@ impl StatsReporter {
             out.extend(st.stats.watchtime_url(pos, state, len));
         }
         st.last = Some((state, s.seeks));
+        st.last_pos = pos;
         st.finished = state == PlayState::Ended;
         out
     }
 
-    /// Playback is over: send what is queued and wait for it, at most [`FINISH_WAIT`].
+    /// The last watch-time report of a video that the user (or an error) stops: the last real
+    /// position and state, without `final=1`. Once. None before the first frame, after the end of
+    /// the video, and from a break until the video goes on after its ads.
+    fn stop_url(&self) -> Option<String> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.started || st.finished || st.resume.is_some() {
+            return None;
+        }
+        st.finished = true;
+        let ((state, _), pos, len) = (st.last?, st.last_pos, st.len_s);
+        st.stats.watchtime_url(pos, state, len)
+    }
+
+    /// Playback is over: [`StatsReporter::close`], then wait for the queue, at most [`FINISH_WAIT`].
     pub fn finish(&self) {
         self.finish_within(FINISH_WAIT);
     }
 
-    /// Nothing more is sent from now on, except what is queued. Does not wait.
+    /// Queues the last watch-time report (`stop_url`). Nothing more is sent from now on, except
+    /// what is queued. Does not wait.
     pub fn close(&self) {
-        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let (Some(tx), Some(url)) = (tx, self.stop_url()) {
+            let _ = tx.send(Job::Stat(url));
+        }
     }
 
     /// [`StatsReporter::finish`] with a time limit of the caller.
@@ -1649,6 +1674,46 @@ impl StatsReporter {
     }
 }
 
+/// Waits for the last reports of one kind, at most the given time.
+type Wait = Box<dyn FnOnce(Duration) + Send>;
+
+/// The reports of the ended playbacks (`wait_later`) that `wait_sent` has not waited for yet.
+static ENDED: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
+
+/// The tests that call `wait_sent`: one at a time (`ENDED` is one list for the program).
+#[cfg(test)]
+pub(crate) static WAIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// A playback is over: the next [`wait_sent`] calls `wait` with the time that is left. It must
+/// return as soon as the reports are sent.
+pub fn wait_later(wait: impl FnOnce(Duration) + Send + 'static) {
+    ENDED.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(wait));
+}
+
+/// Waits at most [`FINISH_WAIT`] in all for the last statistics and ad reports of every ended
+/// playback. Called before the next playback starts and before the program ends
+/// (`omniplay browse`), not on the UI thread, as `disney_play::wait_sent`. No ended playback:
+/// returns at once, no log line.
+pub fn wait_sent() {
+    let ended = std::mem::take(&mut *ENDED.lock().unwrap_or_else(|e| e.into_inner()));
+    wait_all(ended, log_stderr);
+}
+
+fn wait_all(ended: Vec<Wait>, log: fn(&str)) {
+    if ended.is_empty() {
+        return;
+    }
+    let t = Instant::now();
+    let deadline = t + FINISH_WAIT;
+    for wait in ended {
+        wait(deadline.saturating_duration_since(Instant::now()));
+    }
+    if Instant::now() >= deadline {
+        log(&format!("stats: last reports not sent within {} s", FINISH_WAIT.as_secs()));
+    }
+    log(&format!("stats: waited {} ms for the last reports", t.elapsed().as_millis()));
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1658,7 +1723,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
-    use std::time::Instant;
 
     const FAKE_COOKIE: &str = "FAKEcookieVALUE-yplay-31d9";
     const FAKE_SAPISID: &str = "FAKEsapisidVALUE-yplay-77ab";
@@ -2106,6 +2170,9 @@ mod tests {
                 assert!(t.segment(15).unwrap().is_some());
             }
             assert!(r.ads[1].lock().unwrap().is_empty());
+            // Stopped before the video is back at the break: no last `watchtime` (it was at 28 s).
+            r.opened.reporter.finish();
+            assert!(!r.watchtimes().is_empty() && r.watchtimes().iter().all(|u| param(u, "cmt").as_deref() != Some("28.000")), "{:?}", r.watchtimes());
             r.end();
         }
     }
@@ -2249,7 +2316,8 @@ mod tests {
             let urls = stat_urls(&http);
             assert_eq!(urls.iter().filter(|u| u.contains("/playback?")).count(), 1, "{urls:?}");
             let last = param(urls.last().unwrap(), "cmt");
-            assert_eq!((urls.len(), last.as_deref()), (3, Some(if user_seeks { "10.000" } else { "30.000" })), "{urls:?}");
+            // The start, 4 s, back in the video, and the stop there.
+            assert_eq!((urls.len(), last.as_deref()), (4, Some(if user_seeks { "10.000" } else { "30.000" })), "{urls:?}");
             assert_eq!(param(&urls[0], "cpn"), param(&urls[2], "cpn"));
             let _ = std::fs::remove_dir_all(&e.dir);
         }
@@ -3335,8 +3403,9 @@ mod tests {
         rep.observe(snap(Some(120.0), true, false, 0));
         rep.finish();
         let watch: Vec<String> = stat_urls(&http).into_iter().filter(|u| u.contains("/watchtime?")).collect();
-        assert_eq!(watch.len(), 1, "{watch:?}");
-        assert_eq!(param(&watch[0], "st").as_deref(), Some("120.000"));
+        // At 120 s, and the stop there.
+        assert_eq!(watch.len(), 2, "{watch:?}");
+        assert!(watch.iter().all(|u| param(u, "st").as_deref() == Some("120.000")), "{watch:?}");
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -3451,6 +3520,101 @@ mod tests {
         assert_eq!(param(&urls[1], "cpn"), param(&urls[0], "cpn"));
         no_secret_in_log();
         let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// A reporter of a 600 s video with fake URLs, over `http`.
+    fn reporter_over(http: Arc<dyn Http + Send + Sync>) -> Arc<StatsReporter> {
+        let url = |k: &str| Some(format!("https://www.youtube.com/api/stats/{k}?docid=x"));
+        let client = Client::new("UA", &[], &json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
+        StatsReporter::start(Stats::new(Tracking { playback_url: url("playback"), watchtime_url: url("watchtime") }), 600.0, http, client, capture)
+    }
+
+    /// The `watchtime` requests of `play`, then those that `close` adds (2 calls: 1 report at most).
+    fn watchtimes_of_close(play: impl FnOnce(&StatsReporter)) -> (usize, Vec<String>) {
+        let http = Arc::new(Fake::new(""));
+        let rep = reporter_over(http.clone());
+        play(&rep);
+        // The queue is in order: the count of `play` is known once its marker ran.
+        let (tx, rx) = mpsc::channel();
+        rep.tx.lock().unwrap().as_ref().unwrap().send(Job::Call(Box::new(move || tx.send(()).unwrap()))).ok().unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let watch = || stat_urls(&http).into_iter().filter(|u| u.contains("/watchtime?")).collect::<Vec<_>>();
+        let before = watch().len();
+        rep.close();
+        rep.close();
+        rep.observe(snap(Some(500.0), true, false, 9));
+        rep.finish();
+        (before, watch().split_off(before))
+    }
+
+    /// REQ-YT-029: a stop by the user sends 1 last `watchtime` with the last position and state.
+    #[test]
+    fn close_sends_the_last_position_and_state_once() {
+        for (paused, state) in [(false, "playing"), (true, "paused")] {
+            let (before, last) = watchtimes_of_close(|r| {
+                for s in 0..=20 {
+                    r.observe(snap(Some(s as f64), paused && s == 20, false, 0));
+                }
+            });
+            // Reports at 3 s and 13 s, and at the pause.
+            let st = if paused { "20.000" } else { "13.000" };
+            assert_eq!((before, last.len()), (if paused { 3 } else { 2 }, 1), "{last:?}");
+            let get = |k: &str| param(&last[0], k);
+            assert_eq!([get("cmt"), get("st"), get("et"), get("state"), get("final")], [Some("20.000".into()), Some(st.into()), Some("20.000".into()), Some(state.into()), None]);
+        }
+    }
+
+    #[test]
+    fn close_sends_nothing_before_the_first_frame_after_the_end_and_at_a_break() {
+        assert_eq!(watchtimes_of_close(|r| r.observe(snap(None, false, false, 0))), (0, vec![]));
+        assert_eq!(watchtimes_of_close(|r| {
+            r.observe(snap(Some(1.0), false, false, 0));
+            r.observe(snap(Some(600.0), false, true, 0));
+        }), (1, vec![]));
+        // At the break, and in the new engine before it is back there.
+        assert_eq!(watchtimes_of_close(|r| {
+            r.observe(snap(Some(5.0), false, false, 0));
+            r.resume_at(30.0);
+        }), (1, vec![]));
+        assert_eq!(watchtimes_of_close(|r| {
+            r.observe(snap(Some(5.0), false, false, 0));
+            r.resume_at(30.0);
+            r.observe(snap(Some(0.0), false, false, 0));
+        }), (1, vec![]));
+    }
+
+    /// Answers after a delay.
+    struct Slow(Duration);
+    impl Http for Slow {
+        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, Error> {
+            std::thread::sleep(self.0);
+            Ok(String::new())
+        }
+    }
+
+    static WAIT_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// `wait_sent` without its program-wide list: a server that answers after 10 s (2 playbacks)
+    /// holds it 3 s in all.
+    #[test]
+    fn wait_sent_has_a_limit_of_3_s_and_says_so() {
+        let log: fn(&str) = |l| WAIT_LOG.lock().unwrap().push(l.to_string());
+        let ended = |delay: Duration| -> Wait {
+            let rep = reporter_over(Arc::new(Slow(delay)));
+            rep.observe(snap(Some(1.0), false, false, 0));
+            rep.close();
+            Box::new(move |w| rep.finish_within(w))
+        };
+        wait_all(Vec::new(), log);
+        assert!(WAIT_LOG.lock().unwrap().is_empty());
+        wait_all(vec![ended(Duration::ZERO)], log);
+        let fast = std::mem::take(&mut *WAIT_LOG.lock().unwrap());
+        assert!(fast.len() == 1 && fast[0].starts_with("stats: waited "), "{fast:?}");
+        let t = Instant::now();
+        wait_all(vec![ended(Duration::from_secs(10)), ended(Duration::from_secs(10))], log);
+        let took = t.elapsed();
+        assert!(took >= FINISH_WAIT && took < FINISH_WAIT + Duration::from_millis(500), "{took:?}");
+        assert_eq!(WAIT_LOG.lock().unwrap()[0], "stats: last reports not sent within 3 s");
     }
 
     /// An ad video stops after the `player` request: no SABR request, no engine source.
@@ -3750,7 +3914,9 @@ mod tests {
         assert_eq!(report.error, None);
         assert_eq!(stage, 3, "positions {at:?}");
         let urls = stat_urls(&http);
-        assert_eq!(urls.len(), 3, "{urls:?}");
+        // The last one is the stop, where the pause was.
+        assert_eq!(urls.len(), 4, "{urls:?}");
+        assert_eq!(param(&urls[3], "cmt"), param(&urls[2], "cmt"));
         assert!(urls[0].contains("/playback?"));
         assert_eq!(param(&urls[1], "cmt"), Some(format!("{:.3}", at[1])));
         assert_eq!(param(&urls[1], "state").as_deref(), Some("playing"));

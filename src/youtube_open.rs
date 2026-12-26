@@ -4,7 +4,8 @@
 //! player request, the format choice, the `n` transform, the SABR connection) with the same
 //! settings as `omniplay yt-play`, and returns the engine source, the screen settings of the
 //! player and the statistics link. The progress reports of YouTube are `StatsReporter`: the
-//! observer link feeds them, and the end of the playback finishes them (`browse::PlayEnd`). The
+//! observer link feeds them, and the end of the playback ends them (`browse::PlayEnd`; the last
+//! ones go out in the background, `youtube_play::wait_sent` waits for them). The
 //! pre-roll ads play first, each in an engine of its own (`browse::AdPlan`); an ad item that
 //! cannot be played stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). At a
 //! mid-roll break the video's engine stops, the ads play the same way, and a new engine goes on with
@@ -22,7 +23,6 @@ use anyhow::anyhow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 /// The `ui::Config::subs_later` type.
 type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
@@ -180,25 +180,26 @@ impl Video {
     fn at_break(self: &Arc<Self>, m: Midroll) -> Break {
         let Midroll { pos_ms, resume_us, stages, run } = m;
         let mut stages = VecDeque::from(self.ad_stages(stages, &run));
+        // Before the ads: a stop during them is no stop of the video (no last `watchtime`).
+        self.reporter.resume_at(resume_us as f64 / 1e6);
         let me = self.clone();
         // Runs when the ads are over: only then the break counts as played.
         let source = move || {
             let breaks = me.midrolls.as_ref().ok_or("no mid-roll break")?;
-            me.reporter.resume_at(resume_us as f64 / 1e6);
             breaks.resume(pos_ms, resume_us).map_err(|e| e.to_string())
         };
         stages.push_back(self.stage(Box::new(source), Some(resume_us)));
         Break { run, stages, resume_s: resume_us as f64 / 1e6 }
     }
 
-    /// The play is over: the last statistics and ad reports go out, the connection closes. The
-    /// window waits for this: `FINISH_WAIT` is the limit for all of them together.
+    /// The play is over: the last statistics and ad reports go out, the connection closes. This
+    /// runs on the UI thread and does not wait for the reports: `youtube_play::wait_sent` does.
     fn finish(&self) {
-        let end = Instant::now() + youtube_play::FINISH_WAIT;
-        let left = || end.saturating_duration_since(Instant::now());
-        self.reporter.finish_within(left());
-        for run in self.runs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            run.finish_within(left());
+        self.reporter.close();
+        let reporter = self.reporter.clone();
+        youtube_play::wait_later(move |left| reporter.finish_within(left));
+        for run in std::mem::take(&mut *self.runs.lock().unwrap_or_else(|e| e.into_inner())) {
+            youtube_play::wait_later(move |left| run.finish_within(left));
         }
         self.media.close_all();
     }
@@ -276,6 +277,16 @@ fn config(subs_later: Option<SubsLater>) -> ui::Config {
 mod tests {
     use super::*;
     use crate::playreport::PlayReport;
+    use std::time::{Duration, Instant};
+
+    /// The end of a play, then `wait_sent`. One test at a time: the list of ended plays is one for
+    /// the program.
+    fn end_and_wait(plan: AdPlan) {
+        let _g = youtube_play::WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        drop(plan);
+        youtube_play::wait_sent();
+    }
+
     fn sel(itag: u32, height: u32) -> Selected {
         Selected { itag, mime_type: "video/mp4".into(), codec: "avc1.640028".into(), height, bitrate: 1, last_modified: Some(7), xtags: None }
     }
@@ -456,7 +467,7 @@ mod tests {
     }
 
     /// REQ-YT-029: the video at a break is not over, and the ads are not the video: no `watchtime`
-    /// more. Left in the ad: its `closePings`, sent before the end of the play is over (`PlayEnd`).
+    /// more, also not when the user leaves in the ad. That sends its `closePings`.
     #[test]
     fn no_statistics_of_the_video_from_the_break_on() {
         let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
@@ -478,13 +489,14 @@ mod tests {
         }
         b.run.close();
         assert!(v.media.ad_adder().add(&[]).is_some(), "the connection stays for the ads");
-        drop(plan);
+        end_and_wait(plan);
         assert_eq!((http.count("/watchtime"), http.count("/close-ad1")), (1, 1), "{:?}", http.0.lock().unwrap());
         assert!(v.media.ad_adder().add(&[]).is_none(), "closed at the end of the play");
     }
 
     /// REQ-YT-029: the engine of the video stops on an error (it drops its license), the error screen
-    /// shows: a pause and a seek there send no `watchtime`, and no break starts.
+    /// shows: the last `watchtime` goes out then; a pause and a seek there send no more, and no break
+    /// starts.
     #[test]
     fn no_statistics_after_the_engine_of_the_video_failed() {
         let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
@@ -501,8 +513,9 @@ mod tests {
             link.tick(Snapshot { position_s: Some(at), paused, seeks, ..Default::default() });
         }
         assert!(!plan.at_break.as_ref().unwrap().is_over());
-        drop(plan);
-        assert_eq!(http.count("/watchtime"), 1);
+        end_and_wait(plan);
+        assert_eq!(http.count("/watchtime"), 2, "at 5 s, and the stop there");
+        assert_eq!(http.count("cmt=5.000"), 2);
     }
 
     /// The engine of the video that stops at a break does not end the statistics: they go on after the ads.
@@ -524,43 +537,48 @@ mod tests {
         pass(&link, 30.0);
         pass(&link, 45.0);
         drop(src);
-        drop(plan);
-        assert_eq!(http.count("/watchtime"), 3, "at 5, 30 and 45 s");
+        end_and_wait(plan);
+        assert_eq!(http.count("/watchtime"), 4, "at 5, 30 and 45 s, and the stop there");
     }
 
-    /// Answers nothing while the test holds the lock.
-    struct Hangs(Arc<Mutex<()>>);
-    impl Http for Hangs {
-        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, youtube_play::Error> {
-            drop(self.0.lock());
-            Ok(String::new())
+    /// Notes a URL 2 s after its request, when `slow` is in it; the others at once.
+    struct Slow {
+        slow: &'static str,
+        sent: Urls,
+    }
+    impl Http for Slow {
+        fn request(&self, m: &str, url: &str, h: &[(String, String)], b: Option<&str>) -> Result<String, youtube_play::Error> {
+            if url.contains(self.slow) {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            self.sent.request(m, url, h, b)
         }
     }
 
-    /// The end of the play waits `FINISH_WAIT` for the statistics and 3 ad breaks together, not for each.
+    /// The end of the play is on the UI thread: it does not wait for the statistics or the ad
+    /// reports. `wait_sent` waits for both.
     #[test]
-    fn the_end_of_the_play_has_one_time_limit() {
-        let lock = Arc::new(Mutex::new(()));
-        let held = lock.lock().unwrap();
-        let http = Arc::new(Hangs(lock.clone()));
-        let v = video(Arc::default(), &http);
-        let mut o = v.open(source("video"), Vec::new(), None).unwrap();
-        let link = report(o.link);
-        pass(&link, 0.0);
-        pass(&link, 5.0);
-        for _ in 0..3 {
+    fn the_end_of_the_play_does_not_wait_for_the_reports() {
+        for slow in ["/watchtime", "/close-ad1"] {
+            let http = Arc::new(Slow { slow, sent: Urls::default() });
+            let v = video(Arc::default(), &http);
+            let mut o = v.open(source("video"), Vec::new(), None).unwrap();
+            let link = report(o.link);
+            pass(&link, 1.0);
             let (stages, run) = ads(&["ad1"], &http);
             v.ad_stages(stages, &run);
             run.observe(&Snapshot { position_s: Some(1.0), ..Default::default() });
             run.close();
+            let _g = youtube_play::WAIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let t = Instant::now();
+            drop(o.source);
+            drop(o.ads.take());
+            let took = t.elapsed();
+            assert!(took < Duration::from_millis(100), "{slow}: {took:?}");
+            assert_eq!(http.sent.count(slow), 0);
+            youtube_play::wait_sent();
+            assert_eq!((http.sent.count("/watchtime"), http.sent.count("/close-ad1")), (1, 1), "{slow}");
         }
-        let t = Instant::now();
-        drop(o.source);
-        drop(o.ads.take());
-        let took = t.elapsed();
-        drop(held);
-        let max = youtube_play::FINISH_WAIT;
-        assert!(took >= max && took < max + std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]

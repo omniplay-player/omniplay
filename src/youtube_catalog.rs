@@ -2293,6 +2293,10 @@ mod tests {
         assert_eq!(of(&v), (None, Some(10)));
         v["navigationEndpoint"] = json!({"watchEndpoint": {"startTimeSeconds": 63}});
         assert_eq!(of(&v), (Some(63), Some(10)));
+        for (bad, want) in [(json!(150), Some(100)), (json!("10"), None), (json!(-1), None), (json!(null), None)] {
+            v["thumbnailOverlays"][1]["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"] = bad;
+            assert_eq!(of(&v), (Some(63), want));
+        }
     }
 
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is

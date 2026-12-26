@@ -17723,6 +17723,82 @@ mod tests {
             assert_eq!((t.yt().share(0), start_of(&mut t, 0)), (None, 0), "a new run");
         }
 
+        /// REQ-YT-163 (3): the play button of a watch page that opens after the video was closed. No answer
+        /// has a place of the service.
+        #[test]
+        fn the_play_button_of_a_page_goes_on_from_memory() {
+            let mut t = Win::new();
+            t.yt().serve(0, served(None, None, 600));
+            play_to(&mut t, 0, 120.0, 600.0);
+            t.key(Key::Q);
+            assert!(t.yt().watch.is_none());
+            t.page(0);
+            t.app.flow.yt_opener = None;
+            yt_press(&mut t.app, Item::Player);
+            assert_eq!(t.app.flow.yt_start.take().map(|p| p.1), Some(120));
+        }
+
+        /// Set for the child process of `a_play_writes_no_file`: the directory of all its state.
+        const NO_FILE_CHILD: &str = "OMNIPLAY_TEST_NO_FILE_CHILD";
+
+        /// The files under `dir` with their contents.
+        fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            let mut all = std::collections::BTreeMap::new();
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() { all.extend(files_under(&p)) } else { all.insert(p.clone(), std::fs::read(&p).unwrap()); }
+            }
+            all
+        }
+
+        /// Runs only in the child process of `a_play_writes_no_file`: a video plays to 60 s, is closed,
+        /// and starts at 60 s again. No cookie file: not logged in.
+        #[test]
+        fn no_file_child() {
+            let Some(root) = std::env::var_os(NO_FILE_CHILD).map(std::path::PathBuf::from) else { return };
+            for p in [crate::settings::file(), crate::play_history::path(), crate::youtube_login::youtube_dir()] {
+                assert!(p.starts_with(&root), "not the temporary directory");
+            }
+            assert!(!crate::youtube_login::logged_in(&crate::youtube_login::youtube_dir()));
+            let mut t = Win::new();
+            t.yt().serve(0, served(None, None, 600));
+            let before = files_under(&root);
+            play_to(&mut t, 0, 60.0, 600.0);
+            let id = t.id();
+            t.key(Key::Q);
+            assert!(!t.open());
+            assert_eq!(start_of(&mut t, 0), 60);
+            eframe::App::on_exit(&mut t.app);
+            // A write on a thread of its own (as `play_history::record_async`) has the time to end.
+            std::thread::sleep(Duration::from_millis(300));
+            let after = files_under(&root);
+            assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+            for (p, body) in &after {
+                assert!(!p.to_string_lossy().contains(&id) && !body.windows(id.len()).any(|w| w == id.as_bytes()), "{p:?}");
+            }
+            println!("no_file_child done");
+        }
+
+        /// REQ-YT-160 (7), REQ-YT-163 (5), REQ-YT-164: a play that is not logged in goes on from memory and
+        /// leaves no file. In a process of its own, with all state directories in a temporary one.
+        #[test]
+        fn a_play_writes_no_file() {
+            let root = std::env::temp_dir().join(format!("omniplay-no-file-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "browse::tests::overlay::no_file_child", "--nocapture", "--test-threads=1"]).env(NO_FILE_CHILD, &root);
+            for (k, dir) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("APPDATA", "config"), ("LOCALAPPDATA", "data")] {
+                let dir = root.join(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                c.env(k, dir);
+            }
+            let out = c.output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("no_file_child done"), "the child test did not run: {text}");
+        }
+
         /// REQ-YT-163 (3c): another card replaces the play; then the first one again. A press on the
         /// card of the video that plays goes on where it is.
         #[test]

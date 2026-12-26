@@ -5077,8 +5077,9 @@ impl Model {
     }
 
     /// The merged list of the search results follows the mode and the services (UX-MERGED-LIST,
-    /// REQ-MSV-074): the cards of both services in one order. A service that comes later fills
-    /// in after the shown cards (`merge::settle`). Runs at every `sync_mix`; cheap.
+    /// REQ-MSV-074): the cards of all services in one order, one of each in turn. A service that
+    /// comes later fills in after the shown cards (`merge::settle`). Runs at every `sync_mix`;
+    /// cheap.
     pub(crate) fn search_sync(&mut self) {
         let merged = self.view_mode == crate::browse_settings::ViewMode::Merged && self.search.groups.len() > 1;
         let s = &mut self.search;
@@ -5095,11 +5096,12 @@ impl Model {
         if !merged {
             return;
         }
-        let ids = |svc: ServiceId| -> Vec<(ServiceId, String)> { s.groups.iter().find(|g| g.service == svc).map_or_else(Vec::new, |g| g.results.iter().map(|t| (svc, t.id.clone())).collect()) };
-        let (a, b) = (ids(ServiceId::Netflix), ids(ServiceId::Disney));
+        let longest = s.groups.iter().map(|g| g.results.len()).max().unwrap_or(0);
+        let turns = (0..longest).flat_map(|i| s.groups.iter().filter_map(move |g| Some((g.service, g.results.get(i)?.id.clone()))));
+        let cards: Vec<(ServiceId, String)> = turns.collect();
         // The user is on the results, or they showed a moment: the cards stay in place.
         let settled = s.focus.is_some() || s.since.is_some_and(|t| t.elapsed() >= home::MIX_GRACE);
-        let order = crate::merge::settle(&s.order, a, b, settled);
+        let order = crate::merge::settle(&s.order, cards, Vec::new(), settled);
         if order != s.order {
             s.order = order;
         }
@@ -21353,6 +21355,37 @@ mod tests {
         assert_eq!(shown.len(), 2);
         assert!(matches!(shown[0].load, Load::Failed(_)) && shown[0].service == ServiceId::Disney && shown[0].results.is_empty());
         assert!(shown[1].results.iter().all(|(s, _)| *s == ServiceId::Netflix) && !shown[1].results.is_empty());
+    }
+
+    /// APPLETV-SEARCH: the merged results have the cards of Apple TV too, one of each service in
+    /// turn; those that come late follow the shown cards.
+    #[test]
+    fn merged_search_three_services() {
+        let services = [ServiceId::Netflix, ServiceId::Disney, ServiceId::AppleTv];
+        let t = Instant::now();
+        let card = |s: ServiceId, i: u32| TitleRef { id: format!("{}-{i}", s.name()), kind: Kind::Show, title: "x".into(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
+        let start = || {
+            let mut m = Model::new(&services, t);
+            m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+            m.open_search(t);
+            m.search_edit("x".into(), t);
+            m.tick(t + DEBOUNCE);
+            m
+        };
+        let answer = |m: &mut Model, s: ServiceId, n: u32| {
+            m.search_done(s, "x".into(), Ok(Page { items: (0..n).map(|i| card(s, i)).collect(), next: None }), t + DEBOUNCE);
+            m.search_sync();
+        };
+        let ids = |m: &Model| search_cards(m).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        let mut m = start();
+        services.iter().zip([2, 1, 3]).for_each(|(s, n)| answer(&mut m, *s, n));
+        assert_eq!(ids(&m), ["netflix-0", "disney-0", "appletv-0", "netflix-1", "appletv-1", "appletv-2"]);
+        let mut m = start();
+        answer(&mut m, ServiceId::Netflix, 2);
+        m.search.focus = Some((0, 0));
+        answer(&mut m, ServiceId::AppleTv, 1);
+        answer(&mut m, ServiceId::Disney, 1);
+        assert_eq!(ids(&m), ["netflix-0", "netflix-1", "appletv-0", "disney-0"]);
     }
 
     /// Keys of the search page: Down from the field to the filter, right, Enter, Down to the

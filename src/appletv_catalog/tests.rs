@@ -37,7 +37,8 @@ fn logo() -> Value {
     json!({"url": "https://img.example/logo/{w}x{h}.{f}", "width": 3840, "height": 2160})
 }
 
-/// A home of 4 shelves for `who`; the third one has no title.
+/// A home of 4 shelves for `who`: the third one has no card, the last one has no id, and 1 of its
+/// items has no title.
 fn home(who: &str) -> String {
     let t = |s: &str| format!("{who} {s}");
     json!({"data": {"canvas": {"shelves": [
@@ -45,6 +46,23 @@ fn home(who: &str) -> String {
         {"id": "s.a", "header": {"title": "Alpha"}, "items": [item("umc.cmc.2", "Show", &t("two"))]},
         {"id": "s.e", "header": {"title": "Empty"}, "items": []},
         {"header": {"title": "Last"}, "items": [{"id": "tvs.x", "type": "Brand", "title": t("four")}, {"id": "no-title"}]},
+    ]}}})
+    .to_string()
+}
+
+/// A search answer of 2 shelves: 1 title is in both, 1 item is a person. The movie has a link.
+fn search_answer() -> String {
+    let found = |id: &str, kind: &str, title: &str| {
+        let mut v = item(id, kind, title);
+        v["playbackModes"] = json!(["Mono"]);
+        v["releaseDate"] = json!(1_577_836_800_000u64);
+        v
+    };
+    let mut movie = found("umc.cmc.3", "Movie", "Found movie");
+    movie["url"] = json!("https://tv.example/tw/movie/a/umc.cmc.3?ctx_agid=77b");
+    json!({"data": {"canvas": {"shelves": [
+        {"id": "s.top", "displayType": "cardLockup", "items": [found("umc.cmc.1", "Show", "Found show"), movie, {"id": "umc.cpc.1", "type": "Person", "title": "Somebody"}]},
+        {"id": "s.more", "displayType": "cardLockup", "items": [found("umc.cmc.1", "Show", "Found show"), found("umc.cmc.55", "Episode", "Found episode")]},
     ]}}})
     .to_string()
 }
@@ -120,6 +138,7 @@ fn serve_with(hls: String, account: impl Fn(&str) -> (u16, String) + Send + Sync
         "/tw" => (200, page("143470") + r#"<a href="/tw/movie/a/umc.cmc.3?x=1&amp;ctx_agid=123456a7">"#),
         "/jp" => (200, page("143462")),
         HOME => (200, home(who(head))),
+        SEARCH => (200, search_answer()),
         _ => (404, String::new()),
     })
 }
@@ -262,6 +281,11 @@ fn logo_is_no_picture() {
     assert_eq!(url(json!({"contentLogo": logo(), "transitionImage": t43})).as_deref(), Some("https://img.example/t43/665x499.jpg"));
     let only = title(&json!({"id": "umc.cmc.1", "type": "Movie", "title": "one", "images": {"contentLogo": logo()}})).unwrap();
     assert_eq!(only.poster, None);
+    // The background of the details: the picture of the card, else none.
+    let logo_only = json!({"title": "one", "images": {"contentLogo": logo()}});
+    let backdrop = |card: Option<TitleRef>| title_details("umc.cmc.1", Kind::Movie, &logo_only, card).unwrap().backdrop.map(|p| p.url);
+    assert_eq!(backdrop(Some(only)), None);
+    assert_eq!(backdrop(title(&item("a", "Movie", "A"))).as_deref(), Some("https://img.example/a/665x374.jpg"));
 }
 
 // ---------------------------------------------------------------- details and playback
@@ -399,6 +423,89 @@ fn dates_and_links() {
     assert_eq!((year(&json!(0)), year(&json!("2024-05-01")), year(&json!("x")), year(&json!(null))), (Some(1970), Some(2024), None, None));
     let m = ctx_agids(r#""/a/umc.cmc.1a?ctx_agid=11" /b/umc.cmc.2b" x?ctx_agid=22 umc.cmc.3c?ctx_agid=&y=1"#);
     assert_eq!(m, HashMap::from([("umc.cmc.1a".to_string(), "11".to_string())]));
+}
+
+// ---------------------------------------------------------------- search
+
+/// REQ-ATV-042 (1), (2): 1 request with the parameters of the home page, `searchTerm` and
+/// `topResultsOnly`, no others; the results are those of the answer.
+#[test]
+fn search_request_and_results() {
+    let (s, d) = (serve(|_| account_tw()), dir("search"));
+    login(&d.0, USER);
+    let c = catalog(&s, &d.0, no_refresh());
+    // No home before it.
+    let p = c.search(" a&b 片 ", 0).unwrap();
+    let got: Vec<_> = p.items.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.kind)).collect();
+    assert_eq!(got, [("umc.cmc.1", "Found show", Kind::Show), ("umc.cmc.3", "Found movie", Kind::Movie), ("umc.cmc.55", "Found episode", Kind::Episode)]);
+    assert_eq!(p.next, None);
+    assert!(p.items[0].poster.is_some());
+    let q = s.requests("/uts/v3/search");
+    assert_eq!(q.len(), 1, "and no `search/hints`");
+    let path = q[0].split(' ').nth(1).unwrap();
+    let query: Vec<(String, String)> = Url::parse(&s.base).unwrap().join(path).unwrap().query_pairs().into_owned().collect();
+    let names: Vec<&str> = query.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, [&PARAMS[..], &["searchTerm", "topResultsOnly"]].concat());
+    let value = |n: &str| query.iter().find(|(k, _)| k == n).unwrap().1.as_str();
+    assert_eq!((value("searchTerm"), value("topResultsOnly"), value("sf")), ("a&b 片", "true", "143470"));
+    assert_eq!(header(&q[0], "media-user-token"), Some(USER));
+    // No term, or a next page: no request.
+    assert!(c.search("  ", 0).unwrap().items.is_empty() && c.search("a", 1).unwrap().items.is_empty());
+    assert_eq!(s.requests("/uts/v3/search").len(), 1);
+}
+
+#[test]
+fn search_answers_and_errors() {
+    assert_eq!(results(&json!({"data": {"canvas": {"shelves": []}}})), Ok(Vec::new()));
+    assert!(matches!(results(&json!({"data": {}})), Err(CatalogError::Parse(_))));
+    // HTTP 401 and `me/account` says expired: the expired login, not a failed search.
+    let d = dir("search401");
+    login(&d.0, USER);
+    let ok = Arc::new(AtomicBool::new(true));
+    let good = ok.clone();
+    let s = Server::new(move |path, _| match path.split('?').next().unwrap() {
+        "/" => (200, PAGE.into()),
+        "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
+        "/v1/me/account" if good.load(Ordering::SeqCst) => account_tw(),
+        "/tw" => (200, page("143470")),
+        HOME => (200, home("account")),
+        SEARCH if good.load(Ordering::SeqCst) => (500, String::new()),
+        _ => (401, String::new()),
+    });
+    let c = catalog(&s, &d.0, Box::new(|| anyhow::bail!("no update")));
+    c.home(20, 20).unwrap();
+    assert_eq!(c.search("secret term", 0), Err(CatalogError::Api("search: HTTP 500".into())));
+    ok.store(false, Ordering::SeqCst);
+    assert_eq!(c.search("a", 0), Err(CatalogError::NotLoggedIn("appletv")));
+}
+
+/// REQ-ATV-042 (3): a result opens the details of its kind.
+#[test]
+fn search_result_opens_the_details() {
+    let (s, d) = (serve(|_| account_tw()), dir("searchopen"));
+    login(&d.0, USER);
+    let c: Arc<dyn Source> = Arc::new(catalog(&s, &d.0, no_refresh()));
+    let mut l = Loader::new(Sources::from([(ATV, c.clone())]), Arc::new(|| {}));
+    let mut m = Model::new(&[ATV], Instant::now());
+    settle(&mut m, &mut l);
+    m.open_search(Instant::now());
+    m.search_edit("a".into(), Instant::now() - Duration::from_secs(5));
+    m.tick(Instant::now());
+    settle(&mut m, &mut l);
+    // The results show, no failed group.
+    assert!(m.search.shown().iter().all(|g| g.load == crate::browse::Load::Ready));
+    let (service, show) = m.search.result((0, 0)).unwrap();
+    assert_eq!((service, show.title.as_str(), show.kind), (ATV, "Found show", Kind::Show));
+    m.open_details(service, show, Instant::now());
+    settle(&mut m, &mut l);
+    assert_eq!(s.requests("/uts/v3/shows/umc.cmc.1?").len(), 1);
+    assert_eq!(s.requests("/uts/v3/shows/umc.cmc.1/episodes?").len(), 1);
+    assert_eq!(m.details.as_ref().unwrap().data.as_ref().unwrap().title, "account one");
+    // A movie: with the `ctx_agid` of its link in the search answer.
+    assert_eq!(c.details("umc.cmc.3").unwrap().kind, Kind::Movie);
+    assert!(s.requests("/movies/umc.cmc.3")[0].lines().next().unwrap().contains("&ctx_agid=77b"));
+    // A kind without a request of its own: what the search gave.
+    assert_eq!(c.details("umc.cmc.55").unwrap().title, "Found episode");
 }
 
 // ---------------------------------------------------------------- without a login

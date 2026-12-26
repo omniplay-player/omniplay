@@ -1,17 +1,16 @@
 //! Right-click menus (REQ-UX-073, design: `docs/design/UX-CONTEXT-MENU-BROWSE.md`).
 //!
 //! One menu at a time, opened by a right click on a place of the screen, or by the menu key or
-//! Shift+F10 on the focused element. The menu takes all keys and text while it is open; a press
-//! outside it closes it and does not go to the page. Items only call existing functions of the
+//! Shift+F10 on the focused element. The menu takes all keys and text while it is open; a left or
+//! right press outside it closes it and does not go to the page. Items only call existing functions of the
 //! screen: the screen gets the picked item code back with its own target `T`.
 //!
 //! Calls of one frame (the screen does them in this order):
-//! 1. `raw_input` in `raw_input_hook` (presses outside, window focus, wheel).
+//! 1. `raw_input_except` in `raw_input_hook` (presses outside, window focus, wheel).
 //! 2. `keys` after the script keys went in, before the page takes keys.
 //! 3. The page: `open` on a right click (`Response::secondary_clicked`) on a place.
 //! 4. `take_key_open`: when true, `open` at the top left of the focused element.
 //! 5. `draw`: the menu, and the item clicked.
-//! 6. `end_frame`: a right press outside that opened no new menu closes this one.
 //!
 //! `NFVIEW_UI_LAYOUT=1` (`Host::log`): `[ui] context open|pick|close` and
 //! `[ui] layout context` lines; no title or id.
@@ -39,7 +38,6 @@ pub enum Reason {
     Esc,
     Outside,
     Focus,
-    Reopen,
 }
 
 impl Reason {
@@ -49,7 +47,6 @@ impl Reason {
             Reason::Esc => "esc",
             Reason::Outside => "outside",
             Reason::Focus => "focus",
-            Reason::Reopen => "reopen",
         }
     }
 }
@@ -124,24 +121,19 @@ pub struct Host<T> {
     menu: Option<Menu<T>>,
     /// A primary press outside closed the menu: its release does not go to the page either.
     swallow_release: bool,
-    /// A secondary press outside the open menu: closes it at the release unless it opened a
-    /// new one there.
-    right_outside: bool,
-    /// The secondary press was inside the menu: its release is dropped too.
+    /// The same for a secondary press, outside or inside the menu.
     swallow_right: bool,
     /// The menu key or Shift+F10 was pressed (`take_key_open`).
     key_open: bool,
-    /// `open` ran in this frame.
-    opened: bool,
     /// Wheel lines over the menu not yet used.
     wheel: f32,
-    /// The last pointer position seen by `raw_input`.
+    /// The last pointer position seen by `raw_input_except`.
     pointer: Option<Pos2>,
 }
 
 impl<T> Default for Host<T> {
     fn default() -> Self {
-        Host { log: false, menu: None, swallow_release: false, right_outside: false, swallow_right: false, key_open: false, opened: false, wheel: 0.0, pointer: None }
+        Host { log: false, menu: None, swallow_release: false, swallow_right: false, key_open: false, wheel: 0.0, pointer: None }
     }
 }
 
@@ -159,37 +151,34 @@ impl<T> Host<T> {
         self.menu.as_ref().map(|m| m.rect)
     }
 
-    /// The raw input of the frame (before egui sees it). With a menu open: a primary press
-    /// outside closes it (`outside`) and the press and its release are dropped; a secondary
-    /// press outside is kept (`end_frame`); a secondary press inside is dropped with its
-    /// release; the wheel scrolls the menu under the pointer and goes nowhere else; the
-    /// window losing focus closes it (`focus`).
-    pub fn raw_input(&mut self, events: &mut Vec<Event>) {
+    /// The raw input of the frame (before egui sees it). With a menu open: a primary or
+    /// secondary press outside closes it (`outside`) and the press and its release are dropped,
+    /// so the press opens no new menu; a secondary press inside is dropped with its release; the
+    /// wheel scrolls the menu under the pointer and goes nowhere else; the window losing focus
+    /// closes it (`focus`). `keeps`: a place outside the menu that gets its press all the same
+    /// (the window buttons, REQ-UX-073); the menu closes there too.
+    pub fn raw_input_except(&mut self, events: &mut Vec<Event>, keeps: impl Fn(Pos2) -> bool) {
         let mut close = None;
         events.retain(|e| match e {
             Event::PointerMoved(p) => {
                 self.pointer = Some(*p);
                 true
             }
-            Event::PointerButton { pos, button, pressed: true, .. } => {
-                let Some(r) = self.menu.as_ref().map(|m| m.rect) else { return true };
-                let inside = r.contains(*pos);
-                match button {
-                    PointerButton::Primary if !inside => {
-                        self.swallow_release = true;
-                        close.get_or_insert(Reason::Outside);
-                        false
+            Event::PointerButton { pos, button: button @ (PointerButton::Primary | PointerButton::Secondary), pressed: true, .. } => {
+                let secondary = *button == PointerButton::Secondary;
+                // The first press outside closes the menu: the later ones find none.
+                let rect = self.menu.as_ref().filter(|_| close.is_none()).map(|m| m.rect);
+                let drop = match rect {
+                    None => false,
+                    Some(r) if r.contains(*pos) => secondary,
+                    Some(_) => {
+                        close = Some(Reason::Outside);
+                        !keeps(*pos)
                     }
-                    PointerButton::Secondary if inside => {
-                        self.swallow_right = true;
-                        false
-                    }
-                    PointerButton::Secondary => {
-                        self.right_outside = true;
-                        true
-                    }
-                    _ => true,
-                }
+                };
+                // Also clears a release that never came.
+                *(if secondary { &mut self.swallow_right } else { &mut self.swallow_release }) = drop;
+                !drop
             }
             Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } if self.swallow_release => {
                 self.swallow_release = false;
@@ -286,7 +275,7 @@ impl<T> Host<T> {
     }
 
     /// Open a menu of `items` for `target` at `anchor` (the pointer, or the top left of the
-    /// focused element with `via_key`) in `screen`. An open menu closes first (`reopen`).
+    /// focused element with `via_key`) in `screen`. An open menu closes first.
     /// With `via_key` the first item has the keyboard focus.
     #[allow(clippy::too_many_arguments)]
     pub fn open(&mut self, ctx: &egui::Context, at: &'static str, items: Vec<Item>, anchor: Pos2, screen: Rect, via_key: bool, target: T) {
@@ -294,7 +283,7 @@ impl<T> Host<T> {
             return;
         }
         if self.menu.is_some() {
-            self.close(Reason::Reopen);
+            self.close(Reason::Outside);
         }
         let text_w = items.iter().map(|it| ctx.fonts_mut(|f| f.layout_no_wrap(it.label.clone(), FontId::proportional(FONT_ITEM), TEXT).size().x)).fold(0.0, f32::max);
         let w = (text_w + 2.0 * PAD_X).max(MIN_W) + 2.0 * PAD;
@@ -318,8 +307,6 @@ impl<T> Host<T> {
             );
         }
         self.menu = Some(Menu { at, items, rect, focus: via_key.then_some(0), top: 0, target });
-        self.right_outside = false;
-        self.opened = true;
         self.wheel = 0.0;
         ctx.request_repaint();
     }
@@ -372,18 +359,6 @@ impl<T> Host<T> {
             }
         });
         self.pick(clicked?)
-    }
-
-    /// End of the frame: a secondary click outside the menu that opened no new one closes it
-    /// (`outside`).
-    pub fn end_frame(&mut self, ctx: &egui::Context) {
-        if self.right_outside && ctx.input(|i| i.pointer.button_released(PointerButton::Secondary)) {
-            self.right_outside = false;
-            if !self.opened {
-                self.close(Reason::Outside);
-            }
-        }
-        self.opened = false;
     }
 }
 
@@ -464,6 +439,13 @@ mod tests {
         Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }
     }
 
+    impl Host<u8> {
+        /// With no place that keeps its press.
+        fn raw_input(&mut self, events: &mut Vec<Event>) {
+            self.raw_input_except(events, |_| false);
+        }
+    }
+
     fn host() -> Host<u8> {
         let menu = Menu { at: "card", items: vec![Item::new("play", "播放")], rect: Rect::from_min_size(Pos2::new(100.0, 100.0), SIZE), focus: None, top: 0, target: 7 };
         Host { menu: Some(menu), ..Default::default() }
@@ -490,21 +472,100 @@ mod tests {
         assert_eq!(ev.len(), 1, "no menu: input untouched");
     }
 
-    /// A secondary press outside goes to the page (it may open a new menu); one inside goes
-    /// nowhere. The window losing focus closes the menu.
+    /// A secondary press outside closes the menu and goes nowhere, nor does its release; the next
+    /// one goes to the page. One inside goes nowhere and the menu stays. The window losing focus
+    /// closes the menu.
     #[test]
     fn secondary_and_focus() {
+        let click = |p| vec![press(p, PointerButton::Secondary, true), press(p, PointerButton::Secondary, false)];
+        let (inside, outside) = (Pos2::new(150.0, 150.0), Pos2::new(10.0, 10.0));
         let mut h = host();
-        let mut ev = vec![press(Pos2::new(150.0, 150.0), PointerButton::Secondary, true), press(Pos2::new(150.0, 150.0), PointerButton::Secondary, false)];
+        let mut ev = click(inside);
         h.raw_input(&mut ev);
-        assert!(ev.is_empty());
-        let mut ev = vec![press(Pos2::new(10.0, 10.0), PointerButton::Secondary, true)];
+        assert!(ev.is_empty() && h.is_open());
+        let mut ev = [click(outside), click(outside)].concat();
         h.raw_input(&mut ev);
-        assert_eq!(ev.len(), 1);
-        assert!(h.right_outside && h.is_open());
-        let mut ev = vec![Event::WindowFocused(false)];
-        h.raw_input(&mut ev);
+        assert_eq!(ev, click(outside), "only the second click");
         assert!(!h.is_open());
+        let mut h = host();
+        h.raw_input(&mut vec![Event::WindowFocused(false)]);
+        assert!(!h.is_open());
+    }
+
+    /// The release of a dropped press never came: the next click is whole.
+    #[test]
+    fn lost_release() {
+        for b in [PointerButton::Primary, PointerButton::Secondary] {
+            let mut h = host();
+            let at = Pos2::new(10.0, 10.0);
+            let mut ev = vec![press(at, b, true)];
+            h.raw_input(&mut ev);
+            assert!(ev.is_empty());
+            let mut ev = vec![press(at, b, true), press(at, b, false)];
+            h.raw_input(&mut ev);
+            assert_eq!(ev.len(), 2, "{b:?}");
+        }
+    }
+
+    /// A page that opens the menu on a right click, with a window button in its top right corner.
+    #[derive(Default)]
+    struct Page {
+        ctx: egui::Context,
+        host: Host<u8>,
+        t: f64,
+        clicks: u32,
+        opens: u32,
+        closes: u32,
+    }
+
+    const BUTTON: Rect = Rect { min: Pos2::new(1200.0, 0.0), max: Pos2::new(1280.0, 40.0) };
+
+    impl Page {
+        fn frame(&mut self, mut events: Vec<Event>) {
+            self.t += 0.05;
+            self.host.raw_input_except(&mut events, |p| BUTTON.contains(p));
+            let raw = egui::RawInput { screen_rect: Some(SCREEN), time: Some(self.t), events, ..Default::default() };
+            let Page { ctx, host, clicks, opens, closes, .. } = self;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let page = ui.interact(SCREEN, egui::Id::unique("page"), Sense::click());
+                *clicks += u32::from(page.clicked());
+                *closes += u32::from(ui.interact(BUTTON, egui::Id::unique("close"), Sense::click()).clicked());
+                if page.secondary_clicked() {
+                    *opens += 1;
+                    let at = page.interact_pointer_pos().unwrap();
+                    host.open(ui.ctx(), "card", vec![Item::new("play", "播放")], at, SCREEN, false, 7);
+                }
+                host.draw(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+
+        /// A click, 1 event in a frame. Gives (page clicks, menus opened, button clicks).
+        fn click(&mut self, at: Pos2, button: PointerButton) -> (u32, u32, u32) {
+            (self.clicks, self.opens, self.closes) = (0, 0, 0);
+            for e in [Event::PointerMoved(at), press(at, button, true), press(at, button, false)] {
+                self.frame(vec![e]);
+            }
+            (self.clicks, self.opens, self.closes)
+        }
+    }
+
+    /// REQ-UX-073: a click outside the open menu, left or right, only closes it. The window
+    /// button works at the first click. With no menu open, all of them do what they did.
+    #[test]
+    fn click_outside_only_closes() {
+        use PointerButton::{Primary, Secondary};
+        let (card, other) = (Pos2::new(100.0, 100.0), Pos2::new(700.0, 500.0));
+        let mut p = Page::default();
+        p.frame(Vec::new());
+        for (at, button, open, closed) in [(other, Primary, (0, 0, 0), (1, 0, 0)), (other, Secondary, (0, 0, 0), (0, 1, 0)), (BUTTON.center(), Primary, (0, 0, 1), (0, 0, 1))] {
+            assert_eq!(p.click(card, Secondary), (0, 1, 0));
+            assert!(p.host.is_open());
+            assert_eq!(p.click(at, button), open, "{at} {button:?}");
+            assert!(!p.host.is_open(), "{at} {button:?}");
+            assert_eq!(p.click(at, button), closed, "no menu: {at} {button:?}");
+            p.host.close(Reason::Esc);
+        }
     }
 
     /// The menu key and Shift+F10 open; F10 alone and Ctrl+Shift+F10 do not.

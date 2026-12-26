@@ -94,7 +94,7 @@
 | `uts/v3/shows/umc.cmc.<id>/episodes` | `data.playables.<playable id>.assets.hlsUrl` | 停止後回到劇的頁面時 |
 
 - `<playable id>` 的形式是 `tvs.sbd.4000:<代碼>:<短 id>`。
-- 第 1 次進入劇的頁面是整頁載入，那時頁面的 HTML 有沒有這個 `hlsUrl`，腳本沒有檢查。**[推論]** 按集時用的是劇的頁面已經載入的 `shows/<id>` 或 `shows/<id>/episodes` 資料，所以不送新的請求。
+- 第 1 次進入劇的頁面是整頁載入，那時頁面的 HTML 有沒有這個 `hlsUrl`，腳本沒有檢查。**[推論]** 按集時，頁面用先前載入的 `shows/<id>` 或 `shows/<id>/episodes` 資料，所以不送新的請求。
 - 網址是集的 `/episode/.../umc.cmc.<id>` 的情況沒有遇到：按集不換網址。
 
 ### 2.2 `sf` 的來源（第 2 點）

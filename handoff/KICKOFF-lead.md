@@ -3968,3 +3968,16 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 4. 不改派到 winni。winni 照原本的時段規則。
 5. peer 在建置開始後會量 1 次 x1，超過時再調整。
 6. home 恢復時，使用者經 peer 通知 lead，lead 再寫恢復的分工。
+
+**決定 236：x1 播 Netflix 的前提（2026-12-26，CP-REQ 租約申請，X1-WIN-NF-SUBS-UI 驗收 3）**
+
+1. 發票：`tools/nflease.py` 只能發給 home。開 py 任務 TD-NFLEASE-X1，讓 `--machine x1` 也能發票。任務內容：`wt/lead-build/td-nflease-x1.md`。
+   - 合併前，x1 不播 Netflix。不用文字通知代替票（決定 161）。
+   - 不用改 ssh 設定或手動放票檔的方式繞過。
+2. x1 的登入狀態：
+   - agent 不讀登入檔，也不輸入帳密。
+   - 請使用者在 x1 執行 1 次 `omniplay login netflix`。
+   - 同一次一起做 #744 還沒驗的 2 項（`--paste`、登入後讀目錄），以及 #627 第 2 步、#672。win-lead 先把清單寫在 #534。
+   - coordinator 在使用者有空時轉達。這是 agent 做不到的事，所以要找使用者。
+3. 順序：TD-NFLEASE-X1 合併 → 使用者在 x1 登入 → win-lead 排練完成 → lead 發票 → 驗收 3。
+4. #944 的審查照常。`merge:hold` 照 pm 定的條件。

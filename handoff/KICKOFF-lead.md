@@ -3944,3 +3944,27 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
 4. 任務 Y-ADS-BREAK-PARAMS（#932 Redo 第 1 件）：`wt/lead-build/y-ads-break-params.md`。從 `origin/Y-ADS-AD-FORMAT` 開工，PR 加 `merge:hold` 等 #937。
 5. 還是回 HTTP 500 時，lead 安排觀察 `context.client` 的鍵，和 omniplay 比較。
 6. #869 照舊 `merge:hold`。出版不等。
+
+**決定 235：home 暫停期間，home 線改到 x1（2026-12-26，使用者要求，peer 轉達）**
+
+使用者指示：home 有人在用，home 暫停（`~/.cache/omniplay/watchdog/paused-home` 保留）。home 線的角色與 Windows 工作改到 x1。這一條取代 autoflow 第 9 節「x1 先不用」，只在 home 暫停期間有效。
+
+x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
+
+1. 改派：
+   - coordinator 把 win-lead 與 `tasks/queue-home.md` 的 Windows 工作改到 x1。內容包括 Windows 建置、Windows PR 的實機驗收、Edge 的驗證（例如 #754、#764、#796、X1-WIN-LOGIN）。
+   - pm 把佇列併成 `tasks/queue-x1.md`。home 恢復後，lead 再決定要不要分回。
+   - 名額照 home 線的 4 個。
+2. 建置上限（比照決定 217）：
+   - 同一時間最多 1 個 cargo build、test 或 clippy。
+   - `CARGO_BUILD_JOBS=12`，行程優先權設 BelowNormal。留 8 個執行緒。
+   - 下面任一種情況成立時，不開始下一個建置：可用記憶體低於 4 GB；使用者在前景操作，CPU 持續超過 80%。
+   - 能交給 PR CI 的 clippy 與 test，都交給 CI。
+3. x1 的限制：
+   - 不在 x1 做 gh 操作。PR、merge、issue 留言回本機做。
+   - 只建 Windows（msvc）目標，不建 linux-gnu。
+   - 開視窗前，先確認 x1 有沒有人在用（前景視窗與閒置時間）。
+   - Netflix：租約 1 次 1 個。在 x1 播放要先拿租約。測完只關視窗、刪 profile，不登出。
+4. 不改派到 winni。winni 照原本的時段規則。
+5. peer 在建置開始後會量 1 次 x1，超過時再調整。
+6. home 恢復時，使用者經 peer 通知 lead，lead 再寫恢復的分工。

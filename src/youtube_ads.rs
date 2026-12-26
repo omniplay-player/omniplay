@@ -1934,13 +1934,8 @@ pub(crate) mod tests {
         at_ms.iter().zip(1..).map(|(ms, i)| brk(i, *ms)).collect()
     }
 
-    fn gated(at_ms: &[i64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>) {
-        let (five, p, url, asked, clock, _) = gated_with(at_ms, verdict);
-        (five, p, url, asked, clock)
-    }
-
     #[allow(clippy::type_complexity)]
-    fn gated_with(at_ms: &[i64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>, Arc<MidrollGate>) {
+    fn gated(at_ms: &[i64], verdict: BreakVerdict) -> (Arc<Five>, Arc<dyn SegmentProvider>, String, Asked, Arc<AtomicI64>, Arc<MidrollGate>) {
         let (five, asked) = (Arc::new(Five(Mutex::default())), Asked::default());
         let a = asked.clone();
         let gate = Arc::new(MidrollGate::new(&at(at_ms), Box::new(move |b, now| {
@@ -1956,24 +1951,42 @@ pub(crate) mod tests {
         (five, p, t.url, asked, clock, gate)
     }
 
-    /// Fragment `i` in a thread of its own; it must still wait after 200 ms.
-    fn held(p: &Arc<dyn SegmentProvider>, i: usize) -> std::thread::JoinHandle<anyhow::Result<Option<Arc<[u8]>>>> {
+    /// Fragment `i` in a thread of its own, once this thread waits for it in `gate`. A slow thread
+    /// is waited for: it must not start after the `begin` or `close` of the test that ends its job.
+    fn held(gate: &MidrollGate, p: &Arc<dyn SegmentProvider>, i: usize) -> std::thread::JoinHandle<anyhow::Result<Option<Arc<[u8]>>>> {
+        let track = gate.live_tracks().into_iter().find(|t| std::ptr::addr_eq(Arc::as_ptr(t), Arc::as_ptr(p))).unwrap();
+        let start_us = track.lock().index.as_ref().unwrap().bounds_us(i).unwrap().0;
+        let (tx, rx) = mpsc::channel();
         let p = p.clone();
-        let h = std::thread::spawn(move || p.segment(i));
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!h.is_finished(), "fragment {i} was not held");
+        let h = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            p.segment(i)
+        });
+        rx.recv().unwrap();
+        // The first job of a video that goes on waits before the gate and is not in `waiting`.
+        let waits = || {
+            let st = track.lock();
+            st.held_job == Some(st.job) || st.waiting == Some((st.job, start_us))
+        };
+        while !waits() {
+            assert!(!h.is_finished(), "fragment {i} was not held");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // It waits on when the gate looks again. A slow machine cannot fail this check.
+        std::thread::sleep(GATE_POLL * 4);
+        assert!(waits() && !h.is_finished(), "fragment {i} was not held");
         h
     }
 
     /// Decision 239: the request goes out 10 s before the break; its fragment waits for the answer.
     #[test]
     fn a_break_is_asked_once_10_s_before_it_and_not_again_after_a_seek_back() {
-        let (five, p, url, asked, clock) = gated(&[30_000], BreakVerdict::PlayOn);
+        let (five, p, url, asked, clock, gate) = gated(&[30_000], BreakVerdict::PlayOn);
         for i in 0..6 {
             assert!(p.segment(i).unwrap().is_some());
         }
         clock.store(19_900_000, Ordering::Relaxed);
-        let h = held(&p, 6);
+        let h = held(&gate, &p, 6);
         assert!(asked.lock().unwrap().is_empty() && !five.0.lock().unwrap().contains(&6));
         clock.store(20_000_000, Ordering::Relaxed);
         assert!(h.join().unwrap().unwrap().is_some());
@@ -1989,7 +2002,7 @@ pub(crate) mod tests {
     /// The fragment 30 to 35 s holds a break at 32 s: it waits whole, and nothing after it passes.
     #[test]
     fn a_real_ad_stops_and_no_fragment_past_the_break_is_given() {
-        let (five, p, url, asked, clock) = gated(&[32_000], BreakVerdict::Stop);
+        let (five, p, url, asked, clock, _) = gated(&[32_000], BreakVerdict::Stop);
         assert!(p.segment(5).unwrap().is_some());
         clock.store(29_000_000, Ordering::Relaxed);
         for i in [6, 6] {
@@ -2002,20 +2015,23 @@ pub(crate) mod tests {
 
     #[test]
     fn a_seek_past_breaks_asks_for_each_and_a_seek_back_does_not_use_the_old_clock() {
-        let (_, p, url, asked, clock) = gated(&[30_000, 60_000, 90_000], BreakVerdict::PlayOn);
+        let (_, p, url, asked, clock, gate) = gated(&[30_000, 60_000, 90_000], BreakVerdict::PlayOn);
         clock.store(1_000_000, Ordering::Relaxed);
         p.begin(Some(71_000_000));
         assert!(p.segment(14).unwrap().is_some());
         assert_eq!(*asked.lock().unwrap(), [(1, 30_000, 71_000), (2, 60_000, 71_000)]);
-        // The clock still has the position before the seek: the break at 90 s is not due.
-        clock.store(89_000_000, Ordering::Relaxed);
+        // The clock still has the position before the seek: the break at 90 s is not due. That
+        // position is past the break: in the 10 s before it, the thread of the gate may ask for
+        // the break between these two lines, and then the fragment rightly passes.
+        clock.store(91_000_000, Ordering::Relaxed);
         p.begin(Some(20_000_000));
-        let h = held(&p, 18);
+        assert_eq!(gate.now_us(), Some(20_000_000));
+        let h = held(&gate, &p, 18);
         assert_eq!(asked.lock().unwrap().len(), 2);
         // A new job, or the end of the track, ends the wait.
         p.begin(Some(20_000_000));
         assert!(h.join().unwrap().unwrap().is_none());
-        let h = held(&p, 18);
+        let h = held(&gate, &p, 18);
         close_provider(&url);
         assert!(h.join().unwrap().unwrap().is_none());
     }
@@ -2024,7 +2040,7 @@ pub(crate) mod tests {
     /// also when it is before the play position.
     #[test]
     fn added_breaks_are_asked_for_once_and_answers_stay() {
-        let (_, p, url, asked, clock, gate) = gated_with(&[30_000], BreakVerdict::PlayOn);
+        let (_, p, url, asked, clock, gate) = gated(&[30_000], BreakVerdict::PlayOn);
         clock.store(31_000_000, Ordering::Relaxed);
         assert!(p.segment(6).unwrap().is_some());
         assert_eq!(gate.add(&at(&[30_000])), 0);
@@ -2154,10 +2170,10 @@ pub(crate) mod tests {
         let p = started(&t, &clock);
         clock.store(19_000_000, Ordering::Relaxed);
         assert!(p.segment(6).unwrap().is_some());
-        let h = held(&p, 7);
+        let h = held(&gate, &p, 7);
         clock.store(20_000_000, Ordering::Relaxed);
         assert!(h.join().unwrap().unwrap().is_some(), "28 to 32 s, after the answer");
-        let h = held(&p, 8);
+        let h = held(&gate, &p, 8);
         // One frame before the break the stage goes on, at the break it is over.
         clock.store(29_958_000, Ordering::Relaxed);
         assert_eq!(gate.reached(false), None);
@@ -2174,7 +2190,7 @@ pub(crate) mod tests {
         let clock = Arc::new(AtomicI64::new(CLOCK_UNSET));
         let p = started(&t, &clock);
         // The engine asks for the start of the video first: it gets nothing before its seek.
-        let h = held(&p, 0);
+        let h = held(&gate, &p, 0);
         p.begin(Some(30_000_000));
         assert!(h.join().unwrap().unwrap().is_none());
         for i in 7..12 {
@@ -2211,10 +2227,10 @@ pub(crate) mod tests {
         };
         assert_eq!(stands(false), (None, None), "the fragment 28 to 32 s was not given yet");
         assert!(p.segment(7).unwrap().is_some());
-        let h = held(&p, 8);
+        let h = held(&gate, &p, 8);
         assert_eq!(stands(false), (None, None), "the other track may wait for the network");
         assert!(p2.segment(7).unwrap().is_some());
-        let h2 = held(&p2, 8);
+        let h2 = held(&gate, &p2, 8);
         assert_eq!(stands(true), (None, None), "paused");
         assert_eq!(stands(false), (None, Some((30_000, 30_000_000))));
         // A seek to just before the break: its fragment is not given yet.

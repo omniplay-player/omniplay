@@ -81,7 +81,7 @@ use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::browse_accounts as acct;
 use crate::browse_settings as bset;
-use crate::youtube_play::MEMBERS_ONLY_MSG;
+use crate::youtube_play::{self, MEMBERS_ONLY_MSG};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
@@ -5785,11 +5785,13 @@ pub struct StartError {
     pub msg: String,
     /// The login of the service is no longer valid: the re-login screen instead of `msg`.
     pub expired: bool,
+    /// The video is for members of the channel only (REQ-YT-194): a notice instead of the error screen.
+    pub members_only: bool,
 }
 
 impl From<String> for StartError {
     fn from(msg: String) -> Self {
-        StartError { msg, expired: false }
+        StartError { msg, expired: false, members_only: false }
     }
 }
 
@@ -5800,9 +5802,14 @@ impl From<&str> for StartError {
 }
 
 impl From<anyhow::Error> for StartError {
-    /// The error of an `Opener`: `CatalogError::NotLoggedIn` is an expired login.
+    /// The error of an `Opener`: `CatalogError::NotLoggedIn` is an expired login. The type is
+    /// found under an `anyhow` context too.
     fn from(e: anyhow::Error) -> Self {
-        StartError { msg: e.to_string(), expired: matches!(e.downcast_ref::<CatalogError>(), Some(CatalogError::NotLoggedIn(_))) }
+        StartError {
+            msg: e.to_string(),
+            expired: matches!(e.downcast_ref::<CatalogError>(), Some(CatalogError::NotLoggedIn(_))),
+            members_only: matches!(e.downcast_ref::<youtube_play::Error>(), Some(youtube_play::Error::MembersOnly)),
+        }
     }
 }
 
@@ -6103,7 +6110,7 @@ pub struct LicenseLogin {
 fn login_work<T>(refresh: Option<RefreshLogin>, start: impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static {
     move |cancelled| {
         if !refresh.is_some_and(|f| f()) {
-            return Err(StartError { msg: crate::netflix::LOGIN_EXPIRED.into(), expired: true });
+            return Err(StartError { msg: crate::netflix::LOGIN_EXPIRED.into(), expired: true, members_only: false });
         }
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -8189,7 +8196,7 @@ impl App {
     }
 
     fn play_failed(&mut self, req: PlayReq, e: impl Into<StartError>, now: Instant) {
-        let StartError { msg, expired } = e.into();
+        let StartError { msg, expired, members_only } = e.into();
         self.loading_hide("error", now);
         self.unattended = 0;
         if req.trailer {
@@ -8207,11 +8214,10 @@ impl App {
         if self.flow.transit.is_some() {
             return self.transit_fail(msg, now);
         }
-        if req.id.service == ServiceId::YouTube && msg == MEMBERS_ONLY_MSG {
+        if members_only {
             // Known only from the answer to the play: the overlay closes, the page says it (REQ-YT-194 (a)).
-            // The whole text is compared: an error with a prefix before MEMBERS_ONLY_MSG does not match.
             self.over.via = "error";
-            self.model.notice = Some((msg, now));
+            self.model.notice = Some((MEMBERS_ONLY_MSG.to_string(), now));
             return;
         }
         let text = format!("無法播放：{msg}");
@@ -17191,19 +17197,30 @@ mod tests {
     }
 
     /// REQ-YT-194 (a): the play finds out that the video is for members. The notice, without the
-    /// error screen of the overlay.
+    /// error screen of the overlay. The type of the error counts: a text before it changes
+    /// nothing, and the same text without the type is an ordinary error.
     #[test]
     fn youtube_members_only_at_the_start_is_a_notice() {
-        let mut app = yt_app();
-        app.flow.yt_opener = Some(Arc::new(|_: &TitleKey| Err(anyhow!("{}", crate::youtube_play::Error::MembersOnly))));
-        yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
-        app.overlay_sync(Instant::now());
-        assert!(app.over.open);
-        poll_until_ended(&mut app);
-        assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
-        assert!(app.over.failed.is_none() && !app.overlay());
-        app.overlay_sync(Instant::now());
-        assert!(!app.over.open);
+        let play = |opener: Opener| {
+            let mut app = yt_app();
+            app.flow.yt_opener = Some(opener);
+            yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+            app.overlay_sync(Instant::now());
+            assert!(app.over.open);
+            poll_until_ended(&mut app);
+            app
+        };
+        let openers: [Opener; 2] =
+            [Arc::new(|_: &TitleKey| Err(youtube_play::Error::MembersOnly.into())), Arc::new(|_: &TitleKey| Err(anyhow::Error::from(youtube_play::Error::MembersOnly).context("前面的字")))];
+        for opener in openers {
+            let mut app = play(opener);
+            assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
+            assert!(app.over.failed.is_none() && !app.overlay());
+            app.overlay_sync(Instant::now());
+            assert!(!app.over.open);
+        }
+        let app = play(Arc::new(|_: &TitleKey| Err(anyhow!("{MEMBERS_ONLY_MSG}"))));
+        assert!(app.model.notice.is_none() && app.over.failed.is_some());
     }
 
     /// REQ-YT-193 (b), REQ-YT-191 (3): the notice of a members-only card, with no play; the

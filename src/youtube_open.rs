@@ -52,8 +52,9 @@ pub fn opener() -> Opener {
             ads: youtube_play::ads_enabled(),
             log: youtube_play::log_stderr,
         };
-        // The error text is the message for the user (`youtube_play::Error` Display).
-        let opened = youtube_play::open_sized(&cfg, &key.id, http.clone(), Some(window_viewport())).map_err(|e| anyhow!("{e}"))?;
+        // The error text is the message for the user (`youtube_play::Error` Display). The type stays:
+        // `browse::StartError` reads it.
+        let opened = youtube_play::open_sized(&cfg, &key.id, http.clone(), Some(window_viewport()))?;
         if let Some((_, secs)) = START.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, _)| *id == key.id) {
             opened.reporter.set_start(f64::from(secs));
         }

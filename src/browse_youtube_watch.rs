@@ -585,8 +585,9 @@ impl Watch {
     }
 
     /// The page of the next video of the playlist, to play at once when this one ended
-    /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
-    /// page keeps the playlist and the panel, with the index moved to the next video.
+    /// (REQ-YT-092), past the members-only ones (REQ-YT-193 (b)). None: no playlist, no such video,
+    /// or a list without it. The new page keeps the playlist and the panel, with the index moved to
+    /// the next video.
     pub fn next_in_playlist(&self) -> Option<Watch> {
         self.in_playlist(true)
     }
@@ -596,7 +597,8 @@ impl Watch {
         self.playlist_neighbor(true).is_some()
     }
 
-    fn playlist_neighbor(&self, next: bool) -> Option<&PlaylistItem> {
+    /// The video and its index in the playlist.
+    fn playlist_neighbor(&self, next: bool) -> Option<(usize, &PlaylistItem)> {
         let p = self.list.as_ref().and(self.plist.as_ref())?;
         if next { p.next_after(&self.card.video_id) } else { p.prev_before(&self.card.video_id) }
     }
@@ -625,9 +627,8 @@ impl Watch {
 
     fn in_playlist(&self, next: bool) -> Option<Watch> {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
-        let n = self.playlist_neighbor(next)?;
-        let index = if next { p.current_index + 1 } else { p.current_index - 1 };
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false };
+        let (index, n) = self.playlist_neighbor(next)?;
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: n.members_only };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));

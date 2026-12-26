@@ -82,7 +82,15 @@ put("youtube-playlists.json", {"playlists": [
     {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 24},
     {"id": "PLfake4", "title": "Quiet Lab", "count": 3, "thumbnail": "backdrops/b2.png"},
 ]})
-put("youtube-playlist-PLfake1.json", {"cards": [card(n, ch=3) for n in range(50, 58)]})
+# PLfake1 (Y-PLAYLIST-MEMBERS): the videos 051, 052 and 057 are for members, in the cards and in the panel of the
+# watch pages of the others.
+MEMBERS = (51, 52, 57)
+route = [{**card(n, ch=3), **({"members_only": True} if n in MEMBERS else {})} for n in range(50, 58)]
+put("youtube-playlist-PLfake1.json", {"cards": route})
+panel = [{k: c[k] for k in ("id", "title", "members_only") if k in c} for c in route]
+for i, c in enumerate(route):
+    if "members_only" not in c:
+        put(f"youtube-watch-{c['id']}.json", {"description": "", "chapters": [], "related": {"cards": []}, "playlist": {"index": i, "total": len(route), "items": panel}})
 put("youtube-playlist-PLfake2.json", {"cards": [card(n, ch=1) for n in range(60, 65)]})
 # PLfake3: more than 3 screens of cards, to scroll (REQ-YT-110).
 put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in [*range(70, 82), *range(120, 132)]]})

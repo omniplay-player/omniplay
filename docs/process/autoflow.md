@@ -89,7 +89,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    3. 身分：User-Agent、`sec-ch-ua*`、ESN、裝置資訊、送給服務的身分欄位（例如 `bundleId`、`source`）。
    4. 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    5. 新服務的第 1 個播放路徑。
-   6. 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   6. 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    7. 架構：改 3 個以上主要檔案的共用介面。例如 `nfsource::LicenseProvider`、`engine.rs` 的結構、`ServiceId` 以外的跨服務 trait。
    8. Windows 受保護播放與 YouTube 沙箱（見第 4 節第 4 點）。
 
@@ -146,7 +146,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
    - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
-   - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    - 新增相依套件或改套件的來源。只改版本號（同名、同來源）不算。`pr_queue.py` 讀不到檔案時當成高風險。符合下面任何 1 項就算：
      - `Cargo.toml` 的相依套件表有新的套件。`[build-dependencies]`、`[dev-dependencies]`、`[workspace.dependencies]` 與 `[target.*]` 底下的表也算。
      - `Cargo.toml` 的現有套件在任何 1 個表改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。
@@ -249,7 +249,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
    - PR head 已含最新 main，且這個 head 的 CI 通過：直接合併。
    - 否則在 `../wt/platform-merge` 把 main 合併進功能分支，只跑 `cargo check`，push 功能分支，等這個 head 的 CI 通過再合併。機械式衝突的解法也照這個流程。
    - 只有改到播放、解碼、CDM 路徑的 PR（`src/engine*`、`src/cdm*`、`src/decode*`、`src/audio*`、`src/video*`、`src/testcontent.rs`）才在本機跑 regress。
-   - `tools/issue.py merge` 改成這個流程之前（TD-CI-MERGE-FLOW），照現在的工具做，但不另外跑工具以外的 build。
+   - `tools/issue.py merge` 改成這個流程之前（TD-CI-MERGE-FLOW），照現在的工具做，但不另外跑工具以外的 build。例外：為了 qa-p 在主 tree 做的 release build（第 4.6 節）。
 5. 本機保留：
    - 需要 Netflix 或 Disney+ 帳號、租約、license 的實測。
    - 需要 CDM 的播放（Sintel 的 `test-play`、`test-audio`，regress 的這 2 項）。
@@ -268,7 +268,7 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
 4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
 
-### 4.6 合併後實測與出版前檢查：`tools/qa_run.py`（決定 260）
+### 4.6 合併後實測與出版後檢查：`tools/qa_run.py`（決定 260）
 
 ```
 python3 -I tools/qa_run.py start <TaskID> <issue> [--brief <檢查重點檔>]
@@ -279,22 +279,35 @@ python3 -I tools/qa_run.py status
 
 分工：
 
-- 不用帳號的實測由 qa-p 做：`browse --fake`、`test-play`、未登入的 `yt-play`，以及 Release 檔的檢查。
-- 其他實測由互動的 qa 做：要租約、要登入的測試瀏覽器、要使用者桌面或使用者配合的測試。不登入的網頁版觀察也由 qa 做。
+- 不用帳號的實測由 qa-p 做：`browse --fake`、`test-play`、未登入的 `yt-play`，以及 Release 的 Arch 版檢查。
+- 其他實測由互動的 qa 做：要租約、要登入的測試瀏覽器、要使用者桌面或使用者配合的測試。不登入的網頁版觀察與 Release 的 Ubuntu 版檢查也由 qa 做。
 - 1 個任務 2 種都有時，qa-p 做自己的部分，在報告列出未執行的條件。pm 把這些條件交給 qa。
 
 起動：
 
-1. 在主 tree 執行 `cargo build --release --locked`。沒有 `target/release/omniplay` 時，`start` 會停止。
-2. 合併後，platform-merge 執行 `start <TaskID> <issue>`。
-3. 出版前，pm 先把 Release 的 5 個檔放到 1 個目錄，再執行 `start vX.Y.Z <issue> --release <目錄>`。
+合併後，platform-merge 是起動的人：
+
+1. 執行 `qa_run.py status`。有 qa-p 在執行時不 build，因為它正在用主 tree 的執行檔。
+2. 在主 tree 執行 `cargo build --release --locked`。沒有 `target/release/omniplay` 時，`start` 會停止。
+3. 執行 `start <TaskID> <issue>`。
+
+出版後，pm 是起動的人。這時不用 build，因為檢查的是 Release 的檔：
+
+1. 開 1 個這個版本的 issue：`tools/issue.py open vX.Y.Z --title 出版驗收 --role qa --body-file <檔>`。`<issue>` 用它的編號。
+2. 用 `gh release download vX.Y.Z --dir <目錄>` 下載 Release 的 5 個檔。
+3. 執行 `start vX.Y.Z <issue> --release <目錄>`。
+
+接手：
+
+- `start` 的結束碼是 2 時，起動的人通知 pm「<TaskID> 等 qa-p」。pm 收到前 1 次的結束通知後，請起動的人再執行。
+- 起動後 70 分鐘沒有通知時，pm 執行 `qa_run.py status`。程序當掉時，請起動的人再執行。
 
 執行：
 
 - `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `sonnet`，cwd 是主 tree，時間上限 60 分鐘。名額 1 個。
 - API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `qa`。
 - `claude` 與 omniplay 用暫時的 `HOME`。工具界線見 `docs/workflow/hooks.md`。
-- `--release` 的機械檢查由工具自己做：sha256、把 Arch 版裝到暫時的目錄、`ldd`、`--version`。不用 sudo。要 root 的步驟寫「未執行（要 root）」。
+- `--release` 的機械檢查由工具自己做：sha256、把 Arch 版裝到暫時的目錄、`ldd`、`--version`，再用裝好的 `omniplay` 播 1 部 YouTube 影片 20 秒（未登入）。qa-p 讀播放的 log，判斷有沒有畫面與聲音。不用 sudo。要 root 的步驟寫「未執行（要 root）」。
 - Ubuntu 版的檢查要容器，由 qa 照 `docs/workflow/release.md` 做。
 - 輸出在 `~/.cache/omniplay/qa-runs/`。不 commit，不貼 GitHub。
 
@@ -302,7 +315,7 @@ python3 -I tools/qa_run.py status
 |---|---|---|
 | 0 | 已在背景執行 | 等通知 |
 | 1 | 其他錯誤，例如 issue 不是這個任務的 | 照訊息修正 |
-| 2 | 名額已滿 | 前 1 次結束後再執行 |
+| 2 | 名額已滿 | 通知 pm，見上方「接手」 |
 
 結束時，工具通知 pm：
 
@@ -315,6 +328,14 @@ python3 -I tools/qa_run.py status
 - 結果是 `PASS` 或 `FAIL` 時，工具把報告寫到主 tree 的 `docs/qa/<ID>.md` 並 commit，不 push。檔案已經存在時，加在最後面。
 - 主 tree 正在合併、`tools/release.py` 正在出版、報告有本機路徑時，工具不 commit。通知會寫原因。排除原因後，執行 `tools/qa_run.py commit <目錄名稱>`。
 - 通知有「被拒的工具」時，把 `result.json` 的 `permission_denials` 交給 lead。lead 決定要不要改允許清單。
+
+合併後第 1 次執行由互動的 qa 起動，結果不算驗收結果。qa 在報告逐項寫「成功」或「失敗」：
+
+1. 真的 `claude` 在暫時的 `HOME` 起動，並載入專案與 `--settings` 的 hook。
+2. `gh` 用 `GH_CONFIG_DIR` 登入。
+3. `nftest-qa` 顯示起動與停止。
+
+任何 1 項失敗時，停用 qa-p，交 triage。
 
 觀察期：前 5 次由互動的 qa 對同 1 個任務也做 1 次，比對 2 份結果。pm 把每次的結果、費用與 qa-p 漏掉的項目交給 lead。
 

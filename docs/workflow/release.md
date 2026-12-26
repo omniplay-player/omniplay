@@ -9,7 +9,8 @@
 |---|---|
 | pm | 寫 `docs/changelog.md` 的 `## vX.Y.Z` 段落、依 qa 結果判定 Done 或 Redo |
 | platform-merge | 執行 `tools/release.py publish` 與 `attach` |
-| qa | 用 Release 的檔案實測，報告寫明版本 |
+| qa-p | 用 Release 的 Arch 版實測，報告寫明版本。pm 起動（決定 260，`docs/process/autoflow.md` 第 4.6 節） |
+| qa | 檢查 Release 的 Ubuntu 版，報告寫明版本 |
 
 ## 持續出版
 
@@ -29,16 +30,16 @@
 
 ### 出版驗收
 
-出版完成後，qa 用 Release 的檔案做下面的檢查（lead 決定 207、211）。結果寫在 `docs/qa/` 的報告，報告寫明版本。
+出版完成後，qa-p 與 qa 用 Release 的檔案做下面的檢查（lead 決定 207、211、260）。Arch 版由 qa-p 做，Ubuntu 版由 qa 做。結果寫在 `docs/qa/` 的報告，報告寫明版本。
 
-Arch 版（本機是 CachyOS，實播）：
+Arch 版（qa-p，本機是 CachyOS，實播。`tools/qa_run.py` 執行第 2～3 點）：
 
 1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-arch.tar.gz`，解開到暫時的目錄。
 2. 用暫時的 HOME 執行解開的 `install.sh`。
-3. 用安裝的 `omniplay` 播 1 部 YouTube 影片 15 秒。指令加 `tools/headless.sh` 字首。
+3. 用安裝的 `omniplay` 播 1 部 YouTube 影片 20 秒，不登入。指令加 `tools/headless.sh` 字首。
 4. 播放要有畫面與聲音，結束碼是 0。
 
-Ubuntu 版（容器檢查，不實播）：
+Ubuntu 版（qa，容器檢查，不實播）：
 
 1. 從 Release 下載 `omniplay-vX.Y.Z-x86_64-ubuntu.tar.gz`，解開到暫時的目錄。
 2. 在 podman 的 Ubuntu 容器內安裝 libav 與 WebKitGTK 4.1 的套件，檢查 3 項。
@@ -46,7 +47,7 @@ Ubuntu 版（容器檢查，不實播）：
 4. `omniplay --version` 印出版號。
 5. `omniplay-ytbg` 存在。
 
-失敗時，qa 通知 lead 與 pm。pm 把修正排在本機佇列最前面。
+失敗時，qa 通知 lead 與 pm。qa-p 的結果由工具通知 pm，FAIL 時 pm 通知 lead。pm 把修正排在本機佇列最前面。
 
 ### Release 的 5 個檔
 

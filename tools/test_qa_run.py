@@ -42,7 +42,7 @@ with open(ledger, "a") as f:
 sys.exit(r.returncode)
 '''
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
 mode = (d / "mode").read_text()
@@ -53,6 +53,9 @@ if mode == "wait":
         time.sleep(0.05)
 if mode == "sleep":
     time.sleep(60)
+if mode == "headless":
+    (d / "claude-names").write_text(" ".join(os.environ))
+    subprocess.run(["tools/headless.sh", "./target/release/omniplay", "--version"], check=True, stdout=sys.stderr)
 work = Path(sys.argv[sys.argv.index("--add-dir") + 1])
 if (d / "report").exists():
     (work / "report.md").write_text((d / "report").read_text())
@@ -82,10 +85,17 @@ with open(Path(os.environ["FAKE_DIR"]) / "herdr", "a") as f:
 '''
 FAKE_HEADLESS = """#!/bin/sh
 echo "display $* $NF_HEADLESS $HOME ${ANTHROPIC_API_KEY:-nokey}" >> "$FAKE_DIR/order"
-[ ! -e "$FAKE_DIR/no-display" ] || [ "$1" = --stop ]
+[ "$1" != --stop ] || exit 0
+[ ! -e "$FAKE_DIR/no-display" ] || exit 1
+exec "$@"
 """
 FAKE_PLAYER = """#!/bin/sh
 echo "$HOME" > "$FAKE_DIR/player-home"
+if [ "$1" = yt-play ]; then
+    echo "$0 $* $HOME $XDG_CONFIG_HOME $NF_HEADLESS $NF_HEADLESS_TIMEOUT ${ANTHROPIC_API_KEY:-nokey}" > "$FAKE_DIR/played"
+    echo "shown=480"
+    exit "$(cat "$FAKE_DIR/play-exit")"
+fi
 echo "omniplay 1.2.3 (abc1234)"
 """
 
@@ -117,7 +127,7 @@ class QaRun(unittest.TestCase):
         self.git("config", "user.email", "t@example.com")
         self.git("add", "tools")
         self.git("commit", "-qm", "base")
-        self.put(mode="PASS", title="[TD-X] x", comments="[]", report="# TD-X 驗收\n\n**qa-p：** PASS\n", status=self.status("199.49"), **{"status-exit": "0"})
+        self.put(mode="PASS", title="[TD-X] x", comments="[]", report="# TD-X 驗收\n\n**qa-p：** PASS\n", status=self.status("199.49"), **{"status-exit": "0", "play-exit": "0"})
         self.runs = self.home / ".cache/omniplay/qa-runs"
         drop = ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY", "GH_CONFIG_DIR", "NF_HEADLESS")
         env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith(("GIT_", "QA_", "REVIEW_", "XDG_"))}
@@ -297,6 +307,31 @@ class QaRun(unittest.TestCase):
         self.result()
         self.assertEqual(self.order(), [f"display true nftest-qa {self.home} nokey", "claude", f"display --stop nftest-qa {self.home} nokey"])
 
+    def test_real_headless_script_drops_the_key(self):
+        """The real script with fake pgrep, pkill, pactl and KWin (dbus-run-session). The player and KWin write the names
+        of their variables. The display is found the first time and gone the second time, so claude's command starts it."""
+        shutil.copy(TOOLS / "headless.sh", self.tree / "tools")
+        names = "#!/usr/bin/env python3\nimport os, socket\nopen(os.environ['FAKE_DIR'] + '/%s', 'w').write(' '.join(os.environ))\n"
+        for name, text in (("pgrep", '#!/bin/sh\n[ ! -e "$FAKE_DIR/claude.json" ]\n'), ("pkill", "#!/bin/sh\n"), ("pactl", "#!/bin/sh\necho 1 nfnull x\n"),
+                           ("dbus-run-session", names % "kwin-names" + "s = socket.socket(socket.AF_UNIX)\ns.bind('nftest-qa')\n")):
+            f = self.fake / "bin" / name
+            f.write_text(text, encoding="utf-8")
+            f.chmod(0o755)
+        run = self.d / "r"
+        run.mkdir()
+        # A socket path has at most 107 bytes: bind with a relative one.
+        kwin = self.fake / "bin/dbus-run-session"
+        kwin.write_text(kwin.read_text(encoding="utf-8").replace("s = socket", "os.chdir(os.environ['XDG_RUNTIME_DIR'])\ns = socket"), encoding="utf-8")
+        (self.tree / "target/release/omniplay").write_text(names % "player-names" + "print('omniplay 1.2.3 (abc1234)')\n", encoding="utf-8")
+        res, _ = self.result("headless", XDG_RUNTIME_DIR=str(run), CLAUDE_CODE_OAUTH_TOKEN="fake")
+        self.assertEqual(res, "NO_VERDICT")
+        self.assertIn("ANTHROPIC_API_KEY", (self.fake / "claude-names").read_text(encoding="utf-8").split())
+        for f in ("kwin-names", "player-names"):
+            found = (self.fake / f).read_text(encoding="utf-8").split()
+            self.assertIn("FAKE_DIR", found)
+            self.assertFalse({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & set(found), f)
+        self.assertIn("WAYLAND_DISPLAY", found)  # the player ran in the script
+
     def test_no_display_is_error(self):
         self.put(**{"no-display": ""})
         res, _ = self.result()
@@ -397,11 +432,20 @@ class QaRun(unittest.TestCase):
         self.assertEqual(self.tool("commit", "../x").returncode, 1)
 
     def test_release_blocks_the_commit(self):
-        (self.d / "release.py").write_text("import time; time.sleep(60)", encoding="utf-8")
-        p = subprocess.Popen([sys.executable, "-I", str(self.d / "release.py"), "publish", "1.0.0"])
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        self.not_committed("出版期間")
+        def release(tree):
+            (tree / "tools/release.py").write_text("import time; time.sleep(60)", encoding="utf-8")
+            p = subprocess.Popen([sys.executable, "-I", "tools/release.py", "publish", "1.0.0"], cwd=tree)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            return p
+
+        ours = release(self.tree)
+        run = self.not_committed("出版期間")
+        ours.kill()
+        ours.wait()
+        (self.d / "other/tools").mkdir(parents=True)
+        release(self.d / "other")  # another repo does not count
+        self.assertEqual(self.tool("commit", run).returncode, 0)
 
     def test_private_text_blocks_the_commit(self):
         for text in ("見 /home/x/a", "見 /tmp/claude-1/a", f"見 {self.home}/a", KEY):
@@ -443,8 +487,9 @@ class QaRun(unittest.TestCase):
             (d / n).write_text(n, encoding="utf-8")
         text = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(d.iterdir()))
         (d / "SHA256SUMS").write_text(sums(text), encoding="utf-8")
-        self.put(title="[OTHER] x")
-        self.start("v1.2.3", 77, "--release", d)
+        self.put(title="[v1.2.3] 出版驗收")
+        (self.tree / "target/release/omniplay").unlink()  # not needed
+        self.start("v1.2.3", 77, "--release", d, ANTHROPIC_API_KEY=KEY)
         self.finish()
         return (self.run_dir / "work/release/checks.txt").read_text(encoding="utf-8")
 
@@ -456,14 +501,32 @@ class QaRun(unittest.TestCase):
             self.assertIn(line, text)
         self.assertEqual((self.fake / "player-home").read_text(encoding="utf-8").strip(), f"{self.run_dir}/work/release/home")
         self.assertFalse((self.home / ".local/bin").exists())
+        release = f"{self.run_dir}/work/release"
+        self.assertIn("PASS Arch 版 yt-play aqz-KE-bpKQ 20（未登入），結束碼 0\n", text)
+        self.assertEqual((self.fake / "played").read_text(encoding="utf-8").strip(),
+                         f"{release}/home/.local/bin/omniplay yt-play aqz-KE-bpKQ 20 {release}/home {release}/home/.config nftest-qa 120 nokey")
+        self.assertEqual(Path(release, "yt-play.log").read_text(encoding="utf-8"), "shown=480\n")
+        self.assertEqual([" ".join(l.split()[:2]) for l in self.order()],
+                         ["display true", f"display {release}/home/.local/bin/omniplay", "claude", "display --stop"])
+        self.assertIn(f"{release}/yt-play.log", self.claude()["argv"][1])
         self.assertIn("未執行（要 root）", self.claude()["argv"][1])
         self.assertTrue((self.tree / "docs/qa/v1.2.3.md").exists())
+
+    def test_release_that_does_not_play(self):
+        self.put(**{"play-exit": "1"})
+        self.assertIn("FAIL Arch 版 yt-play aqz-KE-bpKQ 20（未登入），結束碼 1\n", self.release())
+
+    def test_release_needs_its_own_issue(self):
+        (self.d / "SHA256SUMS").write_text("", encoding="utf-8")
+        self.assertIn("不是 v1.2.3 的 issue", self.start("v1.2.3", 77, "--release", self.d, code=1).stderr)
 
     def test_release_with_a_wrong_sum_is_not_installed(self):
         text = self.release(sums=lambda s: re.sub(r"^[0-9a-f]{64}(?=  omniplay-v1\.2\.3-x86_64-arch)", "0" * 64, s, flags=re.M))
         self.assertIn("FAIL sha256 omniplay-v1.2.3-x86_64-arch.tar.gz", text)
         self.assertIn("FAIL Arch 版沒有安裝", text)
+        self.assertIn("FAIL Arch 版沒有播放", text)
         self.assertFalse((self.run_dir / "work/release/arch").exists())
+        self.assertFalse((self.fake / "played").exists())
 
     def test_release_with_a_failed_install(self):
         text = self.release(install="echo \"$HOME: broken\" >&2; exit 3\n")

@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python -I lea
 import review_guard
 
 PLAYER = "./target/release/omniplay"
-DISPLAY = "nftest-qa"  # started by qa_run.py: a KWin started by claude would keep the API key in its environment
+DISPLAY = "nftest-qa"  # started by qa_run.py with the real HOME, stopped at the end
 XDG = {"XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share", "XDG_CACHE_HOME": ".cache", "XDG_STATE_HOME": ".local/state"}
 SHARED = ("git log", "gh issue view", "gh pr view")  # checked by review_guard.py
 PREFIXES = ("tools/headless.sh", "sha256sum", "ldd", "python3 tools/issue.py comment", *SHARED)

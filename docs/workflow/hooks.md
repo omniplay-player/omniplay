@@ -89,7 +89,7 @@ Windows 上 `display_guard.py` 的差別：
 - 檢查失敗時拒絕。拒絕的原因不寫路徑。
 - 允許清單加新的 Bash 指令時，`qa_run.py` 的 `ALLOWED` 與 `qa_guard.py` 的 `PREFIXES` 要一起改。
 
-無頭顯示 `nftest-qa` 由 `qa_run.py` 起動與停止。KWin 會保留起動時的環境，由 qa-p 起動時會帶著 API key。
+無頭顯示 `nftest-qa` 由 `qa_run.py` 起動與停止。KWin 會保留起動時的環境，別的 agent 也會用到它。`tools/headless.sh` 會先清掉 `ANTHROPIC_API_KEY` 與 `CLAUDE_CODE_OAUTH_TOKEN`，所以 KWin 與 omniplay 都不帶 key。
 
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 

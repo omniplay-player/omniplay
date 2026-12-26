@@ -415,7 +415,7 @@ pub fn run(args: &[String]) -> Result<()> {
         st.stage_over(via, error.as_deref());
         *le.lock().unwrap_or_else(|e| e.into_inner()) = error.map(|e| stage_error(is_ad, e));
     });
-    let next = stages.clone();
+    let (next, le) = (stages.clone(), last_error.clone());
     let retry = Retry {
         id: 0,
         // No retry: a failed play shows its message and the window closes.
@@ -423,7 +423,8 @@ pub fn run(args: &[String]) -> Result<()> {
         finish,
         set_stopper: Box::new(|_| {}),
         interrupted: || false,
-        failed: Box::new(|_| {}),
+        // The next stage did not start, as at a mid-roll break that stops the play: exit code 1.
+        failed: Box::new(move |m| *le.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.to_string())),
         next_stage: Some(Arc::new(move |_| next.start_next())),
     };
     let res = ui::run_retry(first, Instant::now(), retry);
@@ -611,9 +612,16 @@ mod tests {
     impl Breaks for GateBreaks {
         fn due(&self, paused: bool) -> Option<Midroll> {
             let (pos_ms, resume_us) = self.gate.reached(paused)?;
+            if self.gate.stops_at(pos_ms) {
+                let ready = self.ready.lock().unwrap().take()?;
+                return Some(Midroll { pos_ms, resume_us, stages: Vec::new(), ..ready });
+            }
             Some(Midroll { pos_ms, resume_us, ..self.ready.lock().unwrap().take()? })
         }
         fn resume(&self, pos_ms: i64, resume_us: i64) -> std::result::Result<Source, youtube_play::Error> {
+            if self.gate.stops_at(pos_ms) {
+                return Err(youtube_play::Error::Midroll);
+            }
             self.gate.played(pos_ms);
             Ok(self.source(|t| self.gate.wrap_from(t, Some(resume_us))))
         }
@@ -703,6 +711,43 @@ mod tests {
         assert!(c.next_queued().is_err(), "nothing after the video");
         assert_eq!(*asked.lock().unwrap(), [30_000]);
         tracks.iter().for_each(|t| t.close());
+    }
+
+    /// Decision 242: the engine has the fragments up to 40 s when a break at 30 s is added whose answer
+    /// is a stop. The stage of the video ends at 30 s, no stage follows, and the message is `MIDROLL_MSG`.
+    #[test]
+    fn an_added_break_that_stops_ends_the_play_at_its_position() {
+        let (c, client) = ctx(None);
+        let gate = Arc::new(MidrollGate::new(&[], Box::new(|_, _| BreakVerdict::Stop)));
+        gate.set_receiver(Box::new(|_, _| true));
+        let tracks = [(); 2].map(|_| Track { url: omniplay::nfsource::register_provider(Arc::new(TwoS::default())), sidx: None });
+        let breaks = Arc::new(GateBreaks { gate: gate.clone(), tracks, ready: Mutex::new(Some(midroll(&client))) });
+        let video = breaks.source(|t| gate.wrap(t));
+        let c = Arc::new(StageCtx { midrolls: Some(breaks), ..Arc::into_inner(c).unwrap() });
+        c.enqueue(Vec::new(), None, Stage::Video(video));
+        let Ok(Stage::Video(src)) = c.next_queued() else { panic!("the video is first") };
+        let over: Arc<AtomicBool> = Arc::default();
+        let report = PlayReport::new(c.video_link(over.clone()), Title::default());
+        let (tracks, clock) = start_tracks(&src);
+        let to = |s: f64| {
+            clock.store((s * 1e6) as i64, Ordering::SeqCst);
+            report.tick(omniplay::playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
+            over.load(Ordering::SeqCst)
+        };
+        assert!(!to(28.0));
+        assert!((0..20).all(|n| tracks.iter().all(|t| t.segment(n).unwrap().is_some())));
+        gate.add(&[AdBreak { index: 1, pos_ms: 30_000, token: "T".into() }]);
+        let t0 = Instant::now();
+        while !gate.stops_at(30_000) {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the break is not asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!to(29.958), "one frame before the break");
+        assert!(to(30.0));
+        tracks.iter().for_each(|t| t.close());
+        c.stage_over("stage", None);
+        assert_eq!(c.start_next().err().as_deref(), Some(omniplay::youtube_ads::MIDROLL_MSG));
+        assert!(c.next_queued().is_err() && c.runs.lock().unwrap().is_empty(), "no ad, no video");
     }
 
     /// REQ-YT-084: an ad of a break that fails ends the whole play, the video does not go on.

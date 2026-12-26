@@ -748,6 +748,13 @@ impl Player {
         self.view.error().or_else(|| self.view.net_error()).map(|m| ad_error_text(&m))
     }
 
+    /// The user skipped this ad while it was paused: the video starts paused
+    /// (`docs/design/Y-ADS-PLAY.md`). An ad that ended was not paused. The player pauses the video
+    /// itself at a mid-roll break: that does not count.
+    pub(crate) fn skipped_paused(&self) -> bool {
+        self.ad_stage.is_some() && self.stage_done && self.view.is_paused()
+    }
+
     /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
     pub fn end_ad_stage(&mut self, via: &str) {
         if self.ad_stage.is_some() && !self.stage_done {
@@ -2456,6 +2463,10 @@ struct Retrying {
     /// The start that runs is the reopen: the subtitle choice to carry (audio: the same track
     /// index, set in the start work).
     reopen_start: Option<crate::player_next::NextTracks>,
+    /// The next stage starts paused (`Player::skipped_paused`).
+    start_paused: bool,
+    /// `Config::exit_on_error` of the first player, for a start that failed (`Stage::Failed`).
+    error_exit: ErrorExit,
 }
 
 /// Open the playback window of `first` (its start began at `since`) and run until it closes.
@@ -2488,6 +2499,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             eprintln!("[ui] GPU: {} ({:?}, {:?})", ai.name, ai.device_type, ai.backend);
             subs_render::install_fonts(&cc.egui_ctx);
             let (intro, recap) = (first.cfg.intro, first.cfg.recap);
+            let error_exit = ErrorExit::new(first.cfg.exit_on_error);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.set_skips(intro, recap);
             p.set_speeds(first.speeds);
@@ -2512,6 +2524,8 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
                 ctx: cc.egui_ctx.clone(),
                 reopened: false,
                 reopen_start: None,
+                start_paused: false,
+                error_exit,
             }))
         }),
     );
@@ -2549,6 +2563,7 @@ impl Retrying {
         let Some(next) = self.r.next_stage.clone() else { return };
         let Stage::Playing(mut p, engine) = std::mem::replace(&mut self.stage, Stage::Done) else { return };
         let script = p.take_script();
+        self.start_paused = p.skipped_paused();
         drop(p);
         (self.r.set_stopper)(None);
         self.join_pending();
@@ -2676,6 +2691,9 @@ impl Retrying {
                     p.set_stage_over(o);
                 }
                 p.report = st.report;
+                if std::mem::take(&mut self.start_paused) {
+                    p.view.pause(true);
+                }
                 self.stage = Stage::Playing(Box::new(p), st.engine);
             }
             (Ok(st), None) => {
@@ -2692,7 +2710,8 @@ impl Retrying {
     }
 
     /// The loading screen (REQ-UX-070) or the start error. `Esc` or `Q` (also from the test
-    /// script) or Ctrl-C cancels the start and closes the window. Repaints at the next script
+    /// script) or Ctrl-C cancels the start and closes the window. The start error closes it after
+    /// `ERROR_EXIT_AFTER` with `Config::exit_on_error`, as an error of the engine does. Repaints at the next script
     /// action and every `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
     fn wait_screen(&mut self, ui: &mut egui::Ui, now: Instant) {
         let (msg, script) = match &mut self.stage {
@@ -2721,8 +2740,9 @@ impl Retrying {
             }
         }
         let esc = self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Q));
-        if esc || (self.r.interrupted)() {
-            let via = if esc { "Esc" } else { "Ctrl-C" };
+        let error = matches!(self.stage, Stage::Failed(..)) && self.error_exit.poll(now) == ErrorExitStep::Close;
+        if esc || error || (self.r.interrupted)() {
+            let via = if esc { "Esc" } else if error { "error (exit_on_error)" } else { "Ctrl-C" };
             self.cancel_start(via);
             self.stage = Stage::Done;
             eprintln!("[play] quit via={via}");
@@ -3679,6 +3699,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// `docs/design/Y-ADS-PLAY.md` section 4, point 5: a skip while the ad is paused starts the video
+    /// paused, a skip while it plays does not. The pause of the player at a mid-roll break is not the user's.
+    #[test]
+    fn a_skip_keeps_the_pause() {
+        for paused in [true, false] {
+            let (mut w, _, _) = ad_past_its_skip_time();
+            if paused {
+                w.key(Key::K);
+            }
+            assert!(!w.p.skipped_paused(), "the ad is not over");
+            w.key(Key::Enter);
+            assert_eq!((w.state, w.p.skipped_paused()), (PlayerState::NextStage, paused));
+        }
+        let mut w = Win::new(true);
+        w.p.set_stage_over(Arc::new(AtomicBool::new(true)));
+        w.frame(Vec::new());
+        assert!(w.state == PlayerState::NextStage && w.p.view.is_paused() && !w.p.skipped_paused());
+    }
+
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,
     /// fullscreen and `Q` work.
     #[test]
@@ -4334,6 +4373,38 @@ pub(crate) mod tests {
             assert_eq!(c.map.len(), SUB_CACHE_MAX);
             assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
             assert!(c.contains(i), "the new track stays");
+        }
+    }
+
+    /// A stage that cannot start (`yt-play` at a mid-roll break that stops the play): the message, then
+    /// the window closes by itself after `ERROR_EXIT_AFTER`. Without `exit_on_error` (`play`) it stays.
+    #[test]
+    fn a_failed_start_closes_the_window_only_with_exit_on_error() {
+        for on in [true, false] {
+            let ctx = egui::Context::default();
+            let told: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let t2 = told.clone();
+            let r = Retry {
+                id: 0,
+                restart: Arc::new(|_| Err("test".into())),
+                finish: Arc::new(|_, _| {}),
+                set_stopper: Box::new(|_| {}),
+                interrupted: || false,
+                failed: Box::new(move |m| t2.lock().unwrap().push(m.into())),
+                next_stage: None,
+            };
+            let mut app = Retrying { stage: Stage::Done, r, attempt: 1, pending: Vec::new(), x11: false, ctx: ctx.clone(), reopened: false, reopen_start: None, start_paused: false, error_exit: ErrorExit::new(on) };
+            let t = Instant::now();
+            app.fail("stop".into(), ScriptState { t0: t, items: Default::default() });
+            assert_eq!(*told.lock().unwrap(), ["stop"], "the exit status of the command");
+            let mut closes = |after: Duration| {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.wait_screen(ui, t + after));
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close)
+            };
+            assert!(!closes(Duration::ZERO) && !closes(ERROR_EXIT_AFTER - Duration::from_millis(1)), "the message shows");
+            assert_eq!(closes(ERROR_EXIT_AFTER), on);
+            assert_eq!(matches!(app.stage, Stage::Done), on);
         }
     }
 

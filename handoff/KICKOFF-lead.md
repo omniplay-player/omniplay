@@ -4218,3 +4218,13 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 4. 測試：用測試用的 immediate viewport renderer，不執行 closure，觸發 egui 本身的 panic，不用自己造的 panic。egui 升級後訊息改了，測試會失敗，這是預期的。
 5. stderr 的預設 panic 訊息：可以接受。不改全域的 panic hook，因為其他執行緒的 panic 也經過它。log 接著有 `[ui] player window open failed`。
 6. 不改用 deferred viewport：這只為了很少發生的情況，改動太大（決定 247 第 1 點）。
+
+**決定 250：Apple TV（tv.apple.com）加入 omniplay（2026-12-26，使用者要求）**
+
+1. 使用者要求：「https://tv.apple.com/ 開始實作 apple tv」，和 Netflix、Disney+、YouTube 並列。使用者有 Apple TV+ 的訂閱。
+2. 順序：APPLETV-OBS1（qa，未登入）→ TD-LEASE-APPLETV（#1006，`nflease.py` 加 `appletv`）→ 使用者在 9339 的測試設定檔自己登入 → APPLETV-OBS2（qa，已登入，要租約）→ R-APPLETV（可行性研究）→ 需求與實作。
+3. 硬界線照舊：Linux 的 Chrome 的實際身分、未修改的 CDM、加密影片只走 `DecryptAndDecodeFrame`。服務拒絕 Linux 的 Chrome 時判定不可行，交給使用者。
+4. 租約：`appletv` 的 `ok` 是 `[appletv] license <N> bytes`，`quota` 是 `[appletv] quota:`（#1006 的 lead 留言）。OBS2 在瀏覽器播，只用 `grant` 與 `return`。
+5. 第 1 個播放任務一定要同時改 `tools/hooks/display_guard.py`（加 `appletv` 與網域）。現在的 hook 把 `https://tv.apple.com` 判成不需要租約。
+6. 唯讀 agent 的初步觀察：未登入能播加密的預告片，用 `com.widevine.alpha`，robustness 是空的（L3），HLS（hls.js）。
+7. 計畫全文：`wt/lead-build/appletv-plan.md`。

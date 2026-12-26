@@ -117,6 +117,39 @@ impl YtCard {
     }
 }
 
+/// The text under the title of a members-only card (REQ-YT-193 (a)).
+pub const MEMBERS_LABEL: &str = "會員專屬";
+
+/// The colour of the title of `c`, and the one of its other lines, which is `meta` on a card for
+/// everyone.
+pub(crate) fn card_colors(c: &YtCard, meta: Color32) -> (Color32, Color32) {
+    if c.members_only { (st::MEMBERS_TITLE, st::MEMBERS_META) } else { (Color32::WHITE, meta) }
+}
+
+/// The shade over the picture of a members-only card.
+pub(crate) fn shade(p: &egui::Painter, c: &YtCard, r: Rect, radius: f32) {
+    if c.members_only {
+        p.rect_filled(r, radius, st::MEMBERS_SHADE);
+    }
+}
+
+/// The last line of a card in `color`: its views and age, after 會員專屬 on a members-only card.
+pub(crate) fn stats_line(p: &egui::Painter, pos: Pos2, c: &YtCard, font: FontId, color: Color32, width: f32) {
+    let mut job = egui::text::LayoutJob::default();
+    if c.members_only {
+        job.append(MEMBERS_LABEL, 0.0, egui::TextFormat::simple(font.clone(), st::MEMBERS_LABEL));
+    }
+    if let Some(t) = stats_text(c) {
+        let t = if c.members_only { format!(" · {t}") } else { t };
+        job.append(&t, 0.0, egui::TextFormat::simple(font, color));
+    }
+    if job.is_empty() {
+        return;
+    }
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.galley(pos, p.layout_job(job), color);
+}
+
 /// The cards of `all` that are shown (REQ-YT-192).
 pub fn shown_cards(all: &[YtCard], mode: MembersOnly) -> Vec<YtCard> {
     all.iter().filter(|c| mode == MembersOnly::Dim || !c.members_only).cloned().collect()
@@ -1033,13 +1066,13 @@ pub mod home {
     }
 
     /// The title at `pos`, at most `TITLE_ROWS` rows. Returns its height.
-    pub fn title(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, width: f32) -> f32 {
-        let format = egui::TextFormat { line_height: Some(TITLE_LINE_H), ..egui::TextFormat::simple(bold(ui.ctx(), FONT_TITLE), Color32::WHITE) };
+    pub fn title(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, color: Color32, width: f32) -> f32 {
+        let format = egui::TextFormat { line_height: Some(TITLE_LINE_H), ..egui::TextFormat::simple(bold(ui.ctx(), FONT_TITLE), color) };
         let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
         job.wrap = egui::text::TextWrapping { max_width: width, max_rows: TITLE_ROWS, break_anywhere: false, overflow_character: Some('…') };
         let g = p.layout_job(job);
         let h = g.size().y;
-        p.galley(pos, g, Color32::WHITE);
+        p.galley(pos, g, color);
         h
     }
 
@@ -1104,6 +1137,8 @@ pub struct Yt {
     positions: Positions,
     /// How the members-only videos are shown (REQ-YT-191).
     members_only: MembersOnly,
+    /// A members-only card was picked: the window has to say so (`take_blocked`).
+    blocked: bool,
     /// Its watch page while it is not shown (a card was played, or the user left the page): it says
     /// which video is next. It asks for no comments.
     kept: Option<Watch>,
@@ -1140,7 +1175,7 @@ impl Yt {
         let _ = yc::t_s();
         source.start_prewarm();
         let members_only = source.members_only();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1160,6 +1195,18 @@ impl Yt {
         self.members_only = mode;
         self.secs.values_mut().chain(self.layers.iter_mut().flat_map(|l| l.parked.values_mut())).for_each(|s| s.show_members(mode));
         self.watch.iter_mut().chain(&mut self.kept).chain(self.layers.iter_mut().filter_map(|l| l.watch.as_mut())).for_each(|w| w.set_members_only(mode));
+    }
+
+    /// The members-only video `id` was picked: it is not opened and nothing is asked for
+    /// (REQ-YT-193 (b)).
+    fn block(&mut self, id: &str) {
+        self.log(format!("[youtube] members-only blocked id={id}"));
+        self.blocked = true;
+    }
+
+    /// A members-only card was picked, once: the window shows `youtube_play::MEMBERS_ONLY_MSG`.
+    pub fn take_blocked(&mut self) -> bool {
+        std::mem::take(&mut self.blocked)
     }
 
     /// The tab was opened: the page shown last stays; the first time it is 首頁.
@@ -1786,6 +1833,10 @@ impl Yt {
                 self.close_watch();
                 KeyOut::None
             }
+            watch::Out::Open(c) if c.members_only => {
+                self.block(&c.video_id);
+                KeyOut::None
+            }
             watch::Out::Open(c) => {
                 self.open_watch(c, None);
                 KeyOut::None
@@ -2116,6 +2167,9 @@ impl Yt {
             return;
         }
         let Some(mut card) = s.cards.get(i).cloned() else { return };
+        if card.members_only {
+            return self.block(&card.video_id);
+        }
         // The cards of a channel page have no channel name: it is the one of the page.
         if let Some(c) = self.channel().filter(|_| matches!(cur, Sec::Channel(_))) {
             (card.channel, card.channel_id) = (c.name().to_string(), Some(c.id.clone()));
@@ -3061,6 +3115,7 @@ impl Yt {
                 let name_font = if on_home { home::FONT_META } else { st::FONT_META };
                 if search {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(st::SEARCH_THUMB_W, (st::SEARCH_THUMB_W * 9.0 / 16.0).round()));
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new((main.width() - 2.0 * st::PAD).max(0.0), thumb.height()));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3068,16 +3123,20 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
                     let mut ty = y + 2.0;
-                    ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
+                    ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, title, tw, 2) + 4.0;
+                    if c.members_only {
+                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), MEMBERS_LABEL, st::FONT_META, st::MEMBERS_LABEL, tw, 1) + 2.0;
+                    }
                     let meta = [Some(c.channel.clone()).filter(|c| !c.is_empty()), stats_text(c)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                     if !meta.is_empty() {
                         name = Some((Pos2::new(tx, ty), tw));
-                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), &meta, st::FONT_META, st::TEXT_DIM, tw, 1) + 6.0;
+                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), &meta, st::FONT_META, dim, tw, 1) + 6.0;
                     }
                     if let Some(sum) = &c.summary {
-                        paint_text(ui, &bp, Pos2::new(tx, ty), sum, st::FONT_META, st::TEXT_DIM, tw, 2);
+                        paint_text(ui, &bp, Pos2::new(tx, ty), sum, st::FONT_META, dim, tw, 2);
                     }
                 } else if lists {
                     let l = &s.lists[i];
@@ -3090,6 +3149,7 @@ impl Yt {
                     paint_text(ui, &bp, Pos2::new(x, y + mt.thumb_h + st::TEXT_TOP), &l.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                 } else if on_home {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::NAV_TEXT);
                     thumb = Rect::from_min_size(Pos2::new(x, y), hm.thumb);
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(hm.card_w, row_h - gap));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3097,28 +3157,30 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let mut tx = thumb.right() + hm.text_gap;
                     if let Some(url) = &c.avatar {
-                        home::avatar(&bp, Pos2::new(tx, y + home::TEXT_TOP), tex(ctx, &format!("avatar {url}"), url));
+                        let at = Pos2::new(tx, y + home::TEXT_TOP);
+                        home::avatar(&bp, at, tex(ctx, &format!("avatar {url}"), url));
+                        shade(&bp, c, Rect::from_min_size(at, Vec2::splat(home::AVATAR)), home::AVATAR / 2.0);
                         tx += home::AVATAR + home::AVATAR_GAP;
                     }
                     let tw = (hit.right() - tx).max(40.0);
                     let mut ty = y + home::TEXT_TOP;
-                    ty += home::title(ui, &bp, Pos2::new(tx, ty), &c.title, tw) + home::TITLE_GAP;
+                    ty += home::title(ui, &bp, Pos2::new(tx, ty), &c.title, title, tw) + home::TITLE_GAP;
                     // The text in the middle of its line.
                     let font = FontId::proportional(home::FONT_META);
                     let lead = (home::META_LINE_H - ui.fonts_mut(|f| f.row_height(&font))) / 2.0;
                     if !c.channel.is_empty() {
                         let at = Pos2::new(tx, ty + lead);
                         name = Some((at, tw));
-                        paint_text(ui, &bp, at, &c.channel, home::FONT_META, st::NAV_TEXT, tw, 1);
+                        paint_text(ui, &bp, at, &c.channel, home::FONT_META, dim, tw, 1);
                         ty += home::META_LINE_H;
                     }
-                    if let Some(t) = stats_text(c) {
-                        paint_text(ui, &bp, Pos2::new(tx, ty + lead), &t, home::FONT_META, st::NAV_TEXT, tw, 1);
-                    }
+                    stats_line(&bp, Pos2::new(tx, ty + lead), c, font, dim, tw);
                 } else {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h + st::TEXT_H - 8.0));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3126,17 +3188,16 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let mut ty = y + mt.thumb_h + st::TEXT_TOP;
-                    let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
+                    let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, title, mt.card_w, 2);
                     ty += h.max(st::TITLE_LINE_H) + 3.0;
                     if !c.channel.is_empty() {
                         name = Some((Pos2::new(x, ty), mt.card_w));
-                        paint_text(ui, &bp, Pos2::new(x, ty), &c.channel, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
+                        paint_text(ui, &bp, Pos2::new(x, ty), &c.channel, st::FONT_META, dim, mt.card_w, 1);
                         ty += st::META_LINE_H;
                     }
-                    if let Some(t) = stats_text(c) {
-                        paint_text(ui, &bp, Pos2::new(x, ty), &t, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
-                    }
+                    stats_line(&bp, Pos2::new(x, ty), c, FontId::proportional(st::FONT_META), dim, mt.card_w);
                 }
                 self.thumbs.push((i, thumb));
                 let vis = hit.intersect(body);
@@ -5646,6 +5707,45 @@ mod tests {
         assert_eq!(related(&y), ["a", "b"]);
         y.set_members_only(MembersOnly::Dim);
         assert_eq!(related(&y), ["a", "m1", "b"]);
+    }
+
+    /// REQ-YT-193 (b), (d): a click (`activate`) or `Enter` on a members-only card asks for nothing
+    /// and opens nothing. The card for everyone next to it plays.
+    #[test]
+    fn a_members_only_card_is_blocked() {
+        let blocked = |y: &mut Yt, id: &str| {
+            let line = format!("[youtube] members-only blocked id={id}");
+            y.take_blocked() && !y.take_blocked() && std::mem::take(&mut y.logs).iter().filter(|l| **l == line).count() == 1
+        };
+        for sec in [Sec::Home, Sec::Subs, Sec::Playlist("PLx".into())] {
+            let (mut y, src) = Members::open(MembersOnly::Dim, vec!["m1", "a"], None, sec);
+            y.activate(0);
+            assert!(blocked(&mut y, "m1"));
+            y.zone = Zone::Grid;
+            y.key(Key::Enter);
+            assert!(blocked(&mut y, "m1"));
+            assert!(!y.wants_play() && y.watch.is_none() && y.kept.is_none() && y.opened.is_none());
+            assert_eq!(*src.asked.lock().unwrap(), ["page"]);
+            y.activate(1);
+            assert!(!y.take_blocked() && y.wants_play());
+        }
+    }
+
+    /// REQ-YT-193 (b) in the recommended videos: the watch page stays, and `Shift`+`N` goes on to
+    /// the first video for everyone.
+    #[test]
+    fn a_members_only_related_video_is_blocked_and_skipped() {
+        let (mut y, _) = Members::open(MembersOnly::Dim, vec!["a", "m1", "b"], None, Sec::Home);
+        y.open_page(0);
+        y.poll();
+        let out = y.watch.as_mut().unwrap().activate(watch::Item::Related(1));
+        y.apply_watch(out);
+        assert!(y.take_blocked() && !y.wants_play());
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+        let (mut y, _) = Members::open(MembersOnly::Dim, vec!["m1", "b"], None, Sec::Home);
+        y.open_page(1);
+        y.poll();
+        assert_eq!(y.watch.unwrap().step(true).map(|w| w.card.video_id).as_deref(), Some("b"));
     }
 
     /// REQ-YT-192 (3): a playlist with only members-only videos says so. With a next page that has

@@ -290,7 +290,7 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
         user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
-    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None, speeds: &omniplay::atempo::SPEEDS })
+    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None, ad_run: None, speeds: &omniplay::atempo::SPEEDS })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and
@@ -586,7 +586,7 @@ mod tests {
             let mut source = testcontent::sintel().source();
             source.audio[0].lang = "cmn-TW".into();
             let cfg = omniplay::trailer::config(Vec::new(), 0, true);
-            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source, quality: None };
+            let o = omniplay::browse::Opened { source, cfg, link: Link::fake(), audio_source, quality: None, ads: None };
             let mut lines = Vec::new();
             disney_parts(o, |l| lines.push(l));
             lines

@@ -9,7 +9,7 @@
 //! 4. `POST /youtubei/v1/player` with the helper's context and the PO token. `playabilityStatus`
 //!    other than `OK`: stop with the service's reason.
 //! 5. `adPlacements` with a real or unknown ad item: stop before any SABR request (REQ-YT-028, until Y-ADS-PLAY).
-//!    With `OMNIPLAY_YT_ADS=1` and pre-roll ads: the SABR stream of each ad comes from its
+//!    With pre-roll ads: the SABR stream of each ad comes from its
 //!    `playerVars`, without a request (decision 230). An ad without one stops.
 //!    When the media server asks for a new `player` response (`RELOAD_PLAYER_RESPONSE`), the
 //!    `Reload` of the playback repeats steps 4 to 6 with its token (decision 226).
@@ -440,17 +440,16 @@ pub struct PlayerInfo {
     pub ustreamer_config: Vec<u8>,
     /// `videoDetails.lengthSeconds`; 0 when the response has none.
     pub length_s: f64,
-    /// The pre-roll ads to play (Y-ADS-PLAY). Empty when the video has none, and always empty
-    /// unless `OMNIPLAY_YT_ADS=1` (until the control bar of the ads is merged).
+    /// The pre-roll ads to play (Y-ADS-PLAY). Empty when the video has none.
     pub ads: Vec<crate::youtube_ads::Ad>,
-    /// Where `ad_break` is asked for. Empty unless `OMNIPLAY_YT_ADS=1`.
+    /// Where `ad_break` is asked for.
     pub breaks: Breaks,
 }
 
-/// `OMNIPLAY_YT_ADS=1`: play the pre-roll ads (Y-ADS-PLAY 2a). Without it a video with a real ad
-/// stops as before (REQ-YT-028). The variable goes away with the control bar of the ads (2b).
+/// The pre-roll ads play (Y-ADS-PLAY 2b: the control bar of the ads is merged, so the variable
+/// is gone). `Config::ads` stays so that tests can run the path that stops at a real ad.
 pub fn ads_enabled() -> bool {
-    crate::userenv::flag(crate::userenv::YT_ADS)
+    true
 }
 
 /// Bytes of a base64 text, URL-safe or standard alphabet, with or without padding.
@@ -784,7 +783,7 @@ pub struct Config<'a> {
     pub cookies_file: PathBuf,
     pub cache_dir: PathBuf,
     pub max_height: Option<u32>,
-    /// Play the pre-roll ads (`OMNIPLAY_YT_ADS=1`, [`ads_enabled`]).
+    /// Play the pre-roll ads ([`ads_enabled`]: true in every command).
     pub ads: bool,
     pub log: fn(&str),
 }
@@ -812,6 +811,19 @@ struct AdBreaks {
     log: fn(&str),
 }
 
+/// `POST` that is tried again once when it fails (REQ-YT-028: an `ad_break` that was not answered
+/// is a stop, but a single failure may be a short break of the network). `None` after 2 failures
+/// (an empty answer is a stop). `on_fail` gets the error and the number of the try.
+fn post_twice(http: &dyn Http, url: &str, headers: &[(String, String)], body: &str, mut on_fail: impl FnMut(&Error, u32)) -> Option<String> {
+    for n in 1..=2 {
+        match http.request("POST", url, headers, Some(body)) {
+            Ok(r) => return Some(r),
+            Err(e) => on_fail(&e, n),
+        }
+    }
+    None
+}
+
 impl AdBreaks {
     /// One request for the break `b` at the play position `now_ms`: the verdict and the response. A
     /// request that failed is a stop. Logs numbers and the verdict only. No cookie when not logged in.
@@ -821,10 +833,7 @@ impl AdBreaks {
         (self.log)(&format!("{at} params_len={} now={now_ms}", b.token.len()));
         let body = ad_break_body(&self.client.context, b, &self.cpn, now_ms, self.sts);
         let headers = self.client.headers(AD_BREAK_URL, true, now_s());
-        let resp = http.request("POST", AD_BREAK_URL, &headers, Some(&body.to_string())).unwrap_or_else(|e| {
-            (self.log)(&format!("{at} failed: {e}"));
-            String::new()
-        });
+        let resp = post_twice(http, AD_BREAK_URL, &headers, &body.to_string(), |e, n| (self.log)(&format!("{at} failed (try {n} of 2): {e}"))).unwrap_or_default();
         let verdict = ad_break_verdict(&resp);
         (self.log)(&format!("{at} verdict={}", if verdict == BreakVerdict::PlayOn { "play_on" } else { "stop" }));
         (verdict, resp)
@@ -1581,7 +1590,9 @@ mod tests {
             let (url, _seen) = serve(sabr_40_s());
             let e = env(&format!("mid{i}"));
             let fake = Fake::new(&breaks_player(&url));
-            fake.ad_breaks.lock().unwrap().push_back(answer.map(str::to_string));
+            // A failed request is tried once more (REQ-YT-028): the failure is queued twice.
+            let tries = if answer.is_none() { 2 } else { 1 };
+            fake.ad_breaks.lock().unwrap().extend(std::iter::repeat_n(answer.map(str::to_string), tries));
             let http = Arc::new(fake);
             let mut c = ad_cfg(&e, &http);
             if !login {
@@ -1613,12 +1624,12 @@ mod tests {
                     assert_eq!(crate::engine::start_error_text(&r.unwrap_err(), "hint"), crate::youtube_ads::MIDROLL_MSG);
                 }
             }
-            assert_eq!(ad_break_requests(&http), [(1, "30000".to_string(), login)]);
+            assert_eq!(ad_break_requests(&http), vec![(1, "30000".to_string(), login); tries], "a failed request is tried twice, an answer once");
             let body = http.recs().into_iter().find(|r| r.url.contains("ad_break")).unwrap().body.unwrap();
             assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["currentMediaTimeMs"], 29_500);
             let verdict = if answer == Some(FORECAST_BREAK) { "play_on" } else { "stop" };
             assert!(LOG.lock().unwrap().contains(&format!("ad_break pos=30000 index=1 verdict={verdict}")));
-            assert!(answer.is_some() || LOG.lock().unwrap().iter().any(|l| l.starts_with("ad_break pos=30000 index=1 failed: ") && l.ends_with("HTTP 500")));
+            assert!(answer.is_some() || LOG.lock().unwrap().iter().any(|l| l.starts_with("ad_break pos=30000 index=1 failed (try 2 of 2): ") && l.ends_with("HTTP 500")));
             opened.media.close_all();
             let _ = std::fs::remove_dir_all(&e.dir);
         }
@@ -1764,7 +1775,8 @@ mod tests {
         for answer in [Some(r#"{"adSlots":[{"adSlotRenderer":{}}]}"#), Some("not json"), None] {
             let (url, seen) = serve(Sabr::default());
             let fake = Fake::new(&start_break_player(&url));
-            fake.ad_breaks.lock().unwrap().push_back(answer.map(str::to_string));
+            // A failed request (no answer) is tried once more: the failure is queued twice.
+            fake.ad_breaks.lock().unwrap().extend(std::iter::repeat_n(answer.map(str::to_string), if answer.is_none() { 2 } else { 1 }));
             let http = Arc::new(fake);
             assert_eq!(open(&ad_cfg(&e, &http), ID, http.clone()).err(), Some(Error::Ads), "{answer:?}");
             assert!(seen.lock().unwrap().is_empty());
@@ -1968,7 +1980,7 @@ mod tests {
         }
     }
 
-    /// Without `OMNIPLAY_YT_ADS` part 46 is only logged: 1 `player` request, the same transport
+    /// Without ads on part 46 is only logged: 1 `player` request, the same transport
     /// error as before. With it, the video stage reloads, and fails with a transport error.
     #[test]
     fn part_46_without_the_ad_switch_sends_no_new_player_request() {
@@ -2301,6 +2313,47 @@ mod tests {
         nulled["adPlacements"] = Value::Null;
         assert!(parse_player_ads(&nulled.to_string(), 1080, |_| {}, false).is_ok());
         assert_eq!(parse_player_ads(&with_slots(json!("x")), 1080, |_| {}, false).err(), Some(Error::Protocol("adSlots")));
+    }
+
+    /// Counts the requests; the first `fail` of them fail.
+    struct Flaky(Mutex<u32>, u32);
+    impl Http for Flaky {
+        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, Error> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            if *n <= self.1 { Err(Error::Http("500".into())) } else { Ok("{}".into()) }
+        }
+    }
+
+    /// REQ-YT-028: a failed `ad_break` request is tried once more; 2 failures give no answer
+    /// (`ask` reads that as a stop).
+    #[test]
+    fn a_failed_ad_break_request_is_tried_twice_then_stops() {
+        let fails = Mutex::new(Vec::new());
+        let run = |fail: u32| {
+            fails.lock().unwrap().clear();
+            let h = Flaky(Mutex::new(0), fail);
+            let r = post_twice(&h, "https://www.youtube.com/x", &[], "{}", |_, n| fails.lock().unwrap().push(n));
+            (r, *h.0.lock().unwrap())
+        };
+        assert_eq!(run(2).0, None, "2 failures: no answer");
+        assert_eq!(run(2).1, 2, "no third try");
+        assert_eq!(*fails.lock().unwrap(), [1, 2]);
+        assert_eq!(run(1), (Some("{}".to_string()), 2), "the second try answers");
+        assert_eq!(run(0), (Some("{}".to_string()), 1), "no retry after an answer");
+        // No answer is `ad_break_verdict("")`: a stop.
+        assert_eq!(crate::youtube_ads::ad_break_verdict(""), crate::youtube_ads::BreakVerdict::Stop);
+    }
+
+    /// REQ-YT-083 (3), REQ-YT-095: with no cookie file the `ad_break` request has no `Cookie`,
+    /// no `Authorization` and no `X-Goog-AuthUser`.
+    #[test]
+    fn a_logged_out_ad_break_request_has_no_cookie_or_authorization() {
+        let ctx = json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}});
+        let client = Client::new("UA", &[], &ctx).unwrap();
+        let h = client.headers(AD_BREAK_URL, true, 1);
+        assert!(h.iter().all(|(k, _)| !matches!(k.as_str(), "Cookie" | "Authorization" | "X-Goog-AuthUser")), "{h:?}");
+        assert!(h.iter().any(|(k, _)| k == "User-Agent"));
     }
 
     #[test]

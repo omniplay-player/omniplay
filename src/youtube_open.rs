@@ -4,16 +4,18 @@
 //! player request, the format choice, the `n` transform, the SABR connection) with the same
 //! settings as `omniplay yt-play`, and returns the engine source, the screen settings of the
 //! player and the statistics link. The progress reports of YouTube are `StatsReporter`: the
-//! observer link feeds them, and the end of the playback finishes them (`FinishOnDrop`). An ad
-//! video stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). Nothing goes
+//! observer link feeds them, and the end of the playback finishes them (`FinishOnDrop`). The
+//! pre-roll ads play first, each in an engine of its own (`browse::AdPlan`); an ad item that
+//! cannot be played stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). Nothing goes
 //! to the log except the existing `youtube_play` lines: no cookie, token or URL.
-use crate::browse::{Opened, Opener};
+use crate::browse::{AdPlan, Opened, Opener, PlanStage};
 use crate::nfsource::{LicenseProvider, Source};
 use crate::playreport::{Link, Snapshot};
 use crate::ui;
 use crate::youtube_media::SabrMedia;
 use crate::youtube_play::{self, Config, Selected, UreqHttp};
 use anyhow::anyhow;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// The `ui::Config::subs_later` type.
@@ -41,9 +43,7 @@ pub fn opener() -> Opener {
             cookies_file: crate::youtube_login::cookies_file(),
             cache_dir: youtube_play::default_cache_dir(),
             max_height: None,
-            // The ad stages are started by the command yt-play only (Y-ADS-PLAY 2a): the browse window
-            // does not start them, so a video with ads stops here as before (REQ-YT-028).
-            ads: false,
+            ads: youtube_play::ads_enabled(),
             log: youtube_play::log_stderr,
         };
         // The error text is the message for the user (`youtube_play::Error` Display).
@@ -54,7 +54,28 @@ pub fn opener() -> Opener {
         let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
         let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
         let quality = quality_hook(opened.media.clone(), opened.qualities.clone());
-        Ok(build(opened.source, None, Some(subs), Some(quality), Arc::new(move |s| obs.observe(s)), Box::new(move || fin.finish())))
+        let obs: Arc<dyn Fn(Snapshot) + Send + Sync> = Arc::new(move |s: Snapshot| obs.observe(s));
+        // A video with pre-roll ads: the ads play first, each in an engine of its own, as in
+        // `omniplay yt-play` (Y-ADS-PLAY-2B). The statistics follow the video only.
+        if let Some(run) = opened.run.clone().filter(|_| !opened.stages.is_empty()) {
+            let mut stages = opened.stages.into_iter();
+            let first = stages.next().expect("stages is not empty");
+            let ad_stage = |a: youtube_play::AdStage| {
+                let r = run.clone();
+                PlanStage { source: a.source, ad: Some((a.n, a.m)), cfg: config(None, None), link: Link::observer(Arc::new(move |s| r.observe(&s))), quality: None }
+            };
+            let mut rest: VecDeque<PlanStage> = stages.map(ad_stage).collect();
+            let end = run.clone();
+            let video = Source { license: Box::new(FinishOnDrop { inner: opened.source.license, finish: Some(Box::new(move || {
+                fin.finish();
+                end.finish();
+            })) }), ..opened.source };
+            rest.push_back(PlanStage { source: video, ad: None, cfg: config(None, Some(subs)), link: Link::observer(obs), quality: Some(quality) });
+            let n_m = (first.n, first.m);
+            let first = ad_stage(first);
+            return Ok(Opened { source: first.source, cfg: first.cfg, link: first.link, audio_source: None, quality: None, ads: Some(AdPlan { run, first: n_m, rest }) });
+        }
+        Ok(build(opened.source, None, Some(subs), Some(quality), obs, Box::new(move || fin.finish())))
     })
 }
 
@@ -73,7 +94,7 @@ fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityH
 /// playback, or a start that failed after the open.
 fn build(source: Source, title: Option<&str>, subs: Option<SubsLater>, quality: Option<ui::QualityHook>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
     let source = Source { license: Box::new(FinishOnDrop { inner: source.license, finish: Some(finish) }), ..source };
-    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None, quality }
+    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None, quality, ads: None }
 }
 
 /// The screen settings of the player, as `yt-play` (no episodes).

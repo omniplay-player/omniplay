@@ -54,7 +54,7 @@ impl Act {
 
     /// Does nothing during an ad (REQ-PLAY-076).
     fn blocked_by_ad(self) -> bool {
-        self.moves() || matches!(self, Act::Speed(_) | Act::SpeedMenu)
+        self.moves() || matches!(self, Act::Speed(_) | Act::SpeedMenu | Act::Subs | Act::Panel)
     }
 }
 

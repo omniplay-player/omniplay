@@ -3,8 +3,8 @@
 //! `youtube_play::open`: helper, `player` request, format choice, `n` transform, then the SABR
 //! connection (`youtube_media`) as the engine `Source`, in the playback window. Playback
 //! statistics follow the engine's real position and state (`StatsReporter`). A video with
-//! `adPlacements` stops before any SABR request (REQ-YT-028), unless `OMNIPLAY_YT_ADS=1`: then
-//! its pre-roll ads play first, each in an engine of its own (Y-ADS-PLAY). No cookie, token or full URL
+//! an ad item that cannot be played stops before any SABR request (REQ-YT-028); the pre-roll ads
+//! play first, each in an engine of its own (Y-ADS-PLAY). No cookie, token or full URL
 //! goes to the log. `[secs]` ends the playback after that many seconds. `--max-height` limits
 //! the video height (default 1080).
 //! Errors print one line on stderr and exit 1; a bad command line exits 2.
@@ -115,24 +115,35 @@ fn stage_config() -> ui::Config {
 }
 
 impl StageCtx {
+    /// The next stage. After a skip the ads that are left do not play (REQ-YT-081): the video is next.
+    fn next_queued(&self) -> std::result::Result<Stage, String> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match q.pop_front().ok_or("no stage left")? {
+                Stage::Ad(_) if self.run.as_ref().is_some_and(|r| r.phase() != Phase::Ad) => {}
+                s => return Ok(s),
+            }
+        }
+    }
+
     fn start_next(&self) -> std::result::Result<Session, String> {
         if self.ad_failed.load(Ordering::SeqCst) {
             return Err(youtube_play::ADS_MSG.into());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let stage = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front().ok_or("no stage left")?;
+        let stage = self.next_queued()?;
         let t0 = Instant::now();
-        let (source, link, limit_secs, ad_stage, name) = match stage {
+        let (source, link, limit_secs, ad_stage, name, ad_run) = match stage {
             Stage::Ad(a) => {
                 let run = self.run.clone().ok_or("ad stage without an ad run")?;
                 let link = Link::observer(Arc::new(move |s| run.observe(&s)));
                 self.in_ad.store(true, Ordering::SeqCst);
-                (a.source, link, f64::INFINITY, Some((a.n, a.m)), format!("ad {}/{}", a.n, a.m))
+                (a.source, link, f64::INFINITY, Some((a.n, a.m)), format!("ad {}/{}", a.n, a.m), self.run.clone())
             }
             Stage::Video(src) => {
                 let obs = self.reporter.clone();
                 self.in_ad.store(false, Ordering::SeqCst);
-                (src, Link::observer(Arc::new(move |s| obs.observe(s))), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string())
+                (src, Link::observer(Arc::new(move |s| obs.observe(s))), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string(), None)
             }
         };
         let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
@@ -166,7 +177,7 @@ impl StageCtx {
             });
         }
         let report = PlayReport::new(link, Title::default());
-        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
+        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage, ad_run, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is
@@ -256,7 +267,7 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[yt-play] video itag={} height={} codec={} audio itag={} codec={}", v.itag, v.height, v.codec, au.itag, au.codec);
     let reporter = opened.reporter.clone();
     let paused: Arc<Mutex<Option<String>>> = Arc::default();
-    // The stages in order: the pre-roll ads (`OMNIPLAY_YT_ADS=1` only), then the video. Each is
+    // The stages in order: the pre-roll ads, then the video. Each is
     // its own engine (Y-ADS-PLAY). The deadline `[secs]` counts from the start of the video.
     let video_source = opened.source;
     let mut queue: std::collections::VecDeque<Stage> = opened.stages.into_iter().map(Stage::Ad).collect();

@@ -302,7 +302,7 @@ fn parse_ad(r: &Value, streams: Option<u32>) -> Result<Ad, BadAd> {
 /// Reads `adPlacements` (old format) and `adSlots` (new format). A pre-roll item is
 /// `AD_PLACEMENT_KIND_START` or a slot with `SLOT_TRIGGER_EVENT_BEFORE_CONTENT`. A
 /// `clientForecastingAdRenderer` item is a forecast and gives nothing. A pre-roll item whose ad
-/// lacks its video id or `pings` counts as `unplayable`. With `streams` (`OMNIPLAY_YT_ADS=1`;
+/// lacks its video id or `pings` counts as `unplayable`. With `streams` (ads on;
 /// the value is the height limit of the video format) the SABR stream of each ad is read too, and
 /// an ad without one is `unplayable`.
 pub fn parse_placements(player: &Value, streams: Option<u32>) -> Placements {
@@ -661,6 +661,12 @@ fn host_of(url: &str) -> String {
 
 /// Sends pings on a thread of its own. `GET`. The cookie goes only to `www.youtube.com`; other
 /// hosts get the User-Agent alone.
+///
+/// A redirect does not carry the cookie to another host: `ureq` 2.12.1 has
+/// `RedirectAuthHeaders::Never` as its default, and removes the `Cookie` and `Authorization`
+/// headers from the request that follows a redirect (`unit.rs` of `ureq`, checked by lead on
+/// Y-ADS-PLAY #759). The test `a_redirect_does_not_carry_the_cookie_to_another_host` stops a
+/// change of the `ureq` version or of its `redirect_auth_headers` setting that would break this.
 pub struct PingSender {
     tx: Mutex<Option<mpsc::Sender<Fire>>>,
     done: Mutex<Option<mpsc::Receiver<()>>>,
@@ -1218,7 +1224,7 @@ mod tests {
         }
     }
 
-    /// Without `OMNIPLAY_YT_ADS` no `getAdBreakUrl` is read, whether it is complete or not.
+    /// Without ads on no `getAdBreakUrl` is read, whether it is complete or not.
     #[test]
     fn breaks_are_not_read_without_the_switch() {
         for url in [&break_url(1, "30000"), "https://www.youtube.com/get_midroll_info?index=1"] {
@@ -1434,6 +1440,45 @@ mod tests {
             assert!(!log.contains("?x=1") && !log.contains("FAKEcookieVALUE") && !log.contains("/adAAAA"), "{log}");
             assert_eq!(log.contains("failed"), fail);
         }
+    }
+
+    /// A fake server answers with a redirect to another host; the second request has no `Cookie`
+    /// (and no `Authorization`). The 2 hosts are `127.0.0.1` and `localhost`: 2 names, so 2 hosts
+    /// for `ureq`. See the comment of [`PingSender`].
+    #[test]
+    fn a_redirect_does_not_carry_the_cookie_to_another_host() {
+        use crate::youtube_play::{Http, UreqHttp};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let serve = |l: TcpListener, reply: Box<dyn Fn() -> String + Send>| {
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut head = String::new();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                s.write_all(reply().as_bytes()).unwrap();
+                head.to_ascii_lowercase()
+            })
+        };
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = second.local_addr().unwrap().port();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port1 = first.local_addr().unwrap().port();
+        let h2 = serve(second, Box::new(|| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()));
+        let h1 = serve(first, Box::new(move || format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{port2}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")));
+        let headers = vec![("Cookie".to_string(), "SID=FAKEcookieVALUE".to_string()), ("Authorization".to_string(), "SAPISIDHASH fake".to_string()), ("User-Agent".to_string(), "UA/1".to_string())];
+        UreqHttp::new().request("GET", &format!("http://127.0.0.1:{port1}/start"), &headers, None).unwrap();
+        let (first_head, second_head) = (h1.join().unwrap(), h2.join().unwrap());
+        assert!(first_head.contains("cookie: sid=fakecookievalue"), "the first request has the cookie: {first_head}");
+        assert!(second_head.starts_with("get /next "), "{second_head}");
+        assert!(!second_head.contains("cookie") && !second_head.contains("authorization"), "{second_head}");
+        assert!(second_head.contains("user-agent: ua/1"), "{second_head}");
     }
 
     #[test]

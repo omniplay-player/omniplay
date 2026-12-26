@@ -20,7 +20,7 @@
 //! - `NextRequestPolicy` (cookie, back-off), `SabrRedirect`: used as they come. Their values
 //!   (the cookie, the redirect URL) are not logged.
 //! - `RELOAD_PLAYER_RESPONSE`: with a reloader ([`SabrMedia::set_reloader`], only with
-//!   `OMNIPLAY_YT_ADS=1`) the `player` request is sent again with the token of the part, and the
+//!   ads on) the `player` request is sent again with the token of the part, and the
 //!   same stage goes on with the new URL and configuration (decision 226). Without one the part
 //!   is only logged.
 //! - With pre-roll ads there are several SABR streams: the video's and one for each ad, each with
@@ -657,7 +657,7 @@ impl State {
         if self.requests == 0 { 0 } else { self.active / 2 }
     }
 
-    /// The playback has pre-roll ads (only with `OMNIPLAY_YT_ADS=1`).
+    /// The playback has pre-roll ads (Config::ads).
     fn has_ads(&self) -> bool {
         self.conns.len() > 1
     }
@@ -717,7 +717,7 @@ struct Inner {
     f72: Option<QualityLimits>,
     /// See [`SabrMedia::set_reloader`]. Used by the connection thread only; never taken while `st` is held.
     reloader: Mutex<Option<Reloader>>,
-    /// `OMNIPLAY_YT_ADS=1`: log the shape of each request and response (decision 228).
+    /// Log the shape of each request and response (decision 228).
     shape_log: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     shape_lines: Mutex<Vec<String>>,
@@ -1103,7 +1103,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Prints the lines, only with `OMNIPLAY_YT_ADS=1`.
+    /// Prints the lines.
     fn log_shape(&self, lines: impl FnOnce() -> Vec<String>) {
         if !self.shape_log.load(std::sync::atomic::Ordering::Relaxed) {
             return;
@@ -2542,7 +2542,7 @@ pub(crate) mod tests {
         m.close_all();
     }
 
-    /// Decision 228: 3 lines for a request and 1 for its response, only with `OMNIPLAY_YT_ADS=1`.
+    /// Decision 228: 3 lines for a request and 1 for its response.
     #[test]
     fn shape_lines_only_with_the_ads_flag() {
         for on in [false, true] {

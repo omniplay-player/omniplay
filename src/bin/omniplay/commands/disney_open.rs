@@ -40,7 +40,7 @@ pub fn open(account: &Arc<Account>, t: &TitleRef, opacity: u8, playlists: &Playl
     let audio = audio_names(&o.source);
     let cfg = config(t.id(), o.subs, audio, opacity);
     let p = o.progress.clone();
-    Ok(Opened { source: o.source, cfg, link: Link::observer(Arc::new(move |s| p.observe(s))), audio_source: o.audio_source, quality: None })
+    Ok(Opened { source: o.source, cfg, link: Link::observer(Arc::new(move |s| p.observe(s))), audio_source: o.audio_source, quality: None, ads: None })
 }
 
 /// The title of a `browse` title id (`disney_play::TitleRef::from_catalog_id`, DEF-DSN-DEEPLINK):
@@ -83,7 +83,7 @@ pub fn open_test(id: &str, opacity: u8) -> Result<Opened> {
     let mut cfg = config(id, subs, audio_names(&source), opacity);
     cfg.title = format!("omniplay browse {id}");
     cfg.test_content = true;
-    Ok(Opened { source, cfg, link, audio_source: None, quality: None })
+    Ok(Opened { source, cfg, link, audio_source: None, quality: None, ads: None })
 }
 
 /// The test content's license with the progress reports of `NFVIEW_FAKE_PROGRESS_DELAY_MS`:

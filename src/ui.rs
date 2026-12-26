@@ -482,9 +482,15 @@ pub struct Player {
     viewport_sent: Option<(i32, i32)>,
     /// This playback is a pre-roll ad: its number and the count (`set_ad_stage`, Y-ADS-PLAY). No
     /// seek is possible in it, and its end asks for the next stage (`PlayerState::NextStage`).
-    ad_stage: Option<(usize, usize)>,
+    pub(crate) ad_stage: Option<(usize, usize)>,
+    /// The ad break (`set_ad_run`): the bar reads the label and the skip time from it (Y-ADS-PLAY-2B).
+    pub(crate) ad_run: Option<Arc<crate::youtube_ads::AdRun>>,
+    /// The ad skip button last drawn, for the `[ui] ad skip` log lines.
+    pub(crate) ad_skip_shown: bool,
+    /// The ad number last logged (`[ui] ad show`).
+    pub(crate) ad_logged: Option<usize>,
     /// The ad stage ended, or was skipped: the caller starts the next stage.
-    stage_done: bool,
+    pub(crate) stage_done: bool,
     /// Embedded player: `close` asked to leave fullscreen (see `take_fs_restore`).
     closed_fs: bool,
     /// Progress reports (B4-WIRE), ticked on each pass. The caller finishes them.
@@ -599,6 +605,9 @@ impl Player {
             reopen: Reopen::Off,
             reopening: false,
             ad_stage: None,
+            ad_run: None,
+            ad_skip_shown: false,
+            ad_logged: None,
             quality: None,
             quality_pick: None,
             viewport_sent: None,
@@ -695,6 +704,17 @@ impl Player {
     /// `PlayerState::NextStage`.
     pub fn set_ad_stage(&mut self, n: usize, m: usize) {
         self.ad_stage = Some((n, m));
+    }
+
+    /// The ad break of this play: the bar shows the ad label and the skip button from it.
+    pub fn set_ad_run(&mut self, run: Option<Arc<crate::youtube_ads::AdRun>>) {
+        self.ad_run = run;
+    }
+
+    /// What the bar shows for the ad that plays now. None outside an ad stage.
+    pub(crate) fn ad_view(&self) -> Option<crate::youtube_ads::AdView> {
+        self.ad_stage?;
+        self.ad_run.as_ref()?.view()
     }
 
     /// The ad stage is over before its end (the user skipped it): `PlayerState::NextStage`.
@@ -1844,12 +1864,14 @@ impl Player {
     fn context_items(&self) -> Vec<crate::context_menu::Item> {
         use crate::context_menu::Item;
         let play = self.view.is_paused() || self.view.ended();
-        vec![
-            Item::new("pause", if play { "播放" } else { "暫停" }),
-            Item::new("tracks", "音軌與字幕"),
-            Item::new("fullscreen", if self.fullscreen { "離開全螢幕" } else { "全螢幕" }),
-            Item::new("back", "返回"),
-        ]
+        let mut items = vec![Item::new("pause", if play { "播放" } else { "暫停" })];
+        // No audio and subtitle panel in an ad (design `Y-ADS-PLAY.md`, section 2).
+        if !self.in_ad() {
+            items.push(Item::new("tracks", "音軌與字幕"));
+        }
+        items.push(Item::new("fullscreen", if self.fullscreen { "離開全螢幕" } else { "全螢幕" }));
+        items.push(Item::new("back", "返回"));
+        items
     }
 
     /// After the video, the control bar and the overlays: open the menu on a right click on the
@@ -1876,6 +1898,7 @@ impl Player {
     fn context_pick(&mut self, code: &str, now: Instant) {
         match code {
             "pause" => self.toggle_pause("context", now),
+            "tracks" if self.in_ad() => {}
             "tracks" => self.toggle_panel("context"),
             "fullscreen" => self.toggle_fullscreen("context"),
             // The back button; the window of its own has none: `Q` there.
@@ -2328,6 +2351,8 @@ pub struct Session {
     /// Pre-roll ad `n` of `m` (Y-ADS-PLAY): the player blocks seeks and ends with
     /// `PlayerState::NextStage`. None: the video, or any other title.
     pub ad_stage: Option<(usize, usize)>,
+    /// The ad break of an ad stage (`Player::set_ad_run`).
+    pub ad_run: Option<Arc<crate::youtube_ads::AdRun>>,
     /// `Player::set_speeds`.
     pub speeds: &'static [f64],
 }
@@ -2422,7 +2447,10 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             p.set_speeds(first.speeds);
             p.enable_retry(since);
             match first.ad_stage {
-                Some((n, m)) => p.set_ad_stage(n, m),
+                Some((n, m)) => {
+                    p.set_ad_stage(n, m);
+                    p.set_ad_run(first.ad_run.clone());
+                }
                 None => p.enable_reopen(),
             }
             p.report = first.report;
@@ -2584,7 +2612,10 @@ impl Retrying {
                 p.resume_script(script);
                 p.enable_retry(since);
                 match (self.reopen_start.take(), st.ad_stage) {
-                    (_, Some((n, m))) => p.set_ad_stage(n, m),
+                    (_, Some((n, m))) => {
+                        p.set_ad_stage(n, m);
+                        p.set_ad_run(st.ad_run.clone());
+                    }
                     (Some(t), None) => {
                         p.after_reopen(true);
                         p.carry_tracks(t);
@@ -3483,6 +3514,27 @@ mod tests {
         assert_eq!(w.state, PlayerState::Closed("next"));
     }
 
+    /// Design `Y-ADS-PLAY.md` section 2: with a subtitle to pick, `C` picks it outside an ad and
+    /// does nothing in an ad; `A` and the right-click menu open no panel in an ad.
+    #[test]
+    fn c_and_a_do_nothing_in_an_ad_even_with_a_subtitle() {
+        let mut w = Win::new(true);
+        w.p.subs.push(SubSource { lang: "en".into(), forced: false, src: SubSrc::Text(SubText::new(|| Ok("WEBVTT\n".into()))) });
+        w.p.order = vec![0];
+        w.key(Key::C);
+        assert_eq!(w.p.sel, Some(0), "outside an ad C picks the subtitle");
+        w.key(Key::C);
+        assert_eq!(w.p.sel, None);
+        w.p.set_ad_stage(1, 1);
+        w.key(Key::C);
+        assert_eq!(w.p.sel, None, "C does nothing in an ad");
+        w.key(Key::A);
+        assert!(w.p.menu.is_none(), "A opens no panel in an ad");
+        w.p.context_pick("tracks", Instant::now());
+        assert!(w.p.menu.is_none() && w.p.sel.is_none());
+        assert!(w.p.context_items().iter().all(|i| i.code != "tracks"));
+    }
+
     /// REQ-PLAY-076: during an ad, the position, the speed and the video stay; pause, volume,
     /// fullscreen and `Q` work.
     #[test]
@@ -3504,6 +3556,14 @@ mod tests {
         w.click(speed_button);
         assert_eq!((w.pos(), w.p.view.speed(), w.p.take_video_step()), (at, 1.0, None));
         assert!(w.p.menu.is_none() && w.p.speed_note.is_none());
+        // `C` and `A`, and the right-click menu: no panel, so the skip button keeps `Enter`.
+        let sel = w.p.sel;
+        w.key(Key::C);
+        w.key(Key::A);
+        assert!(w.p.menu.is_none() && w.p.sel == sel, "C and A do nothing in an ad");
+        assert!(w.p.context_items().iter().all(|i| i.code != "tracks"), "the menu has no tracks item");
+        w.p.context_pick("tracks", Instant::now());
+        assert!(w.p.menu.is_none(), "a picked tracks item does nothing in an ad");
         w.key(Key::Space);
         assert!(!w.p.view.is_paused());
         let volume = w.p.volume;

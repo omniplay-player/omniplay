@@ -2465,6 +2465,8 @@ struct Retrying {
     reopen_start: Option<crate::player_next::NextTracks>,
     /// The next stage starts paused (`Player::skipped_paused`).
     start_paused: bool,
+    /// `Config::exit_on_error` of the first player, for a start that failed (`Stage::Failed`).
+    error_exit: ErrorExit,
 }
 
 /// Open the playback window of `first` (its start began at `since`) and run until it closes.
@@ -2497,6 +2499,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
             eprintln!("[ui] GPU: {} ({:?}, {:?})", ai.name, ai.device_type, ai.backend);
             subs_render::install_fonts(&cc.egui_ctx);
             let (intro, recap) = (first.cfg.intro, first.cfg.recap);
+            let error_exit = ErrorExit::new(first.cfg.exit_on_error);
             let mut p = Player::new(first.view, first.cfg, rs, cc.egui_ctx.clone(), is_x11(cc), false);
             p.set_skips(intro, recap);
             p.set_speeds(first.speeds);
@@ -2522,6 +2525,7 @@ pub fn run_retry(first: Session, since: Instant, r: Retry) -> Result<()> {
                 reopened: false,
                 reopen_start: None,
                 start_paused: false,
+                error_exit,
             }))
         }),
     );
@@ -2706,7 +2710,8 @@ impl Retrying {
     }
 
     /// The loading screen (REQ-UX-070) or the start error. `Esc` or `Q` (also from the test
-    /// script) or Ctrl-C cancels the start and closes the window. Repaints at the next script
+    /// script) or Ctrl-C cancels the start and closes the window. The start error closes it after
+    /// `ERROR_EXIT_AFTER` with `Config::exit_on_error`, as an error of the engine does. Repaints at the next script
     /// action and every `START_POLL` (Ctrl-C and SIGTERM cannot wake the window).
     fn wait_screen(&mut self, ui: &mut egui::Ui, now: Instant) {
         let (msg, script) = match &mut self.stage {
@@ -2735,8 +2740,9 @@ impl Retrying {
             }
         }
         let esc = self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Q));
-        if esc || (self.r.interrupted)() {
-            let via = if esc { "Esc" } else { "Ctrl-C" };
+        let error = matches!(self.stage, Stage::Failed(..)) && self.error_exit.poll(now) == ErrorExitStep::Close;
+        if esc || error || (self.r.interrupted)() {
+            let via = if esc { "Esc" } else if error { "error (exit_on_error)" } else { "Ctrl-C" };
             self.cancel_start(via);
             self.stage = Stage::Done;
             eprintln!("[play] quit via={via}");
@@ -4367,6 +4373,38 @@ pub(crate) mod tests {
             assert_eq!(c.map.len(), SUB_CACHE_MAX);
             assert!(keep.iter().all(|&k| c.contains(k)), "kept tracks stay");
             assert!(c.contains(i), "the new track stays");
+        }
+    }
+
+    /// A stage that cannot start (`yt-play` at a mid-roll break that stops the play): the message, then
+    /// the window closes by itself after `ERROR_EXIT_AFTER`. Without `exit_on_error` (`play`) it stays.
+    #[test]
+    fn a_failed_start_closes_the_window_only_with_exit_on_error() {
+        for on in [true, false] {
+            let ctx = egui::Context::default();
+            let told: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let t2 = told.clone();
+            let r = Retry {
+                id: 0,
+                restart: Arc::new(|_| Err("test".into())),
+                finish: Arc::new(|_, _| {}),
+                set_stopper: Box::new(|_| {}),
+                interrupted: || false,
+                failed: Box::new(move |m| t2.lock().unwrap().push(m.into())),
+                next_stage: None,
+            };
+            let mut app = Retrying { stage: Stage::Done, r, attempt: 1, pending: Vec::new(), x11: false, ctx: ctx.clone(), reopened: false, reopen_start: None, start_paused: false, error_exit: ErrorExit::new(on) };
+            let t = Instant::now();
+            app.fail("stop".into(), ScriptState { t0: t, items: Default::default() });
+            assert_eq!(*told.lock().unwrap(), ["stop"], "the exit status of the command");
+            let mut closes = |after: Duration| {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.wait_screen(ui, t + after));
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close)
+            };
+            assert!(!closes(Duration::ZERO) && !closes(ERROR_EXIT_AFTER - Duration::from_millis(1)), "the message shows");
+            assert_eq!(closes(ERROR_EXIT_AFTER), on);
+            assert_eq!(matches!(app.stage, Stage::Done), on);
         }
     }
 

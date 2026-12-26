@@ -4415,3 +4415,15 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 每次 `claude -p` 不設費用上限（補充 3 照舊）。只加 1 個下限：`claude-api status` 的剩餘金額低於 $2 時，`review_run.py`（與之後的 `qa_run.py`）不起程序，結果是 `ERROR`，platform 改開 review tab。
 4. 用量落後時（剩餘金額除以剩餘天數明顯高於實際每天的用量），lead 把可以交出的非互動工作改用 `claude -p`。第 2 批（py 任務的 swe、triage，決定 257）在 review 觀察期穩定後優先做。
 5. 2 個專案的 coordinator 每週對齊 1 次用量。本期快用完而 2 邊都還要用時，交 lead 與 secondary-quiz 的 coordinator 商量，不問使用者。
+
+### 決定 257 補充 5（2026-12-28，review_run.py 觀察期結束）
+
+依據：`wt/lead-build/platform-review-run-5pr.md`。前 5 個 PR（#1055、#1059、#1064、#1061、#1072）沒有漏抓，沒有 NO_VERDICT，合計 $0.17。
+
+- 觀察期結束。分法維持：
+  - 一般 PR 與流程工具的 PR（決定 259 第 6 項）用 `tools/review_run.py`。流程工具的 PR 照舊附 lead 的審查重點（`--brief`）。
+  - CDM、license、登入、身分、租約與播放守門的 PR（決定 259 第 1～4 項）照舊用 review tab。
+  - 第 5、7、8 項：lead 寫審查重點時指定用哪一種。沒有指定時用 review tab。
+- 不再逐 PR 記費用與漏抓。之後 review_run 漏抓 1 次硬界線，或 1 週內有 2 次以上 NO_VERDICT 時，platform 通知 lead 重新評估。
+- `git blame` 不加進允許清單。
+- #1072 的 nit（`REVIEW_RUN_STATUS_TIMEOUT` 不是數字時是 ERROR）不處理：只有測試用這個變數，結果也是不起審查。

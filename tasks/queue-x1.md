@@ -26,7 +26,7 @@ x1 是 i7-1370P（14 核 20 執行緒），RAM 31.7 GB。
 
 | 順序 | TaskID | 角色 | 主要檔案 | 狀態 | issue | 前提 |
 |---|---|---|---|---|---|---|
-| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | In Progress（x1 swe-454，win-lead 派，決定 235）：x1 commit e14abdb6，PR #944。lead `lead-944-hold.md`：拿掉 `merge:hold`，review PASS 後先合併。驗收 3 改在合併後做，照決定 236 的順序：等 #945 TD-NFLEASE-X1 合併，再等使用者在 x1 登入。失敗時 pm 判 Redo，另開修正任務，不 revert | #876 | 驗收 3：#945 合併、使用者在 x1 登入 |
+| 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | Merged（5f96b8bb，PR #944）。驗收 3 由 x1 的 win-lead 在合併後做，照決定 236 的順序：等 #945 TD-NFLEASE-X1 合併，再等使用者在 x1 登入。失敗時 pm 判 Redo，另開修正任務，不 revert | #876 | 驗收 3：#945 合併、使用者在 x1 登入 |
 | 32 | DEF-WIN-SEEK-END | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | In Progress（x1 swe-455，win-lead 派，決定 235）：從 origin/main 開工，先查根因。第 34 列同檔，排在後面 | #877 | — |
 | 33 | DEF-WIN-LOGIN-10053 | swe | `src/login_browser.rs`、`src/bin/omniplay/commands/login.rs` | In Progress（x1 swe-456，win-lead 派）：登入完成前連線中斷（`ConnectionAborted`、`ConnectionReset`、`BrokenPipe`、`UnexpectedEof`、`the browser closed the pipe`）改成「瀏覽器已關閉，沒有完成登入」，結束碼不是 0，不印原始錯誤碼。Linux 與 Windows 共用。lead「(a) 補充」併入 PR #947 作者的 3 項（只在 Windows）：逾時訊息拿掉 `--paste` 的半句；找不到或開不了 Edge 時不改用 `login_paste`，印「找不到 Microsoft Edge，無法開啟登入視窗」、結束碼不是 0；`login --help` 不列 `--paste`（Linux 照舊）。需 lead：PR 開出時 lead 寫審查重點 | #942 | — |
 | 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（需 lead，lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main` | #943 | 第 32 列 PASS |

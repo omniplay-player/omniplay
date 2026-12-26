@@ -60,7 +60,8 @@ pub struct Card {
     /// The second the web page resumes at (`startTimeSeconds` of the card). None: no resume
     /// (REQ-YT-093).
     pub resume_secs: Option<u64>,
-    /// The watched share of the progress bar, 0..=100 (`startPercent`). None: no bar.
+    /// The watched share of the progress bar, 0..=100 (`startPercent`, or
+    /// `percentDurationWatched` of a `videoRenderer`). None: no bar (REQ-YT-161).
     pub progress_pct: Option<u8>,
 }
 
@@ -842,6 +843,12 @@ fn classify(r: &Value) -> Class {
     }
 }
 
+/// The watched percent in a list of thumbnail overlays: the first of `paths` that an overlay has.
+fn percent(overlays: Option<&Value>, paths: &[&str]) -> Option<u8> {
+    let found = overlays?.as_array()?.iter().find_map(|o| paths.iter().find_map(|p| o.pointer(p)?.as_u64()))?;
+    Some(found.min(100) as u8)
+}
+
 fn card(r: &Value) -> Res<Card> {
     let str_field = |v: Option<&Value>, name: &str| -> Res<String> {
         v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| protocol(name))
@@ -857,7 +864,10 @@ fn card(r: &Value) -> Res<Card> {
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
     let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
     let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs: None, progress_pct: None })
+    let resume_secs = r.pointer("/navigationEndpoint/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
+    // `isWatched` without a percent gives no bar (REQ-YT-161), so it is not read.
+    let progress_pct = percent(r.get("thumbnailOverlays"), &["/thumbnailOverlayResumePlaybackRenderer/percentDurationWatched"]);
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -938,11 +948,11 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     let views = lockup_part(r, 1, 0).unwrap_or_default();
     let published = lockup_part(r, 1, 1).unwrap_or_default();
     let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
-    let progress_pct = r
-        .pointer("/contentImage/thumbnailViewModel/overlays")
-        .and_then(Value::as_array)
-        .and_then(|o| o.iter().find_map(|v| v.pointer("/thumbnailOverlayProgressBarViewModel/startPercent")?.as_u64()))
-        .map(|p| p.min(100) as u8);
+    // The service puts the bar inside the bottom overlay (qa `docs/qa/YT-RESUME-OBS.md` section 3).
+    let progress_pct = percent(
+        r.pointer("/contentImage/thumbnailViewModel/overlays"),
+        &["/thumbnailBottomOverlayViewModel/progressBar/thumbnailOverlayProgressBarViewModel/startPercent", "/thumbnailOverlayProgressBarViewModel/startPercent"],
+    );
     Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
@@ -2254,6 +2264,35 @@ mod tests {
         let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
         let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
         assert_eq!((c.resume_secs, c.progress_pct), (None, None));
+    }
+
+    /// REQ-YT-161: the bar inside the bottom overlay, next to the length badge.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_progress_in_the_bottom_overlay() {
+        let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "10:29");
+        let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
+        l["contentImage"]["thumbnailViewModel"]["overlays"][0]["thumbnailBottomOverlayViewModel"]["progressBar"] = json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 25}});
+        let c = card_of_lockup(l).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (None, Some(25), 629));
+    }
+
+    /// REQ-YT-160, 161: the same two fields from a `videoRenderer` (search results).
+    #[cfg(unix)]
+    #[test]
+    fn video_card_has_resume_and_progress() {
+        let of = |v: &Value| card(v).map(|c| (c.resume_secs, c.progress_pct)).unwrap();
+        let mut v = video("s1");
+        assert_eq!(of(&v), (None, None));
+        v["isWatched"] = json!(true);
+        assert_eq!(of(&v), (None, None), "watched without a percent: no bar");
+        v["thumbnailOverlays"] = json!([
+            {"thumbnailOverlayTimeStatusRenderer": {"style": "DEFAULT"}},
+            {"thumbnailOverlayResumePlaybackRenderer": {"percentDurationWatched": 10}},
+        ]);
+        assert_eq!(of(&v), (None, Some(10)));
+        v["navigationEndpoint"] = json!({"watchEndpoint": {"startTimeSeconds": 63}});
+        assert_eq!(of(&v), (Some(63), Some(10)));
     }
 
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is

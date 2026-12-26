@@ -93,6 +93,7 @@ pub mod youtube_login;
 pub mod youtube_media;
 pub mod youtube_open;
 pub mod youtube_play;
+pub mod youtube_resume;
 pub mod youtube_sabr;
 pub mod youtube_subs;
 

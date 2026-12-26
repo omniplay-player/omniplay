@@ -4146,3 +4146,57 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 主要檔案：`youtube_media.rs`、`youtube_play.rs`、`youtube_ads.rs`。和 #878、#966 同檔，排在它們合併後。
 4. REQ-YT-080 的清單外廣告改成「停止，不跳過」。請 sa 改。之後再觀察到清單外的廣告時，lead 重新判斷要不要播。
 5. #871 照 qa 的結果判 Done。
+
+**決定 246：ABOVE_FEED 項目只看能在播放器播的鍵（2026-12-26，決定 244 第 5 點）**
+
+1. 依據：`docs/qa/Y-ADS-MIDROLL.md` 最後一節。4 次都是同 1 條路徑：`aboveFeedAdLayoutRenderer.renderingContent.topBannerImageTextIconButtonedLayoutViewModel.?`。最後的鍵名以 `videoId` 結尾，不在已知清單。
+2. 判斷：
+   - 這個鍵在頁面橫幅的 view model 底下，不在連結底下。OBS13 已確認 ABOVE_FEED 是頁面橫幅的元件，網頁的播放器只播 `SLOT_TYPE_PLAYER_BYTES` 的影片。
+   - 橫幅裡的影片 id 是橫幅要介紹的影片，不是播放器要播的串流。
+   - 決定 244 第 5 點只想到連結。實際的路徑是橫幅的欄位，所以「只排除連結」不夠。
+3. 規則：`SLOT_TYPE_ABOVE_FEED` 而且有 `aboveFeedAdLayoutRenderer` 的項目，判斷「帶影片」只看能在播放器播的鍵：
+   - `instreamVideoAdRenderer`。
+   - `playerVars` 或 `player_response`。
+   - 有任何 1 個時，照影片廣告處理。都沒有時，算非播放器的版位，只記 log。
+   - 其他 `slotType` 的項目照舊用 `names_a_video`，規則不變。
+4. 開 Y-ADS-ABOVE-FEED-2（swe，本機 cargo，高優先，小任務）：
+   - Scope：`src/youtube_ads.rs` 的 `parse_placements`（ABOVE_FEED 那一段），加測試。
+   - 單元測試：
+     1. ABOVE_FEED 項目的 `topBannerImageTextIconButtonedLayoutViewModel` 底下有 `fooVideoId`：只記 log，不算不認得。
+     2. ABOVE_FEED 項目有 `instreamVideoAdRenderer`：照影片廣告處理。
+     3. ABOVE_FEED 項目有 `playerVars`：照影片廣告處理。
+     4. 其他 `slotType` 的項目有 `fooVideoId`：照舊算帶影片。
+   - #967 的路徑 log 保留。
+   - 和 #878 同檔、不同函式，准同時做。有衝突時由後合併的一方合併 main。
+5. 合併後 qa 重跑 #864 第 2 項（`ykSHce1y3xQ` 已登入，播 230 s，最多 5 次）。
+
+**決定 246 補充 1：PR #973 的 2 個解讀與 `playerResponse`（2026-12-26）**
+
+1. 只有 `playerVars` 或 `player_response`、沒有 `instreamVideoAdRenderer` 的 ABOVE_FEED 項目：算不認得，停止。准。理由：沒有可以解析的廣告 renderer，播放器播不了。不能播的廣告停止，不略過（決定 240）。
+2. `known_key` 加 `player_response`：准。清單只有固定的鍵名。
+3. 駝峰寫法 `playerResponse` 也算能在播放器播的鍵。
+   - 理由：多算 1 個鍵只會多停止，不會略過廣告。少算時，帶影片的項目會照橫幅略過。
+   - 目前沒有觀察到這個鍵，所以不另開任務。併進 TD-YT-UNLISTED-NOWAIT（同檔 `src/youtube_ads.rs`）：`is_player_key` 加 `playerResponse`，`known_key` 的清單也加，再加 1 個測試（ABOVE_FEED 項目只有 `playerResponse`：停止）。
+
+**決定 247：Y-POPUP-PLAY 的播放視窗用 egui 的 immediate viewport（2026-12-26，REQ-YT-140～145）**
+
+1. 播放視窗用 `ctx.show_viewport_immediate`，id 固定。不用 deferred viewport：deferred 要把播放器的狀態改成 `Arc<Mutex<_>>`，改動大很多。
+2. 不新增 `Mode`。YouTube 的 `Waiting`、`Starting`、`Playing` 就是播放視窗開著。這時主視窗照 `Mode::Browse` 畫選片畫面。
+3. 播放器的按鍵與視窗命令在播放視窗的 closure 裡執行。在主視窗執行的命令用 `send_viewport_cmd_to`。
+4. log 的關閉原因改成 `via=<x|wm|q|backspace|esc|back|quit>`。`wm` 是系統的關閉要求，因為 `Alt`+`F4` 和工作列的關閉分不開。
+5. 驗收加 CPU 量測：多 15% 以內，丟幀數多 1% 以內。超過時 lead 決定退回或另開 deferred viewport 的任務。
+6. 技術段落在 `wt/lead-build/y-popup-play-tech.md`。
+
+**決定 248：觀看頁右欄的廣告面板與推薦清單的廣告項目不顯示（2026-12-26，REQ-YT-066 (i)，決定 71 第 5 點）**
+
+1. 符合決定 71。准 sa 的預設：第 1 版不顯示。
+2. 理由：
+   - 決定 71 第 5 點的「不跳過、不封鎖、不縮短」管的是播放中的廣告，也就是用戶端插入與伺服器插入的影片廣告。右欄的廣告面板與推薦清單的廣告項目是頁面上的展示廣告，不是播放中的廣告。
+   - 首頁已經有相同的做法：`youtube_catalog.rs` 不顯示 `adSlotRenderer` 的項目。
+   - OBS13 的結果：網頁版的頁面廣告元件在播放器外面，播放器只播 `SLOT_TYPE_PLAYER_BYTES` 的影片。
+3. 界線：
+   - 播放中的廣告照決定 71 原樣播放，不受這條影響。
+   - 不顯示的廣告不送曝光或點選的回報，不假裝已經顯示。
+   - 不顯示時版面不留空位。推薦清單照順序接上下一個項目。
+   - 判斷用 renderer 名稱，例如 `adSlotRenderer`。不認得的項目照一般項目處理，不因為像廣告就拿掉。
+4. 以後要顯示時，另寫 REQ，lead 另做決定。

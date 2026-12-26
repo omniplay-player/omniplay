@@ -141,6 +141,9 @@ pub struct Placements {
     pub no_stream: Vec<String>,
     /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id. The renderer names, the slot type and the trigger event of each, for the log.
     pub without_video: Vec<String>,
+    /// Renderers beside the `instreamVideoAdRenderer` of an item that this version does not know
+    /// (`<name> n=<count>`, one entry per item), for the log only: the ad of the item is read as before.
+    pub beside_ad: Vec<String>,
 }
 
 impl Placements {
@@ -175,10 +178,11 @@ fn plain_name(v: Option<&Value>) -> &str {
 /// id, and an id can look like a plain name.
 fn known_key(k: &str) -> &str {
     const ENDS: [&str; 5] = ["Renderer", "Endpoint", "Command", "ViewModel", "Metadata"];
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
         "videoId",
         "externalVideoId",
         "playerVars",
+        "player_response",
         "content",
         "contents",
         "items",
@@ -192,7 +196,7 @@ fn known_key(k: &str) -> &str {
         "innertubeCommand",
     ];
     let letters = (3..=48).contains(&k.len()) && k.starts_with(|c: char| c.is_ascii_lowercase()) && k.bytes().all(|b| b.is_ascii_alphabetic());
-    if letters && (ENDS.iter().any(|e| k.ends_with(e)) || NAMES.contains(&k)) { k } else { "?" }
+    if NAMES.contains(&k) || letters && ENDS.iter().any(|e| k.ends_with(e)) { k } else { "?" }
 }
 
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
@@ -229,16 +233,50 @@ fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str
     }
 }
 
+/// Counts the renderers of `v` that are not known and hold no `instreamVideoAdRenderer` (a layout
+/// around the ad does). What is in an `instreamVideoAdRenderer` belongs to the ad.
+fn unknown_beside_ad<'a>(v: &'a Value, out: &mut BTreeMap<&'a str, usize>) {
+    /// The controls and the end screen of an ad (Y-ADS-OBS8, Y-ADS-OBS13).
+    const KNOWN: [&str; 10] = [
+        "aboutThisAdRenderer",
+        "adActionInterstitialRenderer",
+        "adBadgeRenderer",
+        "adBreakServiceRenderer",
+        "adDurationRemainingRenderer",
+        "adHoverTextButtonRenderer",
+        "adInfoRenderer",
+        "buttonRenderer",
+        "clientForecastingAdRenderer",
+        "playerOverlayLayoutRenderer",
+    ];
+    match v {
+        Value::Object(m) => m.iter().filter(|(k, _)| *k != "instreamVideoAdRenderer").for_each(|(k, x)| {
+            if k.ends_with("Renderer") && !KNOWN.contains(&k.as_str()) && find_first(x, "instreamVideoAdRenderer").is_none() {
+                *out.entry(known_key(k)).or_default() += 1;
+            }
+            unknown_beside_ad(x, out);
+        }),
+        Value::Array(a) => a.iter().for_each(|x| unknown_beside_ad(x, out)),
+        _ => {}
+    }
+}
+
 /// An item of a list in a path of keys.
 const LIST: &str = "[i]";
 
-/// The path (key names) of each key at any depth that names a video: `playerVars`, or a video id
+/// A key whose value the player can play. The third one, `instreamVideoAdRenderer`, is looked for
+/// before an item counts as one without a video.
+fn is_player_key(k: &str) -> bool {
+    k == "playerVars" || k == "player_response"
+}
+
+/// The path (key names) of each key at any depth that names a video: a player key, or a video id
 /// (`videoId`, `externalVideoId`, `video_id`). `at` is the path of `v`; a list is [`LIST`].
 fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'a str>>) {
     match v {
         Value::Object(m) => m.iter().for_each(|(k, x)| {
             at.push(k);
-            if k == "playerVars" || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") {
+            if is_player_key(k) || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") {
                 out.push(at.clone());
             }
             video_key_paths(x, at, out);
@@ -253,27 +291,33 @@ fn video_key_paths<'a>(v: &'a Value, at: &mut Vec<&'a str>, out: &mut Vec<Vec<&'
     }
 }
 
-/// Why `it` is not a slot of the web page above its feed, for the log (decision 244): key names
-/// only, no value. None when it is one.
-fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
+/// If `it` is a slot of the web page above its feed. Only a key the player can play makes it a
+/// video ad: a video id alone is the video that the banner is about (decision 246).
+/// Ok: it is one, with the paths of its video ids for the log. Err: why it is not, for the log.
+/// Both have key names only, no value (decision 244).
+fn above_feed(it: &Value, slot_type: &str) -> Result<Option<String>, String> {
     const LAYOUT: &str = "aboveFeedAdLayoutRenderer";
     /// The end of a longer path is kept: it tells if the video is only a link.
     const MAX_KEYS: usize = 8;
     const MAX_PATHS: usize = 4;
     if slot_type != "SLOT_TYPE_ABOVE_FEED" {
-        return Some("other slotType".to_string());
+        return Err("other slotType".to_string());
     }
     if find_first(it, LAYOUT).is_none() {
-        return Some(format!("no {LAYOUT}"));
+        return Err(format!("no {LAYOUT}"));
     }
     let mut found = Vec::new();
     video_key_paths(it, &mut Vec::new(), &mut found);
     if found.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let paths: std::collections::BTreeSet<String> = found
+    let is_player_path = |path: &[&str]| path.last().is_some_and(|k| is_player_key(k));
+    let plays = found.iter().any(|path| is_player_path(path));
+    // The player keys come first (false < true), so MAX_PATHS does not hide the reason of a stop.
+    let paths: std::collections::BTreeSet<(bool, String)> = found
         .iter()
         .map(|path| {
+            let is_id = !is_player_path(path);
             let path = &path[path.iter().position(|k| *k == LAYOUT).unwrap_or(0)..];
             let mut keys: Vec<String> = Vec::new();
             for k in path {
@@ -283,11 +327,12 @@ fn not_above_feed(it: &Value, slot_type: &str) -> Option<String> {
                 }
             }
             let cut = keys.len().saturating_sub(MAX_KEYS);
-            format!("{}{}", if cut > 0 { "..." } else { "" }, keys[cut..].join("."))
+            (is_id, format!("{}{}", if cut > 0 { "..." } else { "" }, keys[cut..].join(".")))
         })
         .collect();
     let more = if paths.len() > MAX_PATHS { format!(" (+{} more)", paths.len() - MAX_PATHS) } else { String::new() };
-    Some(format!("video key {}{more}", paths.into_iter().take(MAX_PATHS).collect::<Vec<_>>().join(" ")))
+    let text = format!("video key {}{more}", paths.into_iter().take(MAX_PATHS).map(|(_, path)| path).collect::<Vec<_>>().join(" "));
+    if plays { Err(text) } else { Ok(Some(text)) }
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
@@ -436,9 +481,10 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 // The controls of an ad (decisions 231, 233). In a mid-roll response any other item
                 // without a video may be an ad: the video does not go on without it.
                 let controls = slot_type == "SLOT_TYPE_IN_PLAYER" && event == "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED";
-                // A slot of the web page above its feed, outside the player (decision 243).
-                match not_above_feed(it, slot_type) {
-                    Some(why) if one_break && !controls => p.not_known.push(format!("item without a video ({line}; not above the feed: {why})")),
+                // A slot of the web page above its feed, outside the player (decisions 243, 246).
+                match above_feed(it, slot_type) {
+                    Err(why) if one_break && !controls => p.not_known.push(format!("item without a video ({line}; not above the feed: {why})")),
+                    Ok(Some(paths)) => p.without_video.push(format!("{line} ({paths})")),
                     _ => p.without_video.push(line),
                 }
             } else if c.unknown > 0 {
@@ -479,6 +525,11 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 }
             }
             continue;
+        }
+        let mut beside = BTreeMap::new();
+        unknown_beside_ad(it, &mut beside);
+        if !beside.is_empty() {
+            p.beside_ad.push(beside.iter().map(|(k, n)| format!("{k} n={n}")).collect::<Vec<_>>().join(", "));
         }
         if !preroll {
             p.unplayable += renderers.len();
@@ -738,9 +789,10 @@ impl AdPlayer {
         out
     }
 
-    /// The user leaves during an ad: `closePings`.
+    /// The user leaves during an ad: `closePings`. An ad that has not started (it loads) sends
+    /// nothing: the user did not see it (lead, PR #970).
     pub fn close(&mut self) -> Vec<Fire> {
-        let out = self.event(AdEvent::Close);
+        let out = if self.started { self.event(AdEvent::Close) } else { Vec::new() };
         self.phase = Phase::Content;
         out
     }
@@ -827,9 +879,14 @@ impl PingSender {
 
     /// Waits for the queue, at most [`FINISH_WAIT`].
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`PingSender::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(d) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = d.recv_timeout(FINISH_WAIT);
+            let _ = d.recv_timeout(wait);
         }
     }
 }
@@ -938,7 +995,7 @@ impl AdRun {
         self.sender.send(fires);
     }
 
-    /// The user left during an ad: `closePings`.
+    /// The user left during an ad: `closePings`, when it has started.
     pub fn close(&self) {
         let fires = self.lock().player.close();
         self.sender.send(fires);
@@ -954,8 +1011,13 @@ impl AdRun {
 
     /// Sends the queue, then ends (at most 3 s).
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`AdRun::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         (self.log)("ad run finish");
-        self.sender.finish();
+        self.sender.finish_within(wait);
     }
 }
 
@@ -1084,7 +1146,9 @@ pub type TakeAds = Box<dyn Fn(&AdBreak, Vec<Ad>) -> bool + Send + Sync>;
 /// - Ads that the receiver took ([`MidrollGate::set_receiver`]): the fragment that holds the break
 ///   passes, so the video plays up to the break; the ones that start at or after it do not.
 ///   [`MidrollGate::reached`] tells when the clock is there. After [`MidrollGate::played`] all pass.
-/// - Anything else, also ads without a receiver: the play ends with [`MIDROLL_MSG`].
+/// - Anything else, also ads without a receiver: the play ends with [`MIDROLL_MSG`]. The fragment
+///   does not pass; an engine that already has it (the break was added later) is stopped with
+///   [`MidrollGate::reached`] (decision 242).
 ///
 /// [`MidrollGate::add`] adds the breaks of a repeated `player` response.
 pub struct MidrollGate {
@@ -1128,14 +1192,15 @@ impl MidrollGate {
     }
 
     /// Where the fragment starts (µs) that all tracks of the engine wait for at the gate, the
-    /// earliest one. None: a track does not wait here, so it may wait for the network.
+    /// earliest one. None: a track does not wait only here, so it may wait for the network.
     fn waiting_us(&self) -> Option<i64> {
         let playing = self.live_tracks().into_iter().filter(|t| t.now_us().is_some());
         playing.map(|t| t.waiting_us()).collect::<Option<Vec<_>>>()?.into_iter().min()
     }
 
-    /// Is the video at a break whose ads the receiver has? Then its position (ms) and where the
-    /// video goes on after them (µs). Call it on each player pass.
+    /// Is the video at a break whose ads the receiver has, or at one that stops the play
+    /// ([`MidrollGate::stops_at`])? Then its position (ms) and where the video goes on after the ads
+    /// (µs). Call it on each player pass.
     pub fn reached(&self, paused: bool) -> Option<(i64, i64)> {
         let now = self.now_us()?;
         let waiting = self.waiting_us();
@@ -1148,9 +1213,15 @@ impl MidrollGate {
         let stands = still.is_some_and(|(_, since)| since.elapsed() >= STILL_TIME);
         let st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
         let at_end = |at: i64| stands && at - now < STILL_NEAR_US && waiting.is_some_and(|w| w >= at);
-        let b = st.iter().find(|b| b.answer == Answer::Ads && (b.at_us() <= now || at_end(b.at_us())))?;
+        let b = st.iter().find(|b| matches!(b.answer, Answer::Ads | Answer::Stop) && (b.at_us() <= now || at_end(b.at_us())))?;
         let resume_us = if now < b.at_us() + RESUME_EXACT_US { b.at_us() } else { now };
         Some((b.ad_break.pos_ms, resume_us))
+    }
+
+    /// The play ends at the break at `pos_ms` with [`MIDROLL_MSG`]: its ads cannot be played.
+    pub fn stops_at(&self, pos_ms: i64) -> bool {
+        let st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
+        st.iter().any(|b| b.ad_break.pos_ms == pos_ms && b.answer == Answer::Stop)
     }
 
     /// The ads of the break at `pos_ms` were played or skipped: the video passes it from now on.
@@ -1184,15 +1255,16 @@ impl MidrollGate {
         self.cv.notify_all();
     }
 
-    /// Asks for the break that the play position comes near, if any. One break at a time: the next
-    /// one waits until the ads of the one before were played.
+    /// Asks for the break that the play position comes near, if any, or for one that it has passed
+    /// (a seek, or a break added behind it: the engine may need no more fragment, decision 242).
+    /// One break at a time: the next one waits until the ads of the one before were played.
     fn ask_ahead(&self) {
-        let Some(now) = self.now_us() else { return };
         let mut st = self.breaks.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(now) = self.now_us() else { return };
         if st.iter().any(|b| matches!(b.answer, Answer::Asked | Answer::Ads)) {
             return;
         }
-        let near = |b: &&mut Midroll| b.answer == Answer::None && (b.at_us() - ASK_AHEAD_US..b.at_us()).contains(&now);
+        let near = |b: &&mut Midroll| b.answer == Answer::None && b.at_us() - ASK_AHEAD_US <= now;
         let Some(b) = st.iter_mut().find(near) else { return };
         b.answer = Answer::Asked;
         let asked = b.ad_break.clone();
@@ -1243,7 +1315,7 @@ impl MidrollGate {
     /// asks for the start of the video before its seek to the position: nothing is sent for that.
     pub fn wrap_from(self: &Arc<Self>, t: &Track, start_us: Option<i64>) -> Option<Track> {
         let inner = provider_of(&t.url)?;
-        let track = Arc::new(GatedTrack { inner, inner_url: t.url.clone(), gate: self.clone(), st: Mutex::new(GatedState { index: None, job: 0, closed: false, target_us: 0, clock: None, stale_us: CLOCK_UNSET, start_us, held_job: None, waiting: None }) });
+        let track = Arc::new(GatedTrack { inner, inner_url: t.url.clone(), gate: self.clone(), st: Mutex::new(GatedState { index: None, job: 0, closed: false, target_us: 0, clock: None, stale_us: CLOCK_UNSET, start_us, held_job: None, requests: Vec::new(), next_request: 0 }) });
         self.tracks.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&track));
         self.watch();
         Some(Track { url: register_provider(track), sidx: t.sidx })
@@ -1288,8 +1360,20 @@ struct GatedState {
     start_us: Option<i64>,
     /// The engine's first job of a video that goes on: it gets no fragment, a seek follows.
     held_job: Option<u64>,
-    /// The job that waits at the gate, and where its fragment starts (µs).
-    waiting: Option<(u64, i64)>,
+    /// The fragments asked for and not given yet. After a seek the engine may ask for 2 at once:
+    /// the one it starts in and the next one.
+    requests: Vec<Request>,
+    next_request: u64,
+}
+
+/// A fragment that the engine waits for.
+struct Request {
+    id: u64,
+    job: u64,
+    /// Where the fragment starts (µs).
+    start_us: i64,
+    /// It waits at the gate, not for the network.
+    at_gate: bool,
 }
 
 impl GatedState {
@@ -1319,10 +1403,32 @@ impl GatedTrack {
         (st.job > 0 && !st.closed).then(|| st.now_us())
     }
 
-    /// Where the fragment starts (µs) that waits at the gate now.
+    /// Where the first fragment starts (µs) that waits at the gate now. None: none does, or
+    /// another one of this job is on its way.
     fn waiting_us(&self) -> Option<i64> {
         let st = self.lock();
-        st.waiting.filter(|(job, _)| *job == st.job).map(|(_, start_us)| start_us)
+        let requests = st.requests.iter().filter(|r| r.job == st.job);
+        requests.map(|r| r.at_gate.then_some(r.start_us)).collect::<Option<Vec<_>>>()?.into_iter().min()
+    }
+
+    /// [`SegmentProvider::segment`] for the request `id`, noted in [`GatedState::requests`].
+    fn fetch(&self, i: usize, id: u64, start_us: i64, end_us: i64, due: impl Fn() -> Option<(bool, i64)>) -> anyhow::Result<Option<Arc<[u8]>>> {
+        let pass = || {
+            self.at_gate(id, true);
+            let passed = self.gate.pass(start_us, end_us, &due);
+            self.at_gate(id, false);
+            passed
+        };
+        if !pass()? {
+            return Ok(None);
+        }
+        let segment = self.inner.segment(i)?;
+        // A repeated `player` request while the fragment was on its way may have added a break.
+        Ok(if pass()? { segment } else { None })
+    }
+
+    fn at_gate(&self, id: u64, on: bool) {
+        self.lock().requests.iter_mut().filter(|r| r.id == id).for_each(|r| r.at_gate = on);
     }
 }
 
@@ -1378,15 +1484,16 @@ impl SegmentProvider for GatedTrack {
             }
             std::thread::sleep(GATE_POLL);
         }
-        self.lock().waiting = Some((job, start_us));
-        let passed = self.gate.pass(start_us, end_us, due);
-        self.lock().waiting = None;
-        if !passed? {
-            return Ok(None);
-        }
-        let segment = self.inner.segment(i)?;
-        // A repeated `player` request while the fragment was on its way may have added a break.
-        Ok(if self.gate.pass(start_us, end_us, due)? { segment } else { None })
+        let id = {
+            let mut st = self.lock();
+            let id = st.next_request;
+            st.next_request += 1;
+            st.requests.push(Request { id, job, start_us, at_gate: false });
+            id
+        };
+        let segment = self.fetch(i, id, start_us, end_us, due);
+        self.lock().requests.retain(|r| r.id != id);
+        segment
     }
 
     fn close(&self) {
@@ -1580,6 +1687,22 @@ pub(crate) mod tests {
         assert_eq!((&pl.breaks.mid[..], pl.unplayable), (&[brk(1, 120_000)][..], 0));
     }
 
+    /// PR #955: a renderer that is not known beside an ad goes to the log, with its count. The layouts
+    /// around the ad, its own parts and its known controls do not. The ad plays as before.
+    #[test]
+    fn an_unknown_renderer_beside_an_ad_is_named_for_the_log() {
+        let layout = |extra: Value| {
+            let ad = renderer("ad1", Some(5000), 15, "h");
+            json!({"playerBytesSequentialLayoutRenderer": {"sequentialLayouts": [{"playerBytesAdLayoutRenderer": {"renderingContent": {"instreamVideoAdRenderer": ad}}}, extra]}})
+        };
+        let known = slot("SLOT_TYPE_PLAYER_BYTES", layout(json!({"adActionInterstitialRenderer": {"x": {"buttonRenderer": {}}}})));
+        let new = json!({"newAdRenderer": {"text": "SECRETTEXT", "a b/SECRETKEY Renderer": {}}});
+        let unknown = slot("SLOT_TYPE_PLAYER_BYTES", layout(json!([new, new])));
+        let pl = midroll(&[known, unknown]);
+        assert_eq!((pl.preroll.len(), &pl.beside_ad[..]), (2, &["? n=2, newAdRenderer n=2".to_string()][..]));
+        assert!(pl.not_known.is_empty() && pl.stop_reason().is_none());
+    }
+
     #[test]
     fn a_slot_without_a_video_is_named_for_the_log() {
         let slot = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someLayoutRenderer": {"text": "secret"}}}}});
@@ -1718,6 +1841,31 @@ pub(crate) mod tests {
         }
         assert!(all.iter().all(|f| !f.list.starts_with("activeView") && !f.url.contains("activeView")));
         assert_eq!(p.close().len(), 2);
+    }
+
+    /// Lead, PR #970: only an ad that has started sends `closePings`, each URL once.
+    #[test]
+    fn close_pings_go_out_only_for_an_ad_that_started() {
+        // Ad 1 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
+        // Ad 1 plays.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        let f = p.close();
+        let urls: std::collections::BTreeSet<&str> = f.iter().map(|f| f.url.as_str()).collect();
+        assert!(f.iter().all(|f| f.list == "closePings"));
+        assert_eq!((f.len(), urls.len()), (2, 2));
+        assert_eq!(p.phase(), Phase::Content);
+        assert!(p.close().is_empty(), "once");
+        // Ad 1 is over, ad 2 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        assert!(!p.complete().is_empty());
+        assert_eq!(p.phase(), Phase::Ad);
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
     }
 
     #[test]
@@ -1952,27 +2100,45 @@ pub(crate) mod tests {
         assert_eq!((pl.preroll.len(), pl.without_video.len()), (1, 0));
         // An ad that cannot be played stops.
         assert_eq!(ad(json!({})).unplayable, 1);
-        for key in ["videoId", "externalVideoId", "video_id", "playerVars"] {
+        for key in ["playerVars", "player_response"] {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"newVideoRenderer": {key: "x"}}}))]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
+            assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.newVideoRenderer.{key})")), "{pl:?}");
+        }
+    }
+
+    /// Decision 246: the video id of a banner is the video it is about, not one for the player. In
+    /// another slot it still stops.
+    #[test]
+    fn a_video_id_in_a_banner_above_the_feed_is_only_logged() {
+        for key in ["fooVideoId", "videoId", "externalVideoId", "video_id"] {
+            let layout = json!({"aboveFeedAdLayoutRenderer": {"renderingContent": {"topBannerImageTextIconButtonedLayoutViewModel": {key: "SECRETVIDEO"}}}});
+            let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", layout.clone())]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len(), pl.unplayable), (0, 1, 0), "{key}");
+            assert!(pl.only_without_video(), "{pl:?}");
+            let pl = midroll(&[slot("SLOT_TYPE_X", layout)]);
             assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
         }
     }
 
-    /// Decision 244: the stop tells which key names a video, without its value.
+    /// Decision 244: the log tells which key names a video, without its value.
     #[test]
-    fn a_slot_above_the_feed_that_stops_logs_the_path_of_the_video_key() {
+    fn a_slot_above_the_feed_logs_the_path_of_the_video_key() {
         let why = |layout: Value| {
             let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", layout)]);
-            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
-            assert!(!pl.not_known[0].contains("SECRETVIDEO"), "{pl:?}");
-            pl.not_known[0].split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string()
+            assert_eq!(pl.not_known.len() + pl.without_video.len(), 1, "{pl:?}");
+            assert!(!format!("{pl:?}").contains("SECRETVIDEO"), "{pl:?}");
+            match pl.not_known.first() {
+                Some(line) => line.split_once("; not above the feed: ").unwrap().1.trim_end_matches(')').to_string(),
+                None => pl.without_video[0].split_once(" (").unwrap().1.trim_end_matches(')').to_string(),
+            }
         };
         let link = json!({"watchEndpoint": {"videoId": "SECRETVIDEO"}});
         assert_eq!(why(json!({"aboveFeedAdLayoutRenderer": {"content": link}})), "video key aboveFeedAdLayoutRenderer.content.watchEndpoint.videoId");
-        // Each path once, also from a list.
+        // Each path once, also from a list. The key that stops is first.
         assert_eq!(
             why(json!({"aboveFeedAdLayoutRenderer": {"items": [link, link], "newVideoRenderer": {"playerVars": "video_id=SECRETVIDEO"}}})),
-            "video key aboveFeedAdLayoutRenderer.items[i].watchEndpoint.videoId aboveFeedAdLayoutRenderer.newVideoRenderer.playerVars"
+            "video key aboveFeedAdLayoutRenderer.newVideoRenderer.playerVars aboveFeedAdLayoutRenderer.items[i].watchEndpoint.videoId"
         );
         // The last 8 keys of a longer path.
         assert_eq!(
@@ -1993,13 +2159,13 @@ pub(crate) mod tests {
         for key in ["dQw4w9WgXcQ", "abcdefghijk", "dQw4w9WgXcQRenderer", "AbcRenderer", "https://x.test/Renderer", &"Ab3".repeat(20), &long] {
             for link in ["watchEndpoint", "navigationEndpoint", "urlEndpoint"] {
                 let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {key: {link: {"videoId": "SECRETVIDEO"}}}}))]);
-                assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{pl:?}");
-                assert!(pl.not_known[0].ends_with(&format!("; not above the feed: video key aboveFeedAdLayoutRenderer.?.{link}.videoId)")), "{pl:?}");
+                assert_eq!((pl.not_known.len(), pl.without_video.len()), (0, 1), "{pl:?}");
+                assert!(pl.without_video[0].ends_with(&format!(" (video key aboveFeedAdLayoutRenderer.?.{link}.videoId)")), "{pl:?}");
             }
         }
         // The video id right below the key.
         let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"dQw4w9WgXcQ": {"videoId": "SECRETVIDEO"}}}))]);
-        assert!(pl.not_known[0].ends_with("video key aboveFeedAdLayoutRenderer.?.videoId)"), "{pl:?}");
+        assert!(pl.without_video[0].ends_with("(video key aboveFeedAdLayoutRenderer.?.videoId)"), "{pl:?}");
     }
 
     #[test]
@@ -2083,7 +2249,7 @@ pub(crate) mod tests {
         // The first job of a video that goes on waits before the gate and is not in `waiting`.
         let waits = || {
             let st = track.lock();
-            st.held_job == Some(st.job) || st.waiting == Some((st.job, start_us))
+            st.held_job == Some(st.job) || st.requests.iter().any(|r| r.at_gate && (r.job, r.start_us) == (st.job, start_us))
         };
         while !waits() {
             assert!(!h.is_finished(), "fragment {i} was not held");
@@ -2137,11 +2303,13 @@ pub(crate) mod tests {
         p.begin(Some(71_000_000));
         assert!(p.segment(14).unwrap().is_some());
         assert_eq!(*asked.lock().unwrap(), [(1, 30_000, 71_000), (2, 60_000, 71_000)]);
-        // The clock still has the position before the seek: the break at 90 s is not due. That
-        // position is past the break: in the 10 s before it, the thread of the gate may ask for
-        // the break between these two lines, and then the fragment rightly passes.
-        clock.store(91_000_000, Ordering::Relaxed);
-        p.begin(Some(20_000_000));
+        // The clock still has the position before the seek: the break at 90 s is not due. With the
+        // lock the thread of the gate does not ask for the break between the 2 lines.
+        {
+            let _breaks = gate.breaks.lock().unwrap();
+            clock.store(91_000_000, Ordering::Relaxed);
+            p.begin(Some(20_000_000));
+        }
         assert_eq!(gate.now_us(), Some(20_000_000));
         let h = held(&gate, &p, 18);
         assert_eq!(asked.lock().unwrap().len(), 2);
@@ -2166,10 +2334,15 @@ pub(crate) mod tests {
         assert_eq!(gate.add(&[brk(8, 60_000), brk(2, 30_000), brk(1, 10_000)]), 2);
         // Not asked for yet: the newer index and token are used.
         assert_eq!(gate.add(&[brk(3, 60_000)]), 0);
-        // 10 s is behind the play position: it is asked for before the next fragment.
-        clock.store(34_000_000, Ordering::Relaxed);
+        // 10 s is behind the play position: it is asked for at once, also when the engine asks for
+        // no fragment.
+        let t0 = Instant::now();
+        while asked.lock().unwrap().len() < 2 {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the break is not asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(asked.lock().unwrap()[1..], [(1, 10_000, 31_000)]);
         assert!(p.segment(7).unwrap().is_some());
-        assert_eq!(asked.lock().unwrap()[1..], [(1, 10_000, 34_000)]);
         clock.store(59_000_000, Ordering::Relaxed);
         for i in [12, 13, 7] {
             assert!(p.segment(i).unwrap().is_some());
@@ -2362,6 +2535,81 @@ pub(crate) mod tests {
         assert_eq!(gate.reached(false), Some((30_000, 50_000_000)));
         close_provider(&t.url);
         close_provider(&t2.url);
+    }
+
+    /// PR #955: a seek to less than 1 s before the end of a fragment asks for this one and the next one at
+    /// once. The next one waits at the gate; the first one passes and does not end that wait. Without
+    /// it the clock stands before the break for ever.
+    #[test]
+    fn a_seek_close_to_the_end_of_a_fragment_does_not_hang_at_the_break() {
+        let (gate, inner, clock, _) = four_s_gate(Some(true));
+        let t = gate.wrap(&inner).unwrap();
+        let p = started(&t, &clock);
+        p.begin(Some(29_700_000));
+        let h = held(&gate, &p, 8);
+        // Fragment 7 on its way: the track does not wait at the gate only.
+        let track = gate.live_tracks().remove(0);
+        track.lock().requests.push(Request { id: u64::MAX, job: 2, start_us: 28_000_000, at_gate: false });
+        assert_eq!(gate.waiting_us(), None);
+        track.lock().requests.retain(|r| r.id != u64::MAX);
+        assert!(p.segment(7).unwrap().is_some());
+        assert_eq!(gate.waiting_us(), Some(32_000_000), "fragment 8 still waits");
+        clock.store(29_800_000, Ordering::Relaxed);
+        assert_eq!(gate.reached(false), None);
+        std::thread::sleep(STILL_TIME * 2);
+        assert_eq!(gate.reached(false), Some((30_000, 30_000_000)));
+        drop(track);
+        close_provider(&t.url);
+        assert!(h.join().unwrap().unwrap().is_none());
+    }
+
+    /// Decision 242: a break comes at or behind the play position when the engine has all its fragments
+    /// and asks for no more. The gate asks for it. Ads: they are due, then the video goes on where it
+    /// is. No answer that plays: the play stops there.
+    #[test]
+    fn an_added_break_is_reached_without_a_fragment_request() {
+        for verdict in [BreakVerdict::Stop, BreakVerdict::Ads(two_ads())] {
+            for (at_ms, resume_us) in [(30_000, 30_000_000), (12_000, 29_900_000)] {
+                let (_, p, url, asked, clock, gate) = gated(&[], verdict.clone());
+                gate.set_receiver(Box::new(|_, _| true));
+                for i in 0..20 {
+                    assert!(p.segment(i).unwrap().is_some());
+                }
+                clock.store(29_900_000, Ordering::Relaxed);
+                gate.add(&at(&[at_ms]));
+                let t0 = Instant::now();
+                while gate.breaks.lock().unwrap().iter().any(|b| matches!(b.answer, Answer::None | Answer::Asked)) {
+                    assert!(t0.elapsed() < Duration::from_secs(30), "the break is not asked for");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(asked.lock().unwrap().len(), 1);
+                if at_ms == 30_000 {
+                    assert_eq!(gate.reached(false), None, "before the break");
+                    clock.store(30_000_000, Ordering::Relaxed);
+                }
+                assert_eq!(gate.reached(false), Some((at_ms, resume_us)));
+                assert_eq!(gate.stops_at(at_ms), verdict == BreakVerdict::Stop);
+                close_provider(&url);
+            }
+        }
+    }
+
+    /// The engine has all fragments of a video when a break at 30 s is added whose answer is a stop
+    /// (decision 242). The gate, the clock of the engine (at 28 s) and the URL of the track.
+    #[cfg(not(windows))]
+    pub(crate) fn late_stop() -> (Arc<MidrollGate>, Arc<AtomicI64>, String) {
+        let (_, p, url, _, clock, gate) = gated(&[], BreakVerdict::Stop);
+        clock.store(28_000_000, Ordering::Relaxed);
+        for i in 0..20 {
+            assert!(p.segment(i).unwrap().is_some());
+        }
+        gate.add(&at(&[30_000]));
+        let t0 = Instant::now();
+        while !gate.stops_at(30_000) {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the break is not asked for");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (gate, clock, url)
     }
 
     /// Ads that nobody plays, or that the receiver cannot play, stop the video before the

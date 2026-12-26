@@ -4,24 +4,30 @@
 //! player request, the format choice, the `n` transform, the SABR connection) with the same
 //! settings as `omniplay yt-play`, and returns the engine source, the screen settings of the
 //! player and the statistics link. The progress reports of YouTube are `StatsReporter`: the
-//! observer link feeds them, and the end of the playback finishes them (`FinishOnDrop`). The
+//! observer link feeds them, and the end of the playback finishes them (`browse::PlayEnd`). The
 //! pre-roll ads play first, each in an engine of its own (`browse::AdPlan`); an ad item that
-//! cannot be played stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). Nothing goes
+//! cannot be played stops before any SABR request (REQ-YT-028, `youtube_play::Error::Ads`). At a
+//! mid-roll break the video's engine stops, the ads play the same way, and a new engine goes on with
+//! the video from there (`browse::AtBreak`, Y-ADS-MIDROLL-BROWSE). Nothing goes
 //! to the log except the existing `youtube_play` lines: no cookie, token or URL.
-use crate::browse::{AdPlan, Opened, Opener, PlanStage};
+use crate::browse::{AdPlan, AtBreak, Break, Opened, Opener, PlanStage, PlayEnd, StageSource};
 use crate::nfsource::{LicenseProvider, Source};
 use crate::playreport::{Link, Snapshot};
 use crate::ui;
+use crate::youtube_ads::AdRun;
 use crate::youtube_media::SabrMedia;
-use crate::youtube_play::{self, Config, Selected, UreqHttp};
+use crate::youtube_play::{self, AdStage, Config, Http, Midroll, Midrolls, Selected, StatsReporter, UreqHttp};
+use crate::youtube_subs::Captions;
 use anyhow::anyhow;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The `ui::Config::subs_later` type.
 type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
 
-/// The bar title when the video has no title of its own.
+/// The bar title of every stage.
 pub const BAR_TITLE: &str = "YouTube";
 
 /// The resume second of the video the browse window starts next (`browse::start_work` sets it
@@ -51,85 +57,164 @@ pub fn opener() -> Opener {
         if let Some((_, secs)) = START.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(id, _)| *id == key.id) {
             opened.reporter.set_start(f64::from(secs));
         }
-        let (obs, fin) = (opened.reporter.clone(), opened.reporter.clone());
-        let subs = crate::youtube_subs::subs_later(Some(opened.captions), http.clone());
-        let quality = quality_hook(opened.media.clone(), opened.qualities.clone());
-        let obs: Arc<dyn Fn(Snapshot) + Send + Sync> = Arc::new(move |s: Snapshot| obs.observe(s));
-        // A video with pre-roll ads: the ads play first, each in an engine of its own, as in
-        // `omniplay yt-play` (Y-ADS-PLAY-2B). The statistics follow the video only.
-        if let Some(run) = opened.run.clone().filter(|_| !opened.stages.is_empty()) {
-            let mut stages = opened.stages.into_iter();
-            let first = stages.next().expect("stages is not empty");
-            let ad_stage = |a: youtube_play::AdStage| {
-                let r = run.clone();
-                PlanStage { source: a.source, ad: Some((a.n, a.m)), cfg: config(None, None), link: Link::observer(Arc::new(move |s| r.observe(&s))), quality: None }
-            };
-            let mut rest: VecDeque<PlanStage> = stages.map(ad_stage).collect();
-            let end = run.clone();
-            let video = Source { license: Box::new(FinishOnDrop { inner: opened.source.license, finish: Some(Box::new(move || {
-                fin.finish();
-                end.finish();
-            })) }), ..opened.source };
-            rest.push_back(PlanStage { source: video, ad: None, cfg: config(None, Some(subs)), link: Link::observer(obs), quality: Some(quality) });
-            let n_m = (first.n, first.m);
-            let first = ad_stage(first);
-            return Ok(Opened { source: first.source, cfg: first.cfg, link: first.link, audio_source: None, quality: None, ads: Some(AdPlan { run, first: n_m, rest }) });
+        if let Some(m) = &opened.midrolls {
+            m.enable();
         }
-        Ok(build(opened.source, None, Some(subs), Some(quality), obs, Box::new(move || fin.finish())))
+        let video = Arc::new(Video {
+            midrolls: opened.midrolls.map(|m| m as Arc<dyn Breaks>),
+            reporter: opened.reporter,
+            media: opened.media,
+            qualities: opened.qualities,
+            captions: opened.captions,
+            http,
+            runs: Mutex::default(),
+        });
+        video.open(opened.source, opened.stages, opened.run)
     })
 }
 
-/// The window size in logical pixels until the player tells the real one (Y-ADS-REQ2): request #1
-/// goes out in `youtube_play::open_sized`, before there is a player.
-fn window_viewport() -> (i32, i32) {
-    let [w, h] = crate::theme::window_size();
-    (w.round() as i32, h.round() as i32)
+/// The mid-roll breaks of the video: [`Midrolls`], or the ones of a test.
+trait Breaks: Send + Sync {
+    /// `Midrolls::due`.
+    fn due(&self, paused: bool) -> Option<Midroll>;
+    /// `Midrolls::resume`.
+    fn resume(&self, pos_ms: i64, resume_us: i64) -> Result<Source, youtube_play::Error>;
 }
 
-/// The quality menu of a video: the heights (high to low) with their itags, and the call that
-/// sets the format of the SABR connection (`youtube_play::set_quality`). `ui::Player::pick_quality`
-/// then loads the video track again from the position (Y-QUALITY-MENU, REQ-YT-091).
-fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityHook {
-    let choices = qualities.iter().map(|q| (q.height, q.itag)).collect();
-    let (m, (w, h)) = (media.clone(), window_viewport());
-    // The window of `yt-play` has this size until the player tells the real one (Y-ADS-REQ2).
-    m.set_viewport(w, h);
-    ui::QualityHook { choices, set: Box::new(move |itag| youtube_play::set_quality(&media, &qualities, itag)), viewport: Some(Box::new(move |w, h| m.set_viewport(w, h))) }
-}
+impl Breaks for Midrolls {
+    fn due(&self, paused: bool) -> Option<Midroll> {
+        Midrolls::due(self, paused)
+    }
 
-/// The `Opened` of one video. `finish` runs once when the source is dropped: the end of the
-/// playback, or a start that failed after the open.
-fn build(source: Source, title: Option<&str>, subs: Option<SubsLater>, quality: Option<ui::QualityHook>, observe: Arc<dyn Fn(Snapshot) + Send + Sync>, finish: Box<dyn FnOnce() + Send>) -> Opened {
-    let source = Source { license: Box::new(FinishOnDrop { inner: source.license, finish: Some(finish) }), ..source };
-    Opened { source, cfg: config(title, subs), link: Link::observer(observe), audio_source: None, quality, ads: None }
-}
-
-/// The screen settings of the player, as `yt-play` (no episodes).
-fn config(title: Option<&str>, subs_later: Option<SubsLater>) -> ui::Config {
-    ui::Config {
-        title: "omniplay browse youtube".into(),
-        bar_title: ui::BarTitle::movie(title.filter(|t| !t.is_empty()).unwrap_or(BAR_TITLE)),
-        subs: Vec::new(),
-        subs_later,
-        sub_lang: String::new(),
-        audio: Vec::new(),
-        sub_bg_opacity: crate::subs_render::bg_opacity(None),
-        test_content: false,
-        exit_on_error: false,
-        episodes: None,
-        intro: None,
-        recap: None,
+    fn resume(&self, pos_ms: i64, resume_us: i64) -> Result<Source, youtube_play::Error> {
+        Midrolls::resume(self, pos_ms, resume_us)
     }
 }
 
-/// The license of the source, and the end hook of the playback. The engine owns the license
-/// until its threads end (`Engine::finish`), on every path: this is the existing end of a play.
-struct FinishOnDrop {
-    inner: Box<dyn LicenseProvider>,
-    finish: Option<Box<dyn FnOnce() + Send>>,
+/// What the stages of one play share.
+struct Video {
+    midrolls: Option<Arc<dyn Breaks>>,
+    reporter: Arc<StatsReporter>,
+    media: Arc<SabrMedia>,
+    qualities: Vec<Selected>,
+    captions: Captions,
+    http: Arc<dyn Http + Send + Sync>,
+    /// The ads that played or play, before the video and at its breaks.
+    runs: Mutex<Vec<Arc<AdRun>>>,
 }
 
-impl LicenseProvider for FinishOnDrop {
+impl Video {
+    /// The play: the pre-roll ads `ads` of `run`, then the video `source`, each in an engine of its
+    /// own, as in `omniplay yt-play` (Y-ADS-PLAY-2B).
+    fn open(self: &Arc<Self>, source: Source, ads: Vec<AdStage>, run: Option<Arc<AdRun>>) -> anyhow::Result<Opened> {
+        let me = self.clone();
+        let end = PlayEnd::new(move || me.finish());
+        let mut rest = VecDeque::new();
+        if let Some(run) = &run {
+            rest.extend(self.ad_stages(ads, run));
+        }
+        rest.push_back(self.stage(Box::new(move || Ok(source)), None));
+        let PlanStage { source, ad, cfg, link, quality, at_break, .. } = rest.pop_front().expect("the video is a stage");
+        let source = source().map_err(|e| anyhow!(e))?;
+        Ok(Opened { source, cfg, link, audio_source: None, quality, ads: Some(AdPlan { run, first: ad, at_break, rest, end }) })
+    }
+
+    /// A stage for each ad of 1 break.
+    fn ad_stages(&self, ads: Vec<AdStage>, run: &Arc<AdRun>) -> Vec<PlanStage> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner()).push(run.clone());
+        let stage = |a: AdStage| {
+            let r = run.clone();
+            PlanStage {
+                source: Box::new(move || Ok(a.source)),
+                ad: Some((a.n, a.m)),
+                start_us: None,
+                cfg: config(None),
+                link: Link::observer(Arc::new(move |s| r.observe(&s))),
+                quality: None,
+                at_break: None,
+            }
+        };
+        ads.into_iter().map(stage).collect()
+    }
+
+    /// A stage of the video, up to its next mid-roll break or its end. The statistics follow the
+    /// video only.
+    fn stage(self: &Arc<Self>, source: StageSource, start_us: Option<i64>) -> PlanStage {
+        let at_break = AtBreak::default();
+        let (me, b) = (self.clone(), at_break.clone());
+        let stopped: Arc<AtomicBool> = Arc::default();
+        let (video, at, st) = (self.clone(), at_break.clone(), stopped.clone());
+        let source = move || {
+            let s = source()?;
+            Ok(Source { license: Box::new(EngineEnd { inner: s.license, video, at_break: at, stopped: st }), ..s })
+        };
+        let subs = crate::youtube_subs::subs_later(Some(self.captions.clone()), self.http.clone());
+        PlanStage {
+            source: Box::new(source),
+            ad: None,
+            start_us,
+            cfg: config(Some(subs)),
+            link: Link::observer(Arc::new(move |s| {
+                // After an error the player still has its keys: nothing is played, nothing is sent.
+                if !stopped.load(Ordering::SeqCst) {
+                    me.observe(&b, s);
+                }
+            })),
+            quality: Some(quality_hook(self.media.clone(), self.qualities.clone())),
+            at_break: Some(at_break),
+        }
+    }
+
+    /// The player state of one pass of the video.
+    fn observe(self: &Arc<Self>, b: &AtBreak, s: Snapshot) {
+        if b.is_over() {
+            return;
+        }
+        match self.midrolls.as_ref().and_then(|m| m.due(s.paused)) {
+            Some(m) => b.set(self.at_break(m)),
+            None => self.reporter.observe(s),
+        }
+    }
+
+    /// The ads of the break `m`, then the video from there with the same tracks.
+    fn at_break(self: &Arc<Self>, m: Midroll) -> Break {
+        let Midroll { pos_ms, resume_us, stages, run } = m;
+        let mut stages = VecDeque::from(self.ad_stages(stages, &run));
+        let me = self.clone();
+        // Runs when the ads are over: only then the break counts as played.
+        let source = move || {
+            let breaks = me.midrolls.as_ref().ok_or("no mid-roll break")?;
+            me.reporter.resume_at(resume_us as f64 / 1e6);
+            breaks.resume(pos_ms, resume_us).map_err(|e| e.to_string())
+        };
+        stages.push_back(self.stage(Box::new(source), Some(resume_us)));
+        Break { run, stages, resume_s: resume_us as f64 / 1e6 }
+    }
+
+    /// The play is over: the last statistics and ad reports go out, the connection closes. The
+    /// window waits for this: `FINISH_WAIT` is the limit for all of them together.
+    fn finish(&self) {
+        let end = Instant::now() + youtube_play::FINISH_WAIT;
+        let left = || end.saturating_duration_since(Instant::now());
+        self.reporter.finish_within(left());
+        for run in self.runs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            run.finish_within(left());
+        }
+        self.media.close_all();
+    }
+}
+
+/// The license of a stage of the video. The engine drops it when it stops, also on an error while
+/// the player still shows: the statistics of the video end there. Not at a mid-roll break: the
+/// video goes on after the ads.
+struct EngineEnd {
+    inner: Box<dyn LicenseProvider>,
+    video: Arc<Video>,
+    at_break: AtBreak,
+    stopped: Arc<AtomicBool>,
+}
+
+impl LicenseProvider for EngineEnd {
     fn license(&mut self, cdm: &mut crate::cdm::Cdm, pssh: &[u8]) -> anyhow::Result<()> {
         self.inner.license(cdm, pssh)
     }
@@ -144,32 +229,53 @@ impl LicenseProvider for FinishOnDrop {
     }
 }
 
-impl Drop for FinishOnDrop {
+impl Drop for EngineEnd {
     fn drop(&mut self) {
-        if let Some(f) = self.finish.take() {
-            f();
+        if !self.at_break.is_over() {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.video.reporter.close();
         }
+    }
+}
+
+/// The window size in logical pixels until the player tells the real one (Y-ADS-REQ2): request #1
+/// goes out in `youtube_play::open_sized`, before there is a player.
+fn window_viewport() -> (i32, i32) {
+    let [w, h] = crate::theme::window_size();
+    (w.round() as i32, h.round() as i32)
+}
+
+/// The quality menu of a video: the heights (high to low) with their itags, and the call that
+/// sets the format of the SABR connection (`youtube_play::set_quality`). `ui::Player::pick_quality`
+/// then loads the video track again from the position (Y-QUALITY-MENU, REQ-YT-091).
+fn quality_hook(media: Arc<SabrMedia>, qualities: Vec<Selected>) -> ui::QualityHook {
+    let choices = qualities.iter().map(|q| (q.height, q.itag)).collect();
+    let m = media.clone();
+    ui::QualityHook { choices, set: Box::new(move |itag| youtube_play::set_quality(&media, &qualities, itag)), viewport: Some(Box::new(move |w, h| m.set_viewport(w, h))) }
+}
+
+/// The screen settings of the player, as `yt-play` (no episodes).
+fn config(subs_later: Option<SubsLater>) -> ui::Config {
+    ui::Config {
+        title: "omniplay browse youtube".into(),
+        bar_title: ui::BarTitle::movie(BAR_TITLE),
+        subs: Vec::new(),
+        subs_later,
+        sub_lang: String::new(),
+        audio: Vec::new(),
+        sub_bg_opacity: crate::subs_render::bg_opacity(None),
+        test_content: false,
+        exit_on_error: false,
+        episodes: None,
+        intro: None,
+        recap: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    struct Plain;
-    impl LicenseProvider for Plain {
-        fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn release(&mut self) -> bool {
-            true
-        }
-        fn clear_manifest(&self) -> bool {
-            true
-        }
-    }
-
+    use crate::playreport::PlayReport;
     fn sel(itag: u32, height: u32) -> Selected {
         Selected { itag, mime_type: "video/mp4".into(), codec: "avc1.640028".into(), height, bitrate: 1, last_modified: Some(7), xtags: None }
     }
@@ -215,35 +321,250 @@ mod tests {
         let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new(), extra: Default::default() };
         let media = Arc::new(SabrMedia::start(cfg).unwrap());
         let hook = quality_hook(media.clone(), vec![sel(137, 1080)]);
-        let [w, h] = crate::theme::window_size();
-        assert_eq!(media.viewport_for_test(), Some((w.round() as i32, h.round() as i32)), "the start size");
         (hook.viewport.as_ref().unwrap())(1000, 600);
         assert_eq!(media.viewport_for_test(), Some((1000, 600)));
         media.close_all();
     }
 
-    fn source() -> Source {
-        let t = crate::testcontent::sintel().source();
-        Source { license: Box::new(Plain), ..t }
+    /// Notes the URLs.
+    #[derive(Default)]
+    struct Urls(Mutex<Vec<String>>);
+    impl Http for Urls {
+        fn request(&self, _: &str, url: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, youtube_play::Error> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(String::new())
+        }
+    }
+    impl Urls {
+        fn count(&self, part: &str) -> usize {
+            self.0.lock().unwrap().iter().filter(|u| u.contains(part)).count()
+        }
     }
 
+    /// Breaks that are due when a test says so.
+    #[derive(Default)]
+    struct FakeBreaks {
+        due: Mutex<Option<Midroll>>,
+        resumed: Mutex<Vec<(i64, i64)>>,
+    }
+    impl Breaks for FakeBreaks {
+        fn due(&self, _: bool) -> Option<Midroll> {
+            self.due.lock().unwrap().take()
+        }
+        fn resume(&self, pos_ms: i64, resume_us: i64) -> Result<Source, youtube_play::Error> {
+            self.resumed.lock().unwrap().push((pos_ms, resume_us));
+            Ok(source("video again"))
+        }
+    }
+
+    fn source(name: &str) -> Source {
+        let license = Box::new(crate::trailer::TrailerLicense { clear_manifest: true, inner: None });
+        Source { name: name.into(), license, ..crate::testcontent::sintel().source() }
+    }
+
+    fn client() -> youtube_play::Client {
+        youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap()
+    }
+
+    /// The ads `names` as 1 break: their stages and run. Each has a `closePings` URL.
+    fn ads<H: Http + Send + Sync + 'static>(names: &[&str], http: &Arc<H>) -> (Vec<AdStage>, Arc<AdRun>) {
+        use crate::youtube_ads::{Ad, PingSender, PingUrl, Pings};
+        let ad = |id: &&str| {
+            let url = PingUrl { url: format!("https://www.youtube.com/close-{id}"), offset_ms: None };
+            Ad { video_id: id.to_string(), length_ms: Some(10_000), skip_ms: Some(5000), pings: Pings([("closePings".to_string(), vec![url])].into()), stream: None }
+        };
+        let run = AdRun::new(names.iter().map(ad).collect(), "N", PingSender::start(http.clone(), client(), |_| {}), |_| {});
+        let stages = names.iter().enumerate().map(|(i, n)| AdStage { source: source(n), n: i + 1, m: names.len() }).collect();
+        (stages, Arc::new(run))
+    }
+
+    fn video<H: Http + Send + Sync + 'static>(breaks: Arc<FakeBreaks>, http: &Arc<H>) -> Arc<Video> {
+        use crate::youtube_media::SabrConfig;
+        use crate::youtube_sabr::FormatId;
+        let fid = |i: i32| FormatId { itag: Some(i), last_modified: Some(7), xtags: None };
+        let cfg = SabrConfig { url: "http://127.0.0.1:9/".into(), ustreamer_config: vec![1], po_token: None, playback_cookie: None, client: Default::default(), video: fid(137), audio: fid(140), headers: Vec::new(), video_id: None, ads: Vec::new(), extra: Default::default() };
+        let stats = youtube_play::Stats::new(youtube_play::Tracking { playback_url: None, watchtime_url: Some("https://www.youtube.com/api/stats/watchtime?ns=yt".into()) });
+        Arc::new(Video {
+            midrolls: Some(breaks),
+            reporter: StatsReporter::start(stats, 120.0, http.clone(), client(), |_| {}),
+            media: Arc::new(SabrMedia::start(cfg).unwrap()),
+            qualities: vec![sel(137, 1080), sel(136, 720)],
+            captions: Captions { tracks: Vec::new(), po_token: String::new(), client: client() },
+            http: http.clone(),
+            runs: Mutex::default(),
+        })
+    }
+
+    /// The report of a stage, as its player has it.
+    fn report(link: Link) -> PlayReport {
+        PlayReport::new(link, Default::default())
+    }
+
+    /// A player pass at `pos` seconds.
+    fn pass(report: &PlayReport, pos: f64) {
+        report.tick(Snapshot { position_s: Some(pos), ..Default::default() });
+    }
+
+    /// `n/m name` of an ad, `name start_us` of the video.
+    fn name(p: PlanStage) -> String {
+        let s = (p.source)().unwrap().name;
+        match p.ad {
+            Some((n, m)) => format!("{n}/{m} {s}"),
+            None => format!("{s} {:?}", p.start_us),
+        }
+    }
+
+    /// REQ-YT-083: with and without a pre-roll ad, the ads of the break are next, then the video from
+    /// there, with the same title, quality choices and subtitles hook. The break counts as played
+    /// only when the video starts again.
     #[test]
-    fn finish_runs_once_when_the_source_is_dropped() {
-        let n = Arc::new(AtomicU32::new(0));
-        let c = n.clone();
-        let o = build(source(), None, None, None, Arc::new(|_| {}), Box::new(move || {
-            c.fetch_add(1, Ordering::SeqCst);
-        }));
-        assert_eq!(n.load(Ordering::SeqCst), 0, "not before the end");
+    fn a_break_gives_its_ads_and_then_the_video_from_there() {
+        for pre in [&[][..], &["pre"][..]] {
+            let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+            let v = video(breaks.clone(), &http);
+            let (stages, run) = ads(pre, &http);
+            let mut o = v.open(source("video"), stages, (!pre.is_empty()).then_some(run)).unwrap();
+            let mut plan = o.ads.take().unwrap();
+            let (link, at_break) = if pre.is_empty() {
+                assert_eq!((o.source.name.as_str(), plan.first, plan.rest.len()), ("video", None, 0));
+                (o.link, plan.at_break.take().unwrap())
+            } else {
+                assert_eq!((o.source.name.as_str(), plan.first, plan.rest.len()), ("pre", Some((1, 1)), 1));
+                assert!(o.quality.is_none() && plan.at_break.is_none());
+                let p = plan.rest.pop_front().unwrap();
+                assert_eq!((p.ad, p.start_us), (None, None));
+                (p.link, p.at_break.unwrap())
+            };
+            let link = report(link);
+            pass(&link, 29.0);
+            assert!(!at_break.is_over() && at_break.take().is_none());
+            let (stages, run) = ads(&["ad1", "ad2"], &http);
+            *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+            pass(&link, 30.0);
+            assert!(at_break.is_over());
+            let mut b = at_break.take().unwrap();
+            assert_eq!((b.resume_s, b.stages.len()), (30.0, 3));
+            let again = b.stages.pop_back().unwrap();
+            assert_eq!(b.stages.into_iter().map(name).collect::<Vec<_>>(), ["1/2 ad1", "2/2 ad2"]);
+            assert!(breaks.resumed.lock().unwrap().is_empty(), "the ads play first");
+            assert_eq!(again.cfg.bar_title, o.cfg.bar_title);
+            assert!(again.cfg.subs_later.is_some() && again.at_break.is_some());
+            assert_eq!(again.quality.as_ref().unwrap().choices, [(1080, 137), (720, 136)]);
+            assert_eq!(name(again), "video again Some(30000000)");
+            assert_eq!(*breaks.resumed.lock().unwrap(), [(30_000, 30_000_000)]);
+        }
+    }
+
+    /// REQ-YT-029: the video at a break is not over, and the ads are not the video: no `watchtime`
+    /// more. Left in the ad: its `closePings`, sent before the end of the play is over (`PlayEnd`).
+    #[test]
+    fn no_statistics_of_the_video_from_the_break_on() {
+        let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+        let v = video(breaks.clone(), &http);
+        let mut o = v.open(source("video"), Vec::new(), None).unwrap();
+        let mut plan = o.ads.take().unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        let (stages, run) = ads(&["ad1"], &http);
+        *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+        for at in [30.0, 30.1, 50.0] {
+            pass(&link, at);
+        }
+        let mut b = plan.at_break.take().unwrap().take().unwrap();
+        let ad = report(b.stages.pop_front().unwrap().link);
+        for at in [0.0, 4.0, 9.0] {
+            pass(&ad, at);
+        }
+        b.run.close();
+        assert!(v.media.ad_adder().add(&[]).is_some(), "the connection stays for the ads");
+        drop(plan);
+        assert_eq!((http.count("/watchtime"), http.count("/close-ad1")), (1, 1), "{:?}", http.0.lock().unwrap());
+        assert!(v.media.ad_adder().add(&[]).is_none(), "closed at the end of the play");
+    }
+
+    /// REQ-YT-029: the engine of the video stops on an error (it drops its license), the error screen
+    /// shows: a pause and a seek there send no `watchtime`, and no break starts.
+    #[test]
+    fn no_statistics_after_the_engine_of_the_video_failed() {
+        let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+        let mut o = video(breaks.clone(), &http).open(source("video"), Vec::new(), None).unwrap();
+        let plan = o.ads.take().unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
         assert!(o.source.license.clear_manifest(), "the clear path stays");
-        drop(o);
-        assert_eq!(n.load(Ordering::SeqCst), 1);
+        drop(o.source);
+        let (stages, run) = ads(&["ad1"], &http);
+        *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+        for (paused, seeks, at) in [(true, 0, 5.0), (false, 1, 60.0)] {
+            link.tick(Snapshot { position_s: Some(at), paused, seeks, ..Default::default() });
+        }
+        assert!(!plan.at_break.as_ref().unwrap().is_over());
+        drop(plan);
+        assert_eq!(http.count("/watchtime"), 1);
+    }
+
+    /// The engine of the video that stops at a break does not end the statistics: they go on after the ads.
+    #[test]
+    fn the_statistics_go_on_after_the_break() {
+        let (http, breaks) = (Arc::new(Urls::default()), Arc::new(FakeBreaks::default()));
+        let mut o = video(breaks.clone(), &http).open(source("video"), Vec::new(), None).unwrap();
+        let mut plan = o.ads.take().unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        let (stages, run) = ads(&["ad1"], &http);
+        *breaks.due.lock().unwrap() = Some(Midroll { pos_ms: 30_000, resume_us: 30_000_000, stages, run });
+        pass(&link, 30.0);
+        drop(o.source);
+        let again = plan.at_break.take().unwrap().take().unwrap().stages.pop_back().unwrap();
+        let src = (again.source)().unwrap();
+        let link = report(again.link);
+        pass(&link, 30.0);
+        pass(&link, 45.0);
+        drop(src);
+        drop(plan);
+        assert_eq!(http.count("/watchtime"), 3, "at 5, 30 and 45 s");
+    }
+
+    /// Answers nothing while the test holds the lock.
+    struct Hangs(Arc<Mutex<()>>);
+    impl Http for Hangs {
+        fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, youtube_play::Error> {
+            drop(self.0.lock());
+            Ok(String::new())
+        }
+    }
+
+    /// The end of the play waits `FINISH_WAIT` for the statistics and 3 ad breaks together, not for each.
+    #[test]
+    fn the_end_of_the_play_has_one_time_limit() {
+        let lock = Arc::new(Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let http = Arc::new(Hangs(lock.clone()));
+        let v = video(Arc::default(), &http);
+        let mut o = v.open(source("video"), Vec::new(), None).unwrap();
+        let link = report(o.link);
+        pass(&link, 0.0);
+        pass(&link, 5.0);
+        for _ in 0..3 {
+            let (stages, run) = ads(&["ad1"], &http);
+            v.ad_stages(stages, &run);
+            run.observe(&Snapshot { position_s: Some(1.0), ..Default::default() });
+            run.close();
+        }
+        let t = Instant::now();
+        drop(o.source);
+        drop(o.ads.take());
+        let took = t.elapsed();
+        drop(held);
+        let max = youtube_play::FINISH_WAIT;
+        assert!(took >= max && took < max + std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]
-    fn bar_title_is_the_title_or_youtube() {
-        assert_eq!(config(None, None).bar_title, ui::BarTitle::movie("YouTube"));
-        assert_eq!(config(Some(""), None).bar_title, ui::BarTitle::movie("YouTube"));
-        assert_eq!(config(Some("影片"), None).bar_title, ui::BarTitle::movie("影片"));
+    fn bar_title_is_youtube() {
+        assert_eq!(config(None).bar_title, ui::BarTitle::movie("YouTube"));
     }
 }

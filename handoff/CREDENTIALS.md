@@ -48,8 +48,7 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| YouTube（CDP 9337，已登入，無頭，`--mute-audio`） | qa（YT-RESUME-OBS） | 第 1～3 步。只記欄位名稱與數字，不截圖、不讀 cookie | 今天 24:00，或觀察完通知 lead 歸還 |
-| YouTube 未登入（CDP 9338，新的空設定檔，無頭，`--mute-audio`） | qa（YT-RESUME-OBS） | 第 4 步。用完由 lead 關閉並刪除設定檔 | 同上 |
+| Apple TV（CDP 9339，已登入，無頭，`--mute-audio`） | qa（APPLETV-OBS2） | 照 `wt/lead-build/appletv-plan.md` 的 OBS2。租約用 `nflease.py --service appletv`。只播 1 部正片開頭 60 s，不截圖、不讀 cookie | 今天 24:00，或觀察完通知 lead 歸還 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。
 

@@ -98,7 +98,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -5559,12 +5559,18 @@ impl Drop for AdState {
 /// Watches an ad stage: the engine paused on a transport error would wait for ever, so the
 /// first error ends the stage and marks the play as failed (as `omniplay yt-play`).
 fn watch_ad(stopper: engine::Stopper, failed: Arc<AtomicBool>, alive: Arc<AtomicBool>) {
+    let s = stopper.clone();
+    watch_ad_with(move || s.net_error(), move || stopper.stop(), failed, alive);
+}
+
+/// `watch_ad` with the network error of the engine and its stop.
+fn watch_ad_with(net_error: impl Fn() -> Option<String> + Send + 'static, stop: impl FnOnce() + Send + 'static, failed: Arc<AtomicBool>, alive: Arc<AtomicBool>) {
     let r = std::thread::Builder::new().name("yt-ad-watch".into()).spawn(move || {
         while alive.load(Ordering::SeqCst) {
-            if let Some(e) = stopper.net_error() {
+            if let Some(e) = net_error() {
                 eprintln!("[browse] ad stage failed: {e}: stop (REQ-YT-084)");
                 failed.store(true, Ordering::SeqCst);
-                stopper.stop();
+                stop();
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -5748,7 +5754,8 @@ fn start_work(
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
-            crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
+            let text = crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。");
+            if plan.is_some() { ui::ad_error_text(&text).into() } else { text }
         })?;
         // With ads the first stage is an ad: the start position belongs to the video stage.
         let ads = plan.map(|p| {
@@ -5768,18 +5775,18 @@ fn start_work(
 
 /// The work of the next stage of a play with ads (`Browse::next_stage`): the engine of `stage`,
 /// with its own report link. The video stage takes the title (start position) of the play.
-/// `broken`: the engine of the ad before had an error, seen when it was finished; nothing starts
-/// (REQ-YT-084, lead decision 240).
-fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<AtomicBool>, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
+/// `broken`: the engine of the ad before had an error, seen when it was finished: its message;
+/// nothing starts (REQ-YT-084, lead decision 240).
+fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static str>>, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started> + Send + 'static {
     move |cancelled| {
         let id = &log_id;
         let PlanStage { source, ad, cfg, link, quality } = stage;
         let title = if ad.is_none() { ads.title.take().unwrap_or_default() } else { playreport::Title::default() };
         let start_s = title.start_s;
         let report = PlayReport::new(link, title);
-        if broken.load(Ordering::SeqCst) {
+        if let Some(msg) = broken.get() {
             report.end();
-            return Err(crate::youtube_play::ADS_MSG.into());
+            return Err(msg.to_string());
         }
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -5794,7 +5801,8 @@ fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<AtomicBool>, t0: I
         let (engine, mut view) = Engine::start(opts).map_err(|e| {
             report.end();
             log_at(t0, format!("play engine start failed id={id} ({})", crate::seek_index::redact_queries(&format!("{e:#}"))));
-            crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")
+            let text = crate::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。");
+            if ad.is_some() { ui::ad_error_text(&text).into() } else { text }
         })?;
         if ad.is_none() && start_s > 0 {
             view.seek(f64::from(start_s));
@@ -5866,8 +5874,8 @@ pub(crate) fn open_after_start(set_stopper: impl FnOnce(), interrupted: impl FnO
 /// opener) and before the program ends.
 /// `play end` gives both times: `report_ms` (`PlayReport::end`), `release_ms` (`Engine::finish`),
 /// and what happened to the license (`LicenseEnd`, DEF-RELEASE-LOG).
-/// Returns whether the engine stopped on an error.
-fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) -> bool {
+/// Returns the error the engine stopped on.
+fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: Instant, id: &str, via: &str) -> Option<String> {
     let t = Instant::now();
     events.end();
     let report_ms = t.elapsed().as_millis();
@@ -5880,7 +5888,7 @@ fn finish_engine(engine: Engine, events: &PlayReport, license: &LicenseLog, t0: 
     }
     // Read after `Engine::finish`: the CDM thread has ended, the state is final.
     log_at(t0, play_end_line(id, via, license.end(), report_ms, release_ms));
-    report.error.is_some()
+    report.error
 }
 
 /// What the window does after the player closed and its engine was finished (`end_play`).
@@ -6161,10 +6169,11 @@ struct Playing {
 }
 
 impl Playing {
-    /// The ad that plays failed (REQ-YT-084): `watch_ad` saw it, or the engine has an error that
-    /// it has not seen yet.
-    fn ad_failed(&self) -> bool {
-        self.ads.as_ref().is_some_and(|a| a.cur.is_some() && a.failed.load(Ordering::SeqCst)) || self.player.ad_failed()
+    /// The ad that plays failed (REQ-YT-084), and its message: the engine has an error, or
+    /// `watch_ad` saw one.
+    fn ad_error(&self) -> Option<&'static str> {
+        let seen = self.ads.as_ref().is_some_and(|a| a.cur.is_some() && a.failed.load(Ordering::SeqCst));
+        self.player.ad_error().or(seen.then_some(crate::youtube_ads::AD_FAILED_MSG))
     }
 }
 
@@ -7042,7 +7051,7 @@ impl App {
     /// the other ads do not play. A failed ad stage ends the whole play (REQ-YT-084).
     fn next_stage(&mut self, now: Instant) {
         let (has_ads, failed) = match &self.mode {
-            Mode::Playing(p) => (p.ads.is_some(), p.ad_failed()),
+            Mode::Playing(p) => (p.ads.is_some(), p.ad_error().is_some()),
             _ => return,
         };
         if !has_ads {
@@ -7080,12 +7089,13 @@ impl App {
         eprintln!("[play] next stage after the ad");
         self.say(now, format!("play next stage id={}", req.log_id()));
         let fid = id.clone();
-        let broken: Arc<AtomicBool> = Arc::default();
+        let broken: Arc<OnceLock<&'static str>> = Arc::default();
         let b = broken.clone();
         let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
-            let net = e.stopper().net_error().is_some();
-            let failed = finish_engine(e, &r, &l, t0, &fid, "stage");
-            b.store(net || failed, Ordering::SeqCst);
+            let net = e.stopper().net_error();
+            if let Some(e) = finish_engine(e, &r, &l, t0, &fid, "stage").or(net) {
+                b.get_or_init(|| ui::ad_error_text(&e));
+            }
         };
         let work = retry_work((engine, report, license), finish, stage_work(stage, ads, broken, t0, id));
         self.spawn_start(req, now, work);
@@ -7303,7 +7313,7 @@ impl App {
     /// post-play screen): the program ends after the finish.
     fn end_play(&mut self, via: &str) {
         let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
-        let ad_failed = p.ad_failed();
+        let ad_error = p.ad_error();
         let Playing { mut player, engine, req, report, license, audio_langs, ads } = *p;
         // An ad stage that is left: its end pings (REQ-YT-082, 084). Its position is not the
         // video's: nothing is saved from it.
@@ -7311,7 +7321,7 @@ impl App {
         if let Some(a) = &ads {
             a.alive.store(false, Ordering::SeqCst);
             if a.run.phase() == crate::youtube_ads::Phase::Ad {
-                if ad_failed { a.run.fail() } else { a.run.close() }
+                if ad_error.is_some() { a.run.fail() } else { a.run.close() }
             }
         }
         // Where the play stopped, before the report ends (REQ-UX-089, local progress).
@@ -7324,7 +7334,9 @@ impl App {
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
         // The network error of an ad is no error of the engine, but the play failed (REQ-YT-084).
-        let failed = finish_engine(engine, &report, &license, self.t0, req.log_id(), via) || ad_failed;
+        let error = finish_engine(engine, &report, &license, self.t0, req.log_id(), via);
+        let ad_error = ad_error.or(error.as_deref().filter(|_| in_ad).map(ui::ad_error_text));
+        let failed = error.is_some() || ad_error.is_some();
         interrupt::set_stopper(None);
         if req.trailer {
             // After the release (`play end`): the end line, then the details page as it was (no
@@ -7406,8 +7418,8 @@ impl App {
             }));
             self.transit_start(n, Some(carry), now);
         }
-        if in_ad && failed {
-            self.model.notice = Some((crate::youtube_play::ADS_MSG.to_string(), now));
+        if let Some(msg) = ad_error {
+            self.model.notice = Some((msg.to_string(), now));
         }
         self.flush();
     }
@@ -15193,10 +15205,11 @@ mod tests {
 
     // ---- DEF-YT-AD-FAIL-SKIP (REQ-YT-084, lead decision 240) ----
 
-    /// A stream whose fragments never arrive: each request is a transport error. `bad`: its init
-    /// segment has no codec, so the decoder fails at once.
+    /// A stream with 5 fragments. With `player`: it sends nothing while that player is there, not
+    /// even its init segment, so the engine has no error of its own on any platform (Windows has
+    /// no decoder for clear video). Without: each fragment is a transport error.
     struct NoSegments {
-        bad: bool,
+        player: Option<std::sync::Weak<()>>,
     }
     impl nfsource::SegmentProvider for NoSegments {
         fn service(&self) -> &'static str {
@@ -15210,11 +15223,19 @@ mod tests {
             let entry = [vec![0; 78], bx(b"avcC", &[1, 0x64, 0, 0x1f, 0xff, 0xe0, 0])].concat();
             let stsd = [vec![0; 8], bx(b"avc1", &entry)].concat();
             let mdia = [bx(b"mdhd", &[0; 24]), bx(b"minf", &bx(b"stbl", &bx(b"stsd", &stsd)))].concat();
-            let moov = bx(b"moov", &if self.bad { Vec::new() } else { [bx(b"mvhd", &[0; 100]), bx(b"trak", &bx(b"mdia", &mdia))].concat() });
+            let moov = bx(b"moov", &[bx(b"mvhd", &[0; 100]), bx(b"trak", &bx(b"mdia", &mdia))].concat());
             let fragments = (0..5).map(|i| crate::seek_index::Fragment { start: i * 2, dur: 2, offset: 0, size: 1 }).collect();
             Ok((moov, crate::seek_index::SegIndex { timescale: 1, fragments }))
         }
-        fn begin(&self, _: Option<i64>) {}
+        fn begin(&self, _: Option<i64>) {
+            let Some(player) = &self.player else { return };
+            while player.strong_count() > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The engine is finished right after the player is dropped; an error after its stop
+            // does not count.
+            std::thread::sleep(Duration::from_millis(200));
+        }
         fn position(&self, _: i64) {}
         fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
             Err(anyhow!("test: no segment"))
@@ -15229,8 +15250,8 @@ mod tests {
         }
     }
 
-    fn no_segments_stage(ad: Option<(usize, usize)>, bad: bool) -> PlanStage {
-        let track = || nfsource::Track { url: nfsource::register_provider(Arc::new(NoSegments { bad })), sidx: None };
+    fn no_segments_stage(ad: Option<(usize, usize)>, player: Option<std::sync::Weak<()>>) -> PlanStage {
+        let track = || nfsource::Track { url: nfsource::register_provider(Arc::new(NoSegments { player: player.clone() })), sidx: None };
         let source = nfsource::Source {
             name: "test-ad".into(),
             video: track(),
@@ -15256,11 +15277,23 @@ mod tests {
         PlanStage { source, ad, cfg, link: playreport::Link::observer(Arc::new(|_| {})), quality: None }
     }
 
-    /// The first video of a playlist of 3 plays ad 1 of 1, past its skip time; its segments do not
-    /// arrive. The engine is real. `watch`: with the watch thread of the ad; `bad`: see `NoSegments`.
-    fn app_in_a_failing_ad(watch: bool, bad: bool) -> (App, Arc<crate::youtube_ads::AdRun>) {
-        use crate::browse_youtube::{FakeYt, Sec, Yt, YtSource};
+    /// An ad with a skip time of 5 s; it played 5 s.
+    fn ad_run() -> Arc<crate::youtube_ads::AdRun> {
         use crate::youtube_ads::{Ad, AdRun, PingSender};
+        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
+        let ad = Ad { video_id: "ad1".into(), length_ms: Some(10_000), skip_ms: Some(5000), pings: Default::default(), stream: None };
+        let run = Arc::new(AdRun::new(vec![ad], "N", PingSender::start(Arc::new(NoHttp), client, |_| {}), |_| {}));
+        for s in [0.0, 5.0] {
+            run.observe(&playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
+        }
+        run
+    }
+
+    /// The first video of a playlist of 3 plays ad 1 of 1, past its skip time. `media`: what the
+    /// player shows, over an engine that waits; None: the engine's own view, and its segments do
+    /// not arrive.
+    fn app_in_an_ad(media: Option<ui::tests::FakeMedia>) -> (App, Arc<crate::youtube_ads::AdRun>) {
+        use crate::browse_youtube::{FakeYt, Sec, Yt, YtSource};
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&fixtures()).expect("fixture"));
         let mut y = Yt::new(src, Arc::new(|| {})).sync();
@@ -15274,22 +15307,18 @@ mod tests {
         assert!(y.can_autoplay());
         app.model.nav.yt = Some(y);
 
-        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
-        let ad = Ad { video_id: "ad1".into(), length_ms: Some(10_000), skip_ms: Some(5000), pings: Default::default(), stream: None };
-        let run = Arc::new(AdRun::new(vec![ad], "N", PingSender::start(Arc::new(NoHttp), client, |_| {}), |_| {}));
-        for s in [0.0, 5.0] {
-            run.observe(&playreport::Snapshot { position_s: Some(s), paused: false, ended: false, audio_track: 0, seeks: 0 });
-        }
-        let PlanStage { source, cfg, link, .. } = no_segments_stage(Some((1, 1)), bad);
+        let run = ad_run();
+        let PlanStage { source, cfg, link, .. } = no_segments_stage(Some((1, 1)), media.as_ref().map(|m| Arc::downgrade(&m.alive)));
         let (engine, view) = Engine::start(engine::Options { limit_secs: f64::INFINITY, no_audio: true, inject_decode_err: Vec::new(), content: source }).unwrap();
-        let mut player = ui::Player::over(Box::new(view), cfg, app.ctx.clone());
+        let view: Box<dyn crate::media::Media> = match media {
+            Some(m) => Box::new(m),
+            None => Box::new(view),
+        };
+        let mut player = ui::Player::over(view, cfg, app.ctx.clone());
         player.set_ad_stage(1, 1);
         player.set_ad_run(Some(run.clone()));
         player.set_plays_on(true);
-        let ads = AdState { run: run.clone(), cur: Some((1, 1)), rest: VecDeque::from([no_segments_stage(None, false)]), failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None };
-        if watch {
-            watch_ad(engine.stopper(), ads.failed.clone(), ads.alive.clone());
-        }
+        let ads = AdState { run: run.clone(), cur: Some((1, 1)), rest: VecDeque::from([no_segments_stage(None, None)]), failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None };
         let key = TitleKey::new(ServiceId::YouTube, "vid-090");
         let req = PlayReq { id: key.clone(), title: key, trailer: false };
         let report = PlayReport::new(link, playreport::Title::default());
@@ -15297,94 +15326,125 @@ mod tests {
         (app, run)
     }
 
-    /// Draws the player with `Enter` pressed on each pass until `done`. Gives its last state.
-    fn play_with_enter(app: &mut App, done: impl Fn(&Playing, ui::PlayerState) -> bool) -> ui::PlayerState {
-        let ctx = app.ctx.clone();
+    fn playing(app: &mut App) -> &mut Playing {
         let Mode::Playing(p) = &mut app.mode else { panic!("not playing") };
+        p
+    }
+
+    /// One pass of the player with `Enter` pressed (`enter`). Gives its state.
+    fn player_pass(app: &mut App, enter: bool) -> ui::PlayerState {
+        let ctx = app.ctx.clone();
+        let p = playing(app);
+        let key = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let events = if enter { vec![key(true), key(false)] } else { Vec::new() };
+        let mut state = ui::PlayerState::Running;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| state = p.player.update_over(ui));
+        out.textures_delta.clear();
+        state
+    }
+
+    /// Passes until the player closes, with `Enter` on each one after the error. Gives its `via`.
+    fn enter_until_closed(app: &mut App) -> &'static str {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
-            // Before the error `Enter` is a real skip: only press it after.
-            let key = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-            let events = if p.player.ad_failed() { vec![key(true), key(false)] } else { Vec::new() };
-            let mut state = ui::PlayerState::Running;
-            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), events, ..Default::default() };
-            let mut out = ctx.run_ui(raw, |ui| state = p.player.update_over(ui));
-            out.textures_delta.clear();
-            if state != ui::PlayerState::Running || done(p, state) {
-                return state;
+            let failed = playing(app).player.ad_error().is_some();
+            match player_pass(app, failed) {
+                ui::PlayerState::Running => {}
+                ui::PlayerState::Closed(via) => return via,
+                s => panic!("{s:?}"),
             }
-            assert!(Instant::now() < end, "the ad does not fail");
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(Instant::now() < end, "the ad does not stop");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     /// The play is over with the message, and the next video of the playlist does not start.
-    fn assert_stopped_by_the_ad(app: &App, run: &crate::youtube_ads::AdRun) {
+    fn assert_stopped_by_the_ad(app: &App, run: &crate::youtube_ads::AdRun, msg: &str) {
         assert!(matches!(app.mode, Mode::Browse), "nothing starts");
-        assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.as_str()), Some(crate::youtube_play::ADS_MSG));
+        assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.as_str()), Some(msg));
         let y = app.model.nav.yt.as_ref().unwrap();
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-090", "the page of the same video");
         assert_eq!(run.phase(), crate::youtube_ads::Phase::Content, "the ad has sent its error pings");
     }
 
-    /// The segments of an ad do not arrive: the watch thread stops the engine, the player closes.
-    /// `via`: how `end_play` is told; None: as the player says.
-    fn ad_without_segments(via: Option<&str>) {
-        let (mut app, run) = app_in_a_failing_ad(true, false);
-        let ui::PlayerState::Closed(closed) = play_with_enter(&mut app, |_, _| false) else { panic!("the player did not close") };
-        assert_eq!(closed, "error");
-        app.end_play(via.unwrap_or(closed));
-        assert_stopped_by_the_ad(&app, &run);
+    /// The tests below: without an error of the media, the engine has none either (so what they see
+    /// is the error of the media), and `Enter` skips.
+    #[test]
+    fn an_ad_without_an_error_is_skipped_or_left_with_no_message() {
+        let (mut app, run) = app_in_an_ad(Some(Default::default()));
+        for _ in 0..20 {
+            assert_eq!(player_pass(&mut app, false), ui::PlayerState::Running);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(player_pass(&mut app, true), ui::PlayerState::NextStage);
+        assert_eq!(run.phase(), crate::youtube_ads::Phase::Content);
+        app.end_play("Esc");
+        assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.as_str()), None);
     }
 
-    /// The error shows, and the playlist does not go on.
+    /// The segments of an ad do not arrive: the watch thread stops the engine, the player closes. The
+    /// error shows, and the playlist does not go on; also when the end is told as `ended`.
     #[test]
     fn an_ad_without_segments_shows_the_error_and_ends_the_playlist() {
-        ad_without_segments(None);
+        for told in [None, Some("ended")] {
+            let media = ui::tests::FakeMedia::default();
+            let fails = media.fails.clone();
+            let (mut app, run) = app_in_an_ad(Some(media));
+            fails.lock().unwrap().net = Some("net".into());
+            let a = playing(&mut app).ads.as_ref().unwrap();
+            let (net, stop) = (fails.clone(), fails.clone());
+            watch_ad_with(move || net.lock().unwrap().net.clone(), move || stop.lock().unwrap().stopped = true, a.failed.clone(), a.alive.clone());
+            let via = enter_until_closed(&mut app);
+            assert_eq!(via, "error");
+            app.end_play(told.unwrap_or(via));
+            assert_stopped_by_the_ad(&app, &run, crate::youtube_ads::AD_FAILED_MSG);
+        }
     }
 
-    /// The same when the end is told as `ended` (the end of a video goes on to the next one).
+    /// The same with the errors of the real engine. Not on Windows: the engine has no decoder for
+    /// clear video there and stops on that first.
+    #[cfg(not(windows))]
     #[test]
-    fn an_ad_without_segments_told_as_ended_ends_the_playlist() {
-        ad_without_segments(Some("ended"));
+    fn the_engine_of_an_ad_without_segments_ends_the_playlist() {
+        let (mut app, run) = app_in_an_ad(None);
+        let p = playing(&mut app);
+        let a = p.ads.as_ref().unwrap();
+        watch_ad(p.engine.stopper(), a.failed.clone(), a.alive.clone());
+        assert_eq!(enter_until_closed(&mut app), "error");
+        app.end_play("ended");
+        assert_stopped_by_the_ad(&app, &run, crate::youtube_ads::AD_FAILED_MSG);
     }
 
-    /// `Enter` after the error does not skip, and `next_stage` starts nothing. The watch thread has
-    /// not seen the error. `bad`: a decode error, else missing segments.
-    fn no_stage_after_an_unseen_error(bad: bool) {
-        let (mut app, run) = app_in_a_failing_ad(false, bad);
-        let presses = std::cell::Cell::new(0);
-        let state = play_with_enter(&mut app, |p, _| {
-            presses.set(presses.get() + u32::from(p.player.ad_failed()));
-            presses.get() > 3
-        });
-        assert_eq!((state, run.phase()), (ui::PlayerState::Running, crate::youtube_ads::Phase::Ad));
-        let Mode::Playing(p) = &app.mode else { panic!("not playing") };
-        assert_eq!(p.engine.stopper().net_error().is_some(), !bad);
-        assert!(!p.ads.as_ref().unwrap().failed.load(Ordering::SeqCst));
-        app.next_stage(Instant::now());
-        assert_stopped_by_the_ad(&app, &run);
-    }
-
+    /// `Enter` after the error does not skip, and `next_stage` starts nothing: missing segments that
+    /// the watch thread has not seen, a decode error, and an ad that cannot be played.
     #[test]
-    fn no_stage_starts_after_an_ad_that_did_not_decode() {
-        no_stage_after_an_unseen_error(true);
-    }
-
-    #[test]
-    fn no_stage_starts_after_missing_segments_the_watch_has_not_seen() {
-        no_stage_after_an_unseen_error(false);
+    fn no_stage_starts_after_an_ad_error_the_watch_has_not_seen() {
+        use crate::{youtube_ads::AD_FAILED_MSG, youtube_play::ADS_MSG};
+        for (net, error, msg) in [(true, "net", AD_FAILED_MSG), (false, "decode", AD_FAILED_MSG), (false, ADS_MSG, ADS_MSG)] {
+            let media = ui::tests::FakeMedia::default();
+            let fails = media.fails.clone();
+            let (mut app, run) = app_in_an_ad(Some(media));
+            let e = Some(error.to_string());
+            *fails.lock().unwrap() = if net { ui::tests::Fails { net: e, ..Default::default() } } else { ui::tests::Fails { fatal: e, ..Default::default() } };
+            for _ in 0..4 {
+                assert_eq!(player_pass(&mut app, true), ui::PlayerState::Running, "{error}");
+            }
+            assert_eq!(run.phase(), crate::youtube_ads::Phase::Ad, "{error}");
+            let p = playing(&mut app);
+            assert!(!p.ads.as_ref().unwrap().failed.load(Ordering::SeqCst) && p.engine.stopper().net_error().is_none(), "only the player knows");
+            app.next_stage(Instant::now());
+            assert_stopped_by_the_ad(&app, &run, msg);
+        }
     }
 
     /// An error seen only when the engine of the ad was finished: the next stage does not start.
     #[test]
     fn no_stage_starts_after_an_error_seen_at_the_finish() {
-        let client = crate::youtube_play::Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB", "clientVersion": "2.0"}})).unwrap();
-        let sender = crate::youtube_ads::PingSender::start(Arc::new(NoHttp), client, |_| {});
-        let run = Arc::new(crate::youtube_ads::AdRun::new(Vec::new(), "N", sender, |_| {}));
-        let ads = AdState { run, cur: Some((1, 1)), rest: VecDeque::new(), failed: Arc::default(), alive: Arc::default(), title: None };
-        let work = stage_work(no_segments_stage(None, false), ads, Arc::new(AtomicBool::new(true)), Instant::now(), "test".into());
-        assert_eq!(work(&AtomicBool::new(false)).err().as_deref(), Some(crate::youtube_play::ADS_MSG));
+        let ads = AdState { run: ad_run(), cur: Some((1, 1)), rest: VecDeque::new(), failed: Arc::default(), alive: Arc::default(), title: None };
+        let msg = crate::youtube_ads::AD_FAILED_MSG;
+        let work = stage_work(no_segments_stage(None, None), ads, Arc::new(OnceLock::from(msg)), Instant::now(), "test".into());
+        assert_eq!(work(&AtomicBool::new(false)).err().as_deref(), Some(msg));
     }
 
     /// The play button calls the opener of YouTube once, with the video id; no `NOT_WIRED`.

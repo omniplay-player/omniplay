@@ -16,11 +16,11 @@ use omniplay::playreport::{Link, PlayReport, Title};
 use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
 use omniplay::nfsource::Source;
-use omniplay::youtube_ads::{AdRun, Phase};
+use omniplay::youtube_ads::{AdRun, Phase, AD_FAILED_MSG};
 use omniplay::youtube_play::{self, AdStage, Config, Midroll, Midrolls, UreqHttp};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// At the deadline: note the network error that paused the downloads (if any), then stop.
@@ -65,14 +65,14 @@ fn watch_ad_stage(poll: Duration, error: impl Fn() -> Option<String>, alive: imp
     }
 }
 
-/// The message of a failed stage: an ad stage shows `ADS_MSG`, never the network hint (decision
-/// 226). The real reason goes to the log.
+/// The message of a failed stage: an ad stage shows `ui::ad_error_text`, never the network hint
+/// (decision 226). The real reason goes to the log.
 fn stage_error(is_ad: bool, text: String) -> String {
     if !is_ad {
         return text;
     }
     eprintln!("[yt-play] ad stage error: {text}");
-    youtube_play::ADS_MSG.into()
+    ui::ad_error_text(&text).into()
 }
 
 /// What stopped the engine of a stage. For an ad a network error counts too (lead decision 240):
@@ -123,8 +123,8 @@ struct StageCtx {
     paused: Arc<Mutex<Option<String>>>,
     /// Counts the started stages: the watchdog of an older stage ends when it changes.
     generation: Arc<AtomicUsize>,
-    /// An ad stage failed (transport): the whole play stops, no later stage starts.
-    ad_failed: Arc<AtomicBool>,
+    /// An ad stage failed, with its message: the whole play stops, no later stage starts.
+    ad_failed: Arc<OnceLock<&'static str>>,
     /// The engine that runs (or ran last) plays an ad.
     in_ad: AtomicBool,
     /// When the last stage's engine was finished (for the gap between 2 stages, in the log).
@@ -219,8 +219,8 @@ impl StageCtx {
     }
 
     fn start_next(self: &Arc<Self>) -> std::result::Result<Session, String> {
-        if self.ad_failed.load(Ordering::SeqCst) {
-            return Err(youtube_play::ADS_MSG.into());
+        if let Some(msg) = self.ad_failed.get() {
+            return Err(msg.to_string());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let stage = self.next_queued()?;
@@ -286,8 +286,8 @@ impl StageCtx {
                     || gen_now.load(Ordering::SeqCst) == generation,
                     |e| {
                         eprintln!("[yt-play] stage {name} failed: {e}: stop (REQ-YT-084)");
-                        failed.store(true, Ordering::SeqCst);
-                        at_deadline(Some(youtube_play::ADS_MSG.into()), &paused, || stopper.stop());
+                        let msg = *failed.get_or_init(|| AD_FAILED_MSG);
+                        at_deadline(Some(msg.into()), &paused, || stopper.stop());
                     },
                 );
             });
@@ -304,16 +304,16 @@ impl StageCtx {
         if !self.in_ad.load(Ordering::SeqCst) {
             return;
         }
-        if error.is_some() {
+        if let Some(e) = error {
             // Also when the ad was at its end or was skipped: no other stage follows.
-            self.ad_failed.store(true, Ordering::SeqCst);
+            self.ad_failed.get_or_init(|| ui::ad_error_text(e));
         }
         let Some(run) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).last().cloned() else { return };
         if run.phase() != Phase::Ad {
             return;
         }
         match via {
-            _ if self.ad_failed.load(Ordering::SeqCst) => run.fail(),
+            _ if self.ad_failed.get().is_some() => run.fail(),
             "stage" => {
                 run.stage_ended();
             }
@@ -483,7 +483,8 @@ mod tests {
     #[test]
     fn a_failed_ad_stage_shows_the_ad_message_and_not_the_network_hint() {
         let hint = "無法開始下載影片。請檢查網路後重新播放。";
-        assert_eq!(stage_error(true, hint.into()), youtube_play::ADS_MSG);
+        assert_eq!(stage_error(true, hint.into()), AD_FAILED_MSG);
+        assert_eq!(stage_error(true, youtube_play::ADS_MSG.into()), youtube_play::ADS_MSG, "an ad that cannot be played");
         assert_eq!(stage_error(false, hint.into()), hint);
     }
 
@@ -714,11 +715,11 @@ mod tests {
         assert!(matches!(c.next_queued(), Ok(Stage::Ad(..))));
         c.in_ad.store(true, Ordering::SeqCst);
         c.stage_over("stage", Some("broken"));
-        assert_eq!(c.start_next().err().as_deref(), Some(youtube_play::ADS_MSG));
+        assert_eq!(c.start_next().err().as_deref(), Some(AD_FAILED_MSG));
     }
 
     /// Lead decision 240: an ad before the video or of a break fails (decode, or segments that the
-    /// watchdog has not seen missing yet), also when a skip came first: no next stage, `ADS_MSG`.
+    /// watchdog has not seen missing yet), also when a skip came first: no next stage, `AD_FAILED_MSG`.
     #[test]
     fn no_stage_follows_an_ad_that_failed() {
         assert_eq!(stage_failure(false, None, Some("net".into())), None, "the video pauses");
@@ -743,7 +744,7 @@ mod tests {
                 }
                 let error = stage_failure(true, fatal.clone(), net.clone());
                 c.stage_over("stage", error.as_deref());
-                assert_eq!(c.start_next().err().as_deref(), Some(youtube_play::ADS_MSG), "preroll={preroll} skipped={skipped}");
+                assert_eq!(c.start_next().err().as_deref(), Some(AD_FAILED_MSG), "preroll={preroll} skipped={skipped}");
                 assert_eq!(names(&c).last().map(String::as_str), Some(if preroll { "video" } else { "resume 30000 30000000" }), "the video did not start");
             }
         }

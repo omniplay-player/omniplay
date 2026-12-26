@@ -4331,3 +4331,12 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    5. 目錄、詳細頁、搜尋、繼續觀看：各開 1 個任務。
 4. `handoff/CREDENTIALS.md` 已加 Apple TV 的位置。
 5. lead 的 L2、L4 判斷照 `wt/lead-build/r1024.md` 第 4 節。
+
+**決定 257：review 改用 `claude -p`（2026-12-27，使用者決定，第 1 批）**
+
+1. 第 1 批：review-1～4 改用非互動的 `claude -p`。platform 用新的 `tools/review_run.py start <PR>` 在背景起程序，不再開關 review tab。
+2. 權限：`--permission-mode dontAsk`，加允許清單（只讀與 `issue.py review`），`--disallowedTools Edit,Write,NotebookEdit,AskUserQuestion`。cwd 是主 tree。時間上限 45 分鐘。
+3. 結果：`--output-format json` 存在本機。`review_run.py` 用結束碼、JSON 與 PR 上有沒有判定，分成 PASS、FAIL、NO_VERDICT、ERROR，通知 platform。session id 記到 `handoff/closed-agents.md`，重審用 `--resume`。
+4. watchdog 改看 review 程序與鎖檔，不看 herdr tab。名額照舊 4 個。
+5. 第 2 批（py 任務的 swe、triage）：第 1 批審完 5 個 PR 都沒有 ERROR 與 NO_VERDICT 後再做，lead 另寫技術段落。
+6. 任務 TD-REVIEW-CLAUDE-P（swe，py，高優先）。全文：`wt/lead-build/claude-p-review.md`。

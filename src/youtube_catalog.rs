@@ -146,6 +146,8 @@ pub struct PlaylistItem {
     pub video_id: String,
     pub title: String,
     pub channel: String,
+    /// The video is for members of the channel only (REQ-YT-190).
+    pub members_only: bool,
 }
 
 /// Where a video is in its playlist: `contents.twoColumnWatchNextResults.playlist.playlist`
@@ -160,23 +162,26 @@ pub struct PlaylistPos {
 }
 
 impl PlaylistPos {
-    /// The video after `current`: only when `current_index + 1 < total` and the list has it.
-    /// A mix (`isInfinite`) has no end: it gives no next.
-    pub fn next_after(&self, current: &str) -> Option<&PlaylistItem> {
-        if self.infinite || self.current_index + 1 >= self.total {
-            return None;
-        }
-        let at = self.items.iter().position(|i| i.video_id == current)?;
-        self.items.get(at + 1)
+    /// The first video after `current` that everyone can play (REQ-YT-193 (b)), and its index in
+    /// the playlist: only when that is less than `total` and the list has it. A mix (`isInfinite`)
+    /// has no end: it gives no next.
+    pub fn next_after(&self, current: &str) -> Option<(usize, &PlaylistItem)> {
+        let at = self.position(current)?;
+        let (n, item) = self.items[at + 1..].iter().enumerate().find(|(_, i)| !i.members_only)?;
+        let index = self.current_index + 1 + n;
+        (index < self.total).then_some((index, item))
     }
 
-    /// The video before `current`: not from the first one, and only when the list has it.
-    pub fn prev_before(&self, current: &str) -> Option<&PlaylistItem> {
-        if self.infinite || self.current_index == 0 {
-            return None;
-        }
-        let at = self.items.iter().position(|i| i.video_id == current)?;
-        self.items.get(at.checked_sub(1)?)
+    /// The same before `current`: not from the first one, and only when the list has it.
+    pub fn prev_before(&self, current: &str) -> Option<(usize, &PlaylistItem)> {
+        let at = self.position(current)?;
+        let (n, item) = self.items[..at].iter().rev().enumerate().find(|(_, i)| !i.members_only)?;
+        Some((self.current_index.checked_sub(1 + n)?, item))
+    }
+
+    /// Where `current` is in `items`. None in a mix.
+    fn position(&self, current: &str) -> Option<usize> {
+        if self.infinite { None } else { self.items.iter().position(|i| i.video_id == current) }
     }
 }
 
@@ -558,7 +563,13 @@ impl Catalog {
             Some(l) => self.send(Kind::Next, json!({ "videoId": video_id, "playlistId": l }))?,
             None => self.send(Kind::Next, json!({ "videoId": video_id }))?,
         };
-        let info = watch_of(&body, &self.log)?;
+        let mut info = watch_of(&body, &self.log)?;
+        // All the videos of a members only list are for members, with or without a badge (REQ-YT-190 (c)).
+        if let Some(p) = &mut info.playlist
+            && playlist.is_some_and(|l| l.starts_with(MEMBERS_LIST_PREFIX))
+        {
+            p.items.iter_mut().for_each(|i| i.members_only = true);
+        }
         (self.log)(&format!(
             "[youtube] watch chapters={} related={} comments={}",
             info.chapters.len(),
@@ -1472,7 +1483,7 @@ fn playlist_of(root: &Value) -> Option<PlaylistPos> {
                 .filter_map(|c| c.get("playlistPanelVideoRenderer"))
                 .filter_map(|r| {
                     let video_id = r.get("videoId").and_then(Value::as_str)?.to_string();
-                    Some(PlaylistItem { video_id, title: r.get("title").and_then(text).unwrap_or_default(), channel: r.get("shortBylineText").and_then(text).unwrap_or_default() })
+                    Some(PlaylistItem { video_id, title: r.get("title").and_then(text).unwrap_or_default(), channel: r.get("shortBylineText").and_then(text).unwrap_or_default(), members_only: members_only(r) })
                 })
                 .collect()
         })
@@ -3118,13 +3129,48 @@ mod tests {
         let ids = ["a", "b", "c"];
         let p = playlist_of(&panel(0, 3, false, &ids)).unwrap();
         assert_eq!((p.current_index, p.total, p.infinite), (0, 3, false));
-        assert_eq!(p.next_after("a").map(|i| (i.video_id.as_str(), i.title.as_str(), i.channel.as_str())), Some(("b", "t-b", "ch")));
+        assert_eq!(p.next_after("a").map(|(n, i)| (n, i.video_id.as_str(), i.title.as_str(), i.channel.as_str())), Some((1, "b", "t-b", "ch")));
         let p = playlist_of(&panel(1, 3, false, &ids)).unwrap();
-        assert_eq!(p.next_after("b").map(|i| i.video_id.as_str()), Some("c"));
+        assert_eq!(p.next_after("b").map(|(n, i)| (n, i.video_id.as_str())), Some((2, "c")));
         let last = playlist_of(&panel(2, 3, false, &ids)).unwrap();
         assert!(last.next_after("c").is_none(), "the last video has no next");
         let mix = playlist_of(&panel(0, 3, true, &ids)).unwrap();
         assert!(mix.next_after("a").is_none(), "a mix has no end and no next");
+    }
+
+    /// REQ-YT-190, REQ-YT-193 (b): the badge style marks a video of an ordinary list, and the next
+    /// and the previous video go past the marked ones with the right index.
+    #[test]
+    fn playlist_panel_skips_the_members_only_videos() {
+        let mut v = panel(10, 14, false, &["a", "m1", "m2", "b"]);
+        let list = v.pointer_mut("/contents/twoColumnWatchNextResults/playlist/playlist/contents").unwrap();
+        for (i, style) in [(0, "BADGE_STYLE_TYPE_SIMPLE"), (1, "BADGE_STYLE_TYPE_MEMBERS_ONLY"), (2, "BADGE_STYLE_TYPE_MEMBERS_ONLY")] {
+            list[i]["playlistPanelVideoRenderer"]["badges"] = json!([{"metadataBadgeRenderer": {"style": style, "label": "Members only"}}]);
+        }
+        let p = playlist_of(&v).unwrap();
+        assert_eq!(p.items.iter().map(|i| i.members_only).collect::<Vec<_>>(), [false, true, true, false]);
+        assert_eq!(p.next_after("a").map(|(n, i)| (n, i.video_id.as_str())), Some((13, "b")));
+        let last = PlaylistPos { current_index: 13, ..p.clone() };
+        assert_eq!(last.prev_before("b").map(|(n, i)| (n, i.video_id.as_str())), Some((10, "a")));
+        assert!(PlaylistPos { total: 13, ..p }.next_after("a").is_none(), "past the end of the list");
+    }
+
+    /// REQ-YT-190 (c): a `UUMO` list marks all its videos, without a badge.
+    #[cfg(unix)]
+    #[test]
+    fn playlist_panel_of_a_members_list() {
+        let _g = serial();
+        for (id, members) in [("UUMOfake", true), ("PLfake", false)] {
+            let dir = tmp("panel-members");
+            let mut body = watch_web();
+            let list = panel(0, 3, false, &["a", "b", "c"]);
+            body["contents"]["twoColumnWatchNextResults"]["playlist"] = list["contents"]["twoColumnWatchNextResults"]["playlist"].clone();
+            let (base, _) = server(vec![body.to_string()]);
+            let (c, _) = catalog(&base, &dir);
+            let p = c.watch_in("a", Some(id)).unwrap().playlist.unwrap();
+            assert_eq!(p.items.iter().map(|i| i.members_only).collect::<Vec<_>>(), [members; 3], "{id}");
+            assert_eq!(p.next_after("a").is_none(), members, "{id}");
+        }
     }
 
     #[test]

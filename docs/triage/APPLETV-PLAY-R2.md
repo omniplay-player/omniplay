@@ -18,8 +18,9 @@ triage，2026-12-27。來源：pm 在 #1036 的留言、`docs/qa/APPLETV-PLAY.md
 
 ## 3. key：補充的證據
 
-### 3.1 音訊的同一條路徑可以用
+### 3.1 音訊的同一條路徑可以用（已撤回，見第 7 節）
 
+- 第 7 節的時間證據顯示，停止的可能是音訊。這一節的推論不成立，保留原文當紀錄。
 - 音訊的播放清單也是第 1、2 個分段沒有加密，第 3 個分段起是 `cbcs`，用 init segment 2/11（log：`hls audio map 2/11: segments 3-1282 … keys cbcs`）。
 - 音訊第 3、4 個分段已經讀進來（`hls audio segment 3: init segment 2/11`、`segment 4`）。log 沒有音訊的 key 錯誤（`src/engine.rs` 3988 行）。
 - 所以音訊這條路可以用：播放清單的 `EXT-X-KEY` 要求 license，再用 init segment 的 `tenc` 找 key。只有影片的 `tenc` 找不到 key。
@@ -102,3 +103,61 @@ triage，2026-12-27。來源：pm 在 #1036 的留言、`docs/qa/APPLETV-PLAY.md
 1. 第 3.4 節第 1 點：`license kids=` 列出全部 key 與狀態，不只可用的 key。
 2. 第 3.4 節第 2 點：用方案 A，在 `src/engine.rs` 印 `Source.pssh` 的 key id 雜湊與版本。
 3. 第 4.3 節的頁面 log 放在第 2 步。
+
+## 7. DEF-ATV-KEY-DIAG 結果的另一個讀法（2026-12-27 補充）
+
+依據：`docs/qa/DEF-ATV-KEY-DIAG.md`、lead `lead-atv-obs8.md`、main `522088f8` 的程式。
+
+### 7.1 `init fragment=3` 那一行可能是音訊
+
+- 影片（`src/engine.rs` 3596 行）與音訊（4046 行）用同一個 `init_line` 印這一行，格式相同，沒有寫是哪一軌。
+- 「key not in the license」也一樣。影片（3604 行）與音訊（4060 行）都呼叫 `key_licensed`，訊息相同。
+- 2 軌的 `src_pssh_kid` 都是 `sh.src_pssh`，也就是影片播放清單的 PSSH。音訊那一行的 `src_pssh_kid` 也會是 `faf3a7ee`。
+- 所以這 3 行 log 本身分不出是哪一軌。
+
+### 7.2 時間的證據：影片還沒讀到第 3 個分段
+
+| 項目 | 影片 | 音訊 |
+|---|---|---|
+| 第 3 個分段（第 1 個加密分段）的開始 | 8.008 s（`hls video segment 3 start 8.008s`） | 8.056 s（`hls audio segment 3 start 8.056s`） |
+| 解碼後的佇列上限 | 8 幀（`queues max: frames=8/8`），約 0.33 s | 1 s（`pcm=1.000s/1s`） |
+| 停止時已播到 | 7.13 s（`frames: … span=7.13s`） | 同一個時鐘 |
+| 停止時解碼最多到 | 約 7.13 + 0.33 = 7.46 s | 約 7.13 + 1.00 = 8.13 s |
+| 有沒有讀到第 3 個分段的 init segment | 沒有（7.46 小於 8.008） | 有（8.13 大於 8.056） |
+
+- 影片的解碼執行緒要先送完第 2 個分段（到 8.008 s）的幀，才會讀到第 3 個分段的 init segment。停止時，佇列最多只到 7.46 s。
+- 音訊的 PCM 佇列有 1 s，停止時已經解碼到 8.13 s，已讀到第 3 個分段的 init segment。
+- 只有 1 行 `fragment=3`：另 1 軌還沒讀到它的 init segment。
+- 結論：停止的是音訊的 init segment。[推論] 第 1 次驗收（`68adaa19`）也一樣，`span=7.14s`。
+- 第 3.1 節的推論（音訊可以用）因此撤回。
+
+### 7.3 照「是音訊」重讀 log
+
+- license 的 2 把 key：`faf3a7ee` 是影片播放清單的 PSSH。`25861513` 是第 2 個 session，`Tracks::new` 把第 1 個音訊播放清單的 key 放在第 2 個。所以 `25861513` 大概是音訊播放清單的 key。[推論]
+- 音訊的 init segment：moov 的 Widevine `pssh` 是 `25861513`，和音訊播放清單的 key 相同。`tenc` 是 `374708ff`。
+- 所以音訊的播放清單、moov 的 `pssh`、license 這 3 處都是 `25861513`，只有 `tenc` 的預設 key id 不同。
+- 這時「選到沒有 Widevine key 的影片畫質」（H2）不能解釋這個錯誤：程式還沒有檢查影片的 key。
+
+### 7.4 候選 H6：key id 不在 `tenc`，在分段的 `seig`
+
+- CENC 允許分段用 `sgpd`（`seig`）與 `sbgp` 指定別的 key id，蓋過 `tenc` 的預設值。
+- `src/mp4.rs` 沒有讀 `seig`、`sgpd`、`sbgp`（`rg` 沒有結果）。音訊解密時，每個樣本都用 `tenc` 的 key id（`src/engine.rs` 4031 行，`key_id: &tc.kid`）。`key_licensed` 也只看 `tenc`。
+- `tenc` 寫 1 把預設值，分段的 `seig` 才寫實際的 key（`25861513`）時，就會出現這次的 log。[待觀察]
+- 也可能是音訊的 `stsd` 有 2 個 sample entry，程式讀錯了那一個 `tenc`。[待觀察]
+
+### 7.5 分辨的方法
+
+1. log 加軌別（不用租約就能先合併）：
+   - `init fragment=` 那一行加 `track=video|audio`。
+   - `src_pssh_kid` 照軌別印：音訊印音訊播放清單的 PSSH。現在 2 軌都印影片的。
+   - 新增 1 行：第 1 個加密分段的 `moof` 有沒有 `sgpd`（`seig`）與 `sbgp`，`seig` 的 key id 雜湊。
+   - 音訊 `stsd` 的 sample entry 數量與種類（`mp4a`、`enca`）。
+2. APPLETV-OBS8 補 2 項：
+   - 網頁版選的音訊播放清單：語言、`GROUP-ID`、`CODECS`，和 omniplay 選的比較。
+   - 第 3 項的音訊部分（lead 已列）要記全部的 Widevine key id 雜湊，和 `25861513`、`374708ff` 比對。
+3. 第 1 點不用播放就能寫測試：假的 moov 有 `tenc` 預設值，`moof` 有 `seig` 的另 1 把 key id。
+
+### 7.6 給 lead 的建議
+
+- 第 2 步的修正先等第 7.5 節第 1 點的 log。log 確認是音訊時，修正在 `src/mp4.rs` 與 `src/engine.rs`（讀 `seig`，用每個樣本的 key id），不在選畫質。
+- OBS8 照常做，加第 7.5 節第 2 點的 2 項。影片的 key 也可能有問題，只是這次還沒檢查到。

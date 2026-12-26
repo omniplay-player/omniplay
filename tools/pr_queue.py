@@ -33,6 +33,7 @@ HIGH_RISK = re.compile(
     r"^(src/(?:.*/)?[^/]*(auth|login|cdm|license|msl|drm|decrypt)[^/]*"
     r"|src/platform/windows/(mfplay|mfcontent|mfnetflix)\.rs"
     r"|src/youtube_jsc\.rs"
+    r"|src/playguard\.rs"
     r"|vendor/.*"
     r"|tools/nflease\.py"
     r"|tools/hooks/.*"

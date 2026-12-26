@@ -57,6 +57,8 @@ lead 只在碰到高風險（第 2 節第 3 點）或架構選擇時出面。唯
 | 技術問題、高風險 | lead（`w1A:pAT`） |
 | 進度問題 | pm（`w1A:p9`） |
 
+triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 項時，pm 標「需 lead」，lead 寫技術段落。
+
 登入的測試瀏覽器：
 
 - TD-CRED-BROWSER 合併後，qa 用 `tools/cred_browser.py` 照規則自己開關。合併前照舊向 lead 申請。
@@ -134,7 +136,7 @@ lead 只在碰到高風險（第 2 節第 3 點）或架構選擇時出面。唯
    - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
-   - 守門工具：`tools/nflease.py`、`tools/hooks/`。
+   - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    - 流程工具：`tools/issue.py`、`tools/review_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    - 新增相依套件：`Cargo.toml` 的 `[dependencies]` 有新的套件。`[build-dependencies]`、`[dev-dependencies]` 與 `[target.*]` 底下的相依套件也算。只改版本不算。`pr_queue.py` 讀不到 `Cargo.toml` 時當成高風險。
    - 表以外的 PR，platform 認為有風險時也可以請 lead 寫。

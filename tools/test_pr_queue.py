@@ -123,6 +123,7 @@ class HighRisk(unittest.TestCase):
                      "src/platform/windows/mfcontent.rs",
                      "src/platform/windows/mfnetflix.rs",
                      "src/youtube_jsc.rs",
+                     "src/playguard.rs",
                      "vendor/boa/src/lib.rs",
                      "tools/nflease.py",
                      "tools/hooks/rm_guard.py",

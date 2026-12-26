@@ -17,7 +17,7 @@ herdr workspace 是 `w1A`。pane 以 `herdr pane list --workspace w1A` 為準。
 | architect | `w1A:p1DV` | `nf-architect` | 架構設計與跨模組介面、高風險任務中架構類的技術段落（新服務第 1 個播放路徑的結構、共用介面、流程工具）、高風險 PR 審查重點的「結構」一節、TLA+（決定 225）、技術債規畫（決定 262，`docs/process/autoflow.md` 第 1.1 節） | 不寫程式碼、不合併、不派工、不排序、不碰登入狀態 |
 | pm | `w1A:p9` | `nf-pm` | 接功能需求與改版意見（範圍、排序、交 sa 寫 REQ、開任務）、回答進度問題（決定 261）、`tasks/backlog.md` 唯一登錄者、維護 `tasks/queue-local.md` 與 `tasks/queue-home.md` 的排序與狀態、照 REQ 寫一般任務的 issue 內文、依 qa 結果判定 Done 或 Redo | 不做技術決策 |
 | sa | `w1A:pA` | `nf-sa` | 寫需求 `docs/requirements/`（REQ-ID 與可量測的驗收條件） | 不寫程式碼、不排序 |
-| triage | `w1A:pB` | `nf-triage` | 接缺陷回報（決定 261），查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 pm 開任務。碰到高風險或架構選擇時通知 lead | 不直接改 main |
+| triage | `w1A:pB` | `nf-triage` | 接缺陷回報（決定 261），查擋路的缺陷（當機、E123、播放失敗），找根因，寫修正交接單交 pm 開任務。屬於高風險 8 項時，pm 標「需 lead」，lead 寫技術段落 | 不直接改 main |
 | platform | `w1A:pC` | `nf-platform` | 審查（決定 192）：收 PR 通知、查衝突與 CI、用 `tools/review_run.py` 起審查、處理判定、FAIL 退回、重審比對（review 後只多 1 個乾淨的合併 main commit 不重審，其他先用 `tools/rereview.py`）。PASS 後 prompt platform-merge「PR #N PASS，head <sha>」 | 不改功能程式碼、不合併、不 push |
 | platform-merge | `w1A:pX3` | `nf-platform-merge` | 合併（決定 192）：review PASS 且 head 的 CI 通過後用 `tools/issue.py merge` 在主 tree 合併（決定 191）、push、pick、`tools/release.py`（cut、rc、promote）、寫 `docs/test-reports/<ID>.md`、清 worktree、解機械式衝突（lead 決定 107）。KICKOFF 是 `handoff/KICKOFF-platform-merge.md` | 不改功能程式碼。機械式衝突的清單行、`Cargo.lock`、並存的文件段落不算功能程式碼 |
 | qa | `w1A:p8` | `nf-qa` | 用 main 的執行檔逐條實測驗收條件，寫 `docs/qa/<ID>.md`；本機唯一可以播 Netflix 的角色，符合 `docs/process/autoflow.md` 第 6.1 節時自己領租約；TD-CRED-BROWSER 合併後，用 `tools/cred_browser.py` 自己開關登入的測試瀏覽器（決定 261） | 不改程式碼 |

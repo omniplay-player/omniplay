@@ -159,7 +159,9 @@ AdEnd ==
 
 CanSkip == phase = "ad" /\ ads[idx].skip # None /\ pos >= ads[idx].skip
 
-(* The button, or Enter. Enter works on the error screen too: ad_skip_pass comes before it. *)
+(* The button, or Enter. Main does not take a skip once the engine has an error (Player::ad_error).
+   The model does: it stands for a skip just before the error, which is seen when the engine is
+   finished. NextStage stops both. *)
 Skip ==
     /\ stage \in {"ad", "error"} /\ idx <= Len(ads) /\ CanSkip
     /\ stage' = "next" /\ phase' = "content" /\ pressed' = pressed \cup {idx}

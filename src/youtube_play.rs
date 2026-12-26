@@ -1549,7 +1549,7 @@ struct Reporting {
 }
 
 /// How long `StatsReporter::finish` waits for the last requests.
-const FINISH_WAIT: Duration = Duration::from_secs(3);
+pub const FINISH_WAIT: Duration = Duration::from_secs(3);
 
 impl StatsReporter {
     pub fn start(stats: Stats, len_s: f64, http: Arc<dyn Http + Send + Sync>, client: Client, log: fn(&str)) -> Arc<StatsReporter> {
@@ -1653,9 +1653,19 @@ impl StatsReporter {
 
     /// Playback is over: send what is queued and wait for it, at most [`FINISH_WAIT`].
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// Nothing more is sent from now on, except what is queued. Does not wait.
+    pub fn close(&self) {
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    /// [`StatsReporter::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
+        self.close();
         if let Some(done) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = done.recv_timeout(FINISH_WAIT);
+            let _ = done.recv_timeout(wait);
         }
     }
 }

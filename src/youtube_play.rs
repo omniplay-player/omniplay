@@ -861,7 +861,8 @@ impl AdBreaks {
     }
 
     /// The break `b` during the video (decision 239): the ads to play, all with a stream up to
-    /// `max_height`. An ad that cannot be played or an item that is not known is a stop.
+    /// `max_height`. An ad that cannot be played or an item that is not known is a stop. With only
+    /// items that are not a video of the player, the video plays on (decision 243).
     fn during_video(&self, http: &dyn Http, b: &AdBreak, now_ms: u64, max_height: u32) -> BreakVerdict {
         let resp = self.request(http, b, now_ms);
         let mut verdict = crate::youtube_ads::ad_break_verdict(&resp);
@@ -869,6 +870,10 @@ impl AdBreaks {
             let pl = crate::youtube_ads::midroll_placements(&resp, max_height);
             if pl.breaks != Breaks::default() {
                 (self.log)("ads stop: the ad_break response has other breaks");
+            } else if pl.only_without_video() {
+                (self.log)(&format!("{} no video ad: {} item(s) without a video", ad_break_at(b), pl.without_video.len()));
+                log_not_listed(&pl, self.log);
+                verdict = BreakVerdict::PlayOn;
             } else if let Ok(ads) = playable_ads(pl, true, self.log) {
                 verdict = BreakVerdict::Ads(ads);
             }
@@ -1873,7 +1878,8 @@ mod tests {
         ads: [SabrSeen; 2],
     }
 
-    /// `broken_ad`: the init segment of ad 1 is broken.
+    /// The `ad_break` response has the items Y-ADS-MIDROLL saw at 204500: slots without a video and
+    /// 2 ads. `broken_ad`: the init segment of ad 1 is broken.
     fn midroll_run(tag: &str, login: bool, broken_ad: bool) -> MidrollRun {
         use crate::youtube_media::tests::{Fake as Sabr, Prog, serve};
         let prog = |id: &str, itags: [i32; 2], count: usize, corrupt_init: bool| Sabr { progs: vec![Prog { video_id: id.into(), itags, count, fim: true, corrupt_init, silent: false }], ..Sabr::default() };
@@ -1882,7 +1888,9 @@ mod tests {
         let (url2, ad2) = serve(prog("adBBBBBBBB2", [160, 140], 3, false));
         let e = env(tag);
         let fake = Fake::new(&breaks_player(&url));
-        fake.ad_breaks.lock().unwrap().push_back(Some(ad_slots(&[("adAAAAAAAA1", &url1), ("adBBBBBBBB2", &url2)])));
+        let mut resp: Value = serde_json::from_str(&ad_slots(&[("adAAAAAAAA1", &url1), ("adBBBBBBBB2", &url2)])).unwrap();
+        resp["adSlots"].as_array_mut().unwrap().splice(0..0, crate::youtube_ads::tests::slots_without_a_video());
+        fake.ad_breaks.lock().unwrap().push_back(Some(resp.to_string()));
         let http = Arc::new(fake);
         let mut c = ad_cfg(&e, &http);
         if !login {
@@ -2147,6 +2155,44 @@ mod tests {
                 v => assert!(!plays && v == BreakVerdict::Stop, "{slot_type} {event}"),
             }
         }
+        no_secret_in_log();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// Decision 243: a mid-roll response with only slots above the feed and controls plays on, past
+    /// the break. With one more item that is not known, it stops.
+    #[test]
+    fn a_midroll_break_with_only_slots_without_a_video_plays_on() {
+        let slots = crate::youtube_ads::tests::slots_without_a_video();
+        let (url, _) = crate::youtube_media::tests::serve(sabr_40_s());
+        let e = env("midfeed");
+        let http = Arc::new(Fake::new(&breaks_player(&url)));
+        let answer = |items: &[Value]| http.ad_breaks.lock().unwrap().push_back(Some(json!({"adSlots": items}).to_string()));
+        let c = ad_cfg(&e, &http);
+        let p = prepare(&c, ID).unwrap();
+        let breaks = AdBreaks { client: p.client.clone(), cpn: p.cpn.clone(), sts: p.sts, log: capture };
+        let verdict = |items: &[Value]| {
+            answer(items);
+            breaks.during_video(&*http, &p.breaks.mid[0], 20_000, 1080)
+        };
+        assert_eq!(verdict(&slots), BreakVerdict::PlayOn);
+        assert_eq!(verdict(&[json!({"x": {"clientForecastingAdRenderer": {}}}), slots[0].clone()]), BreakVerdict::PlayOn);
+        let unknown = json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": "SLOT_TYPE_X"}}});
+        assert_eq!(verdict(&[slots.clone(), vec![unknown]].concat()), BreakVerdict::Stop);
+
+        answer(&slots);
+        let opened = open(&c, ID, http.clone()).unwrap();
+        let m = opened.midrolls.clone().unwrap();
+        m.enable();
+        let (tracks, clock) = start_tracks(&opened.source);
+        clock.store(29_500_000, Ordering::Relaxed);
+        for t in &tracks {
+            assert!(t.segment(14).unwrap().is_some());
+            assert!(t.segment(15).unwrap().is_some(), "the fragment at the break");
+        }
+        clock.store(30_000_000, Ordering::Relaxed);
+        assert!(m.due(false).is_none());
+        opened.media.close_all();
         no_secret_in_log();
         let _ = std::fs::remove_dir_all(&e.dir);
     }

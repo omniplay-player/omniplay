@@ -144,6 +144,11 @@ pub struct Placements {
 }
 
 impl Placements {
+    /// Only items that are not a video of the player, for the log: no ad, no break, nothing unknown.
+    pub fn only_without_video(&self) -> bool {
+        !self.without_video.is_empty() && *self == Placements { without_video: self.without_video.clone(), ..Placements::default() }
+    }
+
     /// Why the break has no playable pre-roll ad: some items cannot be played (with their types),
     /// or `preroll` is empty. None when the pre-roll ads can play.
     pub fn stop_reason(&self) -> Option<String> {
@@ -197,6 +202,16 @@ fn renderer_names<'a>(v: &'a Value, out: &mut std::collections::BTreeSet<&'a str
         }),
         Value::Array(a) => a.iter().for_each(|x| renderer_names(x, out)),
         _ => {}
+    }
+}
+
+/// A key at any depth that names a video: `playerVars`, or a video id (`videoId`,
+/// `externalVideoId`, `video_id`).
+fn names_a_video(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, x)| k == "playerVars" || k.replace('_', "").to_ascii_lowercase().ends_with("videoid") || names_a_video(x)),
+        Value::Array(a) => a.iter().any(names_a_video),
+        _ => false,
     }
 }
 
@@ -312,7 +327,8 @@ pub fn parse_placements(player: &Value, streams: Option<u32>) -> Placements {
 
 /// [`parse_placements`]. `one_break`: the response is about one break only, so every ad in it is an
 /// ad of this break (in [`Placements::preroll`]), whatever its kind or trigger event says. An item
-/// without a video is then not known, but for the controls of an ad.
+/// without a video is then not known, but for the controls of an ad and the slots of the page
+/// above the feed.
 fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placements {
     let mut p = Placements::default();
     let mut items: Vec<&Value> = Vec::new();
@@ -345,7 +361,9 @@ fn parse_items(player: &Value, streams: Option<u32>, one_break: bool) -> Placeme
                 // The controls of an ad (decisions 231, 233). In a mid-roll response any other item
                 // without a video may be an ad: the video does not go on without it.
                 let controls = slot_type == "SLOT_TYPE_IN_PLAYER" && event == "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED";
-                if one_break && !controls {
+                // A slot of the web page above its feed, outside the player (decision 243).
+                let above_feed = slot_type == "SLOT_TYPE_ABOVE_FEED" && find_first(it, "aboveFeedAdLayoutRenderer").is_some() && !names_a_video(it);
+                if one_break && !controls && !above_feed {
                     p.not_known.push(format!("item without a video ({line})"));
                 } else {
                     p.without_video.push(line);
@@ -1291,7 +1309,7 @@ impl SegmentProvider for GatedTrack {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::youtube_play::Error;
     use std::sync::Mutex;
@@ -1772,6 +1790,61 @@ mod tests {
         assert_eq!(ids(&resp), ["adAAAAAAAA1", "adBBBBBBBB2"]);
         resp["adSlots"] = json!({});
         assert!(ids(&resp).is_empty());
+    }
+
+    fn slot(slot_type: &str, layout: Value) -> Value {
+        json!({"adSlotRenderer": {"adSlotMetadata": {"slotType": slot_type, "triggerEvent": "SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED"}, "fulfillmentContent": {"fulfilledLayout": layout}}})
+    }
+
+    /// The items without a video that Y-ADS-MIDROLL saw at 204500: 3 above the feed, 4 in the player.
+    pub(crate) fn slots_without_a_video() -> Vec<Value> {
+        let above = slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"x": {"aboutThisAdRenderer": {}}}}));
+        let controls = slot("SLOT_TYPE_IN_PLAYER", json!({"inPlayerAdLayoutRenderer": {"x": {"aboutThisAdRenderer": {}}}}));
+        [vec![above; 3], vec![controls; 4]].concat()
+    }
+
+    fn midroll(items: &[Value]) -> Placements {
+        midroll_placements(&json!({"adSlots": items}).to_string(), 1080)
+    }
+
+    #[test]
+    fn slots_above_the_feed_are_only_logged() {
+        let pl = midroll(&slots_without_a_video());
+        assert_eq!((pl.preroll.len(), pl.unplayable, pl.without_video.len()), (0, 0, 7));
+        assert!(pl.not_known.is_empty() && pl.bad_break.is_none(), "{pl:?}");
+        assert_eq!(pl.without_video[0], "aboutThisAdRenderer+aboveFeedAdLayoutRenderer+adSlotRenderer slotType=SLOT_TYPE_ABOVE_FEED triggerEvent=SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED");
+    }
+
+    #[test]
+    fn a_video_ad_beside_slots_above_the_feed_plays() {
+        let mut items = slots_without_a_video();
+        items.push(slot("SLOT_TYPE_PLAYER_BYTES", json!({"instreamVideoAdRenderer": renderer("adAAAAAAAA1", None, 10, "www.youtube.com")})));
+        let pl = midroll(&items);
+        assert_eq!((pl.stop_reason(), pl.not_known.len(), pl.without_video.len()), (None, 0, 7));
+        assert_eq!(pl.preroll.iter().map(|a| a.video_id.as_str()).collect::<Vec<_>>(), ["adAAAAAAAA1"]);
+    }
+
+    #[test]
+    fn a_slot_above_the_feed_with_a_video_is_not_only_logged() {
+        let ad = |r: Value| midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"instreamVideoAdRenderer": r}}))]);
+        let pl = ad(renderer("adAAAAAAAA1", None, 10, "www.youtube.com"));
+        assert_eq!((pl.preroll.len(), pl.without_video.len()), (1, 0));
+        // An ad that cannot be played stops.
+        assert_eq!(ad(json!({})).unplayable, 1);
+        for key in ["videoId", "externalVideoId", "video_id", "playerVars"] {
+            let pl = midroll(&[slot("SLOT_TYPE_ABOVE_FEED", json!({"aboveFeedAdLayoutRenderer": {"newVideoRenderer": {key: "x"}}}))]);
+            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 0), "{key}");
+        }
+    }
+
+    #[test]
+    fn other_slots_without_a_video_are_still_not_known() {
+        for (slot_type, layout) in [("SLOT_TYPE_X", "aboveFeedAdLayoutRenderer"), ("SLOT_TYPE_X", "newAdLayoutRenderer"), ("SLOT_TYPE_ABOVE_FEED", "newAdLayoutRenderer")] {
+            let mut items = slots_without_a_video();
+            items.push(slot(slot_type, json!({layout: {}})));
+            let pl = midroll(&items);
+            assert_eq!((pl.not_known.len(), pl.without_video.len()), (1, 7), "{slot_type} {layout}");
+        }
     }
 
     #[test]

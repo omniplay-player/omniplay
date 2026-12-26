@@ -51,7 +51,6 @@ YouTube 與 Disney+ 帳號實測的瀏覽器視窗開在使用者桌面，聲音
 
 | 服務 | 交給 | 內容 | 期限 |
 |---|---|---|---|
-| YouTube | qa（Y-MEMBERS-OBS） | CDP `127.0.0.1:9337`（`~/.cache/omniplay/yt-test/chrome/`，已登入，無頭，`--mute-audio`）。只讀頁面本來收到的回應，不播放會員影片 | qa 送「歸還 9337」為止 |
 | YouTube（未登入） | qa（Y-MEMBERS-OBS） | CDP `127.0.0.1:9338`（暫時的設定檔 `~/.cache/omniplay/anon-12270328/chrome/`，無頭，`--mute-audio`）。歸還時 lead 刪除這個設定檔 | qa 送「歸還 9338」為止 |
 
 注意：`127.0.0.1:9222` 是使用者平常的 Chrome。不要連到這個埠。

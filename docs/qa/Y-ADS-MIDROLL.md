@@ -103,3 +103,31 @@ video key aboveFeedAdLayoutRenderer.renderingContent.topBannerImageTextIconButto
 - 只有 1 條路徑，沒有 `(+N more)`。
 - 最後一段是 `?`。依 `known_key`，這個鍵名以 `videoId` 結尾（不分大小寫），但不在已知名稱的清單中。這個鍵直接在橫幅的 `topBannerImageTextIconButtonedLayoutViewModel` 下面，不在 `onTap`、`innertubeCommand`、`watchEndpoint` 這類連結的路徑中。
 - 4 次都沒有 `midroll index=` 的 log。
+
+## 重驗：第 2 項（main 97a7add4，#973 Y-ADS-ABOVE-FEED-2 合併後）
+
+- 日期：2026-12-26。
+- 決定 222 播放檢查：已登入 shown=1157，dropped 5（0.43%）。未登入 shown=1151，dropped 8（0.69%）。結束碼都是 0。
+- 播放前的觀看位置：搜尋卡片沒有帶位置。yt-play 不讀帳號的位置，每次從 0 s 開始。
+- 結論：PASS。第 4 次載入有實際的片中廣告，廣告播完後正片從片中位置接著播。
+
+| 執行 | 113566 | 204500 | 片中廣告 | 結束碼 |
+|---|---|---|---|---|
+| login-1 | `play_on` | `play_on` | 沒有 | 0 |
+| login-2 | `play_on` | `play_on` | 沒有 | 0 |
+| login-3 | `play_on` | `play_on` | 沒有 | 0 |
+| login-4 | `play_on` | `ads n=1` | 1 則，itag 137+140 | 0 |
+
+- 4 次都沒有 `not known`。ABOVE_FEED 的橫幅不再讓 204500 停止。
+- login-4 的經過：
+
+| 時間（`[ui] t=`） | log | 說明 |
+|---|---|---|
+| 211.714 | `stage over pos=204.501` | 正片在 204.501 s 停止，比片中位置晚 1 ms |
+| 211.986 | 廣告的 `first frame` | 正片停止後 272 ms 出現廣告的畫面 |
+| 227.572 | `ad stage over via=ended` | 廣告播完，shown=360，15.50 s |
+| 227.818 | 正片的 `first frame`，`seek first frame pts=204.500s` | 廣告結束後 246 ms，正片從 204.500 s 接著播 |
+
+- 接著播之後，正片播到 230 s 的上限。畫面是 shown=593，24.70 s，dropped 0。結束碼 0。
+- 正片前段：shown=4909，205.04 s，dropped 0。
+- 視窗縮小時的播放，這次沒有測。

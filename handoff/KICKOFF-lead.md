@@ -4047,3 +4047,13 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 1. 跳轉跳過片中位置時，到分段時才問 `ad_break`。
 2. 有廣告時，廣告照樣播完，正片從使用者跳到的位置接著播，不退回片中位置。
 3. 在 #864（PR #955）完成，不另開任務。review 確認有 `yt_play` 層的測試（`wt/lead-build/lead-864-seek.md`）。
+
+**決定 241：看門狗在遠端 herdr 偶發失敗時不判定失敗（2026-12-26）**
+
+1. 13:00 與 14:15，`patrol.py` 呼叫 `herdr --machine x1` 各失敗 1 次，看門狗判定失敗。事後重試都成功。
+2. 開 py 任務 TD-PATROL-REMOTE-FLAKY：
+   - 錯誤訊息加 stderr 的最後 1 行。
+   - 遠端失敗時重試 1 次。
+   - 連續 2 次巡邏都失敗才算錯誤。
+3. 本機 herdr 與 `gh` 的錯誤處理不變。
+4. 任務內容：`wt/lead-build/td-patrol-remote-flaky.md`。

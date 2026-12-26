@@ -24,7 +24,7 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 |---|---|---|---|---|---|---|
 | 31 | X1-WIN-NF-SUBS-UI | swe | `src/platform/windows/mfcontent.rs`、`mfbrowse.rs` | Merged（5f96b8bb，PR #944）。驗收 3 改回 home 的 win-lead 實機做（決定 255）：使用者在 home 登入；Netflix 租約照決定 151 由 coordinator 代發，1 次 1 個；使用者時段 17:00～22:00 不開視窗。失敗時 pm 判 Redo，另開修正任務，不 revert | #876 | 驗收 3：使用者在 home 登入 |
 | 34 | TD-WIN-SEEK-RECOVERY | swe | `src/platform/windows/mfplay.rs`、`mfdash.rs` | pending（一般任務、高風險 PR，決定 259：列上的步驟已經夠派工；`mfplay.rs` 在高風險 PR 的表上，PR 出來時 lead 寫審查重點）：保留規則不變，改 `Remove` 的時機；先量 5 次跳轉的 3 個時間，慢的不是 `Remove` 時停下回報。和第 32 列 #877 同檔：#877 PASS 後從它的分支開工、PR `merge:hold`，或 #877 合併後從 `origin/main`。home 恢復（決定 255）：x1 的 #877 做完後，在 home 由 win-lead 派 | #943 | 第 32 列 PASS |
-| 35 | DEF-DSN-WIN-ENTRY | swe | `src/disney_login_browser.rs`、`src/disney_play.rs`、`src/bin/omniplay/commands/disney_open.rs`、`src/disney_catalog.rs` | pending（一般任務，cargo，低優先，lead #1052 留言第 3 點）：Windows 上 Disney+ 在入口就擋：`login disney` 不開瀏覽器，`connect` 不送任何請求，畫面顯示「Windows 版還不支援 Disney+」。Linux 行為不變。home 實機驗收（不用帳號）。lead 補充（PR #1061 review 的 2 點併入）：`src/disney_catalog.rs` 的 `UreqHttp` 也加 `check_os`（Windows 上送請求前回錯誤）；`src/disney_play.rs` 的 `cfg_attr(windows, ignore = ...)` 理由改成「Windows 版不支援 Disney+」 | #1060 | 本機 queue-local 第 266 列 #1052 合併（同一帶的檔） |
+| 35 | DEF-DSN-WIN-ENTRY | swe | `src/disney_login_browser.rs`、`src/disney_play.rs`、`src/bin/omniplay/commands/disney_open.rs`、`src/disney_catalog.rs` | ready（一般任務，cargo，低優先，lead #1052 留言第 3 點）：Windows 上 Disney+ 在入口就擋：`login disney` 不開瀏覽器，`connect` 不送任何請求，畫面顯示「Windows 版還不支援 Disney+」。Linux 行為不變。home 實機驗收（不用帳號）。lead 補充（PR #1061 review 的 2 點併入）：`src/disney_catalog.rs` 的 `UreqHttp` 也加 `check_os`（Windows 上送請求前回錯誤）；`src/disney_play.rs` 的 `cfg_attr(windows, ignore = ...)` 理由改成「Windows 版不支援 Disney+」 | #1060 | 本機 queue-local 第 266 列 #1052 合併（已達成，75a7d872） |
 | 30 | TD-LOGIN-BROWSER 實機 | win-lead | —（實機） | 3 項中 2 項 PASS（win-lead 23:05）。第 3 項要使用者本人登入，等使用者時段 | #792 | — |
 | 29 | X1-WIN-LOGIN | swe | — | Merged（5f9a5d13）。實機驗收改回 home（決定 255），win-lead 做。lead 決定 237：`--paste` 不適用（Windows 用專用瀏覽器登入），登入後讀目錄照 win-lead 清單第 3 步驗；第 4 步後 qa 在 Linux 播 1 部 Disney+ 確認名額（其間 Disney+ 租約不發給別人）；第 5 步睡眠另約時間 | #744 | — |
 | 26 | DEF-WIN-CONSOLE | swe | `src/bin/omniplay/main.rs`、`src/platform/windows.rs`、`assets/windows/README.txt` | Merged（PR #694）。實機驗收 3 PASS（模擬雙擊，win-lead 23:05） | #692 | — |
@@ -97,3 +97,4 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 2026-12-28 pm（lead 決定 259）：第 34 列 #943 改成一般任務（高風險 PR），前提照舊。
 2026-12-28 pm（lead #1052 留言）：登錄第 35 列 DEF-DSN-WIN-ENTRY #1060（等本機 #1052 合併）。
 2026-12-28 pm（lead #1060 補充）：第 35 列 #1060 併入 PR #1061 review 的 2 點，Scope 加 `src/disney_catalog.rs`。
+2026-12-28 pm：第 35 列 #1060 改 ready（#1052 合併，75a7d872）。

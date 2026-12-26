@@ -825,11 +825,15 @@ pub struct Yt {
     pub opened: Option<String>,
     /// The watch page of an opened video (Y-UI-WATCH). It covers the main area.
     pub watch: Option<Watch>,
-    /// The video that plays in the player window (`take_play` to `play_over`).
+    /// The video that plays in the play overlay (`take_play` to `play_over`).
     playing: Option<String>,
-    /// Its watch page, once the user left it (REQ-YT-144): it says which video is next. It is not
-    /// shown and asks for no comments.
+    /// Its watch page while it is not shown (a card was played, or the user left the page): it says
+    /// which video is next. It asks for no comments.
     kept: Option<Watch>,
+    /// The pictures of the cards of the last draw, by index: where the play overlay grows from.
+    thumbs: Vec<(usize, Rect)>,
+    /// The picture of the card that was played last (`take_from`).
+    from: Option<Rect>,
     /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
     pub layout_line: Option<String>,
     /// The top bar has the keyboard focus (the model's `Focus::Nav`): no ring in the pages.
@@ -858,7 +862,7 @@ impl Yt {
         let (rtx, rrx) = channel();
         let _ = yc::t_s();
         source.start_prewarm();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, playing: None, kept: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, playing: None, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1207,7 +1211,44 @@ impl Yt {
         self.playing_watch().filter(|w| w.card.video_id == id).and_then(|w| w.data.as_ref()).map_or(&[], |d| &d.chapters)
     }
 
-    /// The play is over and no other one follows (the player window closed).
+    /// The card of the video that plays, for the play overlay.
+    pub fn playing_card(&self) -> Option<&YtCard> {
+        self.playing_watch().map(|w| &w.card)
+    }
+
+    /// The page shown is the watch page of the video that plays.
+    pub fn shows_playing(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| self.playing.as_ref() == Some(&w.card.video_id))
+    }
+
+    /// 展開 of the play overlay: the watch page of the video that plays is shown (REQ-YT-152 (c)).
+    pub fn expand(&mut self) {
+        let Some(mut w) = self.kept.take() else { return };
+        self.halt();
+        self.editing = false;
+        w.bar_focus = self.bar_focus;
+        w.keyed = false;
+        self.opened = Some(w.card.video_id.clone());
+        self.log("youtube watch open via=expand".into());
+        self.watch = Some(w);
+    }
+
+    /// A play waits for `take_play`.
+    pub fn wants_play(&self) -> bool {
+        self.watch.iter().chain(&self.kept).any(|w| w.wants_play())
+    }
+
+    /// Where the play of `take_play` was asked for (REQ-YT-150 (a)), once: the picture of the card,
+    /// or the player box of the watch page as far as it is in view.
+    pub fn take_from(&mut self, ctx: &egui::Context) -> Option<Rect> {
+        self.from.take().or_else(|| {
+            self.watch.as_ref()?;
+            // The id of `browse_youtube_watch::Col::press`.
+            ctx.read_response(egui::Id::unique(("yt-watch", watch::Item::Player, 0usize))).map(|r| r.rect)
+        })
+    }
+
+    /// The play is over and no other one follows (the play overlay closed).
     pub fn play_over(&mut self) {
         self.playing = None;
         self.kept = None;
@@ -1328,6 +1369,12 @@ impl Yt {
         let shown = self.watch.iter_mut().filter(|w| self.playing.as_ref().is_none_or(|p| *p == w.card.video_id));
         for w in shown.chain(&mut self.kept) {
             w.set_position(secs);
+        }
+        // The cards play it from there the next time.
+        if let Some(id) = self.playing.clone() {
+            for c in self.secs.values_mut().flat_map(|s| &mut s.cards).filter(|c| c.video_id == id) {
+                c.resume_secs = Some(secs.max(0.0) as u64);
+            }
         }
         if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
             self.log("youtube home reload after=play".into());
@@ -1554,15 +1601,36 @@ impl Yt {
                 self.zone = Zone::Grid;
             }
             cur => {
-                let Some(c) = self.secs.get(&cur).and_then(|s| s.cards.get(i)) else { return };
-                let id = c.video_id.clone();
-                let card = c.clone();
-                self.opened = Some(id);
+                let Some(card) = self.secs.get(&cur).and_then(|s| s.cards.get(i)).cloned() else { return };
+                self.opened = Some(card.video_id.clone());
+                self.from = self.thumbs.iter().find(|(k, _)| *k == i).map(|(_, r)| *r);
                 // A video of a playlist page plays on in the list (REQ-YT-092).
-                let list = if let Sec::Playlist(l) = &cur { Some(l.clone()) } else { None };
-                self.open_watch(card, list);
+                let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
+                // It plays at once in the play overlay; this page stays (REQ-YT-150).
+                let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None);
+                w.play_now();
+                self.halt();
+                self.kept = Some(w);
+                self.pump_watch();
             }
         }
+    }
+
+    /// Tests: the picture of card `i` in the last draw.
+    #[cfg(test)]
+    pub fn thumb(&self, i: usize) -> Rect {
+        self.thumbs.iter().find(|(k, _)| *k == i).expect("a drawn card").1
+    }
+
+    /// Tests: the watch page of card `i`, opened by `expand`. Its own play does not start.
+    #[cfg(test)]
+    pub fn open_page(&mut self, i: usize) {
+        self.keep_playing();
+        let playing = self.kept.take();
+        self.activate(i);
+        self.kept.as_mut().expect("a card").take_play();
+        self.expand();
+        self.kept = playing;
     }
 
     /// The shown page is scrolled down: the top bar is black, not shaded (REQ-STY-002).
@@ -1624,6 +1692,7 @@ impl Yt {
     /// the time of the scroll animation, the one of `scroll_input`.
     pub fn draw(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant, tex: &mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId>) {
         self.view = area.size();
+        self.thumbs.clear();
         if let Some(w) = self.watch.as_mut() {
             w.bar_focus = self.bar_focus;
             let out = w.draw(ui, area, now, tex);
@@ -2418,6 +2487,7 @@ impl Yt {
         let first = (scroll / row_h).floor() as usize;
         let last = (((scroll + view_h) / row_h).ceil() as usize).min(rows);
         let mut clicked = None;
+        self.thumbs.clear();
         for row in first..last {
             for col in 0..cols {
                 let i = row * cols + col;
@@ -2475,6 +2545,7 @@ impl Yt {
                         paint_text(ui, &bp, Pos2::new(x, ty), &t, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
                     }
                 }
+                self.thumbs.push((i, thumb));
                 let vis = hit.intersect(body);
                 if vis.is_positive() {
                     let resp = ui.interact(vis, egui::Id::unique(("yt-item", cur.name(), i)), Sense::click());
@@ -2906,7 +2977,7 @@ mod tests {
         let (mut y, spy) = yt(None);
         y.show(Sec::Playlist("PLfake4".into()));
         y.poll();
-        y.activate(i);
+        y.open_page(i);
         y.poll();
         y.watch.as_mut().unwrap().poll();
         (y, spy)
@@ -2980,7 +3051,7 @@ mod tests {
             assert!(y.watch.is_none() && y.can_autoplay());
             y.show(Sec::Home);
             y.poll();
-            y.activate(0);
+            y.open_page(0);
             y.poll();
             let shown = y.watch.as_ref().unwrap().card.video_id.clone();
             y.set_position(33.0);
@@ -3016,7 +3087,7 @@ mod tests {
     #[test]
     fn a_video_outside_a_playlist_does_not_go_on() {
         let (mut y, spy) = yt(None);
-        y.activate(0);
+        y.open_page(0);
         y.poll();
         y.watch.as_mut().unwrap().poll();
         assert!(spy.calls().last().unwrap().ends_with(":-"));
@@ -3045,7 +3116,7 @@ mod tests {
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-090");
 
         let (mut y, _) = yt(None);
-        y.activate(0);
+        y.open_page(0);
         y.poll();
         y.watch.as_mut().unwrap().poll();
         let first = y.watch.as_ref().unwrap().data.as_ref().unwrap().related[0].video_id.clone();
@@ -3067,8 +3138,7 @@ mod tests {
         y.zone = Zone::Grid;
         y.key(Key::Right);
         y.key(Key::Enter);
-        assert_eq!(y.watch.as_ref().unwrap().card.video_id, second);
-        y.key(Key::Esc);
+        assert_eq!(y.take_play().map(|p| p.0), Some(second), "it plays at once");
         assert!(y.watch.is_none() && y.cur == Sec::Home);
         assert_eq!((y.focus_of(&Sec::Home), y.zone), (1, Zone::Grid));
     }
@@ -3385,7 +3455,7 @@ mod tests {
     }
 
     /// REQ-YT-103: a card is there with its text and its picture box before the picture, and
-    /// opens the watch page.
+    /// opens (展開) the watch page.
     #[test]
     fn a_card_opens_before_its_picture_arrives() {
         let ctx = egui::Context::default();
@@ -3393,7 +3463,7 @@ mod tests {
         let line = draw_once(&mut y, &ctx, 1280.0, 720.0);
         let m = metrics(1280.0 - st::NAV_W);
         assert!(line.contains(&format!("card={:.0}x{:.0}", m.card_w, m.thumb_h)), "{line}");
-        y.activate(0);
+        y.open_page(0);
         assert!(y.watch.is_some());
         assert_eq!(y.opened.as_deref(), Some("vid-001"));
     }
@@ -3964,7 +4034,7 @@ mod tests {
         list.poll();
         let watch = || {
             let mut y = yt(None).0;
-            y.activate(0);
+            y.open_page(0);
             y.poll();
             let w = y.watch.as_mut().unwrap();
             w.activate(watch::Item::Comments);
@@ -4053,7 +4123,7 @@ mod tests {
             w.frame(16, vec![button(400.0, 300.0, true)]);
             w.frame(16, vec![moved(400.0, 300.0 - d)]);
             w.frame(16, vec![button(400.0, 300.0 - d, false)]);
-            assert_eq!(w.y.watch.is_some(), opens, "{d}");
+            assert_eq!(w.y.take_play().is_some(), opens, "{d}");
         }
         let mut w = start();
         w.frame(16, vec![notch(-1.0)]);
@@ -4061,7 +4131,7 @@ mod tests {
         w.frame(16, vec![button(400.0, 300.0, true)]);
         assert_eq!(w.at(0).0, w.at(0).1);
         w.frame(16, vec![button(400.0, 300.0, false)]);
-        assert!(w.y.watch.is_some());
+        assert!(w.y.take_play().is_some());
     }
 
     /// REQ-UX-069 (8): a touchpad sequence moves the page with the fingers, then flings, with
@@ -4228,7 +4298,7 @@ mod tests {
     fn a_kept_watch_page_asks_for_no_comments() {
         for leave in [true, false] {
             let (mut y, spy) = yt(None);
-            y.activate(0);
+            y.open_page(0);
             y.poll();
             y.watch.as_mut().unwrap().play_now();
             assert!(y.take_play().is_some());
@@ -4293,13 +4363,15 @@ mod tests {
             last = pos;
         }
         assert_eq!((more(&spy), w.y.cards_of(&Sec::Home).len()), (1, 20));
-        // A fling, then `Enter`: the watch page opens and the home stays where it was.
+        // A fling, then `Enter` and 展開: the watch page opens and the home stays where it was.
         w.y.zone = Zone::Grid;
         w.drag(700.0, 300.0, 20.0, 10);
         w.frame(1, vec![button(700.0, 500.0, false)]);
         w.frame(16, vec![]);
         w.frame(16, vec![key(egui::Key::Enter)]);
-        assert!(w.y.watch.is_some());
+        assert!(w.y.take_play().is_some());
+        w.y.expand();
+        assert!(w.y.shows_playing());
         let s = &w.y.secs[&Sec::Home].scroll;
         let at = s.pos(0);
         assert_eq!(at, s.target(0));
@@ -4438,8 +4510,7 @@ mod tests {
         let cards = ids(&y, &Sec::Home);
         assert_eq!(cards[0], "vid-230");
         y.key(Key::Enter);
-        assert!(y.watch.is_some());
-        y.key(Key::Esc);
+        assert!(y.take_play().is_some());
         y.pick_nav(1);
         y.poll();
         y.pick_nav(0);

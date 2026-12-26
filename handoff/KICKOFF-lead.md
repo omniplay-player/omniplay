@@ -4261,3 +4261,29 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 訂閱只顯示狀態，不送請求（REQ-YT-066 (g)）。廣告 renderer 照決定 248 不顯示。
 4. 先由 qa 做 Y-CHANNEL-OBS（9337，不播放），再由 sa 寫 REQ。
 5. 全文：`wt/lead-build/y-channel.md`。
+
+**決定 252 補充 1、253 補充 1：依 YT-RESUME-OBS 與 Y-CHANNEL-OBS（2026-12-26）**
+
+1. 服務約 7 分鐘後才更新卡片的進度。omniplay 在記憶體記下這次執行播過的影片的位置，這些影片一律用記憶體的值。不寫檔。
+2. 未登入的網頁版不續播。決定 252 第 3 點的本機紀錄取消，只用記憶體的值。
+3. 搜尋結果的 `videoRenderer` 也讀進度：`percentDurationWatched`、`isWatched`、`startTimeSeconds`。
+4. 頻道頁先送只帶 `browseId` 的 `browse`，再用 `tabs[]` 裡的 `params` 開「影片」或「播放清單」。不寫死 `params`。分頁用網址最後一段判斷。
+5. 頁面放新檔 `src/browse_youtube_channel.rs`。排在 #1008 合併後。
+6. 全文：`wt/lead-build/lead-resume-channel-obs.md`。
+
+**決定 254：Apple TV 在 Linux 的正片（2026-12-26，APPLETV-OBS2）**
+
+1. 正片的 license 請求被 Apple 的伺服器拒絕（`status=-1002`），沒有發 license。請求的等級是 L3，是 Linux Chrome 的最高等級。
+2. 依決定 56 與 REQ-XPL-025，不宣稱較高的安全等級。初步判定 Linux 不可行。
+3. 用 `tools/headless.sh` 跑非無頭的 Chrome 再試 1 次（APPLETV-OBS2B），排除無頭模式的影響。還是被拒就判定不可行。
+4. R-APPLETV 取消，不派 swe。OBS2B 後 lead 寫最後的判定，告訴使用者。其他平台以後另開觀察任務。
+5. 全文：`wt/lead-build/lead-appletv-obs2.md`。
+
+**決定 254 補充 1：Apple TV 在 Linux 判定不可行（2026-12-26，APPLETV-OBS2B）**
+
+1. 非無頭的 Chrome（`tools/headless.sh`，`navigator.userAgent` 沒有 `Headless`）也是 `status=-1002`，沒有 license。無頭模式不是原因。
+2. 判定：Apple TV 的正片在 Linux（Chrome 加 Widevine L3）不可行。依決定 56 與 REQ-XPL-025，不宣稱較高的安全等級，不偽造裝置資訊，不改用其他路徑（決定 54）。
+3. omniplay 的 Linux 版不加 Apple TV。預告片沒有加密能播，但只播預告片沒有用處，不做。
+4. R-APPLETV 取消。Apple TV 的階段 3 不開。`tools/hooks/display_guard.py` 不改。
+5. 其他平台（Windows 的 PlayReady、macOS 的 FairPlay、Android 的 MediaDrm）要在那個平台觀察。home 暫停中，不開任務。使用者要求時另開觀察任務。
+6. 帳號：Slow Horses 第 1 季第 1 集留下「Resume」。測試設定檔 `~/.cache/omniplay/appletv-test/chrome` 保留，不登出。

@@ -1758,7 +1758,7 @@ mod tests {
         let mut y = Yt::new(spy.clone(), Arc::new(|| {})).sync();
         y.enter();
         y.poll();
-        y.activate(0);
+        y.open_page(0);
         y.poll();
         let w = y.watch.as_ref().expect("the watch page");
         assert_eq!(w.card.video_id, "vid-001");
@@ -1922,7 +1922,7 @@ mod tests {
         let mut y = Yt::new(spy.clone(), Arc::new(|| {})).sync();
         y.enter();
         y.poll();
-        y.activate(0);
+        y.open_page(0);
         y.poll();
         y.watch.as_mut().unwrap().activate(Item::Comments);
         y.poll();
@@ -1930,7 +1930,7 @@ mod tests {
         y.key(Key::Esc);
         assert!(y.watch.is_none());
         // The same video again: nothing is kept, the comments are asked for again when opened.
-        y.activate(0);
+        y.open_page(0);
         let w = y.watch.as_ref().unwrap();
         assert!(w.c_list.is_empty() && w.c_requests == 0);
         // Leaving the tab drops the page too.

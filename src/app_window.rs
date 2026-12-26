@@ -72,12 +72,6 @@ pub fn browse_viewport(title: impl Into<String>, saved: Option<&Screen>) -> egui
     viewport(title, saved).with_decorations(cfg!(target_os = "macos"))
 }
 
-/// `viewport` of the player window (Y-POPUP-PLAY, REQ-YT-141): without the system title bar, as
-/// the browse window. Never in fullscreen: `saved` is `Tracker::popup`.
-pub fn player_viewport(title: impl Into<String>, saved: Option<&Screen>) -> egui::ViewportBuilder {
-    browse_viewport(title, saved).with_fullscreen(false)
-}
-
 // ---- the edges and the drag of the top bar ----
 
 /// A mouse press on the top bar that moves farther than this moves the window (REQ-UX-101 (a),
@@ -356,17 +350,6 @@ mod tests {
     fn browse_window_has_no_system_title_bar() {
         assert_eq!(browse_viewport("t", None).decorations, Some(cfg!(target_os = "macos")));
         assert_eq!(viewport("t", None).decorations, None);
-    }
-
-    /// REQ-YT-141 (a), (b): the player window in the remembered size, maximized when it was, never
-    /// in fullscreen, with the same app id.
-    #[test]
-    fn player_window_viewport() {
-        for (state, max) in [(State::Normal, None), (State::Maximized, Some(true))] {
-            let vp = player_viewport("t", Some(&Screen { state, w: 900, h: 600, x: None, y: None }));
-            assert_eq!((vp.inner_size, vp.maximized, vp.fullscreen, vp.position), (Some(Vec2::new(900.0, 600.0)), max, Some(false), None));
-            assert_eq!((vp.app_id.as_deref(), vp.decorations), (Some(APP_ID), Some(cfg!(target_os = "macos"))));
-        }
     }
 
     /// REQ-UX-102: each edge and corner, and nothing inside.

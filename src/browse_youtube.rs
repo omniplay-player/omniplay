@@ -825,6 +825,11 @@ pub struct Yt {
     pub opened: Option<String>,
     /// The watch page of an opened video (Y-UI-WATCH). It covers the main area.
     pub watch: Option<Watch>,
+    /// The video that plays in the player window (`take_play` to `play_over`).
+    playing: Option<String>,
+    /// Its watch page, once the user left it (REQ-YT-144): it says which video is next. It is not
+    /// shown and asks for no comments.
+    kept: Option<Watch>,
     /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
     pub layout_line: Option<String>,
     /// The top bar has the keyboard focus (the model's `Focus::Nav`): no ring in the pages.
@@ -853,7 +858,7 @@ impl Yt {
         let (rtx, rrx) = channel();
         let _ = yc::t_s();
         source.start_prewarm();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, playing: None, kept: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1029,6 +1034,10 @@ impl Yt {
     /// Take the replies that came. True: something changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = self.watch.as_mut().is_some_and(|w| w.poll());
+        // An answer that was on its way when the user left the page: the playlist panel.
+        if let Some(w) = self.kept.as_mut() {
+            w.poll();
+        }
         self.pump_watch();
         let mut logged_out = false;
         let mut nudge = false;
@@ -1173,13 +1182,39 @@ impl Yt {
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.halt();
+        self.keep_playing();
         self.watch = Some(w);
         self.pump_watch();
     }
 
+    /// The watch page goes: the one of the video that plays is kept (`kept`).
+    fn keep_playing(&mut self) {
+        if self.kept.is_none()
+            && let Some(mut w) = self.watch.take_if(|w| self.playing.as_ref() == Some(&w.card.video_id))
+        {
+            w.halt();
+            w.c_open = false;
+            self.kept = Some(w);
+        }
+    }
+
+    /// The watch page of the video that plays; nothing plays: the one shown.
+    fn playing_watch(&self) -> Option<&Watch> {
+        self.kept.as_ref().or(self.watch.as_ref().filter(|w| self.playing.as_ref().is_none_or(|p| *p == w.card.video_id)))
+    }
+
+    /// The play is over and no other one follows (the player window closed).
+    pub fn play_over(&mut self) {
+        self.playing = None;
+        self.kept = None;
+    }
+
     /// Leave the watch page: what it loaded, the comments too, is dropped.
     fn close_watch(&mut self) {
-        if self.watch.take().is_some() {
+        let shown = self.watch.is_some();
+        self.keep_playing();
+        self.watch = None;
+        if shown {
             self.log("youtube watch close".into());
         }
     }
@@ -1192,7 +1227,7 @@ impl Yt {
 
     /// Move the log lines of the watch page into `logs`.
     fn pump_watch(&mut self) {
-        if let Some(w) = self.watch.as_mut() {
+        for w in self.watch.iter_mut().chain(&mut self.kept) {
             let l = std::mem::take(&mut w.logs);
             self.logs.extend(l);
         }
@@ -1217,9 +1252,16 @@ impl Yt {
     /// The video and the second that the player has to start at, once (a play button or a
     /// chapter of the watch page).
     pub fn take_play(&mut self) -> Option<(String, u32)> {
-        let play = self.watch.as_mut().and_then(|w| w.take_play());
-        if play.is_some() {
-            self.halt();
+        let play = match self.watch.as_mut().and_then(|w| w.take_play()) {
+            Some(p) => {
+                self.kept = None;
+                self.halt();
+                Some(p)
+            }
+            None => self.kept.as_mut().and_then(|w| w.take_play()),
+        };
+        if let Some((id, _)) = &play {
+            self.playing = Some(id.clone());
         }
         play
     }
@@ -1237,30 +1279,36 @@ impl Yt {
 
     /// A play ended by itself (REQ-YT-092): the watch page of the next video of the playlist
     /// replaces this one and asks to play it at once, without a count down. False: not a
-    /// playlist, the last video, or no watch page: the page stays as it is.
+    /// playlist, the last video, or no watch page: the page stays as it is. The user left the
+    /// page: the page shown stays (`replace_watch`).
     pub fn autoplay_next(&mut self) -> bool {
-        let next = self.watch.as_ref().and_then(|w| w.next_in_playlist());
+        let next = self.playing_watch().and_then(|w| w.next_in_playlist());
         self.replace_watch(next)
     }
 
     /// `autoplay_next` would go on.
     pub fn can_autoplay(&self) -> bool {
-        self.watch.as_ref().is_some_and(|w| w.has_next_in_playlist())
+        self.playing_watch().is_some_and(|w| w.has_next_in_playlist())
     }
 
     /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (`Watch::can_step`).
     pub fn can_step(&self, next: bool) -> bool {
-        self.watch.as_ref().is_some_and(|w| w.can_step(next))
+        self.playing_watch().is_some_and(|w| w.can_step(next))
     }
 
     /// The watch page of that video replaces this one and asks to play it (REQ-PLAY-075).
     pub fn step_video(&mut self, next: bool) -> bool {
-        let to = self.watch.as_ref().and_then(|w| w.step(next));
+        let to = self.playing_watch().and_then(|w| w.step(next));
         self.replace_watch(to)
     }
 
     fn replace_watch(&mut self, to: Option<Watch>) -> bool {
         let Some(mut w) = to else { return false };
+        if self.kept.is_some() {
+            self.kept = Some(w);
+            self.pump_watch();
+            return true;
+        }
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.opened = Some(w.card.video_id.clone());
@@ -1273,7 +1321,8 @@ impl Yt {
     /// a home that is the nudge text is asked for once more, as the service recommends from the
     /// visitor's play (Y-ANON-OBS). The home that has cards is not asked again.
     pub fn set_position(&mut self, secs: f64) {
-        if let Some(w) = self.watch.as_mut() {
+        let shown = self.watch.iter_mut().filter(|w| self.playing.as_ref().is_none_or(|p| *p == w.card.video_id));
+        for w in shown.chain(&mut self.kept) {
             w.set_position(secs);
         }
         if self.secs.get(&Sec::Home).is_some_and(|s| s.nudge && s.load == Load::Ready) {
@@ -2891,6 +2940,43 @@ mod tests {
         assert_eq!(end_of_play(&mut y), None);
         assert_eq!(spy.calls().len(), n);
         assert_eq!(y.watch.as_ref().unwrap().card.video_id, "vid-092");
+    }
+
+    /// REQ-YT-144, 145: the first video of a playlist plays, the user leaves its page and opens the
+    /// page of another video. The playlist goes on (its end, and `Shift`+`N`), the page shown
+    /// stays, and the position goes to the video that played. After the play: the page shown.
+    #[test]
+    fn a_playlist_goes_on_when_its_page_was_left() {
+        for step in [false, true] {
+            let (mut y, spy) = open_fake4(0);
+            y.watch.as_mut().unwrap().play_now();
+            assert_eq!(y.take_play(), Some(("vid-090".into(), 0)));
+            y.leave();
+            assert!(y.watch.is_none() && y.can_autoplay());
+            y.show(Sec::Home);
+            y.poll();
+            y.activate(0);
+            y.poll();
+            let shown = y.watch.as_ref().unwrap().card.video_id.clone();
+            y.set_position(33.0);
+            assert_eq!((y.watch.as_ref().unwrap().pos, y.kept.as_ref().unwrap().pos), (0.0, 33.0));
+            for want in ["vid-091", "vid-092"] {
+                assert!(if step { y.step_video(true) } else { y.autoplay_next() }, "{want}");
+                assert_eq!(y.take_play(), Some((want.to_string(), 0)));
+                y.poll();
+            }
+            assert!(!y.can_autoplay() && !y.can_step(true) && y.can_step(false));
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, shown);
+            assert!(!spy.calls().iter().any(|c| c.starts_with("comments")));
+            // Played from the page shown: that one counts from now on.
+            y.watch.as_mut().unwrap().play_now();
+            assert_eq!(y.take_play().map(|p| p.0), Some(shown));
+            assert!(y.kept.is_none() && !y.can_step(false));
+            y.leave();
+            assert!(y.kept.is_some());
+            y.play_over();
+            assert!(y.kept.is_none() && !y.can_step(true));
+        }
     }
 
     /// REQ-YT-092 (3): from the second video (`currentIndex` 1) the third follows.

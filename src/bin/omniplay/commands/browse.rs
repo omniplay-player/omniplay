@@ -35,7 +35,7 @@ use omniplay::disney_play::{self, Account, BrowseProfile};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
 use omniplay::trailer::{self, TrailerOpener};
-use omniplay::{events, netdelay, netflix, playreport, poster, testcontent};
+use omniplay::{events, netdelay, netflix, playreport, poster, testcontent, youtube_play};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -164,7 +164,7 @@ pub fn run(args: &[String]) -> Result<()> {
             #[cfg(not(windows))]
             {
                 youtube = Some(Arc::new(omniplay::browse_youtube::RealYt::production()));
-                youtube_opener = Some(omniplay::youtube_open::opener());
+                youtube_opener = Some(wait_then_open(omniplay::youtube_open::opener()));
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
@@ -230,10 +230,11 @@ pub fn run(args: &[String]) -> Result<()> {
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
     let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube, youtube_opener });
-    // The last Disney+ and Netflix end events go out before the program ends (at most 3 s
+    // The last Disney+, Netflix and YouTube reports go out before the program ends (at most 3 s
     // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();
     events::wait_sent();
+    youtube_play::wait_sent();
     if browse::interrupt::interrupted() {
         // The window has closed and every engine is finished (CDM threads joined), so exit() is safe.
         eprintln!("interrupted");
@@ -242,13 +243,14 @@ pub fn run(args: &[String]) -> Result<()> {
     res
 }
 
-/// `opener` after `disney_play::wait_sent` and `events::wait_sent`: the end events of the last
-/// Disney+ and Netflix playback go out before the next playback starts (TD-DSN-PLAY-NITS, lead
+/// `opener` after the `wait_sent` of `disney_play`, `events` and `youtube_play`: the end reports of
+/// the last Disney+, Netflix and YouTube playback go out before the next playback starts (TD-DSN-PLAY-NITS, lead
 /// decision 4; TD-NF-FINISH-WAIT). The opener runs on the start worker, not on the UI thread.
 fn wait_then_open(opener: Opener) -> Opener {
     Arc::new(move |key: &TitleKey| {
         disney_play::wait_sent();
         events::wait_sent();
+        youtube_play::wait_sent();
         opener(key)
     })
 }

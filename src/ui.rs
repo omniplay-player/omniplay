@@ -1992,14 +1992,17 @@ impl Player {
 
     /// The play overlay with a menu open: a press outside the menu, on the page or on the overlay,
     /// closes it and goes to no one, nor does its release (REQ-YT-152 (k)). In the raw input,
-    /// because the page is not the player's.
+    /// because the page is not the player's. Not in fullscreen, where no page shows: `VideoPointer`
+    /// closes the menu there, and the control bar works. Not on the window buttons either: they
+    /// work at once (REQ-YT-152 (i)).
     fn menu_press(&mut self, events: &mut Vec<Event>) {
-        // The error screen draws no menu.
-        let mut open = self.menu.is_some() && !self.stopped_on_error();
+        // The error screen draws no menu. In fullscreen a release may still be due: the press was
+        // before it.
+        let mut open = self.menu.is_some() && !self.fullscreen && !self.stopped_on_error();
         let was = open;
         events.retain(|e| match e {
             Event::PointerButton { pos, button, pressed: true, .. } => {
-                let outside = open && !self.menu_rect.is_some_and(|r| r.contains(*pos));
+                let outside = open && !self.menu_rect.is_some_and(|r| r.contains(*pos)) && !on_window_button(&self.ctx, *pos);
                 if outside {
                     open = false;
                     self.menu_swallow = Some(*button);
@@ -2493,6 +2496,11 @@ impl VideoPointer {
         }
         out
     }
+}
+
+/// `pos` is on a window button that the app draws in its top bar (`app_window::draw_buttons`).
+fn on_window_button(ctx: &egui::Context, pos: Pos2) -> bool {
+    crate::app_window::WinButton::ALL.iter().any(|b| ctx.read_response(Id::unique(("window-button", b.name()))).is_some_and(|r| r.rect.contains(pos)))
 }
 
 /// The pointer input of this pass for `VideoPointer::step`. `resp`: the video area;
@@ -3379,6 +3387,7 @@ impl<T: Clone> SubCache<T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::app_window::{WinButton, button_rect, draw_buttons};
 
     /// The errors that come while a `FakeMedia` plays, and `Stopper::stop`.
     #[derive(Default)]
@@ -4070,11 +4079,22 @@ pub(crate) mod tests {
         over: Rect,
         clicks: u32,
         buttons: u32,
+        /// The window button that was clicked.
+        window: Option<WinButton>,
     }
 
+    /// The top bar of the page.
+    const TOP: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1400.0, 80.0));
+
     impl OnPage {
+        fn new(over: Rect) -> OnPage {
+            let mut t = OnPage { w: Win::new(true), over, clicks: 0, buttons: 0, window: None };
+            t.frame(Vec::new());
+            t
+        }
+
         fn frame(&mut self, events: Vec<Event>) {
-            let OnPage { w, over, clicks, buttons } = self;
+            let OnPage { w, over, clicks, buttons, window } = self;
             w.t += 0.05;
             let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))), time: Some(w.t), events, ..Default::default() };
             w.p.raw_input(&mut raw);
@@ -4085,6 +4105,7 @@ pub(crate) mod tests {
                 *clicks += u32::from(page.clicked() || page.secondary_clicked());
                 *buttons += ui.input(|i| i.events.iter().filter(|e| matches!(e, Event::PointerButton { .. })).count() as u32);
                 *state = p.update_over(&mut ui.new_child(egui::UiBuilder::new().max_rect(*over)));
+                *window = draw_buttons(ui.ctx(), TOP, 36.0, false, None, None).or(*window);
             });
             out.textures_delta.clear();
         }
@@ -4115,8 +4136,7 @@ pub(crate) mod tests {
         let over = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(800.0, 450.0));
         let (page, picture) = (Pos2::new(60.0, 700.0), over.min + Vec2::new(40.0, 60.0));
         for kind in [MenuKind::Subs, MenuKind::Speed] {
-            let mut t = OnPage { w: Win::new(true), over, clicks: 0, buttons: 0 };
-            t.frame(Vec::new());
+            let mut t = OnPage::new(over);
             let play = t.w.control("play");
             assert!(over.contains(play));
             for (at, button) in [(page, Primary), (page, Secondary), (picture, Primary), (play, Primary)] {
@@ -4139,6 +4159,67 @@ pub(crate) mod tests {
             t.click(play, Primary);
             assert!(!t.paused());
         }
+    }
+
+    /// REQ-YT-152 (i): the window buttons work at the first press with a menu open. The top bar
+    /// next to them is the page: only the menu closes.
+    #[test]
+    fn the_window_buttons_work_under_a_menu() {
+        use egui::PointerButton::Primary;
+        let mut t = OnPage::new(Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(800.0, 450.0)));
+        for b in WinButton::ALL {
+            t.w.p.open_menu(MenuKind::Subs);
+            t.frame(Vec::new());
+            t.window = None;
+            t.click(button_rect(TOP, 36.0, b).center(), Primary);
+            assert_eq!(t.window, Some(b));
+            assert!(t.w.p.menu.is_some(), "not a press outside the menu");
+            t.window = None;
+            assert_eq!(t.click(button_rect(TOP, 36.0, WinButton::Minimize).left_center() - Vec2::new(20.0, 0.0), Primary), (0, 0));
+            assert!(t.window.is_none() && t.w.p.menu.is_none());
+        }
+    }
+
+    /// In fullscreen the control bar works with a menu open, as in the other services. Maximized is
+    /// as the card (REQ-YT-152 (k)).
+    #[test]
+    fn the_bar_works_under_a_menu_in_fullscreen_only() {
+        for (youtube, full, max) in [(true, true, false), (true, true, true), (false, true, false), (false, false, false), (true, false, true), (true, false, false)] {
+            let mut w = Win::new(youtube);
+            w.maximized = max;
+            if full {
+                w.key(Key::F);
+            }
+            w.p.open_menu(MenuKind::Subs);
+            w.frame(Vec::new());
+            assert_eq!(w.fullscreen, full);
+            w.click(w.control("play"));
+            let works = full || !youtube;
+            assert_eq!((w.p.view.is_paused(), w.p.menu.is_some()), (works, works), "youtube={youtube} full={full} max={max}");
+        }
+    }
+
+    /// The overlay goes to fullscreen between the press that closed the menu and its release: the
+    /// release goes to no one, and the next click works.
+    #[test]
+    fn fullscreen_between_the_press_and_the_release() {
+        let mut w = Win::new(true);
+        let at = Pos2::new(60.0, 60.0);
+        let b = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        w.p.open_menu(MenuKind::Subs);
+        w.frame(Vec::new());
+        w.frame(vec![Event::PointerMoved(at)]);
+        w.frame(vec![b(true)]);
+        assert!(w.p.menu.is_none() && w.p.menu_swallow.is_some());
+        w.key(Key::F);
+        assert!(w.fullscreen);
+        w.frame(vec![b(false)]);
+        assert!(w.p.menu_swallow.is_none());
+        std::thread::sleep(DOUBLE_CLICK);
+        w.frame(Vec::new());
+        assert!(!w.p.view.is_paused());
+        w.click(w.control("play"));
+        assert!(w.p.view.is_paused());
     }
 
     fn chapters(v: &[(u64, &str)]) -> Vec<Chapter> {

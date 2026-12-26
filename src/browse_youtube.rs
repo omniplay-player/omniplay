@@ -1197,6 +1197,10 @@ impl Yt {
         self.watch.iter_mut().chain(&mut self.kept).chain(self.layers.iter_mut().filter_map(|l| l.watch.as_mut())).for_each(|w| w.set_members_only(mode));
     }
 
+    pub fn members_only(&self) -> MembersOnly {
+        self.members_only
+    }
+
     /// The members-only video `id` was picked: it is not opened and nothing is asked for
     /// (REQ-YT-193 (b)).
     fn block(&mut self, id: &str) {

@@ -3881,3 +3881,16 @@ home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
    - 每個回應的 part 種類與個數。
    用途是之後和網頁比較。
 6. 出版不等，#869 照舊 `merge:hold`。
+
+**決定 229：片頭廣告的資料在 `adSlots[]`，先做 Y-ADS-OBS10（2026-12-26，Y-ADS-OBS9 第 3 輪的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS9.md` 第 3 輪。
+   - 4 次載入有 2 次片頭廣告。未登入的 20 次都沒有。
+   - 片頭廣告的資料在 `ytInitialPlayerResponse.adSlots[]` 的 `instreamVideoAdRenderer.playerVars`，每則廣告 1 個。
+   - 網頁在第 1 次載入時，S1 到 S2 只有 44 ms，中間沒有其他請求。所以 S2 的廣告 config 在頁面裡就有。
+   - S2 用廣告的 config 與網址。S3 換回正片。S4 又用廣告的。正片與廣告的請求交替送出。
+   - part 57 與 67 太小，沒有 config。
+2. 判斷：omniplay 的 `ad2 ... no video id` 就是這種 `adSlotRenderer` 項目。正確的做法是從 `playerVars` 取廣告的 config 與網址，不用另送廣告的 `player` 請求。
+3. 下一步：Y-ADS-OBS10（qa，9337）。拆開 `playerVars`，找出 config 與網址的參數與解碼方式。任務內容：`wt/lead-build/y-ads-obs10.md`。
+4. #925 的 Redo 等 OBS10 的結果。lead 依結果寫技術段落，之後 pm 開單。
+5. 出版不等，#869 照舊 `merge:hold`。

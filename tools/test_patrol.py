@@ -268,9 +268,13 @@ NOW = 1_000_000.0
 
 def facts(**kw):
     f = {"roles": ROLES2, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": 2,
-         "ready_py": 0, "swe_py": 2, "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+         "ready_py": 0, "swe_py": 2, "remote": {}, "inprog": [], "stall": False, "login": []}
     f.update(kw)
     return f
+
+
+def line(ready, win_lead):
+    return {"ready": ready, "win_lead": win_lead, "status": {}}
 
 
 def st(**kw):
@@ -330,7 +334,7 @@ class Act(unittest.TestCase):
         self.assertEqual(targets(facts(release_due=True)), [(("", "w1A:pX3"), "release")])
         self.assertEqual(targets(facts(local_ready=1, swe_count=1)), [(("", "w1A:pCP"), "dispatch-local")])
         self.assertEqual(targets(facts(local_ready=1, swe_count=2)), [])
-        self.assertEqual(targets(facts(home_ready=1, win_lead="w9:p1")), [(("home", "w9:p1"), "dispatch-home")])
+        self.assertEqual(targets(facts(remote={"home": line(1, "w9:p1")})), [(("home", "w9:p1"), "dispatch-home")])
         self.assertEqual(targets(facts(stall=True)), [(("", "w1A:p8"), "stall")])
         self.assertEqual(targets(facts(login=["w1A:p3"])), [(("", "w1A:p8"), "login-w1A:p3")])
 
@@ -380,7 +384,7 @@ class Act(unittest.TestCase):
             self.assertEqual(patrol.queue_ready(Path(d) / "none.md"), 0)
 
     def test_paused_home_stops_home_rows_only(self):
-        f = facts(home_ready=1, win_lead="w9:p1", merge=[(5, "abc")])
+        f = facts(remote={"home": line(1, "w9:p1")}, merge=[(5, "abc")])
         with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "STATE_DIR", Path(d)):
             self.assertEqual(len(targets(f)), 2)
             (Path(d) / "paused-home").write_text("", encoding="utf-8")
@@ -399,6 +403,7 @@ class Act(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d, mock.patch.object(patrol, "sh", fake), \
                 mock.patch.object(patrol, "STATE_DIR", Path(d)), mock.patch.object(patrol, "queue_ready", lambda p: 1), \
+                mock.patch.object(patrol, "REMOTE_LINES", patrol.REMOTE_LINES[:1]), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             (Path(d) / "paused-home").write_text("", encoding="utf-8")
             patrol.run_act(ROLES2, [ag("w1A:pCP", "idle")], [], now=NOW)
@@ -482,7 +487,7 @@ class Reboot(unittest.TestCase):
         self.dir = Path(tmp.name)
 
     def plan(self, state, now, local, home=None, hb=None):
-        return patrol.boot_plan(now, state, self.B, self.B - 600 if hb is None else hb, local, home or {})
+        return patrol.boot_plan(now, state, self.B, self.B - 600 if hb is None else hb, local, {"home": home} if home else {})
 
     def test_idle_panes_prompted_working_not(self):
         got = self.plan({}, self.B + 200, {"w1A:p1": "idle", "w1A:p2": "working", "w1A:p3": "done"})
@@ -515,6 +520,13 @@ class Reboot(unittest.TestCase):
         got = self.plan({}, self.B + 200, {"w1A:p1": "idle"}, {"p9": "idle"})
         self.assertEqual([t for _, t, _ in got], [("", "w1A:p1"), ("home", "p9")])
 
+    def test_same_pane_id_on_two_machines(self):
+        got = patrol.boot_plan(self.B + 200, {}, self.B, self.B - 600, {}, {"home": {"p9": "idle"}, "x1": {"p9": "done"}})
+        self.assertEqual([(k, t) for k, t, _ in got], [("home:p9", ("home", "p9")), ("x1:p9", ("x1", "p9"))])
+        (self.dir / "paused-x1").write_text("", encoding="utf-8")
+        got = patrol.boot_plan(self.B + 200, {}, self.B, self.B - 600, {}, {"home": {"p9": "idle"}, "x1": {"p9": "done"}})
+        self.assertEqual([t for _, t, _ in got], [("home", "p9")])
+
     def test_read_btime(self):
         f = self.dir / "stat"
         f.write_text("cpu 1 2\nbtime 1234\n", encoding="utf-8")
@@ -542,6 +554,127 @@ class Reboot(unittest.TestCase):
         self.assertIn(f"REBOOT {b} prompted=1", outs[0])
         self.assertEqual(outs[1], "")
         self.assertEqual(prompts, ["w1A:p1"])
+
+
+class RemoteLines(unittest.TestCase):
+    """TD-PATROL-X1 (#939): run_act() with fake herdr and gh, queue files and state in a temp dir."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        (self.root / "tasks").mkdir()
+
+    def queue(self, machine, ready):
+        (self.root / f"tasks/queue-{machine}.md").write_text(
+            "".join(f"| {i} | T-{i} | swe | x | ready | #{i} | — |\n" for i in range(1, ready + 1)), encoding="utf-8")
+
+    WIN_LEAD = {"pane_id": "w1:p1", "name": "win-lead", "agent_status": "idle", "cwd": "C:\\Users\\u\\Projects\\omniplay"}
+    OTHER = {"pane_id": "w3:p2", "name": "du-lead", "agent_status": "idle", "cwd": "C:\\Users\\u\\Projects\\treesize"}
+
+    def act(self, down=(), quiet=False, rows=(WIN_LEAD,), btime=None, now=NOW):
+        """(remote prompts {machine: (pane, text)}, machines herdr was called for, stderr, local prompts).
+        quiet: main and the open PRs have had no change for a long time."""
+        prompts, machines, local = {}, set(), []
+
+        def fake(cmd, timeout=60):
+            if cmd[:2] == ["herdr", "--machine"]:
+                m = cmd[2]
+                machines.add(m)
+                if m in down:
+                    raise RuntimeError("herdr exit 1")
+                if "prompt" in cmd:
+                    self.assertNotIn(m, prompts)  # one prompt per machine in these tests
+                    prompts[m] = (cmd[-2], cmd[-1])
+                    return ""
+                # the same pane id on each machine; only the machine tells them apart
+                return json.dumps({"result": {"agents": list(rows)}})
+            if cmd[:3] == ["herdr", "agent", "prompt"]:
+                local.append(cmd[-1])
+            if cmd[:2] == ["gh", "api"]:
+                if not quiet:
+                    raise RuntimeError("gh down")
+                return json.dumps({"sha": "abc", "commit": {"committer": {"date": "1970-01-01T00:00:00Z"}}})
+            if cmd[0] == "gh":
+                return "[]"
+            return ""
+
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "ROOT", self.root), \
+                mock.patch.object(patrol, "STATE_DIR", self.state), mock.patch.object(patrol, "read_btime", lambda: btime), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            patrol.run_act(ROLES2, [ag("w1A:p8", "idle")], [], now=now)
+        return prompts, machines, err.getvalue(), local
+
+    def sent_keys(self):
+        return sorted(json.loads((self.state / "state.json").read_text(encoding="utf-8"))["sent"])
+
+    def test_home_paused_x1_ready(self):
+        self.queue("home", 3)
+        self.queue("x1", 2)
+        (self.state / "paused-home").write_text("", encoding="utf-8")
+        prompts, machines, err, _ = self.act()
+        self.assertEqual(prompts, {"x1": ("w1:p1", "x1 佇列有 2 項 ready。請派工")})
+        self.assertEqual(machines, {"x1"})
+        self.assertEqual(self.sent_keys(), ["x1:w1:p1:dispatch-x1"])
+        self.assertNotIn("home herdr", err)
+
+    def test_both_lines(self):
+        self.queue("home", 1)
+        self.queue("x1", 2)
+        prompts, _, _, _ = self.act()
+        self.assertEqual(prompts, {"home": ("w1:p1", "home 佇列有 1 項 ready。請派工"), "x1": ("w1:p1", "x1 佇列有 2 項 ready。請派工")})
+        self.assertEqual(self.sent_keys(), ["home:w1:p1:dispatch-home", "x1:w1:p1:dispatch-x1"])
+
+    def test_no_x1_queue_file(self):
+        self.queue("home", 1)
+        prompts, machines, err, _ = self.act()
+        self.assertEqual(prompts, {"home": ("w1:p1", "home 佇列有 1 項 ready。請派工")})
+        self.assertEqual(machines, {"home"})
+        self.assertNotIn("x1", err)
+
+    def test_x1_herdr_down_home_goes_on(self):
+        self.queue("home", 1)
+        self.queue("x1", 2)
+        prompts, _, err, _ = self.act(down=("x1",))
+        self.assertEqual(list(prompts), ["home"])
+        self.assertIn("x1 herdr:", err)
+        self.assertNotIn("home herdr:", err)
+
+    def test_reboot_prompts_only_this_project(self):
+        self.queue("x1", 0)
+        (self.state / "heartbeat").write_text("x", encoding="utf-8")
+        b = int((self.state / "heartbeat").stat().st_mtime) + 100  # booted after the last heartbeat
+        no_cwd = {"pane_id": "w6:p1", "agent_status": "idle"}
+        prompts, _, err, local = self.act(rows=(self.OTHER, no_cwd, self.WIN_LEAD), btime=b, now=b + 300)
+        self.assertEqual(prompts, {"x1": ("w1:p1", patrol.BOOT_TEXT)})
+        self.assertIn(patrol.BOOT_TEXT, local)
+        self.assertNotIn("no win-lead", err)
+
+    def test_ready_without_win_lead_is_an_error(self):
+        self.queue("x1", 1)
+        for rows in ((), (self.OTHER,), (dict(self.OTHER, name="win-lead"),)):  # the last: win-lead of another project
+            prompts, _, err, _ = self.act(rows=rows)
+            self.assertEqual(prompts, {})
+            self.assertIn("x1: no win-lead", err)
+        self.assertNotIn("no win-lead", self.act(down=("x1",))[2])  # unreachable: only the herdr error
+        self.queue("x1", 0)
+        self.assertNotIn("no win-lead", self.act(rows=())[2])
+
+    def test_in_project(self):
+        for cwd in ("C:\\Users\\u\\Projects\\omniplay", "D:\\p\\Omniplay\\src", "/h/netflix-linux-poc/wt/A-swe-1"):
+            self.assertTrue(patrol.in_project({"cwd": cwd}), cwd)
+        for cwd in ("C:\\Users\\u", "C:\\p\\treesize", "/h/omniplay-site", "", None):
+            self.assertFalse(patrol.in_project({"cwd": cwd}), cwd)
+
+    def test_stall_counts_x1_ready(self):
+        self.queue("home", 0)
+        self.queue("x1", 1)
+        self.assertTrue([t for t in self.act(quiet=True)[3] if t.startswith("停滯告警")])
+        self.queue("x1", 0)
+        (self.state / "state.json").unlink()  # no cooldown
+        self.assertFalse([t for t in self.act(quiet=True)[3] if t.startswith("停滯告警")])
 
 
 class LoginRe(unittest.TestCase):

@@ -13,8 +13,9 @@
   OK      nothing to do
 --act: also prompts the role that owns a waiting job (decision 205, docs/workflow/hooks.md). Only panes that
 are idle or done get a prompt; one prompt per role and event per 15 min (state: $NF_WATCHDOG_DIR, default
-~/.cache/omniplay/watchdog). A file paused-<machine> there (paused-home) stops all
-action on that machine. Exit code 1 when herdr or gh failed.
+~/.cache/omniplay/watchdog). A file paused-<machine> there (paused-home, paused-x1) stops all
+action on that machine. The remote lines are REMOTE_LINES; a line without a queue file is skipped.
+Exit code 1 when herdr or gh failed.
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
@@ -184,6 +185,8 @@ BOOT_WAIT = 120  # after a reboot wait this long (uptime) so the sessions finish
 BOOT_WINDOW = 30 * 60  # a reboot event is dropped when not served within this time after boot
 BOOT_TEXT = "本機重開機，請讀交接檔接著做中斷的工作"
 LOCAL_SLOTS = CAP
+REMOTE_LINES = [("home", "tasks/queue-home.md"), ("x1", "tasks/queue-x1.md")]  # (herdr machine, queue file), decision 235
+PROJECT_DIRS = ("netflix-linux-poc", "omniplay")  # directory names of this project's clones; on x1 it is omniplay
 PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
 LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
@@ -195,6 +198,11 @@ REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 def paused(machine, d=None):
     """True when lead or coordinator made paused-<machine> (local machine: "local") in the state dir."""
     return (Path(d) if d else STATE_DIR).joinpath(f"paused-{machine or 'local'}").exists()
+
+
+def in_project(a):
+    """True when a directory in the agent's cwd is a clone of this project (remote machines run other projects too)."""
+    return any(part.lower() in PROJECT_DIRS for part in re.split(r"[\\/]", a.get("cwd") or ""))
 
 
 def heartbeat_stale(now=None, d=None):
@@ -281,8 +289,9 @@ def plan(f, now, state, status_of):
         items.append(("refill-local", f["roles"].get("pm"),
                       f"本機佇列 cargo ready {f['local_ready']} 項、空 {max(free, 0)} 個名額；"
                       f"py ready {ready_py} 項、空 {max(free_py, 0)} 個名額。請補單"))
-    if f["home_ready"] and f["win_lead"]:
-        items.append(("dispatch-home", ("home", f["win_lead"]), f"home 佇列有 {f['home_ready']} 項 ready。請派工"))
+    for machine, r in f["remote"].items():
+        if r["ready"] and r["win_lead"]:
+            items.append((f"dispatch-{machine}", (machine, r["win_lead"]), f"{machine} 佇列有 {r['ready']} 項 ready。請派工"))
     for n, pane in f["inprog"]:
         items.append((f"resume-{n}", (("", pane)), f"照 tasks/inflight.md 接續 issue #{n}"))
     if f["stall"]:
@@ -319,9 +328,10 @@ def read_btime(path="/proc/stat"):
     return None
 
 
-def boot_plan(now, state, btime, hb_prev, local, home):
+def boot_plan(now, state, btime, hb_prev, local, remote):
     """Reboot event: [(key, target, text)] for each idle/done pane not yet told for this btime.
-    hb_prev: mtime of the heartbeat before this run (None: never ran, no event). local/home: {pane: status}."""
+    hb_prev: mtime of the heartbeat before this run (None: never ran, no event). local: {pane: status}.
+    remote: {machine: {pane: status}}."""
     if btime is None:
         return []
     boot = state.setdefault("boot", {})
@@ -333,7 +343,7 @@ def boot_plan(now, state, btime, hb_prev, local, home):
     if now - btime < BOOT_WAIT or now - btime > BOOT_WINDOW:
         return []
     out = []
-    for machine, panes in (("", local), ("home", home)):
+    for machine, panes in (("", local), *remote.items()):
         if paused(machine):
             continue
         for pane, status in panes.items():
@@ -381,7 +391,7 @@ def sh(cmd, timeout=60):
 def gather(roles, agents, swe, errors, now):
     """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
-         "ready_py": 0, "swe_py": 0, "home_ready": 0, "win_lead": None, "inprog": [], "stall": False, "login": []}
+         "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": []}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
@@ -396,8 +406,9 @@ def gather(roles, agents, swe, errors, now):
     f["local_ready"] = max(0, queue_ready(qlocal) - f["ready_py"])
     f["swe_py"], n_doc = count_py_swe(swe, qlocal)
     f["swe_count"] = len(swe) - f["swe_py"] - n_doc
-    home_paused = paused("home")  # paused: no home queue check, no home pane read
-    f["home_ready"] = 0 if home_paused else queue_ready(ROOT / "tasks/queue-home.md")
+    for machine, queue in REMOTE_LINES:
+        if not paused(machine) and (ROOT / queue).exists():  # else: no queue check, no herdr command to that machine
+            f["remote"][machine] = {"ready": queue_ready(ROOT / queue), "win_lead": None, "status": {}}
     main_age = None
     try:
         c = json.loads(sh(["gh", "api", f"repos/{REPO}/commits/main", "-H", "Accept: application/vnd.github+json"]))
@@ -414,7 +425,8 @@ def gather(roles, agents, swe, errors, now):
     try:
         prs = json.loads(sh(["gh", "pr", "list", "-R", REPO, "--state", "open", "--json", "updatedAt", "--limit", "100"]))
         quiet = all(now - parse_time(p["updatedAt"]) > STALL_AFTER for p in prs)
-        f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(f["local_ready"] or f["ready_py"] or f["home_ready"])
+        f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(
+            f["local_ready"] or f["ready_py"] or sum(r["ready"] for r in f["remote"].values()))
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         errors.append(f"open PRs: {e}")
     try:
@@ -427,16 +439,16 @@ def gather(roles, agents, swe, errors, now):
                     f["inprog"].append((i["number"], a["pane_id"]))
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         errors.append(f"in-progress issues: {e}")
-    try:
-        if home_paused:
-            raise LookupError("paused")
-        home = json.loads(sh(herdr_cmd("home", "agent", "list")))["result"]["agents"]
-        f["win_lead"] = next((a["pane_id"] for a in home if "win-lead" in (a.get("name") or "")), None)
-        f["home_status"] = {a["pane_id"]: a["agent_status"] for a in home}
-    except LookupError:
-        pass
-    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
-        errors.append(f"home herdr: {e}")
+    for machine, r in f["remote"].items():
+        try:
+            rows = [a for a in json.loads(sh(herdr_cmd(machine, "agent", "list")))["result"]["agents"] if in_project(a)]
+            r["status"] = {a["pane_id"]: a["agent_status"] for a in rows}
+            r["win_lead"] = next((a["pane_id"] for a in rows if "win-lead" in (a.get("name") or "")), None)
+        except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{machine} herdr: {e}")
+        else:
+            if r["ready"] and not r["win_lead"]:
+                errors.append(f"{machine}: no win-lead")
     for a in agents:
         if a.get("workspace_id") != WS or not a.get("agent"):
             continue
@@ -476,8 +488,8 @@ def run_act(roles, agents, swe, now=None):
     local = {a["pane_id"]: a["agent_status"] for a in agents if a.get("workspace_id") == WS and a.get("agent")}
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
     f = gather(roles, agents, swe, errors, now)
-    home = f.get("home_status") or {}
-    status_of = lambda t: (home if t[0] else local).get(t[1])
+    remote = {m: r["status"] for m, r in f["remote"].items()}
+    status_of = lambda t: (remote.get(t[0], {}) if t[0] else local).get(t[1])
     sent = 0
     for full, target, text in plan(f, now, state, status_of):
         try:
@@ -487,7 +499,7 @@ def run_act(roles, agents, swe, now=None):
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             errors.append(f"prompt {target[1]}: {e}")
     booted = 0
-    for key, target, text in boot_plan(now, state, btime, hb_prev, local, f.get("home_status") or {}):
+    for key, target, text in boot_plan(now, state, btime, hb_prev, local, remote):
         try:
             sh(herdr_cmd(target[0], "agent", "prompt", target[1], text), timeout=15)
             state["boot"]["done"].append(key)

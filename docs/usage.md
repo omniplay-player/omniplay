@@ -31,7 +31,7 @@ Windows 版只播放 Netflix，走 Windows 的受保護播放路徑（`browse` �
 |---|---|
 | `omniplay.exe --version` | 印 1 行 `omniplay <Cargo 版號> (<commit 前 8 碼>)`，結束碼 0。沒有 git 時印 `unknown` |
 | `omniplay.exe --help` | 印說明 |
-| `omniplay.exe login netflix` | 登入 Netflix。在 Edge 開 netflix.com 並登入，按 F12 開開發人員工具，從 Application 的 Cookies 複製 `NetflixId` 與 `SecureNetflixId` 的值，依提示貼上（輸入不顯示）。成功時印 `OK: cookies accepted by netflix.com`，結束碼 0。`login disney`、`login youtube` 印「此平台不支援」，結束碼 1 |
+| `omniplay.exe login netflix` | 程式用 Edge 開專用的瀏覽器視窗，使用者在視窗裡登入 Netflix。登入成功後，程式自己關閉視窗，印 `OK: cookies accepted by netflix.com (ESN prefix <字首>).`，結束碼 0。5 分鐘內沒有登入時，程式關閉視窗，印 `5 分鐘內沒有登入，瀏覽器已關閉。` 開頭的 1 行錯誤，結束碼 1。其他登入錯誤印在 stderr，結束碼 1。`login disney`、`login youtube` 印「此平台不支援」，結束碼 1 |
 | `omniplay.exe browse [--fake <資料夾>]` | 開選片視窗。有 `--fake` 時用假資料，不對服務送請求。沒有 `--fake` 時只加入 Netflix，選片與播放用 Netflix 登入資料。Disney+ 與 YouTube 不加入，也沒有預告片 |
 | `omniplay.exe test-<名稱>` | 開發用指令。內容要 Widevine CDM 時，印 1 行錯誤，結束碼 1。`test-poster` 不放行 |
 | `omniplay.exe mfprobe [秒數] [--sl 2000\|3000]` | 路徑 B 的探測（T2，REQ-XPL-031）。用 Media Engine、MSE 與 PlayReady 播放 Microsoft 的公開測試內容，預設 60 秒，結束碼 0。只連 Microsoft 的 PlayReady 測試伺服器。步驟見 `docs/platforms/windows/t2-mfprobe.md`。Linux 上印「此平台不支援」，結束碼 1 |

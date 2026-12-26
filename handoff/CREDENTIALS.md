@@ -15,6 +15,8 @@
 | YouTube | `~/.config/omniplay/youtube/browser/`（Chrome，沒有 CDP 埠） | U3 重新登入取 cookie（#804）；之後給 Y-LOGIN-BROWSER 的專用瀏覽器用（決定 208） | 長期保留 |
 | Netflix 網頁版 | `~/.cache/omniplay/nf-web/chrome/`（Chrome，CDP `127.0.0.1:9336`，啟動時加 `--disable-extensions`） | UX-FLOW 的網頁版觀察（lead 決定 73） | 保留到 UX-FLOW 的觀察做完，之後由 lead 刪除 |
 | Disney+ | `~/.cache/omniplay/disney-test/chrome/`（Chrome，CDP `127.0.0.1:9335`） | D0 的 T1、T2、T4 | 保留到 D1 的帳號實測（T3、T6～T12）做完，之後由 lead 刪除 |
+| Apple TV | `~/.cache/omniplay/appletv-test/chrome/`（Chrome，CDP `127.0.0.1:9339`，啟動時加 `--disable-extensions`） | APPLETV-OBS 與 R-APPLETV 的 T1～T4 觀察（決定 250、254、256） | 保留到 Apple TV 的第 1 個播放任務驗收完，之後由 lead 刪除 |
+| Apple TV | `~/.config/omniplay/appletv/`（omniplay 的登入狀態）與 `~/.config/omniplay/appletv/browser/`（專用的 Chrome，沒有 CDP 埠，決定 208 的做法） | omniplay 的 Apple TV 登入與播放（決定 256） | 長期保留。登入任務合併後才建立 |
 
 新增位置時，lead 先更新這張表。目錄權限設成 700。
 

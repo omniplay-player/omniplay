@@ -1,5 +1,5 @@
 //! Play guard (DEF-LEASE-SVC-GUARD): a run under a playback lease plays only the leased service.
-//! `tools/nflease.py run --service S` sets `OMNIPLAY_PLAY_ONLY=S` (`netflix` or `disney`).
+//! `tools/nflease.py run --service S` sets `OMNIPLAY_PLAY_ONLY=S` (`netflix`, `disney` or `appletv`).
 //! Not set, or empty: every service plays, as before (the user's own omniplay). Set: a play of
 //! another service is refused before any manifest or license request; a value of no known
 //! service refuses every play. The public test content (`play --fake`) is no service: no check.
@@ -83,6 +83,16 @@ mod tests {
         assert_eq!(e.log_line(), "[play] refused service=netflix only=disney");
         assert_eq!(e.message(), "無法播放：這次執行只允許播放 disney。");
         assert!(check(Some("netflix"), "disney").is_err());
+    }
+
+    /// REQ-ATV-020: `appletv` is a service of its own.
+    #[test]
+    fn appletv_only() {
+        assert_eq!(check(Some("appletv"), "appletv"), Ok(()));
+        assert_eq!(check(Some("appletv"), "netflix").unwrap_err().log_line(), "[play] refused service=netflix only=appletv");
+        for only in ["netflix", "disney"] {
+            assert_eq!(check(Some(only), "appletv").unwrap_err().log_line(), format!("[play] refused service=appletv only={only}"));
+        }
     }
 
     #[test]

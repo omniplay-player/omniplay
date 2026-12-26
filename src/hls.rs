@@ -20,6 +20,8 @@ use crate::seek_index;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// `KEYFORMAT` of Widevine (compared without case).
 pub const WIDEVINE_KEYFORMAT: &str = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
@@ -130,6 +132,8 @@ pub struct Variant {
     /// `AUDIO` and `SUBTITLES` group ids.
     pub audio: Option<String>,
     pub subtitles: Option<String>,
+    /// `HDCP-LEVEL` as written (`NONE`, `TYPE-0`, `TYPE-1`). None: not given.
+    pub hdcp_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,7 @@ pub fn parse_master(text: &str, base: &str) -> Result<Master> {
                 resolution,
                 audio: attr(&a, "AUDIO").map(String::from),
                 subtitles: attr(&a, "SUBTITLES").map(String::from),
+                hdcp_level: attr(&a, "HDCP-LEVEL").map(String::from),
             });
         }
     }
@@ -575,8 +580,48 @@ pub fn select_with(m: &Master, max: (u32, u32), encrypted: &mut dyn FnMut(&Rendi
     Ok(Selection { video: video.clone(), audio, subtitles })
 }
 
-/// GET `url` as text, at most `TEXT_MAX` bytes. Errors leave out the URL query.
+/// The Widevine keys of a media playlist, each URI once, in order.
+pub fn widevine_keys(p: &MediaPlaylist) -> Vec<&Key> {
+    let mut out: Vec<&Key> = Vec::new();
+    for k in p.key_sets.iter().flatten().filter(|k| k.method != "NONE" && k.is_widevine()) {
+        if !out.iter().any(|o| o.uri == k.uri) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// Playlist texts (keep number, URL, text) that `fetch_text` gives without a request.
+static KEPT: Mutex<Vec<(u64, String, String)>> = Mutex::new(Vec::new());
+static KEPT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// The texts of one `keep_texts` call stay in memory until this is dropped.
+pub struct KeptTexts(u64);
+
+impl Drop for KeptTexts {
+    fn drop(&mut self) {
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, ..)| *n != self.0);
+    }
+}
+
+/// Keep `texts` (URL, text) for `fetch_text`: the engine reads the media playlists of a title
+/// again, without the request headers that a service needs for them (Apple TV).
+pub fn keep_texts(texts: Vec<(String, String)>) -> KeptTexts {
+    let n = KEPT_SEQ.fetch_add(1, Ordering::Relaxed);
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(texts.into_iter().map(|(u, t)| (n, u, t)));
+    KeptTexts(n)
+}
+
+fn kept_text(url: &str) -> Option<String> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, u, _)| u == url).map(|(.., t)| t.clone())
+}
+
+/// GET `url` as text, at most `TEXT_MAX` bytes. Errors leave out the URL query. A URL of
+/// `keep_texts` needs no request.
 pub fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String> {
+    if let Some(t) = kept_text(url) {
+        return Ok(t);
+    }
     let resp = agent.get(url).call().map_err(|e| seek_index::http_error(e).context(format!("GET {}", seek_index::url_for_log(url))))?;
     let mut s = String::new();
     resp.into_reader().take(TEXT_MAX + 1).read_to_string(&mut s).map_err(|e| anyhow!("{} ({})", seek_index::read_error(&e), seek_index::url_for_log(url)))?;
@@ -606,6 +651,21 @@ fn audio_skip_log(url: &str, e: &anyhow::Error) -> String {
 /// An unsupported protection is an error, so nothing is played. Logs one `[hls]` line.
 pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
     let master = parse_master(&fetch_text(agent, url)?, url).context("master playlist")?;
+    Ok(open_master(agent, &master, max)?.title)
+}
+
+/// A title with the media playlists that `open_master` read for it.
+pub struct OpenedMaster {
+    pub title: Title,
+    pub video: MediaPlaylist,
+    /// Same order as `Selection::audio`.
+    pub audio: Vec<MediaPlaylist>,
+    /// (URL, text) of each of these playlists.
+    pub texts: Vec<(String, String)>,
+}
+
+/// `open` for a master playlist that is already read (the caller can filter its variants).
+pub fn open_master(agent: &ureq::Agent, master: &Master, max: (u32, u32)) -> Result<OpenedMaster> {
     // Ties of language and format: read the candidates' playlists for their encryption signal.
     let mut encrypted = |r: &Rendition| {
         let Some(u) = r.uri.as_deref() else { return false };
@@ -617,13 +677,16 @@ pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
             }
         }
     };
-    let selection = select_with(&master, max, &mut encrypted)?;
+    let selection = select_with(master, max, &mut encrypted)?;
     let mut playlists = Vec::new();
+    let mut texts = Vec::new();
     for u in std::iter::once(&selection.video.uri).chain(selection.audio.iter().filter_map(|r| r.uri.as_ref())) {
-        playlists.push(parse_media(&fetch_text(agent, u)?, u).with_context(|| format!("media playlist {}", seek_index::url_for_log(u)))?);
+        let text = fetch_text(agent, u)?;
+        playlists.push(parse_media(&text, u).with_context(|| format!("media playlist {}", seek_index::url_for_log(u)))?);
+        texts.push((u.clone(), text));
     }
     let refs: Vec<&MediaPlaylist> = playlists.iter().collect();
-    let protection = title_protection(&master, &refs);
+    let protection = title_protection(master, &refs);
     let v = &selection.video;
     eprintln!(
         "[hls] master: {} variants; video {} {} {} kbit/s; audio {} ({}); subtitles {}; encryption {}",
@@ -639,7 +702,9 @@ pub fn open(agent: &ureq::Agent, url: &str, max: (u32, u32)) -> Result<Title> {
     if let Protection::Unsupported(r) = protection {
         return Err(crate::engine::Unsupported(format!("這部片的加密方式不支援（{r}），已停止播放。")).into());
     }
-    Ok(Title { pssh: widevine_pssh(&master, &refs), selection, protection })
+    let title = Title { pssh: widevine_pssh(master, &refs), selection, protection };
+    let video = playlists.remove(0);
+    Ok(OpenedMaster { title, video, audio: playlists, texts })
 }
 
 /// Download the WebVTT segments `urls` (in order) and merge them (`subs::merge_segments`).

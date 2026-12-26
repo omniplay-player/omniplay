@@ -6,10 +6,10 @@ Player names: omniplay, omniplay-rc and the compatibility shells nfview, nfview-
 (also the v0.3.x nfview / nfplay binaries). `classify` sorts one player invocation:
   - lease (and window): no arguments, options only, or `browse`, without `--fake` (the account's
     catalog); `play <url|id>` without `--fake` unless the target is an http(s) URL whose host (as
-    play.rs parse_target reads it) is sure and is no netflix.com or disneyplus.com host (public test
-    content: no license); `xargs ... play`. The lease is per service (M4, `target_services`): a
+    play.rs parse_target reads it) is sure and is no netflix.com, disneyplus.com or tv.apple.com host
+    (public test content: no license); `xargs ... play`. The lease is per service (M4, `target_services`): a
     Netflix target the Netflix lease, a Disney+ target the Disney+ lease
-    (`nflease.py run --service disney`); a target of unknown service (a variable, `xargs ... play`, an
+    (`nflease.py run --service disney`), an Apple TV URL the Apple TV lease; a target of unknown service (a variable, `xargs ... play`, an
     unclear URL) is refused under every lease (DEF-HOOK-SVC).
   - window only (tools/headless.sh of the main tree needed): `--fake`, `play --fake`,
     test-video, test-play, test-audio, test-subs-render, test-hls.
@@ -355,13 +355,13 @@ def invocation(toks, strict=False):
 
 
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-SERVICES = ("netflix", "disney")
+SERVICES = ("netflix", "disney", "appletv")
 ANY = "any"  # service unknown: refused under any lease (DEF-HOOK-SVC, lead decision 2 revised)
 # DEF-HOOK-BACKTICK: `scan` puts MARK in place of each `...`, $(...), <(...), >(...) (its words are known only
 # when it runs); `segments` puts the word STDIN in place of a heredoc or here-string. No shell text has them.
 MARK = "\x00"
 STDIN = "\x01"
-SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com"}
+SERVICE_DOMAIN = {"netflix": "netflix.com", "disney": "disneyplus.com", "appletv": "tv.apple.com"}
 
 
 def url_clean(arg):
@@ -405,11 +405,11 @@ def target_services(target):
     (change them together). On the argument after url_clean:
       - a number: netflix. `entity-<UUID>` or a bare UUID: disney.
       - a sure host (`url_host`, also without a scheme: `https://` in front, as parse_target):
-        netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney; any other
-        host: none (no license of these 2) only with `http(s)://` written in the argument, else ANY.
+        netflix.com or a subdomain: netflix; disneyplus.com or a subdomain: disney;
+        tv.apple.com or a subdomain: appletv; any other host: none (no license of these 3) only with `http(s)://` written in the argument, else ANY.
       - anything else (other scheme, bad %, non-ASCII host, IP, empty host, $ID, $(...), ...): ANY.
       - a MARK anywhere in it (a substitution, also in the middle of a URL): ANY.
-    Stricter, as in M4: "netflix.com" / "disneyplus.com" anywhere in it also asks for that lease.
+    Stricter, as in M4: "netflix.com" / "disneyplus.com" / "tv.apple.com" anywhere in it also asks for that lease.
     ANY is refused under every lease (`uncovered`)."""
     t = url_clean(target)
     low = t.lower()
@@ -677,8 +677,14 @@ LEASE_MSG = {
         f"播完執行 {root}/tools/nflease.py return --service disney。"
         f"lead 核准第 2 路試用時改用 {root}/tools/nflease.py run --service disney --slot trial -- ...，播完執行 {root}/tools/nflease.py return --service disney --slot trial。"
         "Netflix 的租約不能用來播 Disney+。"),
+    "appletv": lambda root: (
+        "Apple TV 的播放也要租約，同一時間只能 1 個。先向 lead 申請 Apple TV 租約"
+        f"（herdr agent prompt {NOTIFY['lead']} \"APPLE TV 申請 <TaskID>\"），收到核准後用 "
+        f"{root}/tools/nflease.py run --service appletv -- {root}/tools/headless.sh omniplay play <tv.apple.com 網址> 執行；"
+        f"播完執行 {root}/tools/nflease.py return --service appletv。"
+        "其他服務的租約不能用來播 Apple TV。"),
     ANY: lambda root: (
-        "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址），"
+        "無法判斷播放目標的服務。目標請寫成字面的 id 或網址（Netflix 的數字 id 或網址、Disney+ 的 `entity-<UUID>` 或網址、Apple TV 的網址），"
         "不要用變數或指令代換。持有任何服務的租約也不放行。"),
 }
 

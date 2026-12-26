@@ -48,6 +48,8 @@ if mode == "leak":
 if mode == "text":
     print("not json"); sys.exit(0)
 out = {"session_id": "11111111-2222-3333-4444-555555555555", "is_error": mode == "is_error", "num_turns": 3, "total_cost_usd": 0.25,
+       "modelUsage": {"m-1": {"inputTokens": 10, "outputTokens": 20, "cacheReadInputTokens": 300, "cacheCreationInputTokens": 40},
+                      "m-2": {"inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}},
        "permission_denials": [{"tool_name": "Bash", "tool_input": {}}, {"tool_name": "Bash"}] if mode == "denied" else [],
        "result": "sk-ant-fake-for_tests" if mode == "leak" else "ok"}
 print(json.dumps(out))
@@ -99,7 +101,7 @@ class ReviewRun(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME")
                and not k.startswith(("GIT_", "REVIEW_RUN_"))}
         self.env = dict(env, HOME=str(self.home), PATH=f"{self.fake / 'bin'}:{env['PATH']}", FAKE_DIR=str(self.fake),
-                        REVIEW_RUN_CLAUDE=str(self.fake / "bin/claude"), OTHER_VAR="kept")
+                        REVIEW_RUN_CLAUDE=str(self.fake / "bin/claude"), API_USAGE_FILE=str(self.d / "usage/usage.jsonl"), OTHER_VAR="kept")
 
     def put(self, **files):
         for k, v in files.items():
@@ -289,6 +291,52 @@ class ReviewRun(unittest.TestCase):
         self.finish()
         self.assertIn(f"git diff origin/main...{HEAD} -- <檔>", self.claude()["argv"][0])
         self.assertEqual(subprocess.run([*git, "for-each-ref"], capture_output=True).stdout, refs)
+
+    # ---- shared usage ledger ----
+
+    def usage(self):
+        return [json.loads(l) for l in (self.d / "usage/usage.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_usage_row(self):
+        self.result("leak")
+        text = (self.d / "usage/usage.jsonl").read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("}\n"))
+        row, = self.usage()
+        self.assertRegex(row.pop("ts"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(row, {"project": "netflix-linux-poc", "role": "review", "note": "review PR#5", "model": "m-1,m-2",
+                               "session_id": SID, "num_turns": 3, "input_tokens": 11, "output_tokens": 22,
+                               "cache_creation_tokens": 40, "cache_read_tokens": 300, "total_cost_usd": 0.25, "result": "NO_VERDICT"})
+        for secret in (KEY, "請執行", str(self.d), "/home/"):
+            self.assertFalse(secret in text, "the row holds a key, the prompt or a path")
+        self.assertEqual([(self.d / "usage" / f).stat().st_mode & 0o777 for f in ("", "usage.jsonl", "usage.lock")],
+                         [0o700, 0o600, 0o600])
+
+    def test_usage_row_without_json_has_nulls(self):
+        self.result("nokey")
+        row, = self.usage()
+        self.assertEqual((row["result"], row["model"], row["session_id"]), ("ERROR", "", ""))
+        for k in ("num_turns", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "total_cost_usd"):
+            self.assertIsNone(row[k], k)
+
+    def test_two_processes_add_whole_lines(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import review_run as r\n"
+                "for i in range(100): r.add_usage({'who': sys.argv[2], 'i': i, 'pad': 'x' * 9000})")
+        ps = [subprocess.Popen([sys.executable, "-I", "-c", code, str(self.tree / "tools"), w], env=self.env) for w in "ab"]
+        self.assertEqual([p.wait(30) for p in ps], [0, 0])
+        rows = self.usage()
+        for w in "ab":
+            self.assertEqual([r["i"] for r in rows if r["who"] == w], list(range(100)))
+
+    def test_append_waits_for_the_lock(self):
+        import fcntl
+        (self.d / "usage").mkdir()
+        with open(self.d / "usage/usage.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.start()
+            self.until(self.prompts)  # platform is told before the wait
+            self.assertFalse((self.d / "usage/usage.jsonl").exists())
+        self.finish()
+        self.assertEqual(len(self.usage()), 1)
 
     def test_brief(self):
         (self.d / "r5.md").write_text("第 1 點 {x}", encoding="utf-8")

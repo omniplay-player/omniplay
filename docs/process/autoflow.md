@@ -117,6 +117,7 @@ python3 -I tools/review_run.py status
 - 審查用 API key 計費，經 `~/.local/bin/claude-api` 執行，不用 OAuth token。`review_run.py` 不讀 key。目前不設費用上限。
 - 審查者只能讀主 tree 裡的檔，由 `tools/hooks/review_guard.py` 檢查（`docs/workflow/hooks.md`）。`--brief` 的內容由工具放進提示。
 - `status` 列出 4 個名額，以及當日每次的費用與合計。費用讀 `claude-api` 的帳本（`~/.local/state/claude-api/ledger.tsv`）中 `review PR#` 開頭的列。逾時或失敗的審查不在帳本裡。
+- 每次 `claude` 結束後，工具也追加 1 行到 2 個專案共用的用量帳本 `~/Projects/netflix-linux-poc/api-usage/usage.jsonl`。格式見同一目錄的 `FORMAT.md`。環境變數 `API_USAGE_FILE` 可以改路徑。拿不到的數字寫 `null`。
 - 只在本機（Linux）執行。
 
 | `start` 的結束碼 | 意思 | platform 的處理 |

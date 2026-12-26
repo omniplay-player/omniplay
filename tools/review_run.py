@@ -22,6 +22,8 @@ Files in ~/.cache/omniplay/review-runs (local, never sent to GitHub):
 claude runs through ~/.local/bin/claude-api: it reads the API key, gives it only to that process and writes
 the cost to its ledger, which `status` reads. This file never reads the key. When claude-api fails (for
 example, no key) the result is ERROR.
+Each claude run also adds 1 line to the API usage ledger shared by the projects, $API_USAGE_FILE (default
+~/Projects/netflix-linux-poc/api-usage/usage.jsonl; format: FORMAT.md in that directory).
 Tests: $REVIEW_RUN_CLAUDE replaces claude-api, $REVIEW_RUN_TIMEOUT the 2700 s.
 """
 import argparse
@@ -53,6 +55,7 @@ RUNS = Path.home() / ".cache/omniplay/review-runs"
 CLAUDE_API = Path.home() / ".local/bin/claude-api"
 LEDGER = Path.home() / ".local/state/claude-api/ledger.tsv"  # time, USD, directory, model, note
 NOTE = "review PR#"
+USAGE = Path(os.environ.get("API_USAGE_FILE") or Path.home() / "Projects/netflix-linux-poc/api-usage/usage.jsonl")
 SLOTS = 4
 TIMEOUT = 2700
 MODEL = "haiku"  # decided by the user
@@ -308,6 +311,29 @@ def run_claude(job):
     return rc, *texts
 
 
+def usage_row(pr, data, result):
+    """One row of the shared ledger (FORMAT.md). The tokens are summed over all models, like total_cost_usd.
+    An unknown number is None."""
+    models = data.get("modelUsage") or {}
+
+    def tokens(key):
+        return sum(m.get(key) or 0 for m in models.values()) if models else None
+
+    return {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "project": "netflix-linux-poc", "role": "review",
+            "note": f"{NOTE}{pr}", "model": ",".join(models), "session_id": data.get("session_id") or "",
+            "num_turns": data.get("num_turns"), "input_tokens": tokens("inputTokens"), "output_tokens": tokens("outputTokens"),
+            "cache_creation_tokens": tokens("cacheCreationInputTokens"), "cache_read_tokens": tokens("cacheReadInputTokens"),
+            "total_cost_usd": data.get("total_cost_usd"), "result": result}
+
+
+def add_usage(row):
+    USAGE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(os.open(USAGE.with_name("usage.lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(os.open(USAGE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def outcome(rc, data, verdict, read_ok):
     if rc != 0 or not data or data.get("is_error") or not read_ok:
         return "ERROR"
@@ -351,7 +377,9 @@ def c_run(_):
     for step in (lambda: path.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8"),
                  lambda: rec.get("session_id") and log_session(Path(job["root"]) / "handoff/closed-agents.md", pr, job["root"],
                                                                rec["session_id"], result),
-                 lambda: retry(lambda: notify_platform(text))):
+                 lambda: retry(lambda: notify_platform(text)),
+                 # Last: another project could hold the lock. No row when claude did not run.
+                 lambda: rc is not None and add_usage(usage_row(pr, data or {}, result))):
         try:
             step()
         except Exception as e:

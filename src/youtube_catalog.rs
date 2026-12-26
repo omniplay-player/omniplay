@@ -2374,6 +2374,32 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|l| l == "[youtube] watch chapters=3 related=2 comments=有"));
     }
 
+    /// REQ-YT-066 (9): only the renderer name (`adSlotRenderer`) makes an ad. A video with a
+    /// sponsor title and badge stays in the related list, in both card formats.
+    #[cfg(unix)]
+    #[test]
+    fn related_keeps_videos_that_look_like_ads() {
+        let mut old = compact("C");
+        old["compactVideoRenderer"]["title"] = json!({"simpleText": "贊助 C"});
+        old["compactVideoRenderer"]["badges"] = json!([{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_SIMPLE", "label": "贊助"}}]);
+        let web = |id: &str| lockup(id, "LOCKUP_CONTENT_TYPE_VIDEO", "3:21")["richItemRenderer"]["content"].take();
+        let mut new = web("C");
+        new["lockupViewModel"]["metadata"]["lockupMetadataViewModel"]["title"]["content"] = json!("贊助 C");
+        new["lockupViewModel"]["contentImage"]["thumbnailViewModel"]["overlays"][0]["thumbnailBottomOverlayViewModel"]["badges"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"thumbnailBadgeViewModel": {"text": "贊助", "badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT"}}));
+        let ad = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someAdLayoutRenderer": {"videoId": "AD", "title": {"simpleText": "ad"}}}}}});
+        let log: Log = Arc::new(|_: &str| {});
+        for (a, b, c) in [(compact("A"), compact("B"), old), (web("A"), web("B"), new)] {
+            let mut body = watch_web();
+            body["contents"]["twoColumnWatchNextResults"]["secondaryResults"] = json!({"secondaryResults": {"results": [a, ad.clone(), b, c]}});
+            let w = watch_of(&body.to_string(), &log).unwrap();
+            assert_eq!(ids(&w.related), ["A", "B", "C"]);
+            assert_eq!(w.related.cards[2].title, "贊助 C");
+        }
+    }
+
     /// DEF-YT-WATCH-CLIP: the chapter panel and the description panel have the same 7 items.
     #[test]
     fn chapters_in_two_panels_are_listed_once() {

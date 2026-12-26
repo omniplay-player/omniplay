@@ -738,9 +738,10 @@ impl AdPlayer {
         out
     }
 
-    /// The user leaves during an ad: `closePings`.
+    /// The user leaves during an ad: `closePings`. An ad that has not started (it loads) sends
+    /// nothing: the user did not see it (lead, PR #970).
     pub fn close(&mut self) -> Vec<Fire> {
-        let out = self.event(AdEvent::Close);
+        let out = if self.started { self.event(AdEvent::Close) } else { Vec::new() };
         self.phase = Phase::Content;
         out
     }
@@ -827,9 +828,14 @@ impl PingSender {
 
     /// Waits for the queue, at most [`FINISH_WAIT`].
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`PingSender::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(d) = self.done.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = d.recv_timeout(FINISH_WAIT);
+            let _ = d.recv_timeout(wait);
         }
     }
 }
@@ -938,7 +944,7 @@ impl AdRun {
         self.sender.send(fires);
     }
 
-    /// The user left during an ad: `closePings`.
+    /// The user left during an ad: `closePings`, when it has started.
     pub fn close(&self) {
         let fires = self.lock().player.close();
         self.sender.send(fires);
@@ -954,8 +960,13 @@ impl AdRun {
 
     /// Sends the queue, then ends (at most 3 s).
     pub fn finish(&self) {
+        self.finish_within(FINISH_WAIT);
+    }
+
+    /// [`AdRun::finish`] with a time limit of the caller.
+    pub fn finish_within(&self, wait: Duration) {
         (self.log)("ad run finish");
-        self.sender.finish();
+        self.sender.finish_within(wait);
     }
 }
 
@@ -1718,6 +1729,31 @@ pub(crate) mod tests {
         }
         assert!(all.iter().all(|f| !f.list.starts_with("activeView") && !f.url.contains("activeView")));
         assert_eq!(p.close().len(), 2);
+    }
+
+    /// Lead, PR #970: only an ad that has started sends `closePings`, each URL once.
+    #[test]
+    fn close_pings_go_out_only_for_an_ad_that_started() {
+        // Ad 1 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
+        // Ad 1 plays.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        let f = p.close();
+        let urls: std::collections::BTreeSet<&str> = f.iter().map(|f| f.url.as_str()).collect();
+        assert!(f.iter().all(|f| f.list == "closePings"));
+        assert_eq!((f.len(), urls.len()), (2, 2));
+        assert_eq!(p.phase(), Phase::Content);
+        assert!(p.close().is_empty(), "once");
+        // Ad 1 is over, ad 2 loads.
+        let mut p = AdPlayer::new(two_ads(), "C");
+        p.on_position(0);
+        assert!(!p.complete().is_empty());
+        assert_eq!(p.phase(), Phase::Ad);
+        assert!(p.close().is_empty());
+        assert_eq!(p.phase(), Phase::Content);
     }
 
     #[test]

@@ -796,10 +796,10 @@ type Connect = fn() -> Result<Arc<NetflixLive>>;
 /// cookies come from the login data file.
 type Refresh = fn(Option<&Cookies>) -> bool;
 
-/// The Netflix login of the real account (M5). `reload` reads the login data file and `/browse`
-/// again (after `omniplay login netflix` in a terminal); until then every call is "not logged in".
+/// The Netflix login of the real account (M5). The first call after `reload` reads the login data
+/// file and `/browse` again (after `omniplay login netflix` in a terminal); until then every call is "not logged in".
 /// Netflix removed at the start (M6, `services.json`): not started, no request. The first call
-/// after it is added back connects through `reload` (TD-MSV-LAZY).
+/// after it is added back connects (`live`, TD-MSV-LAZY).
 struct NetflixLogin {
     /// None: not started.
     live: Mutex<Option<Res<Arc<NetflixLive>>>>,
@@ -819,14 +819,20 @@ impl PlayLogin for NetflixLogin {
     }
 
     /// The shared cookies are the new ones: only the `Msl` goes (handshake). No login that runs:
-    /// connect again with the new login data file.
+    /// not started, the next use connects 1 time with the new login data file (`live`).
     fn drop_msl(&self) {
-        if let Ok(l) = self.live() {
-            *l.msl.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return;
-        }
-        let live = self.reconnect();
-        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
+        let running = {
+            let mut g = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            match &*g {
+                Some(Ok(l)) => l.clone(),
+                _ => {
+                    *g = None;
+                    return;
+                }
+            }
+        };
+        // Without the `live` lock: a handshake may hold this one.
+        *running.msl.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -889,12 +895,12 @@ impl NetflixLogin {
         matches!(e.downcast_ref::<msl::SiteError>(), Some(msl::SiteError::NotLoggedIn(_)))
     }
 
-    /// Re-login: a new login from the login data file. A failure keeps no old login.
+    /// Re-login: no old login stays; the next use connects 1 time with the login data file
+    /// (`live`: a network error is not kept).
     fn reload(&self) {
         // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
         netflix::reset_refresh();
-        let live = self.reconnect();
-        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn reconnect(&self) -> Res<Arc<NetflixLive>> {
@@ -910,7 +916,7 @@ impl NetflixLogin {
         live
     }
 
-    /// Not started: the first call (after Netflix is added back) connects through `reload`,
+    /// Not started: the first call (after Netflix is added back, `reload` or `drop_msl`) connects,
     /// under the lock, so one connect only. A network failure stays not started (the next call
     /// connects again); "not logged in" is kept until the re-login (M5).
     fn live(&self) -> Res<Arc<NetflixLive>> {
@@ -1466,7 +1472,88 @@ mod tests {
         assert_eq!(nf.set_in_list("1", true), Err(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 1);
         nf.reload();
+        assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 2);
+    }
+
+    /// A login with test values (no request).
+    fn fake_live() -> Arc<NetflixLive> {
+        let cookies = Cookies::new("test".into(), "test".into(), None);
+        let site = msl::shared(Site {
+            esn: String::new(),
+            build_identifier: String::new(),
+            locale: String::new(),
+            ui_version: String::new(),
+            browser_version: String::new(),
+            os_name: String::new(),
+            os_version: String::new(),
+            client_version: String::new(),
+            auth_url: String::new(),
+            api_url: String::new(),
+            profile_guid: String::new(),
+            ads_plan: false,
+            catalog_diag: String::new(),
+            pinot: None,
+        });
+        let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
+        Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) })
+    }
+
+    type Renew = fn(&NetflixLogin);
+
+    /// DEF-NF-STICKY-NETWORK: `drop_msl` and `reload` on a login that is "not logged in".
+    const RENEW: [(&str, Renew); 2] = [("drop_msl", |nf| PlayLogin::drop_msl(nf)), ("reload", |nf| nf.reload())];
+
+    /// A network error after `drop_msl` or `reload` is not kept: the first playback shows it (1
+    /// connect), the next one connects again and has the login. The second playback is checked at
+    /// `live` (the handshake after it is a request).
+    #[test]
+    fn netflix_network_error_after_drop_or_reload_is_not_kept() {
+        static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn connect() -> Result<Arc<NetflixLive>> {
+            match CONNECTS.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(msl::SiteError::Network("test".into()).into()),
+                _ => Ok(fake_live()),
+            }
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = || CONNECTS.load(Ordering::SeqCst);
+        for (name, renew) in RENEW {
+            CONNECTS.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+            nf.connect = connect;
+            nf.refresh = |_| panic!("a network error starts no background update");
+            let nf = Arc::new(nf);
+            renew(&nf);
+            let e: browse::StartError = netflix_opener(nf.clone(), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap().into();
+            assert_eq!((e.expired, e.msg.as_str(), n()), (false, NO_CONNECTION, 1), "{name}");
+            assert!(nf.live().is_ok(), "{name}");
+            assert_eq!(n(), 2, "{name}");
+            // The login is kept.
+            assert!(nf.live().is_ok(), "{name}");
+            assert_eq!(n(), 2, "{name}");
+        }
+    }
+
+    /// "Not logged in" after `drop_msl` or `reload` is kept: no more connects.
+    #[test]
+    fn netflix_not_logged_in_after_drop_or_reload_is_kept() {
+        static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn connect() -> Result<Arc<NetflixLive>> {
+            CONNECTS.fetch_add(1, Ordering::SeqCst);
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, renew) in RENEW {
+            CONNECTS.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+            nf.connect = connect;
+            renew(&nf);
+            for _ in 0..3 {
+                assert_eq!(nf.live().err(), Some(CatalogError::NotLoggedIn("netflix")), "{name}");
+            }
+            assert_eq!(CONNECTS.load(Ordering::SeqCst), 1, "{name}");
+        }
     }
 
     /// REQ-MSV-084: the Netflix reload (a re-login) clears the once-per-expiry flag of the

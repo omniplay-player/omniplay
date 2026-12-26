@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::youtube_play::{AdCounts, Client, Http, count_ads};
+use crate::youtube_play::{AdCounts, Client, Http, ad_audio_format, count_ads, ustreamer_config};
 use crate::youtube_sabr::FormatId;
 
 /// Text for a mid-roll ad that is real (REQ-YT-083).
@@ -53,16 +53,33 @@ impl std::fmt::Debug for Pings {
 /// One pre-roll ad.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ad {
-    /// `externalVideoId`: the `video_id` of this ad's SABR segments.
+    /// `externalVideoId`, or `video_id` of `playerVars`: the `video_id` of this ad's SABR segments.
     pub video_id: String,
     /// Length from `playerVars` (`length_seconds`), in ms.
     pub length_ms: Option<u64>,
     /// `skipOffsetMilliseconds`. None: the ad cannot be skipped.
     pub skip_ms: Option<u64>,
     pub pings: Pings,
-    /// The ad's audio formats the player decodes (AAC 140), from the ad's own `player` response
-    /// (decision 221). Empty until `youtube_play::prepare` asked for them.
-    pub audio: Vec<FormatId>,
+    /// The ad's own SABR stream. None when `parse_placements` ran without `streams`.
+    pub stream: Option<StreamData>,
+}
+
+/// The SABR stream of an ad, from the `player_response` of its `playerVars` (decision 230).
+#[derive(Clone, PartialEq, Eq)]
+pub struct StreamData {
+    /// `serverAbrStreamingUrl`; `youtube_play` transforms its `n`.
+    pub url: String,
+    /// `videoPlaybackUstreamerConfig`, decoded.
+    pub ustreamer_config: Vec<u8>,
+    /// The audio format the player decodes (AAC 140).
+    pub audio: FormatId,
+}
+
+impl std::fmt::Debug for StreamData {
+    /// The URL and the configuration are not for logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamData {{ ustreamer_config: <{} bytes>, audio itag: {:?} }}", self.ustreamer_config.len(), self.audio.itag)
+    }
 }
 
 /// What `adPlacements` and `adSlots` of a `player` response give.
@@ -76,8 +93,10 @@ pub struct Placements {
     pub unplayable: usize,
     /// What each unplayable item is (renderer type and why), for the log.
     pub unplayable_types: Vec<String>,
-    /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id, so no
-    /// `player` request for them. The renderer names of each, for the log.
+    /// Why a pre-roll ad has no stream (`ad<N> playerVars has no ...`), for the log: parameter
+    /// names only, no value.
+    pub no_stream: Vec<String>,
+    /// Real ad items (`adSlotRenderer`) that hold no `instreamVideoAdRenderer`: no video id. The renderer names of each, for the log.
     pub without_video: Vec<String>,
 }
 
@@ -151,27 +170,70 @@ fn parse_pings(v: &Value) -> Pings {
     Pings(out)
 }
 
-fn length_from_player_vars(pv: &str) -> Option<u64> {
-    url::form_urlencoded::parse(pv.as_bytes())
-        .find(|(k, _)| k == "length_seconds")
-        .and_then(|(_, v)| v.parse::<f64>().ok())
+/// The parameters of `playerVars` (a query string), decoded.
+fn player_vars(r: &Value) -> Vec<(String, String)> {
+    let pv = r.get("playerVars").and_then(Value::as_str).unwrap_or("");
+    url::form_urlencoded::parse(pv.as_bytes()).into_owned().collect()
+}
+
+fn var<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+}
+
+/// The names of the parameters for the log. Text that is not a plain name shows as `?`: a broken
+/// query string could have a value there.
+fn var_names(vars: &[(String, String)]) -> String {
+    let plain = |k: &str| (1..=40).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    vars.iter().map(|(k, _)| if plain(k) { k.as_str() } else { "?" }).collect::<Vec<_>>().join(",")
+}
+
+fn length_of(vars: &[(String, String)]) -> Option<u64> {
+    var(vars, "length_seconds")
+        .and_then(|v| v.parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s > 0.0)
         .map(|s| (s * 1000.0).round() as u64)
 }
 
-fn parse_ad(r: &Value) -> Option<Ad> {
-    let video_id = r.get("externalVideoId")?.as_str().filter(|s| !s.is_empty())?.to_string();
-    let pings = parse_pings(r.get("pings")?);
+/// The ad's stream from `playerVars` (decision 230). The error is the name of what is missing.
+fn parse_stream(vars: &[(String, String)]) -> Result<StreamData, &'static str> {
+    let v: Value = var(vars, "player_response").and_then(|t| serde_json::from_str(t).ok()).ok_or("player_response")?;
+    let ustreamer_config = ustreamer_config(&v).ok_or("config")?;
+    let url = v.pointer("/streamingData/serverAbrStreamingUrl").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("url")?.to_string();
+    let audio = ad_audio_format(&v).ok_or("audio 140")?;
+    Ok(StreamData { url, ustreamer_config, audio })
+}
+
+/// Why an ad cannot be played.
+enum BadAd {
+    /// No `externalVideoId` (without `streams`) or no `pings`.
+    Fields,
+    /// The text for [`Placements::no_stream`], without the number of the ad.
+    Stream(String),
+}
+
+fn parse_ad(r: &Value, streams: bool) -> Result<Ad, BadAd> {
+    let vars = player_vars(r);
+    let external = r.get("externalVideoId").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let missing = |what: &str| BadAd::Stream(format!("playerVars has no {what} (keys: {})", var_names(&vars)));
+    let video_id = match (external, var(&vars, "video_id")) {
+        (Some(a), Some(b)) if streams && a != b => return Err(BadAd::Stream("externalVideoId is not the video_id of playerVars".into())),
+        (Some(a), _) => a,
+        (None, _) if !streams => return Err(BadAd::Fields),
+        (None, Some(b)) => b,
+        (None, None) => return Err(missing("video_id")),
+    };
+    let pings = parse_pings(r.get("pings").ok_or(BadAd::Fields)?);
+    let stream = if streams { Some(parse_stream(&vars).map_err(missing)?) } else { None };
     let skip_ms = find_first(r, "skipOffsetMilliseconds").and_then(as_u64);
-    let length_ms = r.get("playerVars").and_then(Value::as_str).and_then(length_from_player_vars);
-    Some(Ad { video_id, length_ms, skip_ms, pings, audio: Vec::new() })
+    Ok(Ad { video_id: video_id.to_string(), length_ms: length_of(&vars), skip_ms, pings, stream })
 }
 
 /// Reads `adPlacements` (old format) and `adSlots` (new format). A pre-roll item is
 /// `AD_PLACEMENT_KIND_START` or a slot with `SLOT_TRIGGER_EVENT_BEFORE_CONTENT`. A
 /// `clientForecastingAdRenderer` item is a forecast and gives nothing. A pre-roll item whose ad
-/// lacks `externalVideoId` or `pings` counts as `unplayable`.
-pub fn parse_placements(player: &Value) -> Placements {
+/// lacks its video id or `pings` counts as `unplayable`. With `streams` (`OMNIPLAY_YT_ADS=1`) the
+/// SABR stream of each ad is read too, and an ad without one is `unplayable`.
+pub fn parse_placements(player: &Value, streams: bool) -> Placements {
     let mut p = Placements::default();
     let mut items: Vec<&Value> = Vec::new();
     for key in ["adPlacements", "adSlots"] {
@@ -179,6 +241,8 @@ pub fn parse_placements(player: &Value) -> Placements {
             items.extend(a);
         }
     }
+    // The number of the pre-roll ad, playable or not.
+    let mut n = 0;
     for it in items {
         let mut renderers = Vec::new();
         find_all(it, "instreamVideoAdRenderer", &mut renderers);
@@ -205,13 +269,20 @@ pub fn parse_placements(player: &Value) -> Placements {
             continue;
         }
         for r in renderers {
-            match parse_ad(r) {
-                Some(a) => p.preroll.push(a),
-                None => {
-                    p.unplayable += 1;
-                    p.unplayable_types.push("instreamVideoAdRenderer (no externalVideoId or pings)".to_string());
+            n += 1;
+            let why = match parse_ad(r, streams) {
+                Ok(a) => {
+                    p.preroll.push(a);
+                    continue;
                 }
-            }
+                Err(BadAd::Fields) => "no externalVideoId or pings",
+                Err(BadAd::Stream(why)) => {
+                    p.no_stream.push(format!("ad{n} {why}"));
+                    "no stream in playerVars"
+                }
+            };
+            p.unplayable += 1;
+            p.unplayable_types.push(format!("instreamVideoAdRenderer ({why})"));
         }
     }
     p
@@ -694,13 +765,25 @@ mod tests {
         json!({"baseUrl": u})
     }
 
+    /// The `playerVars` of an ad, with the given `player_response`.
+    fn vars(id: &str, len: u64, pr: &Value) -> String {
+        url::form_urlencoded::Serializer::new(String::new()).extend_pairs([("video_id", id), ("length_seconds", &len.to_string()), ("x", "y"), ("player_response", &pr.to_string())]).finish()
+    }
+
+    fn player_response(config: &str) -> Value {
+        json!({
+            "playerConfig": {"mediaCommonConfig": {"mediaUstreamerRequestConfig": {"videoPlaybackUstreamerConfig": config}}},
+            "streamingData": {"serverAbrStreamingUrl": "https://rr1.example/videoplayback?sig=SECRETSIG", "adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 1, "lastModified": "7"}]},
+        })
+    }
+
     fn renderer(id: &str, skip: Option<u64>, len: u64, host: &str) -> Value {
         let mut pings = serde_json::Map::new();
         for n in ["impressionPings", "startPings", "firstQuartilePings", "secondQuartilePings", "thirdQuartilePings", "completePings", "skipPings", "closePings", "errorPings", "pausePings", "resumePings", "mutePings", "unmutePings", "activeViewMeasurablePings"] {
             pings.insert(n.into(), json!([ping(&format!("https://{host}/{id}/{n}?x=1")), ping(&format!("https://other.example/{id}/{n}"))]));
         }
         pings.insert("progressPings".into(), json!([{"baseUrl": format!("https://{host}/{id}/p5"), "offsetMilliseconds": "5000"}]));
-        let mut r = json!({"externalVideoId": id, "playerVars": format!("video_id={id}&length_seconds={len}&x=y"), "pings": Value::Object(pings)});
+        let mut r = json!({"externalVideoId": id, "playerVars": vars(id, len, &player_response("AQID")), "pings": Value::Object(pings)});
         if let Some(s) = skip {
             r["playerOverlay"] = json!({"instreamAdPlayerOverlayRenderer": {"skipOrPreviewRenderer": {"skipAdRenderer": {"skipOffsetMilliseconds": s.to_string()}}}});
         }
@@ -713,7 +796,7 @@ mod tests {
 
     fn two_ads() -> Vec<Ad> {
         let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", Some(5000), 20, "www.youtube.com")), start_item(renderer("adBBBBBBBB2", None, 10, "www.youtube.com"))]});
-        parse_placements(&p).preroll
+        parse_placements(&p, true).preroll
     }
 
     #[test]
@@ -727,13 +810,55 @@ mod tests {
         assert!(!format!("{:?}", ads[0].pings).contains("https"));
     }
 
+    /// Decision 230: id, configuration, URL and AAC 140 from `playerVars`; both base64 alphabets.
+    #[test]
+    fn the_stream_of_an_ad_comes_from_its_player_vars() {
+        let id = "adAAAAAAAA1";
+        for config in ["+//+Bw==", "-__-Bw"] {
+            let mut r = renderer(id, None, 8, "www.youtube.com");
+            r["playerVars"] = json!(vars(id, 8, &player_response(config)));
+            // Without `externalVideoId` the id is the `video_id` of `playerVars`.
+            r.as_object_mut().unwrap().remove("externalVideoId");
+            let pl = parse_placements(&json!({"adPlacements": [start_item(r)]}), true);
+            assert_eq!((pl.stop_reason(), pl.preroll[0].video_id.as_str()), (None, id));
+            let s = pl.preroll[0].stream.as_ref().unwrap();
+            assert_eq!(s.ustreamer_config, [0xfb, 0xff, 0xfe, 7], "{config}");
+            assert_eq!((s.url.as_str(), s.audio.itag, s.audio.last_modified), ("https://rr1.example/videoplayback?sig=SECRETSIG", Some(140), Some(7)));
+            assert!(!format!("{pl:?}").contains("SECRETSIG"));
+        }
+    }
+
+    #[test]
+    fn an_ad_without_a_stream_or_with_two_ids_is_unplayable() {
+        let id = "adBBBBBBBB2";
+        let check = |external: Option<&str>, player_vars: String, why: &str| {
+            let mut r = renderer(id, None, 8, "www.youtube.com");
+            r["externalVideoId"] = json!(external);
+            r["playerVars"] = json!(player_vars);
+            let pl = parse_placements(&json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com")), start_item(r)]}), true);
+            assert_eq!((pl.preroll.len(), pl.unplayable, pl.no_stream.clone()), (1, 1, vec![format!("ad2 {why}")]));
+            assert!(pl.stop_reason().is_some());
+        };
+        let keys = "(keys: video_id,length_seconds,x,player_response)";
+        for (path, what) in [("/playerConfig", "config"), ("/streamingData/serverAbrStreamingUrl", "url"), ("/streamingData/adaptiveFormats", "audio 140")] {
+            let mut pr = player_response("AQID");
+            *pr.pointer_mut(path).unwrap() = Value::Null;
+            check(Some(id), vars(id, 8, &pr), &format!("playerVars has no {what} {keys}"));
+        }
+        check(Some(id), format!("video_id={id}&a=SECRET"), "playerVars has no player_response (keys: video_id,a)");
+        check(Some(id), "player_response=%7Bcut".into(), "playerVars has no player_response (keys: player_response)");
+        // Text that is not a name is not printed.
+        check(None, "%7B%22SECRET%22%7D&b=1".into(), "playerVars has no video_id (keys: ?,b)");
+        check(Some(id), vars("adCCCCCCCC3", 8, &player_response("AQID")), "externalVideoId is not the video_id of playerVars");
+    }
+
     #[test]
     fn forecast_and_midroll_give_no_preroll() {
         let p = json!({"adPlacements": [
             {"adPlacementRenderer": {"config": {"adPlacementConfig": {"kind": "AD_PLACEMENT_KIND_MILLISECONDS", "adTimeOffset": {"offsetStartMilliseconds": "120000"}}}, "renderer": {"adBreakServiceRenderer": {"getAdBreakUrl": "x"}}}},
             {"adPlacementRenderer": {"renderer": {"clientForecastingAdRenderer": {}}}}
         ]});
-        let pl = parse_placements(&p);
+        let pl = parse_placements(&p, true);
         assert!(pl.preroll.is_empty());
         assert_eq!((pl.midroll_ms.clone(), pl.unplayable), (vec![120_000], 0));
     }
@@ -742,7 +867,7 @@ mod tests {
     fn a_slot_without_a_video_is_named_for_the_log() {
         let slot = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someLayoutRenderer": {"text": "secret"}}}}});
         let p = json!({"adPlacements": [start_item(renderer("adAAAAAAAA1", None, 8, "www.youtube.com"))], "adSlots": [slot]});
-        let pl = parse_placements(&p);
+        let pl = parse_placements(&p, true);
         assert_eq!((pl.preroll.len(), pl.without_video), (1, vec!["adSlotRenderer+someLayoutRenderer".to_string()]));
     }
 
@@ -770,7 +895,7 @@ mod tests {
     fn new_format_slot_and_broken_ad() {
         let slot = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"fulfilledLayout": {"playerBytesAdLayoutRenderer": {"renderingContent": {"instreamVideoAdRenderer": renderer("adCCCCCCCC3", None, 8, "www.youtube.com")}}}}}});
         let broken = start_item(json!({"externalVideoId": "adDDDDDDDD4"}));
-        let pl = parse_placements(&json!({"adSlots": [slot], "adPlacements": [broken]}));
+        let pl = parse_placements(&json!({"adSlots": [slot], "adPlacements": [broken]}), true);
         assert_eq!(pl.preroll.len(), 1);
         assert_eq!(pl.preroll[0].video_id, "adCCCCCCCC3");
         assert_eq!(pl.unplayable, 1);
@@ -852,12 +977,12 @@ mod tests {
 
     #[test]
     fn the_stop_reason_is_an_empty_preroll_or_the_unplayable_types() {
-        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}));
+        let empty = parse_placements(&json!({"adSlots": [{"adSlotRenderer": {}}]}), true);
         assert_eq!(empty.stop_reason().as_deref(), Some("preroll is empty"));
         // A renderer in a slot that is not a pre-roll, and one that lacks its pings.
         let mid = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_AFTER_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {"externalVideoId": "x", "pings": {}}}}});
         let broken = json!({"adSlotRenderer": {"adSlotMetadata": {"triggerEvent": "SLOT_TRIGGER_EVENT_BEFORE_CONTENT"}, "fulfillmentContent": {"instreamVideoAdRenderer": {}}}});
-        let r = parse_placements(&json!({"adSlots": [mid, broken]})).stop_reason().unwrap();
+        let r = parse_placements(&json!({"adSlots": [mid, broken]}), false).stop_reason().unwrap();
         assert!(r.starts_with("2 ad item(s) cannot be played:"), "{r}");
         assert!(r.contains("not a pre-roll") && r.contains("no externalVideoId or pings"), "{r}");
     }
@@ -963,7 +1088,7 @@ mod tests {
     #[test]
     fn urls_come_only_from_the_pings_lists() {
         // No ping list, no request: an ad with no `pings` is not an ad this module plays.
-        let pl = parse_placements(&json!({"adPlacements": [start_item(json!({"externalVideoId": "adEEEEEEEE5", "playerVars": ""}))]}));
+        let pl = parse_placements(&json!({"adPlacements": [start_item(json!({"externalVideoId": "adEEEEEEEE5", "playerVars": ""}))]}), false);
         assert!(pl.preroll.is_empty());
         assert!(AdPlayer::new(Vec::new(), "C").phase() == Phase::Content);
     }

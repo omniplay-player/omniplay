@@ -23,6 +23,9 @@
 //!   `OMNIPLAY_YT_ADS=1`) the `player` request is sent again with the token of the part, and the
 //!   same stage goes on with the new URL and configuration (decision 226). Without one the part
 //!   is only logged.
+//! - With pre-roll ads there are several SABR streams: the video's and one for each ad, each with
+//!   its own URL, configuration, cookie and contexts ([`Conn`], decision 230). Request #1 is the
+//!   video's, as the web client sends it; the requests of an ad stage are that ad's.
 //! - A server-inserted ad (`CUEPOINT_LIST`, SSAP) stops playback (REQ-YT-028). This module
 //!   does not look for ads, and it does not skip any segment (REQ-CLR-007). A
 //!   [`ProtocolChanged`] error stops playback with the text "服務協定改變" (REQ-YT-011).
@@ -105,12 +108,27 @@ pub struct SabrConfig {
     pub headers: Vec<(String, String)>,
     /// `video_id` of the video itself. None: every segment without a known ad id is the video.
     pub video_id: Option<String>,
-    /// `externalVideoId` of the pre-roll ads, in play order (Y-ADS-PLAY). Each gets its own pair
-    /// of tracks in [`SabrMedia::ads`]. A segment whose `video_id` is neither an ad nor the video
-    /// stops an ad stage, and is dropped in the video stage (REQ-YT-080).
-    pub ads: Vec<String>,
+    /// The pre-roll ads, in play order (Y-ADS-PLAY). Each gets its own pair of tracks in
+    /// [`SabrMedia::ads`]. A segment whose `video_id` is neither an ad nor the video stops an ad
+    /// stage, and is dropped in the video stage (REQ-YT-080).
+    pub ads: Vec<AdStream>,
     /// Extra fields of every request (`OMNIPLAY_YT_ABR`). Default: none.
     pub extra: AbrExtra,
+}
+
+/// The SABR stream of one pre-roll ad, from its `playerVars` (decision 230). No `Debug` on
+/// purpose, as [`SabrConfig`].
+#[derive(Clone, Default)]
+pub struct AdStream {
+    /// The `video_id` of the ad's segments.
+    pub video_id: String,
+    /// `serverAbrStreamingUrl` after the `n` transform.
+    pub url: String,
+    pub ustreamer_config: Vec<u8>,
+    /// Request headers for `url`.
+    pub headers: Vec<(String, String)>,
+    /// The ad's AAC 140: f16 of the requests of an ad stage names the ones of all ads (decision 221).
+    pub audio: Vec<FormatId>,
 }
 
 /// The `ClientAbrState` fields of Y-ADS-REQ3 that `OMNIPLAY_YT_ABR` turns on one by one, to find
@@ -172,8 +190,8 @@ pub struct Reloaded {
     pub ustreamer_config: Vec<u8>,
     /// Request headers for `url`.
     pub headers: Vec<(String, String)>,
-    /// The pre-roll ads of the new response, in play order: video id and audio formats.
-    pub ads: Vec<(String, Vec<FormatId>)>,
+    /// The pre-roll ads of the new response, in play order.
+    pub ads: Vec<AdStream>,
 }
 
 /// Sends the `player` request again: the number of the reload (from 1) and the token.
@@ -193,12 +211,6 @@ impl SabrMedia {
     /// The size of the play window in logical pixels, sent as f18 and f19 of the next requests.
     pub fn set_viewport(&self, width: i32, height: i32) {
         self.inner.lock().viewport = Some((width, height));
-    }
-
-    /// The audio formats of the pre-roll ads (their own `player` responses): f16 of every
-    /// request of an ad stage (decision 221). Set it before the first track loads.
-    pub fn set_ad_audio(&self, formats: Vec<FormatId>) {
-        self.inner.lock().ad_audio = formats;
     }
 
     /// Handle `RELOAD_PLAYER_RESPONSE` with `r` (decision 226). Set it before the first track loads.
@@ -224,6 +236,8 @@ impl SabrMedia {
             streams.push(s(FormatId::default()));
             streams.push(s(FormatId::default()));
         }
+        let n_ads = cfg.ads.len();
+        let main = Conn { url: cfg.url, ustreamer: cfg.ustreamer_config, headers: cfg.headers, cookie: cfg.playback_cookie, ..Conn::default() };
         let st = State {
             epoch: 0,
             closed: false,
@@ -232,30 +246,24 @@ impl SabrMedia {
             err_pause: false,
             play_ms: 0,
             clock: None,
-            url: cfg.url,
-            cookie: cfg.playback_cookie,
-            ctx: sabr::SabrContexts::default(),
-            backoff: None,
+            conns: std::iter::once(main).chain(cfg.ads.iter().map(Conn::of_ad)).collect(),
             idle: 0,
             backoff_total: Duration::ZERO,
             requests: 0,
-            policy_serial: 0,
             s: streams,
             kinds: HashMap::new(),
             active: VIDEO,
             viewport: cfg.extra.viewport,
             bandwidth: None,
-            ad_audio: Vec::new(),
-            ustreamer: cfg.ustreamer_config,
-            headers: cfg.headers,
-            ads: cfg.ads.clone(),
+            ad_audio: cfg.ads.iter().flat_map(|a| a.audio.clone()).collect(),
+            ads: cfg.ads.into_iter().map(|a| a.video_id).collect(),
             reloads: 0,
         };
         let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
         let t = inner.clone();
         std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
         let track = |k| Track { url: crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k })), sidx: None };
-        let ads = (0..cfg.ads.len()).map(|p| (track(2 + 2 * p), track(3 + 2 * p))).collect();
+        let ads = (0..n_ads).map(|p| (track(2 + 2 * p), track(3 + 2 * p))).collect();
         Ok(SabrMedia { video: track(VIDEO), audio: track(AUDIO), ads, inner })
     }
 
@@ -274,7 +282,7 @@ impl SabrMedia {
         s.closed = old.closed;
         st.s[VIDEO] = s;
         st.epoch += 1;
-        st.backoff = None;
+        st.clear_backoff();
         st.idle = 0;
         self.inner.cv.notify_all();
     }
@@ -349,7 +357,7 @@ impl SegmentProvider for SabrTrack {
         st.play_ms = target_us.unwrap_or(0).div_euclid(1000).max(0);
         st.idle = 0;
         st.backoff_total = Duration::ZERO;
-        st.backoff = None;
+        st.clear_backoff();
         st.s[self.k].begin();
         self.inner.cv.notify_all();
     }
@@ -394,7 +402,7 @@ impl SegmentProvider for SabrTrack {
             s.cursor = Some(c);
             if jump {
                 st.epoch += 1;
-                st.backoff = None;
+                st.clear_backoff();
             }
             self.inner.cv.notify_all();
         }
@@ -529,6 +537,11 @@ fn phase_name(p: usize) -> String {
     if p == 0 { "content".into() } else { format!("ad{p}") }
 }
 
+/// `main`, `ad1`, `ad2`, ...: the SABR stream `p`, for the log.
+fn stream_name(p: usize) -> String {
+    if p == 0 { "main".into() } else { format!("ad{p}") }
+}
+
 /// The kind of an fMP4 init segment from the handler type in its `hdlr` box: `Some(true)`
 /// video (`vide`), `Some(false)` audio (`soun`).
 fn init_kind(init: &[u8]) -> Option<bool> {
@@ -559,6 +572,37 @@ fn event_kind(ev: &Event) -> &'static str {
     }
 }
 
+/// The state of one SABR stream: the video's or one ad's. A response changes only the stream its
+/// request was for (decision 230). No `Debug` on purpose, as [`SabrConfig`].
+#[derive(Default)]
+struct Conn {
+    /// The streaming URL; a `SabrRedirect` replaces it.
+    url: String,
+    ustreamer: Vec<u8>,
+    headers: Vec<(String, String)>,
+    cookie: Option<Vec<u8>>,
+    /// The contexts of `SABR_CONTEXT_UPDATE` parts, sent back in `StreamerContext`.
+    ctx: sabr::SabrContexts,
+    /// From `NextRequestPolicy::backoff_time_ms`.
+    backoff: Option<Instant>,
+    /// Serial of the request whose `NextRequestPolicy` or `SabrRedirect` was applied last.
+    policy_serial: u64,
+}
+
+impl Conn {
+    /// A new stream of an ad: no cookie and no contexts.
+    fn of_ad(a: &AdStream) -> Conn {
+        Conn { url: a.url.clone(), ustreamer: a.ustreamer_config.clone(), headers: a.headers.clone(), ..Conn::default() }
+    }
+
+    /// The URL and the configuration of a new `player` response. The cookie and the contexts stay.
+    /// A late response of the old URL (up to request `serial`) changes nothing any more.
+    fn renew(&mut self, url: String, ustreamer: Vec<u8>, headers: Vec<(String, String)>, serial: u64) {
+        (self.url, self.ustreamer, self.headers) = (url, ustreamer, headers);
+        self.policy_serial = serial + 1;
+    }
+}
+
 struct State {
     /// Counts the changes that end the request in progress (seek, jump, close).
     epoch: u64,
@@ -572,19 +616,13 @@ struct State {
     play_ms: i64,
     /// The engine's clock in µs (`SegmentProvider::set_clock`), read at each request.
     clock: Option<Arc<std::sync::atomic::AtomicI64>>,
-    url: String,
-    cookie: Option<Vec<u8>>,
-    /// The contexts of `SABR_CONTEXT_UPDATE` parts, sent back in `StreamerContext`.
-    ctx: sabr::SabrContexts,
-    /// From `NextRequestPolicy::backoff_time_ms`.
-    backoff: Option<Instant>,
+    /// The SABR streams by phase: `[video, ad 1, ad 2, ...]`.
+    conns: Vec<Conn>,
     /// Responses in a row without anything new.
     idle: u32,
     /// Waits of the back-off responses in a row without anything new.
     backoff_total: Duration,
     requests: u64,
-    /// Serial of the request whose `NextRequestPolicy` or `SabrRedirect` was applied last.
-    policy_serial: u64,
     /// Streams of the phases: `[video, audio, ad 1 video, ad 1 audio, ...]`.
     s: Vec<Stream>,
     /// What a format is (`true`: video) by `(video_id, itag)`, from `FormatInitializationMetadata`.
@@ -595,10 +633,8 @@ struct State {
     viewport: Option<(i32, i32)>,
     /// The measured download rate in bytes/s of the last response that brought media. None: none yet.
     bandwidth: Option<i64>,
-    /// The ads' audio formats, in the order of the ads (`SabrMedia::set_ad_audio`).
+    /// The ads' audio formats, in the order of the ads ([`AdStream::audio`]).
     ad_audio: Vec<FormatId>,
-    ustreamer: Vec<u8>,
-    headers: Vec<(String, String)>,
     /// The video ids of the pre-roll ads (`SabrConfig::ads`; a reload may replace them).
     ads: Vec<String>,
     /// `player` requests repeated so far ([`MAX_RELOADS`]).
@@ -610,12 +646,22 @@ impl State {
         self.s.iter().any(|s| s.needs_init() || s.needs_media())
     }
 
+    /// The SABR stream of the next request: the one of the phase that plays. The first request of a
+    /// playback with ads is the video's, as the web client's (decision 230).
+    fn next_stream(&self) -> usize {
+        if self.requests == 0 { 0 } else { self.active / 2 }
+    }
+
+    fn clear_backoff(&mut self) {
+        self.conns.iter_mut().for_each(|c| c.backoff = None);
+    }
+
     /// Takes the ads of a new `player` response. False: they do not fit the stages, so nothing
     /// may play (an ad would be skipped, or a stage would have no ad).
     /// - An ad that played, or that plays with its init segment received, must be the same one.
     /// - In the video stage the ads are over: the list is not used. A video that started without
     ///   an ad and has one now stops.
-    fn replace_ads(&mut self, new: Vec<(String, Vec<FormatId>)>) -> bool {
+    fn replace_ads(&mut self, new: Vec<AdStream>) -> bool {
         let phase = self.active / 2;
         if phase == 0 {
             return new.is_empty() || !self.ads.is_empty();
@@ -623,7 +669,7 @@ impl State {
         if new.len() != self.ads.len() {
             return false;
         }
-        let changed: Vec<usize> = (1..=new.len()).filter(|&p| new[p - 1].0 != self.ads[p - 1]).collect();
+        let changed: Vec<usize> = (1..=new.len()).filter(|&p| new[p - 1].video_id != self.ads[p - 1]).collect();
         let started = |p: usize| p < phase || (p == phase && self.s[2 * p..2 * p + 2].iter().any(|s| s.init.is_some()));
         if changed.iter().any(|&p| started(p)) {
             return false;
@@ -633,8 +679,15 @@ impl State {
             let old = &self.s[k];
             self.s[k] = Stream { era: old.era, want_init: old.want_init, closed: old.closed, ..Stream::new(FormatId::default()) };
         }
-        self.ad_audio = new.iter().flat_map(|(_, f)| f.clone()).collect();
-        self.ads = new.into_iter().map(|(id, _)| id).collect();
+        for &p in &changed {
+            self.conns[p] = Conn::default();
+        }
+        self.ad_audio = new.iter().flat_map(|a| a.audio.clone()).collect();
+        self.ads.clear();
+        for (i, a) in new.into_iter().enumerate() {
+            self.conns[i + 1].renew(a.url, a.ustreamer_config, a.headers, self.requests);
+            self.ads.push(a.video_id);
+        }
         true
     }
 }
@@ -662,6 +715,8 @@ struct Req {
     epoch: u64,
     /// Number of the request (`State::requests`): a newer response's policy wins.
     serial: u64,
+    /// The SABR stream (index in `State::conns`).
+    stream: usize,
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -836,11 +891,8 @@ impl Inner {
                 eprintln!("[youtube_media] reload n={n}: the ads of the new response ({count}) do not fit the stages");
                 return Err(Error::Ads);
             }
-            st.url = r.url;
-            st.ustreamer = r.ustreamer_config;
-            st.headers = r.headers;
-            // A late response of the old URL changes nothing any more (`apply_policy`).
-            st.policy_serial = st.requests + 1;
+            let serial = st.requests;
+            st.conns[0].renew(r.url, r.ustreamer_config, r.headers, serial);
             st.idle = 0;
             st.backoff_total = Duration::ZERO;
             Ok(())
@@ -865,7 +917,8 @@ impl Inner {
                 return None;
             }
             if st.fatal.is_none() && !st.err_pause && st.wants_request() {
-                match st.backoff {
+                let p = st.next_stream();
+                match st.conns[p].backoff {
                     Some(t) if t > Instant::now() => {
                         let left = t - Instant::now();
                         st = self.cv.wait_timeout(st, left.min(Duration::from_millis(500))).unwrap().0;
@@ -873,25 +926,26 @@ impl Inner {
                     }
                     _ => {}
                 }
-                st.backoff = None;
+                st.conns[p].backoff = None;
                 st.requests += 1;
-                let (body, player_ms, fields) = self.build(&st);
-                return Some(Req { epoch: st.epoch, serial: st.requests, url: st.url.clone(), headers: st.headers.clone(), body, player_ms, fields });
+                let (body, player_ms, fields) = self.build(&st, p);
+                let (url, headers) = (st.conns[p].url.clone(), st.conns[p].headers.clone());
+                return Some(Req { epoch: st.epoch, serial: st.requests, stream: p, url, headers, body, player_ms, fields });
             }
             st = self.wait(st);
         }
     }
 
-    /// The request body (REQ-YT-010).
-    fn build(&self, st: &State) -> (Vec<u8>, i64, String) {
+    /// The body of a request for the SABR stream `p` (REQ-YT-010).
+    fn build(&self, st: &State, p: usize) -> (Vec<u8>, i64, String) {
         let ids = |k: usize| vec![st.s[k].format.clone()];
-        // An ad stage: the request is the web client's. No video format is selected (the server
+        // An ad's stream: the request is the web client's. No video format is selected (the server
         // picks the ad's, decision 212) and the audio formats are the ads' own, one of each ad
         // (decision 221): with the video's 140 the server takes it for the video. The position, the formats with an
         // init segment (f2) and the buffered ranges (f3) are the ones of the stage that plays
         // (decision 213).
-        let ad_stage = st.active >= 2;
-        let current = &st.s[st.active / 2 * 2..st.active / 2 * 2 + 2];
+        let (ad, conn) = (p > 0, &st.conns[p]);
+        let current = &st.s[2 * p..2 * p + 2];
         // The first request of a window: the server picks the fragment by the time, so the
         // time is inside the fragment the engine asked for (its edit list may move the target).
         let first = current.iter().find_map(|s| match (s.cursor, &s.index) {
@@ -899,6 +953,8 @@ impl Inner {
             _ => None,
         });
         let player_ms = match first {
+            // The clock is the ad's: the video starts at 0.
+            _ if p != st.active / 2 => 0,
             Some((a, b)) => st.play_ms.clamp(a / 1000, (b / 1000 - 1).max(a / 1000)),
             // Later requests: the engine's clock now, not the last position it pushed. The engine
             // pushes only when it asks for the next fragment; while it waits for one the clock
@@ -927,12 +983,12 @@ impl Inner {
             // The formats whose init segment the client has.
             initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
             buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
-            video_playback_ustreamer_config: Some(st.ustreamer.clone()),
-            selected_audio_format_ids: if ad_stage { st.ad_audio.clone() } else { ids(AUDIO) },
-            selected_video_format_ids: if ad_stage { Vec::new() } else { ids(VIDEO) },
+            video_playback_ustreamer_config: Some(conn.ustreamer.clone()),
+            selected_audio_format_ids: if ad { st.ad_audio.clone() } else { ids(AUDIO) },
+            selected_video_format_ids: if ad { Vec::new() } else { ids(VIDEO) },
             streamer_context: Some({
-                let (sabr_contexts, unsent_sabr_contexts) = st.ctx.prepare();
-                StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: st.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
+                let (sabr_contexts, unsent_sabr_contexts) = conn.ctx.prepare();
+                StreamerContext { client_info: Some(self.client.clone()), po_token: self.po_token.clone(), playback_cookie: conn.cookie.clone(), sabr_contexts, unsent_sabr_contexts }
             }),
         };
         (sabr::encode_request(&req), player_ms, fields)
@@ -946,7 +1002,7 @@ impl Inner {
             r = r.set(k, v);
         }
         self.log_request(req);
-        self.log_shape(|| sabr::request_shape(req.serial, &req.url, &req.body).into());
+        self.log_shape(|| sabr::request_shape(req.serial, &req.url, &req.body).map(|l| format!("{l} stream={}", stream_name(req.stream))).into());
         let sent_at = Instant::now();
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
         let mut reader = ResponseReader::new();
@@ -990,7 +1046,7 @@ impl Inner {
                 if live {
                     news += self.apply(ev, req, &mut open, &mut headers)?;
                 } else {
-                    self.apply_policy(ev, req.serial);
+                    self.apply_policy(ev, req);
                 }
             }
         }
@@ -1006,6 +1062,10 @@ impl Inner {
         eprintln!("[youtube_media] response #{}: parts {kinds:?}, media {media_bytes} bytes, backoff_ms {backoff_ms:?}, new {news}, headers {}, live {live}", req.serial, headers.count);
         if let Some(token) = reload {
             return Err(Stop::Reload(token));
+        }
+        // The video's request before the ads: what it brings or not says nothing about the ad.
+        if req.stream != st.active / 2 {
+            return Ok(());
         }
         // A response that asks the client to wait (`backoff_time_ms`) is not a failure: the
         // server has nothing more to send yet (the buffer is full). It does not count as idle.
@@ -1048,7 +1108,7 @@ impl Inner {
                 None => format!("{}:-", track_name(k)),
             })
             .collect();
-        let selected = if st.active >= 2 {
+        let selected = if req.stream > 0 {
             format!("selected audio (f16) n={} itags {:?}, no video (f17)", st.ad_audio.len(), st.ad_audio.iter().filter_map(|f| f.itag).collect::<Vec<_>>())
         } else {
             selected_text(&st)
@@ -1062,7 +1122,7 @@ impl Inner {
     fn apply(&self, ev: Event, req: &Req, open: &mut HashMap<u8, Open>, headers: &mut HeaderLog) -> Result<u32, Stop> {
         let epoch = req.epoch;
         if self.lock().epoch != epoch {
-            self.apply_policy(ev, req.serial);
+            self.apply_policy(ev, req);
             return Err(Stop::Superseded);
         }
         match ev {
@@ -1106,7 +1166,7 @@ impl Inner {
                     }
                 }
             }
-            ev @ (Event::NextRequestPolicy(_) | Event::SabrRedirect(_)) => self.apply_policy(ev, req.serial),
+            ev @ (Event::NextRequestPolicy(_) | Event::SabrRedirect(_)) => self.apply_policy(ev, req),
             Event::FormatInitializationMetadata(m) => {
                 let mime = m.mime_type.as_deref().unwrap_or("?");
                 let itag = m.format_id.as_ref().and_then(|f| f.itag).unwrap_or(0);
@@ -1138,8 +1198,8 @@ impl Inner {
                     return Err(Stop::Fatal(SSAP_MESSAGE.into()));
                 }
             }
-            Event::SabrContextUpdate(u) => self.lock().ctx.update(u),
-            Event::SabrContextSendingPolicy(p) => self.lock().ctx.policy(&p),
+            Event::SabrContextUpdate(u) => self.lock().conns[req.stream].ctx.update(u),
+            Event::SabrContextSendingPolicy(p) => self.lock().conns[req.stream].ctx.policy(&p),
             // `exchange` handles the reload when the response ended.
             Event::ReloadPlayerResponse { .. } | Event::Skipped { .. } => {}
         }
@@ -1215,22 +1275,24 @@ impl Inner {
 
     /// `NextRequestPolicy` (cookie, back-off) and `SabrRedirect`: used also from a response
     /// that a seek has ended. An older response does not replace the values of a newer one.
-    fn apply_policy(&self, ev: Event, serial: u64) {
+    /// Only the stream of the request changes.
+    fn apply_policy(&self, ev: Event, req: &Req) {
         let mut st = self.lock();
+        let (conn, serial) = (&mut st.conns[req.stream], req.serial);
         match ev {
-            Event::NextRequestPolicy(p) if serial >= st.policy_serial => {
-                st.policy_serial = serial;
+            Event::NextRequestPolicy(p) if serial >= conn.policy_serial => {
+                conn.policy_serial = serial;
                 if p.playback_cookie.is_some() {
-                    st.cookie = p.playback_cookie;
+                    conn.cookie = p.playback_cookie;
                 }
                 if let Some(ms) = p.backoff_time_ms {
-                    st.backoff = Some(Instant::now() + clamp_backoff(ms));
+                    conn.backoff = Some(Instant::now() + clamp_backoff(ms));
                 }
             }
-            Event::SabrRedirect(r) if serial >= st.policy_serial => {
-                st.policy_serial = serial;
+            Event::SabrRedirect(r) if serial >= conn.policy_serial => {
+                conn.policy_serial = serial;
                 if let Some(u) = r.url {
-                    st.url = u;
+                    conn.url = u;
                     eprintln!("[youtube_media] redirect to a new streaming URL");
                 }
             }
@@ -1430,6 +1492,8 @@ pub(crate) mod tests {
         pub(crate) done: Arc<Mutex<Vec<usize>>>,
         /// Every response is only a `RELOAD_PLAYER_RESPONSE` part with this token.
         pub(crate) reload: Option<&'static str>,
+        /// With `progs`: in front of the cookie and, with `require_ctx`, of the context value.
+        pub(crate) tag: &'static str,
     }
 
     /// One program of the fake server: a video id, its 2 formats and its length.
@@ -1509,7 +1573,10 @@ pub(crate) mod tests {
                 }
             }
         }
-        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("cookie-{n}").into_bytes()), ..Default::default() });
+        if fake.require_ctx {
+            part(&mut out, sabr::part::SABR_CONTEXT_UPDATE, &sabr::SabrContextUpdate { r#type: Some(7), scope: Some(4), value: Some(format!("{}ctx", fake.tag).into_bytes()), send_by_default: Some(true), write_policy: Some(1) });
+        }
+        part(&mut out, sabr::part::NEXT_REQUEST_POLICY, &sabr::NextRequestPolicy { playback_cookie: Some(format!("{}cookie-{n}", fake.tag).into_bytes()), ..Default::default() });
         out
     }
 
@@ -1913,7 +1980,7 @@ pub(crate) mod tests {
         // The redirect is the last part of the first response. `begin` ends that response
         // for the media, but its redirect still counts; wait for it, so the request after it
         // is the first one that must use the new URL.
-        wait_for("the redirect of the first response", || m.inner.lock().url.ends_with("/sabr2"));
+        wait_for("the redirect of the first response", || m.inner.lock().conns[0].url.ends_with("/sabr2"));
         v.begin(None);
         a.begin(None);
         for i in 0..3 {
@@ -2039,6 +2106,11 @@ pub(crate) mod tests {
         Prog { video_id: id.into(), itags, count, fim: true, corrupt_init: false, silent: false }
     }
 
+    /// An ad at `url` with the configuration of [`config`].
+    fn ad(id: &str, url: &str, audio: Vec<FormatId>) -> AdStream {
+        AdStream { video_id: id.into(), url: url.into(), ustreamer_config: vec![1, 2, 3], headers: Vec::new(), audio }
+    }
+
     /// 2 ads and the video. Ad 1 has `FormatInitializationMetadata`; ad 2 has none (its init segment's
     /// handler type tells the kind).
     fn ad_fake(prefetch_last: bool) -> Fake {
@@ -2046,9 +2118,13 @@ pub(crate) mod tests {
         Fake { progs: vec![prog(AD1, [301, 302], 3), ad2, prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], prefetch_last, ..Fake::default() }
     }
 
+    fn ad140(lmt: u64) -> FormatId {
+        FormatId { itag: Some(140), last_modified: Some(lmt), xtags: None }
+    }
+
     fn ad_media(fake: Fake) -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
         let (url, seen) = serve(fake);
-        let cfg = SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into(), AD2.into()], ..config(url) };
+        let cfg = SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, vec![ad140(11)]), ad(AD2, &url, vec![ad140(22)])], ..config(url) };
         (SabrMedia::start(cfg).unwrap(), seen)
     }
 
@@ -2132,22 +2208,78 @@ pub(crate) mod tests {
     fn a_reload_gives_the_stage_a_new_url_configuration_and_ad() {
         let (old_url, old_seen) = serve(Fake { reload: Some("FAKEtoken"), ..Fake::default() });
         let (new_url, new_seen) = serve(Fake { progs: vec![prog(AD2, [303, 304], 2)], ..Fake::default() });
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(old_url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &old_url, vec![fid(302)])], ..config(old_url) }).unwrap();
         m.set_reloader(Box::new(move |n, token| {
             assert_eq!((n, token.0.as_str()), (1, "FAKEtoken"));
-            Ok(Reloaded { url: new_url.clone(), ustreamer_config: vec![9, 9], headers: Vec::new(), ads: vec![(AD2.into(), vec![fid(304)])] })
+            Ok(Reloaded { url: new_url.clone(), ustreamer_config: vec![9, 9], headers: Vec::new(), ads: vec![AdStream { ustreamer_config: vec![7], ..ad(AD2, &new_url, vec![fid(304)]) }] })
         }));
         play_stage(&m.ads[0].0, &m.ads[0].1, [303, 304], 2);
         let (old, new) = (old_seen.lock().unwrap().clone(), new_seen.lock().unwrap().clone());
         assert_eq!((old.len(), old[0].ustreamer.as_deref()), (1, Some(&[1, 2, 3][..])));
-        assert!(!new.is_empty() && new.iter().all(|r| r.ustreamer.as_deref() == Some(&[9, 9][..]) && r.audio_ids == [fid(304)]), "{new:?}");
+        assert!(!new.is_empty() && new.iter().all(|r| r.ustreamer.as_deref() == Some(&[7][..]) && r.audio_ids == [fid(304)]), "{new:?}");
+        assert_eq!(m.inner.lock().conns[0].ustreamer, [9, 9], "the video's own configuration");
+        m.close_all();
+    }
+
+    /// Decision 230: request #1 is the video's, then each stage uses the URL, the configuration,
+    /// the cookie and the contexts of its own stream. The first request of an ad has no cookie and
+    /// no contexts, and nothing of an ad is in a request of the video.
+    #[test]
+    fn each_stream_has_its_own_url_configuration_cookie_and_contexts() {
+        let server = |tag, p: Prog| serve(Fake { tag, require_ctx: true, progs: vec![p], ..Fake::default() });
+        let (main_url, main) = server("main-", prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS));
+        let (url1, seen1) = server("ad1-", prog(AD1, [301, 302], 3));
+        let (url2, seen2) = server("ad2-", prog(AD2, [303, 304], 2));
+        let ads = vec![AdStream { ustreamer_config: vec![11], ..ad(AD1, &url1, vec![fid(302)]) }, AdStream { ustreamer_config: vec![22], ..ad(AD2, &url2, vec![fid(304)]) }];
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads, ..config(main_url) }).unwrap();
+        m.inner.shape_log.store(true, std::sync::atomic::Ordering::Relaxed);
+        play_stage(&m.ads[0].0, &m.ads[0].1, [301, 302], 3);
+        {
+            let r = main.lock().unwrap().clone();
+            assert_eq!(r.len(), 1, "one request of the video before its stage");
+            assert_eq!((r[0].audio_ids.as_slice(), r[0].video_ids.as_slice(), r[0].player_ms), (&[fid(AUDIO_ITAG)][..], &[fid(VIDEO_ITAG)][..], 0));
+            // What came for the video is held, not played.
+            let st = m.inner.lock();
+            assert!(st.s[0].segs.is_empty() && st.s[0].cursor.is_none() && st.s[0].ahead.contains_key(&0));
+        }
+        play_stage(&m.ads[1].0, &m.ads[1].1, [303, 304], 2);
+        play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
+        for (seen, tag, conf) in [(&main, "main-", vec![1, 2, 3]), (&seen1, "ad1-", vec![11]), (&seen2, "ad2-", vec![22])] {
+            let r = seen.lock().unwrap().clone();
+            assert!(r.len() > 1, "{tag}");
+            assert!(r[0].cookie.is_none() && r[0].contexts.is_empty(), "{tag}: the first request");
+            for x in &r {
+                assert_eq!(x.ustreamer.as_ref(), Some(&conf), "{tag}");
+                assert!(x.cookie.iter().chain(x.contexts.iter().filter_map(|c| c.value.as_ref())).all(|v| v.starts_with(tag.as_bytes())), "{tag}: {x:?}");
+            }
+            assert!(r[1..].iter().all(|x| x.cookie.is_some() && x.contexts.len() == 1), "{tag}");
+        }
+        let lines = m.inner.shape_lines.lock().unwrap().clone();
+        let of = |n: u32| lines.iter().filter(|l| l.starts_with(&format!("sabr request #{n} "))).map(|l| l.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!((of(1), of(2)), (vec!["stream=main".to_string(); 3], vec!["stream=ad1".to_string(); 3]));
+        assert!(lines.iter().any(|l| l.ends_with(" stream=ad2")));
+        m.close_all();
+    }
+
+    /// A redirect and a back-off change only the stream of their request.
+    #[test]
+    fn a_redirect_changes_only_the_stream_of_its_request() {
+        let (m, _) = ad_media(ad_fake(false));
+        let old = m.inner.lock().conns[0].url.clone();
+        let req = Req { epoch: 0, serial: 1, stream: 1, url: String::new(), headers: Vec::new(), body: Vec::new(), player_ms: 0, fields: String::new() };
+        m.inner.apply_policy(Event::SabrRedirect(sabr::SabrRedirect { url: Some("http://127.0.0.1:9/new".into()) }), &req);
+        m.inner.apply_policy(Event::NextRequestPolicy(sabr::NextRequestPolicy { backoff_time_ms: Some(5000), ..Default::default() }), &req);
+        let st = m.inner.lock();
+        assert_eq!(st.conns.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(), [old.as_str(), "http://127.0.0.1:9/new", old.as_str()]);
+        assert_eq!(st.conns.iter().map(|c| c.backoff.is_some()).collect::<Vec<_>>(), [false, true, false]);
+        drop(st);
         m.close_all();
     }
 
     /// The server names a video that is neither an ad nor the video.
     fn other_video_media() -> (SabrMedia, Arc<Mutex<Vec<Seen>>>) {
         let (url, seen) = serve(Fake { progs: vec![prog("someOtherVid", [301, 302], 3)], ..Fake::default() });
-        (SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap(), seen)
+        (SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap(), seen)
     }
 
     /// Before the video starts it may be an ad that is not in the list: the play stops (no ad is
@@ -2214,7 +2346,7 @@ pub(crate) mod tests {
     fn a_server_that_keeps_sending_the_video_ends_both_loads_of_an_ad_stage() {
         let fake = Fake { progs: vec![prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
         let (url, seen) = serve(fake);
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         for t in [&m.ads[0].0, &m.ads[0].1] {
             let (p, tx) = (provider_of(&t.url).unwrap(), tx.clone());
@@ -2238,18 +2370,16 @@ pub(crate) mod tests {
     #[test]
     fn an_ad_stage_request_has_no_video_format_and_audio_140() {
         let (m, _) = ad_media(ad_fake(false));
-        let ad = |lmt| FormatId { itag: Some(140), last_modified: Some(lmt), xtags: None };
-        m.set_ad_audio(vec![ad(11), ad(22)]);
         let body = |active: usize| {
             let mut st = m.inner.lock();
             st.active = active;
             st.play_ms = 7000;
-            m.inner.build(&st)
+            m.inner.build(&st, active / 2)
         };
         let (b, ms, _) = body(2);
         let req = sabr::decode_request(&b).unwrap();
         assert!(req.selected_video_format_ids.is_empty());
-        assert_eq!(req.selected_audio_format_ids, [ad(11), ad(22)]);
+        assert_eq!(req.selected_audio_format_ids, [ad140(11), ad140(22)]);
         assert_eq!((ms, req.client_abr_state.unwrap().player_time_ms), (7000, Some(7000)));
         // The video stage selects its own formats.
         let req = sabr::decode_request(&body(0).0).unwrap();
@@ -2264,12 +2394,11 @@ pub(crate) mod tests {
     fn an_ad_in_135_and_140_plays_before_the_video() {
         let fake = Fake { progs: vec![prog(AD1, [135, 140], 3), prog(VID, [VIDEO_ITAG, AUDIO_ITAG], SEGS)], ..Fake::default() };
         let (url, seen) = serve(fake);
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
-        m.set_ad_audio(vec![fid(140)]);
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, vec![fid(140)])], ..config(url) }).unwrap();
         play_stage(&m.ads[0].0, &m.ads[0].1, [135, 140], 3);
         assert_eq!(m.inner.lock().s[2].format.itag, Some(135));
         // On the wire: f16 is the ad's audio, no f17.
-        let first = seen.lock().unwrap()[0].clone();
+        let first = seen.lock().unwrap()[1].clone();
         assert_eq!(first.audio_ids, [fid(140)]);
         assert!(first.video_ids.is_empty());
         play_stage(&m.video, &m.audio, [VIDEO_ITAG, AUDIO_ITAG], SEGS);
@@ -2318,7 +2447,7 @@ pub(crate) mod tests {
     #[test]
     fn header_lines_name_the_class_the_itag_and_the_track_and_are_limited() {
         let (url, _) = serve(Fake::default());
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], ..config(url) }).unwrap();
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &url, Vec::new())], ..config(url) }).unwrap();
         let inner = &m.inner;
         let class = |v: &str| inner.video_class(&inner.lock(), Some(v));
         assert_eq!((class(VID), class(AD1), class("other")), ("main".into(), "ad1".into(), "unknown".into()));
@@ -2392,7 +2521,7 @@ pub(crate) mod tests {
         assert_eq!(selected_text(&st), format!("selected video itag 136 audio itag {AUDIO_ITAG}"));
         assert!(st.epoch > epoch && st.s[VIDEO].era > era, "the request in progress and the waits end");
         assert!(st.s[VIDEO].init.is_none() && st.s[VIDEO].index.is_none() && st.s[VIDEO].segs.is_empty());
-        let (body, _, _) = m.inner.build(&st);
+        let (body, _, _) = m.inner.build(&st, 0);
         let req = <sabr::VideoPlaybackAbrRequest as prost::Message>::decode(body.as_slice()).unwrap();
         assert_eq!(req.selected_video_format_ids.iter().filter_map(|f| f.itag).collect::<Vec<_>>(), [136]);
         drop(st);
@@ -2523,14 +2652,13 @@ pub(crate) mod tests {
     /// The request bodies of three states: the first request; a viewport and a bandwidth known;
     /// an ad stage.
     fn bodies(cfg: SabrConfig) -> Vec<Vec<u8>> {
-        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![AD1.into()], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
-        m.set_ad_audio(vec![FormatId { itag: Some(140), last_modified: None, xtags: None }]);
+        let m = SabrMedia::start(SabrConfig { video_id: Some(VID.into()), ads: vec![ad(AD1, &cfg.url, vec![FormatId { itag: Some(140), last_modified: None, xtags: None }])], po_token: Some(vec![9; 4]), playback_cookie: Some(vec![8; 3]), ..cfg }).unwrap();
         let mut st = m.inner.lock();
-        let mut out = vec![m.inner.build(&st).0];
+        let mut out = vec![m.inner.build(&st, 0).0];
         (st.viewport, st.bandwidth, st.play_ms) = (Some((1000, 600)), Some(500_000), 12_345);
-        out.push(m.inner.build(&st).0);
+        out.push(m.inner.build(&st, 0).0);
         st.active = 2;
-        out.push(m.inner.build(&st).0);
+        out.push(m.inner.build(&st, 1).0);
         drop(st);
         m.close_all();
         out
@@ -2541,7 +2669,8 @@ pub(crate) mod tests {
     }
 
     /// Decision 223: without `OMNIPLAY_YT_ABR` the requests are byte for byte the ones of commit
-    /// 54045310 (the values below were printed by that code).
+    /// 54045310 (the values below were printed by that code). The ad's one has no cookie: that is
+    /// the video's (decision 230).
     #[test]
     fn requests_without_abr_extra_are_unchanged() {
         let got: Vec<String> = bodies(config("http://127.0.0.1:9/".into())).iter().map(|b| hex(b)).collect();
@@ -2551,7 +2680,7 @@ pub(crate) mod tests {
     const UNCHANGED: [&str; 3] = [
         "0a0fe001009002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
         "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820105088c0110018a010508890110019a01160a098001018a0103322e301204090909091a03080808",
-        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820103088c019a01160a098001018a0103322e301204090909091a03080808",
+        "0a1d9001e8079801d804b801a0c21ee001b9609002009d020000803fc002002a03010203820103088c019a01110a098001018a0103322e30120409090909",
     ];
 
     /// Decision 223: each name adds its own fields and nothing else.

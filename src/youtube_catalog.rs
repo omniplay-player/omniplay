@@ -650,13 +650,14 @@ const NAMES: [&str; 8] = [
 
 /// The renderers. An array keeps its order; the keys of an object come in alphabetical order, not
 /// in the order of the answer (`serde_json` without `preserve_order`). A renderer is not searched
-/// inside.
+/// inside. Nor is an `adSlotRenderer`: a card in it is an ad (REQ-YT-066 (i)).
 fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Value)>) {
     match v {
         Value::Object(m) => {
             for (k, child) in m {
                 match NAMES.iter().find(|n| **n == k.as_str()).filter(|n| keys.contains(n)) {
                     Some(n) => out.push((n, child)),
+                    None if k == "adSlotRenderer" => {}
                     None => collect(child, keys, out),
                 }
             }
@@ -2398,6 +2399,17 @@ mod tests {
             assert_eq!(ids(&w.related), ["A", "B", "C"]);
             assert_eq!(w.related.cards[2].title, "贊助 C");
         }
+    }
+
+    /// REQ-YT-066 (i): a card inside an `adSlotRenderer` is an ad.
+    #[cfg(unix)]
+    #[test]
+    fn related_drops_a_card_in_an_ad_slot() {
+        let ad = json!({"adSlotRenderer": {"fulfillmentContent": {"fulfilledLayout": {"someAdLayoutRenderer": compact("AD")}}}});
+        let log: Log = Arc::new(|_: &str| {});
+        let mut body = watch_web();
+        body["contents"]["twoColumnWatchNextResults"]["secondaryResults"] = json!({"secondaryResults": {"results": [compact("A"), ad, compact("B"), compact("C")]}});
+        assert_eq!(ids(&watch_of(&body.to_string(), &log).unwrap().related), ["A", "B", "C"]);
     }
 
     /// DEF-YT-WATCH-CLIP: the chapter panel and the description panel have the same 7 items.

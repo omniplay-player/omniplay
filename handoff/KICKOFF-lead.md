@@ -4287,3 +4287,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 4. R-APPLETV 取消。Apple TV 的階段 3 不開。`tools/hooks/display_guard.py` 不改。
 5. 其他平台（Windows 的 PlayReady、macOS 的 FairPlay、Android 的 MediaDrm）要在那個平台觀察。home 暫停中，不開任務。使用者要求時另開觀察任務。
 6. 帳號：Slow Horses 第 1 季第 1 集留下「Resume」。測試設定檔 `~/.cache/omniplay/appletv-test/chrome` 保留，不登出。
+
+**決定 254 補充 2：撤回補充 1，重新查 Apple TV 在 Linux（2026-12-27，使用者不同意）**
+
+1. 使用者：「應該測錯了 linux 我正在看呢」。撤回補充 1 的「Linux 不可行」，改成「OBS2、OBS2B 的測試環境被拒，原因未明」。
+2. 可能的原因依序是：商店區域（OBS 是 US）、自動化的條件、Widevine 元件版本、Brave 與 Google Chrome 的差異、私有顯示。
+3. 唯讀 agent 照使用者的要求，用全新的 Google Chrome 設定檔（非無頭）讓使用者登入後試播 1 次。結果出來前 qa 不做 OBS3。之後 qa 做 APPLETV-OBS3：先記區域、`navigator.webdriver`、Widevine 版本，再試帳號區域的網址。之後依結果請使用者協助。
+4. 界線不變：不改 User-Agent，不偽造裝置與安全等級，不讀使用者自己的瀏覽器設定檔。
+5. 全文：`wt/lead-build/lead-appletv-obs3.md`。

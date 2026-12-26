@@ -120,6 +120,8 @@ pub(crate) fn scalar(v: Option<&Value>) -> Option<String> {
 }
 
 pub(crate) type HeaderList = Vec<(&'static str, String)>;
+/// The `Set-Cookie` lines of answers, each with the address of its answer. Only in memory.
+pub(crate) type SetCookies = Vec<(Url, Vec<String>)>;
 
 /// `h` without the 2 tokens: the general headers of the browser.
 pub(crate) fn without_tokens(h: HeaderList) -> HeaderList {

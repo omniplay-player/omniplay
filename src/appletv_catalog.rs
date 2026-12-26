@@ -36,7 +36,7 @@ use url::Url;
 use crate::appletv_auth::{self, account_region, AuthError, Client};
 use crate::appletv_login;
 use crate::appletv_play::{self, choose, playables, Playable};
-use crate::appletv_web::{agent, cookie_header, page_params, send, service_host, title_path, without_tokens, Answer, HeaderList, MAX_REDIRECTS, WEB};
+use crate::appletv_web::{agent, cookie_header, page_params, send, service_host, title_path, without_tokens, Answer, HeaderList, SetCookies, MAX_REDIRECTS, WEB};
 use crate::catalog::{CatalogError, Details, DetailsExtra, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::Secret;
 use crate::seek_index::redact_queries;
@@ -59,7 +59,7 @@ struct Session {
     /// `ctx_agid` of the movies that the service gave one for, by movie id.
     ctx_agid: HashMap<String, String>,
     /// The `Set-Cookie` lines of the page, for the playlists (`appletv_play`). Only in memory.
-    set_cookie: Vec<(Url, Vec<String>)>,
+    set_cookie: SetCookies,
 }
 
 /// The seasons and episodes of a show.
@@ -301,7 +301,7 @@ impl AppleCatalog {
 
     /// The HTML of the home page, and its `Set-Cookie` lines. A redirect is followed only on the same site and, with a
     /// `region`, only in that region: `sf` must be of the same region (REQ-ATV-010).
-    fn page(&self, region: Option<&str>, headers: &HeaderList) -> Res<(String, Vec<(Url, Vec<String>)>)> {
+    fn page(&self, region: Option<&str>, headers: &HeaderList) -> Res<(String, SetCookies)> {
         let mut url = self.web.join(region.unwrap_or("")).map_err(|_| CatalogError::Parse("region".into()))?;
         let mut set_cookie = Vec::new();
         for _ in 0..=MAX_REDIRECTS {

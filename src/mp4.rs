@@ -10,6 +10,8 @@ use std::io::Read;
 const WIDEVINE_SYSTEM: [u8; 16] = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
 /// Limit of `PsshInfo::kids` (network input).
 const MAX_PSSH_KIDS: usize = 64;
+/// Limit of the `stsd` entries and of the `seig` groups read for the log (network input).
+const MAX_LOG_ENTRIES: usize = 16;
 const PIFF_SENC: [u8; 16] = [0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14, 0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4];
 
 #[derive(Clone, Debug)]
@@ -253,6 +255,152 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<(Option<
         }
     }
     Ok((crypto, pssh))
+}
+
+/// Content range of the box at `path` (the first box of each type) under `range` of `buf`.
+fn descend(buf: &[u8], range: (usize, usize), path: &[&[u8; 4]]) -> Option<(usize, usize)> {
+    path.iter().try_fold(range, |(a, b), t| find(&children_prefix(buf, a, b).0, t).map(|&(_, s, hl, e)| (s + hl, e)))
+}
+
+/// Content range of the `stbl` of each track of `moov` (starts at the box header).
+fn stbls(moov: &[u8]) -> Vec<(usize, usize)> {
+    let traks = children_prefix(moov, 8, moov.len()).0.into_iter().filter(|c| &c.0 == b"trak");
+    traks.filter_map(|(_, s, hl, e)| descend(moov, (s + hl, e), &[b"mdia", b"minf", b"stbl"])).collect()
+}
+
+/// One sample entry of an `stsd`. For the diagnostic log only (DEF-ATV-KEY-DIAG2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StsdEntry {
+    /// Box type before `rewrite_moov`, such as `enca`.
+    pub kind: [u8; 4],
+    /// Key id in the `tenc` of an `encv` or `enca` entry.
+    pub kid: Option<[u8; 16]>,
+}
+
+/// The sample entries of all tracks of `moov` (starts at the box header, not rewritten), at
+/// most `MAX_LOG_ENTRIES`. Read only; a bad box ends the read, never an error.
+pub fn stsd_entries(moov: &[u8]) -> Vec<StsdEntry> {
+    let mut out = Vec::new();
+    for (a, b) in stbls(moov).into_iter().filter_map(|r| descend(moov, r, &[b"stsd"])) {
+        for (kind, s, hl, e) in children_prefix(moov, a + 8, b).0 {
+            let skip = match &kind {
+                b"encv" => Some(78),
+                b"enca" => Some(28),
+                _ => None,
+            };
+            let kid = skip.and_then(|n| {
+                let (a, b) = descend(moov, (s + hl + n, e), &[b"sinf", b"schi", b"tenc"])?;
+                field(moov, a + 8, 16, b).ok()?.try_into().ok()
+            });
+            out.push(StsdEntry { kind, kid });
+        }
+    }
+    out.truncate(MAX_LOG_ENTRIES);
+    out
+}
+
+/// The `seig` sample groups of a moov or a moof. For the diagnostic log only (DEF-ATV-KEY-DIAG2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeigInfo {
+    /// There is an `sgpd` box with grouping type `seig`.
+    pub sgpd: bool,
+    /// Key ids of its entries, in order, at most `MAX_LOG_ENTRIES`.
+    pub kids: Vec<[u8; 16]>,
+    /// There is an `sbgp` box with grouping type `seig`.
+    pub sbgp: bool,
+}
+
+impl SeigInfo {
+    /// Count the group boxes in `buf[from..to]` (the content of a `traf` or `stbl`).
+    fn add(&mut self, buf: &[u8], from: usize, to: usize) {
+        for (t, s, hl, e) in children_prefix(buf, from, to).0 {
+            let b = &buf[s + hl..e];
+            // Both boxes: fullbox(4) grouping_type(4).
+            if b.get(4..8) != Some(&b"seig"[..]) {
+                continue;
+            }
+            match &t {
+                b"sbgp" => self.sbgp = true,
+                b"sgpd" => {
+                    self.sgpd = true;
+                    self.kids.extend(sgpd_kids(b));
+                    self.kids.truncate(MAX_LOG_ENTRIES);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The `seig` groups in the track fragments of `moof` (starts at the box header). Read only;
+/// a bad field ends the read of its box, never an error.
+pub fn moof_seig(moof: &[u8]) -> SeigInfo {
+    let mut out = SeigInfo::default();
+    for (_, s, hl, e) in children_prefix(moof, 8, moof.len()).0.into_iter().filter(|c| &c.0 == b"traf") {
+        out.add(moof, s + hl, e);
+    }
+    out
+}
+
+/// The `seig` groups in the sample tables of `moov`, as `moof_seig`.
+pub fn moov_seig(moov: &[u8]) -> SeigInfo {
+    let mut out = SeigInfo::default();
+    for (a, b) in stbls(moov) {
+        out.add(moov, a, b);
+    }
+    out
+}
+
+/// The key ids of the `seig` `sgpd` box body `b`.
+fn sgpd_kids(b: &[u8]) -> Vec<[u8; 16]> {
+    let ver = b[0];
+    let (kids, whole) = seig_entries(b, 8 + 4 * usize::from(ver.min(2)), ver >= 1);
+    if ver >= 2 && !whole {
+        // Editions of ISO/IEC 14496-12 differ on version 2: the default group index comes
+        // after default_length, or instead of it. The right one fills the box.
+        let (other, whole) = seig_entries(b, 12, false);
+        if whole {
+            return other;
+        }
+    }
+    kids
+}
+
+/// The key ids of the entries of a `seig` `sgpd` body `b` whose entry_count is at `o`, and
+/// true when the entries fill the box. `sized`: default_length is at 8 (0: each entry has a
+/// length of its own); else an entry has the length of its fields.
+fn seig_entries(b: &[u8], mut o: usize, sized: bool) -> (Vec<[u8; 16]>, bool) {
+    let mut kids = Vec::new();
+    let mut read = || -> Result<bool> {
+        let default_len = if sized { u32_in(b, 8, b.len())? } else { 0 };
+        let n = u32_in(b, o, b.len())?;
+        o += 4;
+        for _ in 0..n {
+            let mut len = default_len as usize;
+            if sized && len == 0 {
+                len = u32_in(b, o, b.len())? as usize;
+                o += 4;
+            }
+            // reserved(1) pattern(1) isProtected(1) IV_size(1) KID(16), then for a protected
+            // group with IV size 0: constant IV size(1) and the IV.
+            let e = field(b, o, 20, b.len())?;
+            if !sized {
+                len = 20;
+                if e[2] == 1 && e[3] == 0 {
+                    len += 1 + u8_in(b, o + 20, b.len())? as usize;
+                }
+            }
+            if len < 20 { bail!("seig entry of {len} bytes"); }
+            field(b, o, len, b.len())?;
+            if kids.len() < MAX_LOG_ENTRIES {
+                kids.push(e[4..].try_into()?);
+            }
+            o += len;
+        }
+        Ok(o == b.len())
+    };
+    let whole = read().unwrap_or(false);
+    (kids, whole)
 }
 
 pub struct FragSample {
@@ -960,6 +1108,67 @@ mod tests {
         assert_eq!(crypto.unwrap().kid, [0x11; 16]);
         assert_eq!(p, PsshInfo { count: 2, kids: vec![[0xa1; 16]], versions: vec![0] });
         assert_eq!(m, moov([b"free", b"avc1", b"free"]));
+    }
+
+    /// DEF-ATV-KEY-DIAG2: 2 encrypted sample entries (H7): both types and `tenc` key ids; a
+    /// clear entry has none. Cut anywhere: no panic.
+    #[test]
+    fn stsd_entries_lists_every_entry() {
+        let entry = |t: &[u8; 4], skip: usize, kid: u8| {
+            let mut tenc = vec![0, 0, 0, 0, 0, 0, 1, 8];
+            tenc.extend([kid; 16]);
+            let mut b = vec![0; skip];
+            b.extend(bx(b"sinf", &[bx(b"frma", b"mp4a"), bx(b"schi", &bx(b"tenc", &tenc))].concat()));
+            bx(t, &b)
+        };
+        let m = moov_with(&[0; 24], &[entry(b"enca", 28, 1), entry(b"encv", 78, 2), bx(b"mp4a", &[0; 28])].concat());
+        let e = |kind: &[u8; 4], kid: Option<u8>| StsdEntry { kind: *kind, kid: kid.map(|k| [k; 16]) };
+        assert_eq!(stsd_entries(&m), [e(b"enca", Some(1)), e(b"encv", Some(2)), e(b"mp4a", None)]);
+        for n in 0..m.len() {
+            stsd_entries(&m[..n]);
+        }
+    }
+
+    /// DEF-ATV-KEY-DIAG2 (H6): the `seig` key ids of all `sgpd` versions; other grouping
+    /// types do not count; bad input gives no panic.
+    #[test]
+    fn seig_cases() {
+        let group = |t: &[u8; 4], kind: &[u8; 4], ver: u8, rest: &[u8]| bx(t, &[&[ver, 0, 0, 0][..], kind, rest].concat());
+        let moof = |b: &[Vec<u8>]| bx(b"moof", &bx(b"traf", &b.concat()));
+        let entry = |kid: u8| [&[0, 0x19, 1, 8][..], &[kid; 16]].concat();
+        // Constant IV of 2 bytes.
+        let civ = |kid: u8| [&[0, 0x19, 1, 0][..], &[kid; 16], &[2, 9, 9]].concat();
+        let be = |n: u32| n.to_be_bytes().to_vec();
+        let bodies = [
+            (0, [be(2), civ(1), entry(2)].concat()),
+            (1, [be(20), be(2), entry(1), entry(2)].concat()),
+            (1, [be(0), be(2), be(23), civ(1), be(20), entry(2)].concat()),
+            (2, [be(20), be(1), be(2), entry(1), entry(2)].concat()),
+            // Version 2 without default_length (ISO/IEC 14496-12:2015).
+            (2, [be(1), be(2), civ(1), entry(2)].concat()),
+        ];
+        for (ver, body) in &bodies {
+            let m = moof(&[group(b"sgpd", b"seig", *ver, body), group(b"sbgp", b"seig", 0, &[0; 4])]);
+            assert_eq!(moof_seig(&m), SeigInfo { sgpd: true, kids: vec![[1; 16], [2; 16]], sbgp: true }, "version {ver}");
+            // Only in the sample table of the moov.
+            let stbl = bx(b"stbl", &group(b"sgpd", b"seig", *ver, body));
+            let moov = bx(b"moov", &bx(b"trak", &bx(b"mdia", &bx(b"minf", &stbl))));
+            assert_eq!(moov_seig(&moov), SeigInfo { sgpd: true, kids: vec![[1; 16], [2; 16]], sbgp: false }, "version {ver}");
+            for n in 0..m.len() {
+                moof_seig(&m[..n]);
+            }
+        }
+        // Cut inside the box: no panic.
+        for (ver, body) in &bodies {
+            for n in 0..body.len() {
+                moof_seig(&moof(&[group(b"sgpd", b"seig", *ver, &body[..n])]));
+            }
+        }
+        let roll = moof(&[group(b"sgpd", b"roll", 1, &bodies[1].1), group(b"sbgp", b"roll", 0, &[0; 4])]);
+        assert_eq!(moof_seig(&roll), SeigInfo::default());
+        // A huge count or length ends the read.
+        let huge = moof(&[group(b"sgpd", b"seig", 1, &[be(20), be(u32::MAX), entry(1)].concat())]);
+        assert_eq!(moof_seig(&huge), SeigInfo { sgpd: true, kids: vec![[1; 16]], sbgp: false });
     }
 
     #[test]

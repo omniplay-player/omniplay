@@ -4006,3 +4006,19 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 廣告播完後，正片從片中位置接著播。
    - 這 3 項都以 OBS12 的結果為準。
 5. 在 OBS12 完成前，有實際片中廣告時照舊停在 `MIDROLL_MSG`（決定 231）。
+
+**決定 239：Y-ADS-MIDROLL 的做法（2026-12-26，Y-ADS-OBS12，取代決定 216 的暫定版）**
+
+1. OBS12 的結論：片中廣告的 config 與網址在 `ad_break` 回應的 `adSlots` → `playerVars.player_response`，結構和片頭廣告相同。廣告的 SABR 請求從 `playerTimeMs` 0 開始。廣告播完後，正片用原本的 config 從片中位置接著播，不重取 `player`。
+2. 做法：
+   - verdict 帶廣告。回應裡的項目都算這個時段的廣告。
+   - 播放中新增廣告的串流，每則有自己的狀態（決定 230）。
+   - 正片停在片中位置，插入廣告的 stage，再從片中位置接著播。
+   - 這個時段之後不再送 `ad_break`。
+   - 在片中位置前 10 s 送 `ad_break`。
+3. 分 2 個任務：
+   - Y-ADS-MIDROLL（#864）：程式庫加 `yt-play`。
+   - Y-ADS-MIDROLL-BROWSE：選片畫面。Y-ADS-MIDROLL PASS 後從它的分支開工。
+   - 選片畫面在 BROWSE 合併前，照舊停在 `MIDROLL_MSG`。
+4. 開工條件：PR #869 合併後，從 origin/main 開工。不用等 #869 合併後的 qa。
+5. 任務內容：`wt/lead-build/y-ads-midroll.md`。決定 238 第 4 點的 blocked 解除。

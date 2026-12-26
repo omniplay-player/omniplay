@@ -7344,19 +7344,32 @@ impl App {
         };
         line(0.0, left, &card.title, Color32::WHITE);
         line(1.0, left, &card.channel, th::CARD_TEXT);
-        // The place in the video; an ad has its own on the control bar.
-        if let Mode::Playing(play) = &self.mode
-            && play.ads.as_ref().is_none_or(|a| a.cur.is_none())
-            && let Some(pos) = play.player.view.position()
-            && let Some(len) = play.player.view.duration().filter(|d| *d > 0.0).or((card.length_secs > 0).then_some(card.length_secs as f64))
-        {
-            let text = format!("{} / {}", crate::player_bar::fmt_time(pos.min(len)), crate::player_bar::fmt_time(len));
+        if let Some((text, share)) = self.overlay_place(card) {
             let w = p.layout_no_wrap(text.clone(), FontId::proportional(th::FONT_CARD_LINE), th::CARD_TEXT).size().x;
             let mid = line(2.0, right - w - 1.0, &text, th::CARD_TEXT);
             let track = Rect::from_min_max(Pos2::new(left, mid - th::PROGRESS_H / 2.0), Pos2::new(right - w - th::CARD_TEXT_GAP, mid + th::PROGRESS_H / 2.0));
-            home::draw_progress(p, track, (pos / len) as f32);
+            home::draw_progress(p, track, share);
         }
         hit
+    }
+
+    /// The place in the video of `card`, `1:03／10:29`, and its share of the bar. Before the video
+    /// plays: how far it was watched, `已看 1:03／10:29` (REQ-YT-162). None: an ad plays (it has its
+    /// own on the control bar), or the length is not known.
+    fn overlay_place(&self, card: &crate::browse_youtube::YtCard) -> Option<(String, f32)> {
+        let time = crate::player_bar::fmt_time;
+        if let Mode::Playing(p) = &self.mode {
+            if p.ads.as_ref().is_some_and(|a| a.cur.is_some()) {
+                return None;
+            }
+            if let Some(pos) = p.player.view.position() {
+                let len = p.player.view.duration().filter(|d| *d > 0.0).or((card.length_secs > 0).then_some(card.length_secs as f64))?;
+                return Some((format!("{}／{}", time(pos.min(len)), time(len)), (pos / len) as f32));
+            }
+        }
+        let (pos, len, share) = self.model.nav.yt.as_ref()?.playing_watched()?;
+        let seen = if pos >= 1.0 { "已看 " } else { "" };
+        Some((format!("{seen}{}／{}", time(pos), time(len)), share))
     }
 
     /// 展開: the page is the watch page of the video that plays; the play goes on (REQ-YT-152 (c)).
@@ -7811,6 +7824,10 @@ impl App {
             ads.run = Some(b.run);
             ads.rest = b.stages;
             ads.resume_s = Some(b.resume_s);
+            // An ad does not tell the length of the video: note it now, in case the user leaves there.
+            if let Some(y) = &self.model.nav.yt {
+                y.record_stop(&req.id.id, b.resume_s, player.view.duration());
+            }
             let c = player.carry(&audio_langs);
             ads.kept = Some(Kept { tracks: crate::player_next::NextTracks { audio: c.audio.map_or_else(|| "-".into(), |a| a.lang), audio_match: true, subs: c.subs }, quality: player.quality_pick, speed: player.view.speed() });
         }
@@ -7859,6 +7876,13 @@ impl App {
         self.loading_show("play", now);
         let Playing { mut player, engine, req, report, license, audio_langs, ads } = *p;
         let start_s = reopen_start_s(player.reopen_at());
+        // The user can leave before it plays again (REQ-YT-163).
+        if req.id.service == ServiceId::YouTube
+            && ads.as_ref().is_none_or(|a| a.cur.is_none())
+            && let (Some(at), Some(y)) = (player.reopen_at(), self.model.nav.yt.as_mut())
+        {
+            y.stopped(&req.id.id, at, player.view.duration());
+        }
         let carry = player.carry(&audio_langs);
         self.restore = player.take_fs_restore();
         drop(player);
@@ -7925,8 +7949,8 @@ impl App {
         self.unattended = 0;
         self.say(now, format!("play cancel id={} via={via}", req.log_id()));
         // Left between 2 stages after a mid-roll break: the place where the video goes on.
-        if let Some(at) = self.flow.yt_resume.take().filter(|_| via != REPLACE) {
-            self.yt_set_position(&req, Some(&playreport::Snapshot { position_s: Some(at), ..Default::default() }));
+        if let Some(at) = self.flow.yt_resume.take() {
+            self.yt_stopped(&req, Some(at), None, via);
         }
         self.loading_hide("cancel", now);
         if req.trailer {
@@ -8077,6 +8101,8 @@ impl App {
             Some(a) => a.stopped(report.last()),
             None => report.last(),
         };
+        // The length of the video; the player of an ad has the one of the ad.
+        let length = player.view.duration().filter(|_| !in_ad);
         self.restore = player.take_fs_restore();
         // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
         // subtitle choice of this one (REQ-PLAY-063).
@@ -8112,10 +8138,8 @@ impl App {
         if let Some(svc) = self.services.get(&req.id.service) {
             svc.source.after_play(&req.id.id);
         }
-        // Another video, or another place of this one, was asked for: the page has its position.
-        if !failed && via != REPLACE {
-            self.yt_set_position(&req, stopped.as_ref());
-        }
+        // Also when the play failed: the user was there.
+        self.yt_stopped(&req, stopped.as_ref().and_then(|s| s.position_s), length, via);
         if req.title != req.id
             && let Some(svc) = self.services.get(&req.title.service)
         {
@@ -9539,20 +9563,24 @@ impl App {
     /// `picked`: the user asked for it on the page, the overlay goes there.
     fn yt_take_play(&mut self, mut now: Instant, picked: bool) {
         self.yt_jump(now);
-        let Some((id, start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
+        let Some((id, mut start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
         let key = TitleKey::new(ServiceId::YouTube, id);
-        self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
         // A new play: the ads of the one before it are over.
         self.flow.yt_ad = None;
-        self.say(now, format!("youtube play start_s={start}"));
         let from = self.model.nav.yt.as_mut().and_then(|y| y.take_from(&self.ctx)).filter(|_| picked);
         if self.overlay() {
             // The old play is over before the new one starts; the overlay stays (REQ-YT-153).
+            let same = matches!(&self.mode, Mode::Playing(p) if p.req.id == key);
             self.overlay_close(REPLACE, now);
+            if same && let Some(s) = self.model.nav.yt.as_ref().and_then(|y| y.start_again()) {
+                start = s;
+            }
             overlay_log("replace service=youtube".into());
             // The engine finish took a while.
             now = Instant::now();
         }
+        self.flow.yt_start = (start > 0).then(|| (key.clone(), start));
+        self.say(now, format!("youtube play start_s={start}"));
         self.overlay_move(from, now);
         self.start_play(PlayReq { id: key.clone(), title: key, trailer: false }, now);
     }
@@ -9620,16 +9648,19 @@ impl App {
         }
     }
 
-    /// A YouTube play ended: the watch page below gets the last position, and its current chapter
-    /// follows (REQ-YT-066). The position is the one the player reported (`PlayReport::last`).
-    fn yt_set_position(&mut self, req: &PlayReq, stopped: Option<&playreport::Snapshot>) {
+    /// A YouTube play ended at `pos` (the one the player reported, `PlayReport::last`): kept for this
+    /// run (REQ-YT-163), and the watch page below follows (REQ-YT-066). `REPLACE`: another video,
+    /// or another place of this one, was asked for: the page has its position.
+    fn yt_stopped(&mut self, req: &PlayReq, pos: Option<f64>, length: Option<f64>, via: &str) {
         if req.id.service != ServiceId::YouTube {
             return;
         }
-        let Some(p) = stopped.and_then(|s| s.position_s) else { return };
-        if let Some(y) = self.model.nav.yt.as_mut() {
-            y.set_position(p);
+        let (Some(pos), Some(y)) = (pos, self.model.nav.yt.as_mut()) else { return };
+        if via == REPLACE {
+            return y.record_stop(&req.id.id, pos, length);
         }
+        y.stopped(&req.id.id, pos, length);
+        y.reload_nudge();
     }
 
     /// The log lines of the YouTube pages.
@@ -16373,7 +16404,7 @@ mod tests {
         fn play(pre: bool) -> Play {
             let (mut app, _) = app_in_an_ad(Some(Default::default()));
             app.end_play("Esc");
-            app.model.nav.yt.as_mut().unwrap().set_position(7.0);
+            app.model.nav.yt.as_mut().unwrap().stopped("vid-090", 7.0, None);
             let pings: Arc<Pings> = Arc::default();
             let run = ad_run_of(2, pings.clone());
             let media: VecDeque<ui::tests::FakeMedia> = (0..3).map(|_| Default::default()).collect();
@@ -17632,6 +17663,229 @@ mod tests {
             assert!(t.yt().logs.iter().any(|l| l == "youtube play request start=33"), "{:?}", t.yt().logs);
         }
 
+        fn served(resume_secs: Option<u64>, progress_pct: Option<u8>, length_secs: u64) -> crate::youtube_resume::Served {
+            crate::youtube_resume::Served { resume_secs, progress_pct, length_secs }
+        }
+
+        /// Card `i` plays from 0 and is at `pos` of its `length` seconds.
+        fn play_to(t: &mut Win, i: usize, pos: f64, length: f64) {
+            t.play(i);
+            to(t, pos, length);
+        }
+
+        fn to(t: &mut Win, pos: f64, length: f64) {
+            playing(&mut t.app).player.view = Box::new(Long(Default::default(), length, pos));
+            t.frame();
+        }
+
+        /// The second that a press on card `i` starts at. The play itself does not start.
+        fn start_of(t: &mut Win, i: usize) -> u32 {
+            let opener = t.app.flow.yt_opener.take();
+            t.yt().activate(i);
+            t.app.start_test_play();
+            t.app.flow.yt_opener = opener;
+            t.app.flow.yt_start.take().map_or(0, |(_, s)| s)
+        }
+
+        fn share(t: &mut Win, i: usize) -> f32 {
+            t.yt().share(i).expect("a bar")
+        }
+
+        /// REQ-YT-160 (1) to (5): the place of the service.
+        #[test]
+        fn a_card_starts_at_the_place_of_the_service() {
+            for (s, want) in [(served(Some(430), None, 797), 430), (served(Some(63), Some(50), 629), 63), (served(None, Some(10), 630), 63), (served(None, None, 797), 0), (served(Some(794), None, 797), 0)] {
+                let mut t = Win::new();
+                t.yt().serve(0, s);
+                assert_eq!(start_of(&mut t, 0), want, "{s:?}");
+            }
+        }
+
+        /// REQ-YT-163 (1), (2), (3b), (4), REQ-YT-164: a video that was closed goes on from there; the
+        /// fields of its card do not count any more. A new run knows nothing of it.
+        #[test]
+        fn a_closed_video_goes_on_from_memory() {
+            for s in [served(None, None, 600), served(Some(30), Some(5), 600), served(None, None, 0)] {
+                let mut t = Win::new();
+                t.yt().serve(0, s);
+                play_to(&mut t, 0, 120.0, 600.0);
+                t.key(Key::Q);
+                assert!((share(&mut t, 0) - 0.2).abs() < 0.002, "{s:?}");
+                assert_eq!(start_of(&mut t, 0), 120, "{s:?}");
+            }
+            let mut t = Win::new();
+            t.yt().serve(0, served(Some(30), Some(10), 300));
+            play_to(&mut t, 0, 297.0, 300.0);
+            t.key(Key::Q);
+            assert_eq!((share(&mut t, 0), start_of(&mut t, 0)), (1.0, 0));
+            let mut t = Win::new();
+            t.yt().serve(0, served(None, None, 600));
+            assert_eq!((t.yt().share(0), start_of(&mut t, 0)), (None, 0), "a new run");
+        }
+
+        /// REQ-YT-163 (3): the play button of a watch page that opens after the video was closed. No answer
+        /// has a place of the service.
+        #[test]
+        fn the_play_button_of_a_page_goes_on_from_memory() {
+            let mut t = Win::new();
+            t.yt().serve(0, served(None, None, 600));
+            play_to(&mut t, 0, 120.0, 600.0);
+            t.key(Key::Q);
+            assert!(t.yt().watch.is_none());
+            t.page(0);
+            t.app.flow.yt_opener = None;
+            yt_press(&mut t.app, Item::Player);
+            assert_eq!(t.app.flow.yt_start.take().map(|p| p.1), Some(120));
+        }
+
+        /// Set for the child process of `a_play_writes_no_file`: the directory of all its state.
+        const NO_FILE_CHILD: &str = "OMNIPLAY_TEST_NO_FILE_CHILD";
+
+        /// The files under `dir` with their contents.
+        fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            let mut all = std::collections::BTreeMap::new();
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() { all.extend(files_under(&p)) } else { all.insert(p.clone(), std::fs::read(&p).unwrap()); }
+            }
+            all
+        }
+
+        /// Runs only in the child process of `a_play_writes_no_file`: a video plays to 60 s, is closed,
+        /// and starts at 60 s again. No cookie file: not logged in.
+        #[test]
+        fn no_file_child() {
+            let Some(root) = std::env::var_os(NO_FILE_CHILD).map(std::path::PathBuf::from) else { return };
+            for p in [crate::settings::file(), crate::play_history::path(), crate::youtube_login::youtube_dir()] {
+                assert!(p.starts_with(&root), "not the temporary directory");
+            }
+            assert!(!crate::youtube_login::logged_in(&crate::youtube_login::youtube_dir()));
+            let mut t = Win::new();
+            t.yt().serve(0, served(None, None, 600));
+            let before = files_under(&root);
+            play_to(&mut t, 0, 60.0, 600.0);
+            let id = t.id();
+            t.key(Key::Q);
+            assert!(!t.open());
+            assert_eq!(start_of(&mut t, 0), 60);
+            eframe::App::on_exit(&mut t.app);
+            // A write on a thread of its own (as `play_history::record_async`) has the time to end.
+            std::thread::sleep(Duration::from_millis(300));
+            let after = files_under(&root);
+            assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+            for (p, body) in &after {
+                assert!(!p.to_string_lossy().contains(&id) && !body.windows(id.len()).any(|w| w == id.as_bytes()), "{p:?}");
+            }
+            println!("no_file_child done");
+        }
+
+        /// REQ-YT-160 (7), REQ-YT-163 (5), REQ-YT-164: a play that is not logged in goes on from memory and
+        /// leaves no file. In a process of its own, with all state directories in a temporary one.
+        #[test]
+        fn a_play_writes_no_file() {
+            let root = std::env::temp_dir().join(format!("omniplay-no-file-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "browse::tests::overlay::no_file_child", "--nocapture", "--test-threads=1"]).env(NO_FILE_CHILD, &root);
+            for (k, dir) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("APPDATA", "config"), ("LOCALAPPDATA", "data")] {
+                let dir = root.join(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                c.env(k, dir);
+            }
+            let out = c.output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("no_file_child done"), "the child test did not run: {text}");
+        }
+
+        /// REQ-YT-163 (3c): another card replaces the play; then the first one again. A press on the
+        /// card of the video that plays goes on where it is.
+        #[test]
+        fn a_replaced_video_goes_on_from_memory() {
+            let mut t = Win::new();
+            t.yt().serve(0, served(Some(5), None, 600));
+            play_to(&mut t, 0, 40.0, 600.0);
+            play_to(&mut t, 1, 10.0, 600.0);
+            assert!((share(&mut t, 0) - 40.0 / 600.0).abs() < 0.002);
+            assert_eq!(start_of(&mut t, 0), 40);
+            let mut t = Win::new();
+            play_to(&mut t, 0, 40.0, 600.0);
+            assert_eq!(start_of(&mut t, 0), 40, "the same card");
+        }
+
+        /// A timestamp of a page whose video failed starts there, not at the stop position.
+        #[test]
+        fn a_timestamp_wins_over_the_memory() {
+            let mut t = Win::new();
+            t.play_page(0);
+            to(&mut t, 40.0, 600.0);
+            t.key(Key::Q);
+            t.yt().watch.as_mut().unwrap().meta.description = crate::youtube_catalog::text_parts("甲 02:24");
+            let at = time_item(&mut t, 144);
+            t.yt().watch.as_mut().unwrap().activate(at);
+            t.app.flow.yt_opener = None;
+            t.app.start_test_play();
+            assert_eq!(t.app.flow.yt_start.take().map(|p| p.1), Some(144));
+        }
+
+        /// REQ-YT-163 (3d): a video of a playlist that ended has a full bar while the next one plays.
+        #[test]
+        fn an_ended_video_of_a_playlist_has_a_full_bar() {
+            let mut t = Win::new();
+            t.yt().show(Sec::Playlist("PLfake4".into()));
+            t.yt().poll();
+            t.play(0);
+            playing(&mut t.app).player.view.seek(99.0);
+            t.until_over();
+            assert_eq!((share(&mut t, 0), t.yt().share(1)), (1.0, None));
+        }
+
+        /// REQ-YT-163: the window closes while it plays: the fourth way that a play stops.
+        #[test]
+        fn the_window_closes_and_the_place_is_kept() {
+            let mut t = Win::new();
+            play_to(&mut t, 0, 120.0, 600.0);
+            eframe::App::on_exit(&mut t.app);
+            assert!((share(&mut t, 0) - 0.2).abs() < 0.002);
+        }
+
+        /// The user leaves in an ad: before the video nothing is kept (the place of the service
+        /// counts), at a break the place and the length of the video, not of the ad.
+        #[test]
+        fn an_ad_is_no_place_of_the_video() {
+            for resume_s in [None, Some(40.0)] {
+                let mut t = Win::new();
+                t.yt().serve(0, served(Some(30), None, 600));
+                t.play(0);
+                let mut ads = ad_state(None, Some((1, 1)), VecDeque::new());
+                ads.resume_s = resume_s;
+                playing(&mut t.app).ads = Some(ads);
+                to(&mut t, 5.0, 10.0);
+                t.app.overlay_close("x", Instant::now());
+                t.frame();
+                assert_eq!(start_of(&mut t, 0), if resume_s.is_some() { 40 } else { 30 });
+                assert_eq!(t.yt().share(0), resume_s.map(|s| (s / 600.0) as f32));
+            }
+        }
+
+        /// REQ-YT-162: the line of the overlay before the video plays, then the place in the video.
+        #[test]
+        fn the_overlay_shows_how_far_it_was_watched() {
+            for (s, want, share) in [(served(Some(63), Some(10), 629), "已看 1:03／10:29", 0.1), (served(None, None, 629), "0:00／10:29", 0.0)] {
+                let mut t = Win::new();
+                t.yt().serve(0, s);
+                t.yt().activate(0);
+                t.frames(2);
+                assert!(t.open() && !t.plays());
+                let place = |t: &Win| t.app.overlay_place(t.app.model.nav.yt.as_ref().unwrap().playing_card().unwrap()).unwrap();
+                assert_eq!(place(&t), (want.to_string(), share));
+                t.started(Default::default());
+                to(&mut t, 75.0, 629.0);
+                assert_eq!(place(&t).0, "1:15／10:29");
+            }
+        }
+
         /// A `FakeMedia` with a length of its own (that one is 100 s long).
         struct Long(ui::tests::FakeMedia, f64, f64);
 
@@ -17877,23 +18131,21 @@ mod tests {
         assert_eq!(app.model.notice.clone().unwrap().0, NOT_WIRED);
     }
 
-    /// The play ended: the watch page gets the last position and marks its chapter; a failed or
+    /// The play ended: the watch page gets the last position and marks its chapter; a
     /// position-less end and a play of another service change nothing.
     #[test]
     fn youtube_end_of_play_sets_the_position_and_the_chapter() {
         let mut app = yt_app();
         let cur = |app: &App| app.model.nav.yt.as_ref().and_then(|y| y.watch.as_ref()).and_then(|w| w.current_chapter());
         let req = PlayReq { id: TitleKey::new(ServiceId::YouTube, "vid-001"), title: TitleKey::new(ServiceId::YouTube, "vid-001"), trailer: false };
-        let at = |p: Option<f64>| playreport::Snapshot { position_s: p, ..Default::default() };
         assert_eq!(cur(&app), Some(0));
-        app.yt_set_position(&req, Some(&at(Some(200.0))));
+        app.yt_stopped(&req, Some(200.0), None, "Esc");
         assert_eq!(cur(&app), Some(1));
-        app.yt_set_position(&req, Some(&at(None)));
-        app.yt_set_position(&req, None);
+        app.yt_stopped(&req, None, None, "Esc");
         assert_eq!(cur(&app), Some(1));
-        app.yt_set_position(&play_req("1", "1"), Some(&at(Some(1300.0))));
+        app.yt_stopped(&play_req("1", "1"), Some(1300.0), None, "Esc");
         assert_eq!(cur(&app), Some(1));
-        app.yt_set_position(&req, Some(&at(Some(1300.0))));
+        app.yt_stopped(&req, Some(1300.0), None, "Esc");
         assert_eq!(cur(&app), Some(3));
     }
 

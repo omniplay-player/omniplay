@@ -467,6 +467,22 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-YT-173 | 「影片」分頁的卡片格（使用者要求，lead 決定 253，`wt/lead-build/y-channel.md`，qa `docs/qa/Y-CHANNEL-OBS.md`）。回應是 `richGridRenderer`，每張卡片是 `richItemRenderer.content.lockupViewModel`，和首頁同一種，沿用現在的解析，照服務給的順序排列。每頁 30 部（觀察）。(a) 卡片：縮圖、縮圖上的片長（`thumbnailBadgeViewModel.text`）、片名、觀看次數與上架時間（`metadataParts[].text.content`，照原樣顯示）。頻道頁的卡片沒有頻道名稱，不畫。(b) 進度條照 REQ-YT-161。(c) 按下卡片：照 REQ-YT-150 在展開卡播放，開始位置照 REQ-YT-160。(d) 下一頁：捲到最下面時，用最後 1 個 `continuationItemRenderer` 的 token 送 `browse`，內文只有 `context` 與 `continuation`。回應的 `appendContinuationItemsAction` 接在後面。沒有 token 時不送。(e) 不做：「稍後觀看」「加入佇列」按鈕、卡片的「更多動作」選單。這些會改帳號（決定 199 第 4 點）。 | `cargo test` 用假的回應：(1) 30 張卡片的順序、片名、片長、觀看次數與時間和假回應相同，沒有頻道名稱。(2) 捲到最下面：送出 1 個 `browse`，內文只有 `context` 與 `continuation`，沒有 `browseId` 與 `params`。回應的 30 張接在後面，共 60 張。(3) 沒有 token：不送。(4) 按下第 1 張：開始播放這部影片，log 有 `player overlay open`。(5) 卡片沒有「稍後觀看」與選單按鈕。 | Y-CHANNEL |
 | REQ-YT-174 | 頻道頁的返回（使用者要求，lead 決定 253，`wt/lead-build/y-channel.md`，qa `docs/qa/Y-CHANNEL-OBS.md`）。`Backspace`、`Esc` 或返回鍵回到開頻道頁之前的頁，捲動位置與焦點和離開前相同（和觀看頁相同）。展開卡開著時，按鍵先給展開卡（REQ-YT-152 (a)）。 | `cargo test`：(1) 首頁捲到第 3 列，按卡片的頻道名稱開頻道頁，按 `Backspace`：回到首頁，捲動位置與焦點和之前相同。`Esc` 與返回鍵各做 1 次，結果相同。(2) 從觀看頁進頻道頁再返回：回到同 1 部影片的觀看頁。 | Y-CHANNEL |
 
+### 12.17 首頁的左圖右文版面（Y-HOME-STYLE）
+
+來源是使用者在示意稿 Y-HOME-STYLE-MOCK 選的第 3 版「左圖右文」（2026-12-27 00:32 送出，確認紀錄 `docs/design/confirmations/Y-HOME-STYLE-MOCK-20261227-003217.json`，PR #1022）。混用的項目都沒有選。
+
+- 範圍：YouTube 的首頁。其他頁（訂閱、播放清單、搜尋、頻道頁）不變。
+- 尺寸以 1920×1080 的示意稿為準，用邏輯像素。其他視窗大小的比例由 design 寫在設計文件。
+- 頭像：使用者選「回應有頭像欄位時畫頭像」。首頁回應的頭像欄位要等 qa 的 Y-HOME-AVATAR-OBS 確認，確認後另補 1 條 REQ（REQ-YT-183）。頭像只用回應裡的欄位，不另外送請求（REQ-YT-105）。
+- 進度條照 REQ-YT-161，展開卡照 REQ-YT-150～154，從左邊的縮圖放大。
+- 顏色用 `theme.rs`，不用服務的商標、標誌、品牌配色與專用字型。
+
+| REQ-ID | 需求 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-180 | 首頁的卡片改成左圖右文（使用者選定，`docs/design/Y-HOME-STYLE-MOCK.html` 第 3 版，PR #1022，lead `wt/lead-build/lead-home-style-v3.md`）。取代 REQ-YT-062 的卡片格版面，卡片的欄位與順序不變。(a) 影片排 2 欄。每張卡左邊是縮圖，右邊是文字。縮圖寬 340，16:9。欄距 48，列距 36。(b) 標題 20 px、粗體、行高 30，最多 3 行，超過的部分用「…」結尾。(c) 頻道名稱與觀看次數、上傳時間 16 px、行高 26。(d) 進度條照 REQ-YT-161 畫在縮圖的下緣。(e) 按下卡片照 REQ-YT-150 在展開卡播放，展開卡從這張卡的縮圖放大。 | `cargo test` 用 1920×1080 的假首頁：(1) 卡片排成 2 欄，同 1 列的 2 張卡片上緣相同。(2) 縮圖寬 340，高 191，誤差 2 px 以內。欄距 48，列距 36，誤差 2 px 以內。(3) 4 行長的標題只畫 3 行，第 3 行以「…」結尾。(4) 按下第 2 欄的卡片：展開卡的起點是這張卡的縮圖矩形。qa 用 `browse --fake` 與 `tools/headless.sh` 截圖，對照示意稿第 3 版：版面相同。 | Y-HOME-STYLE [不確定：任務 ID 由 pm 定] |
+| REQ-YT-181 | 篩選標籤移到左邊導覽的下面（使用者選定，`docs/design/Y-HOME-STYLE-MOCK.html` 第 3 版，PR #1022，lead `wt/lead-build/lead-home-style-v3.md`）。取代 REQ-YT-131 的位置與 REQ-YT-132 的鍵盤操作，標籤的資料與請求照 REQ-YT-130 不變。(a) 左邊導覽寬 260。導覽項目（REQ-YT-061）下面是標籤，直排，每項高 44。卡片格上方不再有標籤列。(b) 標籤多時，標籤區自己直向捲動，用 `browse_scroll.rs` 的直向捲動，參數照 REQ-UX-068、069、099。導覽項目不跟著捲動。(c) 直排不需要往前、往後的按鈕（REQ-YT-131 的 `previousButton`、`nextButton`）。(d) 按下 1 個標籤、選中的標示、失敗時的狀態、記住選擇，照 REQ-YT-131、132 的規則。(e) 鍵盤：在左邊導覽與標籤之間用上下鍵移動，`Enter` 選這個標籤。在標籤按右鍵，焦點移到卡片格第 1 列的第 1 張。在卡片格左欄的卡片按左鍵，焦點移到選中的標籤 [sa 預設，待 lead 確認]。焦點進入畫面時，標籤區照 REQ-UX-068 (c) 捲動。 | `cargo test` 用 1920×1080 的假首頁，標籤 21 個：(1) 標籤在導覽項目下面，直排，每項高 44，誤差 2 px 以內。卡片格的上緣沒有標籤列。(2) 在標籤區捲動滾輪：標籤區捲動，導覽項目與卡片格不動。(3) 按下第 3 個標籤：送出的請求照 REQ-YT-130，卡片換成它的。(4) 焦點在第 1 張卡片按左鍵：焦點在選中的標籤。下鍵 2 次再按 `Enter`：選中下面第 2 個。右鍵：焦點在第 1 張卡片。(5) REQ-YT-132 的 (2)、(3) 照常通過。 | Y-HOME-STYLE [不確定：任務 ID 由 pm 定] |
+| REQ-YT-182 | 捲動停在列與列之間（使用者選定，`docs/design/Y-HOME-STYLE-MOCK.html` 第 3 版，PR #1022，lead `wt/lead-build/lead-home-style-v3.md`）（qa `docs/qa/Y-HOME-LOOK-QA.md` 第 3 節）。卡片格上方沒有標籤列以後，捲動停下時，卡片格的上緣落在 2 列之間的空白：不切到半張縮圖或半行字。(a) 滾輪、觸控板的慣性（REQ-UX-099）與鍵盤的捲動停下後，照 REQ-UX-068 (c) 的動畫移到最近的列間位置，時間 200 ms 以內 [sa 預設，待 lead 確認]。(b) 捲到最下面時，最後 1 列的下緣對齊卡片格的下緣，這時上緣可以不在列間。(c) 使用者還在拖曳或手指還在觸控板上時，不移動。 | `cargo test` 用 1920×1080 的假首頁：(1) 滾輪捲 1 格、2 格、5 格：每次停下後 200 ms 內，卡片格的上緣在 2 列之間的 36 px 空白裡，沒有卡片被上緣切到。(2) 甩動後停下：結果相同。(3) 按下鍵讓焦點移到第 4 列：結果相同。(4) 捲到最下面：最後 1 列完整顯示。(5) 拖曳中：位置跟著拖曳，不跳到列間。 | Y-HOME-STYLE [不確定：任務 ID 由 pm 定] |
+
 ## 13. 整合介面（合併／拆開模式）
 
 來源是 lead 決定 188（使用者勾選示意稿 UX-MOCKUP-MERGED，勾選紀錄 `UX-MOCKUP-MERGED-20261224-134837.json`）。示意稿與資料來源見 `docs/design/UX-MOCKUP-MERGED.md`（PR #609）。排序資料的查證見 `docs/triage/UX-MERGED-DATA.md`。
@@ -594,3 +610,4 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | YouTube 播放改成展開卡 | 展開卡從點的卡片放大，上方直接播放，下方是按鈕列與資訊列。不變暗、不是模態，滑鼠可以操作選片畫面，按鍵給播放器。可以最大化（填滿內容區）與全螢幕。滑鼠移開不關閉（REQ-YT-150～153） | 使用者再更正，lead 決定 251 補充 1（`wt/lead-build/y-overlay-card.md`），非模態是 sa 決定 |
 | YouTube 播放位置 | 已登入用服務記的位置，不另存。開始位置依序用卡片的 `startTimeSeconds`、百分比 × 長度、0。所有卡片有進度欄位就畫進度條，展開卡顯示已看時間。播完的位置在這次執行中先用。未登入照網頁版不續播（REQ-YT-160～164） | 使用者要求，lead 決定 252（`wt/lead-build/yt-resume.md`），qa 觀察 `docs/qa/YT-RESUME-OBS.md` |
 | YouTube 頻道頁 | 從卡片、展開卡、觀看頁的頻道名稱進入。上方是名稱、頭像、訂閱數、影片數。第 1 版只有影片與播放清單 2 個分頁，`params` 用回應的值。訂閱只顯示「已訂閱」標示（REQ-YT-170～174） | 使用者要求，lead 決定 253（`wt/lead-build/y-channel.md`），qa 觀察 `docs/qa/Y-CHANNEL-OBS.md` |
+| YouTube 首頁左圖右文 | 使用者選示意稿第 3 版：2 欄，左邊縮圖寬 340，右邊文字。標題 20 px 粗體最多 3 行。篩選標籤移到左邊導覽下面直排。捲動停在列與列之間。頭像等 qa 觀察後另補（REQ-YT-180～182） | 使用者選定（PR #1022），lead（`wt/lead-build/lead-home-style-v3.md`） |

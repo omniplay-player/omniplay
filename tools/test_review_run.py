@@ -97,7 +97,8 @@ class ReviewRun(unittest.TestCase):
         self.tree, self.home, self.fake = self.d / "main", self.d / "home", self.d / "fake"
         for p in (self.tree / "tools/hooks", self.home, self.fake / "bin"):
             p.mkdir(parents=True)
-        shutil.copy(TOOLS / "review_run.py", self.tree / "tools")
+        for f in ("review_run.py", "claude_run.py"):
+            shutil.copy(TOOLS / f, self.tree / "tools")
         for f in ("notify_roles.py", "roles.json", "review_guard.py"):
             shutil.copy(TOOLS / "hooks" / f, self.tree / "tools/hooks")
         subprocess.run(["git", "init", "-q", str(self.tree)], check=True)
@@ -385,7 +386,7 @@ class ReviewRun(unittest.TestCase):
             self.assertIsNone(row[k], k)
 
     def test_two_processes_add_whole_lines(self):
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); import review_run as r\n"
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import claude_run as r\n"
                 "for i in range(100): r.add_usage({'who': sys.argv[2], 'i': i, 'pad': 'x' * 9000})")
         ps = [subprocess.Popen([sys.executable, "-I", "-c", code, str(self.tree / "tools"), w], env=self.env) for w in "ab"]
         self.assertEqual([p.wait(30) for p in ps], [0, 0])

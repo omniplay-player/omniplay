@@ -6999,6 +6999,11 @@ impl App {
             ctx.set_global_style(s.clone());
         }
         // eframe does not call the ui when the window could not be made, and egui panics on that.
+        // - Read in egui 0.38: the panic is the `out.expect(...)` of `show_viewport_immediate`. No lock
+        //   is held there (only a shared borrow of the renderer, which the unwind gives back).
+        // - `Cargo.toml` must not set `panic = "abort"`: the panic could not be caught and the
+        //   program would end.
+        // - On an egui update, read this code and the test `no_player_window_ends_the_play_once` again.
         let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.show_viewport_immediate(player_id(), window, |ui, _| self.popup_ui(ui, frame, now))));
         ctx.set_global_style(browse);
         if let Err(e) = shown {

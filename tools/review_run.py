@@ -10,7 +10,8 @@ session id to handoff/closed-agents.md (name review-pr<PR>) and prompts platform
   PASS, FAIL    claude ended well and a new verdict (`tools/issue.py review`) is on the PR
   NO_VERDICT    claude ended well, no new verdict
   ERROR         exit code not 0 (124 = timeout), is_error, no JSON, or the PR could not be read; also when claude
-                was not started: `claude-api status` shows less than $2 left, or no amount (decision 263)
+                was not started (decision 263): `claude-api status` shows less than $2 left, it fails (exit code
+                not 0, or no readable amount), or it does not end in 30 s
 --resume continues the last session of this PR in closed-agents.md (review after a fix).
 Exit codes of start: 0 started, 1 other error, 2 all slots used, 3 this PR is being reviewed.
 
@@ -25,7 +26,8 @@ the cost to its ledger, which `status` reads. This file never reads the key. Whe
 example, no key) the result is ERROR.
 Each claude run also adds 1 line to the API usage ledger shared by the projects, $API_USAGE_FILE (default
 ~/Projects/netflix-linux-poc/api-usage/usage.jsonl; format: FORMAT.md in that directory).
-Tests: $REVIEW_RUN_CLAUDE replaces claude-api (also its `status`), $REVIEW_RUN_TIMEOUT the 2700 s.
+Tests: $REVIEW_RUN_CLAUDE replaces claude-api (also its `status`), $REVIEW_RUN_TIMEOUT the 2700 s,
+$REVIEW_RUN_STATUS_TIMEOUT the 30 s.
 """
 import argparse
 import contextlib
@@ -68,7 +70,8 @@ ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "
            "Bash(python3 tools/rereview.py:*)", "Bash(python3 tools/issue.py review:*)")
 DISALLOWED = ("Edit", "Write", "NotebookEdit", "AskUserQuestion")
 API_KEY = re.compile(r"sk-ant-[\w-]+")
-LEFT = re.compile(r"剩 \$(-?\d+\.\d\d)(?![\d.])")  # in the line of `claude-api status`
+# In the line of `claude-api status`: $2, $2.0, $1,234.56.
+LEFT = re.compile(r"剩 \$(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,])")
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* [0-9a-f]{40}")
 
 # "請執行 issue #N" at the start makes the Stop hook ask for the issue.py report (tools/hooks/stop_guard.py).
@@ -307,13 +310,14 @@ def die_with_parent():
 def budget_problem():
     """Why claude must not start, None when enough money is left. The output of `status` is never shown."""
     try:
-        r = subprocess.run([claude_api(), "status"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **UTF8)
+        r = subprocess.run([claude_api(), "status"], capture_output=True, stdin=subprocess.DEVNULL,
+                           timeout=float(os.environ.get("REVIEW_RUN_STATUS_TIMEOUT") or 30), **UTF8)
     except (OSError, subprocess.TimeoutExpired):
         return "讀不到 API 預算，沒有起審查"
     left = LEFT.findall(r.stdout)
     if r.returncode != 0 or len(left) != 1:
         return "讀不到 API 預算，沒有起審查"
-    return f"API 剩餘金額不足 ${MIN_LEFT:g}，沒有起審查" if float(left[0]) < MIN_LEFT else None
+    return f"API 剩餘金額不足 ${MIN_LEFT:g}，沒有起審查" if float(left[0].replace(",", "")) < MIN_LEFT else None
 
 
 def run_claude(job):

@@ -571,7 +571,10 @@ class RemoteLines(unittest.TestCase):
         (self.root / f"tasks/queue-{machine}.md").write_text(
             "".join(f"| {i} | T-{i} | swe | x | ready | #{i} | — |\n" for i in range(1, ready + 1)), encoding="utf-8")
 
-    def act(self, down=(), quiet=False):
+    WIN_LEAD = {"pane_id": "w1:p1", "name": "win-lead", "agent_status": "idle", "cwd": "C:\\Users\\u\\Projects\\omniplay"}
+    OTHER = {"pane_id": "w3:p2", "name": "du-lead", "agent_status": "idle", "cwd": "C:\\Users\\u\\Projects\\treesize"}
+
+    def act(self, down=(), quiet=False, rows=(WIN_LEAD,), btime=None, now=NOW):
         """(remote prompts {machine: (pane, text)}, machines herdr was called for, stderr, local prompts).
         quiet: main and the open PRs have had no change for a long time."""
         prompts, machines, local = {}, set(), []
@@ -583,10 +586,11 @@ class RemoteLines(unittest.TestCase):
                 if m in down:
                     raise RuntimeError("herdr exit 1")
                 if "prompt" in cmd:
+                    self.assertNotIn(m, prompts)  # one prompt per machine in these tests
                     prompts[m] = (cmd[-2], cmd[-1])
                     return ""
                 # the same pane id on each machine; only the machine tells them apart
-                return json.dumps({"result": {"agents": [{"pane_id": "w1:p1", "name": f"{m}-win-lead", "agent_status": "idle"}]}})
+                return json.dumps({"result": {"agents": list(rows)}})
             if cmd[:3] == ["herdr", "agent", "prompt"]:
                 local.append(cmd[-1])
             if cmd[:2] == ["gh", "api"]:
@@ -598,9 +602,9 @@ class RemoteLines(unittest.TestCase):
             return ""
 
         with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "ROOT", self.root), \
-                mock.patch.object(patrol, "STATE_DIR", self.state), mock.patch.object(patrol, "read_btime", lambda: None), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            patrol.run_act(ROLES2, [ag("w1A:p8", "idle")], [], now=NOW)
+                mock.patch.object(patrol, "STATE_DIR", self.state), mock.patch.object(patrol, "read_btime", lambda: btime), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            patrol.run_act(ROLES2, [ag("w1A:p8", "idle")], [], now=now)
         return prompts, machines, err.getvalue(), local
 
     def sent_keys(self):
@@ -637,6 +641,32 @@ class RemoteLines(unittest.TestCase):
         self.assertEqual(list(prompts), ["home"])
         self.assertIn("x1 herdr:", err)
         self.assertNotIn("home herdr:", err)
+
+    def test_reboot_prompts_only_this_project(self):
+        self.queue("x1", 0)
+        (self.state / "heartbeat").write_text("x", encoding="utf-8")
+        b = int((self.state / "heartbeat").stat().st_mtime) + 100  # booted after the last heartbeat
+        no_cwd = {"pane_id": "w6:p1", "agent_status": "idle"}
+        prompts, _, err, local = self.act(rows=(self.OTHER, no_cwd, self.WIN_LEAD), btime=b, now=b + 300)
+        self.assertEqual(prompts, {"x1": ("w1:p1", patrol.BOOT_TEXT)})
+        self.assertIn(patrol.BOOT_TEXT, local)
+        self.assertNotIn("no win-lead", err)
+
+    def test_ready_without_win_lead_is_an_error(self):
+        self.queue("x1", 1)
+        for rows in ((), (self.OTHER,), (dict(self.OTHER, name="win-lead"),)):  # the last: win-lead of another project
+            prompts, _, err, _ = self.act(rows=rows)
+            self.assertEqual(prompts, {})
+            self.assertIn("x1: no win-lead", err)
+        self.assertNotIn("no win-lead", self.act(down=("x1",))[2])  # unreachable: only the herdr error
+        self.queue("x1", 0)
+        self.assertNotIn("no win-lead", self.act(rows=())[2])
+
+    def test_in_project(self):
+        for cwd in ("C:\\Users\\u\\Projects\\omniplay", "D:\\p\\Omniplay\\src", "/h/netflix-linux-poc/wt/A-swe-1"):
+            self.assertTrue(patrol.in_project({"cwd": cwd}), cwd)
+        for cwd in ("C:\\Users\\u", "C:\\p\\treesize", "/h/omniplay-site", "", None):
+            self.assertFalse(patrol.in_project({"cwd": cwd}), cwd)
 
     def test_stall_counts_x1_ready(self):
         self.queue("home", 0)

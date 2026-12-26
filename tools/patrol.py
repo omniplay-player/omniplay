@@ -186,6 +186,7 @@ BOOT_WINDOW = 30 * 60  # a reboot event is dropped when not served within this t
 BOOT_TEXT = "本機重開機，請讀交接檔接著做中斷的工作"
 LOCAL_SLOTS = CAP
 REMOTE_LINES = [("home", "tasks/queue-home.md"), ("x1", "tasks/queue-x1.md")]  # (herdr machine, queue file), decision 235
+PROJECT_DIRS = ("netflix-linux-poc", "omniplay")  # directory names of this project's clones; on x1 it is omniplay
 PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
 LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
@@ -197,6 +198,11 @@ REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 def paused(machine, d=None):
     """True when lead or coordinator made paused-<machine> (local machine: "local") in the state dir."""
     return (Path(d) if d else STATE_DIR).joinpath(f"paused-{machine or 'local'}").exists()
+
+
+def in_project(a):
+    """True when a directory in the agent's cwd is a clone of this project (remote machines run other projects too)."""
+    return any(part.lower() in PROJECT_DIRS for part in re.split(r"[\\/]", a.get("cwd") or ""))
 
 
 def heartbeat_stale(now=None, d=None):
@@ -435,11 +441,14 @@ def gather(roles, agents, swe, errors, now):
         errors.append(f"in-progress issues: {e}")
     for machine, r in f["remote"].items():
         try:
-            rows = json.loads(sh(herdr_cmd(machine, "agent", "list")))["result"]["agents"]
+            rows = [a for a in json.loads(sh(herdr_cmd(machine, "agent", "list")))["result"]["agents"] if in_project(a)]
             r["status"] = {a["pane_id"]: a["agent_status"] for a in rows}
             r["win_lead"] = next((a["pane_id"] for a in rows if "win-lead" in (a.get("name") or "")), None)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
             errors.append(f"{machine} herdr: {e}")
+        else:
+            if r["ready"] and not r["win_lead"]:
+                errors.append(f"{machine}: no win-lead")
     for a in agents:
         if a.get("workspace_id") != WS or not a.get("agent"):
             continue

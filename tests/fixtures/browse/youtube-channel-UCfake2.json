@@ -1,0 +1,15 @@
+{
+ "name": "Harbor Notes",
+ "avatar": "posters/p02.png",
+ "handle": "@harbor-notes",
+ "facts": [
+  "105位訂閱者"
+ ],
+ "tabs": [
+  {
+   "kind": "playlists",
+   "title": "播放清單",
+   "params": "channel-lists2"
+  }
+ ]
+}

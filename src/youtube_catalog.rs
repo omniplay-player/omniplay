@@ -18,6 +18,9 @@
 //!   related cards and the comment token from one `next` request. `comments` loads one page of
 //!   top level comments. `WatchInfo::meta` has the texts of the web layout (REQ-YT-066..069) from
 //!   the same `next` request; what the answer does not have stays empty. Read only. Logs carry counts, never a comment text or an author.
+//! - Channel page (Y-CHANNEL, REQ-YT-170..173): `channel` reads the header and the tabs,
+//!   `channel_videos` and `channel_playlists` one tab, with the `params` of the answer. No login
+//!   needed. Nothing here subscribes, saves or queues.
 //! - YouTube has no profiles: `profiles` and `switch_profile` give `Unsupported`.
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -41,6 +44,8 @@ pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 pub const BROWSE_PLAYLISTS: &str = "FEplaylist_aggregation";
 /// The prefix of the `browseId` of one playlist (lead; to be confirmed by qa, REQ-YT-045).
 pub const PLAYLIST_PREFIX: &str = "VL";
+/// The prefix of the id of a channel.
+const CHANNEL_PREFIX: &str = "UC";
 /// The widest thumbnail that is taken when there is one (REQ-YT-041).
 const THUMB_MAX_WIDTH: u64 = 720;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -51,6 +56,8 @@ pub struct Card {
     pub video_id: String,
     pub title: String,
     pub channel: String,
+    /// The id (`UC...`) of the channel page. None: the answer has none (REQ-YT-170).
+    pub channel_id: Option<String>,
     pub length_secs: u64,
     pub thumbnail: String,
     /// The view count text as the service shows it. Empty when the answer has none.
@@ -115,6 +122,8 @@ pub struct WatchMeta {
     /// `WatchInfo::description` in pieces.
     pub description: Vec<TextPart>,
     pub channel_avatar: Option<String>,
+    /// The id of the channel page (REQ-YT-170).
+    pub channel_id: Option<String>,
     /// `105位訂閱者`.
     pub subscribers: Option<String>,
     /// The account has subscribed to the channel.
@@ -210,12 +219,56 @@ pub struct PlaylistInfo {
     pub title: String,
     /// None: the answer has no number of videos.
     pub count: Option<u64>,
+    /// None: the answer has no picture.
+    pub thumbnail: Option<String>,
+}
+
+/// One page of playlists and the token of the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistPage {
+    pub lists: Vec<PlaylistInfo>,
+    pub next: Option<Continuation>,
+}
+
+/// The tabs of a channel that the channel page shows (REQ-YT-172).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelTabKind {
+    Videos,
+    Playlists,
+}
+
+/// One tab of a channel, from `tabs[]` of the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelTab {
+    pub kind: ChannelTabKind,
+    /// The text of the service.
+    pub title: String,
+    pub browse_id: String,
+    pub params: String,
+}
+
+/// The top of a channel page and its tabs (REQ-YT-171, 172). Texts are as the service shows them;
+/// what the answer does not have is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+    /// `@...`.
+    pub handle: Option<String>,
+    /// The subscribers and the number of videos, in the order of the answer.
+    pub facts: Vec<String>,
+    /// The account has subscribed to the channel.
+    pub subscribed: bool,
+    /// Videos and playlists only, in the order of the answer.
+    pub tabs: Vec<ChannelTab>,
 }
 
 /// Which request a continuation belongs to. The next page uses the same one (REQ-YT-046).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Browse,
+    /// `browse` of the videos of a channel: the cards have no channel name.
+    Channel,
     Search,
     Next,
 }
@@ -223,7 +276,7 @@ pub enum Kind {
 impl Kind {
     fn path(self) -> &'static str {
         match self {
-            Kind::Browse => "/youtubei/v1/browse",
+            Kind::Browse | Kind::Channel => "/youtubei/v1/browse",
             Kind::Search => "/youtubei/v1/search",
             Kind::Next => "/youtubei/v1/next",
         }
@@ -428,7 +481,7 @@ impl Catalog {
     pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
         self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
-        playlists_of(&body, &self.log)
+        playlists_of(&body, &self.log).map(|p| p.lists)
     }
 
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
@@ -436,6 +489,40 @@ impl Catalog {
         self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
         cards_page(&body, Kind::Browse, false, &self.log)
+    }
+
+    /// `playlist` of a list on a channel page: public, so it needs no login (REQ-YT-170 (d)).
+    pub fn channel_playlist(&self, id: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "browseId": format!("{PLAYLIST_PREFIX}{id}") }))?;
+        cards_page(&body, Kind::Browse, false, &self.log)
+    }
+
+    /// The top and the tabs of the channel `id` (REQ-YT-170 (b)): `browse` with the `browseId` only.
+    pub fn channel(&self, id: &str) -> Res<ChannelInfo> {
+        let body = self.send(Kind::Channel, json!({ "browseId": id }))?;
+        let info = channel_of(&parse(&body)?)?;
+        let tabs: Vec<&str> = info.tabs.iter().map(|t| t.kind.path()).collect();
+        (self.log)(&format!("[youtube] channel tabs=[{}] facts={} subscribed={}", tabs.join(","), info.facts.len(), info.subscribed));
+        Ok(info)
+    }
+
+    fn channel_tab(&self, tab: &ChannelTab) -> Res<String> {
+        self.send(Kind::Channel, json!({ "browseId": tab.browse_id, "params": tab.params }))
+    }
+
+    /// The first page of the videos tab `tab` (REQ-YT-173). `next_page` gives the next one.
+    pub fn channel_videos(&self, tab: &ChannelTab) -> Res<CardPage> {
+        cards_page(&self.channel_tab(tab)?, Kind::Channel, false, &self.log)
+    }
+
+    /// The first page of the playlists tab `tab` (REQ-YT-172).
+    pub fn channel_playlists(&self, tab: &ChannelTab) -> Res<PlaylistPage> {
+        playlists_of(&self.channel_tab(tab)?, &self.log)
+    }
+
+    /// The next page of playlists.
+    pub fn more_playlists(&self, next: &Continuation) -> Res<PlaylistPage> {
+        playlists_of(&self.send(next.kind, json!({ "continuation": next.token }))?, &self.log)
     }
 
     /// The recommended videos of a video (REQ-YT-046).
@@ -791,15 +878,49 @@ pub fn text_parts(s: &str) -> Vec<TextPart> {
     out
 }
 
-/// The thumbnail: the widest one that is at most 720 wide; the smallest when all are wider.
+/// The thumbnail of an old renderer (`best_image`).
 fn thumbnail(r: &Value) -> Option<String> {
-    let list = r.get("thumbnail")?.get("thumbnails")?.as_array()?;
+    best_image(r.pointer("/thumbnail/thumbnails")?)
+}
+
+/// Of a list of pictures: the widest one that is at most 720 wide; the smallest when all are wider.
+fn best_image(list: &Value) -> Option<String> {
+    let list = list.as_array()?;
     let mut items: Vec<(u64, &str)> = Vec::new();
     for t in list {
         items.push((t.get("width")?.as_u64()?, t.get("url")?.as_str()?));
     }
     let best = items.iter().filter(|(w, _)| *w <= THUMB_MAX_WIDTH).max_by_key(|(w, _)| *w).or_else(|| items.iter().min_by_key(|(w, _)| *w))?;
     Some(best.1.to_string())
+}
+
+/// `browseEndpoint.browseId` of the endpoint at `path`, when it is a channel.
+fn channel_at(v: &Value, path: &str) -> Option<String> {
+    let id = v.pointer(path)?.pointer("/browseEndpoint/browseId")?.as_str()?;
+    id.starts_with(CHANNEL_PREFIX).then(|| id.to_string())
+}
+
+/// The channel of a text with links (`runs`): the first one that has a channel.
+fn channel_of_runs(v: &Value) -> Option<String> {
+    v.get("runs")?.as_array()?.iter().find_map(|r| channel_at(r, "/navigationEndpoint"))
+}
+
+/// The channel of an old renderer: the link of its name, or of its picture (a video of more than
+/// one channel has a dialog on the name).
+fn card_channel(r: &Value) -> Option<String> {
+    ["ownerText", "longBylineText", "shortBylineText"]
+        .iter()
+        .find_map(|k| channel_of_runs(r.get(*k)?))
+        .or_else(|| channel_at(r, "/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/navigationEndpoint"))
+}
+
+/// The channel of a video lockup: the link of its picture, or of its name.
+fn lockup_channel(r: &Value) -> Option<String> {
+    let meta = r.pointer("/metadata/lockupMetadataViewModel")?;
+    channel_at(meta, "/image/decoratedAvatarViewModel/rendererContext/commandContext/onTap/innertubeCommand").or_else(|| {
+        let runs = meta.pointer("/metadata/contentMetadataViewModel/metadataRows/0/metadataParts/0/text/commandRuns")?;
+        runs.as_array()?.iter().find_map(|c| channel_at(c, "/onTap/innertubeCommand"))
+    })
 }
 
 #[derive(Default)]
@@ -867,7 +988,7 @@ fn card(r: &Value) -> Res<Card> {
     let resume_secs = r.pointer("/navigationEndpoint/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
     // `isWatched` without a percent gives no bar (REQ-YT-161), so it is not read.
     let progress_pct = percent(r.get("thumbnailOverlays"), &["/thumbnailOverlayResumePlaybackRenderer/percentDurationWatched"]);
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
+    Ok(Card { video_id, title, channel, channel_id: card_channel(r), length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -926,9 +1047,18 @@ fn lockup_part(r: &Value, row: usize, part: usize) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The row of a channel page card with the views and the age: the first one with 2 parts, else the
+/// last one. A video of more than one channel has the names in a row above it.
+fn channel_stats_row(r: &Value) -> usize {
+    let rows = r.pointer("/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let parts = |v: &Value| v.get("metadataParts").and_then(Value::as_array).map_or(0, Vec::len);
+    rows.iter().position(|v| parts(v) >= 2).unwrap_or(rows.len().saturating_sub(1))
+}
+
 /// A video card of a `lockupViewModel` (the web page format of the home, subscriptions and
-/// related lists). The fields are the same five as `card`.
-fn card_of_lockup(r: &Value) -> Res<Card> {
+/// related lists). The fields are the same five as `card`. `on_channel`: a card of a channel page,
+/// which has no channel name (REQ-YT-173).
+fn card_of_lockup(r: &Value, on_channel: bool) -> Res<Card> {
     let video_id = r.get("contentId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| protocol("videoId"))?;
     let title = r
         .pointer("/metadata/lockupMetadataViewModel/title/content")
@@ -936,7 +1066,11 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .ok_or_else(|| protocol("title"))?;
-    let channel = lockup_part(r, 0, 0).ok_or_else(|| protocol("channel"))?;
+    let (channel, channel_id, stats) = if on_channel {
+        (String::new(), None, channel_stats_row(r))
+    } else {
+        (lockup_part(r, 0, 0).ok_or_else(|| protocol("channel"))?, lockup_channel(r), 1)
+    };
     let length_secs = lockup_badges(r).iter().find_map(|(t, _)| clock(t)).ok_or_else(|| protocol("lengthText"))?;
     let sources = r.pointer("/contentImage/thumbnailViewModel/image/sources").and_then(Value::as_array).ok_or_else(|| protocol("thumbnail"))?;
     let mut items: Vec<(u64, &str)> = Vec::new();
@@ -945,15 +1079,15 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     }
     let best = items.iter().filter(|(w, _)| *w <= THUMB_MAX_WIDTH).max_by_key(|(w, _)| *w).or_else(|| items.iter().min_by_key(|(w, _)| *w)).ok_or_else(|| protocol("thumbnail"))?;
     let thumbnail = best.1.to_string();
-    let views = lockup_part(r, 1, 0).unwrap_or_default();
-    let published = lockup_part(r, 1, 1).unwrap_or_default();
+    let views = lockup_part(r, stats, 0).unwrap_or_default();
+    let published = lockup_part(r, stats, 1).unwrap_or_default();
     let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
     // The service puts the bar inside the bottom overlay (qa `docs/qa/YT-RESUME-OBS.md` section 3).
     let progress_pct = percent(
         r.pointer("/contentImage/thumbnailViewModel/overlays"),
         &["/thumbnailBottomOverlayViewModel/progressBar/thumbnailOverlayProgressBarViewModel/startPercent", "/thumbnailOverlayProgressBarViewModel/startPercent"],
     );
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
+    Ok(Card { video_id, title, channel, channel_id, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
@@ -1111,7 +1245,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
             Class::Live => skipped.live += 1,
             Class::Shorts => skipped.shorts += 1,
             Class::Members => skipped.members += 1,
-            Class::Video => match if name == "lockupViewModel" { card_of_lockup(r) } else { card(r) } {
+            Class::Video => match if name == "lockupViewModel" { card_of_lockup(r, kind == Kind::Channel) } else { card(r) } {
                 Ok(c) => cards.push(c),
                 Err(e) => {
                     dropped += 1;
@@ -1264,6 +1398,7 @@ fn meta_of(root: &Value, description: &str) -> WatchMeta {
         tags,
         description: text_parts(description),
         channel_avatar: thumbnail(owner),
+        channel_id: channel_at(owner, "/navigationEndpoint").or_else(|| channel_of_runs(owner.get("title")?)),
         subscribers: text_at(owner, "/subscriberCountText"),
         subscribed: secondary.pointer("/subscribeButton/subscribeButtonRenderer/subscribed").and_then(Value::as_bool).unwrap_or(false),
         comment_count: text_at(comments, "/contextualInfo"),
@@ -1387,7 +1522,8 @@ fn playlist_info(r: &Value) -> Res<PlaylistInfo> {
         .find_map(|k| r.get(*k))
         .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
         .and_then(|s| video_count(&s));
-    Ok(PlaylistInfo { id: id.to_string(), title, count })
+    let thumbnail = thumbnail(r).or_else(|| r.pointer("/thumbnails/0").and_then(|t| best_image(t.get("thumbnails")?)));
+    Ok(PlaylistInfo { id: id.to_string(), title, count, thumbnail })
 }
 
 const LOCKUP_TAP: &str = "/rendererContext/commandContext/onTap/innertubeCommand";
@@ -1429,15 +1565,17 @@ fn playlist_of_lockup(r: &Value) -> Res<PlaylistInfo> {
         .filter_map(|o| o.pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")?.as_array())
         .flatten()
         .find_map(|b| video_count(str_at(b, &["thumbnailBadgeViewModel", "text"])?));
-    Ok(PlaylistInfo { id: id.to_string(), title: title.to_string(), count })
+    let thumbnail = r.pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/image/sources").and_then(best_image);
+    Ok(PlaylistInfo { id: id.to_string(), title: title.to_string(), count, thumbnail })
 }
 
 /// The playlists of an answer. One without an id or a title is dropped and counted in the log.
 /// When there are playlists and none can be read, the first failed field is the error
 /// (REQ-YT-065).
-fn playlists_of(body: &str, log: &Log) -> Res<Vec<PlaylistInfo>> {
+fn playlists_of(body: &str, log: &Log) -> Res<PlaylistPage> {
     let root = parse(body)?;
-    log_shape(&root, grid_token(&root).is_some(), log);
+    let next = grid_token(&root).map(|token| Continuation { kind: Kind::Browse, token });
+    log_shape(&root, next.is_some(), log);
     let mut found = Vec::new();
     collect(&root, &["gridPlaylistRenderer", "playlistRenderer", "lockupViewModel"], &mut found);
     if found.is_empty() && unread_items(&root) > 0 {
@@ -1475,8 +1613,63 @@ fn playlists_of(body: &str, log: &Log) -> Res<Vec<PlaylistInfo>> {
     }
     match first_error {
         Some(e) if lists.is_empty() => Err(e),
-        _ => Ok(lists),
+        _ => Ok(PlaylistPage { lists, next }),
     }
+}
+
+impl ChannelTabKind {
+    /// The last part of the address of the tab. The shown name is in the language of the request.
+    pub fn path(self) -> &'static str {
+        match self {
+            ChannelTabKind::Videos => "videos",
+            ChannelTabKind::Playlists => "playlists",
+        }
+    }
+}
+
+/// The top and the tabs of a channel answer (paths: `docs/qa/Y-CHANNEL-OBS.md`).
+fn channel_of(root: &Value) -> Res<ChannelInfo> {
+    let tabs = root.pointer("/contents/twoColumnBrowseResultsRenderer/tabs").and_then(Value::as_array).ok_or_else(|| protocol("tabs"))?;
+    let tabs = tabs
+        .iter()
+        .filter_map(|t| {
+            let t = t.get("tabRenderer")?;
+            let url = t.pointer("/endpoint/commandMetadata/webCommandMetadata/url")?.as_str()?;
+            let last = url.split(['?', '#']).next()?.trim_end_matches('/').rsplit('/').next()?;
+            let kind = [ChannelTabKind::Videos, ChannelTabKind::Playlists].into_iter().find(|k| k.path() == last)?;
+            let of = |k: &str| str_at(t, &["endpoint", "browseEndpoint", k]).filter(|s| !s.is_empty()).map(str::to_string);
+            Some(ChannelTab { kind, title: str_at(t, &["title"])?.to_string(), browse_id: of("browseId")?, params: of("params")? })
+        })
+        .collect();
+    let head = root.pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel").unwrap_or(&Value::Null);
+    let some = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let parts = head
+        .pointer("/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.get("metadataParts")?.as_array())
+        .flatten()
+        .filter_map(|p| some(p.pointer("/text/content")));
+    let (handles, facts): (Vec<String>, Vec<String>) = parts.partition(|p| p.starts_with('@'));
+    Ok(ChannelInfo {
+        name: some(head.pointer("/title/dynamicTextViewModel/text/content")).or_else(|| some(root.pointer("/metadata/channelMetadataRenderer/title"))),
+        avatar: head.pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources").and_then(best_image),
+        handle: handles.into_iter().next(),
+        facts,
+        subscribed: subscribed(root, head),
+        tabs,
+    })
+}
+
+/// The account has subscribed: the state that the `subscribeButtonViewModel` of the header names,
+/// in `frameworkUpdates`. The texts and the states inside the button are there for both cases, so
+/// they say nothing. [不確定] No logged-in answer was seen (qa records it); no such state: false.
+fn subscribed(root: &Value, head: &Value) -> bool {
+    let buttons = head.get("actions").map(|a| all(a, "subscribeButtonViewModel")).unwrap_or_default();
+    let Some(key) = buttons.iter().find_map(|b| str_at(b, &["stateEntityStoreKey"])) else { return false };
+    let updates = root.get("frameworkUpdates").map(|u| all(u, "subscriptionStateEntity")).unwrap_or_default();
+    updates.iter().any(|e| str_at(e, &["key"]) == Some(key) && e.get("subscribed").and_then(Value::as_bool) == Some(true))
 }
 
 #[cfg(test)]
@@ -1674,7 +1867,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), channel_id: None, length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1753,7 +1946,7 @@ mod tests {
         ]}}}).to_string();
         let (base, seen) = server(vec![list, items]);
         let (c, _) = catalog(&base, &dir);
-        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: Some(1234) }]);
+        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: Some(1234), thumbnail: None }]);
         assert_eq!(ids(&c.playlist("PLtest").unwrap()), ["p1", "p2"]);
         let s = seen.lock().unwrap();
         assert_eq!(s[1].path, "/youtubei/v1/browse");
@@ -1779,7 +1972,7 @@ mod tests {
         let log: Log = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
         let r = playlists_of(&json!({"contents": {"richGridRenderer": {"contents": items}}}).to_string(), &log);
         let text = lines.lock().unwrap().join("\n");
-        (r, text)
+        (r.map(|p| p.lists), text)
     }
 
     const LIST: &str = "LOCKUP_CONTENT_TYPE_PLAYLIST";
@@ -1796,7 +1989,7 @@ mod tests {
             list_lockup("YS", LIST, "reelWatchEndpoint", "3 videos"),
             list_lockup("PLc", "LOCKUP_CONTENT_TYPE_COURSE", "watchEndpoint", "9 lessons"),
         ]);
-        let info = |id: &str, n: u64| PlaylistInfo { id: id.into(), title: format!("title {id}"), count: Some(n) };
+        let info = |id: &str, n: u64| PlaylistInfo { id: id.into(), title: format!("title {id}"), count: Some(n), thumbnail: None };
         assert_eq!(r.unwrap(), [info("WL", 1234), info("PLa", 1), info("FLa", 7)]);
         assert!(log.contains("reply renderers=["), "{log}");
         assert!(log.contains("skipped kinds=[LOCKUP_CONTENT_TYPE_COURSE:1,RD:1,YS:1]"), "{log}");
@@ -2259,10 +2452,10 @@ mod tests {
         let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
         l["rendererContext"] = json!({"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 430}}}}});
         l["contentImage"]["thumbnailViewModel"]["overlays"].as_array_mut().unwrap().push(json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 54}}));
-        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap(), false).unwrap();
         assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (Some(430), Some(54), 797));
         let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
-        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap(), false).unwrap();
         assert_eq!((c.resume_secs, c.progress_pct), (None, None));
     }
 
@@ -2273,7 +2466,7 @@ mod tests {
         let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "10:29");
         let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
         l["contentImage"]["thumbnailViewModel"]["overlays"][0]["thumbnailBottomOverlayViewModel"]["progressBar"] = json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 25}});
-        let c = card_of_lockup(l).unwrap();
+        let c = card_of_lockup(l, false).unwrap();
         assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (None, Some(25), 629));
     }
 
@@ -2322,7 +2515,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), channel_id: None, length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));
@@ -2548,6 +2741,7 @@ mod tests {
             tags: vec![tag("#TagA"), tag("#標籤")],
             description: vec![plain("開場 "), time("00:39", 39), plain("\n結尾 "), time("1:02:03", 3723)],
             channel_avatar: thumbnail(&json!({"thumbnail": thumbs(&[176])})),
+            channel_id: None,
             subscribers: Some("105位訂閱者".into()),
             subscribed: true,
             comment_count: Some("5288".into()),
@@ -2840,5 +3034,177 @@ mod tests {
         let log = lines.lock().unwrap().join("\n");
         assert!(log.contains("youtube chips n=18 selected=0") && log.contains("youtube chips n=0 selected=none"), "{log}");
         assert!(!log.contains("CHIP_") && !log.contains("NEXT_OF_CHIP") && !log.contains("標籤文字"), "{log}");
+    }
+
+    fn channel_link(id: &str) -> Value {
+        json!({ "browseEndpoint": { "browseId": id } })
+    }
+
+    /// A channel answer with the tabs `(last part of the address, shown name)`.
+    fn channel_page(tabs: &[(&str, &str)], content: Value) -> Value {
+        let tabs: Vec<Value> = tabs
+            .iter()
+            .map(|(path, name)| {
+                let end = json!({"commandMetadata": {"webCommandMetadata": {"url": format!("/@fake/{path}")}}, "browseEndpoint": {"browseId": "UCfake", "params": format!("P-{path}")}});
+                json!({ if *path == "search" { "expandableTabRenderer" } else { "tabRenderer" }: {"title": name, "endpoint": end}})
+            })
+            .collect();
+        let part = |t: &str| json!({"text": {"content": t}});
+        json!({
+            "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                "title": {"dynamicTextViewModel": {"text": {"content": "頻道甲"}}},
+                "image": {"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {"image": {"sources": [{"url": "https://img.test/a72.jpg", "width": 72}, {"url": "https://img.test/a160.jpg", "width": 160}]}}}}},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [part("@fake")]}, {"metadataParts": [part("1.26M subscribers"), part("1.5K videos")]}]}},
+                "description": {"descriptionPreviewViewModel": {"description": {"content": "說明文字"}}},
+                "actions": {"flexibleActionsViewModel": {"actionsRows": [{"actions": [{"subscribeButtonViewModel": {"stateEntityStoreKey": "K1", "unsubscribeButtonContent": {"subscribeState": {"key": "K1", "subscribed": true}}}}]}]}},
+            }}}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": tabs}},
+            "extra": content,
+        })
+    }
+
+    const ALL_TABS: [(&str, &str); 8] = [("featured", "Home"), ("videos", "Videos"), ("shorts", "Shorts"), ("streams", "Live"), ("podcasts", "Podcasts"), ("playlists", "Playlists"), ("posts", "Posts"), ("search", "Search")];
+
+    /// REQ-YT-171 (1), (2), REQ-YT-172 (1): the header fields as they are, and 2 of the 8 tabs.
+    #[test]
+    fn channel_header_and_tabs() {
+        let c = channel_of(&channel_page(&ALL_TABS, Value::Null)).unwrap();
+        assert_eq!((c.name.as_deref(), c.handle.as_deref(), c.avatar.as_deref()), (Some("頻道甲"), Some("@fake"), Some("https://img.test/a160.jpg")));
+        assert_eq!(c.facts, ["1.26M subscribers", "1.5K videos"]);
+        assert_eq!(c.tabs.iter().map(|t| (t.kind, t.title.as_str(), t.browse_id.as_str(), t.params.as_str())).collect::<Vec<_>>(), [(ChannelTabKind::Videos, "Videos", "UCfake", "P-videos"), (ChannelTabKind::Playlists, "Playlists", "UCfake", "P-playlists")]);
+        // Another language: the same tabs, with its names.
+        let c = channel_of(&channel_page(&[("playlists", "影片"), ("videos", "Vidéos")], Value::Null)).unwrap();
+        assert_eq!(c.tabs.iter().map(|t| (t.kind, t.title.as_str())).collect::<Vec<_>>(), [(ChannelTabKind::Playlists, "影片"), (ChannelTabKind::Videos, "Vidéos")]);
+        // What is not there is empty.
+        let mut v = channel_page(&[("featured", "Home")], Value::Null);
+        v.pointer_mut("/header/pageHeaderRenderer/content/pageHeaderViewModel/metadata/contentMetadataViewModel/metadataRows/1/metadataParts").unwrap().as_array_mut().unwrap().pop();
+        let c = channel_of(&v).unwrap();
+        assert_eq!((c.facts, c.tabs), (vec!["1.26M subscribers".to_string()], vec![]));
+        v["header"] = Value::Null;
+        v["metadata"] = json!({"channelMetadataRenderer": {"title": "名稱"}});
+        assert_eq!(channel_of(&v).unwrap(), ChannelInfo { name: Some("名稱".into()), ..ChannelInfo::default() });
+        assert_eq!(channel_of(&json!({"contents": {}})).unwrap_err(), protocol("tabs"));
+    }
+
+    /// REQ-YT-171 (d): only the state that the button names counts.
+    #[test]
+    fn channel_subscribed_state() {
+        let state = |key: &str, on: bool| {
+            let mut v = channel_page(&ALL_TABS, Value::Null);
+            v["frameworkUpdates"] = json!({"entityBatchUpdate": {"mutations": [{"payload": {"subscriptionStateEntity": {"key": key, "subscribed": on}}}]}});
+            channel_of(&v).unwrap().subscribed
+        };
+        assert_eq!([state("K1", true), state("K1", false), state("K2", true)], [true, false, false]);
+        assert!(!channel_of(&channel_page(&ALL_TABS, Value::Null)).unwrap().subscribed, "no state in the answer");
+    }
+
+    #[cfg(unix)]
+    fn channel_card(id: &str, rows: &[&[&str]]) -> Value {
+        let rows: Vec<Value> = rows.iter().map(|r| json!({"metadataParts": r.iter().map(|t| json!({"text": {"content": t}})).collect::<Vec<_>>()})).collect();
+        json!({"richItemRenderer": {"content": {"lockupViewModel": {
+            "contentId": id,
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "contentImage": {"thumbnailViewModel": {"image": {"sources": [{"url": "https://img.test/v.jpg", "width": 320}]}, "overlays": [{"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "12:34"}}]}}]}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": format!("title {id}")}, "metadata": {"contentMetadataViewModel": {"metadataRows": rows}}}},
+        }}}})
+    }
+
+    #[cfg(unix)]
+    fn list_card(id: &str, kind: &str) -> Value {
+        json!({"lockupViewModel": {
+            "contentId": id,
+            "contentType": kind,
+            "contentImage": {"collectionThumbnailViewModel": {"primaryThumbnail": {"thumbnailViewModel": {
+                "image": {"sources": [{"url": format!("https://img.test/{id}.jpg"), "width": 480}]},
+                "overlays": [{"thumbnailOverlayBadgeViewModel": {"thumbnailBadges": [{"thumbnailBadgeViewModel": {"text": "95 部影片"}}]}}],
+            }}}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": format!("title {id}")}}},
+        }})
+    }
+
+    /// REQ-YT-170 (1), (2), (4), REQ-YT-173 (1), (2): the requests of the channel page and of its
+    /// videos tab, without a login.
+    #[cfg(unix)]
+    #[test]
+    fn channel_requests_and_video_pages() {
+        let _g = serial();
+        let dir = tmp("channel");
+        let page = |from: usize, next: Option<&str>| -> Vec<Value> {
+            let cards = (from..from + 30).map(|n| channel_card(&format!("v{n}"), &[&["37 views", "1mo ago"]]));
+            cards.chain(next.map(token)).collect()
+        };
+        let mut first = page(0, Some("C2"));
+        // A video of 2 channels has their names above the views.
+        first[4] = channel_card("v4", &[&["甲 和 乙"], &["5 views", "2d ago"]]);
+        first.insert(1, json!({"richItemRenderer": {"content": {"adSlotRenderer": {"x": channel_card("ad", &[&["1", "2"]])}}}}));
+        let videos = channel_page(&ALL_TABS, json!({"richGridRenderer": {"contents": first}}));
+        let more = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": page(30, None)}}]});
+        let (base, seen) = server(vec![channel_page(&ALL_TABS, Value::Null).to_string(), videos.to_string(), more.to_string()]);
+        let cfg = Config { base_url: base, helper: helper(&dir, 0), cookie: None };
+        let c = Catalog::with_log(cfg, Arc::new(|_: &str| {}));
+        let info = c.channel("UCfake").unwrap();
+        let p = c.channel_videos(&info.tabs[0]).unwrap();
+        let q = c.next_page(&p).unwrap().unwrap();
+        assert_eq!(ids(&p), (0..30).map(|n| format!("v{n}")).collect::<Vec<_>>());
+        assert_eq!(ids(&q), (30..60).map(|n| format!("v{n}")).collect::<Vec<_>>());
+        for (card, views, age) in [(&p.cards[0], "37 views", "1mo ago"), (&p.cards[4], "5 views", "2d ago"), (&q.cards[29], "37 views", "1mo ago")] {
+            assert_eq!((card.channel.as_str(), card.length_secs, card.views.as_str(), card.published.as_str()), ("", 754, views, age));
+        }
+        assert_eq!(c.next_page(&q).unwrap(), None, "no token: no request");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|s| s.path == "/youtubei/v1/browse" && !s.cookie && !s.auth));
+        let body = |i: usize| ["browseId", "params", "continuation"].map(|k| seen[i].body.get(k).and_then(Value::as_str));
+        assert_eq!([body(0), body(1), body(2)], [[Some("UCfake"), None, None], [Some("UCfake"), Some("P-videos"), None], [None, None, Some("C2")]]);
+    }
+
+    /// REQ-YT-172 (3): the renderers of the playlists tab as the service sends them:
+    /// `sectionListRenderer`, `itemSectionRenderer`, `gridRenderer`, `lockupViewModel`. A public
+    /// list needs no login.
+    #[cfg(unix)]
+    #[test]
+    fn channel_playlist_pages() {
+        let _g = serial();
+        let dir = tmp("channel-lists");
+        let grid = |items: Vec<Value>| json!({"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"gridRenderer": {"items": items}}]}}]}});
+        let list = "LOCKUP_CONTENT_TYPE_PLAYLIST";
+        let first = channel_page(&ALL_TABS, grid(vec![list_card("PL1", list), list_card("PLpod", "LOCKUP_CONTENT_TYPE_PODCAST"), list_card("PL2", list), token("L2")]));
+        let more = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [list_card("PL3", list)]}}]});
+        let videos = json!({"contents": {"x": [{"playlistVideoRenderer": video("p1")}]}});
+        let (base, seen) = server(vec![first.to_string(), more.to_string(), videos.to_string()]);
+        let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(|_: &str| {}));
+        let tab = ChannelTab { kind: ChannelTabKind::Playlists, title: "x".into(), browse_id: "UCfake".into(), params: "P-playlists".into() };
+        let p = c.channel_playlists(&tab).unwrap();
+        let info = |id: &str| PlaylistInfo { id: id.into(), title: format!("title {id}"), count: Some(95), thumbnail: Some(format!("https://img.test/{id}.jpg")) };
+        assert_eq!(p.lists, [info("PL1"), info("PL2")]);
+        let q = c.more_playlists(p.next.as_ref().unwrap()).unwrap();
+        assert_eq!((q.lists, q.next), (vec![info("PL3")], None));
+        assert_eq!(ids(&c.channel_playlist("PL1").unwrap()), ["p1"]);
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen[0].body["params"].as_str(), seen[1].body["continuation"].as_str(), seen[2].body["browseId"].as_str()), (Some("P-playlists"), Some("L2"), Some("VLPL1")));
+    }
+
+    /// REQ-YT-170 (a): the id of the channel in the cards of the 2 formats and in the watch answer.
+    #[test]
+    fn channel_ids_of_cards() {
+        let mut v = video("a");
+        assert_eq!(card(&v).unwrap().channel_id, None);
+        v["channelThumbnailSupportedRenderers"] = json!({"channelThumbnailWithLinkRenderer": {"navigationEndpoint": channel_link("UCpic")}});
+        assert_eq!(card(&v).unwrap().channel_id.as_deref(), Some("UCpic"));
+        v["ownerText"]["runs"][0]["navigationEndpoint"] = channel_link("UCname");
+        assert_eq!(card(&v).unwrap().channel_id.as_deref(), Some("UCname"));
+        // Not a channel.
+        v["ownerText"]["runs"][0]["navigationEndpoint"] = channel_link("FEwhat");
+        assert_eq!(card(&v).unwrap().channel_id.as_deref(), Some("UCpic"));
+
+        let tap = |id: &str| json!({"innertubeCommand": channel_link(id)});
+        let meta = |m: Value| lockup_channel(&json!({"metadata": {"lockupMetadataViewModel": m}}));
+        let name = json!({"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [{"text": {"content": "x", "commandRuns": [{"onTap": tap("UCrun")}]}}]}]}});
+        assert_eq!(meta(json!({"metadata": name})).as_deref(), Some("UCrun"));
+        assert_eq!(meta(json!({"metadata": name, "image": {"decoratedAvatarViewModel": {"rendererContext": {"commandContext": {"onTap": tap("UCface")}}}}})).as_deref(), Some("UCface"));
+        assert_eq!(meta(json!({})), None);
+
+        let owner = json!({"videoSecondaryInfoRenderer": {"owner": {"videoOwnerRenderer": {"navigationEndpoint": channel_link("UCowner")}}}});
+        assert_eq!(meta_of(&owner, "").channel_id.as_deref(), Some("UCowner"));
     }
 }

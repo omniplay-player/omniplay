@@ -1,0 +1,22 @@
+{
+ "playlists": [
+  {
+   "id": "PLfake2",
+   "title": "三十分鐘做完的夜市小吃（第 1 輯）",
+   "count": 5,
+   "thumbnail": "backdrops/b1.png"
+  },
+  {
+   "id": "PLfake3",
+   "title": "Harbor Notes 港邊的一天（第 2 輯）",
+   "count": 8,
+   "thumbnail": "backdrops/b2.png"
+  },
+  {
+   "id": "PLfake4",
+   "title": "週末單車環島第 3 天（第 3 輯）",
+   "count": 11,
+   "thumbnail": "backdrops/b0.png"
+  }
+ ]
+}

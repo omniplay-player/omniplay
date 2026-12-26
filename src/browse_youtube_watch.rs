@@ -29,7 +29,7 @@
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, picture, progress_bar, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, name_link, picture, progress_bar, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
 use crate::youtube_resume::Positions;
@@ -102,6 +102,8 @@ pub struct CommentsData {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Player,
+    /// The picture and the name of the channel, when its page is known (REQ-YT-170 (a)).
+    Channel,
     /// A #tag of the description box.
     Tag(usize),
     /// A timestamp of the description: its index in `WatchMeta::description`.
@@ -120,6 +122,8 @@ pub enum Item {
     CommentMore(usize),
     /// A recommended video.
     Related(usize),
+    /// The channel name of a recommended video: for the pointer only, it never has the focus.
+    RelatedChannel(usize),
 }
 
 impl Item {
@@ -127,6 +131,7 @@ impl Item {
     fn log_name(self) -> String {
         match self {
             Item::Player => "player".into(),
+            Item::Channel => "channel".into(),
             Item::Tag(i) => format!("tag#{i}"),
             Item::Time(k) => format!("timestamp#{k}"),
             Item::Chapter(i) => format!("chapter#{i}"),
@@ -136,6 +141,7 @@ impl Item {
             Item::CommentTime(i, k) => format!("comment-timestamp#{i}.{k}"),
             Item::CommentMore(i) => format!("comment-more#{i}"),
             Item::Related(i) => format!("related#{i}"),
+            Item::RelatedChannel(i) => format!("related-channel#{i}"),
         }
     }
 
@@ -173,6 +179,8 @@ pub enum Out {
     Close,
     /// Another video: a new watch page.
     Open(YtCard),
+    /// The page of a channel: its id and name.
+    Channel(String, String),
 }
 
 enum Reply {
@@ -593,7 +601,7 @@ impl Watch {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
         let n = self.playlist_neighbor(next)?;
         let index = if next { p.current_index + 1 } else { p.current_index - 1 };
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
@@ -676,6 +684,12 @@ impl Watch {
             mid = m;
         }
         rows
+    }
+
+    /// The channel of the video: its id and name. None: the id is not known (yet).
+    pub fn channel(&self) -> Option<(String, String)> {
+        let id = self.card.channel_id.as_ref().or(self.meta.channel_id.as_ref())?;
+        (!self.card.channel.is_empty()).then(|| (id.clone(), self.card.channel.clone()))
     }
 
     fn related_len(&self) -> usize {
@@ -781,6 +795,18 @@ impl Watch {
     pub fn activate(&mut self, it: Item) -> Out {
         match it {
             Item::Player => self.play_now(),
+            Item::Channel => {
+                if let Some((id, name)) = self.channel() {
+                    return Out::Channel(id, name);
+                }
+            }
+            Item::RelatedChannel(i) => {
+                if let Some(c) = self.data.as_ref().and_then(|d| d.related.get(i))
+                    && let Some(id) = &c.channel_id
+                {
+                    return Out::Channel(id.clone(), c.channel.clone());
+                }
+            }
             Item::More => self.toggle_desc(),
             Item::Chapter(i) => self.jump_chapter(i),
             Item::Tag(i) => {
@@ -1147,8 +1173,8 @@ impl Watch {
         self.layout_line = Some(line);
         for it in hits {
             self.keyed = false;
-            self.focus = it;
-            if !matches!(it, Item::Related(_)) {
+            self.focus = if let Item::RelatedChannel(i) = it { Item::Related(i) } else { it };
+            if !matches!(it, Item::Related(_) | Item::RelatedChannel(_)) {
                 self.last_left = it;
             }
             let o = self.activate(it);
@@ -1212,6 +1238,15 @@ impl Watch {
         let subs_h = if self.meta.subscribers.is_some() { subs.size().y + 1.0 } else { 0.0 };
         let top = y + (row_h - name.size().y - subs_h) / 2.0;
         let (name_h, end) = (name.size().y, x + name.size().x.max(subs.size().x));
+        if self.channel().is_some() {
+            // The picture and the name, as one link.
+            let r = Rect::from_min_max(Pos2::new(left.left(), y), Pos2::new(x + name.size().x, y + row_h));
+            if col.press(Item::Channel, 0, r) {
+                col.p.hline(x..=x + name.size().x, top + name_h - 1.0, Stroke::new(1.0, Color32::WHITE));
+            }
+            // Not past the left edge of the column, which would cut the ring.
+            col.place(Item::Channel, Rect::from_min_max(r.min, Pos2::new(r.right() + 8.0, r.bottom())), 6.0);
+        }
         col.p.galley(Pos2::new(x, top), name, Color32::WHITE);
         col.p.galley(Pos2::new(x, top + name_h + 1.0), subs, st::TEXT_DIM);
         if let Some(g) = mark {
@@ -1487,12 +1522,16 @@ impl Watch {
                     if !c.channel.is_empty() {
                         paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), st::TEXT_DIM, tw, 1);
                     }
+                    let name = Pos2::new(tx, ty);
                     ty += 18.0;
                     if let Some(t) = stats_text(c) {
                         paint_font(&col.p, Pos2::new(tx, ty), &t, small.clone(), st::TEXT_DIM, tw, 1);
                     }
                     if col.press(Item::Related(i), 0, Rect::from_min_size(thumb.min, Vec2::new(w, pic.y))) {
                         col.p.rect_stroke(thumb, st::WATCH_REL_RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
+                    }
+                    if c.channel_id.is_some() && !c.channel.is_empty() && name_link(col.ui, &col.p, right, name, &c.channel, small.clone(), tw, egui::Id::unique(("yt-related-channel", i))) {
+                        col.hits.push(Item::RelatedChannel(i));
                     }
                 }
                 y += d.related.len() as f32 * step;
@@ -1569,7 +1608,7 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {
@@ -2079,6 +2118,7 @@ mod tests {
                     tags: vec![tag("#JavaScript"), tag("#Bun")],
                     description: Vec::new(),
                     channel_avatar: some("https://x.test/a.png"),
+                    channel_id: None,
                     subscribers: some("105位訂閱者"),
                     subscribed: true,
                     comment_count: some("5288"),

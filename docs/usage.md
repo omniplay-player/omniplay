@@ -731,6 +731,7 @@ omniplay browse --fake tests/fixtures/browse
 | `--cache-dir <dir>` | 海報快取改存到 `<dir>` |
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
 | `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`similars`、`titlegroup`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
+| `--fake-fail play:<from_s>:<to_s>`、`--fake-fail disney.play:<from_s>:<to_s>` | 在指定時段按播放時，假的播放回報登入失效，browse 開重新登入畫面。`play` 作用在 Netflix，`disney.play` 作用在 Disney+。`all` 不包含這 2 個值。必須和 `--fake` 一起用。 |
 
 - `--fake-delay-ms` 只作用在 Netflix 的假目錄。
 - `--fake-fail` 依 `<服務>` 作用在該服務的假目錄。例如 `disney.search:0:60` 讓 Disney+ 假目錄的搜尋在前 60 秒失敗。

@@ -2218,6 +2218,7 @@ mod tests {
     }
 
     /// REQ-MSV-064: Chrome on Linux, no other device identity.
+    #[cfg(not(windows))]
     #[test]
     fn request_headers_chrome_linux() {
         let t = t();

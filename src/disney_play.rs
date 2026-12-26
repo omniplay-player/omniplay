@@ -1867,6 +1867,7 @@ mod tests {
     }
 
     /// Acceptance 1: the 2 playback URL requests, after the ad plan check; Chrome on Linux.
+    #[cfg_attr(windows, ignore = "Disney+ is not supported on Windows")]
     #[test]
     fn playback_url_requests() {
         let dir = tmp();
@@ -2244,6 +2245,7 @@ mod tests {
 
     /// DEF-DSN-PROGRESS-400 acceptance 2: `source` and `client.sdk` are the `disney_auth`
     /// constants (Linux Chrome); `device` is `n/a` but `platformId`; no Android value.
+    #[cfg(not(windows))]
     #[test]
     fn progress_identity_is_linux_chrome() {
         let dir = tmp();

@@ -1,6 +1,6 @@
 # 測試報告：APPLETV-PLAY-REDO
 
-- **Issue／PR：** issue #ISSUE FAIL no issue for APPLETV-PLAY-REDO，PR #1088（head `a1c2ffb7`）
+- **Issue／PR：** issue #1036，PR #1088（head `a1c2ffb7`）
 - **Review：** PASS（PR #1088，head `a1c2ffb7`）
 - **合併 commit：** `68adaa19`（`tools/issue.py merge 1088`）
 - **日期：** 2026-12-27

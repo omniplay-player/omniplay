@@ -5617,6 +5617,8 @@ struct AdState {
     resume_s: Option<f64>,
     /// The choices of the user in the video before the break, for the player after it.
     kept: Option<Kept>,
+    /// The user skipped an ad while it was paused: the video starts paused.
+    paused: bool,
     /// Dropped after the engine is finished.
     _end: PlayEnd,
 }
@@ -5652,6 +5654,9 @@ impl AdState {
             player.carry_tracks(k.tracks);
             player.quality_pick = k.quality;
             player.view.set_speed(k.speed);
+        }
+        if std::mem::take(&mut self.paused) {
+            player.view.pause(true);
         }
     }
 }
@@ -5866,7 +5871,7 @@ fn start_work(
         // When the first stage is an ad, the start position belongs to the video stage.
         let ads = plan.map(|p| {
             let title = p.first.is_some().then_some(video_title);
-            let st = AdState { run: p.run, cur: p.first, rest: p.rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title, at_break: p.at_break, resume_s: None, kept: None, _end: p.end };
+            let st = AdState { run: p.run, cur: p.first, rest: p.rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title, at_break: p.at_break, resume_s: None, kept: None, paused: false, _end: p.end };
             if st.cur.is_some() {
                 watch_ad(engine.stopper(), st.failed.clone(), st.alive.clone());
             }
@@ -7181,6 +7186,7 @@ impl App {
         let Playing { mut player, engine, req, report, license, ads, audio_langs } = *p;
         let Some(mut ads) = ads else { return };
         ads.alive.store(false, Ordering::SeqCst);
+        ads.paused = player.skipped_paused();
         let was_ad = ads.cur.is_some();
         if was_ad {
             // An ad that played to its end: `completePings`. A skipped one has sent `skipPings`.
@@ -15453,7 +15459,7 @@ mod tests {
     }
 
     fn ad_state(run: Option<Arc<crate::youtube_ads::AdRun>>, cur: Option<(usize, usize)>, rest: VecDeque<PlanStage>) -> AdState {
-        AdState { run, cur, rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None, at_break: None, resume_s: None, kept: None, _end: PlayEnd::new(|| {}) }
+        AdState { run, cur, rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None, at_break: None, resume_s: None, kept: None, paused: false, _end: PlayEnd::new(|| {}) }
     }
 
     /// The first video of a playlist of 3 plays ad 1 of 1, past its skip time. `media`: what the
@@ -15806,6 +15812,74 @@ mod tests {
             assert_eq!(p.cur(), None);
             assert!(p.again.load(Ordering::SeqCst));
             p.app.end_play("Q");
+        }
+
+        /// A skip while the ad is paused starts the video paused, a skip while it plays does not: an ad
+        /// before the video and one of a break.
+        #[test]
+        fn a_skip_keeps_the_pause() {
+            for (pre, paused) in [(true, true), (true, false), (false, true), (false, false)] {
+                let mut p = play(pre);
+                if !pre {
+                    p.play_to_break();
+                    p.next();
+                    play_5_s(&p.run);
+                    p.media.pop_front();
+                }
+                playing(&mut p.app).player.view.pause(paused);
+                assert_eq!(player_pass(&mut p.app, true), ui::PlayerState::NextStage);
+                p.next();
+                assert_eq!(p.cur(), None);
+                assert_eq!(playing(&mut p.app).player.view.is_paused(), paused, "pre={pre}");
+                p.app.end_play("Q");
+            }
+        }
+
+        /// Decision 242: a break at 30 s whose answer is a stop comes when the engine has all fragments.
+        /// The video stops there with `MIDROLL_MSG`: no ad, no video after it, no next video of the
+        /// playlist. As `youtube_open` does it: `Midrolls::due` gives no ads, `resume` the error.
+        #[test]
+        fn an_added_break_that_stops_ends_the_play_at_its_position() {
+            use crate::youtube_ads::MIDROLL_MSG;
+            let (gate, clock, url) = crate::youtube_ads::tests::late_stop();
+            let mut app = app_in_an_ad(Some(Default::default())).0;
+            app.end_play("Esc");
+            let media = ui::tests::FakeMedia::default();
+            let at_break = AtBreak::default();
+            let mut video = no_segments_stage(None, Some(Arc::downgrade(&media.alive)));
+            let (at, seen) = (at_break.clone(), Arc::new(Mutex::new(0.0)));
+            let last = seen.clone();
+            video.link = playreport::Link::observer(Arc::new(move |s| {
+                let Some(pos) = s.position_s.filter(|_| !at.is_over()) else { return };
+                *last.lock().unwrap() = pos;
+                clock.store((pos * 1e6) as i64, Ordering::SeqCst);
+                if let Some((pos_ms, resume_us)) = gate.reached(s.paused) {
+                    assert!(gate.stops_at(pos_ms));
+                    let mut stage = no_segments_stage(None, None);
+                    stage.source = Box::new(|| Err(crate::youtube_play::Error::Midroll.to_string()));
+                    at.set(Break { run: ad_run_of(0, Arc::new(NoHttp)), stages: VecDeque::from([stage]), resume_s: resume_us as f64 / 1e6 });
+                }
+            }));
+            let mut ads = ad_state(None, None, VecDeque::new());
+            ads.at_break = Some(at_break);
+            play_stage(&mut app, video, Some(media), ads);
+            playing(&mut app).player.view.seek(28.0);
+            let mut passes = 0;
+            while player_pass(&mut app, false) == ui::PlayerState::Running {
+                passes += 1;
+                assert!(passes < 100, "the video plays past the break");
+            }
+            // A pass of `FakeMedia` is 0.1 s.
+            let pos = *seen.lock().unwrap();
+            assert!((30.0..30.11).contains(&pos), "{pos}");
+            let player = &playing(&mut app).player;
+            assert!(player.view.is_paused() && player.stage_done);
+            app.next_stage(Instant::now());
+            poll_until_ended(&mut app);
+            assert!(matches!(app.mode, Mode::Browse), "nothing plays");
+            assert_eq!(app.model.notice.as_ref().map(|(m, _)| m.clone()), Some(format!("無法播放：{MIDROLL_MSG}")));
+            assert_eq!(app.model.nav.yt.as_ref().unwrap().watch.as_ref().unwrap().card.video_id, "vid-090", "the page of the same video");
+            nfsource::close_provider(&url);
         }
 
         /// Left in an ad of the break, or while one loads: back on the page with no message, and the

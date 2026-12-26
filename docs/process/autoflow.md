@@ -268,6 +268,56 @@ git range-diff <舊 base>..<舊 head> <新 base>..<新 head>
 3. 分工：`platform` 管審查，`platform-merge` 管合併、push、pick、出版。只有 `platform-merge` push。PASS 後 platform prompt platform-merge「PR #N PASS，head <sha>」。
 4. 派工避開同檔：2 個 ready 項目改同一個主要檔案時不同時派，後一個依第 4.3 節從前一個的分支開工，或排到後面。
 
+### 4.6 合併後實測與出版前檢查：`tools/qa_run.py`（決定 260）
+
+```
+python3 -I tools/qa_run.py start <TaskID> <issue> [--brief <檢查重點檔>]
+python3 -I tools/qa_run.py start vX.Y.Z <issue> --release <放 5 個 Release 檔的目錄>
+python3 -I tools/qa_run.py commit <執行的目錄名稱>
+python3 -I tools/qa_run.py status
+```
+
+分工：
+
+- 不用帳號的實測由 qa-p 做：`browse --fake`、`test-play`、未登入的 `yt-play`，以及 Release 檔的檢查。
+- 其他實測由互動的 qa 做：要租約、要登入的測試瀏覽器、要使用者桌面或使用者配合的測試。不登入的網頁版觀察也由 qa 做。
+- 1 個任務 2 種都有時，qa-p 做自己的部分，在報告列出未執行的條件。pm 把這些條件交給 qa。
+
+起動：
+
+1. 在主 tree 執行 `cargo build --release --locked`。沒有 `target/release/omniplay` 時，`start` 會停止。
+2. 合併後，platform-merge 執行 `start <TaskID> <issue>`。
+3. 出版前，pm 先把 Release 的 5 個檔放到 1 個目錄，再執行 `start vX.Y.Z <issue> --release <目錄>`。
+
+執行：
+
+- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `sonnet`，cwd 是主 tree，時間上限 60 分鐘。名額 1 個。
+- API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `qa`。
+- `claude` 與 omniplay 用暫時的 `HOME`。工具界線見 `docs/workflow/hooks.md`。
+- `--release` 的機械檢查由工具自己做：sha256、把 Arch 版裝到暫時的目錄、`ldd`、`--version`。不用 sudo。要 root 的步驟寫「未執行（要 root）」。
+- Ubuntu 版的檢查要容器，由 qa 照 `docs/workflow/release.md` 做。
+- 輸出在 `~/.cache/omniplay/qa-runs/`。不 commit，不貼 GitHub。
+
+| `start` 的結束碼 | 意思 | 處理 |
+|---|---|---|
+| 0 | 已在背景執行 | 等通知 |
+| 1 | 其他錯誤，例如 issue 不是這個任務的 | 照訊息修正 |
+| 2 | 名額已滿 | 前 1 次結束後再執行 |
+
+結束時，工具通知 pm：
+
+| 結果 | 意思 | pm 的處理 |
+|---|---|---|
+| `PASS`、`FAIL` | issue 上有這次的 qa-p 留言 | 判定 Done 或 Redo。有未執行的條件時，先交給 qa |
+| `NO_VERDICT` | `claude` 正常結束，沒有留言 | 看 `result.json` 的 `result`，再跑 1 次或交給 qa |
+| `ERROR` | 結束碼不是 0、逾時、`is_error`、顯示起不來、讀不到 issue，或預算不足 | 看 `run.log`。預算不足時交給 qa |
+
+- 結果是 `PASS` 或 `FAIL` 時，工具把報告寫到主 tree 的 `docs/qa/<ID>.md` 並 commit，不 push。檔案已經存在時，加在最後面。
+- 主 tree 正在合併、`tools/release.py` 正在出版、報告有本機路徑時，工具不 commit。通知會寫原因。排除原因後，執行 `tools/qa_run.py commit <目錄名稱>`。
+- 通知有「被拒的工具」時，把 `result.json` 的 `permission_denials` 交給 lead。lead 決定要不要改允許清單。
+
+觀察期：前 5 次由互動的 qa 對同 1 個任務也做 1 次，比對 2 份結果。pm 把每次的結果、費用與 qa-p 漏掉的項目交給 lead。
+
 ## 5. tab 的生命週期
 
 1. 審查：沒有 tab（第 4.0.1 節）。改回 review tab 時，判定送出後立刻關（platform）。

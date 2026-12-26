@@ -601,7 +601,7 @@ impl Watch {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
         let n = self.playlist_neighbor(next)?;
         let index = if next { p.current_index + 1 } else { p.current_index - 1 };
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
@@ -1608,7 +1608,7 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None, avatar: None }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {

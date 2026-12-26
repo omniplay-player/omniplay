@@ -22,6 +22,10 @@ TITLES = [
 ]
 
 
+# The pictures of the channels: the posters.
+AVATARS = [f"posters/p{i:02d}.png" for i in range(len(CHANNELS))]
+
+
 def card(n, ch=None, views=True, summary=False, length=None):
     i = n % len(TITLES)
     c = {
@@ -40,6 +44,11 @@ def card(n, ch=None, views=True, summary=False, length=None):
     return c
 
 
+def face(c):
+    """`c` with the picture of its channel, as the video cards of the home have it (Y-HOME-STYLE)."""
+    return {**c, "avatar": AVATARS[CHANNELS.index(c["channel"])]}
+
+
 def put(name, data):
     with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
@@ -47,7 +56,8 @@ def put(name, data):
 
 
 # Home: 2 pages (12 + 8 cards). One card has no thumbnail: it is dropped (REQ-YT-065 (5)).
-home = [card(n) for n in range(1, 13)]
+# The last card of the first page has no channel picture: its text starts at the place of the picture.
+home = [face(card(n)) for n in range(1, 12)] + [card(12)]
 home.insert(5, {"id": "vid-bad", "title": "缺欄位的卡片", "channel": "-", "length": 60})
 # The chip bar (Y-HOME-CHIPS): 20 chips, the first one is the whole home. The cards of a chip are in
 # youtube-chips.json under its token; chip 2 has a next page, chip 20 has no cards (it fails).
@@ -56,11 +66,13 @@ CHIPS = ["全部", "料理", "單車", "港口散步", "手作木工", "Quiet La
 chips = [{"text": t, "token": f"chip{i}"} for i, t in enumerate(CHIPS, 1)]
 chips[0] = {"text": CHIPS[0], "selected": True}
 put("youtube-home.json", {"chips": chips, "cards": home, "next": "home2"})
-of_chip = {f"chip{i}": {"cards": [card(n) for n in range(200 + i * 10, 206 + i * 10)]} for i in range(2, 20)}
+of_chip = {f"chip{i}": {"cards": [face(card(n)) for n in range(200 + i * 10, 206 + i * 10)]} for i in range(2, 20)}
 of_chip["chip2"]["next"] = "chip2b"
+# A title of more than 3 lines (Y-HOME-STYLE): the last card of 雨天的長片單.
+of_chip["chip14"]["cards"].append({**face(card(346)), "title": "雨天在家慢慢看的長片單：" + "，".join(TITLES[7:14])})
 put("youtube-chips.json", of_chip)
 put("youtube-more-chip2b.json", {"cards": [card(n) for n in range(400, 404)]})
-put("youtube-more-home2.json", {"cards": [card(n) for n in range(13, 21)]})
+put("youtube-more-home2.json", {"cards": [face(card(n)) for n in range(13, 21)]})
 put("youtube-subscriptions.json", {"cards": [card(n, ch=n % 3) for n in range(30, 40)]})
 put("youtube-playlists.json", {"playlists": [
     {"id": "PLfake1", "title": "週末單車路線", "count": 8, "thumbnail": "backdrops/b0.png"},

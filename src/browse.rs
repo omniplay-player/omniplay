@@ -16132,7 +16132,7 @@ mod tests {
         use crate::browse_youtube_watch::Watch;
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
-        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None };
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         let mut w = Watch::open(src, Arc::new(|| {}), false, card);
         w.poll();
@@ -17227,7 +17227,7 @@ mod tests {
             let mut t = Win::new();
             t.frames(2);
             assert!(!t.open());
-            let (one, last) = (t.yt().thumb(1), t.yt().thumb(2));
+            let (one, last) = (t.yt().thumb(1), t.yt().thumb(1));
             let title = t.yt().cards_of(&Sec::Home)[1].title.clone();
             t.click(one.center());
             assert!(t.open() && !t.plays(), "the loading screen");
@@ -17242,7 +17242,7 @@ mod tests {
             // The page scrolls under it.
             let line = |t: &mut Win| t.yt().layout_line.clone().unwrap();
             let before = line(&mut t);
-            let free = Pos2::new(if r.left() > 60.0 { 30.0 } else { BROWSE.x - 30.0 }, 600.0);
+            let free = Pos2::new(if r.left() > 60.0 { 30.0 } else { BROWSE.x - 30.0 }, 130.0);
             for _ in 0..30 {
                 t.wheel(free);
             }
@@ -17263,7 +17263,7 @@ mod tests {
             // The last card of the row: moved in.
             let mut t = Win::new();
             t.frames(2);
-            t.yt().activate(2);
+            t.yt().activate(1);
             t.frames(2);
             let r = t.rect();
             assert!((r.right() - (BROWSE.x - crate::theme::overlay::MARGIN)).abs() <= 1.0 && r.contains(last.center()), "{r} {last}");

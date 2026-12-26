@@ -466,7 +466,7 @@ mod tests {
         for mouse in [false, true] {
             let mut w = Win::new(None);
             w.key(Key::Right);
-            for _ in 0..3 {
+            for _ in 0..5 {
                 w.key(Key::Down);
             }
             w.settle();

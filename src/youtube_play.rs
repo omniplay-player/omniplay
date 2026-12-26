@@ -1626,6 +1626,32 @@ mod tests {
         no_secret_in_log();
     }
 
+    /// A forecast during the video, without an `adBreakServiceRenderer`, is not asked for: the video
+    /// plays through its position (REQ-YT-028, decision 234).
+    #[test]
+    fn a_forecast_during_the_video_is_not_asked_for() {
+        use std::sync::atomic::AtomicI64;
+        let (url, _seen) = crate::youtube_media::tests::serve(sabr_40_s());
+        let e = env("midforecast");
+        let mut v: Value = serde_json::from_str(&breaks_player(&url)).unwrap();
+        v["adPlacements"] = json!([placement("MILLISECONDS", "5000", "clientForecastingAdRenderer")]);
+        let http = Arc::new(Fake::new(&v.to_string()));
+        let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+        let clock = Arc::new(AtomicI64::new(crate::nfsource::CLOCK_UNSET));
+        for t in [&opened.source.video, &opened.source.audio[0].track].map(|t| crate::nfsource::provider_of(&t.url).unwrap()) {
+            t.load().unwrap();
+            t.set_clock(clock.clone());
+            t.begin(None);
+            for n in 0..5 {
+                clock.store(n * 2_000_000 + 1, Ordering::Relaxed);
+                assert!(t.segment(n as usize).unwrap().is_some());
+            }
+        }
+        assert!(ad_break_requests(&http).is_empty());
+        opened.media.close_all();
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
     /// The break after the video is asked for once, when the video played to its end.
     #[test]
     fn the_break_after_the_video_is_asked_for_at_the_end() {

@@ -121,6 +121,7 @@ pub struct Breaks {
 pub struct Placements {
     /// Ads at play position 0, in order.
     pub preroll: Vec<Ad>,
+    /// Empty without `streams`.
     pub breaks: Breaks,
     /// The first break that cannot be asked for (`break has no <name> (keys: ...)`), for the log:
     /// parameter names only. It stops the play.
@@ -335,6 +336,10 @@ pub fn parse_placements(player: &Value, streams: Option<u32>) -> Placements {
                 p.without_video.push(format!("{} slotType={slot_type} triggerEvent={event}", names()));
             } else if c.unknown > 0 {
                 p.not_known.push(format!("item ({})", names()));
+            }
+            if streams.is_none() {
+                // Without the switch a break stops as an unknown item: its URL is not read.
+                continue;
             }
             let mut found = Vec::new();
             find_all(it, "adBreakServiceRenderer", &mut found);
@@ -1210,6 +1215,19 @@ mod tests {
         ] {
             let pl = mid("5", &format!("https://www.youtube.com/get_midroll_info{query}"));
             assert_eq!((pl.bad_break.as_deref(), pl.breaks), (Some(want), Breaks::default()));
+        }
+    }
+
+    /// Without `OMNIPLAY_YT_ADS` no `getAdBreakUrl` is read, whether it is complete or not.
+    #[test]
+    fn breaks_are_not_read_without_the_switch() {
+        for url in [&break_url(1, "30000"), "https://www.youtube.com/get_midroll_info?index=1"] {
+            let items: Vec<Value> = ["START", "MILLISECONDS", "END"].iter().map(|k| break_item(&format!("AD_PLACEMENT_KIND_{k}"), "5", url)).collect();
+            let p = json!({"adPlacements": items});
+            let pl = parse_placements(&p, None);
+            assert_eq!((pl.breaks, pl.bad_break, pl.moved.len()), (Breaks::default(), None, 0));
+            let pl = parse_placements(&p, Some(1080));
+            assert!(pl.breaks != Breaks::default() || pl.bad_break.is_some());
         }
     }
 

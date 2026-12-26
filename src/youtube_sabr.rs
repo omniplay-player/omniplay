@@ -29,7 +29,7 @@
 //! `prost::Message` types with the same field numbers; the test
 //! `structs_match_proto_file` checks that they agree.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use prost::Message;
@@ -117,6 +117,8 @@ pub mod part {
     pub const FORMAT_INITIALIZATION_METADATA: u32 = 42;
     pub const SABR_REDIRECT: u32 = 43;
     pub const SABR_ERROR: u32 = 44;
+    /// GV `ump_part_id.proto:26`: the client must ask for the `player` response again (decision 226).
+    pub const RELOAD_PLAYER_RESPONSE: u32 = 46;
     /// GV `protos/video_streaming/ump_part_id.proto:37`.
     pub const SABR_CONTEXT_UPDATE: u32 = 57;
     pub const STREAM_PROTECTION_STATUS: u32 = 58;
@@ -303,6 +305,8 @@ pub struct FormatId {
     #[prost(string, optional, tag = "3")]
     pub xtags: Option<String>,
 }
+
+impl Eq for FormatId {}
 
 #[derive(Clone, PartialEq, Message)]
 pub struct Range {
@@ -841,6 +845,16 @@ pub struct AdCuepoint {
     pub duration_ms: i64,
 }
 
+/// The token of a `RELOAD_PLAYER_RESPONSE` part. `Debug` shows its length only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReloadToken(pub String);
+
+impl fmt::Debug for ReloadToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
 /// A decoded UMP part.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -863,6 +877,9 @@ pub enum Event {
     CuepointList(Vec<AdCuepoint>),
     SabrContextUpdate(SabrContextUpdate),
     SabrContextSendingPolicy(SabrContextSendingPolicy),
+    /// `RELOAD_PLAYER_RESPONSE`: the log line with the fields of the part (no content), and the
+    /// token of field 1.1 for the new `player` request (decision 226). None: no usable token.
+    ReloadPlayerResponse { line: String, token: Option<ReloadToken> },
     /// A part type that this module does not decode. Only the type and the
     /// size are kept.
     Skipped {
@@ -877,6 +894,8 @@ pub struct ResponseReader {
     ump: UmpReader,
     /// Header ids from `MEDIA_HEADER` that have no `MEDIA_END` yet.
     open: HashSet<u8>,
+    /// Parts received so far, by kind (for [`response_shape`]).
+    kinds: BTreeMap<u32, u32>,
 }
 
 impl ResponseReader {
@@ -896,7 +915,13 @@ impl ResponseReader {
         self.ump.finish()
     }
 
+    /// How many parts of each kind came, also the one that gave an error.
+    pub fn kinds(&self) -> &BTreeMap<u32, u32> {
+        &self.kinds
+    }
+
     fn event(&mut self, p: Part) -> Result<Event> {
+        *self.kinds.entry(p.kind).or_default() += 1;
         Ok(match p.kind {
             part::MEDIA_HEADER => {
                 let h: MediaHeader = decode(&p.data, "MediaHeader")?;
@@ -969,6 +994,11 @@ impl ResponseReader {
             part::SABR_CONTEXT_SENDING_POLICY => {
                 Event::SabrContextSendingPolicy(decode(&p.data, "SabrContextSendingPolicy")?)
             }
+            part::RELOAD_PLAYER_RESPONSE => {
+                let line = reload_log(&p.data);
+                eprintln!("{line}");
+                Event::ReloadPlayerResponse { line, token: reload_token(&p.data) }
+            }
             kind => {
                 let name = if kind == part::SNACKBAR_MESSAGE { " SNACKBAR_MESSAGE" } else { "" };
                 eprintln!(
@@ -995,6 +1025,97 @@ impl ResponseReader {
         }
         Ok(id)
     }
+}
+
+/// The top-level fields of a protobuf message: (number, wire type, value bytes). None: not a
+/// valid message.
+fn wire_fields(mut b: &[u8]) -> Option<Vec<(u32, &'static str, &[u8])>> {
+    use prost::encoding::{decode_key, decode_varint, WireType};
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let (n, wt) = decode_key(&mut b).ok()?;
+        let (name, len) = match wt {
+            WireType::Varint => {
+                let mut rest = b;
+                decode_varint(&mut rest).ok()?;
+                ("varint", b.len() - rest.len())
+            }
+            WireType::SixtyFourBit => ("fixed64", 8),
+            WireType::ThirtyTwoBit => ("fixed32", 4),
+            WireType::LengthDelimited => ("bytes", usize::try_from(decode_varint(&mut b).ok()?).ok()?),
+            WireType::StartGroup | WireType::EndGroup => return None,
+        };
+        let (value, rest) = b.split_at_checked(len)?;
+        out.push((n, name, value));
+        b = rest;
+    }
+    Some(out)
+}
+
+/// `1:170,5:1411,16:77/63`: the number and the value length in bytes of each field, in the
+/// notation of `docs/qa/Y-ADS-OBS8.md` (the lengths of a repeated field are joined with `/`).
+fn field_lens(message: &[u8]) -> String {
+    let Some(fields) = wire_fields(message) else { return "?".into() };
+    let mut lens = BTreeMap::<u32, Vec<String>>::new();
+    for (n, _, v) in fields {
+        lens.entry(n).or_default().push(v.len().to_string());
+    }
+    lens.iter().map(|(n, l)| format!("{n}:{}", l.join("/"))).collect::<Vec<_>>().join(",")
+}
+
+/// The first 8 hex digits of the SHA-256.
+fn sha8(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b).iter().take(4).map(|x| format!("{x:02x}")).collect()
+}
+
+/// The log lines of an encoded request, to compare it with the web client's (decision 228):
+/// field numbers, lengths and hashes, never a value.
+pub fn request_shape(serial: u64, url: &str, body: &[u8]) -> [String; 3] {
+    let bytes_field = |n: u32| wire_fields(body).unwrap_or_default().into_iter().find(|(m, t, _)| (*m, *t) == (n, "bytes")).map(|(_, _, v)| v);
+    [
+        format!("sabr request #{serial} fields={}", field_lens(body)),
+        format!("sabr request #{serial} streamer_context={}", bytes_field(19).map_or("-".into(), field_lens)),
+        format!("sabr request #{serial} sha256 config={} url={}", bytes_field(5).map_or("-".into(), sha8), sha8(url.as_bytes())),
+    ]
+}
+
+/// The log line of a response: `kind:count` of its parts.
+pub fn response_shape(serial: u64, kinds: &BTreeMap<u32, u32>) -> String {
+    format!("sabr response #{serial} parts={}", kinds.iter().map(|(k, n)| format!("{k}:{n}")).collect::<Vec<_>>().join(","))
+}
+
+/// The log line of a `RELOAD_PLAYER_RESPONSE` part: number, type and length in bytes of each
+/// field, never a value (field 1.1 is a token). Only field 1 is opened, because GV
+/// `reload_player_response.proto` says it is a message (`ReloadPlaybackParams`); any other
+/// bytes field may be text, whose bytes must not be read as field numbers.
+fn reload_log(data: &[u8]) -> String {
+    let Some(top) = wire_fields(data) else {
+        return format!("sabr reload_player_response fields=? (not a message, {} bytes)", data.len());
+    };
+    let (mut nums, mut detail) = (Vec::new(), Vec::new());
+    let mut add = |n: String, t: &str, len: usize| {
+        detail.push(format!("{n}:{t}:{len}"));
+        nums.push(n);
+    };
+    for (n, t, v) in top {
+        add(n.to_string(), t, v.len());
+        if (n, t) == (1, "bytes") {
+            for (m, t, v) in wire_fields(v).unwrap_or_default() {
+                add(format!("1.{m}"), t, v.len());
+            }
+        }
+    }
+    format!("sabr reload_player_response fields={} detail={}", nums.join(","), detail.join(","))
+}
+
+/// Field 1.1 (`ReloadPlaybackParams.token`) of a `RELOAD_PLAYER_RESPONSE` part.
+fn reload_token(data: &[u8]) -> Option<ReloadToken> {
+    fn field1(b: &[u8]) -> Option<&[u8]> {
+        wire_fields(b)?.into_iter().find(|(n, t, _)| (*n, *t) == (1, "bytes")).map(|(_, _, v)| v)
+    }
+    let token = std::str::from_utf8(field1(field1(data)?)?).ok()?;
+    (!token.is_empty()).then(|| ReloadToken(token.to_string()))
 }
 
 fn cuepoints(l: &CuepointList) -> Result<Vec<AdCuepoint>> {
@@ -1313,6 +1434,33 @@ mod tests {
         assert!(e.to_string().contains("MediaHeader"), "{e}");
     }
 
+    /// Decision 223: part 46 gives one line with field numbers, types and lengths, no content.
+    #[test]
+    fn reload_player_response_logs_fields_without_content() {
+        // f1 { f1: "synthetic-reload-token" }, f2: 300 (varint), f3: "synthetic-text", f4: fixed32.
+        let token = b"synthetic-reload-token";
+        let mut body = vec![0x0a, token.len() as u8 + 2, 0x0a, token.len() as u8];
+        body.extend_from_slice(token);
+        body.extend_from_slice(&[0x10, 0xac, 0x02, 0x1a, 14]);
+        body.extend_from_slice(b"synthetic-text");
+        body.extend_from_slice(&[0x25, 1, 2, 3, 4]);
+        let mut d = Vec::new();
+        write_part(&mut d, part::RELOAD_PLAYER_RESPONSE, &body);
+        write_part(&mut d, 47, &[1]);
+        for chunk in [1, d.len()] {
+            let ev = parse_in_chunks(&d, chunk).unwrap();
+            let line = "sabr reload_player_response fields=1,1.1,2,3,4 detail=1:bytes:24,1.1:bytes:22,2:varint:2,3:bytes:14,4:fixed32:4";
+            assert_eq!(ev, [Event::ReloadPlayerResponse { line: line.into(), token: Some(ReloadToken("synthetic-reload-token".into())) }, Event::Skipped { kind: 47, size: 1 }]);
+            assert!(!format!("{ev:?}").contains("synthetic"));
+        }
+        // An empty part and bytes that are no message are not an error either.
+        for no_token in [&b""[..], b"\x0a\x7fsecret", b"\x0a\x00", b"\x10\x01", b"\x0a\x02\x0a\x00"] {
+            assert_eq!(reload_token(no_token), None);
+        }
+        assert_eq!(reload_log(&[]), "sabr reload_player_response fields= detail=");
+        assert_eq!(reload_log(b"\x0a\x7fsecret"), "sabr reload_player_response fields=? (not a message, 8 bytes)");
+    }
+
     #[test]
     fn unknown_kind_is_skipped() {
         let mut d = Vec::new();
@@ -1446,6 +1594,35 @@ mod tests {
                 unsent_sabr_contexts: vec![3, 9],
             }),
         }
+    }
+
+    /// Decision 228: the lines have numbers, lengths and hashes, and no value.
+    #[test]
+    fn shapes_have_no_values() {
+        const URL: &str = "https://synthetic.example/videoplayback?sig=synthetic-sig&id=synthetic-id";
+        let mut req = sample_request();
+        req.client_abr_state = Some(ClientAbrState { player_time_ms: Some(12_345), ..Default::default() });
+        let lines = request_shape(3, URL, &encode_request(&req));
+        // The hashes are the ones of `printf %s <text> | sha256sum`.
+        assert_eq!(lines, [
+            "sabr request #3 fields=1:4,2:14/14,3:37,5:26,16:14,17:14,19:117",
+            "sabr request #3 streamer_context=1:35,2:18,3:25,5:27,6:1/1",
+            "sabr request #3 sha256 config=ce62c275 url=e1463321",
+        ]);
+        let mut d = Vec::new();
+        write_part(&mut d, 47, b"synthetic-part");
+        write_part(&mut d, part::SABR_CONTEXT_UPDATE, &upd(5, b"synthetic-context", true, 1).encode_to_vec());
+        write_part(&mut d, 47, b"synthetic-part");
+        let mut r = ResponseReader::new();
+        r.feed(&d).unwrap();
+        let response = response_shape(3, r.kinds());
+        assert_eq!(response, "sabr response #3 parts=47:2,57:1");
+        let all = lines.join("\n") + &response;
+        for secret in ["synthetic", "videoplayback", "sig", "2.2026", "12345"] {
+            assert!(!all.contains(secret), "{secret} in {all}");
+        }
+        assert_eq!(request_shape(1, URL, &[])[1], "sabr request #1 streamer_context=-");
+        assert_eq!(request_shape(1, URL, b"\x0a\x7fsecret")[0], "sabr request #1 fields=?");
     }
 
     fn upd(t: i32, v: &[u8], send: bool, wp: i32) -> SabrContextUpdate {

@@ -2,7 +2,7 @@
 """Generate the YouTube fake of `omniplay browse --fake tests/fixtures/browse` (Y-UI).
 
 Output (next to this file): youtube-home.json, youtube-more-*.json, youtube-subscriptions.json,
-youtube-playlists.json, youtube-playlist-*.json, youtube-search.json. Thumbnails are the 16:9
+youtube-playlists.json, youtube-playlist-*.json, youtube-search.json, youtube-chips.json. Thumbnails are the 16:9
 backdrops of gen.py (no logo, no brand colour). Every name and text is made up.
 Some cards have no views or age, some no summary (the answer has them only sometimes).
 Run from anywhere: python3 -I tests/fixtures/browse/gen-youtube.py
@@ -47,18 +47,29 @@ def put(name, data):
 # Home: 2 pages (12 + 8 cards). One card has no thumbnail: it is dropped (REQ-YT-065 (5)).
 home = [card(n) for n in range(1, 13)]
 home.insert(5, {"id": "vid-bad", "title": "缺欄位的卡片", "channel": "-", "length": 60})
-put("youtube-home.json", {"cards": home, "next": "home2"})
+# The chip bar (Y-HOME-CHIPS): 20 chips, the first one is the whole home. The cards of a chip are in
+# youtube-chips.json under its token; chip 2 has a next page, chip 20 has no cards (it fails).
+CHIPS = ["全部", "料理", "單車", "港口散步", "手作木工", "Quiet Lab", "露營", "老屋翻新", "咖啡", "陶藝", "市集", "鐵道",
+         "最近上傳", "雨天的長片單", "燈塔", "早餐店", "Harbor Notes", "火鍋", "看過的影片", "給你的新內容"]
+chips = [{"text": t, "token": f"chip{i}"} for i, t in enumerate(CHIPS, 1)]
+chips[0] = {"text": CHIPS[0], "selected": True}
+put("youtube-home.json", {"chips": chips, "cards": home, "next": "home2"})
+of_chip = {f"chip{i}": {"cards": [card(n) for n in range(200 + i * 10, 206 + i * 10)]} for i in range(2, 20)}
+of_chip["chip2"]["next"] = "chip2b"
+put("youtube-chips.json", of_chip)
+put("youtube-more-chip2b.json", {"cards": [card(n) for n in range(400, 404)]})
 put("youtube-more-home2.json", {"cards": [card(n) for n in range(13, 21)]})
 put("youtube-subscriptions.json", {"cards": [card(n, ch=n % 3) for n in range(30, 40)]})
 put("youtube-playlists.json", {"playlists": [
     {"id": "PLfake1", "title": "週末單車路線", "count": 8, "thumbnail": "backdrops/b0.png"},
     {"id": "PLfake2", "title": "夜市料理", "count": 5, "thumbnail": "backdrops/b1.png"},
-    {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 12},
+    {"id": "PLfake3", "title": "稍後再看的長片單：從山城到海邊的所有記錄", "count": 24},
     {"id": "PLfake4", "title": "Quiet Lab", "count": 3, "thumbnail": "backdrops/b2.png"},
 ]})
 put("youtube-playlist-PLfake1.json", {"cards": [card(n, ch=3) for n in range(50, 58)]})
 put("youtube-playlist-PLfake2.json", {"cards": [card(n, ch=1) for n in range(60, 65)]})
-put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in range(70, 82)]})
+# PLfake3: more than 3 screens of cards, to scroll (REQ-YT-110).
+put("youtube-playlist-PLfake3.json", {"cards": [card(n) for n in [*range(70, 82), *range(120, 132)]]})
 put("youtube-playlist-PLfake4.json", {"cards": [card(n, ch=5) for n in range(90, 93)]})
 put("youtube-search.json", {"cards": [card(n, summary=n % 3 != 2) for n in range(100, 110)], "next": "search2"})
 put("youtube-more-search2.json", {"cards": [card(n, summary=True) for n in range(110, 114)]})
@@ -81,7 +92,8 @@ def comment(n, likes=True):
     return c
 
 
-# vid-001: a 10 row description, 4 chapters, 2 pages of comments.
+# vid-001: a 10 row description, 4 chapters, 2 pages of comments, more than 3 screens in both
+# columns (REQ-YT-110).
 put("youtube-watch-vid-001.json", {
     "description": "\n".join(f"說明第 {i} 行：這是假影片的說明，只用來檢查版面。" for i in range(1, 11)),
     "chapters": [
@@ -90,7 +102,7 @@ put("youtube-watch-vid-001.json", {
         {"start": 420, "title": "開始動手"},
         {"start": 1260, "title": "完成與心得"},
     ],
-    "related": related(20),
+    "related": related(20, 20),
     "comments": "c1",
 })
 # vid-002: a 2 row description, no chapters, no comment section.

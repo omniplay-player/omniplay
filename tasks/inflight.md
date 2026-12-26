@@ -121,19 +121,26 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-399 | Y-ADS-REQ | #829 | #831 | 已開 PR，待 platform 審查（youtube_media 30 個過）；驗收 4 待 qa 用 OMNIPLAY_YT_ADS=1 重跑；和 #830 同改 youtube_media.rs，後合併者先合併 main | 1d4b071a-95f2-46f2-92f9-8386f4ee1af5 |
 | 本機 | （已關） | swe-398 | Y-QUALITY-MENU（swe 部分） | #782 | #830 | 接線已補（head 24c87aa8），待 platform 審查；多動 media.rs、trailer.rs、bin/omniplay/commands/*.rs（只加 quality: None 或讓 ui.rs 呼叫 reload_video） | 41d19eb1-faa4-4c6c-88b0-e8928c0f3816 |
 | 本機 | （已關） | design-400 | UX-ACCOUNT-HUB | #819 | #834 | windows clippy 已修（只改 cfg，head fb3b2539；browse_accounts 10 個過），待 CI 與 platform 重審 | e433baa1-71d1-436b-894c-51000646b7cf |
-| 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已開 PR，待 platform 審查（依賴 #830）；選單畫面與換畫質實測留給 qa | 35c1bffd-540c-4906-845c-d90b1d04bcca |
+| 本機 | （已關） | design-401 | Y-QUALITY-MENU-DSN（design 部分） | #782 | #836 | 已合併 main（head 15274a59，merge），待 platform 重審 | 35c1bffd-540c-4906-845c-d90b1d04bcca |
 | 本機 | （已關） | swe-402 | DEF-PATROL-PANE-GONE | #837 | #838 | 已開 PR，待 platform 審查；驗收 4（合併後 1 小時內 watchdog 無新 Failed）合併後確認 | 3ffb763f-a8f6-4024-8ef3-6073dfb1db37 |
 | 本機 | （已關） | swe-403 | DOC-YT-LOGIN-USAGE | #823 | #839 | 已開 PR，待 platform 審查；文件第 146 行 omniplay --help 範例輸出未核對（超出範圍） | e1df4c93-aebe-40e7-92ed-9e18e8caa55a |
 | 本機 | （已關） | swe-404 | TD-SABR-REQ-FIELDS2 | #840 | #841 | 已開 PR，待 platform 審查 | 3440c7be-b9a0-4e82-acd8-9fc1f0259c6f |
 | 本機 | （已關） | swe-405 | DSN-LOGIN-REFRESH | #828 | #842 | r842 2 項已修（head c5c65579），待 platform 重審 | 61802a40-4fe9-478b-8769-bf081c4dd970 |
-| 本機 | （已關） | swe-406 | Y-ANON | #803 | #844 | 已開 PR，待 platform 審查；「登入」按鈕只能用滑鼠（鍵盤要改 browse.rs，超出 Scope）；首頁無推薦時焦點先到搜尋頁、按 Esc 才看到熱門卡片，待 lead 確認；qa 待用無 cookie 的 HOME 實測；#798、#835 同檔等本列 PASS | e378af7c-719f-4d29-92eb-9612963e9a8c |
+| 本機 | （已關） | swe-406 | Y-ANON（第 2 次 Redo） | #803 | #867 | 已開新 PR（head ae69099c；youtube 測試 246 個過），待 platform 審查；qa 照 docs/qa/Y-ANON.md 再跑 1 次（播放不該出現 step=open，要有 refresh skip=no-cookie，結束後沒有 youtube/browser/ 與 google-chrome/） | e378af7c-719f-4d29-92eb-9612963e9a8c |
 | 本機 | （已關） | swe-407 | TD-LOGIN-LASTOK | #835 | #845 | 已開 PR，待 platform 審查（6 個檔，+259／-5）；沒有用 headless 試播，帳號中心畫面沒有實際看過 | e33d0c58-069a-43b2-903c-cc46a1678f48 |
 | 本機 | （已關） | swe-408 | Y-ADS-REQ2 | #846 | #849 | f18／f19 接線已補（head aae69b25），待 platform 重審；fake 伺服器改成自己記錄已送完的節目，真實伺服器會不會重送廣告待 qa 實測；沒有 hook 時行為不變 | c0db8fed-3a9e-497b-918e-3e8885d106df |
 | 本機 | （已關） | swe-409 | TD-SABR-REQ-FIELDS3 | #847 | #848 | 已開 PR，待 platform 審查 | 40d36107-bc25-482c-b52e-67321e27e26d |
-| 本機 | （已關） | swe-410 | Y-RESUME | #798 | #851 | reported_to 初始值已補（head 1ce85826），待 platform 重審；第一個快照是 0、之後才 seek 時 st 仍是 0，要改 browse.rs（超出 Scope），已請 lead 決定 | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
+| 本機 | （已關） | swe-410 | Y-RESUME | #798 | #851 | 進度條改中性色（head 032425f6），待 platform 重審 | 7ee8823b-d67f-4873-a59a-3f8e8d7dcd9a |
 | 本機 | （已關） | swe-411 | TD-LOGIN-LASTOK-YT | #843 | #852 | 已開 PR，待 platform 審查 | d95c2a28-4a17-4645-b25c-53319d40ee7f |
 | 本機 | （已關） | swe-412 | TD-YT-REQ-UNIFY | #810 | #853 | 已開 PR，待 platform 審查；和 #851 同改 youtube_play.rs，後合併者先合併 main | 6b4f2258-12a7-4eac-b9d7-822904fc952d |
-| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 暫停（使用者要求，home 有人在用）：不重開、不動 home 的 claude 與 pane，等 peer 通知恢復；home 待辦照 pm 改排本機 | — |
+| 本機 | （已關） | swe-413 | Y-ADS-REQ3 | #854 | #855 | SabrConfig.viewport 已補（head 3ce0ee84），待 platform 重審；qa 待驗 f18、f19 從第 1 個請求起在 abr fields= 與驗收 5。PASS 後派 2b（#759，從 origin/Y-ADS-REQ3） | 6368f934-5293-4bc9-a3bd-c7a30e44cac9 |
+| 本機 | （已關） | swe-414 | DEF-NF-NO-LOGIN-EXIT | #856 | #857 | 已開 PR，待 platform 審查；測試用假 connect 函式（config_dir() 走全域路徑，無法指到暫時目錄） | 91406409-1a68-4be5-98f0-8b81bcb2e0ef |
+| 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
+| 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
+| 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
+| x1 | w7:p1 | win-lead | （x1 線，決定 235） | — | — | home 暫停期間接手 home 線；不做 gh、只建 msvc、建置 1 個；分支由 coordinator 經 ssh 取回代開 PR | 1557a961-d47b-4001-83de-f229dfd9a732 |
+| x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
+| home | w3:pA | win-lead | 派工與實機驗收 | — | — | 恢復（使用者 22:15，lead home-resume.md）：已交辦依 queue-home.md 派 4 個名額、實機驗 #754、#764、#796 的 Edge 後通知 platform-merge 拿掉 merge:hold | — |
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
 | home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |

@@ -8,7 +8,8 @@
 use crate::theme::player_skip::{AD_BADGE_PAD, AD_GAP, BG as AD_BADGE_BG, TEXT as AD_BADGE_TEXT};
 use crate::theme::player::{bar_style, BarStyle, BACK_HOVER, BAR_BG, BAR_TEXT, BUTTON_HOVER_BG, BUTTON_PRESS_BG, ICON, KNOB, RADIUS_BACK, RADIUS_EPISODES_ICON, RADIUS_PAUSE_ICON, TRACK_BUFFERED, TRACK_PLAYED};
 use crate::player_menu::MenuKind;
-use crate::ui::{epoch, Player, SEEK_STEP};
+use crate::player_keys::SEEK_STEP;
+use crate::ui::{epoch, Player};
 use crate::youtube_ads::{AdView, SkipUi};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, Vec2};
 use std::time::{Duration, Instant};
@@ -106,7 +107,7 @@ impl Player {
         let mut rects: Vec<Named> = Vec::new();
         if let Some(r) = back {
             rects.push(("back", r));
-            if draw_back(ui, r, st).clicked() {
+            if draw_back(ui, r, st, back_tip(self.windowed)).clicked() {
                 // Leaves fullscreen first; the browse page then releases the license.
                 self.close("button");
             }
@@ -175,14 +176,14 @@ impl Player {
         let ended = self.view.ended();
         let (play_icon, play_tip) = match (ended, self.view.is_paused()) {
             (true, _) => (Icon::Replay, "重播"),
-            (false, true) => (Icon::Play, "播放（空白鍵）"),
-            (false, false) => (Icon::Pause, "暫停（空白鍵）"),
+            (false, true) => (Icon::Play, "播放（空白鍵、K）"),
+            (false, false) => (Icon::Pause, "暫停（空白鍵、K）"),
         };
         let muted = self.muted || self.volume == 0;
         let left_slots = [
             Slot { name: "play", icon: play_icon, tip: play_tip, gap: st.gap, disabled: false },
-            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←）", gap: st.gap, disabled: ad.is_some() },
-            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→）", gap: st.gap, disabled: ad.is_some() },
+            Slot { name: "back10", icon: Icon::Back10, tip: "倒退 10 秒（←、J）", gap: st.gap, disabled: ad.is_some() },
+            Slot { name: "fwd10", icon: Icon::Fwd10, tip: "快轉 10 秒（→、L）", gap: st.gap, disabled: ad.is_some() },
             Slot { name: "mute", icon: if muted { Icon::Muted } else { Icon::Speaker }, tip: if muted { "取消靜音（M）" } else { "靜音（M）" }, gap: st.gap, disabled: false },
         ];
         let mut x = row.left();
@@ -229,7 +230,11 @@ impl Player {
             Slot { name: "fullscreen", icon: Icon::Fullscreen, tip: "全螢幕（F）", gap: st.gap, disabled: false }
         }];
         // Playback speed (UX-SPEED, REQ-UX-025); `S` opens its menu too.
-        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S）", gap: st.gap, disabled: ad.is_some() });
+        right_slots.push(Slot { name: "speed", icon: Icon::Speed, tip: "播放速度（S、<、>）", gap: st.gap, disabled: ad.is_some() });
+        // Quality menu (Y-QUALITY-MENU, REQ-YT-091): only with a choice; `H` opens it too.
+        if self.quality_choices().len() >= 2 {
+            right_slots.push(Slot { name: "quality", icon: Icon::Quality, tip: "畫質（H）", gap: st.gap, disabled: false });
+        }
         // One audio and subtitle panel (REQ-UX-024); `A` opens it too. A wider gap on its left.
         right_slots.push(Slot { name: "panel", icon: Icon::Panel, tip: "音軌與字幕（A）", gap: st.gap_panel, disabled: ad.is_some() });
         if has_episodes {
@@ -240,7 +245,7 @@ impl Player {
         }
         let mut x = row.right();
         let mut right_start = x;
-        let (mut panel, mut speed) = (None, None);
+        let (mut panel, mut speed, mut quality) = (None, None, None);
         for s in right_slots {
             let r = Rect::from_min_size(Pos2::new(x - st.button, row.top()), Vec2::splat(st.button));
             rects.push((s.name, r));
@@ -259,6 +264,12 @@ impl Player {
                         self.open_menu(MenuKind::Speed);
                     }
                 }
+                "quality" => {
+                    quality = Some(r);
+                    if clicked {
+                        self.open_menu(MenuKind::Quality);
+                    }
+                }
                 "episodes" if clicked => self.next_click(false),
                 "next" if clicked => self.next_click(true),
                 _ => {}
@@ -268,13 +279,15 @@ impl Player {
         }
         // The open menu above its button: the speed menu, or the panel.
         let anchor = match self.menu.as_ref().map(|m| m.kind) {
-            Some(MenuKind::Speed) => speed.map(|r| (r, true)),
-            Some(_) => panel.map(|r| (r, false)),
+            Some(MenuKind::Speed) => speed.map(|r| (r, MenuKind::Speed)),
+            Some(MenuKind::Quality) => quality.map(|r| (r, MenuKind::Quality)),
+            Some(_) => panel.map(|r| (r, MenuKind::Subs)),
             None => None,
         };
         match anchor {
-            Some((r, true)) => self.draw_speed_menu(r),
-            Some((r, false)) => self.draw_panel(r),
+            Some((r, MenuKind::Speed)) => self.draw_speed_menu(r),
+            Some((r, MenuKind::Quality)) => self.draw_quality_menu(r),
+            Some((r, _)) => self.draw_panel(r),
             None => self.menu_rect = None,
         }
 
@@ -327,6 +340,12 @@ impl Player {
 
 /// Back button tooltip (REQ-BRW-024): the keys that do the same.
 const BACK_TIP: &str = "返回（Esc、Q）";
+/// The same for YouTube, where `Esc` does not go back (REQ-YT-121).
+const BACK_TIP_WINDOWED: &str = "返回（Q）";
+
+fn back_tip(windowed: bool) -> &'static str {
+    if windowed { BACK_TIP_WINDOWED } else { BACK_TIP }
+}
 
 /// Back button rectangle in the playback area `area`: top left, the size of a bar button
 /// (REQ-STY-008).
@@ -362,14 +381,14 @@ fn style_s(w: f32) -> String {
 }
 
 /// The back button at `r`: a left arrow on the bar colour, its keys as the tooltip.
-fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle) -> egui::Response {
+fn draw_back(ui: &mut egui::Ui, r: Rect, st: &BarStyle, tip: &str) -> egui::Response {
     let resp = ui.interact(r, Id::unique("play-back"), Sense::click());
     ui.painter().rect_filled(r, RADIUS_BACK, if resp.hovered() { BACK_HOVER } else { BAR_BG });
     paint_icon(ui.painter(), r.center(), st, Icon::Back);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.on_hover_text(BACK_TIP)
+    resp.on_hover_text(tip)
 }
 
 /// One control bar button: its name in the `[ui] layout` line, icon, tooltip, and the gap to
@@ -421,6 +440,7 @@ enum Icon {
     Episodes,
     Panel,
     Speed,
+    Quality,
     Fullscreen,
     ExitFullscreen,
     Back,
@@ -506,6 +526,11 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
             let a = (-60f32).to_radians();
             line(vec![pt(0.0, cy), pt(0.6 * a.cos(), cy + 0.6 * a.sin())]);
             p.circle_filled(pt(0.0, cy), 0.14 * h, col);
+        }
+        Icon::Quality => {
+            // A rounded frame with "HD" in it.
+            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.65), pt(0.95, 0.65)), st.radius_bubble, s, egui::StrokeKind::Middle);
+            p.text(pt(0.0, 0.04), egui::Align2::CENTER_CENTER, "HD", FontId::proportional(st.font_icon_10), col);
         }
         Icon::Fullscreen | Icon::ExitFullscreen => {
             // 4 corner brackets, open to the outside (enter) or to the inside (exit).
@@ -653,6 +678,13 @@ pub(crate) fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-YT-121 (6): the key text of the back button.
+    #[test]
+    fn back_tip_keys() {
+        assert_eq!(back_tip(true), "返回（Q）");
+        assert_eq!(back_tip(false), "返回（Esc、Q）");
+    }
 
     /// Press at x 100 on a progress bar with `button`, move 100 px in 10 steps, release: what
     /// `seek_input` gave each frame, and whether `other_button` was true on any frame.

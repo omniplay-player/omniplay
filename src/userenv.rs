@@ -9,6 +9,9 @@ pub const SUB_BG_OPACITY: &str = "SUB_BG_OPACITY";
 pub const SUB_LANG: &str = "SUB_LANG";
 /// `1`: no audio output (monotonic clock).
 pub const NO_AUDIO: &str = "NO_AUDIO";
+/// Experiment (decision 223): extra YouTube SABR request fields, separated by commas: `viewport`
+/// (f18, f19), `f38`, `f72`. Not set: none (`youtube_media::AbrExtra`).
+pub const YT_ABR: &str = "YT_ABR";
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

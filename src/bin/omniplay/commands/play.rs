@@ -290,7 +290,7 @@ fn start(source: nfsource::Source, cfg: ui::Config, report: PlayReport, current:
         user_error(e, &text)
     })?;
     *current.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
-    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None, ad_run: None })
+    Ok(Session { engine, view, cfg, report: Some(report), ad_stage: None, ad_run: None, speeds: &omniplay::atempo::SPEEDS })
 }
 
 /// Engine and playback screen. The license is requested on the engine's CDM thread and
@@ -382,7 +382,6 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
         episodes: None,
         intro: None,
         recap: None,
-        stop_note: None,
     }
 }
 
@@ -397,7 +396,7 @@ pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config
             Vec::new()
         }
     };
-    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None, stop_note: None }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
 }
 
 /// Log the detail, return the Chinese message for the user.

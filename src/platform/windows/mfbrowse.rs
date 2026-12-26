@@ -11,8 +11,9 @@
 //! subtitles. Keys of the browse window go to it too. `Q` and the end of the film are as on
 //! Linux: `Q` while playing goes back, the end shows the post-play screen, where `Q` ends the
 //! program. The audio menu has
-//! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). Fake subtitle
-//! entries exist for the test content only; a Netflix title has none yet. `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
+//! the tracks of the title (the test content: fake entries, [`mfmedia::Fakes`]). The subtitle
+//! menu has the subtitle tracks of a Netflix title (the test content: fake files).
+//! `OMNIPLAY_NO_AUDIO=1`: the engine stays muted (the system volume is not changed).
 //!
 //! Test only (test content): `NFVIEW_WIN_PLAY_FAIL` and `NFVIEW_WIN_PLAY_CLEAR`
 //! (`mfcontent::Test`).
@@ -226,6 +227,14 @@ impl Drop for FakeSubs {
     }
 }
 
+/// The subtitle menu entries after "關閉": the tracks of the title, then the fake files of the
+/// test content.
+fn sub_entries(mut subs: Vec<SubSource>, fakes: Fakes, duration: f64) -> Result<(FakeSubs, Vec<SubSource>)> {
+    let (files, fake) = FakeSubs::write(fakes.subs, duration)?;
+    subs.extend(fake);
+    Ok((files, subs))
+}
+
 fn clock(s: f64) -> String {
     format!("{:02}:{:02}", s as u64 / 60, s as u64 % 60)
 }
@@ -310,7 +319,7 @@ fn session(
     again: bool,
 ) -> Result<Outcome> {
     let stopped = || stop.load(Ordering::SeqCst);
-    let Some(Opened { media, pssh, inits, video, audio, level }) = content.open(at, again, step, &stopped)? else {
+    let Some(Opened { media, pssh, inits, video, audio, subs, level }) = content.open(at, again, step, &stopped)? else {
         return Ok(Outcome::Ended("stop"));
     };
     let duration = media.duration;
@@ -338,16 +347,16 @@ fn session(
     let names: Vec<String> = audio.iter().map(|a| a.name.clone()).collect();
     let chosen = kept_audio(&names, keep.audio.as_deref());
     // Another track than the first: its init segment comes from the download thread.
-    let ainit = (chosen == 0).then_some(ainit);
-    if let Some(init) = &ainit {
-        player.push(1, Some(init.clone()));
+    let has_ainit = chosen == 0;
+    if has_ainit {
+        player.push(1, Some(ainit));
     }
 
     let mut last_at = at;
     let mut slept = false;
     // The screen is made and dropped in here: the UI layer goes before the player.
-    let r = screen(content.fakes(), req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
-        drive(content, req, &mut player, &mut view, &video, &audio, chosen, ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
+    let r = screen(content.fakes(), subs, req, style, &mut player, duration, step, keep, names, chosen).and_then(|mut view| {
+        drive(content, req, &mut player, &mut view, &video, &audio, chosen, has_ainit, level, cmds, stop, send, step, keep, duration, at, &mut last_at, &mut slept)
     });
     // Stop and release first, then the CDM session (the drop of the player).
     content.end(slept);
@@ -376,12 +385,12 @@ struct View {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep, tracks: Vec<String>, track: usize) -> Result<View> {
+fn screen(fakes: Fakes, subs: Vec<SubSource>, req: &ext::Start, style: &Style, player: &mut Player, duration: f64, step: &mut &'static str, keep: &Keep, tracks: Vec<String>, track: usize) -> Result<View> {
     let before = std::mem::replace(step, "建立畫面");
     let audio_count = tracks.len();
     let shared: Shared = Rc::new(RefCell::new(State { duration, speed: keep.speed.unwrap_or(1.0), tracks, track, ..State::default() }));
     let overlay = Overlay::new(player)?;
-    let (files, subs) = FakeSubs::write(fakes.subs, duration)?;
+    let (files, subs) = sub_entries(subs, fakes, duration)?;
     eprintln!("[mfplay] tracks audio={audio_count} subs={}", subs.len());
     let cfg = ui::Config {
         title: req.title.clone(),
@@ -397,7 +406,6 @@ fn screen(fakes: Fakes, req: &ext::Start, style: &Style, player: &mut Player, du
         episodes: None,
         intro: None,
         recap: None,
-        stop_note: None,
     };
     let mut screen = ui::Player::over(Box::new(Remote(shared.clone())), cfg, overlay.ctx());
     screen.set_loading();
@@ -415,9 +423,9 @@ fn drive(
     view: &mut View,
     video: &Arc<dyn Segments>,
     audio: &[AudioChoice],
-    // The audio track that plays, and its init segment once it is here.
+    // The audio track that plays, and whether its init segment is in the player.
     mut chosen: usize,
-    mut ainit: Option<Vec<u8>>,
+    has_ainit: bool,
     level: mfdash::Level,
     cmds: &Receiver<Command>,
     stop: &AtomicBool,
@@ -435,7 +443,7 @@ fn drive(
     let mut tracks = [video.clone(), audio[chosen].track.clone()];
     let mut ask = [worker(0, tracks[0].clone(), tx.clone()), worker(1, tracks[1].clone(), tx.clone())];
     // `None`: the init segment of the track comes first (it has no index before it).
-    let mut next = [Some(tracks[0].at(at)), ainit.is_some().then(|| tracks[1].at(at))];
+    let mut next = [Some(tracks[0].at(at)), has_ainit.then(|| tracks[1].at(at))];
     let (mut busy, mut round) = ([false; 2], [0u32; 2]);
     // A seek or an audio switch until the position moves again: what, since when, from where.
     let mut waiting: Option<(&'static str, Instant, f64)> = None;
@@ -514,13 +522,6 @@ fn drive(
                     eprintln!("[mfplay] seek from={:.1} to={to:.1}", player.time());
                     player.seek(to)?;
                     seeks += 1;
-                    // The queue was dropped, with it the init segment of a new audio stream
-                    // that may not be in yet.
-                    if matches!(waiting, Some(("audio switch", ..)))
-                        && let Some(init) = &ainit
-                    {
-                        player.push(1, Some(init.clone()));
-                    }
                     waiting = Some(("seek", Instant::now(), to));
                     for i in 0..2 {
                         round[i] += 1;
@@ -547,7 +548,6 @@ fn drive(
                     // A download thread of its own: the old one may still be in a request.
                     tracks[1] = a.track.clone();
                     ask[1] = worker(1, tracks[1].clone(), tx.clone());
-                    ainit = None;
                     round[1] += 1;
                     next[1] = None;
                     busy[1] = false;
@@ -566,10 +566,11 @@ fn drive(
                 *step = "下載影片";
                 let data = data?;
                 if next[i].is_none() {
-                    ainit = Some(data.clone());
                     next[i] = Some(tracks[i].at(player.time()));
+                    player.push_init(i, data);
+                } else {
+                    player.push(i, Some(data));
                 }
-                player.push(i, Some(data));
                 *step = "播放";
             }
         }
@@ -640,6 +641,7 @@ fn drive(
 
 #[cfg(test)]
 mod tests {
+    use super::super::mfcontent::sub_sources;
     use super::*;
 
     /// A rebuild of the key session goes on with the chosen track, by name.
@@ -649,5 +651,27 @@ mod tests {
         assert_eq!(kept_audio(&names, None), 0);
         assert_eq!(kept_audio(&names, Some("日本語")), 2);
         assert_eq!(kept_audio(&names, Some("gone")), 0);
+    }
+
+    /// X1-WIN-NF-SUBS-UI: the menu has every subtitle track of the manifest (the screen adds
+    /// "關閉"), with no file; `browse --fake` keeps the fake files.
+    #[test]
+    fn subtitle_entries() {
+        let m = crate::nfsource::fake::manifest();
+        let t = crate::nfsource::from_manifest(&m, Some(mfdash::MAX_HEIGHT)).unwrap();
+        assert!(!t.texts.is_empty());
+        let (files, subs) = sub_entries(sub_sources(&t), Fakes::default(), 60.0).unwrap();
+        assert!(files.0.is_empty());
+        assert_eq!(subs.len(), t.texts.len());
+        for (s, x) in subs.iter().zip(&t.texts) {
+            assert_eq!((&s.lang, s.forced), (&x.lang, x.forced));
+            assert!(matches!(&s.src, SubSrc::Url(u) if *u == x.url));
+        }
+
+        let (files, subs) = sub_entries(Vec::new(), Test.fakes(), 60.0).unwrap();
+        let want: Vec<&str> = Test.fakes().subs.iter().map(|&(lang, _)| lang).collect();
+        assert_eq!(subs.iter().map(|s| s.lang.as_str()).collect::<Vec<_>>(), want);
+        assert_eq!(files.0.len(), want.len());
+        assert!(subs.iter().all(|s| matches!(&s.src, SubSrc::File(p) if p.is_file())));
     }
 }

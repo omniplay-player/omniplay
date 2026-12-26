@@ -1,6 +1,6 @@
 [package]
 name = "omniplay"
-version = "0.20.2"
+version = "0.22.0"
 edition = "2024"
 
 [[bin]]
@@ -27,6 +27,8 @@ cipher = { version = "0.4", features = ["std", "block-padding"] }
 cpal = "0.18.2"
 ctrlc = { version = "3.5.4", features = ["termination"] }
 eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "wayland", "wgpu", "x11"] }
+# System fonts for characters the UI fonts lack, with color emoji (DEF-YT-TITLE-GLYPH).
+egui_system_font_provider = "0.38.0"
 flate2 = "1.1.11"
 hmac = "0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }

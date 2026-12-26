@@ -463,6 +463,14 @@ pub mod home {
     // --- 尺寸 ---
     /// Top bar item height (REQ-STY-002: padding 10, line 24, padding 10).
     pub const BAR_ITEM_H: f32 = 44.0;
+    /// Window buttons at the right end of the top bar (UX-CSD-TITLEBAR): width of one button.
+    pub const WIN_BUTTON_W: f32 = 40.0;
+    /// Space between the top bar items and the window buttons.
+    pub const WIN_LEAD: f32 = 16.0;
+    /// Width of the window edge that resizes the window (REQ-UX-102).
+    pub const WIN_EDGE: f32 = 6.0;
+    /// Length of a window corner that resizes both sides.
+    pub const WIN_CORNER: f32 = 16.0;
     /// Width of one top bar text character that is not CJK, over the font size (design: the
     /// measured average of the item labels).
     pub const BAR_NARROW_CHAR: f32 = 0.35;
@@ -916,6 +924,10 @@ pub mod youtube {
     pub const THUMB_BG: Color32 = Color32::from_gray(38);
     /// The length and count badge on a thumbnail.
     pub const BADGE_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
+    /// The progress bar of a card picture: the watched part (neutral, REQ-BRW-072), the rest and the height.
+    pub const PROGRESS_DONE: Color32 = Color32::from_gray(225);
+    pub const PROGRESS_REST: Color32 = Color32::from_black_alpha(140);
+    pub const PROGRESS_H: f32 = 3.0;
     /// Channel, views and age lines, the summary, and the status text.
     pub const TEXT_DIM: Color32 = Color32::from_gray(160);
     /// The line under the heading of a page (none: the colour of the page).
@@ -971,6 +983,24 @@ pub mod youtube {
     pub const WHEEL_STEP: f32 = 80.0;
     /// A key press that moves the focus off screen scrolls by the card row.
     pub const BOTTOM_PAD: f32 = 32.0;
+
+    // --- 首頁的標籤列（Y-HOME-CHIPS，`docs/design/Y-HOME-CHIPS.md`） ---
+    /// The bar above the cards, a chip in it: height, corner radius, the space inside a chip and
+    /// between two, the text. The space above the chips; the rest is under them.
+    pub const CHIP_BAR_H: f32 = 60.0;
+    pub const CHIP_TOP: f32 = 8.0;
+    pub const CHIP_H: f32 = 36.0;
+    pub const CHIP_RADIUS: f32 = 10.0;
+    pub const CHIP_PAD_X: f32 = 14.0;
+    pub const CHIP_GAP: f32 = 10.0;
+    pub const FONT_CHIP: f32 = 15.0;
+    /// The buttons at both ends of the bar.
+    pub const CHIP_ARROW_W: f32 = 56.0;
+    pub const CHIP_BG: Color32 = Color32::from_gray(44);
+    pub const CHIP_HOVER: Color32 = Color32::from_gray(62);
+    /// The selected chip and its text.
+    pub const CHIP_SELECTED: Color32 = Color32::from_gray(235);
+    pub const CHIP_SELECTED_TEXT: Color32 = Color32::from_gray(15);
 
     // --- 播放頁（Y-UI-WATCH，`docs/design/Y-UI-WATCH.md` 第 3 節） ---
     /// The line with 返回 above the page.
@@ -1317,6 +1347,8 @@ pub mod player {
     // --- 字級 ---
     /// `ui::draw_notice` message text.
     pub const FONT_NOTICE: f32 = 20.0;
+    /// `player_keys::draw_speed_note`: the new speed in the middle of the video.
+    pub const FONT_SPEED_NOTE: f32 = 28.0;
     /// `ui::draw_e123` message text.
     pub const FONT_E123: f32 = 22.0;
     /// `ui::draw_e123` retry and close button labels.
@@ -1335,6 +1367,8 @@ pub mod player {
     pub const POST_PLAY_MARGIN: f32 = 16.0;
     /// Post-play back button: padding left and right of the arrow and text.
     pub const POST_PLAY_PAD: f32 = 12.0;
+    /// `player_keys::draw_speed_note`: inner padding of the box (x, y).
+    pub const SPEED_NOTE_PAD: egui::Vec2 = egui::Vec2::new(20.0, 12.0);
     /// `ui::draw_e123`: gap between the message and the buttons, and between the 2 buttons.
     pub const E123_GAP: f32 = 16.0;
     /// `ui::draw_e123`: inner padding of the box (x, y).
@@ -1527,6 +1561,8 @@ pub mod player_menu {
     pub const ITEM_W: f32 = 180.0;
     /// Width of one speed menu item (UX-SPEED): `✓ 1.25 倍` and its margins.
     pub const SPEED_ITEM_W: f32 = 120.0;
+    /// Width of one quality menu item (Y-QUALITY-MENU): `✓ 1080p` and its margins.
+    pub const QUALITY_ITEM_W: f32 = 120.0;
     /// Height of one column item (also the column head and the "台灣用語" switch).
     pub const ITEM_H: f32 = 28.0;
     /// Stroke width of the panel frame (also in the list height limit).

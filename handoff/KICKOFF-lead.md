@@ -3708,3 +3708,289 @@ UI 示意稿不派給一般的 swe 或 design。coordinator 開專用的 designe
 3. f72 在 Y-ADS-REQ3 一起處理。數值用 omniplay 自己的畫質上限（決定 207：顯示器高度與設定值的較小值）。
 
 4. 技術段落與任務：`wt/lead-build/y-ads-obs5.md`（Y-ADS-OBS5）。
+
+**決定 215：f38 只宣告 omniplay 能解的格式，加 f72（2026-12-25，Y-ADS-OBS5 的結果）**
+
+
+1. f1.f38（解碼能力）只宣告 omniplay 真的能解的格式：
+   - 影片 avc1：f1 = 2。一定宣告。
+   - 影片 AV1：f1 = 8。只在 `ffdec::av1_available()` 是 true 時宣告（決定 207 補充 1）。
+   - 每個影片項目：
+     - f3 = omniplay 的畫質上限（`min(顯示器高度, 設定值)`，決定 207）。
+     - f4 = f3 × 16 ÷ 9，取整數。
+     - f11 = 60。
+     - f15 = 0（不支援 10 bit）。
+     - f2、f12 不填。
+   - 音訊 AAC：f1 = 1，f2 = 2（2 聲道），f6 = 0。
+   - 不宣告 VP9（4）與 Opus（3）。f4、f5 不填。
+2. f1.f72：f2 與 f5 都填 omniplay 的畫質上限，其他子欄位不填。
+3. 廣告階段與正片階段都填，數值相同。
+4. 決定 213 的其他做法不變。
+
+5. 不填的欄位與理由：影片項目的 f2、f38.f4、f38.f5 意思不明，填了可能宣告 omniplay 沒有的能力（REQ-XPL-025）。
+
+6. 技術段落與任務：`wt/lead-build/y-ads-req3.md`（Y-ADS-REQ3）。
+
+**決定 216：片中廣告的做法等 Y-ADS-OBS6 的結果再定（2026-12-25，REQ-YT-083 第 2 版）**
+
+1. 片中廣告的影音怎麼送來，先由 qa 用 9337 的測試瀏覽器觀察（Y-ADS-OBS6）。Y-ADS-MIDROLL（#864）的技術段落在 OBS6 完成後由 lead 寫。
+2. 預設做法是沿用 2b 的廣告階段，加上廣告時段的位置 T：
+   - 同一條 SABR 送來時：f2、f3 改成廣告的格式，f28 是廣告中的位置（決定 213）。超過 T 的正片分段只緩衝。廣告播完後 f28 改回 T。
+   - 另外的請求送來時：為廣告另開 1 個 SABR 連線，播完就關。正片從 T 接著播。
+3. 不跳過、不縮短廣告。廣告的分段收不到或解碼失敗時停止（REQ-YT-084）。
+4. Y-ADS-MIDROLL 在 OBS6 完成、2b 審查 PASS 後，從 2b 的分支開工（決定 186）。
+5. 任務內容：`wt/lead-build/y-ads-obs6.md`。
+
+**決定 217：home 的 Rust 建置上限（2026-12-25，使用者要求）**
+
+home 是 i7-8700K，6 核 12 執行緒，RAM 31.9 GB。
+
+1. 同一時間最多 1 個 cargo build、test 或 clippy。4 個名額可以同時寫程式，建置要排隊。
+2. 每次建置設 `CARGO_BUILD_JOBS=8`，行程優先權設 BelowNormal。留 4 個執行緒給使用者與其他程式。
+3. 17:00～22:00（使用者使用的時段）：設 `CARGO_BUILD_JOBS=4`，只跑必要的建置。
+4. 下面任一種情況成立時，不開始排隊中的下一個建置：
+   - 可用記憶體低於 4 GB。
+   - 使用者在前景操作，CPU 持續超過 80%。
+5. 能交給 PR CI 的 clippy 與 test，都交給 CI。home 只做要實機的建置與驗收。
+6. 排隊的方式由 win-lead 定，先用 1 個鎖檔串起來。要改 `tools/` 時，開 py 任務，不由 coordinator 改。
+7. 規則寫進 `tasks/queue-home.md`（pm）。peer 在建置開始後會再量 1 次，超過時再調整。
+
+**決定 218：片中廣告第 2 版延後，片頭廣告不只看 `adPlacements`（2026-12-25，Y-ADS-OBS6 的結果）**
+
+依據：`docs/qa/Y-ADS-OBS6.md`（qa 0aec4ec7）。5 部影片的 `ad_break` 回應都只有預測，沒有播出片中廣告。SABR 的路徑不變，沒有 `SABR_SEEK`。
+
+1. Y-ADS-MIDROLL（#864）改成 blocked。條件：觀察到 1 次實際播出的片中廣告。
+   - 目前的第 1 版已經處理觀察到的情況：只有預測時照常播放（REQ-YT-083 (1)）。
+   - 實際廣告的送法沒有資料。沒有資料時不寫做法，不猜。
+   - qa 之後的 YouTube 實測，遇到片中廣告時，照 `y-ads-obs6.md` 記錄。
+2. 名額給片頭廣告 2b（#759）與 Y-ANON 第 2 次 Redo（#803）。
+3. 2b 補 1 條規則：片頭廣告不只看 `adPlacements` 的位置 0。
+   - 依據：`awUH8xkJlAw` 沒有位置 0 的項目，這次仍有片頭廣告。
+   - 正片的分段之前，`MEDIA_HEADER` 的影片 id 不是正片的分段，當成片頭廣告，照原樣播完。
+   - 這則廣告沒有 `player` 回應的資料時：不顯示略過按鈕，不送 `pings`。只送服務在 SABR 回應裡要求的回報。
+   - 這不是跳過廣告，也不是封鎖（決定 71）。
+4. 有片頭廣告時才有未命名的 part 57、67。2b 的作者在 log 記下這 2 個 part 的長度與出現時間，不解讀內容，不當判斷的依據。
+5. `SABR_REDIRECT` 已經有處理（`youtube_sabr.rs`），不另開任務。
+
+**決定 219：廣告階段的 f16 要列廣告的格式，2b 暫不合併（2026-12-25，Y-ADS-REQ3 FAIL）**
+
+依據：`docs/qa/Y-ADS-REQ3.md`（qa c91e7674）。3 部影片各 10 次，都沒有廣告的分段。服務在廣告階段送正片的 298（avc1），omniplay 丟掉它，結束碼 1。
+
+1. 判斷（推論）：
+   - 廣告階段的 f16 只有 140（決定 212）。服務不知道要送哪則廣告的哪個格式，就改送正片，由服務自己選格式（298）。
+   - 網頁用戶端在廣告階段的 f16 有 20 個不是正片的格式，其中有廣告的 251（OBS3 第 4 節）。網頁事先就知道廣告的格式。
+   - 最可能的來源：網頁用廣告的 `externalVideoId` 另外送 1 個 `player` 請求，從它的回應取得廣告的格式。這要 OBS7 確認。
+2. 不接受廣告階段送來的正片分段，298 也一樣。廣告還沒播就播正片，等於跳過廣告（決定 71）。
+3. 正片階段接受服務自己選、omniplay 能解的格式，是另 1 件事，現在不做。
+4. PR #869（2b）照常審查。PASS 後加 `merge:hold`，等 qa 確認廣告的分段有送來才合併。
+   - 理由：#869 拿掉 `OMNIPLAY_YT_ADS`。現在合併的話，有片頭廣告的影片原本會顯示「有廣告，不支援」，之後會變成下載失敗、結束碼 1。
+5. #871（Y-ADS-UNLISTED）加 `agent:hold`，等 OBS7 與新的修正。
+6. 出版條件（片頭廣告 PASS）目前達不到。
+7. 下一步是 Y-ADS-OBS7（qa，9337）。lead 依結果寫 Y-ADS-REQ4。任務內容：`wt/lead-build/y-ads-obs7.md`。
+
+**決定 220：版號由誰決定、怎麼加（2026-12-25，使用者要求寫清楚）**
+
+1. 版號由 pm 決定，寫在 `docs/releases/next.md`。不問使用者，也不問唯讀分頁（決定 203）。
+2. platform-merge 出版時照 `next.md` 的版號出。`next.md` 沒寫版號時，platform-merge 照第 3 點自己選，出版後通知 pm。
+3. 怎麼加：
+   - PATCH：上次出版後只有修正（DEF-*、TD-*）與文件。
+   - MINOR：有使用者看得到的新功能，例如新頁面、新的服務能力、新的登入方式。
+   - MAJOR：保留給 1.0，由 lead 決定。
+   - 有疑問時選 MINOR。
+4. 出版後，changelog 與 backlog 的版本欄照現行規則由 pm 補。
+5. 寫進 `docs/workflow/release.md`，`AGENTS.md` 的「出版」加 1 行指過去。照一般文件 PR 的流程，review PASS 就合併。任務內容：`wt/lead-build/td-version-rule.md`。
+
+**決定 221：廣告階段的 f16 改列廣告的音訊格式（2026-12-25，Y-ADS-OBS7 的結果）**
+
+1. 依據：OBS7 看到網頁用廣告的 `externalVideoId` 送 `/player`，回應有格式，沒有 SABR 網址。OBS3 看到網頁在廣告階段的 f16 有 20 個廣告的格式，沒有 f17。推論 f16 是廣告的音訊格式（4 則各 5 個），影片格式由服務選。
+2. 開播前，每則片頭廣告送 1 個 `player` 請求，取得它的格式。失敗時停止，不播正片。
+3. 廣告階段的 f16 列各則廣告的 140（`lmt`、`xtags` 用廣告回應的值）。不列 Opus（決定 215），不送 f17（決定 212）。
+4. 廣告的影片格式由服務選。omniplay 能解時接受，不能解時失敗。廣告階段收到正片的分段照舊只緩衝。
+5. `OMNIPLAY_YT_ADS` 保留，PR #869 照舊 `merge:hold`，等 qa 看到廣告的分段。
+6. 不再為了這件事換片觀察。任務內容：`wt/lead-build/y-ads-req4.md`（Y-ADS-REQ4）。
+
+**決定 222：revert #855，v0.21.0 保持 Draft，出 v0.21.1（2026-12-25，main 的 YouTube 播放全部失敗）**
+
+1. 依據：qa `regress-855.md`。#855（530a630b）之前的 f7d43ea6 可以播。之後每個回應的 media 都是 0 bytes，有 UMP kind 46。登入與未登入都一樣。
+2. 修法：整個 revert #855 的合併。lead 用 `git merge-tree` 模擬過，沒有衝突。任務 DEF-YT-REVERT-855（swe，最優先，只有 1 個 revert commit）。
+3. 推論：kind 46 是 `RELOAD_PLAYER_RESPONSE`。f38、f72 的宣告可能和 `player` 回應不一致。查證留到 Y-ADS-REQ3 的 Redo。
+4. v0.21.0 已公開約 17 秒，之後 platform-merge 改回 Draft。保持 Draft，tag 不刪。revert 合併、qa 確認可以播之後，出 v0.21.1。
+5. revert 先合併，之後才合併 #866、#872、#754、#764。#874 加 `agent:hold`，#869 照舊 `merge:hold`。
+6. 之後改 SABR 請求或回應的 PR 合併後，qa 立刻做播放檢查。用 1 部沒有廣告的影片播 20 s，有登入與未登入各 1 次。
+7. 任務內容：`wt/lead-build/def-yt-revert-855.md`。
+
+**決定 223：#854 的 Redo 改成實驗任務 Y-ADS-REQ3B（2026-12-26）**
+
+1. 把 #855 的 f18、f19、f38、f72 加回來，用 `OMNIPLAY_YT_ABR` 分開開啟。沒有設定時，請求和 revert 後的 main 相同。
+2. 解出 UMP part 46（`RELOAD_PLAYER_RESPONSE`），log 只記子欄位的編號、型別、長度，不記內容。行為不變。
+3. qa 用沒有廣告的影片試 5 種設定，找出哪 1 個欄位讓服務送 part 46、不送分段。
+4. #874（Y-ADS-REQ4）等這個結果再恢復。#869 照舊 `merge:hold`。
+5. 任務內容：`wt/lead-build/y-ads-req3b.md`。
+
+**決定 224：不送 f38，viewport 與 f72 先不預設開啟（2026-12-26，Y-ADS-REQ3B 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-REQ3B.md`。請求有欄位 38 時，每個回應都有 part 46，media 是 0 bytes，結束碼 1。只加欄位 18、19（viewport）或欄位 72 時，播放正常，沒有 part 46。
+2. 推論：omniplay 送的 f38 值和 `player` 回應不一致，服務要用戶端重新取 `player`。
+3. f38 預設不送。`OMNIPLAY_YT_ABR=f38` 保留，只用在實驗。
+4. viewport 與 f72 預設仍不送。這 2 個欄位對播放沒有影響，對廣告有沒有幫助還不知道。
+5. #874（PR #899）不補預設值。qa 驗收 #874 時，用有廣告的影片各跑 1 次：沒有設定，以及 `OMNIPLAY_YT_ABR=viewport,f72`。只有後者看得到廣告的分段時，lead 再決定預設開啟。
+6. 處理 part 46（重新取 `player`）先不做。正常的請求不會收到 part 46。
+7. #854 結案：由 #884 取代，判 Done，不再 Redo。
+8. #886 已合併（68f3c018），#899 不用再等它。作者合併 main 後，PR 照一般流程審查。#869 照舊 `merge:hold`，等 qa 看到廣告的分段。
+
+**決定 225：用 TLA+ 寫工作流、廣告、播放器的規格（2026-12-26，使用者要求，peer 轉達）**
+
+1. 任務依序是：FORMAL-WORKFLOW、TD-LOWLOAD-LOAD-FIRST、FORMAL-ADS、FORMAL-PLAYER、TD-CI-TLC。都是 py 任務，不佔 cargo 名額。
+2. 廣告實作仍是第 1 優先。FORMAL-ADS 排在 #874 與 #869 合併之後。
+3. 規格放 `docs/formal/`，每份附說明：對應的 REQ、抽象掉什麼、action 對應的函式。
+4. CI 只在 linux job 跑 TLC，`tla2tools.jar` 固定版本並比對 sha256，每份限時 5 分鐘。
+5. 已查 `tools/lowload.sh`：它先拿 nfperf.lock 再等負載，所以 2026-12-25 的 regress 一直排隊。修法先在模型驗過再改。
+6. 任務內容：`wt/lead-build/formal-tla.md`。
+
+**決定 226：#874 的 Redo 改成 Y-ADS-RELOAD，出版不等（2026-12-26，#874 驗收 5 FAIL）**
+
+1. 依據：qa `docs/qa/Y-ADS-REQ4.md`。廣告階段的每個回應都是 part 46，media 0 bytes。2 種 ABR 設定相同，請求都沒有欄位 38。
+2. 推論：part 46 是服務要求用戶端重新取 `player`（`ReloadPlaybackParams`）。omniplay 沒有處理，所以失敗。
+3. 任務 Y-ADS-RELOAD：收到 part 46 時，帶 token 重送 `player`，換新的網址與 config 繼續，最多 2 次。只在 `OMNIPLAY_YT_ADS=1` 時啟用。同一個任務確認每則廣告的 `player` 請求，並把廣告階段的失敗訊息改成 `ADS_MSG`。
+4. 出版不等：廣告的路徑只在 `OMNIPLAY_YT_ADS=1` 時執行。沒有設定時，有廣告的影片照舊顯示 `ADS_MSG` 停止，決定 222 的播放檢查也都通過。這不是回歸，不用 revert。qa 的出版暫停解除。
+5. #869 照舊 `merge:hold`。重取後仍然失敗時，lead 安排網頁的觀察 OBS8。
+6. 任務內容：`wt/lead-build/y-ads-reload.md`。
+
+**決定 227：Y-ADS-RELOAD 驗收 6 FAIL，安排 Y-ADS-OBS8（2026-12-26）**
+
+1. 依據：qa `docs/qa/Y-ADS-RELOAD.md`。100 次都重取 1 次。重取後第 1 個請求收到 `sabr.media_serving_enforcement_id_error`（code 2）。廣告 0 bytes，畫面顯示 `ADS_MSG`，結束碼 1。`ad2` 都沒有送（項目沒有影片 id）。
+2. 判斷：part 46 的處理方向正確，重取後不再收到 part 46。重取後的請求缺少服務要的資料，或帶了重取前的舊狀態。不猜欄位，先看網頁。
+3. 任務 Y-ADS-OBS8（qa，9337）：比較網頁重取前後的 SABR 請求，以及網頁和 omniplay 的請求欄位。任務內容：`wt/lead-build/y-ads-obs8.md`。
+4. #925 由 pm 判 Redo。Y-ADS-RELOAD 的程式保留，不 revert。Redo 的內容由 lead 依 OBS8 的結果寫。
+5. 出版不等：只在 `OMNIPLAY_YT_ADS=1` 時有影響，決定 222 的檢查 PASS。#869 照舊 `merge:hold`。FORMAL-ADS 照舊排在後面。
+
+**決定 228：片頭廣告改成由 SABR 帶領，先做 Y-ADS-OBS9（2026-12-26，Y-ADS-OBS8 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS8.md`。
+   - 網頁在廣告階段沒有收到 part 46，也沒有重取。
+   - 網頁的 S1 用正片的 config，f16 是空的。回應是 part 35、57、67，沒有媒體。
+   - S2 換成廣告的 config，就收到廣告的 media header。廣告開始前，網頁沒有送 `player` 請求。
+   - omniplay 的第 1 個請求就用廣告 `player` 回應的網址，所以收到 part 46。
+2. 判斷：決定 218 與 221 的做法（先用廣告的 `externalVideoId` 取 `player`，再用它的網址）和網頁不同。part 46 是這個做法造成的，Y-ADS-RELOAD 的重取不能解決。網頁的做法是先用正片的 config 送請求，服務再指定廣告。
+3. 下一步：Y-ADS-OBS9（qa，9337）。找出 S2 的廣告 config 從哪裡來（頁面資料，或 S1 回應的 part 57、67）。任務內容：`wt/lead-build/y-ads-obs9.md`。
+4. #925 的 Redo 等 OBS9 的結果。方向是：廣告階段的第 1 個請求用正片的 config，f16 空白，再依服務的回應換成廣告的 config。lead 依 OBS9 寫技術段落。
+5. 另開 TD-SABR-REQ-LOG（swe，低優先）。只在 `OMNIPLAY_YT_ADS=1` 時記 log，不記值：
+   - 每個 SABR 請求的最上層欄位與長度。
+   - `streamer_context` 的子欄位與長度。
+   - config 與網址的 SHA-256 前 8 碼。
+   - 每個回應的 part 種類與個數。
+   用途是之後和網頁比較。
+6. 出版不等，#869 照舊 `merge:hold`。
+
+**決定 229：片頭廣告的資料在 `adSlots[]`，先做 Y-ADS-OBS10（2026-12-26，Y-ADS-OBS9 第 3 輪的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS9.md` 第 3 輪。
+   - 4 次載入有 2 次片頭廣告。未登入的 20 次都沒有。
+   - 片頭廣告的資料在 `ytInitialPlayerResponse.adSlots[]` 的 `instreamVideoAdRenderer.playerVars`，每則廣告 1 個。
+   - 網頁在第 1 次載入時，S1 到 S2 只有 44 ms，中間沒有其他請求。所以 S2 的廣告 config 在頁面裡就有。
+   - S2 用廣告的 config 與網址。S3 換回正片。S4 又用廣告的。正片與廣告的請求交替送出。
+   - part 57 與 67 太小，沒有 config。
+2. 判斷：omniplay 的 `ad2 ... no video id` 就是這種 `adSlotRenderer` 項目。正確的做法是從 `playerVars` 取廣告的 config 與網址，不用另送廣告的 `player` 請求。
+3. 下一步：Y-ADS-OBS10（qa，9337）。拆開 `playerVars`，找出 config 與網址的參數與解碼方式。任務內容：`wt/lead-build/y-ads-obs10.md`。
+4. #925 的 Redo 等 OBS10 的結果。lead 依結果寫技術段落，之後 pm 開單。
+5. 出版不等，#869 照舊 `merge:hold`。
+
+**決定 230：#925 的 Redo 改成 Y-ADS-SLOT-CONFIG（2026-12-26，Y-ADS-OBS10 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS10.md`。網頁不送廣告的 `player` 請求。廣告的 config 與網址在 `instreamVideoAdRenderer.playerVars` 的 `player_response`（JSON）裡。S1 用正片的，S2 換成廣告的。
+2. 取代決定 221 的第 2 點：廣告的格式、config 與網址改從 `playerVars` 取，不另送 `player`。
+3. 廣告階段的每個請求，用那則廣告自己的網址與 config。正片、廣告 1、廣告 2 各有自己的 `playbackCookie` 與 `sabr_contexts`。
+4. 只在 `OMNIPLAY_YT_ADS=1` 時有影響。失敗時顯示 `ADS_MSG` 並停止，不跳過廣告。
+5. 風險：omniplay 的 `player` 回應可能沒有 `player_response`。驗收時出現就另開任務，改從 watch 頁取。
+6. 任務內容：`wt/lead-build/y-ads-slot-config.md`。出版不等，#869 照舊 `merge:hold`。
+
+**決定 231：片頭廣告第 1 次播成功，接著做 Y-ADS-BREAKS（2026-12-26，Y-ADS-SLOT-CONFIG 驗收）**
+
+1. 依據：qa `docs/qa/Y-ADS-SLOT-CONFIG.md`。
+   - 有片頭廣告的 1 次：廣告 1 播完（140 與 160，210942 bytes），正片接著播，結束碼 0。第 2 個廣告請求有 cookie 與 context。
+   - 其他 19 次沒有片頭廣告：`forecast_only=1 real=0 unknown=<N>`，停在 `ADS_MSG`。
+2. 判斷：
+   - #930 的做法正確。驗收 3 要 3 次廣告，只有 1 次。lead 接受 1 次，因為廣告出現的次數由服務決定。
+   - 19 次的停止不是 #930 造成的。`count_ads` 把 `adBreakServiceRenderer`（片中與片尾的位置）算成 `unknown`，照 REQ-YT-028 停止。main 上沒有設定 `OMNIPLAY_YT_ADS` 時也一樣。
+3. 下一步：Y-ADS-BREAKS（需 lead，cargo）。只在 `OMNIPLAY_YT_ADS=1` 時生效：
+   - 片頭沒有廣告時，先送 `ad_break`，再照回應決定。
+   - 片中位置到達時送 `ad_break`。有實際廣告時，照 REQ-YT-083 第 1 版停止。
+   - 任務內容：`wt/lead-build/y-ads-breaks.md`。
+4. `ad2 not listed` 的項目，renderer 是徽章、剩餘時間、資訊等廣告介面，可能是廣告 1 的介面，不是另一則廣告。Y-ADS-BREAKS 加 log 記 `slotType` 與 `triggerEvent`，lead 依記錄判斷。在那之前只在 `OMNIPLAY_YT_ADS=1` 時有影響。
+5. #869（預設開啟廣告）照舊 `merge:hold`。條件改成 Y-ADS-BREAKS 驗收 PASS。理由：#869 合併後，這個做法變成預設，沒有片頭廣告的影片要能照常播放。出版不等。
+
+**決定 232：PR #933 review 的 3 項觀察（2026-12-26）**
+
+1. 第 1 項（重取後不用新的片中位置）與第 2 項（`ad_break` 不讀 `adPlacements`）：開 TD-ADS-BREAK-KEYS 修正。2 項都可能跳過廣告。只在 `OMNIPLAY_YT_ADS=1` 時有影響，所以不擋 #933 合併與出版。
+2. #869 的 hold 條件加上 TD-ADS-BREAK-KEYS 合併。#869 合併後廣告的處理變成預設，這 2 項要先修好。
+3. 第 3 項（片尾的 `ad_break` 超過 3 s 時沒有 log）：只影響 log，不改。
+4. 任務內容：`wt/lead-build/td-ads-break-keys.md`。
+
+**決定 233：Y-ADS-BREAKS 驗收 3 FAIL 的後續（2026-12-26）**
+
+1. 依據：qa `docs/qa/Y-ADS-BREAKS.md`。
+   - 只有預測時，`ad_break`（位置 0）6 次都回 HTTP 500，停在 `ADS_MSG`。
+   - 有片頭廣告的 10 次中，8 次是服務送來 VP9（itag 278），omniplay 不支援，停止。成功的 2 次是 itag 160。
+2. HTTP 500：omniplay 的請求內容沒有照網頁的寫。開 Y-ADS-OBS11（qa，9337），記網頁 `ad_break` 請求的參數、鍵與 header。lead 依結果寫修正。任務內容：`wt/lead-build/y-ads-obs11.md`。
+3. VP9：開 Y-ADS-AD-FORMAT（需 lead，cargo）。用正片的規則，從廣告的 `adaptiveFormats` 選影片格式，放進廣告請求的 f17。任務內容：`wt/lead-build/y-ads-ad-format.md`。
+4. `ad2 not listed`：log 是 `slotType=SLOT_TYPE_IN_PLAYER`、`triggerEvent=SLOT_TRIGGER_EVENT_LAYOUT_ID_ENTERED`。這是廣告 1 開始時顯示的介面（徽章、剩餘時間、按鈕），不是另一則廣告。照現在的做法不列入，不另做。
+5. #932 由 pm 判 Redo。Redo 的內容是上面第 2、3 點。#869 照舊 `merge:hold`，條件改成 Y-ADS-AD-FORMAT 與 OBS11 後的修正都驗收 PASS，以及 TD-ADS-BREAK-KEYS 合併。出版不等。
+
+**決定 234：`ad_break` 照網頁送，拿掉片頭的位置 0 請求（2026-12-26，Y-ADS-OBS11 的結果）**
+
+1. 依據：qa `docs/qa/Y-ADS-OBS11.md`。網頁不為片頭送 `ad_break`，只為片中位置送。內文用 `getAdBreakUrl` 的 `token` 當 `params`，沒有 `videoId`。
+2. 取代決定 231 第 3 點的片頭部分：片頭只有預測、`playerVars` 沒有片頭廣告時，直接播正片，不送 `ad_break`。網頁的做法相同，所以不算跳過廣告。
+3. `ad_break` 的內文只送 omniplay 有真實值的鍵：`context`、`params`、`breakIndex`、`breakPositionMs`、`clientPlaybackNonce`、`currentMediaTimeMs`、`getAdBreakContext.isSabr`、`signatureTimestamp`。瀏覽器環境的鍵（`adSignalsInfoString`、畫面大小）不填假值（決定 56）。
+4. 任務 Y-ADS-BREAK-PARAMS（#932 Redo 第 1 件）：`wt/lead-build/y-ads-break-params.md`。從 `origin/Y-ADS-AD-FORMAT` 開工，PR 加 `merge:hold` 等 #937。
+5. 還是回 HTTP 500 時，lead 安排觀察 `context.client` 的鍵，和 omniplay 比較。
+6. #869 照舊 `merge:hold`。出版不等。
+
+**決定 235：home 暫停期間，home 線改到 x1（2026-12-26，使用者要求，peer 轉達）**
+
+使用者指示：home 有人在用，home 暫停（`~/.cache/omniplay/watchdog/paused-home` 保留）。home 線的角色與 Windows 工作改到 x1。這一條取代 autoflow 第 9 節「x1 先不用」，只在 home 暫停期間有效。
+
+x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
+
+1. 改派：
+   - coordinator 把 win-lead 與 `tasks/queue-home.md` 的 Windows 工作改到 x1。內容包括 Windows 建置、Windows PR 的實機驗收、Edge 的驗證（例如 #754、#764、#796、X1-WIN-LOGIN）。
+   - pm 把佇列併成 `tasks/queue-x1.md`。home 恢復後，lead 再決定要不要分回。
+   - 名額照 home 線的 4 個。
+2. 建置上限（比照決定 217）：
+   - 同一時間最多 1 個 cargo build、test 或 clippy。
+   - `CARGO_BUILD_JOBS=12`，行程優先權設 BelowNormal。留 8 個執行緒。
+   - 下面任一種情況成立時，不開始下一個建置：可用記憶體低於 4 GB；使用者在前景操作，CPU 持續超過 80%。
+   - 能交給 PR CI 的 clippy 與 test，都交給 CI。
+3. x1 的限制：
+   - 不在 x1 做 gh 操作。PR、merge、issue 留言回本機做。
+   - 只建 Windows（msvc）目標，不建 linux-gnu。
+   - 開視窗前，先確認 x1 有沒有人在用（前景視窗與閒置時間）。
+   - Netflix：租約 1 次 1 個。在 x1 播放要先拿租約。測完只關視窗、刪 profile，不登出。
+4. 不改派到 winni。winni 照原本的時段規則。
+5. peer 在建置開始後會量 1 次 x1，超過時再調整。
+6. home 恢復時，使用者經 peer 通知 lead，lead 再寫恢復的分工。
+
+**決定 236：x1 播 Netflix 的前提（2026-12-26，CP-REQ 租約申請，X1-WIN-NF-SUBS-UI 驗收 3）**
+
+1. 發票：`tools/nflease.py` 只能發給 home。開 py 任務 TD-NFLEASE-X1，讓 `--machine x1` 也能發票。任務內容：`wt/lead-build/td-nflease-x1.md`。
+   - 合併前，x1 不播 Netflix。不用文字通知代替票（決定 161）。
+   - 不用改 ssh 設定或手動放票檔的方式繞過。
+2. x1 的登入狀態：
+   - agent 不讀登入檔，也不輸入帳密。
+   - 請使用者在 x1 執行 1 次 `omniplay login netflix`。
+   - 同一次一起做 #744 還沒驗的 2 項（`--paste`、登入後讀目錄），以及 #627 第 2 步、#672。win-lead 先把清單寫在 #534。
+   - coordinator 在使用者有空時轉達。這是 agent 做不到的事，所以要找使用者。
+3. 順序：TD-NFLEASE-X1 合併 → 使用者在 x1 登入 → win-lead 排練完成 → lead 發票 → 驗收 3。
+4. #944 的審查照常。`merge:hold` 照 pm 定的條件。
+
+**決定 237：x1 使用者清單的 3 件事（2026-12-26，win-lead #534）**
+
+1. `login netflix --paste`：Windows 版不驗，也不開任務放行。
+   - Windows 的登入是專用瀏覽器視窗（決定 208）。`--paste` 是 Linux 早期的替代做法，Windows 用不到。
+   - `supported()` 只放行 `login netflix`，照現狀。
+   - #744 的這一項記「不適用（Windows 用專用瀏覽器登入）」。登入後讀目錄照清單第 3 步驗。
+2. `docs/usage.md` 第 34 行過時：開文件任務 DOC-USAGE-WIN-LOGIN（py 名額，pm 開單）。改成「Windows 的 `login netflix` 會開專用的瀏覽器視窗，使用者在視窗裡登入」。不寫 cookie 的取得方式。
+3. Disney+ 名額的確認：
+   - 第 4 步做完後，由 qa 在本機用 Linux 播 1 部 Disney+ 確認，用 `nflease.py run`，Disney+ 的租約照現行規則。
+   - 播得出來就是名額已釋放。播不出來時，qa 回報 lead。
+   - 第 4 步與 qa 的確認之間，Disney+ 的租約不發給其他人。
+4. 第 5 步（睡眠喚醒）會中斷 x1 上所有工作，包括其他專案。這一步不和第 1～4 步排在同一次。coordinator 另外和使用者約時間，由使用者決定。

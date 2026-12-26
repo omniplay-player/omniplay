@@ -63,6 +63,16 @@ fn watch_ad_stage(poll: Duration, error: impl Fn() -> Option<String>, alive: imp
     }
 }
 
+/// The message of a failed stage: an ad stage shows `ADS_MSG`, never the network hint (decision
+/// 226). The real reason goes to the log.
+fn stage_error(is_ad: bool, text: String) -> String {
+    if !is_ad {
+        return text;
+    }
+    eprintln!("[yt-play] ad stage error: {text}");
+    youtube_play::ADS_MSG.into()
+}
+
 /// One stage of the playback: a pre-roll ad, or the video.
 enum Stage {
     Ad(AdStage),
@@ -79,8 +89,6 @@ struct StageCtx {
     paused: Arc<Mutex<Option<String>>>,
     /// Counts the started stages: the watchdog of an older stage ends when it changes.
     generation: Arc<AtomicUsize>,
-    /// The mid-roll watch of the video stage (REQ-YT-083).
-    midroll: Option<Arc<omniplay::youtube_ads::MidrollWatch>>,
     /// An ad stage failed (transport): the whole play stops, no later stage starts.
     ad_failed: Arc<AtomicBool>,
     /// The engine that runs (or ran last) plays an ad.
@@ -89,7 +97,7 @@ struct StageCtx {
     t_end: Mutex<Option<Instant>>,
 }
 
-fn stage_config(stop_note: Option<Arc<Mutex<Option<String>>>>) -> ui::Config {
+fn stage_config() -> ui::Config {
     ui::Config {
         title: "omniplay yt-play".into(),
         bar_title: ui::BarTitle::movie("YouTube"),
@@ -103,7 +111,6 @@ fn stage_config(stop_note: Option<Arc<Mutex<Option<String>>>>) -> ui::Config {
         episodes: None,
         intro: None,
         recap: None,
-        stop_note,
     }
 }
 
@@ -121,7 +128,7 @@ impl StageCtx {
 
     fn start_next(&self) -> std::result::Result<Session, String> {
         if self.ad_failed.load(Ordering::SeqCst) {
-            return Err("an ad failed".into());
+            return Err(youtube_play::ADS_MSG.into());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let stage = self.next_queued()?;
@@ -135,19 +142,13 @@ impl StageCtx {
             }
             Stage::Video(src) => {
                 let obs = self.reporter.clone();
-                let mid = self.midroll.clone();
                 self.in_ad.store(false, Ordering::SeqCst);
-                (src, Link::observer(Arc::new(move |s| {
-                    if let (Some(m), Some(p)) = (&mid, s.position_s) {
-                        m.observe(p);
-                    }
-                    obs.observe(s)
-                })), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string(), None)
+                (src, Link::observer(Arc::new(move |s| obs.observe(s))), self.secs.map_or(f64::INFINITY, |s| s as f64), None, "video".to_string(), None)
             }
         };
         let no_audio = omniplay::userenv::flag(omniplay::userenv::NO_AUDIO);
         let (engine, view) = Engine::start(Options { limit_secs, no_audio, inject_decode_err: Vec::new(), content: source })
-            .map_err(|e| omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。"))?;
+            .map_err(|e| stage_error(ad_stage.is_some(), omniplay::engine::start_error_text(&e, "無法開始下載影片。請檢查網路後重新播放。")))?;
         let gap = self.t_end.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis());
         eprintln!("[yt-play] stage {name} engine started in {} ms, {} ms after the last stage's engine finished", t0.elapsed().as_millis(), gap.map_or("-".into(), |g| g.to_string()));
         if ad_stage.is_none()
@@ -170,14 +171,13 @@ impl StageCtx {
                     |e| {
                         eprintln!("[yt-play] stage {name} failed: {e}: stop (REQ-YT-084)");
                         failed.store(true, Ordering::SeqCst);
-                        at_deadline(Some(e), &paused, || stopper.stop());
+                        at_deadline(Some(youtube_play::ADS_MSG.into()), &paused, || stopper.stop());
                     },
                 );
             });
         }
         let report = PlayReport::new(link, Title::default());
-        let note = if ad_stage.is_none() { self.midroll.as_ref().map(|m| m.note()) } else { None };
-        Ok(Session { engine, view, cfg: stage_config(note), report: Some(report), ad_stage, ad_run })
+        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage, ad_run, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is
@@ -253,6 +253,7 @@ pub fn run(args: &[String]) -> Result<()> {
         cookies_file: youtube_login::cookies_file(),
         cache_dir: youtube_play::default_cache_dir(),
         max_height: a.max_height,
+        ads: youtube_play::ads_enabled(),
         log: youtube_play::log_stderr,
     };
     let opened = match youtube_play::open(&cfg, &a.id, http.clone()) {
@@ -271,7 +272,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let video_source = opened.source;
     let mut queue: std::collections::VecDeque<Stage> = opened.stages.into_iter().map(Stage::Ad).collect();
     queue.push_back(Stage::Video(video_source));
-    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), midroll: opened.midroll.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), generation: Arc::default(), ad_failed: Arc::default(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
+    let stages = Arc::new(StageCtx { queue: Mutex::new(queue), run: opened.run.clone(), reporter: reporter.clone(), secs: a.secs, paused: paused.clone(), generation: Arc::default(), ad_failed: Arc::default(), in_ad: AtomicBool::new(false), t_end: Mutex::new(None) });
     let first = match stages.start_next() {
         Ok(s) => s,
         Err(e) => {
@@ -287,7 +288,7 @@ pub fn run(args: &[String]) -> Result<()> {
         print!("{report}");
         eprintln!("[yt-play] engine finished via={via}");
         st.stage_over(via, report.error.as_deref());
-        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone();
+        *le.lock().unwrap_or_else(|e| e.into_inner()) = report.error.clone().map(|e| stage_error(st.in_ad.load(Ordering::SeqCst), e));
     });
     let next = stages.clone();
     let retry = Retry {
@@ -307,10 +308,6 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     opened.media.close_all();
     res?;
-    // A mid-roll ad the player does not play stops the play (REQ-YT-083).
-    if let Some(note) = opened.midroll.as_ref().and_then(|m| m.note().lock().unwrap_or_else(|e| e.into_inner()).clone()) {
-        bail!("{note}");
-    }
     let (e, p) = (last_error.lock().unwrap_or_else(|e| e.into_inner()).take(), paused.lock().unwrap_or_else(|e| e.into_inner()).take());
     run_result(e, p)
 }
@@ -353,6 +350,13 @@ mod tests {
         assert!(stopped.get());
         let e = run_result(None, paused.lock().unwrap().take()).unwrap_err();
         assert!(format!("{e:#}").contains("網路中斷"), "{e:#}");
+    }
+
+    #[test]
+    fn a_failed_ad_stage_shows_the_ad_message_and_not_the_network_hint() {
+        let hint = "無法開始下載影片。請檢查網路後重新播放。";
+        assert_eq!(stage_error(true, hint.into()), youtube_play::ADS_MSG);
+        assert_eq!(stage_error(false, hint.into()), hint);
     }
 
     #[test]

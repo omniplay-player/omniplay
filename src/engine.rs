@@ -1350,6 +1350,18 @@ impl Mono {
     }
 }
 
+/// First search window of `View::step_back` before the shown frame, in µs.
+const STEP_WINDOW_US: i64 = 250_000;
+
+/// A frame step not shown yet (`View::step_frame`, REQ-PLAY-073).
+enum StepJob {
+    /// The first frame after this pts.
+    Next(i64),
+    /// The last frame before pts `before`: the best one so far is `kept`. The decode started
+    /// `window` µs before it.
+    Prev { before: i64, window: i64, kept: Option<cdm::VideoFrame> },
+}
+
 enum Phase {
     /// After the start or a seek: show the first frame, wait for enough audio.
     Buffering {
@@ -1411,6 +1423,13 @@ pub struct View {
     /// `View::reload_video`: the new video generation starts at this pts (µs); until its first
     /// frame the late-video check is off, so the clock and the audio go on.
     reload_to: Option<i64>,
+    /// The frame step that waits for its frame.
+    step: Option<StepJob>,
+    /// The shown frame comes from a frame step: the streams and the clock are not at it, so a
+    /// resume seeks there.
+    stepped: bool,
+    /// Result of the last frame step, until `take_step`.
+    step_done: Option<Result<i64, &'static str>>,
     /// Playback speed (UX-SPEED, REQ-UX-025): 1 at every start.
     speed: f64,
     /// `display_size`.
@@ -1451,6 +1470,9 @@ impl View {
             last_shown: None,
             refining: false,
             reload_to: None,
+            step: None,
+            stepped: false,
+            step_done: None,
             display: None,
             clear: false,
             expired: None,
@@ -1520,9 +1542,14 @@ impl View {
             self.play_stop(now);
         } else {
             self.cb_seen.1 = now;
+            self.step = None;
             if self.sh.net_error.lock().unwrap().is_some() {
                 let pos = self.position().unwrap_or(0.0);
                 eprintln!("[engine] resume after the network error: reconnecting at {pos:.3}s");
+                self.seek_at(pos, now);
+            } else if self.stepped {
+                let pos = self.position().unwrap_or(0.0);
+                eprintln!("[engine] resume after a frame step at {pos:.3}s");
                 self.seek_at(pos, now);
             } else if let Phase::Playing { .. } = self.phase
                 && self.stall.is_none()
@@ -1695,6 +1722,11 @@ impl View {
     }
 
     fn seek_at(&mut self, t_secs: f64, now: Instant) {
+        self.seek_from(t_secs, false, now);
+    }
+
+    /// `seek_at`; `main_only`: the video comes from the main file only, no plan A.
+    fn seek_from(&mut self, t_secs: f64, main_only: bool, now: Instant) {
         self.play_stop(now);
         let max = self.duration().map_or(f64::MAX, |d| (d - END_MARGIN_S).max(0.0));
         let clamped = if t_secs.is_nan() { 0.0 } else { t_secs.clamp(0.0, max) };
@@ -1709,6 +1741,9 @@ impl View {
             r.g = self.g;
             r.target = [us, us];
             r.seek_at = Some(now);
+            if main_only {
+                r.main_only_g = self.g[VIDEO];
+            }
             self.sh.req_cv.notify_all();
         }
         self.sh.net_error.lock().unwrap().take();
@@ -1724,11 +1759,122 @@ impl View {
         self.last_shown = None;
         self.refining = false;
         self.reload_to = None;
+        self.step = None;
+        self.stepped = false;
         self.last_clock = Some(us);
         self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: false, target: us };
         let r = EventReport { track: None, target: t_secs, clamped, from, first_pts: None, frame_ms: None, resume_ms: None, gap_ms: None, sync_p95_2s: None, superseded: false };
         self.new_event(r, us, now);
         eprintln!("[engine] seek to {clamped:.3}s (asked {t_secs:.3}s, generation {})", self.g[VIDEO]);
+    }
+
+    /// Show the next (`next`) or the previous frame while paused (REQ-PLAY-073). The result
+    /// comes from `take_step`, the frame from a later `tick`. The next frame is the next one of
+    /// the decoder. The previous one is decoded again from the key frame before it, on the same
+    /// decode path (an encrypted title: the CDM). Playback stays paused; a resume starts at the
+    /// shown frame. Err: no step is possible now, nothing changes.
+    pub fn step_frame(&mut self, next: bool) -> Result<(), &'static str> {
+        self.step_frame_at(next, Instant::now())
+    }
+
+    fn step_frame_at(&mut self, next: bool, now: Instant) -> Result<(), &'static str> {
+        if !self.paused || self.ended {
+            return Err("playing");
+        }
+        if self.expired.is_some() || self.sh.failed() || self.sh.net_error.lock().unwrap().is_some() {
+            return Err("stopped");
+        }
+        if self.step.is_some() {
+            return Err("busy");
+        }
+        let seeking = !self.stepped && matches!(self.phase, Phase::Buffering { first_shown: false, .. });
+        let Some(at) = self.last_shown.filter(|_| !seeking) else { return Err("loading") };
+        if !next {
+            self.step_back(at, STEP_WINDOW_US, now);
+        } else {
+            if self.reload_to.is_some() {
+                // The queue starts after the shown frame (`reload_video`): decode from it.
+                self.step_seek(at, at, now);
+            }
+            self.step = Some(StepJob::Next(at));
+        }
+        Ok(())
+    }
+
+    fn step_back(&mut self, before: i64, window: i64, now: Instant) {
+        self.step_seek(before - window, before, now);
+        self.step = Some(StepJob::Prev { before, window, kept: None });
+    }
+
+    /// Decode again from pts `from`; the frame at `shown` stays on the screen and is the position.
+    fn step_seek(&mut self, from: i64, shown: i64, now: Instant) {
+        let pos = self.last_clock;
+        self.seek_from(from as f64 / 1e6, true, now);
+        // Not a seek of the user: no report.
+        self.ev = None;
+        self.last_clock = pos;
+        self.last_shown = Some(shown);
+        self.stepped = true;
+    }
+
+    /// Result of a frame step, once: the pts of the shown frame in µs, or why there is none.
+    pub fn take_step(&mut self) -> Option<Result<i64, &'static str>> {
+        self.step_done.take()
+    }
+
+    /// `tick` while a frame step waits or its frame is shown.
+    fn tick_step(&mut self, now: Instant) -> Tick {
+        let idle = |frame| Tick { frame, wait: Some(PAUSED_WAIT) };
+        loop {
+            if self.step.is_none() {
+                return idle(None);
+            }
+            if self.sh.net_error.lock().unwrap().is_some() {
+                self.step = None;
+                self.step_done = Some(Err("network"));
+                return idle(None);
+            }
+            self.refill();
+            let ts = self.next.as_ref().map(|f| f.ts);
+            if ts.is_none() && !(self.vend || self.disconnected) {
+                return Tick { frame: None, wait: Some(self.starve()) };
+            }
+            let Some(job) = self.step.take() else { return idle(None) };
+            let found = match (job, ts) {
+                (StepJob::Next(after), Some(ts)) => {
+                    let f = self.take_next();
+                    if ts <= after {
+                        self.step = Some(StepJob::Next(after));
+                        continue;
+                    }
+                    f.ok_or("end")
+                }
+                (StepJob::Next(_), None) => Err("end"),
+                (StepJob::Prev { before, window, .. }, Some(ts)) if ts < before => {
+                    let kept = self.take_next();
+                    self.step = Some(StepJob::Prev { before, window, kept });
+                    continue;
+                }
+                // All frames before it are decoded. The frame at `before` stays in the queue.
+                (StepJob::Prev { kept: Some(f), .. }, _) => Ok(f),
+                (StepJob::Prev { before, window, .. }, _) if before > window => {
+                    self.step_back(before, window * 4, now);
+                    continue;
+                }
+                (StepJob::Prev { .. }, _) => Err("start"),
+            };
+            self.step_done = Some(found.as_ref().map(|f| f.ts).map_err(|e| *e));
+            let Ok(f) = found else { return idle(None) };
+            self.stepped = true;
+            self.last_shown = Some(f.ts);
+            self.last_clock = Some(f.ts);
+            self.sh.play_us.store(f.ts, Ordering::Relaxed);
+            let mut g = self.sh.gui.lock().unwrap();
+            g.shown += 1;
+            g.last = Some(now);
+            drop(g);
+            return idle(Some(f));
+        }
     }
 
     /// The video format of the source changed (YouTube quality menu, REQ-YT-091): the video
@@ -1755,6 +1901,7 @@ impl View {
         }
         self.take_next();
         self.vend = false;
+        self.step = None;
         self.reload_to = Some(target);
         eprintln!("[engine] video reload at {:.3}s from {:.3}s (generation {})", target as f64 / 1e6, pos as f64 / 1e6, self.g[VIDEO]);
     }
@@ -1938,6 +2085,9 @@ impl View {
         if !self.paused && let Some(msg) = self.net_error() {
             eprintln!("[engine] paused: {msg}");
             self.pause_at(true, now);
+        }
+        if self.paused && (self.step.is_some() || self.stepped) {
+            return self.tick_step(now);
         }
         self.refill();
         match self.phase {
@@ -2938,14 +3088,22 @@ const SPEED_POLL: Duration = Duration::from_millis(20);
 /// Apply the speed the View asked for (`Pcm::target_speed`) to `st`: the queued PCM of the
 /// current generation after `RESPEED_KEEP_FRAMES` is dropped and pushed again at the new
 /// speed. Waits while a track switch is in progress (`Respeed::Later`).
+/// A push waits for room in the queue; when the speed changes again meanwhile, the rest is
+/// dropped and processed again at the newest speed (several key presses, REQ-PLAY-074).
 fn audio_speed(pcm: &Pcm, st: &mut Stretch, cur: Option<&(u64, Arc<str>, i64)>, out: &mut Vec<f32>) -> Result<()> {
+    while !audio_speed_once(pcm, st, cur, out)? {}
+    Ok(())
+}
+
+/// False: the speed changed again before all PCM was pushed.
+fn audio_speed_once(pcm: &Pcm, st: &mut Stretch, cur: Option<&(u64, Arc<str>, i64)>, out: &mut Vec<f32>) -> Result<bool> {
     let want = pcm.target_speed();
     if want == st.speed() {
-        return Ok(());
+        return Ok(true);
     }
     let g = cur.map_or(u64::MAX, |c| c.0);
     let from = match pcm.respeed(g, RESPEED_KEEP_FRAMES, want) {
-        Respeed::Later => return Ok(()),
+        Respeed::Later => return Ok(true),
         Respeed::Set => None,
         Respeed::Cut(us) => Some(us),
     };
@@ -2958,13 +3116,16 @@ fn audio_speed(pcm: &Pcm, st: &mut Stretch, cur: Option<&(u64, Arc<str>, i64)>, 
         // the cap waits until the queue is empty.
         let part = RESPEED_KEEP_FRAMES * crate::audio::OUT_CH;
         for (k, s) in out.chunks(part).enumerate() {
+            if pcm.target_speed() != want {
+                return Ok(false);
+            }
             let media = (k * RESPEED_KEEP_FRAMES) as f64 * want * 1e6 / OUT_RATE as f64;
             if !pcm.push_at(*g, Some(at + media.round() as i64), s, Some(lang)) {
                 break;
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn audio_decode(rx: Receiver<AuMsg>, pcm: &Pcm, sh: &Shared) -> Result<()> {
@@ -4832,6 +4993,113 @@ mod tests {
         assert!(v.tick_at(t0 + ms(1500)).frame.is_some());
         assert_eq!(v.g, [4, 3]);
         assert_eq!(req(&sh).2, 2);
+    }
+
+    /// REQ-PLAY-073: steps while paused, both ways, on frames of uneven length; the resume
+    /// starts at the shown frame.
+    #[test]
+    fn frame_step_both_ways() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let send = |g: u64, ts: &[i64]| {
+            for t in ts {
+                sh.frames_q.fetch_add(1, Ordering::SeqCst);
+                tx.send(VOut::Frame(g, frame(*t))).unwrap();
+            }
+        };
+        let shown = |v: &mut View, at: u64| v.tick_at(t0 + ms(at)).frame.map(|f| f.ts);
+        assert_eq!(v.step_frame_at(true, t0), Err("playing"));
+        v.pause_at(true, t0);
+        v.seek_at(300.0, t0);
+        assert_eq!(v.step_frame_at(true, t0), Err("loading"));
+        send(1, &[300_000_000, 300_040_000, 300_090_000]);
+        assert_eq!(shown(&mut v, 10), Some(300_000_000));
+        assert_eq!(shown(&mut v, 20), None, "paused");
+        // Forward: the next frames of the queue, no new decode.
+        for want in [300_040_000, 300_090_000] {
+            v.step_frame_at(true, t0 + ms(30)).unwrap();
+            assert_eq!(shown(&mut v, 40), Some(want));
+            assert_eq!(v.take_step(), Some(Ok(want)));
+            assert_eq!(v.position(), Some(want as f64 / 1e6));
+        }
+        assert_eq!(v.g[VIDEO], 1);
+        // The frame is not decoded yet: it waits, and a second press is refused.
+        v.step_frame_at(true, t0 + ms(50)).unwrap();
+        assert_eq!(shown(&mut v, 60), None);
+        assert_eq!(v.step_frame_at(true, t0 + ms(60)), Err("busy"));
+        send(1, &[300_130_000]);
+        assert_eq!(shown(&mut v, 70), Some(300_130_000));
+        assert_eq!(v.take_step(), Some(Ok(300_130_000)));
+
+        // Back: decoded again from before the frame, main file only; the last one before it.
+        v.step_frame_at(false, t0 + ms(80)).unwrap();
+        assert_eq!(v.g[VIDEO], 2);
+        let req = {
+            let r = sh.req.lock().unwrap();
+            (r.target[VIDEO], r.main_only_g)
+        };
+        assert_eq!(req, (300_130_000 - STEP_WINDOW_US, 2));
+        assert_eq!(v.position(), Some(300.13), "the position stays until the frame");
+        send(2, &[300_000_000, 300_040_000]);
+        assert_eq!(shown(&mut v, 90), None);
+        send(2, &[300_090_000, 300_130_000, 300_170_000]);
+        assert_eq!(shown(&mut v, 100), Some(300_090_000));
+        assert_eq!(v.take_step(), Some(Ok(300_090_000)));
+        // Forward again from there: the queue goes on.
+        v.step_frame_at(true, t0 + ms(110)).unwrap();
+        assert_eq!(shown(&mut v, 120), Some(300_130_000));
+        assert_eq!((v.g[VIDEO], v.is_paused()), (2, true));
+
+        // Resume: a seek to the shown frame.
+        v.pause_at(false, t0 + ms(130));
+        assert_eq!((v.g[VIDEO], sh.req.lock().unwrap().target), (3, [300_130_000; 2]));
+        assert!(!v.stepped);
+        send(3, &[300_130_000, 300_170_000]);
+        assert_eq!(shown(&mut v, 140), Some(300_130_000));
+    }
+
+    /// REQ-PLAY-073 at the ends: a gap longer than the first window is searched further back;
+    /// no frame before the first or after the last one, and the position stays.
+    #[test]
+    fn frame_step_at_the_ends() {
+        let sh = Arc::new(Shared::new(888_000_000));
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+        let t0 = Instant::now();
+        let send = |g: u64, ts: i64| {
+            sh.frames_q.fetch_add(1, Ordering::SeqCst);
+            tx.send(VOut::Frame(g, frame(ts))).unwrap();
+        };
+        v.pause_at(true, t0);
+        v.seek_at(0.6, t0);
+        send(1, 600_000);
+        v.tick_at(t0);
+        tx.send(VOut::End(1)).unwrap();
+        v.step_frame_at(true, t0).unwrap();
+        assert!(v.tick_at(t0).frame.is_none());
+        assert_eq!((v.take_step(), v.position()), (Some(Err("end")), Some(0.6)));
+
+        v.step_frame_at(false, t0).unwrap();
+        send(2, 600_000);
+        assert!(v.tick_at(t0).frame.is_none());
+        assert_eq!((v.g[VIDEO], sh.req.lock().unwrap().target[VIDEO]), (3, 0), "further back");
+        send(3, 0);
+        send(3, 600_000);
+        assert_eq!(v.tick_at(t0).frame.map(|f| f.ts), Some(0));
+        assert_eq!(v.take_step(), Some(Ok(0)));
+
+        v.step_frame_at(false, t0).unwrap();
+        send(4, 0);
+        assert!(v.tick_at(t0).frame.is_none());
+        assert_eq!((v.take_step(), v.position()), (Some(Err("start")), Some(0.0)));
+        // A network error ends a waiting step.
+        v.step_frame_at(false, t0).unwrap();
+        *sh.net_error.lock().unwrap() = Some("x".into());
+        assert!(v.tick_at(t0).frame.is_none());
+        assert_eq!(v.take_step(), Some(Err("network")));
     }
 
     #[test]

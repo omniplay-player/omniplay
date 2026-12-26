@@ -33,8 +33,6 @@ pub const NOT_INSTALLED_MSG: &str = "YouTube 元件沒有安裝";
 pub const ORIGIN: &str = "https://www.youtube.com";
 /// The `browseId` of the home recommendations (research 7.2).
 pub const BROWSE_HOME: &str = "FEwhat_to_watch";
-/// The trending page: the one `browse` of the home fallback (REQ-YT-095).
-pub const BROWSE_TRENDING: &str = "FEtrending";
 /// The `browseId` of the subscriptions (research 7.2).
 pub const BROWSE_SUBSCRIPTIONS: &str = "FEsubscriptions";
 /// The `browseId` that lists the account's playlists. Not confirmed: qa records the prefix and
@@ -58,6 +56,11 @@ pub struct Card {
     pub views: String,
     /// The upload time text as the service shows it. Empty when the answer has none.
     pub published: String,
+    /// The second the web page resumes at (`startTimeSeconds` of the card). None: no resume
+    /// (REQ-YT-093).
+    pub resume_secs: Option<u64>,
+    /// The watched share of the progress bar, 0..=100 (`startPercent`). None: no bar.
+    pub progress_pct: Option<u8>,
 }
 
 /// One chapter of a video (REQ-YT-071).
@@ -95,6 +98,15 @@ impl PlaylistPos {
         }
         let at = self.items.iter().position(|i| i.video_id == current)?;
         self.items.get(at + 1)
+    }
+
+    /// The video before `current`: not from the first one, and only when the list has it.
+    pub fn prev_before(&self, current: &str) -> Option<&PlaylistItem> {
+        if self.infinite || self.current_index == 0 {
+            return None;
+        }
+        let at = self.items.iter().position(|i| i.video_id == current)?;
+        self.items.get(at.checked_sub(1)?)
     }
 }
 
@@ -134,7 +146,8 @@ pub struct CommentPage {
 pub struct PlaylistInfo {
     pub id: String,
     pub title: String,
-    pub count: u64,
+    /// None: the answer has no number of videos.
+    pub count: Option<u64>,
 }
 
 /// Which request a continuation belongs to. The next page uses the same one (REQ-YT-046).
@@ -162,6 +175,16 @@ pub struct Continuation {
     pub token: String,
 }
 
+/// One filter chip above the cards of the home (REQ-YT-130).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// The text of the service, as it is.
+    pub text: String,
+    /// The token of `Catalog::chip`. None (the chip of the whole home): read the home again.
+    pub token: Option<String>,
+    pub selected: bool,
+}
+
 /// Cards in the order of the service and the token of the next page, when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardPage {
@@ -172,8 +195,10 @@ pub struct CardPage {
     /// The answer says `loggedOut` is true (REQ-YT-094). The cards are still the answer's.
     pub logged_out: bool,
     /// The home has no recommendation of its own (a nudge to search, or no card): the page shows
-    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` are then the trending page's, or empty.
+    /// the text 「這裡沒有推薦，可以先搜尋」. `cards` is then empty.
     pub nudge: bool,
+    /// The chips of the home, in the order of the service. Empty: no chip bar.
+    pub chips: Vec<Chip>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,6 +267,20 @@ impl Config {
 
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
+static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the first call (REQ-YT-100). The browse window calls it at start, so the value
+/// is the time from the start of browse. Another caller (`yt-play`) gets the time of the first
+/// log line as the start.
+pub fn t_s() -> f64 {
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// One load-step line (REQ-YT-100): `youtube load page=<home|search> step=<name> t=<s>`.
+pub fn load_line(page: &str, step: &str) -> String {
+    format!("youtube load page={page} step={step} t={:.3}", t_s())
+}
+
 pub struct Catalog {
     cfg: Config,
     info: Mutex<Option<ClientInfo>>,
@@ -266,25 +305,38 @@ impl Catalog {
         Catalog { cfg, info: Mutex::new(None), agent, log, visitor: Mutex::new(None), last_watch: Mutex::new(None), comment_gate: Mutex::new(()) }
     }
 
+    /// Runs the helper before the first request (TD-YT-YTBG-PREWARM). No request is sent. A
+    /// failure is only logged and nothing is kept: the first request runs the helper again.
+    pub fn prewarm(&self) {
+        let _ = self.client_info(None);
+    }
+
     /// The home recommendations (REQ-YT-042).
     ///
     /// Without a recommendation (the anonymous home can be a `feedNudgeRenderer` only, or have no
-    /// card) the trending page is asked once; its cards, if any, go under the text of the page.
+    /// card) the page has `nudge` set and no other request is sent: the service answers the
+    /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
-        let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
-        let mut page = cards_page(&body, Kind::Browse, false, &self.log)?;
+        let body = self.send_page(Some("home"), Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let root = parse(&body)?;
+        let mut page = cards_page_of(&root, &body, Kind::Browse, false, &self.log)?;
+        page.chips = chips_of(&root);
+        let selected = page.chips.iter().position(|c| c.selected).map_or("none".to_string(), |i| i.to_string());
+        (self.log)(&format!("youtube chips n={} selected={selected}", page.chips.len()));
+        self.load(Some("home"), "parsed");
         if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
-        let fallback = if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" };
-        let trending = self.send(Kind::Browse, json!({ "browseId": BROWSE_TRENDING })).and_then(|b| cards_page(&b, Kind::Browse, false, &self.log)).ok();
-        (self.log)(&format!("youtube home fallback={fallback} trending_cards={}", trending.as_ref().map_or(0, |t| t.cards.len())));
+        (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
         page.nudge = true;
-        if let Some(t) = trending {
-            page.cards = t.cards;
-            page.next = t.next;
-        }
         Ok(page)
+    }
+
+    /// The home cards of a chip (REQ-YT-130): `token` is its `Chip::token`. They replace the
+    /// cards of the home. The answer has no chip bar.
+    pub fn chip(&self, token: &str) -> Res<CardPage> {
+        let body = self.send(Kind::Browse, json!({ "continuation": token }))?;
+        chip_page(&body, &self.log)
     }
 
     /// One home `browse` request: the `loggedOut` value of the answer (Y-LOGIN-BROWSER). `None`
@@ -304,15 +356,17 @@ impl Catalog {
 
     /// Search: the term only, video cards only (REQ-YT-043).
     pub fn search(&self, term: &str) -> Res<CardPage> {
-        let body = self.send(Kind::Search, json!({ "query": term }))?;
-        cards_page(&body, Kind::Search, true, &self.log)
+        let body = self.send_page(Some("search"), Kind::Search, json!({ "query": term }))?;
+        let page = cards_page(&body, Kind::Search, true, &self.log)?;
+        self.load(Some("search"), "parsed");
+        Ok(page)
     }
 
     /// The playlists of the account (REQ-YT-045).
     pub fn playlists(&self) -> Res<Vec<PlaylistInfo>> {
         self.need_login()?;
         let body = self.send(Kind::Browse, json!({ "browseId": BROWSE_PLAYLISTS }))?;
-        playlists_of(&body)
+        playlists_of(&body, &self.log)
     }
 
     /// The videos of one playlist (REQ-YT-045). `browseId` is `VL` and the playlist id.
@@ -391,25 +445,42 @@ impl Catalog {
         }
     }
 
-    fn client_info(&self) -> Res<ClientInfo> {
+    fn load(&self, page: Option<&str>, step: &str) {
+        if let Some(p) = page {
+            (self.log)(&load_line(p, step));
+        }
+    }
+
+    fn client_info(&self, page: Option<&str>) -> Res<ClientInfo> {
         let mut slot = self.info.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = slot.as_ref() {
             return Ok(info.clone());
         }
         let cfg = youtube_bg::Config { program: self.cfg.helper.clone(), ..youtube_bg::Config::default() };
+        self.load(page, "ytbg-start");
         let info = youtube_bg::client_info_with(&cfg).map_err(|e| {
             (self.log)(&format!("[youtube] helper failed: {e}"));
             Error::NotInstalled
         })?;
+        self.load(page, "client-info");
+        // The browse path asks for no PO token, so this step has no wait: same time as the line above.
+        self.load(page, "po-token");
         *slot = Some(info.clone());
         Ok(info)
     }
 
-    fn send(&self, kind: Kind, mut body: Value) -> Res<String> {
-        let ClientInfo { user_agent: ua, client_version } = self.client_info()?;
+    fn send(&self, kind: Kind, body: Value) -> Res<String> {
+        self.send_page(None, kind, body)
+    }
+
+    /// `page`: `home` or `search` for the load-step lines (REQ-YT-100), else no such line.
+    fn send_page(&self, page: Option<&str>, kind: Kind, mut body: Value) -> Res<String> {
+        let ClientInfo { user_agent: ua, client_version, visitor_data } = self.client_info(page)?;
         let client_version = client_version.ok_or_else(|| protocol("clientVersion"))?;
         let cookie = self.cfg.cookie.as_deref();
-        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The first request already has the page's `visitorData` from the helper; a later answer
+        // fills the slot only when the helper gave none.
+        let visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone().or(visitor_data);
         let (headers, context) = identity(&client_version, visitor.as_deref(), cookie, now_s());
         body["context"] = context;
         let url = format!("{}{}?prettyPrint=false", self.cfg.base_url, kind.path());
@@ -421,6 +492,7 @@ impl Catalog {
             req = req.set(k, v);
         }
         let path = kind.path();
+        self.load(page, "request");
         match req.send_string(&body.to_string()) {
             Ok(r) => {
                 (self.log)(&format!("[youtube] http path={path} status={}", r.status()));
@@ -428,6 +500,7 @@ impl Catalog {
                     (self.log)(&format!("[youtube] http path={path} body read failed kind={:?}", e.kind()));
                     Error::Network
                 })?;
+                self.load(page, "response");
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 self.remember_visitor(parsed.as_ref());
                 // A logged-in answer (`loggedOut` is not true): the last check time of the account
@@ -478,7 +551,7 @@ fn authorization(cookie: &str, now: u64) -> Option<String> {
 /// The one place that makes the request identity, as `youtube_play.rs` does for `player`: the
 /// headers (without `User-Agent` and `Cookie`) and the `context` of the body. `visitor` is the
 /// page's `visitorData`, when known.
-fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
+pub(crate) fn identity(client_version: &str, visitor: Option<&str>, cookie: Option<&str>, now: u64) -> (Vec<(&'static str, String)>, Value) {
     let mut client = json!({"clientName": "WEB", "clientVersion": client_version, "hl": "zh-TW"});
     let mut h = vec![
         ("Content-Type", "application/json".to_string()),
@@ -502,18 +575,22 @@ fn protocol(field: &str) -> Error {
     Error::ProtocolChanged(field.to_string())
 }
 
-/// The renderers in document order. A renderer is not searched inside.
+/// The card renderers.
+const NAMES: [&str; 8] = [
+    "videoRenderer",
+    "compactVideoRenderer",
+    "playlistVideoRenderer",
+    "gridVideoRenderer",
+    "gridPlaylistRenderer",
+    "playlistRenderer",
+    "lockupViewModel",
+    "shortsLockupViewModel",
+];
+
+/// The renderers. An array keeps its order; the keys of an object come in alphabetical order, not
+/// in the order of the answer (`serde_json` without `preserve_order`). A renderer is not searched
+/// inside.
 fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Value)>) {
-    const NAMES: [&str; 8] = [
-        "videoRenderer",
-        "compactVideoRenderer",
-        "playlistVideoRenderer",
-        "gridVideoRenderer",
-        "gridPlaylistRenderer",
-        "playlistRenderer",
-        "lockupViewModel",
-        "shortsLockupViewModel",
-    ];
     match v {
         Value::Object(m) => {
             for (k, child) in m {
@@ -528,7 +605,40 @@ fn collect<'a>(v: &'a Value, keys: &[&str], out: &mut Vec<(&'static str, &'a Val
     }
 }
 
-/// The last continuation token of the answer.
+/// The token of the next page of a card list: the `continuationItemRenderer` in the same array as
+/// the cards (or as the sections with the cards). With more than one such array, the one with the
+/// most cards; a card counts for the nearest array only. An array without a card gives its token
+/// when no other array has one, so an empty page can go on. The tokens of the filter chips, of the
+/// header and of the search filters are not read.
+fn grid_token(root: &Value) -> Option<String> {
+    const NOT_A_LIST: [&str; 4] = ["header", "subMenu", "feedFilterChipBarRenderer", "chipCloudChipRenderer"];
+    /// The number of cards under `v` that no array with a token took.
+    fn walk(v: &Value, best: &mut Option<(u32, String)>) -> u32 {
+        match v {
+            Value::Object(m) => m
+                .iter()
+                .filter(|(k, _)| !NOT_A_LIST.contains(&k.as_str()))
+                .map(|(k, c)| if NAMES.contains(&k.as_str()) { 1 } else { walk(c, best) })
+                .sum(),
+            Value::Array(a) => {
+                let cards = a.iter().map(|c| walk(c, best)).sum();
+                let Some(token) = a.iter().rev().find_map(|i| i.get("continuationItemRenderer").and_then(last_token)) else { return cards };
+                if best.as_ref().is_none_or(|(n, _)| cards > *n) {
+                    *best = Some((cards, token));
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+    let mut best = None;
+    walk(root, &mut best);
+    best.map(|(_, token)| token)
+}
+
+/// The last continuation token under `v`. Only for the inside of a `continuationItemRenderer` or
+/// of a section with one token: the keys of an object are in alphabetical order, so "last" says
+/// nothing about the place in a whole answer.
 fn last_token(v: &Value) -> Option<String> {
     fn walk(v: &Value, found: &mut Option<String>) {
         match v {
@@ -632,7 +742,7 @@ fn card(r: &Value) -> Res<Card> {
     let thumbnail = thumbnail(r).ok_or_else(|| protocol("thumbnail"))?;
     let views = ["viewCountText", "shortViewCountText"].iter().find_map(|k| r.get(*k).and_then(text)).unwrap_or_default();
     let published = r.get("publishedTimeText").and_then(text).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs: None, progress_pct: None })
 }
 
 /// The number of grid items (`richItemRenderer`) that are not an ad slot or a Short (the service
@@ -712,20 +822,75 @@ fn card_of_lockup(r: &Value) -> Res<Card> {
     let thumbnail = best.1.to_string();
     let views = lockup_part(r, 1, 0).unwrap_or_default();
     let published = lockup_part(r, 1, 1).unwrap_or_default();
-    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published })
+    let resume_secs = r.pointer("/rendererContext/commandContext/onTap/innertubeCommand/watchEndpoint/startTimeSeconds").and_then(Value::as_u64);
+    let progress_pct = r
+        .pointer("/contentImage/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .and_then(|o| o.iter().find_map(|v| v.pointer("/thumbnailOverlayProgressBarViewModel/startPercent")?.as_u64()))
+        .map(|p| p.min(100) as u8);
+    Ok(Card { video_id, title, channel, length_secs, thumbnail, views, published, resume_secs, progress_pct })
 }
 
 /// Cards of an answer. `video_only`: only `videoRenderer` counts (search, REQ-YT-043).
 fn cards_page(body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
-    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    log_shape(&root, log);
-    let mut page = cards_of(&root, kind, video_only, log, last_token(&root))?;
-    if signed_out(&root) {
+    cards_page_of(&parse(body)?, body, kind, video_only, log)
+}
+
+fn parse(body: &str) -> Res<Value> {
+    serde_json::from_str(body).map_err(|_| protocol("response"))
+}
+
+/// `cards_page` of the parsed `body`.
+fn cards_page_of(root: &Value, body: &str, kind: Kind, video_only: bool, log: &Log) -> Res<CardPage> {
+    let token = grid_token(root);
+    log_shape(root, token.is_some(), log);
+    let page = cards_of(root, kind, video_only, log, token)?;
+    Ok(with_state(page, root, body, log))
+}
+
+/// `page` with the `loggedOut` and watch history signals of its answer.
+fn with_state(mut page: CardPage, root: &Value, body: &str, log: &Log) -> CardPage {
+    if signed_out(root) {
         log("[youtube] service=youtube logged_out=1");
         page.logged_out = true;
     }
     page.history_off = page.cards.is_empty() && HISTORY_OFF_TEXTS.iter().any(|t| body.contains(t));
-    Ok(page)
+    page
+}
+
+/// The chips of the home answer (REQ-YT-130), in order. One without a text is dropped. Empty: the
+/// answer has no chip bar (a new visitor), which is no error.
+fn chips_of(root: &Value) -> Vec<Chip> {
+    let bars = all(root, "feedFilterChipBarRenderer");
+    let list = bars.first().and_then(|b| b.get("contents")).and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let c = c.get("chipCloudChipRenderer")?;
+            Some(Chip {
+                text: text(c.get("text")?).filter(|t| !t.is_empty())?,
+                token: str_at(c, &["navigationEndpoint", "continuationCommand", "token"]).map(str::to_string),
+                selected: c.get("isSelected").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
+}
+
+/// The answer to a chip: the `continuationItems` of the `reloadContinuationItemsCommand` of the
+/// body slot. The next page is only the `continuationItemRenderer` that is the last item; without
+/// it the chip has no next page.
+fn chip_page(body: &str, log: &Log) -> Res<CardPage> {
+    let root = parse(body)?;
+    let reloads = all(&root, "reloadContinuationItemsCommand");
+    let items = reloads
+        .iter()
+        .find(|r| r.get("slot").and_then(Value::as_str) == Some("RELOAD_CONTINUATION_SLOT_BODY"))
+        .and_then(|r| r.get("continuationItems"))
+        .ok_or_else(|| protocol("reloadContinuationItemsCommand"))?;
+    let token = items.as_array().and_then(|a| a.last()).and_then(|i| i.get("continuationItemRenderer")).and_then(last_token);
+    log_shape(&root, token.is_some(), log);
+    let page = cards_of(items, Kind::Browse, false, log, token)?;
+    Ok(with_state(page, &root, body, log))
 }
 
 /// Texts of the page that says the watch history is off. The request sends `hl` = `zh-TW` in
@@ -762,16 +927,28 @@ fn count_renderers(v: &Value, counts: &mut std::collections::BTreeMap<String, u3
     }
 }
 
-/// The names of the renderers under `contents` (the 8 most frequent) and `loggedOut`. No text of
-/// the answer.
-fn log_shape(root: &Value, log: &Log) {
+/// The names of the renderers (the 8 most frequent) under `contents`, or under the actions of a
+/// next page with the names of the actions; `loggedOut`; where the next token is from. No text and
+/// no token of the answer.
+fn log_shape(root: &Value, next: bool, log: &Log) {
     let mut counts = std::collections::BTreeMap::new();
-    count_renderers(root.get("contents").unwrap_or(&Value::Null), &mut counts);
+    let mut actions: Vec<&str> = Vec::new();
+    match root.get("contents") {
+        Some(c) => count_renderers(c, &mut counts),
+        None => {
+            let lists = ["onResponseReceivedActions", "onResponseReceivedCommands", "onResponseReceivedEndpoints"];
+            for a in lists.iter().filter_map(|k| root.get(*k)?.as_array()).flatten() {
+                count_renderers(a, &mut counts);
+                actions.extend(a.as_object().into_iter().flat_map(|m| m.keys()).map(String::as_str).filter(|k| k.ends_with("Action") || k.ends_with("Command")));
+            }
+        }
+    }
     let mut top: Vec<(String, u32)> = counts.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let names: Vec<String> = top.iter().take(8).map(|(k, n)| format!("{k}:{n}")).collect();
     let lo = logged_out(root).map_or("none".to_string(), |b| b.to_string());
-    log(&format!("[youtube] reply renderers=[{}] loggedOut={lo}", names.join(",")));
+    let from = if next { "grid" } else { "none" };
+    log(&format!("[youtube] reply renderers=[{}] actions=[{}] loggedOut={lo} next_from={from}", names.join(","), actions.join(",")));
 }
 
 /// Cards under `root`. One card with a missing field is dropped and counted in the log. When
@@ -832,14 +1009,15 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new() })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     path.iter().try_fold(v, |v, k| v.get(*k))?.as_str()
 }
 
-/// Every object under `v` (document order) that has `key`, with the value of `key`.
+/// The value of `key` of every object under `v` that has it. An array keeps its order; the keys of
+/// an object come in alphabetical order.
 fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     match v {
         Value::Object(m) => {
@@ -917,8 +1095,8 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     // The related list only: the comment token lives elsewhere in the same answer.
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
-        Some(s) => cards_of(s, Kind::Next, false, log, last_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false },
+        Some(s) => cards_of(s, Kind::Next, false, log, grid_token(s))?,
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() },
     };
     Ok(WatchInfo { description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root) })
 }
@@ -996,24 +1174,110 @@ fn thread_comment(t: &Value, entities: &std::collections::HashMap<String, &Value
     Ok(Comment { author, text: body, published, likes })
 }
 
-fn playlists_of(body: &str) -> Res<Vec<PlaylistInfo>> {
-    let root: Value = serde_json::from_str(body).map_err(|_| protocol("response"))?;
-    let mut found = Vec::new();
-    collect(&root, &["gridPlaylistRenderer", "playlistRenderer"], &mut found);
-    found
+/// The digits of `1,234 videos` as a number.
+fn video_count(s: &str) -> Option<u64> {
+    s.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok()
+}
+
+/// A playlist of the old renderers.
+fn playlist_info(r: &Value) -> Res<PlaylistInfo> {
+    let id = r.get("playlistId").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| protocol("playlistId"))?;
+    let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
+    let count = ["videoCountText", "videoCountShortText", "videoCount"]
+        .iter()
+        .find_map(|k| r.get(*k))
+        .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
+        .and_then(|s| video_count(&s));
+    Ok(PlaylistInfo { id: id.to_string(), title, count })
+}
+
+const LOCKUP_TAP: &str = "/rendererContext/commandContext/onTap/innertubeCommand";
+
+fn lockup_playlist_id(r: &Value) -> Option<&str> {
+    let tap = r.pointer(LOCKUP_TAP).and_then(|t| str_at(t, &["watchEndpoint", "playlistId"]));
+    tap.filter(|s| !s.is_empty()).or_else(|| str_at(r, &["contentId"]).filter(|s| !s.is_empty()))
+}
+
+/// The kind of a lockup that is not listed: not a playlist (a course), a mix (`RD`) or a list of
+/// Shorts (`YS`).
+fn unlisted_lockup(r: &Value) -> Option<String> {
+    match lockup_kind(r) {
+        LockupKind::Video => return Some("LOCKUP_CONTENT_TYPE_VIDEO".to_string()),
+        LockupKind::Other(k) if k != "LOCKUP_CONTENT_TYPE_PLAYLIST" => return Some(k),
+        LockupKind::Other(_) => {}
+    }
+    let id = lockup_playlist_id(r).unwrap_or("");
+    if id.starts_with("YS") || r.pointer(LOCKUP_TAP).is_some_and(|t| t.get("reelWatchEndpoint").is_some()) {
+        Some("YS".to_string())
+    } else {
+        id.starts_with("RD").then(|| "RD".to_string())
+    }
+}
+
+/// A playlist of a `lockupViewModel` (paths: `docs/qa/Y-PLAYLISTS-OBS2.md`).
+fn playlist_of_lockup(r: &Value) -> Res<PlaylistInfo> {
+    let id = lockup_playlist_id(r).ok_or_else(|| protocol("playlistId"))?;
+    let title = r
+        .pointer("/metadata/lockupMetadataViewModel/title/content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| protocol("title"))?;
+    let count = r
+        .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
         .into_iter()
-        .map(|(_, r)| {
-            let id = r.get("playlistId").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| protocol("playlistId"))?;
-            let title = r.get("title").and_then(text).ok_or_else(|| protocol("title"))?;
-            let count = ["videoCountText", "videoCountShortText", "videoCount"]
-                .iter()
-                .find_map(|k| r.get(*k))
-                .and_then(|v| v.as_str().map(str::to_string).or_else(|| text(v)))
-                .and_then(|s| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().ok())
-                .ok_or_else(|| protocol("videoCount"))?;
-            Ok(PlaylistInfo { id: id.to_string(), title, count })
-        })
-        .collect()
+        .flatten()
+        .filter_map(|o| o.pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")?.as_array())
+        .flatten()
+        .find_map(|b| video_count(str_at(b, &["thumbnailBadgeViewModel", "text"])?));
+    Ok(PlaylistInfo { id: id.to_string(), title: title.to_string(), count })
+}
+
+/// The playlists of an answer. One without an id or a title is dropped and counted in the log.
+/// When there are playlists and none can be read, the first failed field is the error
+/// (REQ-YT-065).
+fn playlists_of(body: &str, log: &Log) -> Res<Vec<PlaylistInfo>> {
+    let root = parse(body)?;
+    log_shape(&root, grid_token(&root).is_some(), log);
+    let mut found = Vec::new();
+    collect(&root, &["gridPlaylistRenderer", "playlistRenderer", "lockupViewModel"], &mut found);
+    if found.is_empty() && unread_items(&root) > 0 {
+        // Items, and no renderer that is known: the format changed (the log has the names).
+        return Err(protocol("renderer"));
+    }
+    let mut lists = Vec::new();
+    let mut skipped: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut dropped = 0u32;
+    let mut first_error: Option<Error> = None;
+    for (name, r) in found {
+        let info = if name == "lockupViewModel" {
+            if let Some(kind) = unlisted_lockup(r) {
+                *skipped.entry(kind).or_default() += 1;
+                continue;
+            }
+            playlist_of_lockup(r)
+        } else {
+            playlist_info(r)
+        };
+        match info {
+            Ok(p) => lists.push(p),
+            Err(e) => {
+                dropped += 1;
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        let kinds: Vec<String> = skipped.iter().map(|(k, n)| format!("{k}:{n}")).collect();
+        log(&format!("[youtube] playlists skipped kinds=[{}]", kinds.join(",")));
+    }
+    if dropped > 0 {
+        log(&format!("[youtube] playlists dropped n={dropped}"));
+    }
+    match first_error {
+        Some(e) if lists.is_empty() => Err(e),
+        _ => Ok(lists),
+    }
 }
 
 #[cfg(test)]
@@ -1039,6 +1303,8 @@ mod tests {
         /// The `Cookie` and `Authorization` headers are in the request.
         cookie: bool,
         auth: bool,
+        /// The `X-Goog-Visitor-Id` header is in the request.
+        visitor_id: bool,
     }
 
     /// A fake HTTP server: records each request, answers with `replies` in turn (the last one
@@ -1085,7 +1351,7 @@ mod tests {
                 let body = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
                 let lower = head.to_lowercase();
                 let has = |n: &str| lower.lines().any(|l| l.starts_with(n));
-                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:") });
+                log.lock().unwrap().push(Seen { path, ua, body, cookie: has("cookie:"), auth: has("authorization:"), visitor_id: has("x-goog-visitor-id:") });
                 let reply = replies.get(i).or(replies.last()).cloned().unwrap_or_default();
                 // `status:<code>` as a reply: an empty answer with that status.
                 let (code, reply) = match reply.strip_prefix("status:").and_then(|c| c.parse::<u16>().ok()) {
@@ -1209,7 +1475,7 @@ mod tests {
         assert_eq!(ids(&page), ["aaa", "bbb", "ccc"]);
         assert_eq!(
             page.cards[0],
-            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into() }
+            Card { video_id: "aaa".into(), title: "title aaa".into(), channel: "channel A".into(), length_secs: 3723, thumbnail: "https://img.test/720.jpg".into(), views: "12 views".into(), published: "1 day ago".into(), resume_secs: None, progress_pct: None }
         );
         let s = seen.lock().unwrap();
         assert_eq!(s.len(), 1);
@@ -1288,11 +1554,87 @@ mod tests {
         ]}}}).to_string();
         let (base, seen) = server(vec![list, items]);
         let (c, _) = catalog(&base, &dir);
-        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: 1234 }]);
+        assert_eq!(c.playlists().unwrap(), vec![PlaylistInfo { id: "PLtest".into(), title: "mine".into(), count: Some(1234) }]);
         assert_eq!(ids(&c.playlist("PLtest").unwrap()), ["p1", "p2"]);
         let s = seen.lock().unwrap();
         assert_eq!(s[1].path, "/youtubei/v1/browse");
         assert_eq!(s[1].body["browseId"], "VLPLtest");
+    }
+
+    /// A playlist lockup of the web page. `tap` is the endpoint of the tap command.
+    fn list_lockup(id: &str, kind: &str, tap: &str, badge: &str) -> Value {
+        json!({"richItemRenderer": {"content": {"lockupViewModel": {
+            "contentId": id,
+            "contentType": kind,
+            "contentImage": {"collectionThumbnailViewModel": {"primaryThumbnail": {"thumbnailViewModel": {"overlays": [
+                {"thumbnailOverlayBadgeViewModel": {"thumbnailBadges": [{"thumbnailBadgeViewModel": {"text": badge}}]}}
+            ]}}}},
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": format!("title {id}")}}},
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {tap: {"playlistId": id}}}}}
+        }}}})
+    }
+
+    fn read_lists(items: Vec<Value>) -> (Res<Vec<PlaylistInfo>>, String) {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
+        let r = playlists_of(&json!({"contents": {"richGridRenderer": {"contents": items}}}).to_string(), &log);
+        let text = lines.lock().unwrap().join("\n");
+        (r, text)
+    }
+
+    const LIST: &str = "LOCKUP_CONTENT_TYPE_PLAYLIST";
+
+    /// REQ-YT-045: the playlists of the web page format. A mix, a list of Shorts and a course are
+    /// not listed.
+    #[test]
+    fn playlists_of_lockups() {
+        let (r, log) = read_lists(vec![
+            list_lockup("WL", LIST, "watchEndpoint", "1,234 videos"),
+            list_lockup("PLa", LIST, "watchEndpoint", "1 video"),
+            list_lockup("FLa", LIST, "watchEndpoint", "7 videos"),
+            list_lockup("RDa", LIST, "watchEndpoint", "Mix"),
+            list_lockup("YS", LIST, "reelWatchEndpoint", "3 videos"),
+            list_lockup("PLc", "LOCKUP_CONTENT_TYPE_COURSE", "watchEndpoint", "9 lessons"),
+        ]);
+        let info = |id: &str, n: u64| PlaylistInfo { id: id.into(), title: format!("title {id}"), count: Some(n) };
+        assert_eq!(r.unwrap(), [info("WL", 1234), info("PLa", 1), info("FLa", 7)]);
+        assert!(log.contains("reply renderers=["), "{log}");
+        assert!(log.contains("skipped kinds=[LOCKUP_CONTENT_TYPE_COURSE:1,RD:1,YS:1]"), "{log}");
+        assert!(!log.contains("title") && !log.contains("PLa") && !log.contains("dropped"), "{log}");
+    }
+
+    /// No number of videos is `None`; the id of the tap command goes before `contentId`; an item
+    /// without an id or a title is dropped.
+    #[test]
+    fn playlist_lockup_with_missing_fields() {
+        const L: &str = "/richItemRenderer/content/lockupViewModel";
+        let with = |f: &dyn Fn(&mut Value)| {
+            let mut v = list_lockup("PLa", LIST, "watchEndpoint", "5 videos");
+            f(v.pointer_mut(L).unwrap());
+            v
+        };
+        let no_count = with(&|l| l["contentImage"] = json!({}));
+        let tap_id = with(&|l| l["contentId"] = json!("PLother"));
+        let content_id = with(&|l| l["rendererContext"] = json!({}));
+        let no_title = with(&|l| l["metadata"] = json!({}));
+        let no_id = with(&|l| {
+            l["contentId"] = json!("");
+            l["rendererContext"] = json!({});
+        });
+        let (r, log) = read_lists(vec![no_count, tap_id, content_id, no_title.clone(), no_id.clone()]);
+        let got: Vec<(String, Option<u64>)> = r.unwrap().into_iter().map(|p| (p.id, p.count)).collect();
+        assert_eq!(got, [("PLa".into(), None), ("PLa".into(), Some(5)), ("PLa".into(), Some(5))]);
+        assert!(log.contains("playlists dropped n=2"), "{log}");
+        assert_eq!(read_lists(vec![no_title, no_id]).0.unwrap_err(), protocol("title"));
+    }
+
+    #[test]
+    fn playlists_of_an_unknown_renderer_is_a_format_change() {
+        let (r, log) = read_lists(vec![json!({"richItemRenderer": {"content": {"futureRenderer": {}}}})]);
+        assert_eq!(r.unwrap_err(), protocol("renderer"));
+        assert!(log.contains("futureRenderer:1"), "{log}");
+        assert_eq!(read_lists(Vec::new()).0.unwrap(), []);
     }
 
     #[cfg(unix)]
@@ -1327,7 +1669,8 @@ mod tests {
         let dir = tmp("paths");
         let g = grid(vec![video("a"), token("T")]);
         let w = watch_old();
-        let (base, seen) = server(vec![g.clone(), g.clone(), g.clone(), g.clone(), g.clone(), w, g]);
+        let lists = json!({"contents": [list_lockup("PL1", LIST, "watchEndpoint", "2 videos")]}).to_string();
+        let (base, seen) = server(vec![g.clone(), g.clone(), g.clone(), lists, g.clone(), w, g]);
         let (c, lines) = catalog(&base, &dir);
         let p = c.home().unwrap();
         c.subscriptions().unwrap();
@@ -1362,6 +1705,25 @@ mod tests {
         let failing = Config { base_url: base, helper: helper(&dir2, 3), cookie: Some(COOKIE.into()) };
         assert_eq!(Catalog::new(failing).home().unwrap_err(), Error::NotInstalled);
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// TD-YT-YTBG-PREWARM: a failed `prewarm` keeps nothing and sends nothing; the first request
+    /// runs the helper once more.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prewarm_is_tried_again_by_the_first_request() {
+        let _g = serial();
+        let (base, seen) = server(vec![grid(vec![video("a")])]);
+        let dir = tmp("prewarm");
+        let (c, _) = catalog(&base, &dir);
+        helper(&dir, 3);
+        c.prewarm();
+        assert_eq!(runs(&dir), 1);
+        assert!(seen.lock().unwrap().is_empty());
+        helper(&dir, 0);
+        c.home().unwrap();
+        assert_eq!(runs(&dir), 2);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[cfg(unix)]
@@ -1416,6 +1778,66 @@ mod tests {
     /// REQ-YT-095 (1), (2), (3), (5): no cookie is the anonymous mode. Home and search are sent
     /// without `Cookie` and `Authorization`; subscriptions and playlists send nothing; the
     /// `visitorData` of the first answer goes into the later requests and not into the log.
+    /// The helper's `visitor_data` is in the first request (body and `X-Goog-Visitor-Id`), not in a log.
+    #[cfg(unix)]
+    #[test]
+    fn first_request_has_the_helper_visitor_data() {
+        let _g = serial();
+        let dir = tmp("firstvisitor");
+        let first = json!({"contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let (base, seen) = server(vec![first]);
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let line = format!(r#"{{"user_agent":"{UA}","client_version":"{CV}","visitor_data":"FAKEvisitorFIRST"}}"#);
+        let cfg = Config { base_url: base, helper: helper_line(&dir, 0, &line), cookie: Some("SAPISID=FAKEsid".into()) };
+        let c = Catalog::with_log(cfg, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
+        assert_eq!(ids(&c.home().unwrap()), ["h1"]);
+        let s = seen.lock().unwrap();
+        assert_eq!(s[0].body["context"]["client"]["visitorData"], "FAKEvisitorFIRST");
+        assert!(s[0].visitor_id);
+        assert!(lines.lock().unwrap().iter().all(|l| !l.contains("FAKEvisitorFIRST")));
+    }
+
+    /// REQ-YT-100: the load-step lines of a home load, a second load, and a search.
+    #[cfg(unix)]
+    #[test]
+    fn load_step_lines_are_in_order_and_hold_no_secret() {
+        let _g = serial();
+        let dir = tmp("loadsteps");
+        let home = json!({"responseContext": {"visitorData": "FAKEvisitorLOAD"}, "contents": {"richGridRenderer": {"contents": [{"richItemRenderer": {"content": {"videoRenderer": video("h1")}}}]}}}).to_string();
+        let search = json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}]}}}}}).to_string();
+        let (base, _seen) = server(vec![home.clone(), home.clone(), search, home]);
+        let (c, lines) = catalog(&base, &dir);
+        let steps = |lines: &Arc<Mutex<Vec<String>>>| -> Vec<(String, String, f64)> {
+            let mut v = Vec::new();
+            let all: Vec<String> = lines.lock().unwrap().drain(..).collect();
+            assert!(all.iter().all(|l| !l.contains("FAKEvisitorLOAD") && !l.contains(COOKIE)), "{all:?}");
+            for l in all.into_iter().filter(|l| l.starts_with("youtube load ")) {
+                let f: Vec<&str> = l.split(' ').collect();
+                assert_eq!(f.len(), 5, "{l}");
+                let t = f[4].strip_prefix("t=").unwrap();
+                assert_eq!(t.split('.').nth(1).map(str::len), Some(3), "{l}");
+                v.push((f[2].strip_prefix("page=").unwrap().to_string(), f[3].strip_prefix("step=").unwrap().to_string(), t.parse().unwrap()));
+            }
+            v
+        };
+        c.home().unwrap();
+        let first = steps(&lines);
+        let names: Vec<&str> = first.iter().map(|(_, n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ytbg-start", "client-info", "po-token", "request", "response", "parsed"], "{first:?}");
+        assert!(first.iter().all(|(p, _, _)| p == "home"));
+        assert!(first.windows(2).all(|w| w[0].2 <= w[1].2), "{first:?}");
+        // The seventh line, `first-card`, is the window's (browse_youtube tests).
+        c.home().unwrap();
+        let second: Vec<String> = steps(&lines).into_iter().map(|(_, n, _)| n).collect();
+        assert_eq!(second, ["request", "response", "parsed"]);
+        c.search("x").unwrap();
+        let s = steps(&lines);
+        assert!(s.iter().all(|(p, _, _)| p == "search") && s.len() == 3, "{s:?}");
+        c.subscriptions().unwrap();
+        assert!(steps(&lines).is_empty(), "other pages write no load line");
+    }
+
     #[cfg(unix)]
     #[test]
     fn anonymous_mode_sends_no_cookie_and_keeps_visitor_in_memory() {
@@ -1462,36 +1884,30 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|l| l == "youtube mode=login"));
     }
 
-    /// The home fallback: a nudge only, no card, then the trending page once.
+    /// The home without a recommendation: a nudge only, or no card. The text is shown and no
+    /// other request is sent (no trending page).
     #[cfg(unix)]
     #[test]
-    fn anonymous_home_without_recommendation_asks_trending_once() {
+    fn anonymous_home_without_recommendation_sends_one_request() {
         let _g = serial();
         let nudge = json!({"contents": {"richGridRenderer": {"contents": [{"feedNudgeRenderer": {}}]}}}).to_string();
         let empty = json!({"contents": {"richGridRenderer": {"contents": []}}}).to_string();
-        for (name, home, trending, fallback, n) in [
-            ("nudge-cards", nudge.clone(), grid(vec![video("t1"), video("t2")]), "nudge", 2),
-            ("nudge-empty", nudge, empty.clone(), "nudge", 0),
-            ("empty-cards", empty.clone(), grid(vec![video("t1")]), "empty", 1),
-            ("empty-empty", empty.clone(), empty, "empty", 0),
-        ] {
+        for (name, home, fallback) in [("nudge", nudge, "nudge"), ("empty", empty, "empty")] {
             let dir = tmp(name);
-            let (base, seen) = server(vec![home, trending]);
+            let (base, seen) = server(vec![home]);
             let lines: Arc<Mutex<Vec<String>>> = Arc::default();
             let l = lines.clone();
             let c = Catalog::with_log(Config { base_url: base, helper: helper(&dir, 0), cookie: None }, Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string())));
             let page = c.home().unwrap();
-            assert!(page.nudge, "{name}");
-            assert_eq!(page.cards.len(), n, "{name}");
+            assert!(page.nudge && page.cards.is_empty(), "{name}");
             let s = seen.lock().unwrap();
-            assert_eq!(s.len(), 2, "{name}: home and trending, no other page");
+            assert_eq!(s.len(), 1, "{name}: the home only");
             assert_eq!(s[0].body["browseId"], "FEwhat_to_watch");
-            assert_eq!(s[1].body["browseId"], "FEtrending");
-            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback} trending_cards={n}")), "{name}");
+            assert!(lines.lock().unwrap().iter().any(|l| *l == format!("youtube home fallback={fallback}")), "{name}");
         }
     }
 
-    /// A logged in home with cards, and a failed trending page, do not change the answer.
+    /// A home with cards has no fallback.
     #[cfg(unix)]
     #[test]
     fn home_with_cards_has_no_fallback() {
@@ -1552,8 +1968,103 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn shape(body: &Value, kind: Kind, video_only: bool) -> (CardPage, String) {
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let l = lines.clone();
+        let log: Log = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
+        let page = cards_page(&body.to_string(), kind, video_only, &log).unwrap();
+        let text = lines.lock().unwrap().join("\n");
+        (page, text)
+    }
+
+    #[cfg(unix)]
+    fn chips() -> Value {
+        let chip = |t: &str| json!({"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": t}}}});
+        json!({"feedFilterChipBarRenderer": {"contents": [{"chipCloudChipRenderer": {"isSelected": true}}, chip("CHIP_A"), chip("CHIP_LAST")]}})
+    }
+
+    #[cfg(unix)]
+    fn next_of(p: &CardPage) -> Option<&str> {
+        p.next.as_ref().map(|n| n.token.as_str())
+    }
+
+    /// DEF-YT-HOME-MORE: the token of the grid, not of the last filter chip (`header` comes after
+    /// `contents` in the alphabet). Home and subscriptions have this shape.
+    #[cfg(unix)]
+    #[test]
+    fn next_is_the_grid_token_not_a_chip_token() {
+        let item = |id: &str| json!({"richItemRenderer": {"content": {"videoRenderer": video(id)}}});
+        let first = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {
+            "header": chips(), "contents": [item("a"), item("b"), token("GRID_NEXT")]}}}}]}}});
+        let (p, log) = shape(&first, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["a", "b"], Some("GRID_NEXT")));
+        assert!(log.contains("next_from=grid") && !log.contains("GRID_NEXT") && !log.contains("CHIP"), "{log}");
+        // The last page: the chips are no next page.
+        let last = json!({"contents": {"richGridRenderer": {"header": chips(), "contents": [item("z")]}}});
+        let (p, log) = shape(&last, Kind::Browse, false);
+        assert_eq!(next_of(&p), None);
+        assert!(log.contains("next_from=none"), "{log}");
+        // A chip was picked: two actions, the chip bar is the last one.
+        let reload = json!({"onResponseReceivedActions": [
+            {"reloadContinuationItemsCommand": {"continuationItems": [item("c"), token("GRID_3")]}},
+            {"reloadContinuationItemsCommand": {"continuationItems": [chips()]}}]});
+        let (p, log) = shape(&reload, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["c"], Some("GRID_3")));
+        assert!(log.contains("actions=[reloadContinuationItemsCommand,reloadContinuationItemsCommand]") && log.contains("richItemRenderer:1"), "{log}");
+        // A page with no card still has its token.
+        let empty = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [token("GRID_4")]}}]});
+        let (p, _) = shape(&empty, Kind::Browse, false);
+        assert_eq!((p.cards.len(), next_of(&p)), (0, Some("GRID_4")));
+    }
+
+    /// DEF-YT-HOME-MORE: search and one playlist use the same rule.
+    #[cfg(unix)]
+    #[test]
+    fn next_of_search_and_playlist() {
+        let sections = json!([{"itemSectionRenderer": {"contents": [{"videoRenderer": video("s1")}]}}, token("SEARCH_2")]);
+        let first = json!({"contents": {"sectionListRenderer": {"contents": sections, "subMenu": {"searchSubMenuRenderer": {"groups": [{"x": {"continuationCommand": {"token": "FILTER"}}}]}}}}});
+        let (p, _) = shape(&first, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        // The chip bar of the search is in the `header` at the top of the answer.
+        let mut chipped = first.clone();
+        chipped["header"] = json!({"searchHeaderRenderer": {"chipBar": {"chipCloudRenderer": {"chips": [
+            {"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": "CHIP_1"}}}},
+            {"chipCloudChipRenderer": {"navigationEndpoint": {"continuationCommand": {"token": "CHIP_2"}}}}]}}}});
+        let (p, log) = shape(&chipped, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        assert!(log.contains("next_from=grid"), "{log}");
+        let more = json!({"onResponseReceivedCommands": [{"appendContinuationItemsAction": {"continuationItems": sections}}]});
+        let (p, log) = shape(&more, Kind::Search, true);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["s1"], Some("SEARCH_2")));
+        assert!(log.contains("actions=[appendContinuationItemsAction]"), "{log}");
+        // The token next to the videos, not the one of the section list around them.
+        let mut v = video("p1");
+        v["shortBylineText"] = json!({"simpleText": "ch"});
+        let list = json!({"contents": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"contents": [{"playlistVideoRenderer": v}, token("LIST_2")]}}]}},
+            token("OUTER")]}}});
+        let (p, _) = shape(&list, Kind::Browse, false);
+        assert_eq!((ids(&p), next_of(&p)), (vec!["p1"], Some("LIST_2")));
+    }
+
+    #[cfg(unix)]
     fn lockup_grid(items: Vec<Value>) -> String {
         json!({"loggedOut": false, "contents": {"richGridRenderer": {"contents": items}}}).to_string()
+    }
+
+    /// REQ-YT-093: the resume second and the progress bar of a lockup card.
+    #[cfg(unix)]
+    #[test]
+    fn lockup_card_has_resume_and_progress() {
+        let mut v = lockup("r1", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let l = v.pointer_mut("/richItemRenderer/content/lockupViewModel").unwrap();
+        l["rendererContext"] = json!({"commandContext": {"onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 430}}}}});
+        l["contentImage"]["thumbnailViewModel"]["overlays"].as_array_mut().unwrap().push(json!({"thumbnailOverlayProgressBarViewModel": {"startPercent": 54}}));
+        let c = card_of_lockup(v.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct, c.length_secs), (Some(430), Some(54), 797));
+        let plain = lockup("r2", "LOCKUP_CONTENT_TYPE_VIDEO", "13:17");
+        let c = card_of_lockup(plain.pointer("/richItemRenderer/content/lockupViewModel").unwrap()).unwrap();
+        assert_eq!((c.resume_secs, c.progress_pct), (None, None));
     }
 
     /// REQ: the web format. Home and subscriptions read `lockupViewModel`; a playlist lockup is
@@ -1579,7 +2090,7 @@ mod tests {
         assert_eq!(ids(&home), ["h1"]);
         assert_eq!(
             home.cards[0],
-            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into() }
+            Card { video_id: "h1".into(), title: "title h1".into(), channel: "channel L".into(), length_secs: 754, thumbnail: "https://img.test/small.jpg".into(), views: "5 views".into(), published: "2 days ago".into(), resume_secs: None, progress_pct: None }
         );
         assert_eq!(ids(&c.subscriptions().unwrap()), ["s1", "s2"]);
         assert_eq!(c.home().unwrap_err(), Error::ProtocolChanged("renderer".into()));
@@ -1883,5 +2394,62 @@ mod tests {
         assert!(playlist_of(&json!({"contents": {"twoColumnWatchNextResults": {"results": {}}}})).is_none());
         let no_index = json!({"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"totalVideos": 3}}}}});
         assert!(playlist_of(&no_index).is_none());
+    }
+
+    /// A home answer with `n` chips (the first one selected, without a token) and one card.
+    #[cfg(unix)]
+    fn home_with_chips(n: usize) -> String {
+        let list: Vec<Value> = (0..n)
+            .map(|i| match i {
+                0 => json!({"chipCloudChipRenderer": {"text": {"runs": [{"text": "標籤文字0"}]}, "isSelected": true}}),
+                _ => json!({"chipCloudChipRenderer": {"text": {"simpleText": format!("標籤文字{i}")}, "navigationEndpoint": {"continuationCommand": {"token": format!("CHIP_{i}")}}}}),
+            })
+            .collect();
+        let mut v: Value = serde_json::from_str(&grid(vec![video("h1"), token("GRID_2")])).unwrap();
+        v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["richGridRenderer"]["header"] = json!({"feedFilterChipBarRenderer": {"contents": list}});
+        v.to_string()
+    }
+
+    /// The answer to a chip: 24 cards and `last`.
+    #[cfg(unix)]
+    fn chip_reply(last: Option<Value>) -> String {
+        let mut items: Vec<Value> = (0..24).map(|i| json!({"richItemRenderer": {"content": {"videoRenderer": video(&format!("c{i}"))}}})).collect();
+        items.extend(last);
+        json!({"onResponseReceivedActions": [{"reloadContinuationItemsCommand": {"targetId": "browse-feedFEwhat_to_watch", "slot": "RELOAD_CONTINUATION_SLOT_BODY", "continuationItems": items}}]}).to_string()
+    }
+
+    /// REQ-YT-130: the chips of the home, one `browse` with only the token for a chip, the next
+    /// page from the last item only, and no token or chip text in the log.
+    #[cfg(unix)]
+    #[test]
+    fn chips_of_the_home_and_the_cards_of_a_chip() {
+        let _g = serial();
+        let dir = tmp("chips");
+        // A section with a token of its own is not the next page of the chip.
+        let section = json!({"richSectionRenderer": {"content": {"richShelfRenderer": {"contents": [token("SHELF")]}}}});
+        let (base, seen) = server(vec![home_with_chips(18), chip_reply(Some(token("NEXT_OF_CHIP"))), chip_reply(Some(section)), chip_reply(None), "{}".into(), grid(vec![video("h1")])]);
+        let (c, lines) = catalog(&base, &dir);
+        let home = c.home().unwrap();
+        assert_eq!(home.chips.iter().map(|c| c.text.clone()).collect::<Vec<_>>(), (0..18).map(|i| format!("標籤文字{i}")).collect::<Vec<_>>());
+        assert_eq!(home.chips.iter().map(|c| c.selected).collect::<Vec<_>>(), (0..18).map(|i| i == 0).collect::<Vec<_>>());
+        assert_eq!((home.chips[0].token.as_deref(), home.chips[2].token.as_deref()), (None, Some("CHIP_2")));
+        assert_eq!(next_of(&home), Some("GRID_2"));
+        let page = c.chip(home.chips[2].token.as_deref().unwrap()).unwrap();
+        assert_eq!((page.cards.len(), next_of(&page), page.chips.len()), (24, Some("NEXT_OF_CHIP"), 0));
+        for _ in 0..2 {
+            let page = c.chip("CHIP_3").unwrap();
+            assert_eq!((page.cards.len(), next_of(&page)), (24, None));
+        }
+        assert_eq!(c.chip("CHIP_4").unwrap_err(), protocol("reloadContinuationItemsCommand"));
+        // No bar: no chips, no error.
+        assert_eq!(c.home().unwrap().chips, []);
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), 6);
+        assert_eq!(s[1].path, "/youtubei/v1/browse");
+        assert_eq!(s[1].body["continuation"], "CHIP_2");
+        assert_eq!(s[1].body.as_object().unwrap().keys().collect::<Vec<_>>(), ["context", "continuation"]);
+        let log = lines.lock().unwrap().join("\n");
+        assert!(log.contains("youtube chips n=18 selected=0") && log.contains("youtube chips n=0 selected=none"), "{log}");
+        assert!(!log.contains("CHIP_") && !log.contains("NEXT_OF_CHIP") && !log.contains("標籤文字"), "{log}");
     }
 }

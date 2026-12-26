@@ -277,6 +277,11 @@ impl NextState {
         self.panel.is_some() || self.countdown.is_some() || self.asking.is_some()
     }
 
+    /// The episode panel or the prompt is open: the seek keys do nothing (REQ-PLAY-071).
+    pub(crate) fn panel_open(&self) -> bool {
+        self.panel.is_some() || self.asking.is_some()
+    }
+
     /// There is an episode after the playing one (`ui::end_step`: the last episode closes at
     /// the end).
     pub(crate) fn has_next(&self) -> bool {
@@ -385,7 +390,8 @@ impl Player {
             if press(Key::E) {
                 acts.push(Act::Toggle);
             }
-            if press(Key::N) {
+            // `Shift`+`N` is the next video of YouTube only (REQ-PLAY-075).
+            if crate::player_keys::press_plain(&ctx, Key::N) {
                 acts.push(Act::Next("N"));
             }
         }

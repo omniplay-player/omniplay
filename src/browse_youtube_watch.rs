@@ -15,12 +15,14 @@
 //! - Logs: `youtube watch ...` and `youtube comments ...` lines; never a cookie or an address.
 
 use crate::browse_home;
-use crate::browse_youtube::{badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_pagekeys::PageKey;
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, paint_text, picture, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
 use crate::theme::youtube as st;
-use crate::youtube_catalog::{Chapter, Comment, PlaylistPos};
+use crate::youtube_catalog::{Chapter, Comment, PlaylistItem, PlaylistPos};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The text of the comment row when the video has no comment section.
 pub const NO_COMMENTS: &str = "沒有留言";
@@ -28,6 +30,30 @@ pub const NO_COMMENTS: &str = "沒有留言";
 pub const NO_RELATED: &str = "沒有推薦影片";
 /// The line of a comment page that failed after the first one.
 pub const MORE_FAILED: &str = "無法載入更多留言，按 F5 重試";
+
+/// The panes of `Watch::scroll`.
+const LEFT: usize = 0;
+const RIGHT: usize = 1;
+/// Skeleton rows of the related column and of the comments while their answer is on its way
+/// (REQ-YT-104).
+const SKEL_RELATED: usize = 6;
+const SKEL_COMMENTS: usize = 3;
+/// A skeleton box: the grey, the pulse and the redraw rhythm are the ones of the grid pages
+/// (`browse_youtube::skel`, `docs/design/Y-PROGRESSIVE-LOAD-GRID.md` section 2).
+fn skel_box(ui: &egui::Ui, p: &egui::Painter, r: Rect, radius: f32) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(skel::FRAME_MS));
+    p.rect_filled(r, radius, skel::color(ui.input(|i| i.time)));
+}
+
+/// `n` (at most 4) text bars from `(x, y)` in a width `w`, with the widths of `skel::BARS`.
+/// Returns the y under them, after the last gap.
+fn skel_lines(ui: &egui::Ui, p: &egui::Painter, x: f32, mut y: f32, w: f32, n: usize) -> f32 {
+    for k in skel::BARS.iter().take(n) {
+        skel_box(ui, p, Rect::from_min_size(Pos2::new(x, y), Vec2::new((w * k).max(8.0), skel::BAR_H)), skel::BAR_RADIUS);
+        y += skel::BAR_H + skel::BAR_GAP;
+    }
+    y
+}
 
 /// What `YtSource::watch` gives (REQ-YT-071).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,18 +166,30 @@ pub struct Watch {
     /// A key moved the focus (no ring before it, as the other pages, REQ-STY-010).
     pub keyed: bool,
     pub bar_focus: bool,
-    scroll: f32,
-    rscroll: f32,
+    /// The left column (`LEFT`) and the recommended videos (`RIGHT`) scroll on their own
+    /// (Y-SCROLL-PARITY).
+    scroll: Scroll<2>,
+    /// The height of each column's content at the last draw.
     left_h: f32,
     right_h: f32,
     view: Vec2,
-    wheel: f32,
+    /// `↓` on the open comments: points to scroll the left column at the next draw.
+    key_dy: f32,
+    /// The page keys for the next draw, and whether the focus ring was shown (`page_key`).
+    page_keys: Vec<(PageKey, bool)>,
+    /// Each item with its top and height in its column, from the last draw.
+    places: Vec<(Item, f32, f32)>,
     reveal: bool,
-    /// The focused item at the last draw: top and bottom in the content of its column.
-    focus_y: Option<(f32, f32)>,
     play: Option<(String, u32)>,
     pub logs: Vec<String>,
     pub layout_line: Option<String>,
+}
+
+/// The second a card resumes at (REQ-YT-093). None: from 0, because the card has no position,
+/// the length is unknown, or the position is within 5 s of the end.
+pub fn resume_start(c: &YtCard) -> Option<u64> {
+    let s = c.resume_secs?;
+    (c.length_secs > 0 && s > 0 && s + 5 <= c.length_secs).then_some(s)
 }
 
 impl Watch {
@@ -192,19 +230,23 @@ impl Watch {
             last_left: Item::Player,
             keyed: false,
             bar_focus: false,
-            scroll: 0.0,
-            rscroll: 0.0,
+            scroll: Scroll::new(["watch", "related"]),
             left_h: 0.0,
             right_h: 0.0,
             view: Vec2::new(1000.0, 600.0),
-            wheel: 0.0,
+            key_dy: 0.0,
+            page_keys: Vec::new(),
+            places: Vec::new(),
             reveal: false,
-            focus_y: None,
             play: None,
             logs: Vec::new(),
             layout_line: None,
         };
         w.logs.push(format!("youtube open video={}", w.card.video_id));
+        if let Some(s) = resume_start(&w.card) {
+            w.pos = s as f64;
+            w.logs.push(format!("youtube resume start={s}"));
+        }
         w.request_info();
         w
     }
@@ -360,12 +402,44 @@ impl Watch {
     /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
     /// page keeps the playlist and the panel, with the index moved to the next video.
     pub fn next_in_playlist(&self) -> Option<Watch> {
+        self.in_playlist(true)
+    }
+
+    /// `next_in_playlist` has a video. Asks for nothing.
+    pub fn has_next_in_playlist(&self) -> bool {
+        self.playlist_neighbor(true).is_some()
+    }
+
+    fn playlist_neighbor(&self, next: bool) -> Option<&PlaylistItem> {
+        let p = self.list.as_ref().and(self.plist.as_ref())?;
+        if next { p.next_after(&self.card.video_id) } else { p.prev_before(&self.card.video_id) }
+    }
+
+    /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (REQ-PLAY-075): the neighbor in
+    /// the playlist; outside a playlist only the next one, the first related video.
+    pub fn can_step(&self, next: bool) -> bool {
+        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.related_len() > 0)
+    }
+
+    /// The page of that video, which asks to play it at once.
+    pub fn step(&self, next: bool) -> Option<Watch> {
+        if self.list.is_some() || !next {
+            return self.in_playlist(next);
+        }
+        let card = self.data.as_ref()?.related.first()?.clone();
+        let mut w = Watch::open(self.source.clone(), self.wake.clone(), self.threads, card);
+        w.play_now();
+        Some(w)
+    }
+
+    fn in_playlist(&self, next: bool) -> Option<Watch> {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
-        let n = p.next_after(&self.card.video_id)?;
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None };
-        let moved = PlaylistPos { current_index: p.current_index + 1, ..p.clone() };
+        let n = self.playlist_neighbor(next)?;
+        let index = if next { p.current_index + 1 } else { p.current_index - 1 };
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None };
+        let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved));
-        w.logs.push(format!("youtube playlist next video={} index={}", w.card.video_id, p.current_index + 1));
+        w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
         w.pos = 0.0;
         w.play_now();
         Some(w)
@@ -437,8 +511,13 @@ impl Watch {
 
     /// One key of the page.
     pub fn key(&mut self, k: Key) -> Out {
+        let ring = self.keyed && !self.bar_focus;
         self.keyed = true;
         match k {
+            Key::Page(p) => {
+                self.page_keys.push((p, ring));
+                return Out::None;
+            }
             Key::Esc => return Out::Close,
             Key::Retry => {
                 self.retry();
@@ -466,13 +545,30 @@ impl Watch {
                     Key::Up => self.set_focus(items[at - 1]),
                     Key::Down if at + 1 < items.len() => self.set_focus(items[at + 1]),
                     // On the open comments row the page itself scrolls: the end asks for the next page.
-                    Key::Down if cur == Item::Comments && self.c_open => self.scroll += st::WATCH_KEY_SCROLL,
+                    Key::Down if cur == Item::Comments && self.c_open => self.key_dy += st::WATCH_KEY_SCROLL,
                     Key::Right if self.related_len() > 0 => self.set_focus(Item::Related(0)),
                     _ => {}
                 }
             }
         }
         Out::None
+    }
+
+    /// Page key `k` (REQ-PLAY-079): it scrolls the column of the focus when the ring was shown,
+    /// else the one under the pointer. The focus goes to an item in view of that column.
+    fn page_key(&mut self, k: PageKey, ring: bool, ctx: &egui::Context, now: Instant) {
+        let col = |it: &Item| if matches!(it, Item::Related(_)) { RIGHT } else { LEFT };
+        let focus = col(&self.focus);
+        let i = if ring { focus } else { self.scroll.hovered(ctx).unwrap_or(focus) };
+        let (old, at) = self.scroll.page_key(i, k, f32::MAX, now);
+        let places: Vec<(Item, f32, f32)> = self.places.iter().filter(|p| col(&p.0) == i).copied().collect();
+        let y = places.iter().find(|p| p.0 == self.focus).map_or(0.0, |p| p.1 - old);
+        let items: Vec<(f32, f32)> = places.iter().map(|p| (p.1, p.2)).collect();
+        if let Some(n) = k.focus(&items, y, at, self.scroll.view(i)) {
+            self.set_focus(places[n].0);
+            // The key placed the page: no scrolling to the item.
+            self.reveal = false;
+        }
     }
 
     /// `Enter` or a click on `it`.
@@ -491,15 +587,25 @@ impl Watch {
         Out::None
     }
 
-    /// The wheel: `dy` points (positive: the page moves up). It is applied to the column under
-    /// the pointer at the next draw.
-    pub fn wheel(&mut self, dy: f32) {
-        self.wheel += dy;
+    /// `Yt::scroll_input` of this page. Returns the log lines.
+    pub fn scroll_input(&mut self, ctx: &egui::Context, now: Instant, on: bool, t0: Option<Instant>) -> Vec<String> {
+        self.scroll.input(ctx, now, on, t0)
+    }
+
+    /// Tests: the position and the target of column `i`.
+    #[cfg(test)]
+    pub fn scroll_at(&self, i: usize) -> (f32, f32) {
+        (self.scroll.pos(i), self.scroll.target(i))
+    }
+
+    /// The scrolling stops where it is.
+    pub fn halt(&mut self) {
+        self.scroll.halt();
     }
 
     /// The page is scrolled down (the top bar is black, REQ-STY-002).
     pub fn scrolled(&self) -> bool {
-        self.scroll > 0.0
+        self.scroll.pos(LEFT) > 0.0
     }
 }
 
@@ -523,7 +629,7 @@ type Tex<'a> = &'a mut dyn FnMut(&egui::Context, &str, &str) -> Option<TextureId
 
 impl Watch {
     /// Draw the page in `area` (the main area of the YouTube tab) and apply the clicks.
-    pub fn draw(&mut self, ui: &mut egui::Ui, area: Rect, tex: Tex) -> Out {
+    pub fn draw(&mut self, ui: &mut egui::Ui, area: Rect, now: Instant, tex: Tex) -> Out {
         self.view = area.size();
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(area);
@@ -541,29 +647,17 @@ impl Watch {
         let left = Rect::from_min_max(Pos2::new(area.left() + st::PAD, body.top()), Pos2::new((area.right() - st::PAD - right_w - st::WATCH_COL_GAP).max(area.left() + st::PAD + 120.0), body.bottom()));
         let right = Rect::from_min_max(Pos2::new(left.right() + st::WATCH_COL_GAP, body.top()), Pos2::new(area.right() - st::PAD, body.bottom()));
 
-        // The wheel goes to the column under the pointer; the focus comes into view.
-        let hover = ui.input(|i| i.pointer.hover_pos());
-        let dy = std::mem::take(&mut self.wheel);
-        if dy != 0.0 {
-            if hover.is_some_and(|h| right.contains(h)) {
-                self.rscroll -= dy;
-            } else {
-                self.scroll -= dy;
-            }
+        self.scroll.place(LEFT, left, self.left_h, now);
+        self.scroll.place(RIGHT, right, self.right_h, now);
+        let key_dy = std::mem::take(&mut self.key_dy);
+        if key_dy != 0.0 {
+            self.scroll.key_to(LEFT, self.scroll.target(LEFT) + key_dy, now);
         }
-        if self.reveal {
-            self.reveal = false;
-            if let Some((top, bottom)) = self.focus_y {
-                let (s, h) = if matches!(self.focus, Item::Related(_)) { (&mut self.rscroll, right.height()) } else { (&mut self.scroll, left.height()) };
-                if top < *s {
-                    *s = top;
-                } else if bottom > *s + h {
-                    *s = bottom - h + st::BOTTOM_PAD / 2.0;
-                }
-            }
+        for (k, ring) in std::mem::take(&mut self.page_keys) {
+            self.page_key(k, ring, &ctx, now);
         }
-        self.scroll = self.scroll.clamp(0.0, (self.left_h - left.height()).max(0.0));
-        self.rscroll = self.rscroll.clamp(0.0, (self.right_h - right.height()).max(0.0));
+        self.places.clear();
+        let (scroll, rscroll) = (self.scroll.pos(LEFT), self.scroll.pos(RIGHT));
 
         let mut hits: Vec<Item> = Vec::new();
         let mut focus_y = None;
@@ -572,7 +666,7 @@ impl Watch {
         // ---- the left column ----
         {
             let lp = ui.painter_at(left);
-            let top0 = left.top() - self.scroll;
+            let top0 = left.top() - scroll;
             let mut y = top0;
             let rel = |y: f32| y - top0;
             let font = |s: f32| FontId::proportional(s);
@@ -585,6 +679,10 @@ impl Watch {
             if self.card.length_secs > 0 {
                 badge(&lp, player, &length_text(self.card.length_secs));
             }
+            if matches!(self.info, Info::Loading) {
+                // The page is still loading: the mark sits in the corner, the play button stays.
+                lp.text(Pos2::new(player.left() + 12.0, player.bottom() - 12.0), Align2::LEFT_BOTTOM, LOADING, font(st::WATCH_SMALL_FONT), Color32::WHITE);
+            }
             let c = player.center();
             lp.circle_filled(c, 34.0, st::BADGE_BG);
             let tri = vec![Pos2::new(c.x - 11.0, c.y - 16.0), Pos2::new(c.x - 11.0, c.y + 16.0), Pos2::new(c.x + 19.0, c.y)];
@@ -592,6 +690,7 @@ impl Watch {
             if clicked(ui, player, left, ("player", 0)).is_some_and(|r| r.clicked()) {
                 hits.push(Item::Player);
             }
+            self.places.push((Item::Player, rel(player.top()), player.height()));
             if ring && self.focus == Item::Player {
                 browse_home::focus_ring(&lp, player, st::RADIUS);
                 focus_y = Some((rel(player.top()), rel(player.bottom())));
@@ -620,8 +719,7 @@ impl Watch {
             let mut has_box = true;
             match self.info {
                 Info::Loading => {
-                    lp.text(Pos2::new(ix, iy), Align2::LEFT_TOP, LOADING, font(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                    iy += 22.0;
+                    iy = skel_lines(ui, &lp, ix, iy, inner_w, 3) - skel::BAR_GAP;
                 }
                 Info::Failed(f) => {
                     let (t, hint) = f.text();
@@ -648,6 +746,7 @@ impl Watch {
                             if clicked(ui, hit, left, ("more", 0)).is_some_and(|r| r.clicked()) {
                                 hits.push(Item::More);
                             }
+                            self.places.push((Item::More, rel(hit.top()), hit.height()));
                             if ring && self.focus == Item::More {
                                 browse_home::focus_ring(&lp, hit, 6.0);
                                 focus_y = Some((rel(hit.top()), rel(hit.bottom())));
@@ -683,6 +782,7 @@ impl Watch {
                                     hits.push(Item::Chapter(i));
                                 }
                             }
+                            self.places.push((Item::Chapter(i), rel(r.top()), r.height()));
                             if ring && self.focus == Item::Chapter(i) {
                                 browse_home::focus_ring(&lp, r, 8.0);
                                 focus_y = Some((rel(r.top()), rel(r.bottom())));
@@ -708,6 +808,7 @@ impl Watch {
             if clicked(ui, row, left, ("comments", 0)).is_some_and(|r| r.clicked()) {
                 hits.push(Item::Comments);
             }
+            self.places.push((Item::Comments, rel(row.top()), row.height()));
             if ring && self.focus == Item::Comments {
                 browse_home::focus_ring(&lp, row, st::WATCH_BOX_RADIUS);
                 focus_y = Some((rel(row.top()), rel(row.bottom())));
@@ -722,7 +823,7 @@ impl Watch {
                 && !self.c_more
                 && !self.c_more_failed
                 && self.left_h > left.height() + 1.0
-                && self.scroll + left.height() + st::WATCH_COMMENT_MORE >= self.left_h
+                && scroll + left.height() + st::WATCH_COMMENT_MORE >= self.left_h
             {
                 want_more = self.c_next.clone();
             }
@@ -731,14 +832,23 @@ impl Watch {
         // ---- the right column ----
         {
             let rp = ui.painter_at(right);
-            let top0 = right.top() - self.rscroll;
+            let top0 = right.top() - rscroll;
             let mut y = top0;
             rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, "推薦影片", FontId::proportional(st::FONT_TITLE + 2.0), Color32::WHITE);
             y += 36.0;
             match (&self.info, self.data.as_ref()) {
                 (Info::Loading, _) => {
-                    rp.text(Pos2::new(right.left(), y), Align2::LEFT_TOP, LOADING, FontId::proportional(st::WATCH_TEXT_FONT), st::TEXT_DIM);
-                    y += 24.0;
+                    let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
+                    for i in 0..SKEL_RELATED {
+                        let top = y + i as f32 * step;
+                        if top + step < right.top() || top > right.bottom() {
+                            continue;
+                        }
+                        skel_box(ui, &rp, Rect::from_min_size(Pos2::new(right.left(), top), Vec2::new(st::WATCH_REL_W, st::WATCH_REL_H)), st::WATCH_REL_RADIUS);
+                        let tx = right.left() + st::WATCH_REL_W + 12.0;
+                        skel_lines(ui, &rp, tx, top, (right.right() - tx).max(40.0), 3);
+                    }
+                    y += SKEL_RELATED as f32 * step;
                 }
                 (Info::Failed(f), _) => {
                     let (t, hint) = f.text();
@@ -757,6 +867,11 @@ impl Watch {
                     let step = st::WATCH_REL_H + st::WATCH_REL_GAP;
                     for (i, c) in d.related.iter().enumerate() {
                         let top = y + i as f32 * step;
+                        self.places.push((Item::Related(i), top - top0, st::WATCH_REL_H));
+                        if ring && self.focus == Item::Related(i) {
+                            // Also out of view: the reveal below brings it in.
+                            focus_y = Some((top - top0, top - top0 + st::WATCH_REL_H));
+                        }
                         if top + step < right.top() || top > right.bottom() {
                             continue;
                         }
@@ -787,7 +902,6 @@ impl Watch {
                         }
                         if ring && self.focus == Item::Related(i) {
                             browse_home::focus_ring(&rp, thumb, st::WATCH_REL_RADIUS);
-                            focus_y = Some((top - top0, top - top0 + st::WATCH_REL_H));
                         }
                     }
                     y += d.related.len() as f32 * step;
@@ -797,7 +911,16 @@ impl Watch {
             self.right_h = (y - top0) + st::BOTTOM_PAD;
         }
 
-        self.focus_y = focus_y.or(self.focus_y);
+        // A key moved the focus: its item, laid out above, comes into view (REQ-YT-111).
+        if std::mem::take(&mut self.reveal)
+            && let Some((top, bottom)) = focus_y
+        {
+            self.scroll.reveal(if matches!(self.focus, Item::Related(_)) { RIGHT } else { LEFT }, top, bottom, now);
+        }
+        self.scroll.end_frame(&ctx, now);
+        if self.scroll.no_click() {
+            hits.clear();
+        }
         self.layout_line = Some(format!(
             "[ui] layout youtube watch info={} desc_rows={} shown={} chapters={} comments={} listed={} scroll={:.0}/{:.0}",
             match self.info {
@@ -810,8 +933,8 @@ impl Watch {
             self.data.as_ref().map_or(0, |d| d.chapters.len()),
             if self.c_open { "open" } else { "closed" },
             self.c_list.len(),
-            self.scroll,
-            self.rscroll
+            self.scroll.target(LEFT),
+            self.scroll.target(RIGHT)
         ));
         if let Some(t) = want_more {
             self.request_comments(t, false);
@@ -844,8 +967,10 @@ impl Watch {
             CState::Idle | CState::Loading => {
                 // Idle with the page data not here yet: the first request is on its way.
                 if !matches!(self.info, Info::Failed(_)) {
-                    dim(lp, y, LOADING);
-                    y += 28.0;
+                    for _ in 0..SKEL_COMMENTS {
+                        y = skel_lines(ui, lp, left.left() + 4.0, y, left.width() - 8.0, 3);
+                        y += st::WATCH_COMMENT_GAP - skel::BAR_GAP;
+                    }
                 }
                 return y;
             }
@@ -955,12 +1080,20 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {
+        open_card_in(card(id), state)
+    }
+
+    fn open_card(c: YtCard) -> (Watch, Arc<Spy>) {
+        open_card_in(c, None)
+    }
+
+    fn open_card_in(c: YtCard, state: Option<&str>) -> (Watch, Arc<Spy>) {
         let spy = Spy::new(state);
-        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, card(id));
+        let mut w = Watch::open(spy.clone(), Arc::new(|| {}), false, c);
         w.poll();
         (w, spy)
     }
@@ -970,7 +1103,7 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
         let mut out = Out::None;
         let mut full = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            out = w.draw(ui, screen, &mut |_, _, _| None);
+            out = w.draw(ui, screen, Instant::now(), &mut |_, _, _| None);
         });
         full.textures_delta.clear();
         fn texts(s: &Shape, v: &mut Vec<String>) {
@@ -993,6 +1126,113 @@ mod tests {
 
     fn has(texts: &[String], t: &str) -> bool {
         texts.iter().any(|x| x == t)
+    }
+
+    /// A source whose `watch` waits for a go (the reply is held), to see the loading frames.
+    struct Gate {
+        inner: FakeYt,
+        calls: Mutex<Vec<String>>,
+        go: Mutex<Receiver<()>>,
+    }
+
+    impl YtSource for Gate {
+        fn home(&self) -> Res<Page> {
+            self.inner.home()
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn watch(&self, id: &str) -> Res<WatchData> {
+            self.calls.lock().unwrap().push(format!("watch:{id}"));
+            let _ = self.go.lock().unwrap().recv();
+            self.inner.watch(id)
+        }
+        fn comments(&self, token: &str) -> Res<CommentsData> {
+            self.calls.lock().unwrap().push(format!("comments:{token}"));
+            let _ = self.go.lock().unwrap().recv();
+            self.inner.comments(token)
+        }
+    }
+
+    #[test]
+    fn the_first_frame_has_title_and_channel_with_skeletons_then_the_answer_replaces_them() {
+        // REQ-YT-104: the `watch` reply is held; the first frame still has the card's text.
+        let (go_tx, go_rx) = channel();
+        let gate = Arc::new(Gate { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake"), calls: Mutex::new(Vec::new()), go: Mutex::new(go_rx) });
+        let mut w = Watch::open(gate.clone(), Arc::new(|| {}), true, card("vid-001"));
+        let t = settle(&mut w);
+        assert_eq!(w.info, Info::Loading);
+        for want in ["標題 vid-001", "頻道甲", "推薦影片", "留言"] {
+            assert!(has(&t, want), "{want} in {t:?}");
+        }
+        assert!(has(&t, LOADING), "the loading mark of the player box");
+        assert!(!t.iter().any(|x| x.starts_with("說明第 1 行")), "no description yet");
+        // No related card yet.
+        assert!(!has(&t, "在山城用柴火煮一鍋湯") && !has(&t, "三十分鐘做完的夜市小吃"));
+        // The load thread sends the request: on a busy machine it can be later than the first frame.
+        for _ in 0..200 {
+            if !gate.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Only the watch request was sent (REQ-YT-105); the player was not asked for.
+        assert_eq!(gate.calls.lock().unwrap().clone(), ["watch:vid-001"]);
+        assert!(!w.wants_play());
+        // The answer comes: the page is filled without the player.
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.info, Info::Ready);
+        let t = settle(&mut w);
+        assert!(t.iter().any(|x| x.starts_with("說明第 1 行")), "the description: {t:?}");
+        assert!(!has(&t, LOADING));
+    }
+
+    #[test]
+    fn the_comments_show_three_skeleton_rows_while_they_load() {
+        let (go_tx, go_rx) = channel();
+        let gate = Arc::new(Gate { inner: FakeYt::load(&fixtures()).expect("fixture has the YouTube fake"), calls: Mutex::new(Vec::new()), go: Mutex::new(go_rx) });
+        let mut w = Watch::open(gate.clone(), Arc::new(|| {}), true, card("vid-001"));
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        w.toggle_comments();
+        assert_eq!(w.c_state, CState::Loading);
+        // The reply is held: no "載入中…" text and no comment, only the bars.
+        let t = settle(&mut w);
+        assert!(!has(&t, LOADING));
+        assert!(!has(&t, NO_COMMENTS));
+        assert_eq!(w.c_requests, 1);
+        go_tx.send(()).unwrap();
+        for _ in 0..200 {
+            if w.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(w.c_state, CState::Ready);
+        assert!(!w.c_list.is_empty());
     }
 
     #[test]
@@ -1065,6 +1305,20 @@ mod tests {
         assert_eq!(w.current_chapter(), Some(2));
         w.set_position(5000.0);
         assert_eq!(w.current_chapter(), Some(3));
+    }
+
+    #[test]
+    fn a_card_position_sets_the_start_and_the_end_zone_does_not() {
+        let at = |resume: Option<u64>| {
+            let c = YtCard { length_secs: 797, resume_secs: resume, ..card("vid-001") };
+            let (mut w, _) = open_card(c);
+            w.activate(Item::Player);
+            w.take_play()
+        };
+        assert_eq!(at(Some(430)), Some(("vid-001".to_string(), 430)));
+        assert_eq!(at(None), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(794)), Some(("vid-001".to_string(), 0)));
+        assert_eq!(at(Some(792)), Some(("vid-001".to_string(), 792)));
     }
 
     #[test]
@@ -1166,7 +1420,7 @@ mod tests {
         draw(&mut w, 1000.0, 400.0);
         draw(&mut w, 1000.0, 400.0);
         assert_eq!(w.c_requests, 1, "not at the end: no request");
-        w.scroll = f32::MAX;
+        w.scroll.jump_end(LEFT);
         draw(&mut w, 1000.0, 400.0);
         assert_eq!(spy.calls().last().map(String::as_str), Some("comments:c2"));
         assert_eq!(w.c_requests, 2);
@@ -1174,7 +1428,7 @@ mod tests {
         assert_eq!(w.c_list.len(), 13);
         // The last page has no token: nothing more is sent at the end.
         draw(&mut w, 1000.0, 400.0);
-        w.scroll = f32::MAX;
+        w.scroll.jump_end(LEFT);
         draw(&mut w, 1000.0, 400.0);
         draw(&mut w, 1000.0, 400.0);
         assert_eq!(w.c_requests, 2);
@@ -1319,7 +1573,7 @@ mod tests {
     fn related_cards_show_views_and_age_when_the_answer_has_them() {
         let (w, _) = open("vid-001", None);
         let rel = &w.data.as_ref().unwrap().related;
-        assert_eq!(rel.len(), 10);
+        assert_eq!(rel.len(), 20);
         assert_eq!(rel[0].video_id, "vid-020");
         assert!(rel.iter().any(|c| c.views.is_some()) && rel.iter().any(|c| c.views.is_none()));
     }

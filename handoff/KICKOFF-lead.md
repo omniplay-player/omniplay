@@ -4340,3 +4340,11 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 4. watchdog 改看 review 程序與鎖檔，不看 herdr tab。名額照舊 4 個。
 5. 第 2 批（py 任務的 swe、triage）：第 1 批審完 5 個 PR 都沒有 ERROR 與 NO_VERDICT 後再做，lead 另寫技術段落。
 6. 任務 TD-REVIEW-CLAUDE-P（swe，py，高優先）。全文：`wt/lead-build/claude-p-review.md`。
+
+**決定 257 補充 1：`claude -p` 用 API key（2026-12-27，使用者「要用 api key 唷」）**
+
+1. `-p` 的角色用 Anthropic API key。互動 tab 照舊用訂閱登入。
+2. key 存在 `~/.config/omniplay/claude-p/api-key`（700／600）。使用者在 kdialog 輸入，值不進對話、log、GitHub。
+3. `review_run.py` 只在起 `claude -p` 時把 key 放進那個程序的 `ANTHROPIC_API_KEY`，並拿掉 OAuth 的環境變數。
+4. 費用：每次記 `total_cost_usd`，`status` 列當日合計。上限的建議是每次 3 美元、每日 30 美元，由使用者決定，先照建議值做成可以改的設定。
+5. 全文：`wt/lead-build/claude-p-review.md` 第 4 節。

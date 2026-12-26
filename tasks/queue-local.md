@@ -41,7 +41,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 218 | TD-POPUP-WINDOW-FAIL | swe | `src/browse.rs` | Done（PR #996，4bbe150c，0.23.1）：驗收都是單元測試（CI），本機 regress pass=16 diff=0 | #989 | — |
 | 219 | TD-YT-FAKE-WATCH | py（測試資料） | `tests/fixtures/browse/gen-youtube.py`、`youtube-watch-*.json`、`youtube-comments-*.json` | Done（PR #994，c7428347）：只改 `tests/fixtures/browse/` 與 1 張截圖，驗收由 PR 與 CI 確認。PR #990 合併後一行試播看得到新欄位 | #991 | — |
 | 220 | TD-YT-CATALOG-ADLIKE | swe | `src/youtube_catalog.rs`（只加 1 個測試） | Done（PR #993，a71cd63e，0.23.1）：lead 准擴大 Scope，`collect()` 不往 `adSlotRenderer` 裡面找；加 REQ-YT-066 驗收 (9) 的測試（CI） | #992 | — |
-| 221 | DEF-YT-SKIP-UNLISTED | swe | `src/youtube_media.rs`（`State::active`、`Inner::apply`）、`docs/formal/ads.tla`、`docs/formal/ads.md` | Merged（PR #1001，5f048318，0.23.1）：qa 做決定 222 檢查 | #1000 | — |
+| 221 | DEF-YT-SKIP-UNLISTED | swe | `src/youtube_media.rs`（`State::active`、`Inner::apply`）、`docs/formal/ads.tla`、`docs/formal/ads.md` | Done（PR #1001，5f048318，0.23.1；qa `docs/qa/DEF-YT-SKIP-UNLISTED.md`：222 PASS） | #1000 | — |
 | 222 | DEF-YT-SKIP-UNLISTED-MID | swe | `src/youtube_play.rs`（`set_skipped`）、`src/youtube_media.rs`（`unlisted_stops`）、`docs/formal/` | 進行中（swe-488，基底 origin/main，低優先，cargo，lead `r1000.md`「片中略過」）：片中廣告按略過後收到清單外分段時丟掉；每個時段各自的略過狀態，不跨時段。和第 221 列 #1000 同檔，第 221 列已合併 | #1002 | — |
 | 223 | TD-WATCH-LAYOUT-LOG | design | `src/browse_youtube_watch.rs` | pending（低優先，design，cargo，lead `lead-980-qa.md` 第 3 點）：`NFVIEW_UI_LAYOUT=1` 時觀看頁版面 log 加焦點項目名稱與「更多」、排序、章節卡片、時間戳的矩形；不記標題、留言、頻道、id。PR #999（第 214 列 #981）合併後從 origin/main 開工 | #1003 | 第 214 列合併 |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |

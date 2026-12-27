@@ -87,6 +87,13 @@ struct Session {
     set_cookie: SetCookies,
 }
 
+impl Session {
+    /// The `sf` parameter: the region of the answers.
+    fn region(&self) -> Option<&str> {
+        self.params.iter().find(|(n, _)| *n == "sf").map(|(_, v)| v.as_str())
+    }
+}
+
 /// The seasons and episodes of a show.
 struct Show {
     seasons: Vec<Season>,
@@ -121,7 +128,7 @@ enum Stopped {
 #[derive(Default)]
 struct State {
     generation: u64,
-    /// Plus 1 each time everything is dropped: an answer from before is not kept.
+    /// Plus 1 each time the login or the region changes: an answer from before is not kept.
     epoch: u64,
     /// The state is that of a login.
     account: bool,
@@ -150,6 +157,7 @@ impl State {
         self.epoch += 1;
         self.rows.clear();
         self.found.clear();
+        self.term.clear();
         self.session = None;
         self.shows.clear();
         self.partial.clear();
@@ -758,7 +766,10 @@ impl Source for AppleCatalog {
     fn home(&self, _rows: usize, _per_row: usize) -> Res<Home> {
         let mut again = true;
         loop {
-            let account = appletv_login::load(&self.dir).is_some();
+            let (account, epoch) = {
+                let st = self.current();
+                (st.account, st.epoch)
+            };
             let answer = self.open_session().and_then(|s| {
                 let mut v = self.api(&s, HOME, &[], "home")?;
                 if account {
@@ -777,7 +788,15 @@ impl Source for AppleCatalog {
             }
             session.ctx_agid.extend(ctx_agids(&answer.to_string()));
             let mut st = self.lock();
-            st.drop_all();
+            // A home of the same login and region replaces the rows only: the rest is still of use.
+            // `changed`: the retry was used up, and `st.account` can be that of before the change.
+            let same = !changed && st.epoch == epoch && st.account == account && st.session.as_ref().is_some_and(|old| old.region() == session.region());
+            if same {
+                st.generation += 1;
+                st.rows.clear();
+            } else {
+                st.drop_all();
+            }
             st.account = account;
             st.session = Some(Arc::new(session));
             st.rows = rows(&answer, st.generation)?;
@@ -842,7 +861,13 @@ impl Source for AppleCatalog {
             return Ok(Page { items: Vec::new(), next: None });
         }
         let (epoch, s) = self.session()?;
-        self.current().term = term.to_string();
+        {
+            let mut st = self.current();
+            // Else the login changed: this is not the last term of the new state.
+            if st.epoch == epoch {
+                st.term = term.to_string();
+            }
+        }
         let answer = self.api(&s, SEARCH, &[("searchTerm", term), ("topResultsOnly", TOP_RESULTS_ONLY)], "search")?;
         drop(s);
         let items = results(&answer)?;
@@ -850,7 +875,7 @@ impl Source for AppleCatalog {
         let mut st = self.current();
         let own_epoch = st.epoch == epoch;
         st.kinds.extend(items.iter().map(|t| (t.id.clone(), t.kind)));
-        if st.term == term {
+        if own_epoch && st.term == term {
             st.found = items.iter().map(|t| (t.id.clone(), t.clone())).collect();
         }
         // The movie links of the answer, as those of the home.

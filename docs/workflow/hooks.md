@@ -78,9 +78,13 @@ Windows 上 `display_guard.py` 的差別：
 
 - `Read`、`Grep`、`Glob`：解析 `..` 與 symlink 後，路徑要在主 tree 或 `work/` 裡。
 - `Write`：只能用絕對路徑寫 `work/`。拒絕 `work/release/` 與 `.` 開頭的檔。
+  - 例外只有 2 個空檔：`home/.config/omniplay/fake/netflix/` 的 `cookies.json` 與 `cookies.json.lock`。`browse --fake` 看這 2 個檔在不在，決定 Netflix 失效列的文字。
+  - 路徑要和這次執行目錄的真實路徑完全相同，中間不可以有 symlink，`content` 要是空字串。
+  - `home/` 的其他位置都拒絕，因為 `home/` 也是 `claude` 的 `HOME`。
 - `Bash`：先檢查 `HOME`、4 個 XDG 變數與 `NF_HEADLESS`。值不是這次執行的值，或暫時的 `HOME` 有 YouTube cookie 時，拒絕所有指令。
   - `tools/headless.sh` 後面只能接 `./target/release/omniplay`。子命令只有 `browse --fake`、`test-play`、`yt-play` 與 `--version`。參數也用名單。
   - `tools/headless.sh env <變數>=<值>` 只能設名單裡的測試變數，後面一定要有 omniplay。`env` 單獨執行會印出 API key。
+  - `NFVIEW_FAKE_AUTH_EXPIRED`、`NFVIEW_FAKE_YT_STATE`、`NFVIEW_FAKE_NOTIFICATIONS` 的值也要在名單（`ENV_VALUES`）。omniplay 會忽略不認得的值，照一般狀態執行，qa-p 會得到錯的結論。加新的變數時，1 個變數寫 1 條值的規則。
   - 只有 `NFVIEW_UI_SCRIPT` 的值可以有單引號與 `;`。`shot=` 只能寫 `work/` 裡的 `.png`。
   - `sha256sum`、`ldd` 只能讀主 tree 與 `work/` 的檔。
   - `git log`、`gh issue view`、`gh pr view` 照 `review_guard.py` 的規則。另外拒絕 `--web`。

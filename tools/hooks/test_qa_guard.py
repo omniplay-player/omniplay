@@ -116,6 +116,22 @@ class Guard(unittest.TestCase):
         self.deny(f"{ENV} -u HOME {PLAYER} test-play", f"{ENV} -i {PLAYER} test-play", f"{ENV} -S x {PLAYER} test-play",
                   f"{ENV} --chdir=/x {PLAYER} test-play", f"{ENV} NFVIEW_UI_LAYOUT=1 -u HOME {PLAYER} test-play")
 
+    def test_env_fake_states(self):
+        browse = f"{PLAYER} browse --fake tests/fixtures/browse"
+        self.allow(*(f"{ENV} {v} {browse}" for v in (
+            "NFVIEW_FAKE_AUTH_EXPIRED=netflix", "NFVIEW_FAKE_AUTH_EXPIRED=netflix,disney", "NFVIEW_FAKE_AUTH_EXPIRED=disney,netflix",
+            "NFVIEW_FAKE_YT_STATE=nudge-cards", "NFVIEW_FAKE_NOTIFICATIONS=notifications.json", "NFVIEW_FAKE_NOTIFICATIONS=notifications-9.json",
+            "NFVIEW_FAKE_AUTH_EXPIRED=disney NFVIEW_FAKE_YT_STATE=empty NFVIEW_UI_LAYOUT=1")))
+        values = {"NFVIEW_FAKE_AUTH_EXPIRED": ("", "appletv", "netflix,netflix", "netflix,", ",netflix", "netflix,disney,netflix", "Netflix", "netflix=x"),
+                  "NFVIEW_FAKE_YT_STATE": ("", "x", "nudge-", "empty,anon"),
+                  "NFVIEW_FAKE_NOTIFICATIONS": ("", "../x.json", "../notifications.json", "/x/notifications.json", "notifications/x.json",
+                                                "notifications..json", "notifications-json", "none.json", "notifications.json.x")}
+        self.assertEqual(set(values), set(g.ENV_VALUES))
+        self.deny(*(f"{ENV} {n}={v} {browse}" for n, vs in values.items() for v in vs), why="的值不在清單")
+        self.deny(f"{ENV} NFVIEW_FAKE_AUTH_EXPIRED=netflix NFVIEW_FAKE_AUTH_EXPIRED=disney {browse}",
+                  *(f"{ENV} {n}=netflix {browse}" for n in ("NFVIEW_INJECT_NET_ERR", "NFVIEW_INJECT_EXPIRED")), why="env 只能設")
+        self.deny(f"{ENV} NFVIEW_FAKE_AUTH_EXPIRED=netflix", f"{ENV} NFVIEW_FAKE_YT_STATE=empty printenv", why="後面")
+
     def script(self, text):
         return f"{ENV} NFVIEW_UI_SCRIPT='{text}' {PLAYER} test-play 20"
 
@@ -230,6 +246,58 @@ class Guard(unittest.TestCase):
                   self.work, f"{self.work}/../home/x", f"{self.work}/../bin/x", self.work / "out/x", self.work / "release/arch/install.sh",
                   self.work / ".claude/settings.json", self.d / "x"):
             self.assertTrue(self.tool("Write", file_path=str(p), content="x"), p)
+
+    def test_write_fake_login(self):
+        fake = self.home / ".config/omniplay/fake/netflix"
+        files = [str(fake / "cookies.json"), str(fake / "cookies.json.lock")]
+        self.assertEqual(files, [str(self.run_dir / p) for p in g.FAKE_LOGIN])
+
+        def denied(path, tool="Write", **args):
+            with self.subTest(path, tool=tool, args=args):
+                self.assertTrue(self.tool(tool, file_path=str(path), **args))
+
+        for f in files:
+            self.assertIsNone(self.tool("Write", file_path=f, content=""), f)
+            for args in ({"content": "x"}, {"content": "\n"}, {"content": None}, {"content": []}, {}):
+                denied(f, **args)
+            for tool in ("Edit", "MultiEdit", "NotebookEdit"):
+                denied(f, tool, content="")
+        import pwd  # not on Windows
+        real = pwd.getpwuid(os.getuid()).pw_dir  # HOME is the one of the run
+        for p in (f"{fake}/../netflix/cookies.json", f"{self.work}/../{g.FAKE_LOGIN[0]}", f"{fake}//cookies.json", g.FAKE_LOGIN[0],
+                  "~/.config/omniplay/fake/netflix/cookies.json", f"{real}/.config/omniplay/fake/netflix/cookies.json",
+                  self.home / ".claude/settings.json", self.home / ".config/omniplay/netflix/cookies.json",
+                  self.home / ".config/omniplay/youtube/cookies", fake / "other.json", fake / "cookies.json.x", fake,
+                  self.home / ".config/omniplay/fake/disney/cookies.json"):
+            denied(p, content="")
+        # the base is the run directory of the hook, not the working directory
+        self.assertTrue(self.tool("Write", cwd=self.run_dir, file_path=g.FAKE_LOGIN[0], content=""))
+
+    def test_write_fake_login_symlinks(self):
+        fake = self.home / ".config/omniplay/fake"
+        files = [fake / "netflix/cookies.json", fake / "netflix/cookies.json.lock"]
+        other = self.d / "other"
+        (other / "netflix").mkdir(parents=True)
+        fake.parent.mkdir(parents=True)
+
+        def denied():
+            for f in files:
+                self.assertTrue(self.tool("Write", file_path=str(f), content=""), f)
+
+        fake.symlink_to(other)
+        denied()
+        fake.unlink()
+        fake.mkdir()
+        (fake / "netflix").symlink_to(other / "netflix")
+        denied()
+        (fake / "netflix").unlink()
+        (fake / "netflix").mkdir()
+        for f in files:
+            f.symlink_to(self.d / "secret")
+        denied()
+        for f in files:
+            f.unlink()
+            self.assertIsNone(self.tool("Write", file_path=str(f), content=""), f)
 
     def test_other_tools(self):
         for name, args in (("Edit", {"file_path": str(self.work / "report.md")}), ("NotebookEdit", {}), ("Monitor", {"command": "git log"})):

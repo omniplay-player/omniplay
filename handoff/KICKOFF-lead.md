@@ -4501,3 +4501,16 @@ architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `
 2. 觀察期再出現 1 次「沒有證據卻寫通過」，就改回 `sonnet`。這次已經由使用者決定，不用再問使用者。architect 通知 lead，lead 交 pm 開任務改 `MODEL`。
 3. 計數：第 1 次（#898），「沒有證據」1 次。第 2～4 次（#863、#904、#1141）都是 0。
 4. 補充 1 第 4 點的另 1 項（原因是模型的 `NO_VERDICT` 或 `ERROR` 合計 2 次）照舊：成立時，lead 請 coordinator 回報使用者。
+
+### 決定 260 補充 3（2026-12-27，qa-p haiku 觀察期結束）
+
+依據：architect `wt/lead-build/arch-qap-haiku-obs5.md`。
+
+1. 觀察期 5 次已做完，結束。`tools/qa_run.py` 的 `MODEL` 維持 `haiku`。
+2. 5 次的合計：漏判 0。沒有證據卻寫通過 1 次（第 1 次，#1146 以前）。誤判 3 處（都在第 2 次，原因是舊的驗收條件）。原因是模型的 `NO_VERDICT` 或 `ERROR` 0 次。#1146 的規則合併後，第 5 次（#1152）是 0、0、0。
+3. 觀察期結束後，下面的規則繼續適用：
+   - pm 或 qa 發現 qa-p 有 1 次漏判，或 1 次「沒有證據卻寫通過」時，通知 architect。
+   - architect 用 session 紀錄與 log 核對，確認屬實後通知 lead。
+   - lead 交 pm 開任務，把 `MODEL` 改回 `sonnet`，並請 coordinator 告訴使用者。不再先問使用者：這是補充 2 使用者決定的處理方式。
+   - 原因是樣本或派工（例如舊的驗收條件），不是模型時，不算。
+4. 舊任務重驗時，照舊用 `--brief` 附上較新的 REQ-ID。

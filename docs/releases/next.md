@@ -13,6 +13,7 @@
 - 出版條件：qa 在要出版的 commit 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。
   1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
   2. 選片畫面（`tools/headless.sh`）開 1 部 YouTube：在展開卡播放，`Esc` 關閉展開卡後回到原本的頁面與捲動位置。
+- 出版條件結果：PASS（qa `docs/qa/v0.25.0.md`，2026-12-27，main 60cf1780 的 release build）。決定 222 檢查：已登入 1153 格、未登入 1157 格，結束碼都是 0。展開卡播放 500 格，`decode_errors=0`；`Esc` 關閉後仍是首頁，捲動位置 681 與焦點不變。60cf1780 之後只有文件的 commit。pm 請 platform-merge 出 0.25.0。
 - 已知問題：照 changelog 的「已知問題」。
 - 已合併但未 Done 的任務（changelog 標「[待驗收]」）：
   - APPLETV-PLAY（#1036，Redo）：加密段的影片等 #1136。

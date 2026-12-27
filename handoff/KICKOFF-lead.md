@@ -4463,3 +4463,20 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 原因是模型的 `NO_VERDICT` 或 `ERROR` 合計 2 次。
 5. 第 4 點成立時，lead 請 coordinator 把結果回報使用者，由使用者決定要不要改回 `sonnet`。lead 不自己改回。
 6. 5 次都沒有問題時，architect 通知 lead，觀察期結束。
+
+### 決定 265（2026-12-27，`claude -p` 第 2 批：swe_run.py 與 draft_run.py）
+
+使用者同意擴大 `claude -p`，由唯讀查詢的 session 轉達，原話「改唷」。設計是 architect 的 `wt/lead-build/arch-claude-p-batch2.md`。lead 對它第 8 節的決定如下。
+
+1. 沙箱（第 2.2 節）：同意用 `bwrap`，網路開著。另加 5 個條件：
+   - 主 tree 的工作目錄不掛進沙箱。只把主 tree 的 `.git/` 以唯讀掛進去，git 指令才讀得到 worktree 的物件。理由：主 tree 有沒有進 git 的本機檔，例如 `handoff/` 的交接單。網路開著時，沙箱不可以讀到這些檔。
+   - `bwrap` 加 `--unshare-pid`、`--die-with-parent`、`--new-session`。
+   - `claude` 不讀 worktree 的 `.claude/`。`--setting-sources` 不含 `project`，或把 worktree 的 `.claude/` 以唯讀掛進去。理由：`claude` 改了 `.claude/settings.json` 時，同 1 次執行的權限可能放寬。
+   - 驗收第 3 點（Bash 執行的程式看不到 key）要包含讀 `/proc/<claude 的 pid>/environ`。只印「有」或「沒有」。
+   - 沙箱裡的 `~/.claude` 要有測試，確認沒有真的設定與登入資料。
+2. 範圍（第 2.5 節）：同意。觀察期只派不是高風險的 `py` 任務。改 `tools/hooks/`、流程工具與 `.github/workflows/` 的任務照舊用 swe tab。觀察期結束後，lead 再決定要不要放寬。
+3. 第 3.3 節的 2 點都同意：
+   - triage tab 照舊。triage 核對草稿的引用與根因後，才交 pm。
+   - 測試報告的數字由工具用 `git` 與 `gh` 產生。`claude` 只寫「說明」1 節。
+4. 2 個任務都是高風險（決定 259 第 6 項）。審查重點由 lead 寫，「結構」一節由 architect 寫。TD-SWE-CLAUDE-P 改沙箱與權限，用 review tab。TD-DRAFT-CLAUDE-P 用 `review_run.py` 加 brief。
+5. 模型與觀察期照設計第 6 節：都從 `haiku` 開始。要換模型時，由使用者決定。

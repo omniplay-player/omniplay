@@ -1,4 +1,4 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.25.0（pm，2026-12-27，見下方 v0.25.0 段落）。前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號未定。前一版 0.25.0（pm，2026-12-27，tag 在 034113a0，見下方 v0.25.0 段落）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
@@ -14,6 +14,7 @@
   1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
   2. 選片畫面（`tools/headless.sh`）開 1 部 YouTube：在展開卡播放，`Esc` 關閉展開卡後回到原本的頁面與捲動位置。
 - 出版條件結果：PASS（qa `docs/qa/v0.25.0.md`，2026-12-27，main 60cf1780 的 release build）。決定 222 檢查：已登入 1153 格、未登入 1157 格，結束碼都是 0。展開卡播放 500 格，`decode_errors=0`；`Esc` 關閉後仍是首頁，捲動位置 681 與焦點不變。60cf1780 之後只有文件的 commit。pm 請 platform-merge 出 0.25.0。
+- 出版結果：2026-12-27 platform-merge 出版 v0.25.0，tag 在 034113a0，https://github.com/omniplay-player/omniplay/releases/tag/v0.25.0 。
 - 已知問題：照 changelog 的「已知問題」。
 - 已合併但未 Done 的任務（changelog 標「[待驗收]」）：
   - APPLETV-PLAY（#1036，Redo）：加密段的影片等 #1136。

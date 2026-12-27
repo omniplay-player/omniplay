@@ -27,7 +27,7 @@ button{font:inherit;color:inherit}
 .acts{display:flex;gap:10px;flex:none}
 .acts button{border:1px solid var(--ink);background:none;border-radius:4px;padding:8px 16px;cursor:pointer}
 .acts .go{background:var(--pick);border-color:var(--pick);color:#fff}
-.states{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin:14px 0 26px}
+.states{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin:14px 0 26px}
 .states>button{padding:0;border:0;background:none;text-align:left;cursor:pointer;font-size:15px}
 .states>button>span{display:block;margin-top:5px}
 .states>button[aria-pressed=true] .box{box-shadow:0 0 0 3px var(--ink)}
@@ -122,6 +122,13 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 .nm span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;padding-right:8px}
 .nm .on{color:#fff;font-weight:700}
 .cur{position:absolute;width:28px;height:28px;z-index:20;pointer-events:none}
+.prev{border-radius:8px;overflow:hidden;box-shadow:0 0 0 2px #e1e1e1,0 10px 40px rgba(0,0,0,.85);cursor:pointer}
+.prev .line{position:absolute;left:0;right:0;bottom:0;height:4px;background:linear-gradient(90deg,#fff 3%,rgba(255,255,255,.38) 3%)}
+.prev .len{position:absolute;right:10px;bottom:14px;background:rgba(0,0,0,.8);font-size:14px;border-radius:4px;padding:1px 7px}
+.prev .keys{display:flex;gap:8px}
+.prev .play{background:#fff;color:#000}.prev .play:hover{background:#e1e1e1}
+.open{background:var(--sheet);padding:14px 16px 16px;margin:0 0 34px}
+.open h3{font-size:18px;margin:0 0 4px}.open p{margin:0 0 6px}.open ol{margin:0;padding-left:1.6em}
 .live .card.grow{animation:grow .2s ease-out}
 @keyframes grow{from{transform:scale(.45);opacity:.3}}
 @media(prefers-reduced-motion:reduce){.live .card.grow{animation:none}}
@@ -156,7 +163,7 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 
 <main>
 <h1>展開卡播放畫面：選 1 版</h1>
-<p class="intro">先點上排看 5 個版本，再點大圖下面的 5 個狀態。大圖裡的最大化、還原、章節按鈕可以按。「原尺寸」用全螢幕看。影片、頻道與標題都是假資料。</p>
+<p class="intro">先點上排看 5 個版本，再點大圖下面的 6 個狀態。大圖裡的最大化、還原、章節按鈕可以按。在「滑過預覽」按一下預覽框，會接到展開卡。「原尺寸」用全螢幕看。影片、頻道與標題都是假資料。</p>
 <div class="picker" role="tablist" aria-label="版本" id="picker"></div>
 <section id="panel" role="tabpanel">
  <div class="head"><div><h2 id="vt"></h2><p id="vd"></p></div>
@@ -164,6 +171,13 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
  <div class="box live" id="big"></div>
  <div class="states" id="states"></div>
  <table class="how"><tbody id="how"></tbody></table>
+ <div class="open"><h3>滑過預覽：待 sa、lead 決定</h3>
+ <p>示意稿只畫樣子，不決定下面 5 點。</p>
+ <ol><li>停留多久才開始、要不要靜音、移開後是否記住位置。</li>
+ <li>預覽播放是否寫入觀看紀錄與續播位置。</li>
+ <li>預覽遇到廣告時，照常播廣告，或不預覽。不會跳過廣告，也不會用正片取代廣告。</li>
+ <li>會員專屬影片不預覽。它的標示方式待定。</li>
+ <li>連續滑過多張卡片時，怎麼取消與節流，不讓每張都開串流。</li></ol></div>
 </section>
 
 <form class="decide" data-mockup="UX-MOCKUP-OVERLAY" id="form">
@@ -184,12 +198,19 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
  <fieldset data-decision="note_V4" data-type="note"><legend>版本 4 的備註</legend><textarea data-note="note_V4" rows="4" aria-label="版本 4 的備註"></textarea></fieldset>
  <fieldset data-decision="note_V5" data-type="note"><legend>版本 5 的備註</legend><textarea data-note="note_V5" rows="4" aria-label="版本 5 的備註"></textarea></fieldset>
 </div>
+<fieldset data-decision="preview" data-type="single" data-required="true">
+ <legend>2. 滑過預覽要不要做（必填）</legend>
+ <label><input type="radio" name="preview" value="yes"> 要：放大並自動播放</label>
+ <label><input type="radio" name="preview" value="zoom"> 只要放大，不自動播放</label>
+ <label><input type="radio" name="preview" value="no"> 不要</label>
+ <textarea data-note="preview" rows="2" placeholder="備註（選填），例如：預覽要用哪一版的樣子" aria-label="滑過預覽的備註"></textarea>
+</fieldset>
 <fieldset data-decision="mix" data-type="note">
- <legend>2. 混用：要從哪一版取哪個部分</legend>
+ <legend>3. 混用：要從哪一版取哪個部分</legend>
  <textarea data-note="mix" rows="3" placeholder="例如：版本 1 的位置，加上版本 5 的章節清單" aria-label="混用"></textarea>
 </fieldset>
 <fieldset data-decision="other" data-type="note">
- <legend>3. 其他意見</legend>
+ <legend>4. 其他意見</legend>
  <textarea data-note="other" rows="3" aria-label="其他意見"></textarea>
 </fieldset>
 <div class="dz-b"><button type="submit">送出</button><span class="dz-s" role="status"></span></div>
@@ -204,6 +225,7 @@ var DESC='椅子會搖，多半不是膠老化，是榫頭縮了。這集把整�
 var CH=[['0:00','為什麼會搖',0],['2:40','拆開看榫頭',160],['6:15','量間隙',375],['9:50','換料還是補片',590],['14:20','上膠與夾具',860],['18:05','隔天再坐上去',1085]];
 var LEN=1247,POS=489,NOW=2;
 var FEED=[['四十年老木工教你修一張搖晃的椅子：榫頭鬆了別急著上膠','榫卯筆記','3.2 萬次觀看 · 2 天前','20:47',0],['稜線上的 48 小時：一個人走完北段','遠景工作室','88 萬次觀看 · 2 年前','43:04',1],['末班公車開往哪裡','城市散步','5.1 萬次觀看 · 1 天前','35:28',2],['一鍋到底的番茄燉飯，連米都不用洗','廚房實驗室','27 萬次觀看 · 5 個月前','13:59',3],['第一次自己開船出海','小島日記','4.7 萬次觀看 · 8 天前','16:57',4],['夜市收攤後的一小時','城市散步','2.2 萬次觀看 · 4 天前','28:10',2],['霧裡等日出，等了三天','遠景工作室','12 萬次觀看 · 3 週前','9:45',1],['鐵鍋養護：不要再抹那麼多油','廚房實驗室','6 千次觀看 · 昨天','18:07',3],['帆布補丁怎麼縫才不漏水','小島日記','9 千次觀看 · 6 天前','11:33',4]];
+FEED.splice(2,1,FEED.splice(0,1,FEED[2])[0]);
 function ic(n){return '<svg aria-hidden="true"><use href="#i-'+n+'"/></svg>'}
 function sc(n,w,h){return '<svg class="pic" width="'+w+'" height="'+h+'" aria-hidden="true"><use href="#s'+n+'"/></svg>'}
 function b(n,t,o){o=o||{};return '<button type="button" class="b '+(o.off?'off ':'')+(o.c||'')+'" data-t="'+t+'" aria-label="'+t+'"'+(o.a?' data-a="'+o.a+'"':'')+'>'+ic(n)+'</button>'}
@@ -246,6 +268,7 @@ function maxTop(){return '<div class="shadeT" style="height:150px"></div><div cl
 
 /* 版本 1：對齊格線，1 列控制 */
 function v1(S){
+ if(S.pre)return preview('tall');
  var w=S.max?1920:1146,h=S.max?970:645,x=S.max?0:308,y=S.max?80:116,show=!S.hide;
  var s=browse()+'<div class="card grow" style="'+pos(x,y,w,S.max?970:h+134)+(S.max?'':'border-radius:0 0 6px 6px;')+'"><div class="vid" style="'+pos(0,0,w,h)+'">'+pic(S,w,h)+cap(S,show?112:36);
  if(show)s+=(S.max?maxTop():'')+'<div class="shade" style="height:150px"></div>'+prog(20,h-84,w-40,S)+'<div class="row" style="left:14px;right:14px;bottom:10px">'+left(S)+(S.ad?adl(S):chBtn())+'<span class="sp"></span>'+opts(S)+'<i class="cut"></i>'+(S.max?watch():'')+win(S)+b('full','全螢幕',{c:'last'})+'</div>'+menu(S,430,66)+skip(S,108);
@@ -255,6 +278,7 @@ function v1(S){
 
 /* 版本 2：靠右面板 */
 function v2(S){
+ if(S.pre)return preview('tall');
  var show=!S.hide,W=806,H=453,x=1114;
  var ctl=function(w,h){return show?'<div class="shade" style="height:150px"></div>'+prog(20,h-84,w-40,S)+'<div class="row" style="left:12px;right:12px;bottom:10px">'+left(S)+(S.ad?adl(S,w<1000):'')+'<span class="sp"></span>'+opts(S)+b('full','全螢幕',{c:'last'})+'</div>'+skip(S,104):''};
  if(S.max)return browse()+'<div class="card" style="'+pos(0,80,1920,970)+'"><div class="vid" style="inset:0">'+pic(S,1920,970)+cap(S,112)+maxTop()+'<div class="row" style="right:20px;top:16px">'+watch()+win(S,'dn')+'</div>'+ctl(1920,970)+'</div></div>'+cur(1150,560);
@@ -265,6 +289,7 @@ function v2(S){
 
 /* 版本 3：填滿內容區，資訊疊在影片上 */
 function v3(S){
+ if(S.pre)return preview('large');
  var x=S.max?0:260,w=1920-x,h=970,show=!S.hide;
  var s=browse()+'<div class="card grow" style="'+pos(x,80,w,h)+'"><div class="vid" style="inset:0">'+pic(S,w,h)+cap(S,show?168:56);
  if(show){s+='<div class="shadeT" style="height:230px"></div><div class="abs" style="left:32px;top:22px;width:'+(w-520)+'px">'+ttl('font-size:26px;line-height:36px')+'<div style="margin-top:8px">'+chan()+'</div></div><div class="row" style="right:24px;top:20px">'+watch()+win(S,'dn')+'</div><div class="shade" style="height:220px"></div>';
@@ -274,6 +299,7 @@ function v3(S){
 
 /* 版本 4：小影片加底部播放列 */
 function v4(S){
+ if(S.pre)return preview('wide');
  var show=!S.hide,s=browse(),B=946;
  if(S.max)s+='<div class="card" style="'+pos(0,80,1920,866)+'"><div class="vid" style="inset:0">'+pic(S,1920,866)+cap(S,36)+skip(S,16)+'</div></div>';
  else s+='<div class="card grow" style="'+pos(1114,504,758,426)+'"><div class="vid" style="inset:0">'+pic(S,758,426)+cap(S,24)+skip(S,16)+'</div></div>';
@@ -286,6 +312,7 @@ function v4(S){
 
 /* 版本 5：左右寬卡 */
 function v5(S){
+ if(S.pre)return preview('wide');
  var show=!S.hide,vw=S.max?(S.menu?1504:1920):1148,h=S.max?970:646,x=S.max?0:308,y=S.max?80:116,iw=416,side=!S.max||S.menu;
  var s=browse()+'<div class="card grow" style="'+pos(x,y,side?vw+iw:vw,h)+(S.max?'':'border-radius:0 6px 6px 0;')+'"><div class="vid" style="'+pos(0,0,vw,h)+'">'+pic(S,vw,h)+cap(S,show?112:36);
  if(show)s+='<div class="shade" style="height:150px"></div>'+prog(20,h-84,vw-40,S)+'<div class="row" style="left:14px;right:14px;bottom:10px">'+left(S)+(S.ad?adl(S):'')+'<span class="sp"></span>'+opts(S)+(S.max?b('list','資訊與章節',{a:'menu'}):'')+b('full','全螢幕',{c:'last'})+'</div>'+skip(S,108)+(S.max&&!side?'<div class="shadeT" style="height:110px"></div><div class="row" style="right:20px;top:16px">'+watch()+win(S,'dn')+'</div>':'');
@@ -293,39 +320,54 @@ function v5(S){
  if(side)s+='<div class="abs" style="'+pos(vw,0,iw,h)+'"><div class="row" style="left:20px;right:12px;top:10px">'+watch()+'<span class="sp"></span>'+win(S,'dn')+'</div><div class="abs" style="left:20px;right:20px;top:72px">'+ttl('-webkit-line-clamp:4')+'<div style="margin-top:14px">'+chan()+'</div></div><div class="abs" style="left:0;right:0;top:'+(S.max?290:h-368)+'px"><div style="padding:0 20px 8px;color:#a8a8a8">'+(S.ad?'章節（廣告播完後可以選）':'章節')+'</div>'+list(S,54)+'</div></div>';
  return s+'</div>'+(show?cur(x+vw*.6,y+h*.45):cur(700,900))}
 
+/* 滑過預覽。來源卡片是第 2 列第 1 欄：縮圖 x=308 y=343 */
+function keys(){return '<div class="keys"><button type="button" class="tb play" data-a="play">播放</button>'+watch()+'</div>'}
+function pvid(w,h,x){return '<div class="vid" style="'+pos(0,0,w,h)+'">'+sc(0,w,h)+(x||'')+'<span class="len">20:47</span><i class="line"></i></div>'}
+function preview(k){
+ var s=browse();
+ if(k==='tall')s+='<div class="card grow prev" data-a="play" style="'+pos(308,295,510,453)+'">'+pvid(510,287)+'<div class="abs" style="left:16px;right:16px;top:299px">'+ttl('font-size:19px;line-height:27px')+'<div style="margin:6px 0 10px">'+chan().replace('class="ch"','class="ch" style="font-size:17px"')+'</div></div><div class="abs" style="left:16px;bottom:10px">'+keys()+'</div></div>';
+ if(k==='wide')s+='<div class="card grow prev" data-a="play" style="'+pos(308,308,780,261)+'">'+pvid(464,261)+'<div class="abs" style="left:480px;right:16px;top:12px">'+ttl('font-size:19px;line-height:27px;-webkit-line-clamp:4')+'<div style="margin-top:8px;font-size:17px">榫卯筆記</div><div style="font-size:16px;color:#a8a8a8">3.2 萬次觀看 · 2 天前</div></div><div class="abs" style="left:480px;bottom:14px">'+keys()+'</div></div>';
+ if(k==='large')s+='<div class="card grow prev" data-a="play" style="'+pos(308,226,758,426)+'">'+pvid(758,426,'<div class="shade" style="height:220px"></div>')+'<div class="abs" style="left:20px;right:90px;bottom:22px">'+ttl()+'<div style="display:flex;gap:20px;align-items:center;margin-top:10px">'+chan().replace('<small>','<small style="color:#e0e0e0">')+keys()+'</div></div></div>';
+ return s+(k==='large'?cur(640,400):cur(530,430))}
+
 var V=[
  {n:'版本 1　格線卡',s:'格線卡',f:v1,d:'取捨：最接近現在的卡片，也還是從點的卡片放大；代價是章節要多按 1 下才看得到全部。',h:[
   '左緣對齊第 1 欄，右緣對齊第 2 欄縮圖的右緣，上緣對齊格線的列。左側導覽與右欄的標題都不蓋住。第 4 列的縮圖仍會蓋住上半部。',
   '只留影片上的 1 條。下面的時間列拿掉，時間放在音量右邊。',
   '控制列顯示目前的章節名稱，按下開章節選單。滑鼠停在進度條上，顯示那一段的名稱。',
   '拿掉。位置給章節按鈕。',
-  '最大化、關閉併入控制列右端，用細線和播放設定分開。標題 2 行、22 px，頻道 18 px 加頭像。']},
+  '最大化、關閉併入控制列右端，用細線和播放設定分開。標題 2 行、22 px，頻道 18 px 加頭像。',
+  '卡片從縮圖左緣放大，影片 510×287，下面是標題、頻道與「播放」「觀看頁」。按下後從預覽框放大成格線卡，影片接著播。取捨：和展開卡同一個樣子；代價是蓋住自己的一部分標題與下一列的縮圖。']},
  {n:'版本 2　靠右面板',s:'靠右面板',f:v2,d:'取捨：左邊可以一直瀏覽，說明與章節都看得到；代價是影片只有 806 寬，選片剩 1 欄。',h:[
   '佔滿右欄，從導覽列到視窗底。選片畫面改排成 1 欄，沒有卡片被蓋住。',
   '只留影片上的 1 條。',
   '章節是影片下面的縮圖格，每格有時間與名稱，目前的章節加外框。',
   '拿掉，位置留空。',
-  '觀看頁、最大化、關閉在面板最上面，和頻道同 1 列，一直顯示。標題 2 行，加上說明文字。']},
+  '觀看頁、最大化、關閉在面板最上面，和頻道同 1 列，一直顯示。標題 2 行，加上說明文字。',
+  '和版本 1 相同：卡片從縮圖左緣放大，影片 510×287，下面是標題、頻道與「播放」「觀看頁」。按下後預覽框移到右欄，選片畫面改排成 1 欄。取捨：和面板一樣上圖下文；代價是按下後影片會換位置。']},
  {n:'版本 3　填滿內容區',s:'填滿內容區',f:v3,d:'取捨：影片最大，控制列隱藏後只剩畫面；代價是播放時看不到選片畫面，要換影片得先關閉。',h:[
   '填滿左側導覽以外的範圍。只留導覽，沒有露出一半的卡片。',
   '只留影片上的 1 條。',
   '章節名稱排在進度條上方，各自對齊自己那一段，底下有深色漸層。目前的章節用粗體。',
   '拿掉，位置留空。',
-  '觀看頁、最大化、關閉在右上角，和標題同 1 列，跟著控制列一起隱藏。標題 2 行、26 px。']},
+  '觀看頁、最大化、關閉在右上角，和標題同 1 列，跟著控制列一起隱藏。標題 2 行、26 px。',
+  '影片 758×426，和 1 欄同寬。標題、頻道與按鍵疊在影片下緣。按下後放大到整個內容區。取捨：預覽最清楚；代價是蓋住上下 2 列的一部分。']},
  {n:'版本 4　底部播放列',s:'底部播放列',f:v4,d:'取捨：控制列不會蓋住影片與字幕，選片畫面露出最多；代價是影片最小，只有 758 寬。',h:[
   '影片對齊右欄的左右緣，放在右下。播放列貼齊視窗底，和視窗同寬。',
   '只留 1 條，在播放列的上緣，和視窗同寬，比較好點準。',
   '播放列顯示目前的章節名稱，按下開選單。滑鼠停在進度條上，顯示那一段的名稱。',
   '拿掉，位置給章節按鈕。',
-  '全部按鈕在同 1 列：標題、播放、視窗按鈕。標題 2 行。滑鼠移開時按鈕隱藏，標題、時間與進度條留著。']},
+  '全部按鈕在同 1 列：標題、播放、視窗按鈕。標題 2 行。滑鼠移開時按鈕隱藏，標題、時間與進度條留著。',
+  '影片 464×261，標題、頻道與按鍵在右邊。放大後剛好留在自己的格子裡。按下後影片移到右下，播放列從視窗底出現。取捨：不蓋住其他卡片；代價是預覽畫面較小。']},
  {n:'版本 5　左右寬卡',s:'左右寬卡',f:v5,d:'取捨：影片 1148 寬，同時看得到完整標題與全部章節；代價是卡片最寬，蓋住前 3 列的選片畫面。',h:[
   '左右對齊 2 欄的外緣，上下對齊第 1 到第 3 列。整列蓋住，不會切到半張卡片。',
   '只留影片上的 1 條。',
   '右欄是章節清單，時間在前，目前的章節有底色。最大化時按「資訊與章節」打開同 1 欄。',
   '拿掉，位置留空。',
-  '觀看頁、最大化、關閉在右欄最上面，一直顯示。標題最多 4 行，頻道 18 px 加頭像。']}];
-var ST=[['播放中，滑鼠在影片上',{}],['滑鼠移開，控制列隱藏',{hide:1}],['最大化',{max:1}],['廣告，還不能略過',{ad:1}],['廣告，可以略過',{ad:1,go:1}]];
-var Q=['1. 位置沒有對齊','2. 進度條有 2 條','3. 章節看不清楚','4. 服務名稱占位置','5. 視窗按鈕分開、標題太短'];
+  '觀看頁、最大化、關閉在右欄最上面，一直顯示。標題最多 4 行，頻道 18 px 加頭像。',
+  '影片 464×261，標題、頻道與按鍵在右邊。放大後剛好留在自己的格子裡。按下後放大成同樣左右排列的寬卡。取捨：不蓋住其他卡片；代價是預覽畫面較小。']}];
+var ST=[['播放中，滑鼠在影片上',{}],['滑鼠移開，控制列隱藏',{hide:1}],['最大化',{max:1}],['滑過預覽',{pre:1}],['廣告，還不能略過',{ad:1}],['廣告，可以略過',{ad:1,go:1}]];
+var Q=['1. 位置沒有對齊','2. 進度條有 2 條','3. 章節看不清楚','4. 服務名稱占位置','5. 視窗按鈕分開、標題太短','滑過預覽'];
 var v=0,st=0,S={};
 function $(i){return document.getElementById(i)}
 function put(el,k,s,live){el.innerHTML='<div class="w"'+(live?'':' inert')+'>'+V[k].f(s)+'</div>';fit(el)}
@@ -341,12 +383,12 @@ function state(k){st=k;S=Object.assign({},ST[k][1]);[].forEach.call($('states').
 function show(k){v=k;V.forEach(function(_,j){$('t'+j).setAttribute('aria-selected',j===k);$('t'+j).tabIndex=j===k?0:-1});$('panel').setAttribute('aria-labelledby','t'+k);$('vt').textContent=V[k].n;$('vd').textContent=V[k].d;
  $('how').innerHTML=Q.map(function(q,j){return '<tr><th scope="row">'+q+'</th><td>'+V[k].h[j]+'</td></tr>'}).join('');
  [].forEach.call($('states').children,function(e,j){put(e.firstChild,k,ST[j][1])});state(st);mark()}
-$('big').onclick=function(e){var a=e.target.closest('[data-a]');if(!a)return;if(a.dataset.a==='max'){if(S.ad){S.max=!S.max;big()}else state(S.max?0:2)}else{S.menu=!S.menu;big()}};
+$('big').onclick=function(e){var a=e.target.closest('[data-a]');if(!a)return;if(a.dataset.a==='play')state(0);else if(a.dataset.a==='max'){if(S.ad){S.max=!S.max;big()}else state(S.max?0:2)}else{S.menu=!S.menu;big()}};
 $('fs').onclick=function(){$('big').requestFullscreen()};
 function mark(){var r=document.querySelector('input[name=version]:checked');V.forEach(function(_,j){$('t'+j).querySelector('b').classList.toggle('chosen',!!r&&r.value==='V'+(j+1))});$('choose').textContent=r&&r.value==='V'+(v+1)?'已選這一版':'選這一版'}
 $('choose').onclick=function(){document.querySelector('input[value=V'+(v+1)+']').checked=true;mark()};
 $('form').addEventListener('change',mark);
-var m=/^#v([1-5])(?:s([1-5]))?$/.exec(location.hash);if(m)st=(m[2]||1)-1;show(m?m[1]-1:0);
+var m=/^#v([1-5])(?:s([1-6]))?$/.exec(location.hash);if(m)st=(m[2]||1)-1;show(m?m[1]-1:0);
 })();
 </script>
 <script src="_confirm.js"></script>

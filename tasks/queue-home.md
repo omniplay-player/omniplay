@@ -99,3 +99,4 @@ home 是 i7-8700K（6 核 12 執行緒），RAM 31.9 GB。
 2026-12-28 pm（lead #1060 補充）：第 35 列 #1060 併入 PR #1061 review 的 2 點，Scope 加 `src/disney_catalog.rs`。
 2026-12-28 pm：第 35 列 #1060 改 ready（#1052 合併，75a7d872）。
 2026-12-27 pm（platform-merge）：第 35 列 #1060 合併 fab27aec，驗收 6 交 win-lead（#534）。
+2026-12-27 pm（唯讀分頁轉使用者通知）：home 線暫停，使用者要暫時使用 home（`~/.cache/omniplay/watchdog/paused-home`）。不在 home 開視窗、送輸入或做實機測試。#1060 驗收 6、#877、#942、#627、#463 等恢復後再做。已在 #534 通知 win-lead。

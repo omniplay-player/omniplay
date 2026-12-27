@@ -495,6 +495,27 @@ fn episode_pages_season_without_a_summary() {
     assert_eq!((p.seasons[5].number, p.seasons[5].short_name.as_str(), p.seasons[5].episode_count), (6, "", 1));
 }
 
+/// Season 0 (the specials) is a season of its own, with or without a summary: season 1 does not
+/// count its episodes and comes before it. An episode without a `seasonNumber` is of season 1.
+#[test]
+fn specials_are_not_season_1() {
+    for (tag, summary) in [("specials", json!(null)), ("specialssum", json!([{"seasonNumber": 1, "title": "Part 1", "episodeCount": 3}]))] {
+        let mut first = ep_answer(0..5, Some(5), false);
+        first["data"]["seasonSummaries"] = summary;
+        let eps = first["data"]["episodes"].as_array_mut().unwrap();
+        // Episodes 3 and 4 are the specials, episode 2 has no season.
+        for (i, n) in [(3, 1), (4, 2)] {
+            eps[i]["seasonNumber"] = json!(0);
+            eps[i]["episodeNumber"] = json!(n);
+        }
+        eps[2].as_object_mut().unwrap().remove("seasonNumber");
+        let p = paged(tag, first, |_| (404, Value::Null));
+        assert_eq!(p.seasons.iter().map(|s| (s.number, s.episode_count)).collect::<Vec<_>>(), [(1, 3), (0, 2)], "{tag}");
+        let of = |n: u32| p.episodes.iter().filter(|e| e.season == n).map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!((of(0), of(1)), (vec![ep_id(3), ep_id(4)], vec![ep_id(0), ep_id(1), ep_id(2)]), "{tag}");
+    }
+}
+
 /// After a failed page the next details page reads the show again; a show read to its end is not
 /// asked for again.
 #[test]
@@ -969,8 +990,12 @@ fn search_result_opens_the_details() {
 // ---------------------------------------------------------------- continue watching
 
 /// An item of the "continue watching" shelf at `at` of `length` seconds; it plays `<hls>/<id>`.
+/// An episode names its show, as in the real answer.
 fn up_next_item(hls: &str, id: &str, kind: &str, at: u32, length: u32, done: bool) -> Value {
     let mut v = item(id, kind, id);
+    if kind == "Episode" {
+        v["showId"] = json!("umc.cmc.1");
+    }
     v["playable"] = entry(hls, id);
     v["playable"]["playEvent"] = json!({"contentPlayCursorInSeconds": at, "contentMediaLengthInSeconds": length, "isDone": done});
     v
@@ -1000,8 +1025,30 @@ fn up_next_service_with(hls: String, query: &'static str, account: impl Fn() -> 
     })
 }
 
+/// The answer of the shelf request. As the real one (`docs/qa/DEF-MP4-MULTI-TRACK.md` section 5),
+/// it has no `displayType`: only the shelf in the home answer has it.
 fn shelf_answer(items: Value) -> (u16, String) {
-    (200, json!({"data": {"shelf": {"id": "s.up", "displayType": UP_NEXT_TYPE, "items": items}}}).to_string())
+    (200, json!({"data": {"shelf": {"id": "s.up", "items": items}}}).to_string())
+}
+
+/// REQ-ATV-043 (4): the form of the real answer, 3 episodes with their show. All 3 are cards.
+#[test]
+fn continue_watching_episodes() {
+    let s = up_next_service("http://127.0.0.1:1".into(), || {
+        let i = |id: &str, at: u32, length: u32| up_next_item("http://127.0.0.1:1", id, "Episode", at, length, false);
+        shelf_answer(json!([i("umc.cmc.e1", 600, 2400), i("umc.cmc.e2", 326, 3171), i("umc.cmc.e3", 0, 3504)]))
+    });
+    let d = dir("upnexteps");
+    login(&d.0, USER);
+    let c = Arc::new(catalog(&s, &d.0, no_refresh()));
+    let mut l = Loader::new(Sources::from([(ATV, c as Arc<dyn Source>)]), Arc::new(|| {}));
+    let mut m = Model::new(&[ATV], Instant::now());
+    settle(&mut m, &mut l);
+    let row = m.home.rows[1].row.clone();
+    assert_eq!((row.name.as_str(), row.context.as_str()), ("Up", CONTINUE));
+    assert_eq!(row.items.iter().map(|t| (t.id.as_str(), t.kind)).collect::<Vec<_>>(), ["umc.cmc.e1", "umc.cmc.e2", "umc.cmc.e3"].map(|id| (id, Kind::Episode)));
+    let bars: Vec<Option<f32>> = row.items.iter().map(|t| m.card_progress(ATV, t, true, false).0.map(|p| p.0)).collect();
+    assert_eq!(bars, [Some(0.25), Some(326.0 / 3171.0), None]);
 }
 
 /// REQ-ATV-043 (1)..(3), through the browse window: the bar of each card, and where the play
@@ -1135,7 +1182,6 @@ fn up_next_playable_of_another_title() {
     let s = up_next_service("http://127.0.0.1:1".into(), || {
         let i = |id: &str, kind: &str, field: &str, named: &str| {
             let mut v = up_next_item("http://127.0.0.1:1", id, kind, 600, 2400, false);
-            v["showId"] = json!("umc.cmc.1");
             v["playable"][field] = json!(named);
             v
         };

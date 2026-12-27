@@ -789,7 +789,8 @@ impl Source for AppleCatalog {
             session.ctx_agid.extend(ctx_agids(&answer.to_string()));
             let mut st = self.lock();
             // A home of the same login and region replaces the rows only: the rest is still of use.
-            let same = st.epoch == epoch && st.account == account && st.session.as_ref().is_some_and(|old| old.region() == session.region());
+            // `changed`: the retry was used up, and `st.account` can be that of before the change.
+            let same = !changed && st.epoch == epoch && st.account == account && st.session.as_ref().is_some_and(|old| old.region() == session.region());
             if same {
                 st.generation += 1;
                 st.rows.clear();

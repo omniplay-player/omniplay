@@ -812,7 +812,7 @@ fn search_during_a_login_change_is_not_kept() {
     }
 }
 
-/// A catalog without a login, of which the requests with `slow` wait.
+/// A catalog of which the requests with `slow` wait.
 fn delayed_catalog(s: &Server, d: &Path, slow: &'static str) -> (AppleCatalog, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (base, arrived, go) = delayed(s, slow);
     let c = AppleCatalog::new(Url::parse(&base).unwrap(), Client::for_test(&base, now), d.to_path_buf(), d.join("services.json"), no_refresh());
@@ -824,8 +824,10 @@ fn delayed_catalog(s: &Server, d: &Path, slow: &'static str) -> (AppleCatalog, s
 #[test]
 fn home_of_the_same_login_keeps_the_search() {
     let (s, d) = (serve(|_| account_tw()), dir("searchhome"));
+    login(&d.0, USER);
     let (c, arrived, go) = delayed_catalog(&s, &d.0, "searchTerm=one");
     let old = c.home(20, 20).unwrap();
+    assert!(c.lock().account);
     c.seasons("umc.cmc.1").unwrap();
     let epoch = c.lock().epoch;
     std::thread::scope(|t| {
@@ -884,6 +886,30 @@ fn home_from_before_a_login_change_drops_the_answers() {
         assert_eq!(c.lock().epoch, epoch + 1);
     });
     assert!(c.lock().found.is_empty());
+}
+
+/// The login changes during the home and again during its retry, and nothing reads the state after
+/// that: the results of the login in between are not kept.
+#[test]
+fn second_login_change_during_the_home_drops_the_search() {
+    let (s, d) = (serve(|_| account_tw()), dir("hometwice"));
+    let (c, arrived, go) = delayed_catalog(&s, &d.0, HOME);
+    let wait = || arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+    std::thread::scope(|t| {
+        let home = t.spawn(|| c.home(20, 20).unwrap());
+        wait();
+        login(&d.0, USER);
+        go.send(()).unwrap();
+        // The retry, with the login. A search gives the state a session of the same region.
+        wait();
+        c.search("one", 0).unwrap();
+        assert!(c.lock().account && !c.lock().found.is_empty());
+        std::fs::remove_file(c.login_file()).unwrap();
+        go.send(()).unwrap();
+        home.join().unwrap();
+    });
+    let st = c.lock();
+    assert!(st.found.is_empty() && st.term.is_empty());
 }
 
 #[test]

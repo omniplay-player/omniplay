@@ -304,7 +304,7 @@ python3 -I tools/qa_run.py status
 
 執行：
 
-- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `sonnet`，cwd 是主 tree，時間上限 60 分鐘。名額 1 個。
+- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `haiku`（使用者決定），cwd 是主 tree，時間上限 60 分鐘。名額 1 個。
 - API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `qa`。
 - `claude` 與 omniplay 用暫時的 `HOME`。工具界線見 `docs/workflow/hooks.md`。
 - `--release` 的機械檢查由工具自己做：sha256、把 Arch 版裝到暫時的目錄、`ldd`、`--version`，再用裝好的 `omniplay` 播 1 部 YouTube 影片 20 秒（未登入）。qa-p 讀播放的 log，判斷有沒有畫面與聲音。不用 sudo。要 root 的步驟寫「未執行（要 root）」。
@@ -337,7 +337,21 @@ python3 -I tools/qa_run.py status
 
 任何 1 項失敗時，停用 qa-p，交 triage。
 
-觀察期：前 5 次由互動的 qa 對同 1 個任務也做 1 次，比對 2 份結果。pm 把每次的結果、費用與 qa-p 漏掉的項目交給 lead。
+觀察期：
+
+1. 改成 `haiku` 後重新計算，觀察前 5 次。
+2. 每次結束後，pm 把執行目錄的名稱通知 architect。
+3. 互動的 qa 對同 1 個任務也做 1 次，pm 把 qa 的結果交給 architect。
+4. architect 看這次的截圖與報告，和 qa 的結果比對。記下：
+   - 結果：`PASS`、`FAIL`、`NO_VERDICT` 或 `ERROR`。
+   - 漏判：截圖有錯，報告寫通過。
+   - 誤判：截圖正確，報告寫不通過。
+   - 沒有證據：報告寫看過畫面，但是沒有對應的截圖。
+   - `permission_denials` 的次數、費用、時間。
+5. 下面 1 項成立時，architect 通知 lead。lead 請 coordinator 回報使用者，由使用者決定要不要改回原本的模型：
+   - 漏判 1 次，或沒有證據卻寫通過 1 次。
+   - `NO_VERDICT` 或 `ERROR` 合計 2 次，而且原因是模型。執行檔太舊、預算不足、顯示起不來不算。
+6. 5 次都沒有問題時，architect 通知 lead 結束觀察期。
 
 ## 5. tab 的生命週期
 

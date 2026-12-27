@@ -746,14 +746,14 @@ struct HlsMap {
 }
 
 impl HlsMap {
+    /// All values are of one track: the video when it is supported, else the audio.
     fn new(moov: Vec<u8>) -> Self {
-        let (timescale, track_id) = match mp4::video_info(&moov) {
-            Ok(v) => (v.timescale, v.track_id),
-            Err(_) => mp4::audio_info(&moov).map_or((0, None), |a| (a.timescale, a.track_id)),
+        let (timescale, track_id, crypto) = match mp4::video_info(&moov) {
+            Ok(v) => (v.timescale, v.track_id, v.crypto),
+            Err(_) => mp4::audio_info(&moov).map_or((0, None, None), |a| (a.timescale, a.track_id, a.crypto)),
         };
         let origin = mp4::edit_list(&moov, track_id).ok().flatten().map_or(0, |e| e.origin_us);
-        let tenc = mp4::init_kid(&moov);
-        HlsMap { moov, timescale, origin, track_id, tenc }
+        HlsMap { moov, timescale, origin, track_id, tenc: crypto.map(|c| c.kid) }
     }
 }
 
@@ -767,6 +767,10 @@ impl HlsSegs {
     fn playlist_kid(&self, i: usize) -> Option<[u8; 16]> {
         let kid = (*self.key_kids.get(self.segs.get(i)?.keys)?)?;
         self.maps.get(self.map_of(i))?.tenc.is_some_and(|t| t != kid).then_some(kid)
+    }
+    /// `playlist_kid` of the first segment with an `EXT-X-KEY` (key set 0 is clear).
+    fn first_playlist_kid(&self) -> Option<[u8; 16]> {
+        self.playlist_kid(self.segs.iter().position(|s| s.keys != 0)?)
     }
     /// Discontinuity region of segment `i`: the number of `EXT-X-DISCONTINUITY` tags up to it.
     fn region(&self, i: usize) -> usize {
@@ -1046,9 +1050,18 @@ fn lowres_check(main: &mp4::VideoInfo, low: &mp4::VideoInfo) -> Result<(), &'sta
     }
 }
 
-/// Plan A at the start: the low-resolution file, its index and key id (None: clear), or
-/// why plan A is off. Logs the result.
-fn lowres_start(main_moov: &[u8], low: Option<(Track, Result<Indexed>)>) -> Result<(Track, Indexed, Option<[u8; 16]>), &'static str> {
+/// Key ids of the low-resolution file of plan A.
+#[derive(Clone, Copy)]
+struct LowKey {
+    /// `tenc` of its init segment; None: clear.
+    tenc: Option<[u8; 16]>,
+    /// `HlsSegs::first_playlist_kid`; None: not HLS, or no other key in the playlist.
+    playlist: Option<[u8; 16]>,
+}
+
+/// Plan A at the start: the low-resolution file, its index and key ids, or why plan A is off.
+/// Logs the result.
+fn lowres_start(main_moov: &[u8], low: Option<(Track, Result<Indexed>)>) -> Result<(Track, Indexed, LowKey), &'static str> {
     let r = (|| {
         let Some((t, ix)) = low else { return Err("notrack") };
         let ix = ix.map_err(|e| {
@@ -1061,7 +1074,8 @@ fn lowres_start(main_moov: &[u8], low: Option<(Track, Result<Indexed>)>) -> Resu
         };
         lowres_check(&main, &lo)?;
         eprintln!("[engine] seek lowres: {}x{} file for the first fragment after a seek (main {}x{}); key check after the license", lo.width, lo.height, main.width, main.height);
-        Ok((t, ix, lo.crypto.map(|c| c.kid)))
+        let key = LowKey { tenc: lo.crypto.map(|c| c.kid), playlist: ix.2.as_ref().and_then(HlsSegs::first_playlist_kid) };
+        Ok((t, ix, key))
     })();
     if let Err(reason) = r {
         eprintln!("[engine] seek lowres=off reason={reason}");
@@ -1070,9 +1084,10 @@ fn lowres_start(main_moov: &[u8], low: Option<(Track, Result<Indexed>)>) -> Resu
 }
 
 /// Plan A after the license: on when the low-resolution file is clear (only for a clear
-/// title, `lowres_check`) or the CDM reports its key usable; else off, `nokey`.
-fn lowres_after_license(keys: &[(Vec<u8>, u32)], kid: Option<[u8; 16]>) -> Lowres {
-    match kid {
+/// title, `lowres_check`) or the CDM reports its key usable; else off, `nokey`. The key is
+/// the one its segments play with: `playlist_key`, else `tenc`.
+fn lowres_after_license(keys: &[(Vec<u8>, u32)], tenc: Option<[u8; 16]>, playlist: Option<[u8; 16]>) -> Lowres {
+    match tenc.map(|t| playlist_key(keys, &t, playlist).unwrap_or(t)) {
         None => Lowres::On,
         Some(k) if keys.iter().any(|(id, st)| id[..] == k[..] && *st == cdm::KEY_USABLE) => Lowres::On,
         Some(_) => Lowres::Off("nokey"),
@@ -1186,13 +1201,12 @@ impl Engine {
         let mut threads = Vec::new();
         let mut vcache = HashMap::from([(content.video.url.clone(), vidx)]);
         let mut vurls = vec![content.video.clone()];
-        // Some(key id of the low-resolution file, None when it is clear): the CDM thread
-        // checks it after the license.
-        let low_kid = match low {
-            Ok((t, ix, kid)) => {
+        // Key ids of the low-resolution file: the CDM thread checks them after the license.
+        let low_key = match low {
+            Ok((t, ix, key)) => {
                 vcache.insert(t.url.clone(), ix);
                 vurls.push(t);
-                Some(kid)
+                Some(key)
             }
             Err(_) => None,
         };
@@ -1222,7 +1236,7 @@ impl Engine {
         let langs_view = content.audio.iter().map(|t| t.name.clone()).collect();
         let (s, p, inject, l) = (sh.clone(), pcm.clone(), opts.inject_decode_err, langs.clone());
         let (pssh, license) = (content.pssh, content.license);
-        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l, low_kid, clear))?;
+        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l, low_key, clear))?;
         threads.push(("cdm", cdm));
         threads.extend(downloads);
 
@@ -3359,7 +3373,7 @@ fn cdm_main(
     pssh: &[u8],
     mut license: Box<dyn LicenseProvider>,
     langs: Vec<Arc<str>>,
-    low_kid: Option<Option<[u8; 16]>>,
+    low_key: Option<LowKey>,
     clear: bool,
 ) {
     let mut v = new_video_track(vrx, ftx, inject);
@@ -3367,8 +3381,8 @@ fn cdm_main(
     if clear {
         // No CDM, no license, no release (decision 59 supplements 3, 4).
         let mut d = Libav::default();
-        if low_kid.is_some() {
-            *sh.lowres.lock().unwrap() = lowres_after_license(&[], low_kid.flatten());
+        if let Some(k) = low_key {
+            *sh.lowres.lock().unwrap() = lowres_after_license(&[], k.tenc, k.playlist);
         }
         if let Err(e) = cdm_loop(&mut d, sh, &mut v, &mut a, pcm.as_deref()) {
             sh.fail(format!("解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
@@ -3392,11 +3406,15 @@ fn cdm_main(
             Ok(())
         },
         |c| {
-            if let Some(kid) = low_kid {
-                let l = lowres_after_license(&c.keys(), kid);
+            if let Some(k) = low_key {
+                let keys = c.keys();
+                let l = lowres_after_license(&keys, k.tenc, k.playlist);
                 match l {
                     Lowres::Off(r) => eprintln!("[engine] seek lowres=off reason={r}"),
-                    _ => eprintln!("[engine] seek lowres: key of the low-resolution file usable"),
+                    _ => {
+                        let from_playlist = k.tenc.and_then(|t| playlist_key(&keys, &t, k.playlist)).is_some();
+                        eprintln!("[engine] seek lowres: key of the low-resolution file usable{}", if from_playlist { " (playlist)" } else { "" });
+                    }
                 }
                 *sh.lowres.lock().unwrap() = l;
             }
@@ -5684,15 +5702,86 @@ mod tests {
         let kid = [7u8; 16];
         let other = vec![1u8; 16];
         // The license has no key for the low-resolution file: off, seeks use the main file.
-        assert_eq!(lowres_after_license(&[(other.clone(), cdm::KEY_USABLE)], Some(kid)), Lowres::Off("nokey"));
-        assert_eq!(lowres_after_license(&[], Some(kid)), Lowres::Off("nokey"));
+        assert_eq!(lowres_after_license(&[(other.clone(), cdm::KEY_USABLE)], Some(kid), None), Lowres::Off("nokey"));
+        assert_eq!(lowres_after_license(&[], Some(kid), None), Lowres::Off("nokey"));
         // Its key is there but not usable (for example output restricted).
-        assert_eq!(lowres_after_license(&[(kid.to_vec(), 3)], Some(kid)), Lowres::Off("nokey"));
-        assert_eq!(lowres_after_license(&[(other, cdm::KEY_USABLE), (kid.to_vec(), cdm::KEY_USABLE)], Some(kid)), Lowres::On);
-        assert_eq!(lowres_after_license(&[], None), Lowres::On);
+        assert_eq!(lowres_after_license(&[(kid.to_vec(), 3)], Some(kid), None), Lowres::Off("nokey"));
+        assert_eq!(lowres_after_license(&[(other, cdm::KEY_USABLE), (kid.to_vec(), cdm::KEY_USABLE)], Some(kid), None), Lowres::On);
+        assert_eq!(lowres_after_license(&[], None, None), Lowres::On);
         // Off before the key check: the download thread logs the reason and uses the main file.
         let sh = Shared::new(10_000_000);
         assert_eq!(*sh.lowres.lock().unwrap(), Lowres::Off("notrack"));
+    }
+
+    /// DEF-ATV-SEEK-LOWRES: the key check follows `playlist_key`, as the playback does.
+    #[test]
+    fn lowres_uses_the_playlist_key() {
+        let (tenc, pl) = ([0u8; 16], [5u8; 16]);
+        let check = |keys: &[([u8; 16], u32)], playlist| {
+            let keys: Vec<_> = keys.iter().map(|(k, st)| (k.to_vec(), *st)).collect();
+            lowres_after_license(&keys, Some(tenc), playlist)
+        };
+        // `tenc` not in the license: the playlist key, when it is usable.
+        assert_eq!(check(&[(pl, OK)], Some(pl)), Lowres::On);
+        assert_eq!(check(&[(pl, 2)], Some(pl)), Lowres::Off("nokey"));
+        assert_eq!(check(&[([9; 16], OK)], Some(pl)), Lowres::Off("nokey"));
+        assert_eq!(check(&[(pl, OK)], None), Lowres::Off("nokey"));
+        // `tenc` in the license: not replaced, usable or not.
+        assert_eq!(check(&[(tenc, 2), (pl, OK)], Some(pl)), Lowres::Off("nokey"));
+        assert_eq!(check(&[(tenc, OK), (pl, 2)], Some(pl)), Lowres::On);
+    }
+
+    /// The playlist key of the low-resolution file is the one of its first encrypted segment.
+    #[test]
+    fn first_playlist_kid_skips_clear_segments() {
+        let first = |body: &str| {
+            let base = serve(vec![
+                ("v.m3u8", format!("#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n{body}#EXT-X-ENDLIST\n").into_bytes()),
+                ("a.mp4", enc_moov(VIDEO, 0, 1)),
+            ]);
+            let ix = load_hls_with(&ureq::agent(), &format!("{base}v.m3u8")).unwrap();
+            ix.2.as_ref().unwrap().first_playlist_kid()
+        };
+        let seg = "#EXTINF:4.0,\ns.m4s\n";
+        let (k5, k6) = (wv_key(&[5]), wv_key(&[6]));
+        assert_eq!(first(&format!("{seg}{k5}{seg}{k6}{seg}")), Some([5; 16]));
+        // No key, the same key as `tenc`, or no single key: None, a later key is not taken.
+        assert_eq!(first(seg), None);
+        assert_eq!(first(&format!("{}{seg}{k6}{seg}", wv_key(&[0]))), None);
+        assert_eq!(first(&format!("{}{seg}{k6}{seg}", wv_key(&[5, 7]))), None);
+    }
+
+    /// PR #1137 review: an init segment with an unsupported video and an audio track gives the
+    /// timescale, edit list, track_ID and `tenc` of the audio, in both orders.
+    #[test]
+    fn hls_map_values_are_of_one_track() {
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let trak = |id: u32, kind: &[u8; 4], timescale: u32, media_time: u32, entry: &[u8]| {
+            let mdia = [
+                bx(b"mdhd", &be(&[0, 0, 0, timescale, 0])),
+                bx(b"hdlr", &[&[0; 8][..], kind, &[0; 13]].concat()),
+                bx(b"minf", &bx(b"stbl", &bx(b"stsd", &[&be(&[0, 1])[..], entry].concat()))),
+            ];
+            let elst = bx(b"elst", &be(&[0, 1, 0, media_time, 0x1_0000]));
+            bx(b"trak", &[bx(b"tkhd", &be(&[0, 0, 0, id, 0])), bx(b"edts", &elst), bx(b"mdia", &mdia.concat())].concat())
+        };
+        let sinf = |frma: &[u8; 4], kid: u8| {
+            let tenc = bx(b"tenc", &[&[0, 0, 0, 0, 0, 0, 1, 8][..], &[kid; 16]].concat());
+            bx(b"sinf", &[bx(b"frma", frma), bx(b"schi", &tenc)].concat())
+        };
+        let esds = bx(b"esds", &[0, 0, 0, 0, 5, 2, 0x12, 0x10]);
+        let audio = trak(2, b"soun", 48000, 48000, &bx(b"enca", &[vec![0; 28], sinf(b"mp4a", 0x22), esds].concat()));
+        let clear = bx(b"hvc1", &[0; 78]);
+        let enc = bx(b"encv", &[vec![0; 78], sinf(b"hvc1", 0x11)].concat());
+        for entry in [clear, enc] {
+            let video = trak(1, b"vide", 24000, 0, &entry);
+            for traks in [[&video, &audio], [&audio, &video]] {
+                let moov = bx(b"moov", &[&mvhd_v0(1000, 0)[..], traks[0], traks[1]].concat());
+                assert!(mp4::video_info(&moov).is_err());
+                let m = HlsMap::new(moov);
+                assert_eq!((m.timescale, m.track_id, m.tenc, m.origin), (48000, Some(2), Some([0x22; 16]), 1_000_000));
+            }
+        }
     }
 
     #[test]

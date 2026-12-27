@@ -6,6 +6,7 @@ pub mod appletv_auth;
 pub mod appletv_catalog;
 pub mod appletv_login;
 pub mod appletv_play;
+pub mod appletv_progress;
 pub mod appletv_web;
 pub mod atempo;
 pub mod audio;

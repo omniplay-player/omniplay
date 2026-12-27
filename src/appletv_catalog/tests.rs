@@ -781,6 +781,137 @@ fn late_search_keeps_the_new_results() {
     assert_eq!(c.details("umc.cmc.52").unwrap().title, "umc.cmc.52");
 }
 
+/// The login changes before the answer comes: the new state gets nothing of the old login, also when
+/// the same term was asked for again.
+#[test]
+fn search_during_a_login_change_is_not_kept() {
+    for again in [false, true] {
+        let d = dir(if again { "searchepoch2" } else { "searchepoch1" });
+        let s = Server::new(|path, _| match path.split('?').next().unwrap() {
+            "/" => (200, format!("{PAGE}{}", page("143441"))),
+            SEARCH => (200, search_answer()),
+            _ => (404, String::new()),
+        });
+        let (c, arrived, go) = delayed_catalog(&s, &d.0, "searchTerm=one");
+        std::thread::scope(|t| {
+            let old = t.spawn(|| c.search("one", 0).unwrap());
+            arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(c.lock().term, "one");
+            c.reload();
+            assert_eq!(c.lock().term, "");
+            if again {
+                // As a search of the new login that has no answer yet.
+                c.lock().term = "one".into();
+            }
+            go.send(()).unwrap();
+            assert!(!old.join().unwrap().items.is_empty());
+        });
+        assert!(c.lock().found.is_empty() && c.lock().session.is_none());
+        assert!(c.title("umc.cmc.55").is_none());
+        assert!(c.details("umc.cmc.55").is_err());
+    }
+}
+
+/// A catalog of which the requests with `slow` wait.
+fn delayed_catalog(s: &Server, d: &Path, slow: &'static str) -> (AppleCatalog, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (base, arrived, go) = delayed(s, slow);
+    let c = AppleCatalog::new(Url::parse(&base).unwrap(), Client::for_test(&base, now), d.to_path_buf(), d.join("services.json"), no_refresh());
+    (c, arrived, go)
+}
+
+/// A home of the same login and region comes during a search: the results are kept, and so is what
+/// was read before. Only the rows are new.
+#[test]
+fn home_of_the_same_login_keeps_the_search() {
+    let (s, d) = (serve(|_| account_tw()), dir("searchhome"));
+    login(&d.0, USER);
+    let (c, arrived, go) = delayed_catalog(&s, &d.0, "searchTerm=one");
+    let old = c.home(20, 20).unwrap();
+    assert!(c.lock().account);
+    c.seasons("umc.cmc.1").unwrap();
+    let epoch = c.lock().epoch;
+    std::thread::scope(|t| {
+        let search = t.spawn(|| c.search("one", 0).unwrap());
+        arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+        let new = c.home(20, 20).unwrap();
+        assert!(new.generation > old.generation);
+        go.send(()).unwrap();
+        search.join().unwrap();
+    });
+    assert_eq!(c.details("umc.cmc.55").unwrap().title, "Found episode");
+    assert_eq!(c.row_op(&old.rows[0], 0, 20, 20), Err(CatalogError::StaleRow));
+    let kept = |c: &AppleCatalog| {
+        let st = c.lock();
+        (st.epoch, st.found.len(), st.shows.len(), st.playables.contains_key("umc.cmc.11"))
+    };
+    assert_eq!(kept(&c), (epoch, 3, 1, true));
+    // The search was done before the home.
+    c.home(20, 20).unwrap();
+    assert_eq!(kept(&c), (epoch, 3, 1, true));
+    assert_eq!(c.details("umc.cmc.55").unwrap().title, "Found episode");
+}
+
+/// Without a login the region of `services.json` counts: another one drops everything.
+#[test]
+fn home_of_another_region_drops_the_answers() {
+    let (s, d) = (serve(|_| account_tw()), dir("regionchange"));
+    set_region(&d.0, "jp");
+    let c = catalog(&s, &d.0, no_refresh());
+    c.home(20, 20).unwrap();
+    c.search("one", 0).unwrap();
+    c.seasons("umc.cmc.1").unwrap();
+    let epoch = c.lock().epoch;
+    assert!(!c.lock().found.is_empty() && !c.lock().shows.is_empty());
+    set_region(&d.0, "tw");
+    c.home(20, 20).unwrap();
+    let st = c.lock();
+    assert_eq!(st.epoch, epoch + 1);
+    assert!(st.found.is_empty() && st.term.is_empty() && st.shows.is_empty() && st.playables.is_empty());
+}
+
+/// The login changes while a home loads, and the new login has a session by then: that home is not
+/// one of the same login.
+#[test]
+fn home_from_before_a_login_change_drops_the_answers() {
+    let (s, d) = (serve(|_| account_tw()), dir("homeepoch"));
+    let (c, arrived, go) = delayed_catalog(&s, &d.0, HOME);
+    std::thread::scope(|t| {
+        let home = t.spawn(|| c.home(20, 20).unwrap());
+        arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+        c.reload();
+        c.search("one", 0).unwrap();
+        let epoch = c.lock().epoch;
+        go.send(()).unwrap();
+        home.join().unwrap();
+        assert_eq!(c.lock().epoch, epoch + 1);
+    });
+    assert!(c.lock().found.is_empty());
+}
+
+/// The login changes during the home and again during its retry, and nothing reads the state after
+/// that: the results of the login in between are not kept.
+#[test]
+fn second_login_change_during_the_home_drops_the_search() {
+    let (s, d) = (serve(|_| account_tw()), dir("hometwice"));
+    let (c, arrived, go) = delayed_catalog(&s, &d.0, HOME);
+    let wait = || arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+    std::thread::scope(|t| {
+        let home = t.spawn(|| c.home(20, 20).unwrap());
+        wait();
+        login(&d.0, USER);
+        go.send(()).unwrap();
+        // The retry, with the login. A search gives the state a session of the same region.
+        wait();
+        c.search("one", 0).unwrap();
+        assert!(c.lock().account && !c.lock().found.is_empty());
+        std::fs::remove_file(c.login_file()).unwrap();
+        go.send(()).unwrap();
+        home.join().unwrap();
+    });
+    let st = c.lock();
+    assert!(st.found.is_empty() && st.term.is_empty());
+}
+
 #[test]
 fn search_answers_and_errors() {
     assert_eq!(results(&json!({"data": {"canvas": {"shelves": []}}})), Ok(Vec::new()));

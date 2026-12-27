@@ -1,6 +1,31 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.25.0（pm，2026-12-27，見下方 v0.25.0 段落）。前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
+
+## v0.25.0：YouTube 展開卡播放、頻道頁、Apple TV 目錄與搜尋（pm，2026-12-27）
+
+- 版號：MINOR 0.25.0（決定 220 第 3 點）。v0.24.0 之後有使用者看得到的新功能。
+  - YouTube：展開卡播放、頻道頁、首頁左圖右文、續播、會員專屬影片的處理。
+  - Apple TV：登入、目錄與搜尋。
+- 行為改變：YouTube 的播放視窗（v0.24.0 加入）改成同一個視窗的展開卡（Y-OVERLAY-PLAY #1008）。changelog 開頭寫清楚。
+- 內容：v0.24.0 之後合併進 main 的 62 個任務（84 個合併 commit，去掉把 main 併進功能分支的合併），見 `docs/changelog.md` 的 v0.25.0 段落。changelog 的初稿由 claude-api 依合併清單與 backlog 寫，pm 核對 issue 編號與狀態後改稿。
+- 不等 Apple TV 播放：持續出版（決定 203），Apple TV 的加密段影片還不能播，寫在已知問題。DEF-MP4-MULTI-TRACK（#1136）合併並通過 qa 後，在下一版寫成新功能。
+- 出版條件：qa 在要出版的 commit 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。
+  1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
+  2. 選片畫面（`tools/headless.sh`）開 1 部 YouTube：在展開卡播放，`Esc` 關閉展開卡後回到原本的頁面與捲動位置。
+- 已知問題：照 changelog 的「已知問題」。
+- 已合併但未 Done 的任務（changelog 標「[待驗收]」）：
+  - APPLETV-PLAY（#1036，Redo）：加密段的影片等 #1136。
+  - APPLETV-DETAIL（#1044，Merged）：第 3 項（特別篇）與第 6、7 項（從詳細頁播放）沒有實測。
+  - DEF-ATV-START-RELEASE（#1062，Merged）：等 Apple TV 租約實測。
+  - TD-QA-CLAUDE-P（#1048，Merged）：qa-p 前 5 次的比對還沒完成。
+- 未驗證的項目（不擋出版）：
+  - Apple TV 詳細頁：背景更新後首頁只載入 1 次，只有 CI 的測試（#1044）。
+  - Apple TV 卡片的來源標示沒有在畫面上確認（#1122）。
+  - YouTube 服務記的播放位置沒有確認（#1010）。
+  - 頻道頁播放清單的自動載入下一頁，只有 CI 的測試（#1021）。
+  - 播放清單的會員專屬判斷：使用者自建清單與已登入的回應沒有確認（#1094）。
+  - `UUMO` 播放清單頁沒有入口，以 CI 判定（#1083）。
 
 ## v0.24.0：YouTube 播放視窗等新功能（pm，2026-12-26，lead `lead-release-0240.md`）
 

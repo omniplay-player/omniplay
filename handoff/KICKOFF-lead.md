@@ -4514,3 +4514,18 @@ architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `
    - lead 交 pm 開任務，把 `MODEL` 改回 `sonnet`，並請 coordinator 告訴使用者。不再先問使用者：這是補充 2 使用者決定的處理方式。
    - 原因是樣本或派工（例如舊的驗收條件），不是模型時，不算。
 4. 舊任務重驗時，照舊用 `--brief` 附上較新的 REQ-ID。
+
+### 決定 257 補充 7（2026-12-27，platform 改判 review 的 FAIL）
+
+起因：PR #1175。`review_run.py` 判 FAIL，理由是 `docs/usage.md` 的結束碼 137 和 `tools/headless.sh` 不符。platform 複核，文件正確，review 讀的是檔頭註解。platform 改判 PASS。lead 接受這次的改判。
+
+規則：
+
+1. platform 可以把 `review_run.py` 的 FAIL 改判 PASS。條件全部成立時才可以：
+   - FAIL 的理由只有 1～2 項，而且是可以查證的事實（程式、文件、指令的結果）。
+   - platform 在判定裡引用檔案與行號，或貼出不開視窗、不播放、不用帳號的指令輸出，證明 FAIL 的理由不成立。
+   - review 的其他項目都通過，而且 platform 沿用它們。
+   - PR 不屬於用 review tab 的類別（CDM、license、登入、身分、租約與守門、hook、沙箱，決定 257 補充 5）。
+2. 改判用 `tools/issue.py review <PR> PASS`，內文第 1 段寫「platform 複核同一個 head 的 review FAIL，改判 PASS」。
+3. 改判後通知 lead 1 句：PR 編號與改判的理由。lead 有異議時，照 FAIL 處理。
+4. 條件不全時，照原本的流程：退回作者，或用 `--resume` 請 review 重審並附上證據。

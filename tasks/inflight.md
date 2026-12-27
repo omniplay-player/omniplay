@@ -139,7 +139,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | （swe_run） | swe-p | DOC-FRAMESTEP-WORDING | #1148 | — | py，swe_run.py 第 1 個真的任務（#1138 驗收 4），worktree ../wt/DOC-FRAMESTEP-WORDING-swep，執行目錄 DOC-FRAMESTEP-WORDING-20261227-121620，第 1 次結果 PR #1159（79de8787，$0.01，50 秒），待 review；FAIL 時才 --resume（architect：PASS 不硬跑，等下 1 個真的 FAIL） | — |
-| 本機 | w1A:p1H9 | design-563 | DEF-YT-HALT-ALIGN | #1150 | — | design cargo，基底 origin/main（461b0eb2），開工中 | 9f737bfb-49fb-4380-852d-fa5996aeed1b |
 | 本機 | w1A:p1HA | swe-564 | TD-ATV-UPNEXT-FIXTURE | #1154 | — | cargo 低優先，基底 origin/main（461b0eb2），開工中 | 2f2ebc7c-105c-4536-bc87-5dfe68fa9b2b |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |

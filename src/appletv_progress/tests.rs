@@ -191,6 +191,18 @@ fn main_position() {
     assert_eq!((p.main, p.lead, p.main_length), (59_000, 0, 100_000));
 }
 
+/// DEF-ATV-RESUME-LEAD: a play that starts at the bookmark and stops at once does not go back.
+#[test]
+fn content_start() {
+    let session = Timing { content: Content::Session { starts: 50.0, ends: 2600.0, length: 2550.0, total: 2760.0 }, durations: vec![2_760_000] };
+    assert_eq!(session.content_start_s(), 50.0);
+    assert_eq!(by_playlist(&[8.008, 42.0, 2513.302, 164.164]).unwrap().content_start_s(), 50.008);
+    let t = by_playlist(&[8.008, 2513.302]).unwrap();
+    assert_eq!(t.content_start_s(), 8.008);
+    assert_eq!([t.position(at(334.0)).main, t.position(at(326.0 + t.content_start_s())).main], [326_000; 2]);
+    assert_eq!(session.position(at(326.0 + session.content_start_s())).main, 326_000);
+}
+
 #[test]
 fn two_longest_parts() {
     assert_eq!(by_playlist(&[8.0, 42.0, 42.0]), None);
@@ -346,17 +358,30 @@ fn refused() {
     }
 }
 
-/// REQ-ATV-030 (7): the 2 requests end within 5 s.
-#[test]
-fn no_answer() {
-    let s = serve(Fake { now_playing: 0, ..OK });
-    let p = progress(&s, "timeout", &playable(), true, by_playlist(&PARTS));
+/// REQ-ATV-030 (7): the 2 requests end within 5 s when `f` gives no answer to one of them.
+fn no_answer_of(f: Fake, tag: &str, paths: &[&str]) {
+    let s = serve(f);
+    let p = progress(&s, tag, &playable(), true, by_playlist(&PARTS));
     p.observe(at(59.0));
     s.wait_start();
     let t = Instant::now();
-    p.stop().unwrap().wait();
+    let report = p.stop().unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "the stop itself does not wait: {:?}", t.elapsed());
+    report.wait();
     assert!(t.elapsed() < STOP_LIMIT + Duration::from_secs(1), "{:?}", t.elapsed());
     assert_eq!(lines(&p), ["[appletv] progress failed status=timeout"]);
+    assert_eq!(s.paths(), paths);
+}
+
+#[test]
+fn no_answer() {
+    no_answer_of(Fake { now_playing: 0, ..OK }, "timeout", &[PLAYER_TABS, METADATA, NOW_PLAYING]);
+}
+
+/// Without the pass-through text there is no `np/play/json`.
+#[test]
+fn no_answer_metadata() {
+    no_answer_of(Fake { metadata: 0, ..OK }, "timeout-metadata", &[PLAYER_TABS, METADATA]);
 }
 
 /// REQ-ATV-030 (9), (11), (16): nothing is made up: no request of the stop goes out.

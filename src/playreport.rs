@@ -42,6 +42,10 @@ pub struct Link {
     streams: Vec<Streams>,
     ui_version: Option<String>,
     target: Target,
+    /// The player's position where the main content starts, in seconds. A bookmark is a position in
+    /// the main content: a start adds this to it. None: not known, or the bookmarks of the service
+    /// are positions of the player.
+    pub(crate) content_start_s: Option<f64>,
 }
 
 impl Link {
@@ -49,18 +53,23 @@ impl Link {
     /// `ui_version`: `msl::Site::ui_version`.
     pub fn netflix(msl: Arc<Msl>, ids: EventIds, ui_version: String) -> Link {
         let ui_version = Some(ui_version).filter(|v| !v.is_empty());
-        Link { live: ids.live, streams: ids.streams, ui_version, target: Target::Netflix(msl) }
+        Link { live: ids.live, streams: ids.streams, ui_version, target: Target::Netflix(msl), content_start_s: None }
     }
 
     /// `--fake`: events are only written to the log.
     pub fn fake() -> Link {
         let live = Arc::new(Mutex::new(Some(LiveIds { xid: "fake".into(), events_href: "fake".into() })));
-        Link { live, streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()) }
+        Link { live, streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()), content_start_s: None }
     }
 
     /// No Netflix events: each snapshot goes to `f` (D1-PLAY).
     pub fn observer(f: Observer) -> Link {
-        Link { live: Arc::default(), streams: Vec::new(), ui_version: None, target: Target::Observer(f) }
+        Link { live: Arc::default(), streams: Vec::new(), ui_version: None, target: Target::Observer(f), content_start_s: None }
+    }
+
+    /// The same link with `content_start_s` (Apple TV, DEF-ATV-RESUME-LEAD).
+    pub fn with_content_start(self, content_start_s: Option<f64>) -> Link {
+        Link { content_start_s, ..self }
     }
 }
 
@@ -633,7 +642,7 @@ mod tests {
     #[test]
     fn no_reporter_before_the_license() {
         let live = LiveSlot::default();
-        let link = Link { live: live.clone(), streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()) };
+        let link = Link { live: live.clone(), streams: Vec::new(), ui_version: None, target: Target::Fake(Arc::default()), content_start_s: None };
         let r = PlayReport::new(link, Title::default());
         let t = Instant::now();
         r.tick_at(snap(0.0), t);

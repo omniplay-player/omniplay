@@ -876,6 +876,8 @@ fn observer_of_a_movie() {
     let html = page_with(&json!({"playables": [entry(&files.base, more)]}));
     let s = Fake { page: (200, html), ..Fake::default() }.serve();
     let o = s.service().open(&Client::for_test(&s.base, now), &d.0, &movie_ref(), &mut || bail!("no update")).unwrap();
+    // No part before the movie in the test playlist.
+    assert_eq!(o.content_start_s, Some(0.0));
     (o.observer)(crate::playreport::Snapshot { position_s: Some(0.0), ..Default::default() });
     let until = std::time::Instant::now() + Duration::from_secs(5);
     while s.requests("/player-tabs").is_empty() && std::time::Instant::now() < until {

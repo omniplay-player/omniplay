@@ -138,6 +138,15 @@ impl Timing {
         Some(Timing { content, durations })
     }
 
+    /// Where the main content starts in the player's time, in seconds: a position of "continue
+    /// watching" plus this is one of the player (DEF-ATV-RESUME-LEAD).
+    pub(crate) fn content_start_s(&self) -> f64 {
+        match self.content {
+            Content::Session { starts, .. } => starts,
+            Content::Playlist { lead, .. } => lead as f64 / 1000.0,
+        }
+    }
+
     /// The numbers of a stop at `s`.
     fn position(&self, s: Snapshot) -> Position {
         // Whole seconds, to the nearest one: the web client sent 59000 for 58.6 s (OBS2).

@@ -234,7 +234,7 @@ fn run_appletv(m: appletv_play::Movie, opacity: u8) -> Result<()> {
     let client = Arc::new(appletv_auth::Client::production());
     let since = Instant::now();
     let open = Arc::new(move || -> Result<(nfsource::Source, ui::Config, PlayReport)> {
-        let appletv_play::Opened { source, observer } = appletv_play::open(&client, &m)?;
+        let appletv_play::Opened { source, observer, .. } = appletv_play::open(&client, &m)?;
         let cfg = disney_open::config(&m.id, Vec::new(), audio_names(&source), opacity);
         Ok((source, cfg, PlayReport::new(Link::observer(observer), Title::default())))
     });

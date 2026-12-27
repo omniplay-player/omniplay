@@ -138,7 +138,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-415 | TD-YT-LOAD-TIME | #859 | #862 | log 格式與測試已修、已合併 main（head 836e5f13），待 platform 重審；真實量測合併後由 qa 做 | eb594598-0f60-416c-aef1-fc198acd2e9d |
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
-| 本機 | （swe_run） | swe-p | DOC-FRAMESTEP-WORDING | #1148 | — | py，swe_run.py 第 1 個真的任務（#1138 驗收 4），worktree ../wt/DOC-FRAMESTEP-WORDING-swep，執行目錄 DOC-FRAMESTEP-WORDING-20261227-121620，第 1 次結果 PR #1159（79de8787，$0.01，50 秒），待 review；之後要 1 次 --resume | — |
+| 本機 | （swe_run） | swe-p | DOC-FRAMESTEP-WORDING | #1148 | — | py，swe_run.py 第 1 個真的任務（#1138 驗收 4），worktree ../wt/DOC-FRAMESTEP-WORDING-swep，執行目錄 DOC-FRAMESTEP-WORDING-20261227-121620，第 1 次結果 PR #1159（79de8787，$0.01，50 秒），待 review；FAIL 時才 --resume（architect：PASS 不硬跑，等下 1 個真的 FAIL） | — |
 | 本機 | w1A:p1H4 | swe-558 | TD-SWE-RUN-FOLLOWUP | #1158 | — | py 高風險（流程工具、沙箱、hooks），review tab，基底 origin/main（461b0eb2），開工中 | 6673ec63-d87e-43cc-b3c1-09a6a76eec9d |
 | 本機 | w1A:p1H5 | swe-559 | DEF-ATV-LEAD-SHIFT | #1156 | — | cargo 高風險（HLS 時間），review tab，基底 origin/main（461b0eb2），開工中 | edc1c259-5c93-471c-844f-cb56b8c5dc74 |
 | 本機 | w1A:p1H6 | design-560 | DEF-CSD-BAR-DOUBLE | #1152 | — | design cargo，基底 origin/main（461b0eb2），開工中 | 9bedce88-36c2-4f6c-b986-f592460c3e22 |

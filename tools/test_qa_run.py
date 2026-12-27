@@ -205,6 +205,14 @@ class QaRun(unittest.TestCase):
     def order(self):
         return (self.fake / "order").read_text(encoding="utf-8").splitlines()
 
+    def check_evidence_rules(self, prompt):
+        """The rules come before the example of the report, and the example has the only result line."""
+        rules, example = prompt.split("有做的條件都通過才是 PASS：\n\n# ")
+        self.assertIn("結論只寫有指令輸出或截圖的項目", rules)
+        self.assertIn("同一個操作做了多次時，每次的結果都要寫", rules)
+        self.assertEqual(re.findall(r"^\*\*qa-p：.*$", prompt, re.M), ["**qa-p：** PASS"])
+        self.assertIn("**qa-p：** PASS\n", example)
+
     # ---- results ----
 
     def test_pass(self):
@@ -306,6 +314,7 @@ class QaRun(unittest.TestCase):
         self.assertTrue(a[1].startswith("請執行 issue #77 的合併後實測（TD-X）"))
         self.assertIn(f"omniplay 1.2.3 ({self.base[:8]})", a[1])
         self.assertNotIn("不留言", a[1])
+        self.check_evidence_rules(a[1])
         self.assertIn(f"python3 tools/issue.py comment 77 --role qa --body-file {self.run_dir}/work/report.md", a[1])
         opt = dict(zip(a[2::2], a[3::2]))
         self.assertEqual((opt["--model"], opt["--output-format"], opt["--permission-mode"], opt["--setting-sources"]),
@@ -564,6 +573,7 @@ class QaRun(unittest.TestCase):
                          ["display true", f"display {release}/home/.local/bin/omniplay", "claude", "display --stop"])
         self.assertIn(f"{release}/yt-play.log", self.claude()["argv"][1])
         self.assertIn("未執行（要 root）", self.claude()["argv"][1])
+        self.check_evidence_rules(self.claude()["argv"][1])
         self.assertTrue((self.tree / "docs/qa/v1.2.3.md").exists())
 
     def test_release_that_does_not_play(self):

@@ -74,6 +74,13 @@ python3 -I tools/pr_queue.py release <PR>           # 移除 review:* 標籤
     - 位置：`/tmp/claude-1000/-home-user-Projects-netflix-linux-poc-wt-<TaskID>-swe-N-netflix-linux-poc/`。
     - 刪除：暫存 build 目錄（`target/`、整份原始碼的 build 目錄）與 ELF 執行檔。log 與結果檔保留。
     - 刪除前確認沒有程序在用（`/proc/*/cwd`、`/proc/*/exe`），用 `du -sh` 記錄大小，用絕對路徑執行 `rm`。
+  - 建置輸出與大檔不放 `/tmp`（來源：lead 決定 264）：
+    - 建置輸出是 cargo 的 `target/`、整份原始碼的建置複本與執行檔。大檔是超過 100 MB 的檔案。
+    - 各 session 的 scratchpad 也在 `/tmp`，適用同一條規則。
+    - 改放 `/var/tmp/omniplay-build/<角色>/`（磁碟）。目錄權限設為 700。例如 `CARGO_TARGET_DIR=/var/tmp/omniplay-build/qa/<用途>`。
+    - swe 與 design 照舊用自己 worktree 的 `target/`。
+    - scratchpad 只放小檔：腳本、log、結果檔。
+    - 用完就刪自己的建置目錄。刪除時用完整路徑。只刪自己角色的目錄。
   - 本版還沒切線時，`merge` 只接受 `docs/releases/next.md` 的目標任務。其他任務要等切線，或加 `--force`（lead 決定）。
 
 ## 角色的寫法

@@ -4,42 +4,46 @@
 //!   `avc1` variants with `HDCP-LEVEL=NONE` are kept (REQ-ATV-022).
 //! - Region (REQ-ATV-010, 011): always the region of the account. The region part of the URL of
 //!   the user is not used. No table of countries and `sf` values.
-//! - Steps (`open`): login data, account region, the movie page (its embedded JSON has the common
-//!   parameters of the catalog API, `page_params`), `uts/v3/movies/<id>` (`assets`), the master
-//!   playlist (tokens, no cookie), the media playlists (at most 4 cookies, only to the hosts that
-//!   the master playlist names).
+//! - Steps (`open`): login data, account region, the movie page, the assets of the movie, the
+//!   master playlist (tokens, no cookie), the media playlists (at most 4 cookies, only to the hosts
+//!   that the master playlist names).
+//! - The assets (`Service::find_assets`, APPLETV-OBS7): from the JSON embedded in the movie page
+//!   (`page_assets`), as the web client does when it loads the page. Only when the page has none:
+//!   `uts/v3/movies/<id>` with the common parameters from the page (`page_params`).
+//! - From the browse window (`open_playable`, APPLETV-DETAIL): the assets come with the details of
+//!   the title, so no page and no catalog request here.
 //! - Those 4 cookies come from the login data and from `Set-Cookie` of the movie page and the
 //!   master playlist. They stay in the memory of this process (`PlaylistCookies`).
 //! - The engine reads the media playlists again without cookies, so their texts stay in memory
 //!   for it (`hls::keep_texts`) until the release.
 //! - License (`AppleLicense`): 1 CDM session and 1 `fpsRequest` (`start`) per key. The licenses are
-//!   installed only when every `status` is 0. Any other answer ends playback (decision 54).
+//!   installed only when every `status` is 0, and every key must be usable then. Anything else
+//!   ends playback (decision 54).
 //! - Release (REQ-ATV-025): 1 `fpsRequest` with `stop` for the audio key, as the web client. Then
-//!   all sessions are closed.
+//!   all sessions are closed. The `stop` goes out after any `start` that was sent, whatever its
+//!   result: the service can have given a license that did not arrive.
 //! - No renewal, no subtitles, no viewing progress requests (REQ-ATV-026, 029, 030).
 //!
 //! No token, cookie, challenge, license, PSSH, key URI or URL query goes to the log or an error.
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
-use crate::appletv_auth::{account_region, AuthError, Client, Region};
+use crate::appletv_auth::{account_region, AuthError, Client, Headers, Region};
 use crate::appletv_login::{self, Cookies};
+use crate::appletv_web::{agent, collect_objects, cookie_header, ok_body, page_params, script_json, send, service_host, shown, title_path, without_tokens, HeaderList, Shown, MAX_REDIRECTS, WEB};
 use crate::cdm::{self, Cdm};
 use crate::disney_auth::Secret;
 use crate::hls;
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
-use crate::seek_index::{http_error, read_error, redact_queries};
+use crate::seek_index::redact_queries;
+use crate::web_ua;
 
-const WEB: &str = "https://tv.apple.com";
-/// Common query parameters of the catalog API, from the JSON in the movie page.
-const PARAMS: [&str; 7] = ["caller", "locale", "pfm", "sf", "utscf", "utsk", "v"];
 /// The cookies of the media playlist requests (APPLETV-OBS4 section 1.2).
 const PLAYLIST_COOKIES: [&str; 4] = ["cmrc_shld_mk_ck", "geo", "itspod", "vrep"];
 /// Playable ids of the subscription channel start with this (APPLETV-PROGRESS-OBS section 2.1).
@@ -47,8 +51,6 @@ const CHANNEL: &str = "tvs.sbd.4000";
 const KEY_SYSTEM: &str = "com.widevine.alpha";
 /// System id in a Widevine `pssh` box.
 const WIDEVINE_ID: [u8; 16] = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
-const MAX_BODY: u64 = 10 << 20;
-const MAX_REDIRECTS: usize = 3;
 /// Limit of one license request, also of the one at the end of playback.
 const LICENSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -59,22 +61,7 @@ const NOT_LOGGED_IN: &str = "需要登入。請先執行 omniplay login appletv�
 const NO_ENCRYPTION: &str = "這部片沒有可用的加密資訊，目前不支援，已停止播放。";
 const GENERAL: &str = "無法開始播放。請檢查網路後重新播放。";
 const LICENSE_GENERAL: &str = "無法取得授權，已停止播放。請檢查網路後重新播放。";
-
-/// An error text for the user.
-#[derive(Debug)]
-struct Shown(String);
-
-impl std::fmt::Display for Shown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Shown {}
-
-fn shown(text: impl Into<String>) -> anyhow::Error {
-    Shown(text.into()).into()
-}
+const LICENSE_PARTIAL: &str = "服務只發出了部分的播放授權，已停止播放。";
 
 /// The error for the user: a text made for the user stays, any other error goes to the log and
 /// the user gets `general`.
@@ -95,91 +82,28 @@ pub struct Movie {
     name: String,
     /// `umc.cmc.<id>`.
     pub id: String,
+    /// `ctx_agid` of the URL of the user. Never made up: without it the parameter is not sent.
+    ctx_agid: Option<String>,
 }
 
 /// The movie of a `tv.apple.com` URL: `/<region>/movie/<name>/umc.cmc.<id>`. The region part is not
-/// kept (REQ-ATV-011 (b)). `None`: no title URL. `Some(Err)`: an episode or a show (`MOVIE_ONLY`).
+/// kept (REQ-ATV-011 (b)), and of the query only `ctx_agid`. `None`: no title URL. `Some(Err)`: an episode or a show (`MOVIE_ONLY`).
 pub fn parse_url(url: &Url) -> Option<Result<Movie, &'static str>> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str() != Some("tv.apple.com") {
         return None;
     }
     let (_, kind, name, id) = title_path(url)?;
     match kind {
-        "movie" => Some(Ok(Movie { name: name.to_string(), id: id.to_string() })),
+        "movie" => {
+            let ctx_agid = url.query_pairs().find(|(k, v)| k == "ctx_agid" && !v.is_empty()).map(|(_, v)| v.into_owned());
+            Some(Ok(Movie { name: name.to_string(), id: id.to_string(), ctx_agid }))
+        }
         "episode" | "show" => Some(Err(MOVIE_ONLY)),
         _ => None,
     }
 }
 
-/// (region, kind, name, id) of the path of a title page.
-fn title_path(url: &Url) -> Option<(&str, &str, &str, &str)> {
-    let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
-    let [region, kind, name, id] = parts[..] else { return None };
-    let tail = id.strip_prefix("umc.cmc.")?;
-    let ok = region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()) && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric());
-    ok.then_some((region, kind, name, id))
-}
-
 // ---------------------------------------------------------------- page and catalog
-
-/// The values of `PARAMS` from the JSON in the scripts of `html`. The place of the JSON is not
-/// known, so they are found by name: the object that has all of them, else for each name the
-/// only value it has in the page. An error names what is missing, never a value.
-fn page_params(html: &str) -> Result<Vec<(&'static str, String)>> {
-    let docs = script_json(html);
-    let mut objects = Vec::new();
-    docs.iter().for_each(|d| collect_objects(d, &mut objects));
-    if let Some(o) = objects.iter().find(|o| PARAMS.iter().all(|n| scalar(o.get(*n)).is_some())) {
-        return Ok(PARAMS.iter().filter_map(|n| Some((*n, scalar(o.get(*n))?))).collect());
-    }
-    let mut out = Vec::new();
-    let mut missing = Vec::new();
-    for n in PARAMS {
-        let mut values: Vec<String> = objects.iter().filter_map(|o| scalar(o.get(n))).collect();
-        values.sort();
-        values.dedup();
-        match values.len() {
-            1 => out.push((n, values.remove(0))),
-            _ => missing.push(n),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(shown(format!("服務的網頁沒有需要的參數（{}），已停止播放。", missing.join("、"))));
-    }
-    Ok(out)
-}
-
-/// The first JSON value of each `<script>` of `html` (a JSON script, or `name = {...}`).
-fn script_json(html: &str) -> Vec<Value> {
-    html.split("<script")
-        .skip(1)
-        .filter_map(|s| {
-            let body = s.split_once('>')?.1.split("</script").next()?;
-            let json = &body[body.find(['{', '['])?..];
-            serde_json::Deserializer::from_str(json).into_iter::<Value>().next()?.ok()
-        })
-        .collect()
-}
-
-fn collect_objects<'a>(v: &'a Value, out: &mut Vec<&'a serde_json::Map<String, Value>>) {
-    match v {
-        Value::Object(o) => {
-            out.push(o);
-            o.values().for_each(|v| collect_objects(v, out));
-        }
-        Value::Array(a) => a.iter().for_each(|v| collect_objects(v, out)),
-        _ => {}
-    }
-}
-
-/// A text that is not empty, or a number.
-fn scalar(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
 
 /// The used fields of `playables[].assets`. No `Debug`: the URLs have queries.
 struct Assets {
@@ -192,17 +116,60 @@ struct Assets {
     is_external: Value,
 }
 
-/// The assets of the movie in a `uts/v3/movies/<id>` answer: the playable of the subscription
-/// channel, else the first one with a playlist. `playables` is a list or an object by id.
-fn assets(answer: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
-    let all: Vec<(&str, &Value)> = match answer.pointer("/data/playables") {
+/// The entries of `playables` with a playlist, with their ids. It is a list or an object by id.
+pub(crate) fn playables(v: Option<&Value>) -> Vec<(&str, &Value)> {
+    let all: Vec<(&str, &Value)> = match v {
         Some(Value::Array(a)) => a.iter().map(|p| (p.get("id").and_then(Value::as_str).unwrap_or(""), p)).collect(),
         Some(Value::Object(o)) => o.iter().map(|(k, p)| (k.as_str(), p)).collect(),
         _ => Vec::new(),
     };
-    let playable: Vec<_> = all.into_iter().filter(|(_, p)| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).collect();
-    let (_, p) = playable.iter().find(|(id, _)| id.starts_with(CHANNEL)).or(playable.first()).ok_or_else(|| shown("這部影片沒有可以播放的內容"))?;
-    let a = &p["assets"];
+    all.into_iter().filter(|(_, p)| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).collect()
+}
+
+/// The playable of the subscription channel, else the first one.
+pub(crate) fn choose<'a>(list: &[(&str, &'a Value)]) -> Option<&'a Value> {
+    list.iter().find(|(id, _)| id.starts_with(CHANNEL)).or(list.first()).map(|(_, p)| *p)
+}
+
+/// The assets of the movie in a `uts/v3/movies/<id>` answer.
+fn api_assets(answer: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
+    let list = playables(answer.pointer("/data/playables"));
+    assets(choose(&list).ok_or_else(|| shown("這部影片沒有可以播放的內容"))?, allowed)
+}
+
+/// The assets of the movie `id` in the JSON of its page. The place of the JSON is not known, so
+/// `playables` is found by name. An entry is taken only when it is of this movie: the title that
+/// the entry names, else the title that the object around `playables` names. `None`: no such entry.
+fn page_assets(html: &str, id: &str, allowed: fn(&Url) -> bool) -> Option<Result<Assets>> {
+    let docs = script_json(html, usize::MAX);
+    let mut objects = Vec::new();
+    docs.iter().for_each(|d| collect_objects(d, &mut objects));
+    let (mut found, mut own) = (0, Vec::new());
+    for o in objects {
+        let list = playables(o.get("playables"));
+        found += list.len();
+        let around = names_title(o, id);
+        own.extend(list.into_iter().filter(|(key, p)| {
+            let entry = p.as_object().and_then(|p| names_title(p, id));
+            entry.or((*key == id).then_some(true)).or(around) == Some(true)
+        }));
+    }
+    eprintln!("[appletv] page playables={found} of this movie={}", own.len());
+    choose(&own).map(|p| assets(p, allowed))
+}
+
+/// Whether the titles (`umc.cmc.<id>`) that `o` names, in its own fields or as `content.id`, are
+/// all `id`. `None`: it names no title.
+fn names_title(o: &serde_json::Map<String, Value>, id: &str) -> Option<bool> {
+    let content = o.get("content").and_then(|c| c.get("id"));
+    let mut titles = o.values().chain(content).filter_map(Value::as_str).filter(|s| s.starts_with("umc.cmc.")).peekable();
+    titles.peek()?;
+    Some(titles.all(|t| t == id))
+}
+
+/// The `assets` of a playable.
+fn assets(playable: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
+    let a = &playable["assets"];
     let url = |name: &str| {
         let u = a.get(name).and_then(Value::as_str).and_then(|u| Url::parse(u).ok());
         // The tokens go to these addresses: only the service's own hosts.
@@ -236,62 +203,7 @@ fn with_region(mut url: Url, region: &Region) -> Result<Url> {
     Ok(url)
 }
 
-// ---------------------------------------------------------------- requests
-
-type HeaderList = Vec<(&'static str, String)>;
-
-/// `h` without the 2 tokens: the general headers of the browser.
-fn without_tokens(h: HeaderList) -> HeaderList {
-    h.into_iter().filter(|(k, _)| !matches!(*k, "authorization" | "media-user-token" | "x-apple-music-user-token")).collect()
-}
-
-struct Answer {
-    status: u16,
-    location: Option<String>,
-    set_cookie: Vec<String>,
-    body: Vec<u8>,
-}
-
-/// 1 request. Every HTTP status is an `Answer`. An error has no URL and no header.
-fn send(agent: &ureq::Agent, url: &Url, headers: &HeaderList, body: Option<&[u8]>) -> Result<Answer> {
-    let mut r = agent.request(if body.is_some() { "POST" } else { "GET" }, url.as_str());
-    for (k, v) in headers {
-        r = r.set(k, v);
-    }
-    let sent = match body {
-        Some(b) => r.send_bytes(b),
-        None => r.call(),
-    };
-    let resp = match sent {
-        Ok(x) | Err(ureq::Error::Status(_, x)) => x,
-        Err(e) => return Err(http_error(e)),
-    };
-    let (status, location) = (resp.status(), resp.header("location").map(str::to_string));
-    let set_cookie = resp.all("set-cookie").into_iter().map(str::to_string).collect();
-    let mut b = Vec::new();
-    resp.into_reader().take(MAX_BODY + 1).read_to_end(&mut b).map_err(|e| anyhow!("{}", read_error(&e)))?;
-    if b.len() as u64 > MAX_BODY {
-        bail!("answer larger than {MAX_BODY} bytes");
-    }
-    Ok(Answer { status, location, set_cookie, body: b })
-}
-
-/// The body of an HTTP 200; `what` names the request in the error.
-fn ok_body(a: Answer, what: &str) -> Result<Vec<u8>> {
-    if a.status != 200 {
-        bail!("{what}: HTTP {}", a.status);
-    }
-    Ok(a.body)
-}
-
-/// No redirect is followed: ureq would send the tokens and cookies on to the new host.
-fn agent(timeout: Duration) -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new().timeout(timeout).redirects(0)
-}
-
-fn cookie_header(c: &Cookies, names: &[&str]) -> String {
-    names.iter().filter_map(|n| Some(format!("{n}={}", c.get(n)?))).collect::<Vec<_>>().join("; ")
-}
+// ---------------------------------------------------------------- playlist cookies
 
 /// 1 cookie for the media playlists. No `Debug`: the value is secret.
 struct PlaylistCookie {
@@ -388,15 +300,33 @@ impl ureq::Middleware for PlaylistHeaders {
     }
 }
 
+/// The headers of the movie page: `general` with those of a page load of the web client
+/// (APPLETV-OBS8 section 1). `accept-encoding` is left to the HTTP library. No `if-none-match`:
+/// there is no stored page. No `referer`: the web client has none here.
+/// The identity headers have the values of the other requests (`web_ua`, lead decision 56).
+fn page_headers(general: HeaderList, cookie: (&'static str, String)) -> HeaderList {
+    let mut h: HeaderList = general.into_iter().filter(|(k, _)| !matches!(*k, "accept" | "referer")).collect();
+    let fixed = [
+        ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"),
+        ("accept-language", "en-US,en;q=0.9"),
+        ("priority", "u=0, i"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-site", "none"),
+        ("sec-fetch-user", "?1"),
+        ("upgrade-insecure-requests", "1"),
+    ];
+    h.extend(fixed.map(|(k, v)| (k, v.to_string())));
+    h.push(("sec-ch-ua", web_ua::sec_ch_ua().to_string()));
+    h.push(cookie);
+    h
+}
+
 /// The addresses of the service.
 struct Service {
     web: Url,
     /// Hosts that can get tokens and cookies.
     allowed: fn(&Url) -> bool,
-}
-
-fn service_host(u: &Url) -> bool {
-    u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".apple.com"))
 }
 
 impl Service {
@@ -407,6 +337,9 @@ impl Service {
         for _ in 0..=MAX_REDIRECTS {
             let a = send(agent, &url, headers, None)?;
             cookies.take(&url, &a.set_cookie);
+            if !(300..=399).contains(&a.status) {
+                eprintln!("[appletv] page html status={} bytes={}", a.status, a.body.len());
+            }
             match a.status {
                 200 => return Ok(String::from_utf8_lossy(&a.body).into_owned()),
                 404 => return Err(shown(NOT_IN_REGION)),
@@ -426,49 +359,59 @@ impl Service {
         bail!("movie page: too many redirects")
     }
 
+    /// The assets of `m` and where they are from: `page` (its HTML), else `api`.
+    fn find_assets(&self, agent: &ureq::Agent, m: &Movie, html: &str, api_headers: &HeaderList) -> Result<(Assets, &'static str)> {
+        match page_assets(html, &m.id, self.allowed) {
+            Some(Ok(a)) => return Ok((a, "page")),
+            Some(Err(e)) => eprintln!("[appletv] page: {e:#}"),
+            None => {}
+        }
+        let params = page_params(html)?;
+        eprintln!("[appletv] page parameters: {}", params.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
+        Ok((self.movie(agent, m, &params, api_headers)?, "api"))
+    }
+
     /// `GET uts/v3/movies/<id>`.
     fn movie(&self, agent: &ureq::Agent, m: &Movie, params: &[(&str, String)], headers: &HeaderList) -> Result<Assets> {
         let mut url = self.web.join(&format!("/api/uts/v3/movies/{}", m.id))?;
-        url.query_pairs_mut().extend_pairs(params);
+        url.query_pairs_mut().extend_pairs(params).extend_pairs(m.ctx_agid.iter().map(|v| ("ctx_agid", v)));
         let a = send(agent, &url, headers, None)?;
         if a.status == 404 {
             return Err(shown(NOT_IN_REGION));
         }
         let v: Value = serde_json::from_slice(&ok_body(a, "movie data")?).map_err(|_| anyhow!("movie data: not JSON"))?;
-        assets(&v, self.allowed)
+        api_assets(&v, self.allowed)
     }
 
     /// The engine source of `m`. `dir`: the login data. `refresh`: the background login update.
     fn open(&self, client: &Client, dir: &Path, m: &Movie, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
-        let Some(c) = appletv_login::load(dir) else {
-            eprintln!("{}", appletv_login::NOT_LOGGED_IN);
-            return Err(shown(NOT_LOGGED_IN));
-        };
-        let region = account_region(client, &c.user_token(), refresh)?;
-        eprintln!("[appletv] region={}", region.storefront);
-        // The update writes new login data.
-        let c = appletv_login::load(dir).unwrap_or(c);
-        let headers = client.headers(&c.user_token())?;
-        let general = without_tokens(headers.media());
-
+        let (c, region, headers) = login(client, dir, refresh)?;
         let plain = agent(Duration::from_secs(20)).build();
-        let mut web = general.clone();
-        web.push(("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES)));
+        let cookie = ("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES));
+        let web = page_headers(without_tokens(headers.media()), cookie.clone());
         let mut cookies = PlaylistCookies::from_login(&c);
-        let params = page_params(&self.page(&plain, m, &region, &web, &mut cookies)?)?;
-        eprintln!("[appletv] page parameters: {}", params.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
-        let a = self.movie(&plain, m, &params, &web)?;
+        let html = self.page(&plain, m, &region, &web, &mut cookies)?;
+        // The same site: a cookie and no `origin` (APPLETV-OBS7 section 2.1).
+        let mut api = headers.media();
+        api.push(cookie);
+        let (a, from) = self.find_assets(&plain, m, &html, &api)?;
+        eprintln!("[appletv] assets from={from}");
+        self.source(&m.id, &a, &region, &headers, cookies)
+    }
 
-        let master_url = with_region(a.hls.clone(), &region)?;
-        let answer = send(&plain, &master_url, &headers.media(), None)?;
+    /// The engine source of title `id` with its assets: the master playlist, the tracks and the
+    /// license provider.
+    fn source(&self, id: &str, a: &Assets, region: &Region, headers: &Headers, mut cookies: PlaylistCookies) -> Result<Source> {
+        let master_url = with_region(a.hls.clone(), region)?;
+        let answer = send(&agent(Duration::from_secs(20)).build(), &master_url, &headers.media(), None)?;
         cookies.take(&master_url, &answer.set_cookie);
         eprintln!("[appletv] playlist cookies have={}/{}", cookies.count(), PLAYLIST_COOKIES.len());
         let text = ok_body(answer, "master playlist")?;
         let master = hls::parse_master(&String::from_utf8_lossy(&text), master_url.as_str())?;
-        let (title, kept) = self.tracks(master, general, cookies)?;
-        let license = AppleLicense::new(&a, headers.license(), &title.keys, title.audio_key, kept);
+        let (title, kept) = self.tracks(master, without_tokens(headers.media()), cookies)?;
+        let license = AppleLicense::new(a, headers.license(), &title.keys, title.audio_key, kept);
         Ok(Source {
-            name: m.id.clone(),
+            name: id.to_string(),
             video: Track { url: title.video, sidx: None },
             video_alternates: Vec::new(),
             audio: title.audio,
@@ -501,6 +444,42 @@ impl Service {
         let kept = hls::keep_texts(o.texts.clone());
         Ok((Tracks::new(&o)?, kept))
     }
+}
+
+/// The login data in `dir`, the region of the account and the headers.
+fn login(client: &Client, dir: &Path, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<(Cookies, Region, Headers)> {
+    let Some(c) = appletv_login::load(dir) else {
+        eprintln!("{}", appletv_login::NOT_LOGGED_IN);
+        return Err(shown(NOT_LOGGED_IN));
+    };
+    let region = account_region(client, &c.user_token(), refresh)?;
+    eprintln!("[appletv] region={}", region.storefront);
+    // The update writes new login data.
+    let c = appletv_login::load(dir).unwrap_or(c);
+    let headers = client.headers(&c.user_token())?;
+    Ok((c, region, headers))
+}
+
+/// A movie or an episode of the browse window, with what its details gave.
+pub(crate) struct Playable<'a> {
+    pub(crate) id: &'a str,
+    /// Its entry of `playables` (`choose`).
+    pub(crate) entry: &'a Value,
+    /// The `Set-Cookie` lines of the pages read before, for the media playlists.
+    pub(crate) set_cookie: &'a [(Url, Vec<String>)],
+}
+
+/// Open `p` for playback. `allowed`: the hosts that can get tokens and cookies (`service_host`).
+/// The error text is for the user, or it is an `AuthError`.
+pub(crate) fn open_playable(client: &Client, dir: &Path, p: &Playable, allowed: fn(&Url) -> bool, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
+    let s = Service { web: Url::parse(WEB).expect("web address"), allowed };
+    let mut run = || {
+        let (c, region, headers) = login(client, dir, refresh)?;
+        let mut cookies = PlaylistCookies::from_login(&c);
+        p.set_cookie.iter().for_each(|(url, lines)| cookies.take(url, lines));
+        s.source(p.id, &assets(p.entry, allowed)?, &region, &headers, cookies)
+    };
+    run().map_err(|e| for_user(e, GENERAL))
 }
 
 /// Open `m` for playback. The error text is for the user.
@@ -538,6 +517,24 @@ fn uri_pssh(uri: &str) -> Option<Vec<u8>> {
     let (_, data) = uri.strip_prefix("data:")?.rsplit_once(',')?;
     let b = B64.decode(data.trim()).ok()?;
     (b.get(4..8) == Some(b"pssh") && b.get(12..28) == Some(&WIDEVINE_ID)).then_some(b)
+}
+
+/// The key id in a `pssh` box of `uri_pssh`: field 2 of the Widevine data (16 bytes). `None`: the
+/// data has another form.
+fn pssh_key_id(pssh: &[u8]) -> Option<&[u8]> {
+    let mut d = pssh.get(32..)?;
+    // Field 1 (algorithm) can come first: a varint of 1 byte.
+    if let [0x08, _, rest @ ..] = d {
+        d = rest;
+    }
+    d.strip_prefix(&[0x12, 16])?.get(..16)
+}
+
+/// True when every one of `wanted` is usable. A key without a known id counts only in the number
+/// of usable keys.
+fn all_usable(wanted: &[LicenseKey], keys: &[(Vec<u8>, u32)]) -> bool {
+    let usable: Vec<&[u8]> = keys.iter().filter(|(_, st)| *st == cdm::KEY_USABLE).map(|(id, _)| &id[..]).collect();
+    usable.len() >= wanted.len() && wanted.iter().filter_map(|k| pssh_key_id(&k.pssh)).all(|id| usable.contains(&id))
 }
 
 /// The chosen tracks and the keys they need.
@@ -587,8 +584,8 @@ trait Sessions {
     /// A new session: its id and the license challenge.
     fn open(&mut self, pssh: &[u8]) -> Result<(Self::Id, Vec<u8>)>;
     fn update(&mut self, id: &Self::Id, license: &[u8]) -> Result<()>;
-    /// Error when no key is usable.
-    fn usable(&self, license_bytes: usize) -> Result<()>;
+    /// The key ids and statuses of all sessions.
+    fn keys(&self) -> Vec<(Vec<u8>, u32)>;
     fn close(&mut self, id: &Self::Id) -> Result<()>;
     fn close_all(&mut self) -> Result<usize>;
 }
@@ -604,8 +601,8 @@ impl Sessions for Cdm {
     fn update(&mut self, id: &Self::Id, license: &[u8]) -> Result<()> {
         self.update_session(id, license)
     }
-    fn usable(&self, license_bytes: usize) -> Result<()> {
-        cdm::usable(&self.keys(), license_bytes)
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        Cdm::keys(self)
     }
     fn close(&mut self, id: &Self::Id) -> Result<()> {
         self.close_session_id(id)
@@ -628,8 +625,8 @@ struct AppleLicense {
     audio_key: Option<usize>,
     /// Number of the last `fpsRequest` (`streaming-keys[].id`).
     requests: u64,
-    /// The service gave a license for the audio key, and it is not released yet.
-    audio_granted: bool,
+    /// A `start` was sent, so the service can have given a license.
+    requested: bool,
     /// The end steps ran.
     ended: bool,
     /// The playlist texts for the engine, until the end steps.
@@ -653,7 +650,7 @@ impl AppleLicense {
             keys: keys.to_vec(),
             audio_key,
             requests: 0,
-            audio_granted: false,
+            requested: false,
             ended: false,
             kept: Some(kept),
             #[cfg(test)]
@@ -682,10 +679,14 @@ impl AppleLicense {
             "svcId": self.svc_id,
             "isExternal": self.is_external,
         }]}});
+        let refused = |code: String| match action {
+            "stop" => shown(format!("停止時服務沒有確認釋放播放授權（{code}）")),
+            _ => shown(format!("服務沒有發出播放授權（{code}），已停止播放。")),
+        };
         let a = send(&self.agent, &self.key_server, &self.headers, Some(&serde_json::to_vec(&body)?))?;
         if a.status != 200 {
             self.log(format!("[appletv] fpsRequest {action}: HTTP {}", a.status));
-            return Err(shown(format!("服務沒有發出播放授權（HTTP {}），已停止播放。", a.status)));
+            return Err(refused(format!("HTTP {}", a.status)));
         }
         let v: Value = serde_json::from_slice(&a.body).map_err(|_| anyhow!("fpsRequest {action}: answer is not JSON"))?;
         let answers = v.pointer("/streaming-response/streaming-keys").and_then(Value::as_array).filter(|l| !l.is_empty());
@@ -694,7 +695,7 @@ impl AppleLicense {
             let status = s.get("status").and_then(Value::as_i64).ok_or_else(|| anyhow!("fpsRequest {action}: answer without a status"))?;
             if status != 0 {
                 self.log(format!("[appletv] fpsRequest {action}: status={status}"));
-                return Err(shown(format!("服務沒有發出播放授權（代碼 {status}），已停止播放。")));
+                return Err(refused(format!("代碼 {status}")));
             }
         }
         if action != "start" {
@@ -721,8 +722,11 @@ impl AppleLicense {
         let mut got = Vec::new();
         for k in 0..self.keys.len() {
             let (id, challenge) = c.open(&self.keys[k].pssh)?;
+            // Before the first request, not after its answer: `tools/nflease.py` uses this line too.
+            if !std::mem::replace(&mut self.requested, true) {
+                self.log("[appletv] license requested".into());
+            }
             let license = self.request(k, "start", &challenge)?;
-            self.audio_granted |= self.audio_key == Some(k);
             got.push((id, license));
         }
         for (id, license) in &got {
@@ -730,17 +734,22 @@ impl AppleLicense {
         }
         let bytes = got.iter().map(|(_, l)| l.len()).sum();
         self.log(format!("[appletv] license {bytes} bytes"));
-        c.usable(bytes)
+        let keys = c.keys();
+        cdm::usable(&keys, bytes)?;
+        if !all_usable(&self.keys, &keys) {
+            return Err(shown(LICENSE_PARTIAL));
+        }
+        Ok(())
     }
 
-    /// The end steps, 1 time (REQ-ATV-025): `stop` for the audio key, then all sessions are
-    /// closed. True when the service confirmed the release.
+    /// The end steps, 1 time (REQ-ATV-025): `stop` for the audio key when any `start` was sent,
+    /// then all sessions are closed. True when the service confirmed the release.
     fn end<S: Sessions>(&mut self, c: &mut S) -> bool {
         if std::mem::replace(&mut self.ended, true) {
             return true;
         }
-        let released = match self.audio_key.filter(|_| self.audio_granted) {
-            Some(k) => self.stop(c, k).map_err(|e| eprintln!("[appletv] release: {}", redact_queries(&format!("{e:#}")))).is_ok(),
+        let released = match self.audio_key.filter(|_| self.requested) {
+            Some(k) => self.stop(c, k).map_err(|e| self.log(format!("[appletv] release: {}", redact_queries(&format!("{e:#}"))))).is_ok(),
             None => false,
         };
         if released {

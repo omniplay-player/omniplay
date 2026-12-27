@@ -37,6 +37,9 @@ def setUpModule():
     r = mock.patch.object(patrol.review_run, "RUNS", Path(tmp.name))
     r.start()
     unittest.addModuleCleanup(r.stop)
+    q = mock.patch.object(patrol.qa_run, "RUNS", Path(tmp.name) / "qa-runs")  # never the real slot of tools/qa_run.py
+    q.start()
+    unittest.addModuleCleanup(q.stop)
 
 
 def ag(pane, status="idle", name=None, cwd=MAIN, agent="claude", ws=None):
@@ -822,7 +825,7 @@ class ReviewRuns(unittest.TestCase):
                                                encoding="utf-8")
 
     def found(self):
-        with mock.patch.object(patrol.review_run, "start_ticks", lambda pid: 7):
+        with mock.patch.object(patrol.review_run.cr, "start_ticks", lambda pid: 7):
             return patrol.review_runs(NOW)
 
     def test_slow_and_crashed(self):
@@ -884,6 +887,120 @@ class ReviewRuns(unittest.TestCase):
         text = out.buffer.getvalue().decode("utf-8")
         self.assertIn("CLOSEABLE-TAB swe-5", text)
         self.assertNotIn("nf-review-2", text)
+
+
+class QaRuns(unittest.TestCase):
+    """TD-PATROL-QAP: the slot of tools/qa_run.py. No herdr, pgrep or display runs here."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.sent, self.stopped, self.display_on, self.stop_rc = [], [], False, 0
+        for p in (mock.patch.object(patrol.qa_run, "RUNS", self.d), mock.patch.object(patrol, "STATE_DIR", self.d),
+                  mock.patch.object(patrol.review_run.cr, "start_ticks", lambda pid: 7),
+                  mock.patch.object(patrol.qa_run.subprocess, "run", self.run_cmd)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_cmd(self, cmd, env=None, **kw):
+        """Only qa_run.display() gets here: act() replaces patrol.sh. Without NF_HEADLESS headless.sh stops the shared nftest."""
+        self.stopped.append((Path(cmd[0]).name, *cmd[1:], env.get("NF_HEADLESS")))
+        return subprocess.CompletedProcess(cmd, self.stop_rc)
+
+    def slot(self, started, alive=True):
+        (self.d / "slot-1.lock").write_text(json.dumps({"id": "T-1", "issue": 13, "pid": 5, "ticks": 7 if alive else 8,
+                                                        "started": started}), encoding="utf-8")
+
+    def act(self, now=NOW, status="idle"):
+        def fake(cmd, timeout=60):
+            if cmd[0] == "herdr" and "prompt" in cmd:
+                self.sent.append((cmd[3], cmd[-1]))
+                return ""
+            if cmd[0] == "herdr":
+                return ""
+            if cmd[0] == "pgrep" and self.display_on:
+                return "99\n"
+            raise RuntimeError("down")
+
+        self.err = io.StringIO()
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "REMOTE_LINES", []), \
+                mock.patch.object(patrol, "queue_ready", lambda p: 0), mock.patch.object(patrol, "PY_SLOTS", 0), \
+                mock.patch.object(patrol, "LOCAL_SLOTS", 0), mock.patch.object(patrol, "read_btime", lambda: None), \
+                contextlib.redirect_stderr(self.err), contextlib.redirect_stdout(io.StringIO()):
+            patrol.run_act(ROLES2, [ag("w1A:p9", status)], [], now=now)
+
+    def test_slow_and_crashed(self):
+        self.assertEqual(patrol.qa_runs(NOW), [])  # no lock file
+        self.slot(NOW - 64 * 60)
+        self.assertEqual(patrol.qa_runs(NOW), [])
+        self.slot(NOW - 66 * 60)
+        self.assertEqual(patrol.qa_runs(NOW), [(f"qa-run-T-1-{int(NOW) - 66 * 60}-slow", "T-1 #13 已跑 66 分鐘（pid 5）")])
+        self.slot(NOW - 60, alive=False)
+        self.assertEqual(patrol.qa_runs(NOW), [(f"qa-run-T-1-{int(NOW) - 60}-crashed", "T-1 #13 程序不在了，沒有送出結果")])
+        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        self.assertEqual(patrol.qa_runs(NOW), [])
+
+    def test_pm_is_told_once(self):
+        self.slot(NOW - 60, alive=False)
+        self.act(status="working")
+        self.assertEqual(self.sent, [])  # pm is busy: the next patrol tells it
+        for t in (0, 20 * 60, 30 * 3600):
+            self.act(NOW + t)
+        self.assertEqual([p for p, _ in self.sent], ["w1A:p9"])
+        self.assertIn("T-1 #13", self.sent[0][1])
+        self.assertIn("qa_run.py status", self.sent[0][1])
+        self.slot(NOW + 31 * 3600, alive=False)  # another run
+        self.act(NOW + 32 * 3600)
+        self.assertEqual(len(self.sent), 2)
+        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        self.act(NOW + 33 * 3600)
+        self.assertEqual((len(self.sent), patrol.load_state()["told"]), (2, {}))
+
+    def test_slow_then_crashed_are_two_prompts(self):
+        self.slot(NOW - 64 * 60)
+        self.act()
+        self.assertEqual(self.sent, [])  # a normal run
+        for t in (2, 7):
+            self.act(NOW + t * 60)
+        self.slot(NOW - 64 * 60, alive=False)
+        for t in (8, 30):
+            self.act(NOW + t * 60)
+        self.assertEqual(["已跑" in t for _, t in self.sent], [True, False])
+
+    def test_display_without_a_live_run_is_stopped(self):
+        self.act()
+        self.assertEqual(self.stopped, [])  # no display
+        self.display_on = True
+        self.slot(NOW - 66 * 60)
+        self.act()
+        self.assertEqual(self.stopped, [])  # a live run, also a slow one, keeps it
+        self.slot(NOW - 60, alive=False)
+        with mock.patch.dict(os.environ, {"NF_HEADLESS": "nftest"}):
+            self.act()
+        self.assertEqual(self.stopped, [("headless.sh", "--stop", "nftest-qa")])
+        (self.d / "slot-1.lock").unlink()
+        self.act()
+        self.assertEqual(len(self.stopped), 2)
+        (self.d / "paused-local").touch()
+        self.act()
+        self.assertEqual(len(self.stopped), 2)
+
+    def test_unclear_slot_stops_nothing(self):
+        """qa_run.py may be writing the slot: the next patrol looks again."""
+        self.display_on = True
+        for text in ("", '{"id": "T-1", "iss', '{"id": "T-1"}'):
+            (self.d / "slot-1.lock").write_text(text, encoding="utf-8")
+            self.act()
+        (self.d / "slot-1.lock").unlink()
+        (self.d / "slot-1.lock").mkdir()  # it exists and cannot be read
+        self.act()
+        self.assertEqual((self.stopped, self.sent), ([], []))
+
+    def test_failed_stop_is_an_error(self):
+        self.display_on, self.stop_rc = True, 1
+        self.act()
+        self.assertIn("stop nftest-qa: 1", self.err.getvalue())
 
 
 class CredBrowser(unittest.TestCase):

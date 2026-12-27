@@ -3,8 +3,10 @@
 //! Services (M1): the home page has one section per service. Netflix is always there. Disney+
 //! is there when its login data file exists (only its presence is checked; `disney_auth` reads
 //! the tokens). On Windows the Disney+ section is always there and says it is not supported
-//! (DEF-DSN-WIN-ENTRY). A title plays with the opener of its service (M3, REQ-MSV-020): Netflix
-//! `netflix_opener`, Disney+ `disney_opener`; the log line `play service=<name>` names it.
+//! (DEF-DSN-WIN-ENTRY). Apple TV is there when its login data file exists or `services.json` has a
+//! region for it (REQ-ATV-011 (c)). A title plays with the opener of its service (M3, REQ-MSV-020):
+//! Netflix `netflix_opener`, Disney+ `disney_opener`, Apple TV `appletv_opener`; the log line
+//! `play service=<name>` names it.
 //! `--fake <dir>` reads a fake catalog (tests/fixtures/browse) and sends nothing to any service;
 //! both services are there when `dir` has the Disney+ fake (`disney-home.json`), whatever the
 //! login data. Every fake Netflix title plays the public Sintel test content with its subtitle
@@ -26,6 +28,7 @@
 use super::disney_open;
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
+use omniplay::appletv_catalog::AppleCatalog;
 use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Service, Services, Source};
 use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
@@ -45,7 +48,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const USAGE: &str = "usage: omniplay browse [--fake <dir> [--fake-delay-ms <n>] [--fake-fail [<service>.]<op>:<from_s>:<to_s>]...] [--cache-dir <dir>] [--sub-bg-opacity <0-100>]\n\
-  --fake-fail ops: home row details seasons episodes search continue play all; services: netflix (default) disney";
+  --fake-fail ops: home row details seasons episodes search continue play license all; services: netflix (default) disney";
 
 /// The options of `browse`, as parsed.
 struct Args {
@@ -113,6 +116,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let style = style.clone();
         external = Some(Arc::new(move |req, wake| mfbrowse::start(req, wake, style.clone())));
     }
+    // DEF-NF-MIDPLAY-RELOGIN: a Netflix license that says "log in again".
+    let license_login;
     let base = fake_cache.map_or_else(cat::cache_base, |c| c.join("catalog"));
     match fake {
         Some(dir) => {
@@ -127,6 +132,15 @@ pub fn run(args: &[String]) -> Result<()> {
             posters.allow_files = true;
             posters.allow_http = true;
             let f = Arc::new(f);
+            let fl = f.clone();
+            // No browser and no login data: the background update of the fake always fails.
+            license_login = Some(browse::LicenseLogin {
+                refresh: Arc::new(|| {
+                    eprintln!("[fake] background update failed (fake)");
+                    false
+                }),
+                fail: Some(Arc::new(move || fl.license_gate())),
+            });
             let fc = f.clone();
             let opener: Opener = Arc::new(move |key: &TitleKey| {
                 fc.play_gate()?;
@@ -140,7 +154,7 @@ pub fn run(args: &[String]) -> Result<()> {
             #[cfg(not(windows))]
             if let Some(y) = omniplay::browse_youtube::FakeYt::load(&dir) {
                 eprintln!("[browse] fake catalog service=youtube");
-                youtube = Some(Arc::new(y));
+                youtube = Some(Arc::new(y.with_members_only(omniplay::browse_youtube::saved_members_only())));
                 // Y-WINDOWED-PLAY: every fake video plays Sintel, no YouTube request.
                 youtube_opener = Some(Arc::new(move |key: &TitleKey| fake_open(key, false, opacity)));
             }
@@ -174,6 +188,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
+            let nl = nf.clone();
+            license_login = Some(browse::LicenseLogin { refresh: Arc::new(move || refresh_login(&*nl)), fail: None });
             // Windows: a trailer needs a Widevine CDM challenge: no trailer. The opener above is
             // not called, the external player plays.
             let trailer = (!cfg!(windows)).then(|| netflix_trailer(nf.clone(), opacity));
@@ -181,7 +197,8 @@ pub fn run(args: &[String]) -> Result<()> {
             {
                 let nf = nf.clone();
                 external = Some(omniplay::platform::windows::mfbrowse::netflix(Arc::new(move || {
-                    let (msl, site) = live_msl(&nf)?;
+                    // This window shows the text of the error.
+                    let (msl, site) = live_msl(&nf).map_err(|e| if e.is::<CatalogError>() { anyhow!(netflix::LOGIN_EXPIRED) } else { e })?;
                     let ui_version = msl::read_site(&site).ui_version.clone();
                     Ok((msl, ui_version))
                 }), style));
@@ -207,6 +224,16 @@ pub fn run(args: &[String]) -> Result<()> {
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
                 auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || lazy.reload()), cache_dir: remembered_cache(&base, ServiceId::Disney) });
+            }
+            // Apple TV: its login data, or a region for the catalog without a login. Not on
+            // Windows: no login there.
+            let atv = AppleCatalog::production();
+            if !cfg!(windows) && atv.wanted() {
+                eprintln!("[browse] service=appletv added");
+                let atv = Arc::new(atv);
+                let file = atv.login_file();
+                services.insert(ServiceId::AppleTv, Service { source: atv.clone(), opener: Some(appletv_opener(atv.clone(), opacity)), trailer: None });
+                auth.insert(ServiceId::AppleTv, Auth { file, reload: Arc::new(move || atv.reload()), cache_dir: Arc::new(|| None) });
             }
         }
     }
@@ -239,7 +266,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
     eprintln!("[browse] poster cache {}", posters.cache_dir.display());
-    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube, youtube_opener });
+    let res = browse::run(services, Options { posters, title: "omniplay 瀏覽".into(), auth, external, youtube, youtube_opener, license_login });
     // The last Disney+, Netflix and YouTube reports go out before the program ends (at most 3 s
     // each, TD-NF-FINISH-WAIT).
     disney_play::wait_sent();
@@ -284,12 +311,7 @@ fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
 fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        let ((msl, site), (source, title, ids, intro, recap)) = open_or_refresh(
-            || live_msl(&login),
-            |(msl, _)| netflix::open_title(msl.clone(), id),
-            || login.live().is_ok_and(|l| netflix::background_refresh(&l.cookies)),
-            || login.drop_msl(),
-        )?;
+        let ((msl, site), (source, title, ids, intro, recap)) = open_with(&*login, |(msl, _)| netflix::open_title(msl.clone(), id))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = omniplay::ui::Config { intro, recap, ..ui_config(&title, audio, opacity) };
         let ui_version = msl::read_site(&site).ui_version.clone();
@@ -297,17 +319,45 @@ fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     })
 }
 
-/// Open a title with the session of `session` (DEF-NF-205000). When the service wants a new
-/// login: `refresh` (the background update, once per run); when it worked, `renew` (drop the old
-/// session) and open 1 more time with a new session. Still expired, or no update: `NotLoggedIn`.
+/// The login steps of a playback (tests replace them).
+trait PlayLogin {
+    type Session;
+    /// The session for a playback. Login expired: `CatalogError::NotLoggedIn`.
+    fn session(&self) -> Result<Self::Session>;
+    /// The background update, once per run (`netflix::background_refresh`).
+    fn background_refresh(&self) -> bool;
+    /// The next `session` is a new one.
+    fn drop_msl(&self);
+}
+
+/// The background update; when it worked, the next playback makes a new session.
+fn refresh_login(login: &impl PlayLogin) -> bool {
+    let ok = login.background_refresh();
+    if ok {
+        login.drop_msl();
+    }
+    ok
+}
+
+/// `open_or_refresh` with the steps of `login`.
+fn open_with<L: PlayLogin, T>(login: &L, open: impl Fn(&L::Session) -> std::result::Result<T, netflix::OpenError>) -> Result<(L::Session, T)> {
+    open_or_refresh(|| login.session(), open, || refresh_login(login))
+}
+
+/// Open a title with the session of `session` (DEF-NF-205000). When there is no login, or the
+/// service wants a new one: `refresh` (`refresh_login`, once per run); when it worked, open 1 more
+/// time with a new session. Still expired, or no update: `NotLoggedIn`.
 fn open_or_refresh<S, T>(
     session: impl Fn() -> Result<S>,
     open: impl Fn(&S) -> std::result::Result<T, netflix::OpenError>,
     refresh: impl FnOnce() -> bool,
-    renew: impl FnOnce(),
 ) -> Result<(S, T)> {
     let attempt = || -> Result<std::result::Result<(S, T), netflix::OpenError>> {
-        let s = session()?;
+        let s = match session() {
+            Ok(s) => s,
+            Err(e) if matches!(e.downcast_ref(), Some(CatalogError::NotLoggedIn(_))) => return Ok(Err(netflix::OpenError { detail: e, message: netflix::LOGIN_EXPIRED, expired: true })),
+            Err(e) => return Err(e),
+        };
         Ok(open(&s).map(|t| (s, t)))
     };
     let mut r = attempt()?;
@@ -316,7 +366,6 @@ fn open_or_refresh<S, T>(
     {
         eprintln!("[browse] service=netflix play: login expired, background update");
         if refresh() {
-            renew();
             r = attempt()?;
         }
     }
@@ -327,16 +376,25 @@ fn open_or_refresh<S, T>(
     })
 }
 
-/// The `Msl` of the login (one per login, made at the first playback) and the shared `Site`.
+/// The message when the playback session cannot be made and the login is not the cause.
+const NO_CONNECTION: &str = "無法建立播放連線。請檢查網路後重新播放。";
+
+/// The `Msl` of the login (one per login, made at the first playback) and the shared `Site`. No
+/// login, or it is refused: `NotLoggedIn`, for the background update and the re-login screen. A
+/// network error: its message only.
 fn live_msl(login: &NetflixLogin) -> Result<(Arc<Msl>, Arc<RwLock<Site>>)> {
-    let live = login.live().map_err(|_| anyhow!(netflix::LOGIN_EXPIRED))?;
+    let live = login.live().map_err(|e| if e.expired() { e.into() } else { user_error(e.into(), NO_CONNECTION) })?;
     let (cookies, site) = (&live.cookies, &live.site);
     let mut g = live.msl.lock().unwrap_or_else(|e| e.into_inner());
     let msl = match &*g {
         Some(m) => m.clone(),
         None => {
             eprintln!("site ok; MSL handshake...");
-            let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
+            let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| {
+                let refused = netflix::is_login_refused(&e);
+                let shown = user_error(e, NO_CONNECTION);
+                if refused { CatalogError::NotLoggedIn(ServiceId::Netflix.name()).into() } else { shown }
+            })?);
             eprintln!("handshake ok");
             *g = Some(m.clone());
             m
@@ -402,6 +460,17 @@ fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_ope
             Some(disney_play::PlayError::Auth) => CatalogError::NotLoggedIn(ServiceId::Disney.name()).into(),
             _ => e,
         })
+    })
+}
+
+/// Real account: `AppleCatalog::open_title` of a movie or an episode (REQ-ATV-041). No subtitles
+/// (REQ-ATV-029) and no progress reports: the observer drops each snapshot (REQ-ATV-030).
+fn appletv_opener(catalog: Arc<AppleCatalog>, opacity: u8) -> Opener {
+    Arc::new(move |key: &TitleKey| {
+        let source = catalog.open_title(&key.id)?;
+        let audio = source.audio.iter().map(|a| a.name.clone()).collect();
+        let cfg = disney_open::config(&key.id, Vec::new(), audio, opacity);
+        Ok(Opened { source, cfg, link: playreport::Link::observer(Arc::new(|_| {})), audio_source: None, quality: None, ads: None })
     })
 }
 
@@ -566,7 +635,7 @@ impl Source for DisneyLazy {
 fn parse_expired(s: &str) -> Vec<ServiceId> {
     let mut out = Vec::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        match [ServiceId::Netflix, ServiceId::Disney].into_iter().find(|id| id.name() == part) {
+        match [ServiceId::Netflix, ServiceId::Disney, ServiceId::AppleTv].into_iter().find(|id| id.name() == part) {
             Some(id) if !out.contains(&id) => out.push(id),
             Some(_) => {}
             None => eprintln!("[browse] NFVIEW_FAKE_AUTH_EXPIRED: unknown service id, ignored"),
@@ -756,14 +825,48 @@ struct NetflixLive {
 /// The connect function of `NetflixLogin` (tests replace it).
 type Connect = fn() -> Result<Arc<NetflixLive>>;
 
-/// The Netflix login of the real account (M5). `reload` reads the login data file and `/browse`
-/// again (after `omniplay login netflix` in a terminal); until then every call is "not logged in".
+/// The background update of `NetflixLogin` (tests replace it). None: no login that runs, the
+/// cookies come from the login data file.
+type Refresh = fn(Option<&Cookies>) -> bool;
+
+/// The Netflix login of the real account (M5). The first call after `reload` reads the login data
+/// file and `/browse` again (after `omniplay login netflix` in a terminal); until then every call is "not logged in".
 /// Netflix removed at the start (M6, `services.json`): not started, no request. The first call
-/// after it is added back connects through `reload` (TD-MSV-LAZY).
+/// after it is added back connects (`live`, TD-MSV-LAZY).
 struct NetflixLogin {
     /// None: not started.
     live: Mutex<Option<Res<Arc<NetflixLive>>>>,
     connect: Connect,
+    refresh: Refresh,
+}
+
+impl PlayLogin for NetflixLogin {
+    type Session = (Arc<Msl>, Arc<RwLock<Site>>);
+
+    fn session(&self) -> Result<Self::Session> {
+        live_msl(self)
+    }
+
+    fn background_refresh(&self) -> bool {
+        (self.refresh)(self.live().ok().as_ref().map(|l| &l.cookies))
+    }
+
+    /// The shared cookies are the new ones: only the `Msl` goes (handshake). No login that runs:
+    /// not started, the next use connects 1 time with the new login data file (`live`).
+    fn drop_msl(&self) {
+        let running = {
+            let mut g = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            match &*g {
+                Some(Ok(l)) => l.clone(),
+                _ => {
+                    *g = None;
+                    return;
+                }
+            }
+        };
+        // Without the `live` lock: a handshake may hold this one.
+        *running.msl.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 impl NetflixLogin {
@@ -778,7 +881,7 @@ impl NetflixLogin {
     fn start_with(enabled: bool, connect: Connect) -> Result<NetflixLogin> {
         if !enabled {
             eprintln!("[browse] service=netflix removed: not started");
-            return Ok(NetflixLogin { live: Mutex::new(None), connect });
+            return Ok(NetflixLogin { live: Mutex::new(None), connect, refresh: Self::refresh });
         }
         let live = match connect() {
             Ok(l) => Ok(l),
@@ -788,7 +891,14 @@ impl NetflixLogin {
             }
             Err(e) => return Err(e),
         };
-        Ok(NetflixLogin { live: Mutex::new(Some(live)), connect })
+        Ok(NetflixLogin { live: Mutex::new(Some(live)), connect, refresh: Self::refresh })
+    }
+
+    fn refresh(cookies: Option<&Cookies>) -> bool {
+        match cookies {
+            Some(c) => netflix::background_refresh(c),
+            None => Cookies::load().is_ok_and(|c| netflix::background_refresh(&c)),
+        }
     }
 
     fn connect() -> Result<Arc<NetflixLive>> {
@@ -818,17 +928,17 @@ impl NetflixLogin {
         matches!(e.downcast_ref::<msl::SiteError>(), Some(msl::SiteError::NotLoggedIn(_)))
     }
 
-    /// Re-login: a new login from the login data file. A failure keeps no old login.
+    /// Re-login: no old login stays; the next use connects 1 time with the login data file
+    /// (`live`: a network error is not kept).
     fn reload(&self) {
         // A re-login: the next expiry may be updated in the background again (REQ-MSV-084).
         netflix::reset_refresh();
-        let live = self.reconnect();
-        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = Some(live);
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn reconnect(&self) -> Res<Arc<NetflixLive>> {
         let live = (self.connect)().map_err(|e| {
-            let expired = Self::not_logged_in(&e) || e.downcast_ref::<msl::SiteError>().is_none();
+            let expired = netflix::is_login_refused(&e) || e.downcast_ref::<msl::SiteError>().is_none();
             // Not the message: it may name the file path.
             eprintln!("[browse] service=netflix reload failed not_logged_in={expired}");
             if expired { CatalogError::NotLoggedIn(ServiceId::Netflix.name()) } else { CatalogError::Network }
@@ -839,7 +949,7 @@ impl NetflixLogin {
         live
     }
 
-    /// Not started: the first call (after Netflix is added back) connects through `reload`,
+    /// Not started: the first call (after Netflix is added back, `reload` or `drop_msl`) connects,
     /// under the lock, so one connect only. A network failure stays not started (the next call
     /// connects again); "not logged in" is kept until the re-login (M5).
     fn live(&self) -> Res<Arc<NetflixLive>> {
@@ -853,13 +963,6 @@ impl NetflixLogin {
             *g = Some(l.clone());
         }
         l
-    }
-
-    /// The next playback makes a new `Msl` (handshake) with the shared cookies.
-    fn drop_msl(&self) {
-        if let Ok(l) = self.live() {
-            *l.msl.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
     }
 
     fn catalog(&self) -> Res<Arc<Catalog>> {
@@ -1286,6 +1389,7 @@ mod tests {
         assert_eq!(parse_expired("netflix,disney"), [ServiceId::Netflix, ServiceId::Disney]);
         assert_eq!(parse_expired(" disney , hulu,,disney "), [ServiceId::Disney]);
         assert_eq!(parse_expired("Disney"), Vec::<ServiceId>::new());
+        assert_eq!(parse_expired("appletv"), [ServiceId::AppleTv]);
     }
 
     /// The injection: every call is "not logged in", the inner source is not asked. A reload
@@ -1402,7 +1506,88 @@ mod tests {
         assert_eq!(nf.set_in_list("1", true), Err(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 1);
         nf.reload();
+        assert_eq!(nf.home(5, 5).err(), Some(CatalogError::NotLoggedIn("netflix")));
         assert_eq!(n(), 2);
+    }
+
+    /// A login with test values (no request).
+    fn fake_live() -> Arc<NetflixLive> {
+        let cookies = Cookies::new("test".into(), "test".into(), None);
+        let site = msl::shared(Site {
+            esn: String::new(),
+            build_identifier: String::new(),
+            locale: String::new(),
+            ui_version: String::new(),
+            browser_version: String::new(),
+            os_name: String::new(),
+            os_version: String::new(),
+            client_version: String::new(),
+            auth_url: String::new(),
+            api_url: String::new(),
+            profile_guid: String::new(),
+            ads_plan: false,
+            catalog_diag: String::new(),
+            pinot: None,
+        });
+        let catalog = Arc::new(Catalog::new(cookies.clone(), site.clone()));
+        Arc::new(NetflixLive { cookies, site, catalog, msl: Mutex::new(None) })
+    }
+
+    type Renew = fn(&NetflixLogin);
+
+    /// DEF-NF-STICKY-NETWORK: `drop_msl` and `reload` on a login that is "not logged in".
+    const RENEW: [(&str, Renew); 2] = [("drop_msl", |nf| PlayLogin::drop_msl(nf)), ("reload", |nf| nf.reload())];
+
+    /// A network error after `drop_msl` or `reload` is not kept: the first playback shows it (1
+    /// connect), the next one connects again and has the login. The second playback is checked at
+    /// `live` (the handshake after it is a request).
+    #[test]
+    fn netflix_network_error_after_drop_or_reload_is_not_kept() {
+        static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn connect() -> Result<Arc<NetflixLive>> {
+            match CONNECTS.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(msl::SiteError::Network("test".into()).into()),
+                _ => Ok(fake_live()),
+            }
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = || CONNECTS.load(Ordering::SeqCst);
+        for (name, renew) in RENEW {
+            CONNECTS.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+            nf.connect = connect;
+            nf.refresh = |_| panic!("a network error starts no background update");
+            let nf = Arc::new(nf);
+            renew(&nf);
+            let e: browse::StartError = netflix_opener(nf.clone(), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap().into();
+            assert_eq!((e.expired, e.msg.as_str(), n()), (false, NO_CONNECTION, 1), "{name}");
+            assert!(nf.live().is_ok(), "{name}");
+            assert_eq!(n(), 2, "{name}");
+            // The login is kept.
+            assert!(nf.live().is_ok(), "{name}");
+            assert_eq!(n(), 2, "{name}");
+        }
+    }
+
+    /// "Not logged in" after `drop_msl` or `reload` is kept: no more connects.
+    #[test]
+    fn netflix_not_logged_in_after_drop_or_reload_is_kept() {
+        static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn connect() -> Result<Arc<NetflixLive>> {
+            CONNECTS.fetch_add(1, Ordering::SeqCst);
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        let _g = RELOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, renew) in RENEW {
+            CONNECTS.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(true, connect_no_file).unwrap();
+            nf.connect = connect;
+            renew(&nf);
+            for _ in 0..3 {
+                assert_eq!(nf.live().err(), Some(CatalogError::NotLoggedIn("netflix")), "{name}");
+            }
+            assert_eq!(CONNECTS.load(Ordering::SeqCst), 1, "{name}");
+        }
     }
 
     /// REQ-MSV-084: the Netflix reload (a re-login) clears the once-per-expiry flag of the
@@ -1445,10 +1630,12 @@ mod tests {
             || {
                 netflix::once(tried, || {
                     updates.set(updates.get() + 1);
+                    if update_ok {
+                        *slot.lock().unwrap() = None;
+                    }
                     update_ok
                 })
             },
-            || *slot.lock().unwrap() = None,
         );
         (r, used.into_inner().unwrap(), updates.get())
     }
@@ -1477,6 +1664,106 @@ mod tests {
         // Another error: its message, no update.
         let (r, used, n) = refresh_case(&AtomicBool::new(false), &Mutex::new(None), true, &["other"]);
         assert_eq!((r.unwrap_err().to_string(), used, n), ("other".to_string(), vec![1], 0));
+    }
+
+    /// DEF-NF-MIDPLAY-RELOGIN 4a: the steps `netflix_opener` runs (`open_with`), with a login that
+    /// counts its calls.
+    #[derive(Default)]
+    struct CountLogin {
+        sessions: std::cell::Cell<u32>,
+        refreshes: std::cell::Cell<u32>,
+        drops: std::cell::Cell<u32>,
+        refresh_ok: bool,
+        /// The first `session` says "not logged in" (`live_msl` without a login).
+        no_login: bool,
+    }
+
+    impl PlayLogin for CountLogin {
+        type Session = u32;
+        fn session(&self) -> Result<u32> {
+            self.sessions.set(self.sessions.get() + 1);
+            if self.no_login && self.drops.get() == 0 {
+                return Err(CatalogError::NotLoggedIn("netflix").into());
+            }
+            Ok(self.sessions.get())
+        }
+        fn background_refresh(&self) -> bool {
+            self.refreshes.set(self.refreshes.get() + 1);
+            self.refresh_ok
+        }
+        fn drop_msl(&self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    #[test]
+    fn opener_updates_drops_the_session_and_opens_once_more() {
+        for (no_login, refresh_ok) in [(false, true), (false, false), (true, true), (true, false)] {
+            let l = CountLogin { no_login, refresh_ok, ..Default::default() };
+            let opens = std::cell::Cell::new(0);
+            let r = open_with(&l, |s| {
+                opens.set(opens.get() + 1);
+                if *s == 1 { Err(netflix::OpenError { detail: anyhow!("detail"), message: netflix::LOGIN_EXPIRED, expired: true }) } else { Ok(()) }
+            });
+            let ok = u32::from(refresh_ok);
+            assert_eq!((l.refreshes.get(), l.drops.get(), l.sessions.get()), (1, ok, 1 + ok), "{no_login} {refresh_ok}");
+            assert_eq!(opens.get(), u32::from(!no_login) + ok);
+            match r {
+                Ok((s, ())) => assert!(refresh_ok && s == 2),
+                Err(e) => assert!(!refresh_ok && e.downcast_ref::<CatalogError>() == Some(&CatalogError::NotLoggedIn("netflix"))),
+            }
+        }
+    }
+
+    /// 4a: the real opener without a login: `NotLoggedIn` (the re-login screen), after 1 background
+    /// update; the update worked: 1 new connect, no second update. The connect and the update are
+    /// fake: no login data, no request.
+    #[test]
+    fn netflix_opener_without_a_login_updates_once() {
+        static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn connect_none() -> Result<Arc<NetflixLive>> {
+            CONNECTS.fetch_add(1, Ordering::SeqCst);
+            Err(msl::SiteError::NotLoggedIn("test".into()).into())
+        }
+        fn update(c: Option<&Cookies>, ok: bool) -> bool {
+            assert!(c.is_none());
+            UPDATES.fetch_add(1, Ordering::SeqCst);
+            ok
+        }
+        let cases: [(Refresh, usize); 2] = [(|c| update(c, false), 1), (|c| update(c, true), 2)];
+        for (refresh, connects) in cases {
+            CONNECTS.store(0, Ordering::SeqCst);
+            UPDATES.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(true, connect_none).unwrap();
+            nf.refresh = refresh;
+            let e = netflix_opener(Arc::new(nf), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap();
+            assert_eq!(e.downcast_ref::<CatalogError>(), Some(&CatalogError::NotLoggedIn("netflix")));
+            assert_eq!((UPDATES.load(Ordering::SeqCst), CONNECTS.load(Ordering::SeqCst)), (1, connects));
+        }
+    }
+
+    /// Lead, PR #1068: a network error of the login is not an expired login: no background update,
+    /// no re-login screen (`StartError::expired`). HTTP 401 is one.
+    #[test]
+    fn netflix_opener_network_error_is_not_an_expired_login() {
+        static UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn update(_: Option<&Cookies>) -> bool {
+            UPDATES.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+        fn other(m: &str) -> Result<Arc<NetflixLive>> {
+            Err(msl::SiteError::Other(format!("site request: https://example.invalid/browse: status code {m}")).into())
+        }
+        let cases: [(Connect, bool); 3] = [(|| Err(msl::SiteError::Network("site request timed out".into()).into()), false), (|| other("503"), false), (|| other("401"), true)];
+        for (i, (connect, expired)) in cases.into_iter().enumerate() {
+            UPDATES.store(0, Ordering::SeqCst);
+            let mut nf = NetflixLogin::start_with(false, connect).unwrap();
+            nf.refresh = update;
+            let e: browse::StartError = netflix_opener(Arc::new(nf), 0)(&TitleKey::new(ServiceId::Netflix, "1")).err().unwrap().into();
+            assert_eq!((e.expired, UPDATES.load(Ordering::SeqCst)), (expired, usize::from(expired)), "case {i}");
+            assert!(expired || e.msg == NO_CONNECTION, "{}", e.msg);
+        }
     }
 
     /// A network failure at the first use stays not started: the next call connects again.

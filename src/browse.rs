@@ -81,6 +81,7 @@ use crate::browse_profile::{self as profile, MenuKey, Profiles};
 use crate::browse_services::{self as svcset, Change, ServiceSet, SetKey};
 use crate::browse_accounts as acct;
 use crate::browse_settings as bset;
+use crate::youtube_play::{self, MEMBERS_ONLY_MSG};
 use crate::{nfsource, ui};
 use crate::theme::browse::{
     ACCENT, BG, DIM, FONT_ERROR, FONT_NOTICE, FONT_RELOGIN_BUTTON, FONT_RETRY_BUTTON, FONT_ROW_COUNT, FONT_ROW_PLACEHOLDER, 
@@ -135,7 +136,8 @@ const SEARCH_ROW_H: f32 = TILE_H + 24.0;
 /// Requests of `op` (`home`, `row`, `details`, `seasons`, `episodes`, `search`, `continue`,
 /// `list` or `all`) started between `from` and `to` after the source was created fail with
 /// `CatalogError::Network` (the error `Catalog` returns after its 3 retries). `play` is not in
-/// `all`: a playback started in it says that the login expired (`FakeSource::play_gate`).
+/// `all`: a playback started in it says that the login expired (`FakeSource::play_gate`). So is
+/// `license`: a playback that runs in it loses its login (`FakeSource::license_gate`).
 /// `op` may start with a service id (`disney.search`, `netflix.home`, M2): the window is for the
 /// fake of that service. Without one it is for the Netflix fake (`FakeFail::of`).
 #[derive(Debug, Clone, PartialEq)]
@@ -409,6 +411,7 @@ pub fn fake_page_file(service: ServiceId, kind: NavPage) -> String {
         ServiceId::Netflix => format!("page-{}.json", kind.name()),
         ServiceId::Disney => format!("disney-page-{}.json", kind.name()),
         ServiceId::YouTube => format!("youtube-page-{}.json", kind.name()),
+        ServiceId::AppleTv => format!("appletv-page-{}.json", kind.name()),
     }
 }
 
@@ -1002,6 +1005,17 @@ impl FakeSource {
             return Err(CatalogError::NotLoggedIn(self.service.name()));
         }
         Ok(())
+    }
+
+    /// A window of op `license` is open: the license of the playback that runs says "log in
+    /// again" (DEF-NF-MIDPLAY-RELOGIN, `LicenseLogin::fail`). Not part of `all`.
+    pub fn license_gate(&self) -> bool {
+        let at = self.t0.elapsed();
+        let hit = self.fail.iter().any(|f| f.op == "license" && at >= f.from && at < f.to);
+        if hit {
+            eprintln!("[fake] license login expired (injected) at {:.3}s", at.as_secs_f64());
+        }
+        hit
     }
 
     /// Sections `batch` of genre `id` (0: the first page); `more` points to the next batch.
@@ -2385,6 +2399,9 @@ pub struct Relogin {
     pub from: ReloginFrom,
     /// The title the user picked (None: the "重新登入" button). It plays after the login.
     pub title: Option<TitleRef>,
+    /// What to play of `title`, and from which second: the playback that the expired login
+    /// stopped (DEF-NF-MIDPLAY-RELOGIN). None: as the play button of the details page.
+    pub resume: Option<(TitleKey, u32)>,
     /// A check (reload, then home) is running.
     pub checking: bool,
     /// The line under the command.
@@ -2550,7 +2567,7 @@ pub struct SearchState {
     /// The results are one merged list (UX-MERGED-LIST, REQ-MSV-074): merged mode and 2
     /// services or more. Set by `Model::search_sync`.
     pub merged: bool,
-    /// The filter of the merged list (a copy of `Model::list_filter`).
+    /// The filter of the merged list: `Model::list_filter`, or all when its service is not here.
     pub filter: crate::merge::ListFilter,
     /// The cards of the merged list before the filter, in the order shown: service and title id.
     order: Vec<(ServiceId, String)>,
@@ -2600,6 +2617,11 @@ impl SearchState {
             out.push(Shown { title: None, service: allowed.first().map_or(ServiceId::Netflix, |g| g.service), load, results: cards });
         }
         out
+    }
+
+    /// The items of the filter: all, and the services searched (REQ-MSV-074).
+    pub fn filter_items(&self) -> Vec<crate::merge::ListFilter> {
+        crate::merge::ListFilter::search_items(self.groups.iter().map(|g| g.service))
     }
 
     /// The filter is drawn: merged results.
@@ -2661,6 +2683,8 @@ pub struct Model {
     pub bar_later: Vec<ServiceId>,
     /// Play this title once its details page is ready (after a re-login, REQ-MSV-043).
     pub play_when_ready: Option<TitleKey>,
+    /// `Relogin::resume` of the title of `play_when_ready`. Taken by the start (`App::next_start`).
+    pub play_at: Option<(TitleKey, u32)>,
     /// Services whose profile flow must run again after a re-login (DEF-DSN-NOPLAYBACK): the new
     /// login may be of another profile than the chosen one. Taken by the app (`take_reprofile`).
     reprofile: Vec<ServiceId>,
@@ -2811,6 +2835,7 @@ impl Model {
             relogin: None,
             bar_later: Vec::new(),
             play_when_ready: None,
+            play_at: None,
             reprofile: Vec::new(),
             card_close: false,
             card_open: None,
@@ -3400,11 +3425,17 @@ impl Model {
 
     /// A playback start of `service` said "login expired" (DEF-NF-205000, lead decision 2): its
     /// sections show the bar, and the re-login screen opens at once with `title`, which plays
-    /// after a good re-login (REQ-MSV-043).
-    fn play_login_expired(&mut self, service: ServiceId, title: Option<TitleRef>, now: Instant) {
+    /// after a good re-login (REQ-MSV-043). `resume`: `Relogin::resume`.
+    fn play_login_expired(&mut self, service: ServiceId, title: Option<TitleRef>, resume: Option<(TitleKey, u32)>, now: Instant) {
         self.mark_expired(service, "play", now);
         self.sync_expired();
+        if self.relogin.is_some() {
+            return;
+        }
         self.open_relogin(service, title, now);
+        if let Some(r) = self.relogin.as_mut().filter(|r| r.title.is_some()) {
+            r.resume = resume;
+        }
     }
 
     /// The title `k` as the details page or the home has it.
@@ -3506,7 +3537,7 @@ impl Model {
         }
         let id = title.as_ref().map_or("-".to_string(), |t| t.id.clone());
         self.log(now, format!("relogin open service={} id={id} from={from:?}", service.name()));
-        self.relogin = Some(Relogin { service, from, title, checking: false, status: RELOGIN_WAIT.into() });
+        self.relogin = Some(Relogin { service, from, title, resume: None, checking: false, status: RELOGIN_WAIT.into() });
     }
 
     /// A reply of the details page or of a search said "not logged in" (DEF-RELOGIN-DETAIL,
@@ -3631,8 +3662,8 @@ impl Model {
                     }
                     _ => {}
                 }
-                let picked = closed.and_then(|x| x.title);
-                if let Some(t) = picked {
+                let picked = closed.and_then(|x| x.title.map(|t| (t, x.resume)));
+                if let Some((t, resume)) = picked {
                     // The title as the new home gives it (the cache has no kind), else as picked.
                     let range = self.rows_of(service);
                     let t = self.home.rows[range].iter().flat_map(|r| r.row.items.iter()).find(|x| x.id == t.id).cloned().unwrap_or(t);
@@ -3641,6 +3672,7 @@ impl Model {
                     }
                     self.open_details(service, t, now);
                     self.play_when_ready = self.details.as_ref().map(|d| d.key.clone());
+                    self.play_at = resume;
                 }
             }
             Err(e) => {
@@ -3664,8 +3696,28 @@ impl Model {
         if ready {
             self.play_when_ready = None;
             self.log(now, "relogin play picked title");
-            self.request_play(None, now);
+            match self.play_at.as_ref().map(|(id, _)| id.clone()) {
+                Some(id) => self.request_play_id(id, now),
+                None => self.request_play(None, now),
+            }
         }
+    }
+
+    /// Play `id` of the details page: its movie, or an episode, also one that is not in the
+    /// season the page shows.
+    fn request_play_id(&mut self, id: TitleKey, now: Instant) {
+        let Some(d) = self.details.as_ref() else { return };
+        let title = d.key.clone();
+        let ep = d.episodes.iter().position(|e| key(title.service, &e.id) == id);
+        if id == title || ep.is_some() {
+            return self.request_play(ep, now);
+        }
+        self.play_unattended = 0;
+        if self.play_refused(title.service, now) {
+            return;
+        }
+        self.log(now, format!("play request id={} title={}", id.id, title.id));
+        self.play = Some(PlayReq { id, title, trailer: false });
     }
 
     /// Row `index` of the rows of `service`, and its index in `home.rows`.
@@ -4877,7 +4929,21 @@ impl Model {
     /// the generation of the page over it).
     pub(crate) fn details_resume(&mut self, now: Instant) {
         self.out.retain(|(j, _)| !matches!(j.slot(), Slot::Details | Slot::Episodes));
-        let Some(mut d) = self.details_prev.pop() else { return };
+        let Some(d) = self.details_prev.pop() else { return };
+        let (id, card) = (d.key.id.clone(), d.card_focus);
+        self.details = Some(d);
+        self.log(now, format!("page=details resume id={id}"));
+        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
+        if let Some((c, i)) = card {
+            self.log(now, format!("details focus={} index={i}", c.name()));
+        }
+        self.resend_loading();
+    }
+
+    /// Ask again for each part of the details page that is still loading: its reply was dropped
+    /// by a new generation.
+    fn resend_loading(&mut self) {
+        let Some(d) = self.details.as_mut() else { return };
         let k = d.key.clone();
         let (details, seasons, episodes) = (d.load == Load::Loading, d.seasons_load == Some(Load::Loading), d.ep_load == Some(Load::Loading));
         let season = d.seasons.get(d.season).map(|s| key(d.key.service, &s.id));
@@ -4885,13 +4951,6 @@ impl Model {
             d.episodes.clear();
         }
         let similars = d.similar.resume();
-        let card = d.card_focus;
-        self.details = Some(d);
-        self.log(now, format!("page=details resume id={}", k.id));
-        // The keyboard focus on the card it left from (REQ-UX-085 (3)).
-        if let Some((c, i)) = card {
-            self.log(now, format!("details focus={} index={i}", c.name()));
-        }
         if details {
             self.send(Job::Details(k.clone()), false);
         }
@@ -5032,8 +5091,9 @@ impl Model {
     }
 
     /// The merged list of the search results follows the mode and the services (UX-MERGED-LIST,
-    /// REQ-MSV-074): the cards of both services in one order. A service that comes later fills
-    /// in after the shown cards (`merge::settle`). Runs at every `sync_mix`; cheap.
+    /// REQ-MSV-074): the cards of all services in one order, one of each in turn. A service that
+    /// comes later fills in after the shown cards (`merge::settle`). Runs at every `sync_mix`;
+    /// cheap.
     pub(crate) fn search_sync(&mut self) {
         let merged = self.view_mode == crate::browse_settings::ViewMode::Merged && self.search.groups.len() > 1;
         let s = &mut self.search;
@@ -5046,15 +5106,18 @@ impl Model {
             s.since = None;
             s.last_log = None;
         }
-        s.filter = self.list_filter;
+        let filters = s.filter_items();
+        s.filter = self.list_filter.within(&filters);
+        s.filter_focus = s.filter_focus.map(|f| f.within(&filters));
         if !merged {
             return;
         }
-        let ids = |svc: ServiceId| -> Vec<(ServiceId, String)> { s.groups.iter().find(|g| g.service == svc).map_or_else(Vec::new, |g| g.results.iter().map(|t| (svc, t.id.clone())).collect()) };
-        let (a, b) = (ids(ServiceId::Netflix), ids(ServiceId::Disney));
+        let longest = s.groups.iter().map(|g| g.results.len()).max().unwrap_or(0);
+        let turns = (0..longest).flat_map(|i| s.groups.iter().filter_map(move |g| Some((g.service, g.results.get(i)?.id.clone()))));
+        let cards: Vec<(ServiceId, String)> = turns.collect();
         // The user is on the results, or they showed a moment: the cards stay in place.
         let settled = s.focus.is_some() || s.since.is_some_and(|t| t.elapsed() >= home::MIX_GRACE);
-        let order = crate::merge::settle(&s.order, a, b, settled);
+        let order = crate::merge::settle(&s.order, cards, Vec::new(), settled);
         if order != s.order {
             s.order = order;
         }
@@ -5077,7 +5140,7 @@ impl Model {
         if let Some(f) = self.search.filter_focus {
             match dir {
                 Dir::Left | Dir::Right => {
-                    let n = f.neighbour(dir == Dir::Right);
+                    let n = f.neighbour(&self.search.filter_items(), dir == Dir::Right);
                     self.search.filter_focus = Some(n);
                     self.log(now, format!("focus page=search filter={}", n.name()));
                     return;
@@ -5090,7 +5153,7 @@ impl Model {
                 Dir::Down => self.search.filter_focus = None,
             }
         } else if self.search.focus.is_none() && dir == Dir::Down && self.search.filter_shown() {
-            let f = self.list_filter;
+            let f = self.search.filter;
             self.search.filter_focus = Some(f);
             self.log(now, format!("focus page=search filter={}", f.name()));
             return;
@@ -5119,8 +5182,8 @@ impl Model {
             // Up from the first row of the results: the filter.
             s.focus = None;
             s.top = 0;
-            s.filter_focus = Some(self.list_filter);
-            let f = self.list_filter;
+            let f = s.filter;
+            s.filter_focus = Some(f);
             self.log(now, format!("focus page=search filter={}", f.name()));
             return;
         }
@@ -5191,6 +5254,7 @@ impl Model {
                 self.anim.pop_origin();
                 self.details = None;
                 self.play_when_ready = None;
+                self.play_at = None;
                 // The details page under it (UX-DETAIL-SIMILAR) comes back as it was.
                 if self.stack.last() == Some(&PageKind::Details) {
                     self.details_resume(now);
@@ -5394,30 +5458,34 @@ impl Line {
 
 /// Every line of the home page with its top in page points (0 is the page top). The
 /// billboard (UX-HOME) is above the first line. A section title shows above the first row of
-/// its section; a section without rows has a status line.
+/// its section; a section without rows has a status line. In the merged home the bars of the
+/// expired logins come first, above every row (`Model::top_bars`).
 pub fn home_layout(m: &Model) -> Vec<(Line, f32)> {
     let h = &m.home;
     let merged = m.merged_home();
     let grid = m.lang_grid();
     let mut y = PAGE_PAD + if h.head.shown().is_some() { home::BILLBOARD_H } else { 0.0 };
     let mut all = Vec::new();
-    let mut seq: Vec<Line> = Vec::new();
+    // The merged home: the "登入已失效" bars come before the first row (UX-EXPIRED-ROW-TOP).
+    let mut seq = m.top_bar_lines();
     if m.merged_pages() {
         seq = merged_page_lines(m);
     } else {
+        let top = m.top_bars();
         for (si, sec) in h.sections.iter().enumerate() {
             let range = m.rows_of(sec.service);
+            let at_top = top.contains(&sec.service);
             // The merged home has no service section: a section with rows and a valid login has no
             // title (UX-MERGED-MODE). A section without rows or with an expired login keeps it:
             // its status, error or "重新登入" bar must say which service it is.
             let mixed_out = merged && range.is_empty() && m.mixed_service(sec.service);
             let titled = (!merged || range.is_empty() || sec.expired.is_some()) && !(mixed_out && sec.expired.is_none());
-            if titled {
+            if titled && !at_top {
                 seq.push(Line::Title(si));
             }
             // An expired section has the bar under its title, with or without rows; the bar also
             // says what a status line would (UX-RELOGIN-VISIBLE).
-            if m.bar_on(sec) {
+            if m.bar_on(sec) && !at_top {
                 seq.push(Line::Expired(si));
             }
             // A grid page: the tab bar is under the title, also while the tab has no card.
@@ -5743,11 +5811,13 @@ pub struct StartError {
     pub msg: String,
     /// The login of the service is no longer valid: the re-login screen instead of `msg`.
     pub expired: bool,
+    /// The video is for members of the channel only (REQ-YT-194): a notice instead of the error screen.
+    pub members_only: bool,
 }
 
 impl From<String> for StartError {
     fn from(msg: String) -> Self {
-        StartError { msg, expired: false }
+        StartError { msg, expired: false, members_only: false }
     }
 }
 
@@ -5758,9 +5828,14 @@ impl From<&str> for StartError {
 }
 
 impl From<anyhow::Error> for StartError {
-    /// The error of an `Opener`: `CatalogError::NotLoggedIn` is an expired login.
+    /// The error of an `Opener`: `CatalogError::NotLoggedIn` is an expired login. The type is
+    /// found under an `anyhow` context too.
     fn from(e: anyhow::Error) -> Self {
-        StartError { msg: e.to_string(), expired: matches!(e.downcast_ref::<CatalogError>(), Some(CatalogError::NotLoggedIn(_))) }
+        StartError {
+            msg: e.to_string(),
+            expired: matches!(e.downcast_ref::<CatalogError>(), Some(CatalogError::NotLoggedIn(_))),
+            members_only: matches!(e.downcast_ref::<youtube_play::Error>(), Some(youtube_play::Error::MembersOnly)),
+        }
     }
 }
 
@@ -6043,6 +6118,33 @@ pub fn retry_work<E: Send + 'static, T, X: From<String>>(
     }
 }
 
+/// The background update of a login: true when it worked, and the next start uses the new login.
+pub type RefreshLogin = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The login of the Netflix licenses (DEF-NF-MIDPLAY-RELOGIN).
+#[derive(Clone)]
+pub struct LicenseLogin {
+    /// Runs on the start worker. The caller limits it to once per run.
+    pub refresh: RefreshLogin,
+    /// `browse --fake`: the license of the playback that runs says "log in again" now. Asked
+    /// only while that playback holds a license.
+    pub fail: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// The start after a license said "log in again" (`App::login_play`): `refresh`, then `start`.
+/// No `refresh` (the play was started again before), or it failed: the login is expired.
+fn login_work<T>(refresh: Option<RefreshLogin>, start: impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static) -> impl FnOnce(&AtomicBool) -> StartResult<T, StartError> + Send + 'static {
+    move |cancelled| {
+        if !refresh.is_some_and(|f| f()) {
+            return Err(StartError { msg: crate::netflix::LOGIN_EXPIRED.into(), expired: true, members_only: false });
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        start(cancelled)
+    }
+}
+
 /// A start has finished (review F1): set the stopper first, then check for Ctrl-C. A Ctrl-C
 /// whose handler ran before the stopper was set saw none to stop; this check sees it. One that
 /// runs after `set_stopper` stops the engine through the stopper. Returns true when the
@@ -6182,6 +6284,13 @@ impl nfsource::LicenseProvider for TrackedLicense {
 
     fn release(&mut self) -> bool {
         let ok = self.inner.release();
+        self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
+        ok
+    }
+
+    // Apple TV releases with the CDM (`AppleLicense`); the default would call `release` instead.
+    fn release_with(&mut self, c: &mut crate::cdm::Cdm) -> bool {
+        let ok = self.inner.release_with(c);
         self.log.0.store(if ok { LICENSE_RELEASED } else { LICENSE_RELEASE_FAILED }, Ordering::SeqCst);
         ok
     }
@@ -6458,6 +6567,11 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// `Options::license_login`.
+    license_login: Option<LicenseLogin>,
+    /// The play request started again after a license said "log in again" (`App::login_play`): no
+    /// second time.
+    login_used: bool,
     /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
     yt_start: Option<(TitleKey, u32)>,
     /// While a stage after a mid-roll break starts: where the video goes on, in seconds.
@@ -6891,6 +7005,8 @@ pub struct Options {
     /// service of the home (`Services`), so its opener is here. None: a YouTube play shows
     /// `NOT_WIRED`.
     pub youtube_opener: Option<Opener>,
+    /// Netflix: what to do when the license of a playback says "log in again". None: its message.
+    pub license_login: Option<LicenseLogin>,
 }
 
 /// Open the browse window and run until it closes. The home page has one section per service
@@ -6974,10 +7090,11 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 }
             }
             // Only Disney+: its login data is replaced by `omniplay login disney` while the window
-            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before.
+            // runs (DEF-DSN-NOPLAYBACK). The Netflix profile flow is as before. And Apple TV: its
+            // home without a login goes after a login (REQ-ATV-011 (d)).
             let login_watch = {
                 let ctx = ctx.clone();
-                let files = opts.auth.iter().filter(|(s, _)| **s == ServiceId::Disney).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
+                let files = opts.auth.iter().filter(|(s, _)| matches!(s, ServiceId::Disney | ServiceId::AppleTv)).map(|(s, a)| (*s, a.file.clone())).collect::<Vec<_>>();
                 profile::LoginWatch::start(files, Arc::new(move || ctx.request_repaint()))
             };
             let art = Art { posters: None, poster_cfg: opts.posters, tex: HashMap::new(), frame: 0, loading: 0, shown: 0, was_loading: 0 };
@@ -7021,7 +7138,7 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 settings_ui: None,
                 accounts_ui: None,
                 logout_rx: None,
-                flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, ..Flow::default() },
+                flow: Flow { external: opts.external, yt_opener: opts.youtube_opener, license_login: opts.license_login, ..Flow::default() },
                 hover: None,
                 card_rect: None,
                 card_closing: None,
@@ -7604,6 +7721,7 @@ impl App {
         }
         self.attempt = 1;
         self.reopen = Reopened::default();
+        self.flow.login_used = false;
         self.say(now, format!("play service={} id={}", req.id.service.name(), req.log_id()));
         self.say(now, format!("play prepare id={}", req.log_id()));
         self.next_start(&req, now);
@@ -7763,7 +7881,8 @@ impl App {
     /// `playreport::next_start` with the postplay data of the episode before, as far as it has
     /// come (no wait, REQ-UX-036). One log line. Another play: no next start.
     fn next_start(&mut self, req: &PlayReq, now: Instant) {
-        self.flow.next_start = None;
+        // After a re-login: where the expired login stopped it (DEF-NF-MIDPLAY-RELOGIN).
+        self.flow.next_start = self.model.play_at.take().filter(|(k, _)| *k == req.id);
         self.flow.carry = None;
         let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
@@ -8007,6 +8126,57 @@ impl App {
         }
     }
 
+    /// The license of the Netflix title that plays said "log in again" (`netflix::license_error`).
+    fn license_expired(&self) -> bool {
+        let (Mode::Playing(p), Some(l)) = (&self.mode, &self.flow.license_login) else { return false };
+        if p.req.id.service != ServiceId::Netflix || p.req.trailer {
+            return false;
+        }
+        let view = &p.player.view;
+        view.error().is_some_and(|m| crate::netflix::is_login_expired_message(&m)) || (p.license.0.load(Ordering::SeqCst) == LICENSE_GOT && l.fail.as_ref().is_some_and(|f| f()))
+    }
+
+    /// `license_expired`: the playback stops (its license released once), the login is updated in
+    /// the background, and the title starts again where it stopped with the same audio and
+    /// subtitles, once per play request. No update, or the second time: the re-login screen with
+    /// the title and the position (`play_failed`). The loading screen shows meanwhile; `Esc`
+    /// cancels.
+    fn login_play(&mut self, now: Instant) {
+        let Mode::Playing(p) = std::mem::replace(&mut self.mode, Mode::Browse) else { return };
+        self.loading_show("play", now);
+        let Playing { mut player, engine, req, report, license, audio_langs, .. } = *p;
+        // Before the first frame: the position this start asked for.
+        let start_s = match player.view.position().filter(|s| *s > 0.0) {
+            Some(s) => reopen_start_s(Some(s)),
+            None => self.flow.next_start.as_ref().filter(|(k, _)| *k == req.id).map_or_else(|| self.model.play_title(&req).start_s, |(_, s)| *s),
+        };
+        let carry = player.carry(&audio_langs);
+        // Leaves fullscreen.
+        player.close("login");
+        self.restore = player.take_fs_restore();
+        drop(player);
+        self.starting.store(true, Ordering::SeqCst);
+        interrupt::set_stopper(None);
+        set_style(&self.ctx);
+        let again = !std::mem::replace(&mut self.flow.login_used, true);
+        let refresh = self.flow.license_login.as_ref().filter(|_| again).map(|l| l.refresh.clone());
+        self.say(now, format!("play login expired id={} start_s={start_s} refresh={again}", req.log_id()));
+        // `start_work` and `play_failed` take the position of this request.
+        self.flow.next_start = Some((req.id.clone(), start_s));
+        self.flow.carry = Some((req.id.clone(), carry));
+        let (t0, id) = (self.t0, req.log_id().to_string());
+        let finish = move |(e, r, l): (Engine, PlayReport, LicenseLog)| {
+            finish_engine(e, &r, &l, t0, &id, "login");
+        };
+        let msg = no_service_msg(&req);
+        let start = self.start_work(&req);
+        let work = login_work(refresh, move |c: &AtomicBool| match start {
+            Some(s) => s(c),
+            None => Err(msg.into()),
+        });
+        self.spawn_start(req, now, retry_work((engine, report, license), finish, work));
+    }
+
     fn spawn_start(&mut self, req: PlayReq, now: Instant, work: impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static) {
         let wake_ctx = self.ctx.clone();
         let t0 = self.t0;
@@ -8060,7 +8230,7 @@ impl App {
     }
 
     fn play_failed(&mut self, req: PlayReq, e: impl Into<StartError>, now: Instant) {
-        let StartError { msg, expired } = e.into();
+        let StartError { msg, expired, members_only } = e.into();
         self.loading_hide("error", now);
         self.unattended = 0;
         if req.trailer {
@@ -8070,12 +8240,19 @@ impl App {
         if expired {
             // Before the details of a direct play go. A trailer: only the login, no title to play.
             let title = if req.trailer { None } else { self.model.title_item(&req.title) };
+            let resume = self.flow.next_start.take().filter(|(k, _)| *k == req.id);
             self.transit_back("login expired", now);
             self.model.after_direct(now);
-            return self.model.play_login_expired(req.id.service, title, now);
+            return self.model.play_login_expired(req.id.service, title, resume, now);
         }
         if self.flow.transit.is_some() {
             return self.transit_fail(msg, now);
+        }
+        if members_only {
+            // Known only from the answer to the play: the overlay closes, the page says it (REQ-YT-194 (a)).
+            self.over.via = "error";
+            self.model.notice = Some((MEMBERS_ONLY_MSG.to_string(), now));
+            return;
         }
         let text = format!("無法播放：{msg}");
         if req.id.service == ServiceId::YouTube {
@@ -8573,6 +8750,15 @@ impl App {
         }
         self.model.card_open = self.hover.as_ref().filter(|h| h.open.is_some()).map(|h| key(h.service, &h.item.id));
         let mut again = self.model.take_reprofile();
+        // No profiles, and the home of the new login is there already (`Model::relogin_done`):
+        // loading it again would also drop the replies of the details page read again.
+        again.retain(|s| {
+            let done = *s == ServiceId::AppleTv;
+            if done {
+                self.login_watch.rebase(*s);
+            }
+            !done
+        });
         for s in self.login_watch.poll() {
             // The re-login screen has its own check (`relogin_screen`).
             if self.model.relogin.as_ref().is_some_and(|r| r.service == s) {
@@ -8586,6 +8772,12 @@ impl App {
             self.login_watch.rebase(s);
             if self.profiles.recheck(s) {
                 self.model.profile_wait(s);
+            } else if s == ServiceId::AppleTv {
+                // No profiles: the rows of the login before go now (REQ-ATV-011 (d)).
+                self.model.profile_changed(s, now);
+                if self.model.details.as_ref().is_some_and(|d| d.key.service == s) {
+                    self.model.resend_loading();
+                }
             }
         }
         self.profiles.tick(now);
@@ -8595,6 +8787,8 @@ impl App {
         for s in std::mem::take(&mut self.profiles.ready) {
             self.model.profile_settled(s);
             self.model.load_service(s, now);
+            // Its details came before the flow was over: no later reply starts it.
+            self.model.play_if_waiting(now);
         }
         for s in std::mem::take(&mut self.profiles.changed) {
             self.model.profile_settled(s);
@@ -8654,7 +8848,7 @@ impl App {
     /// Open the settings screen (from the profile menu, UX-MERGED-MODE).
     fn open_settings(&mut self) {
         if self.settings_ui.is_none() {
-            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services());
+            let mut sc = bset::Screen::open(self.model.view_mode, &self.model.home_services(), self.model.nav.yt.as_ref().map(|y| y.members_only()));
             // Windows only (REQ-XPL-037): the 檢查新版 row.
             sc.update_on = self.upd.active().then(|| self.upd.enabled());
             self.settings_ui = Some(sc);
@@ -8671,6 +8865,16 @@ impl App {
                 self.model.set_view_mode(m);
                 eprintln!("{}", bset::log_line(m, "switch"));
                 if let Err(w) = bset::save(&crate::settings::file(), m) {
+                    eprintln!("{w}");
+                }
+            }
+            Some(bset::Action::ChooseMembers(m)) => {
+                self.settings_ui = None;
+                if let Some(y) = self.model.nav.yt.as_mut() {
+                    y.set_members_only(m);
+                }
+                eprintln!("[ui] members-only={} source=switch", m.name());
+                if let Err(w) = bset::save_members(&crate::settings::file(), m) {
                     eprintln!("{w}");
                 }
             }
@@ -8767,7 +8971,7 @@ impl App {
 
     /// Keys of the settings screen.
     fn settings_input(&mut self) {
-        let keys = [(Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
+        let keys = [(Key::ArrowUp, bset::Key::Up), (Key::ArrowDown, bset::Key::Down), (Key::ArrowLeft, bset::Key::Left), (Key::ArrowRight, bset::Key::Right), (Key::Enter, bset::Key::Enter), (Key::Escape, bset::Key::Esc), (Key::U, bset::Key::Update), (Key::A, bset::Key::Accounts)];
         let hit: Vec<bset::Key> = keys.iter().filter(|(k, _)| self.ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k))).map(|(_, s)| *s).collect();
         for k in hit {
             let a = self.settings_ui.as_mut().and_then(|s| s.key(k));
@@ -9767,8 +9971,11 @@ impl App {
         y.reload_nudge();
     }
 
-    /// The log lines of the YouTube pages.
+    /// The log lines of the YouTube pages, and the notice of a members-only card (REQ-YT-193 (b)).
     fn yt_logs(&mut self, now: Instant) {
+        if self.model.nav.yt.as_mut().is_some_and(|y| y.take_blocked()) {
+            self.model.notice = Some((MEMBERS_ONLY_MSG.to_string(), now));
+        }
         let lines: Vec<String> = self.model.nav.yt.as_mut().map(|y| std::mem::take(&mut y.logs)).unwrap_or_default();
         for l in lines {
             self.say(now, l);
@@ -10559,18 +10766,18 @@ impl App {
             // The merged 我的清單 page: the filter of the list in the same strip (UX-MERGED-LIST).
             None if self.model.filter_shown() => {
                 let strip = Rect::from_min_size(area.min, Vec2::new(area.width(), crate::theme::switch::STRIP_H));
-                let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
-                let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
+                let labels: Vec<&str> = crate::merge::ListFilter::MY.iter().map(|f| f.label()).collect();
+                let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::MY.iter().position(|x| *x == f);
                 let focus = match self.model.home.head.focus {
                     Some(Focus::Filter(f)) => at(f),
                     _ => None,
                 };
                 let edge = crate::theme::home::band_style(area.width()).left;
-                let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, area.left() + edge, &labels, at(self.model.list_filter), focus, "list-filter");
-                filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+                let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, area.left() + edge, &labels, at(self.model.my_filter()), focus, "list-filter");
+                filter_hit = hit.map(|i| crate::merge::ListFilter::MY[i]);
                 if self.layout_log {
                     let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
-                    self.layout("filter", format!("[ui] layout filter page=my sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+                    self.layout("filter", format!("[ui] layout filter page=my sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.my_filter()).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
                 }
                 Rect::from_min_max(Pos2::new(area.left(), strip.bottom()), area.max)
             }
@@ -11116,13 +11323,14 @@ impl App {
         let mut filter_hit = None;
         if self.model.search.filter_shown() && !self.model.search.groups.is_empty() {
             let strip = Rect::from_min_size(res.min, Vec2::new(res.width(), crate::theme::switch::STRIP_H));
-            let labels: Vec<&str> = crate::merge::ListFilter::ALL.iter().map(|f| f.label()).collect();
-            let at = |f: crate::merge::ListFilter| crate::merge::ListFilter::ALL.iter().position(|x| *x == f);
-            let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, res.left() + MARGIN, &labels, at(self.model.list_filter), self.model.search.filter_focus.and_then(at), "list-filter");
-            filter_hit = hit.map(|i| crate::merge::ListFilter::ALL[i]);
+            let items = self.model.search.filter_items();
+            let labels: Vec<&str> = items.iter().map(|f| f.label()).collect();
+            let at = |f: crate::merge::ListFilter| items.iter().position(|x| *x == f);
+            let (hit, rects) = crate::browse_switch::draw_pill(ui, strip, res.left() + MARGIN, &labels, at(self.model.search.filter), self.model.search.filter_focus.and_then(at), "list-filter");
+            filter_hit = hit.map(|i| items[i]);
             if self.layout_log {
                 let rs: Vec<String> = rects.iter().map(|r| format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())).collect();
-                self.layout("filter", format!("[ui] layout filter page=search sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.list_filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
+                self.layout("filter", format!("[ui] layout filter page=search sel={} strip={:.0},{:.0},{:.0},{:.0} rects={}", at(self.model.search.filter).unwrap_or(0), strip.left(), strip.top(), strip.width(), strip.height(), rs.join(";")));
             }
             res = Rect::from_min_max(Pos2::new(res.left(), strip.bottom()), res.max);
         }
@@ -11468,6 +11676,10 @@ impl eframe::App for App {
         let pointer = self.overlay_frame(frame, now);
         // The engine finish of a play that ended took a while.
         now = Instant::now();
+        // Before the player draws its error screen.
+        if self.license_expired() {
+            self.login_play(now);
+        }
         if !self.overlay()
             && let Mode::Playing(p) = &mut self.mode
         {
@@ -12516,6 +12728,39 @@ mod tests {
         app.sync_profiles(Instant::now());
         assert_eq!(logged(&app, "login file replaced"), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// DEF-NF-MIDPLAY-RELOGIN: the details of the picked title came before the profile flow was
+    /// over: the title plays when the flow ends, without a key. Both services.
+    #[test]
+    fn picked_title_plays_when_the_profile_flow_ends_last() {
+        for service in [ServiceId::Netflix, ServiceId::Disney] {
+            let src: Arc<dyn Source> = Arc::new(if service == ServiceId::Disney { disney_fake() } else { fake() });
+            let srcs = Sources::from([(service, src.clone())]);
+            let (mut app, item) = expired_app(service, None);
+            // The Disney+ fake has no profiles, the service has: the profiles of the Netflix fake.
+            app.profile_worker = profile::Worker::new(Sources::from([(service, Arc::new(fake()) as Arc<dyn Source>)]), Arc::new(|| {}));
+            let dir = std::env::temp_dir().join(format!("omniplay-relogin-play-{}-{}", service.name(), std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.profiles = Profiles::new(&[service], dir.join("services.json"));
+            sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+            app.profiles.key(profile::MenuKey::Enter);
+            sync_until(&mut app, "chosen", |a| a.profiles.current(service).is_some() && a.profiles.menu.is_none());
+            let t = Instant::now();
+            let k = TitleKey::new(service, &item.id);
+            app.model.play_login_expired(service, Some(item), None, t);
+            app.model.relogin_check("mtime", t);
+            app.model.relogin_done(service, src.home(HOME_ROWS, PER_ROW), t);
+            app.sync_profiles(t);
+            assert!(app.model.profile_wait.contains(&service));
+            settle_all(&mut app.model, &srcs, t);
+            assert!(app.model.play.is_none() && app.model.play_when_ready.is_some(), "{service:?}: waits for the flow");
+            sync_until(&mut app, "flow over", |a| a.model.profile_wait.is_empty());
+            assert_eq!(app.model.play.as_ref().map(|r| r.title.clone()), Some(k), "{service:?}");
+            assert!(app.model.play_when_ready.is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// `Q` on the re-login screen asks the window to close (Netflix and Disney+).
@@ -15558,6 +15803,126 @@ mod tests {
         assert!(!line.contains("license released"), "{line}");
     }
 
+    /// A provider that releases with the CDM only, as Apple TV.
+    struct ReleaseWith(Arc<AtomicU64>, bool);
+    impl nfsource::LicenseProvider for ReleaseWith {
+        fn license(&mut self, _: &mut crate::cdm::Cdm, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn release(&mut self) -> bool {
+            panic!("release without the CDM")
+        }
+        fn release_with(&mut self, _: &mut crate::cdm::Cdm) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            self.1
+        }
+    }
+
+    /// APPLETV-CATALOG 0a: `release_with` reaches the provider 1 time, and its result is recorded.
+    /// A provider with only `release` still gets that one.
+    #[test]
+    fn license_log_passes_release_with_on() {
+        let mut c = crate::cdm::tests::fast();
+        for (ok, end) in [(true, LicenseEnd::Released), (false, LicenseEnd::ReleaseFailed)] {
+            for only_release in [false, true] {
+                let (log, calls) = (LicenseLog::default(), Arc::new(AtomicU64::new(0)));
+                let inner: Box<dyn nfsource::LicenseProvider> = if only_release { Box::new(CountRelease(calls.clone(), ok)) } else { Box::new(ReleaseWith(calls.clone(), ok)) };
+                let mut p = log.track(inner, Instant::now(), "1");
+                log.0.store(LICENSE_GOT, Ordering::SeqCst);
+                assert_eq!(p.release_with(&mut c), ok);
+                assert_eq!((calls.load(Ordering::SeqCst), log.end()), (1, end));
+            }
+        }
+    }
+
+    /// REQ-ATV-011 (d): new Apple TV login data: the rows go at once and the home loads again (the
+    /// service has no profiles, so no profile flow does it).
+    #[test]
+    fn appletv_login_file_reloads_the_home() {
+        let (atv, t) = (ServiceId::AppleTv, Instant::now());
+        let (mut app, _tx) = start_app();
+        app.model = Model::new(&[atv], t);
+        settle_all(&mut app.model, &Sources::from([(atv, Arc::new(disney_fake()) as Arc<dyn Source>)]), t);
+        assert!(!app.model.home.rows.is_empty());
+        let dir = std::env::temp_dir().join(format!("omniplay-atv-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        app.login_watch = profile::LoginWatch::new([(atv, file.clone())]);
+        app.sync_profiles(t);
+        assert!(!app.model.home.rows.is_empty() && app.model.out.is_empty());
+        std::fs::write(&file, "fake").unwrap();
+        app.sync_profiles(t);
+        assert!(app.model.home.rows.is_empty());
+        assert!(matches!(app.model.out[..], [(Job::Home(ServiceId::AppleTv), _)]), "{:?}", app.model.out);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app with Apple TV only: a fake catalog whose details say "not logged in" `expired` times.
+    fn atv_app(expired: u32, t: Instant) -> (App, Sources, mpsc::Sender<()>) {
+        let (mut app, tx) = start_app();
+        let src = OnceExpiring::new(disney_fake(), "appletv", &[("details", expired)]);
+        let srcs = Sources::from([(ServiceId::AppleTv, Arc::new(src) as Arc<dyn Source>)]);
+        app.model = Model::new(&[ServiceId::AppleTv], t);
+        settle_all(&mut app.model, &srcs, t);
+        (app, srcs, tx)
+    }
+
+    fn details_ready(m: &Model) -> bool {
+        let d = m.details.as_ref().unwrap();
+        (&d.load, &d.seasons_load, &d.ep_load) == (&Load::Ready, &Some(Load::Ready), &Some(Load::Ready))
+    }
+
+    /// APPLETV-DETAIL: after a re-login the details page ends loading, and the home loads once:
+    /// for a page that was open, and for a title opened right after the check.
+    #[test]
+    fn appletv_relogin_then_details() {
+        let t = Instant::now();
+        for open_after in [false, true] {
+            let (mut app, srcs, _tx) = atv_app(u32::from(!open_after), t);
+            let (row, col, _) = show_of(&app.model, ServiceId::AppleTv);
+            if open_after {
+                app.model.open_relogin(ServiceId::AppleTv, None, t);
+            } else {
+                app.model.click_home(row, col, t);
+                settle_all(&mut app.model, &srcs, t);
+                assert_eq!(app.model.relogin.as_ref().unwrap().from, ReloginFrom::Details);
+            }
+            app.model.relogin_check("button", t);
+            let (job, pgen) = app.model.out.pop().unwrap();
+            assert_eq!(job, Job::Relogin(ServiceId::AppleTv));
+            let reply = Reply::Home(srcs[&ServiceId::AppleTv].home(HOME_ROWS, PER_ROW));
+            app.model.apply(Done { job, pgen, reply }, t);
+            assert!(app.model.relogin.is_none());
+            if open_after {
+                app.model.click_home(row, col, t);
+            }
+            // The frame after the check, before any reply of the details page.
+            app.sync_profiles(t);
+            assert!(!app.model.out.iter().any(|(j, _)| matches!(j, Job::Home(_))), "the home is there already");
+            settle_all(&mut app.model, &srcs, t);
+            assert!(details_ready(&app.model), "open_after={open_after} {:?}", app.model.logs);
+        }
+    }
+
+    /// APPLETV-DETAIL: the login file is replaced while the details page loads: the dropped
+    /// replies are asked for again.
+    #[test]
+    fn appletv_login_replaced_while_details_load() {
+        let t = Instant::now();
+        let (mut app, srcs, _tx) = atv_app(0, t);
+        let dir = m5_dir("atv-details");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cookies.json");
+        app.login_watch = profile::LoginWatch::new([(ServiceId::AppleTv, file.clone())]);
+        let (row, col, _) = show_of(&app.model, ServiceId::AppleTv);
+        app.model.click_home(row, col, t);
+        std::fs::write(&file, "fake").unwrap();
+        app.sync_profiles(t);
+        settle_all(&mut app.model, &srcs, t);
+        assert!(details_ready(&app.model), "{:?}", app.model.logs);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // ---- M1: home sections ----
 
     fn disney_fake() -> FakeSource {
@@ -16206,7 +16571,7 @@ mod tests {
         use crate::browse_youtube_watch::Watch;
         let (mut app, _tx) = start_app();
         let src: Arc<dyn YtSource> = Arc::new(FakeYt::load(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browse")).expect("fixture"));
-        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None };
+        let card = YtCard { video_id: "vid-001".into(), title: "標題".into(), channel: "頻道".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false };
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         let mut w = Watch::open(src, Arc::new(|| {}), false, card);
         w.poll();
@@ -16999,6 +17364,54 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![TitleKey::new(ServiceId::YouTube, "vid-001")]);
         assert_eq!(app.over.failed.as_deref(), Some("無法播放：test opener"));
         assert!(app.model.notice.is_none());
+    }
+
+    /// REQ-YT-194 (a): the play finds out that the video is for members. The notice, without the
+    /// error screen of the overlay. The type of the error counts: a text before it changes
+    /// nothing, and the same text without the type is an ordinary error.
+    #[test]
+    fn youtube_members_only_at_the_start_is_a_notice() {
+        let play = |opener: Opener| {
+            let mut app = yt_app();
+            app.flow.yt_opener = Some(opener);
+            yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+            app.overlay_sync(Instant::now());
+            assert!(app.over.open);
+            poll_until_ended(&mut app);
+            app
+        };
+        let openers: [Opener; 2] =
+            [Arc::new(|_: &TitleKey| Err(youtube_play::Error::MembersOnly.into())), Arc::new(|_: &TitleKey| Err(anyhow::Error::from(youtube_play::Error::MembersOnly).context("前面的字")))];
+        for opener in openers {
+            let mut app = play(opener);
+            assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
+            assert!(app.over.failed.is_none() && !app.overlay());
+            app.overlay_sync(Instant::now());
+            assert!(!app.over.open);
+        }
+        let app = play(Arc::new(|_: &TitleKey| Err(anyhow!("{MEMBERS_ONLY_MSG}"))));
+        assert!(app.model.notice.is_none() && app.over.failed.is_some());
+    }
+
+    /// REQ-YT-193 (b), REQ-YT-191 (3): the notice of a members-only card, with no play; the
+    /// settings screen opens on the choice in use.
+    #[test]
+    fn youtube_members_only_card_and_setting() {
+        use crate::browse_youtube::Sec;
+        use crate::settings::MembersOnly;
+        let mut app = yt_app();
+        let y = app.model.nav.yt.as_mut().unwrap();
+        y.leave();
+        y.enter();
+        y.poll();
+        y.set_members_only(MembersOnly::Dim);
+        let i = y.cards_of(&Sec::Home).iter().position(|c| c.members_only).expect("a members-only card");
+        y.activate(i);
+        app.yt_poll(Instant::now());
+        assert_eq!(app.model.notice.as_ref().map(|n| n.0.as_str()), Some(MEMBERS_ONLY_MSG));
+        assert!(matches!(app.mode, Mode::Browse) && !app.overlay());
+        app.open_settings();
+        assert_eq!(app.settings_ui.unwrap().members.unwrap().current, MembersOnly::Dim);
     }
 
     /// REQ-PLAY-078: `/` opens the YouTube search from the top bar too, as on the home.
@@ -18431,6 +18844,179 @@ mod tests {
         assert_eq!(app.model.relogin.as_ref().and_then(|r| r.title.as_ref()).map(|x| x.id.clone()), Some(item.id));
     }
 
+    // ---- DEF-NF-MIDPLAY-RELOGIN: a license says "log in again" during a playback ----
+
+    /// Title `id` of `item` plays at second 42 in an app with a ready home. The background update
+    /// gives `works`. The log has a line for each update and each open; the opener says `opener`.
+    fn license_app(id: Option<&str>, works: bool, opener: &'static str) -> (App, TitleRef, PlayReq, Arc<Mutex<Vec<String>>>) {
+        let (mut app, item) = expired_app(ServiceId::Netflix, None);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (l, o) = (log.clone(), log.clone());
+        app.flow.license_login = Some(LicenseLogin {
+            refresh: Arc::new(move || {
+                l.lock().unwrap().push("refresh".into());
+                works
+            }),
+            fail: None,
+        });
+        app.services.get_mut(&ServiceId::Netflix).unwrap().opener = Some(Arc::new(move |k: &TitleKey| {
+            o.lock().unwrap().push(format!("open {}", k.id));
+            Err(if opener == "expired" { CatalogError::NotLoggedIn("netflix").into() } else { anyhow!(opener) })
+        }));
+        let title = TitleKey::new(ServiceId::Netflix, &item.id);
+        let req = PlayReq { id: TitleKey::new(ServiceId::Netflix, id.unwrap_or(&item.id)), title, trailer: false };
+        license_plays(&mut app, &req, Some(crate::netflix::LOGIN_EXPIRED));
+        (app, item, req, log)
+    }
+
+    /// `req` plays at second 42 with the engine error `error`.
+    fn license_plays(app: &mut App, req: &PlayReq, error: Option<&str>) {
+        let media = ui::tests::FakeMedia::default();
+        media.fails.lock().unwrap().fatal = error.map(str::to_string);
+        play_stage(app, no_segments_stage(None, None), Some(media), ad_state(None, None, VecDeque::new()));
+        let p = playing(app);
+        p.req = req.clone();
+        p.ads = None;
+        p.player.view.seek(42.7);
+    }
+
+    /// Test 1, the order: the engine that played is finished (1 release), 1 update, 1 new start.
+    /// Test 2: the update failed, or there is none: nothing starts.
+    #[test]
+    fn license_expired_releases_then_updates_then_starts() {
+        for (update, want) in [(Some(true), &["start 2", "finish 2", "release 2", "refresh", "start 3"][..]), (Some(false), &["start 2", "finish 2", "release 2", "refresh"]), (None, &["start 2", "finish 2", "release 2"])] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let first = fake_start(2, &log).unwrap();
+            let (l, r) = (log.clone(), log.clone());
+            let refresh = update.map(|ok| -> RefreshLogin {
+                Arc::new(move || {
+                    r.lock().unwrap().push("refresh".into());
+                    ok
+                })
+            });
+            let work = retry_work(first, fake_finish, login_work(refresh, move |_| fake_start(3, &l).map_err(StartError::from)));
+            let r = work(&AtomicBool::new(false));
+            assert_eq!(*log.lock().unwrap(), want);
+            assert_eq!(r.err().map(|e| e.expired), (update != Some(true)).then_some(true));
+        }
+        // `Esc` during the update: nothing starts.
+        let c = Arc::new(AtomicBool::new(false));
+        let f = c.clone();
+        let refresh: RefreshLogin = Arc::new(move || {
+            f.store(true, Ordering::SeqCst);
+            true
+        });
+        let r = login_work::<()>(Some(refresh), |_| panic!("no start"))(&c);
+        assert!(!r.unwrap_err().expired);
+    }
+
+    /// Test 1: 1 update, then 1 new start of the same title at the second where it stopped.
+    #[test]
+    fn license_expired_starts_again_where_it_stopped() {
+        let (mut app, _, req, log) = license_app(None, true, "boom");
+        assert!(app.license_expired());
+        app.login_play(Instant::now());
+        assert_eq!(app.flow.next_start, Some((req.id.clone(), 42)));
+        assert!(app.flow.login_used && !app.license_expired());
+        poll_until_ended(&mut app);
+        assert_eq!(*log.lock().unwrap(), ["refresh".to_string(), format!("open {}", req.id.id)]);
+        // The new start failed for another reason: its notice.
+        assert_eq!(app.model.notice.clone().unwrap().0, "無法播放：boom");
+        assert!(app.model.relogin.is_none());
+        // Its login is refused too: the screen, with the position.
+        let (mut app, item, req, log) = license_app(None, true, "expired");
+        app.login_play(Instant::now());
+        poll_until_ended(&mut app);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        let r = app.model.relogin.clone().unwrap();
+        assert_eq!((r.title.map(|t| t.id), r.resume), (Some(item.id), Some((req.id, 42))));
+    }
+
+    /// Tests 2 and 3: the update failed, or the play was started again before: the re-login screen
+    /// with the title and the position, the bar, no new start.
+    #[test]
+    fn license_expired_opens_relogin() {
+        for used in [false, true] {
+            let (mut app, item, req, log) = license_app(None, used, "boom");
+            app.flow.login_used = used;
+            app.login_play(Instant::now());
+            poll_until_ended(&mut app);
+            let want: &[&str] = if used { &[] } else { &["refresh"] };
+            assert_eq!(*log.lock().unwrap(), want, "used={used}");
+            let r = app.model.relogin.clone().expect("the re-login screen");
+            assert_eq!((r.service, r.title.map(|t| t.id), r.resume), (ServiceId::Netflix, Some(item.id), Some((req.id, 42))));
+            assert!(app.model.expired(ServiceId::Netflix).is_some() && app.model.notice.is_none());
+            // A new play of the user may start again once more.
+            app.model.relogin_cancel(Instant::now());
+            app.start_play(req_of(&app), Instant::now());
+            assert!(!app.flow.login_used && app.flow.next_start.is_none());
+            poll_until_ended(&mut app);
+        }
+    }
+
+    /// The first title of the home.
+    fn req_of(app: &App) -> PlayReq {
+        let id = &app.model.home.rows[0].row.items[0].id;
+        play_req(id, id)
+    }
+
+    /// Test 4: another error, no error, a trailer: the playback stays as it was.
+    #[test]
+    fn other_license_errors_stay_on_the_player() {
+        let (mut app, _, req, _) = license_app(None, true, "boom");
+        for e in [None, Some(crate::netflix::E123_MESSAGE), Some("無法取得播放授權"), Some(engine::EXPIRED_MESSAGE)] {
+            license_plays(&mut app, &req, e);
+            assert!(!app.license_expired(), "{e:?}");
+        }
+        license_plays(&mut app, &PlayReq { trailer: true, ..req.clone() }, Some(crate::netflix::LOGIN_EXPIRED));
+        assert!(!app.license_expired());
+        // Test 5: the fail window of the fake, without an engine error.
+        license_plays(&mut app, &req, None);
+        app.flow.license_login.as_mut().unwrap().fail = Some(Arc::new(|| true));
+        assert!(!app.license_expired(), "no license yet");
+        playing(&mut app).license.0.store(LICENSE_GOT, Ordering::SeqCst);
+        assert!(app.license_expired());
+        app.end_play("Esc");
+        assert!(!app.license_expired());
+    }
+
+    /// REQ-MSV-043: a good re-login plays the same episode from the second where it stopped, also
+    /// when the details page does not show its season.
+    #[test]
+    fn relogin_after_license_expired_plays_from_the_position() {
+        for listed in [true, false] {
+            let (mut app, _) = expired_app(ServiceId::Netflix, None);
+            let (nf, t, srcs) = (ServiceId::Netflix, Instant::now(), netflix(Arc::new(fake())));
+            let show = app.model.home.rows.iter().flat_map(|r| r.row.items.iter()).find(|t| t.kind == Kind::Show).unwrap().clone();
+            app.model.open_details(nf, show.clone(), t);
+            settle_all(&mut app.model, &srcs, t);
+            let ep = if listed { app.model.details.as_ref().unwrap().episodes.last().unwrap().id.clone() } else { "999999".into() };
+            app.model.back_now(t);
+            app.model.play_login_expired(nf, Some(show.clone()), Some((TitleKey::new(nf, &ep), 42)), t);
+            app.model.relogin_check("button", t);
+            settle_all(&mut app.model, &srcs, t);
+            assert!(app.model.relogin.is_none());
+            app.model.profile_wait.clear();
+            app.model.play_if_waiting(t);
+            let req = app.model.play.take().expect("a play request");
+            assert_eq!((req.id.id.as_str(), req.title.id.as_str()), (ep.as_str(), show.id.as_str()), "listed={listed}");
+            app.next_start(&req, t);
+            assert_eq!(app.flow.next_start, Some((req.id, 42)));
+            assert_eq!(app.model.play_at, None);
+        }
+    }
+
+    /// `--fake-fail license:..`: only its window, not `all`.
+    #[test]
+    fn fake_license_window() {
+        let mut f = fake();
+        for (w, want) in [("all:0:3600", false), ("license:0:3600", true), ("license:3000:3600", false)] {
+            f.fail = vec![FakeFail::parse(w).unwrap()];
+            assert_eq!(f.license_gate(), want, "{w}");
+            assert_eq!(f.play_gate(), Ok(()));
+        }
+    }
+
     /// The fail window `play` (`--fake-fail play:..`): an expired login; `all` does not cover it.
     #[test]
     fn fake_play_window_is_an_expired_login() {
@@ -19419,6 +20005,89 @@ mod tests {
         for l in ["relogin open service=disney", "relogin check service=disney via=enter", "relogin failed service=disney still_expired=true", "relogin check service=disney via=mtime", "relogin ok service=disney"] {
             assert!(m.logs.iter().any(|x| x.contains(l)), "{l}: {:?}", m.logs);
         }
+    }
+
+    /// The Netflix fake; while `error` is set, `home` gives it.
+    struct Reconnecting {
+        error: Mutex<Option<CatalogError>>,
+        inner: FakeSource,
+    }
+
+    impl Source for Reconnecting {
+        fn home(&self, rows: usize, per_row: usize) -> Res<Home> {
+            match self.error.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None => self.inner.home(rows, per_row),
+            }
+        }
+        fn row_op(&self, old: &Row, from: u32, rows: usize, per_row: usize) -> Res<RowOutcome> {
+            self.inner.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> Res<Details> {
+            self.inner.details(id)
+        }
+        fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
+            self.inner.seasons(show_id)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
+            self.inner.episodes(season_id, from)
+        }
+        fn search(&self, term: &str, from: u32) -> Res<Page<TitleRef>> {
+            self.inner.search(term, from)
+        }
+        fn continue_watching(&self) -> Res<Option<Row>> {
+            self.inner.continue_watching()
+        }
+    }
+
+    /// DEF-NF-STICKY-NETWORK: the home after the reload is a network error: no success, nothing
+    /// plays, and the screen stays with the network error, not "still not logged in". The next
+    /// check works: the re-login ends as usual and the picked title plays.
+    #[test]
+    fn relogin_network_error_keeps_the_screen() {
+        let nf = ServiceId::Netflix;
+        let dir = m5_dir("network");
+        catalog_cache::write_at(&dir, &fake().home(HOME_ROWS, PER_ROW).unwrap(), catalog_cache::unix_now()).unwrap();
+        let src = Arc::new(Reconnecting { error: Mutex::new(Some(CatalogError::NotLoggedIn("netflix"))), inner: fake() });
+        let srcs = Sources::from([(nf, src.clone() as Arc<dyn Source>)]);
+        // The first reload finds no network, the second one connects.
+        let after = Mutex::new(VecDeque::from([Some(CatalogError::Network), None]));
+        let cache = dir.clone();
+        let auth = Auth {
+            file: dir.join("login.json"),
+            reload: Arc::new(move || *src.error.lock().unwrap() = after.lock().unwrap().pop_front().expect("2 reloads")),
+            cache_dir: Arc::new(move || Some(cache.clone())),
+        };
+        let auth = Auths::from([(nf, auth)]);
+        let now = Instant::now();
+        let mut m = Model::new(&[nf], now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert!(m.expired(nf).is_some());
+        let first = m.rows_of(nf).start;
+        let picked = m.home.rows[first].row.items[0].clone();
+        m.click_home(first, 0, now);
+        assert!(m.relogin.is_some());
+
+        m.relogin_check("button", now);
+        assert!(m.relogin.as_ref().unwrap().checking);
+        settle_auth(&mut m, &srcs, &auth, now);
+        let r = m.relogin.clone().expect("the screen stays");
+        assert_eq!((r.checking, r.status), (false, format!("檢查失敗：{}", CatalogError::Network)));
+        assert!(m.logs.iter().any(|l| l.contains("relogin failed service=netflix still_expired=false")), "{:?}", m.logs);
+        assert!(!m.logs.iter().any(|l| l.contains("relogin ok")), "{:?}", m.logs);
+        assert!(m.take_reprofile().is_empty());
+        assert!(m.play.is_none() && m.play_when_ready.is_none());
+        assert_eq!(m.page(), PageKind::Home);
+        assert!(m.expired(nf).is_some());
+
+        m.relogin_check("button", now);
+        settle_auth(&mut m, &srcs, &auth, now);
+        assert_eq!(m.relogin, None);
+        assert_eq!(m.expired(nf), None);
+        assert!(m.logs.iter().any(|l| l.contains("relogin ok service=netflix")), "{:?}", m.logs);
+        assert_eq!(m.take_reprofile(), [nf]);
+        assert_eq!(m.play.take().expect("the picked title plays").title, TitleKey::new(nf, picked.id));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// No cache: Enter on a home without rows, or `L`, opens the screen of the expired service;
@@ -20712,6 +21381,123 @@ mod tests {
         assert_eq!(shown.len(), 2);
         assert!(matches!(shown[0].load, Load::Failed(_)) && shown[0].service == ServiceId::Disney && shown[0].results.is_empty());
         assert!(shown[1].results.iter().all(|(s, _)| *s == ServiceId::Netflix) && !shown[1].results.is_empty());
+    }
+
+    /// APPLETV-SEARCH: the merged results have the cards of Apple TV too, one of each service in
+    /// turn; those that come late follow the shown cards.
+    #[test]
+    fn merged_search_three_services() {
+        let services = [ServiceId::Netflix, ServiceId::Disney, ServiceId::AppleTv];
+        let t = Instant::now();
+        let card = |s: ServiceId, i: u32| TitleRef { id: format!("{}-{i}", s.name()), kind: Kind::Show, title: "x".into(), poster: None, runtime_s: None, bookmark_s: None, logo: None };
+        let start = || {
+            let mut m = Model::new(&services, t);
+            m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+            m.open_search(t);
+            m.search_edit("x".into(), t);
+            m.tick(t + DEBOUNCE);
+            m
+        };
+        let answer = |m: &mut Model, s: ServiceId, n: u32| {
+            m.search_done(s, "x".into(), Ok(Page { items: (0..n).map(|i| card(s, i)).collect(), next: None }), t + DEBOUNCE);
+            m.search_sync();
+        };
+        let ids = |m: &Model| search_cards(m).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        let mut m = start();
+        services.iter().zip([2, 1, 3]).for_each(|(s, n)| answer(&mut m, *s, n));
+        assert_eq!(ids(&m), ["netflix-0", "disney-0", "appletv-0", "netflix-1", "appletv-1", "appletv-2"]);
+        // REQ-MSV-074 (7): the filter by the keys to Apple TV: its cards in its order, no request.
+        assert_eq!(m.search.filter_items(), [ListFilter::All, ListFilter::Netflix, ListFilter::Disney, ListFilter::AppleTv]);
+        m.out.clear();
+        m.search_move(Dir::Down, t);
+        (0..4).for_each(|_| m.search_move(Dir::Right, t));
+        assert_eq!(m.search.filter_focus, Some(ListFilter::AppleTv), "the last item stays");
+        m.enter(t);
+        assert_eq!(ids(&m), ["appletv-0", "appletv-1", "appletv-2"]);
+        assert!(m.logs.iter().any(|l| l == "[ui] merged list page=search filter=appletv items=3"), "{:?}", m.logs);
+        assert!(m.out.is_empty(), "no request");
+        // Apple TV removed: its item goes, the list shows all.
+        m.remove_service(ServiceId::AppleTv, t);
+        m.search_sync();
+        assert_eq!(m.search.filter_items(), [ListFilter::All, ListFilter::Netflix, ListFilter::Disney]);
+        assert_eq!((m.search.filter, ids(&m).len()), (ListFilter::All, 3));
+        let mut m = start();
+        answer(&mut m, ServiceId::Netflix, 2);
+        m.search.focus = Some((0, 0));
+        answer(&mut m, ServiceId::AppleTv, 1);
+        answer(&mut m, ServiceId::Disney, 1);
+        assert_eq!(ids(&m), ["netflix-0", "netflix-1", "appletv-0", "disney-0"]);
+    }
+
+    /// REQ-MSV-074 (8): Netflix and Apple TV only: no Disney+ item, and a Disney+ filter from
+    /// before shows all.
+    #[test]
+    fn merged_search_filter_lists_only_the_services_added() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::AppleTv], t);
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        m.list_filter = ListFilter::Disney;
+        m.open_search(t);
+        m.search_edit("x".into(), t);
+        m.tick(t + DEBOUNCE);
+        assert!(m.search.filter_shown());
+        let labels: Vec<&str> = m.search.filter_items().iter().map(|f| f.label()).collect();
+        assert_eq!(labels, ["全部", "Netflix", "Apple TV"]);
+        assert_eq!(m.search.filter, ListFilter::All);
+        // One service: no filter.
+        let mut one = Model::new(&[ServiceId::AppleTv], t);
+        one.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        one.open_search(t);
+        one.search_edit("x".into(), t);
+        one.tick(t + DEBOUNCE);
+        assert!(!one.search.filter_shown());
+    }
+
+    /// UX-MERGED-FILTER-ATV: the filter is Apple TV (from the search page): 我的清單 is the same
+    /// as with 全部, also when it showed one service before.
+    #[test]
+    fn my_list_with_the_appletv_filter_is_all() {
+        let (mut m, _, t) = my_page();
+        let all = my_cards(&m);
+        m.set_list_filter(ListFilter::Disney, t);
+        assert_ne!(my_cards(&m), all);
+        for v in m.home.mix.since.values_mut() {
+            *v = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        }
+        m.open_search(t);
+        m.set_list_filter(ListFilter::AppleTv, t);
+        m.open_page(NavPage::My, t);
+        m.sync_mix();
+        assert_eq!((m.list_filter, m.my_filter()), (ListFilter::AppleTv, ListFilter::All));
+        assert_eq!(my_cards(&m), all);
+        assert!(m.head_key(Dir::Up, t));
+        assert_eq!(m.home.head.focus, Some(Focus::Filter(ListFilter::All)));
+    }
+
+    /// REQ-MSV-074: 2 services, a card already shown (Netflix's first), then more of both: the
+    /// shown card keeps its place, the new ones follow, one of each service in turn.
+    #[test]
+    fn merged_search_two_services_keep_the_shown_card() {
+        let t = Instant::now();
+        let mut m = Model::new(&[ServiceId::Netflix, ServiceId::Disney], t);
+        m.set_view_mode(crate::browse_settings::ViewMode::Merged);
+        m.open_search(t);
+        m.search_edit("x".into(), t);
+        m.tick(t + DEBOUNCE);
+        let answer = |m: &mut Model, s: ServiceId, ids: &[&str]| {
+            let items = ids.iter().map(|i| TitleRef { id: i.to_string(), kind: Kind::Show, title: "x".into(), poster: None, runtime_s: None, bookmark_s: None, logo: None }).collect();
+            let g = m.search.groups.iter_mut().find(|g| g.service == s).unwrap();
+            (g.results, g.load) = (items, Load::Ready);
+        };
+        let ids = |m: &Model| search_cards(m).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        answer(&mut m, ServiceId::Netflix, &["N0"]);
+        m.search_sync();
+        assert_eq!(ids(&m), ["N0"]);
+        m.search.since = Some(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        answer(&mut m, ServiceId::Netflix, &["N0", "N1"]);
+        answer(&mut m, ServiceId::Disney, &["D0", "D1"]);
+        m.search_sync();
+        assert_eq!(ids(&m), ["N0", "D0", "N1", "D1"]);
     }
 
     /// Keys of the search page: Down from the field to the filter, right, Enter, Down to the

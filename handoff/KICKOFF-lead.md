@@ -4415,3 +4415,38 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
 3. 每次 `claude -p` 不設費用上限（補充 3 照舊）。只加 1 個下限：`claude-api status` 的剩餘金額低於 $2 時，`review_run.py`（與之後的 `qa_run.py`）不起程序，結果是 `ERROR`，platform 改開 review tab。
 4. 用量落後時（剩餘金額除以剩餘天數明顯高於實際每天的用量），lead 把可以交出的非互動工作改用 `claude -p`。第 2 批（py 任務的 swe、triage，決定 257）在 review 觀察期穩定後優先做。
 5. 2 個專案的 coordinator 每週對齊 1 次用量。本期快用完而 2 邊都還要用時，交 lead 與 secondary-quiz 的 coordinator 商量，不問使用者。
+
+### 決定 257 補充 5（2026-12-28，review_run.py 觀察期結束）
+
+依據：`wt/lead-build/platform-review-run-5pr.md`。前 5 個 PR（#1055、#1059、#1064、#1061、#1072）沒有漏抓，沒有 NO_VERDICT，合計 $0.17。
+
+- 觀察期結束。分法維持：
+  - 一般 PR 與流程工具的 PR（決定 259 第 6 項）用 `tools/review_run.py`。流程工具的 PR 照舊附 lead 的審查重點（`--brief`）。
+  - CDM、license、登入、身分、租約與播放守門的 PR（決定 259 第 1～4 項）照舊用 review tab。
+  - 第 5、7、8 項：lead 寫審查重點時指定用哪一種。沒有指定時用 review tab。
+- 不再逐 PR 記費用與漏抓。之後 review_run 漏抓 1 次硬界線，或 1 週內有 2 次以上 NO_VERDICT 時，platform 通知 lead 重新評估。
+- `git blame` 不加進允許清單。
+- #1072 的 nit（`REVIEW_RUN_STATUS_TIMEOUT` 不是數字時是 ERROR）不處理：只有測試用這個變數，結果也是不起審查。
+
+### 決定 264（2026-12-28，建置輸出不放 /tmp）
+
+依據：使用者要求（維運分頁轉交）。本機 swap 用到 34G，kswapd 約佔 1 核。`/tmp` 是 32G 的 tmpfs，佔記憶體，當時用了 20G。qa 的 scratchpad 佔 9.1G，platform-merge 的佔 2.9G。
+
+- 建置輸出（cargo 的 `target/`、整份原始碼的建置複本、執行檔）與大檔（超過 100 MB）不放 `/tmp`，包括各 session 的 scratchpad。
+- 改放 `/var/tmp/omniplay-build/<角色>/`（磁碟）。目錄權限 700。例如 `CARGO_TARGET_DIR=/var/tmp/omniplay-build/qa/<用途>`。swe 與 design 照舊用自己 worktree 的 `target/`。
+- scratchpad 只放小檔：腳本、log、結果檔。
+- 用完就刪自己的建置目錄。刪除用完整路徑，只刪自己角色的目錄。
+- 舊規則「合併後刪 swe 的 scratchpad 建置輸出」（docs/workflow/issues.md）照舊。
+- AGENTS.md 由 coordinator 加 1 行。docs/workflow/issues.md 的對應段落由 pm 開 py 任務改。
+
+### 決定 257 補充 6（2026-12-28，review 不寫、不執行程式）
+
+依據：PR #1079 的 review tab 自己寫了 1 個小程式，在 repo 外跑了 5000 次以上（`wt/lead-build/platform-1079-obs.md`）。結果有用，但不是只讀審查。
+
+- review（`review_run.py` 與 review tab）只讀 diff、程式碼、issue 與 CI。不寫程式，不執行程式，也不在本機跑測試（決定 191）。
+- 懷疑有競爭或不穩定時，寫成判定的備註：寫出懷疑的程式行、會失敗的順序、建議的測試。由作者或後續任務補測試。
+- 理由：
+  1. review tab 有 Bash。它執行的程式不在 hook 的名單裡，可能讀到登入狀態或 API key。
+  2. 本機執行會佔建置名額與記憶體。
+- platform 的 review tab brief 加 1 句：「不寫、不執行任何程式，只讀 diff、程式碼、issue 與 CI。」
+- 這次 #1079 的結果照常採用，不重審。

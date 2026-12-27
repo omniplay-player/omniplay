@@ -84,7 +84,8 @@ use crate::nfsource::{self, LicenseProvider, Source, Track};
 use crate::testcontent;
 use crate::{cdm, mp4};
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{HashMap, VecDeque};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -183,8 +184,9 @@ const STREAM: [&str; 2] = ["video", "audio"];
 enum Msg {
     /// moov box of the stream; `usize` = audio track index (video: `V_MAIN`, `V_LOW`);
     /// `u32` = 1-based number of the next fragment (for the log). Also sent in the middle of
-    /// a generation when an HLS segment has another init segment (DEF-DSN-MULTIMAP).
-    Init(u64, Vec<u8>, usize, u32),
+    /// a generation when an HLS segment has another init segment (DEF-DSN-MULTIMAP) or
+    /// another playlist key. The last field is that key: `HlsSegs::playlist_kid` of the segment.
+    Init(u64, Vec<u8>, usize, u32, Option<[u8; 16]>),
     Frag(u64, Frag),
     /// The last fragment of the stream was sent.
     End(u64),
@@ -387,6 +389,25 @@ struct Shared {
     /// The clock in µs (`View::last_clock`), for the provider's next server request
     /// (`SegmentProvider::position`). UNSET until the clock has a value.
     play_us: Arc<AtomicI64>,
+    /// What the key id log has printed (DEF-ATV-KEY-DIAG).
+    key_log: Mutex<KeyLog>,
+    /// The `pssh` of `Source::pssh` for the same log: a file that is not an HLS playlist.
+    src_pssh: mp4::PsshInfo,
+}
+
+/// State of the key id log lines (`Shared::log_init`, `Shared::log_license`).
+#[derive(Default)]
+struct KeyLog {
+    /// SHA-256 of each moov that has its line.
+    inits: HashSet<[u8; 32]>,
+    /// The license line was printed.
+    license: bool,
+    /// Per stream: the line of the first encrypted moof was printed (DEF-ATV-KEY-DIAG2).
+    moofs: [bool; 2],
+    /// Per stream: the line of the first use of a playlist key was printed (DEF-ATV-PLAYLIST-KID).
+    playlist_key: [bool; 2],
+    /// `pssh` of the HLS media playlist of (stream, track).
+    playlists: HashMap<(usize, usize), mp4::PsshInfo>,
 }
 
 /// `Shared::buffered` value: generation `g` in the high 24 bits, `end_us` (0 or more, at
@@ -541,6 +562,53 @@ impl Shared {
             fetched: [AtomicBool::new(false), AtomicBool::new(false)],
             service: None,
             play_us: Arc::new(AtomicI64::new(UNSET)),
+            key_log: Mutex::new(KeyLog::default()),
+            src_pssh: mp4::PsshInfo::default(),
+        }
+    }
+    /// True the first time `moov` is seen in this playback: seeks send the same one again.
+    fn new_init(&self, moov: &[u8]) -> bool {
+        self.key_log.lock().unwrap().inits.insert(Sha256::digest(moov).into())
+    }
+    /// Keep the `pssh` of the playlist of `track` in stream `idx` for its init lines.
+    fn note_playlist(&self, idx: usize, track: usize, ix: &Indexed) {
+        if let Some(h) = &ix.2 {
+            self.key_log.lock().unwrap().playlists.insert((idx, track), h.pssh.clone());
+        }
+    }
+    /// The `pssh` that the init line of `track` in stream `idx` shows: its own playlist's, or
+    /// `Source::pssh` for a file.
+    fn src_pssh(&self, idx: usize, track: usize) -> mp4::PsshInfo {
+        self.key_log.lock().unwrap().playlists.get(&(idx, track)).unwrap_or(&self.src_pssh).clone()
+    }
+    /// Print the `seig` line of `frag` when it is the first one of stream `idx` with an
+    /// encrypted init segment (`moov`). Called by the download thread: the CDM thread stops at
+    /// an init segment without a licensed key and never takes the moof after it.
+    fn log_moof(&self, idx: usize, moov: &[u8], frag: &Frag) {
+        if self.key_log.lock().unwrap().moofs[idx] || mp4::init_kid(moov).is_none() {
+            return;
+        }
+        if let Some(m) = frag.moof() {
+            self.key_log.lock().unwrap().moofs[idx] = true;
+            eprintln!("{}", moof_line(idx, &mp4::moov_seig(moov), &mp4::moof_seig(&m)));
+        }
+    }
+    /// Print the keys of the license, once per playback (before the first stop for a key that
+    /// is not usable in it).
+    fn log_license(&self, keys: &[(Vec<u8>, u32)]) {
+        if !std::mem::replace(&mut self.key_log.lock().unwrap().license, true) {
+            eprintln!("{}", license_line(keys));
+        }
+    }
+    /// Decide the key id of a new init segment of stream `idx` (`playlist_key`) and put it in
+    /// `crypto`, in place of the `tenc` one: the license check and the CDM samples all read it
+    /// there. Prints one line the first time per stream.
+    fn pick_key(&self, idx: usize, keys: &[(Vec<u8>, u32)], crypto: Option<&mut mp4::TrackCrypto>, playlist: Option<[u8; 16]>) {
+        let Some(cr) = crypto else { return };
+        let Some(kid) = playlist_key(keys, &cr.kid, playlist) else { return };
+        let tenc = std::mem::replace(&mut cr.kid, kid);
+        if !std::mem::replace(&mut self.key_log.lock().unwrap().playlist_key[idx], true) {
+            eprintln!("{}", playlist_key_line(idx, &tenc, &kid));
         }
     }
     /// The license or the stream URLs expired (DEF-PAUSE-EXPIRE 3.1): record the first
@@ -647,6 +715,10 @@ struct HlsSegs {
     segs: Vec<hls::Segment>,
     /// The init segments: `Segment::map` is the index (DEF-DSN-MULTIMAP).
     maps: Vec<HlsMap>,
+    /// The Widevine `pssh` boxes of the playlist's keys, for the log only.
+    pssh: mp4::PsshInfo,
+    /// The key id of each key set (`Segment::keys` is the index), see `key_set_kid`.
+    key_kids: Vec<Option<[u8; 16]>>,
 }
 
 /// One `EXT-X-MAP` init segment of an HLS media playlist.
@@ -657,6 +729,8 @@ struct HlsMap {
     timescale: u32,
     /// Edit list origin in µs (`mp4::EditList::origin_us`).
     origin: i64,
+    /// `tenc` key id; None: clear.
+    tenc: Option<[u8; 16]>,
 }
 
 impl HlsMap {
@@ -666,7 +740,8 @@ impl HlsMap {
             Err(_) => mp4::audio_info(&moov).map_or(0, |a| a.timescale),
         };
         let origin = mp4::edit_list(&moov).ok().flatten().map_or(0, |e| e.origin_us);
-        HlsMap { moov, timescale, origin }
+        let tenc = mp4::init_kid(&moov);
+        HlsMap { moov, timescale, origin, tenc }
     }
 }
 
@@ -674,6 +749,12 @@ impl HlsSegs {
     /// Index into `maps` of segment `i` (every segment has one, `load_hls`).
     fn map_of(&self, i: usize) -> usize {
         self.segs.get(i).and_then(|s| s.map).unwrap_or(0)
+    }
+    /// Key id of the `EXT-X-KEY` set of segment `i` when it differs from the `tenc` of its init
+    /// segment (DEF-ATV-PLAYLIST-KID). None: the same, a clear init segment, or no single key.
+    fn playlist_kid(&self, i: usize) -> Option<[u8; 16]> {
+        let kid = (*self.key_kids.get(self.segs.get(i)?.keys)?)?;
+        self.maps.get(self.map_of(i))?.tenc.is_some_and(|t| t != kid).then_some(kid)
     }
     /// Discontinuity region of segment `i`: the number of `EXT-X-DISCONTINUITY` tags up to it.
     fn region(&self, i: usize) -> usize {
@@ -811,7 +892,35 @@ fn load_hls_with(agent: &ureq::Agent, url: &str) -> Result<Indexed> {
         eprintln!("[engine] hls {stream} {l}");
     }
     let moov = first.moov.clone();
-    Ok(Arc::new((moov, SegIndex { timescale: 1_000_000, fragments }, Some(HlsSegs { segs: p.segments, maps }))))
+    let pssh = playlist_pssh(&p);
+    let key_kids = p.key_sets.iter().map(|k| key_set_kid(k)).collect();
+    Ok(Arc::new((moov, SegIndex { timescale: 1_000_000, fragments }, Some(HlsSegs { segs: p.segments, maps, pssh, key_kids }))))
+}
+
+/// The `pssh` boxes in the `data:` URIs of the Widevine keys of `p`, each once. For the log
+/// only: a URI of another form is left out.
+fn playlist_pssh(p: &hls::MediaPlaylist) -> mp4::PsshInfo {
+    use base64::prelude::{Engine as _, BASE64_STANDARD as B64};
+    let mut boxes: Vec<Vec<u8>> = Vec::new();
+    for k in hls::widevine_keys(p) {
+        let data = k.uri.as_deref().and_then(|u| u.strip_prefix("data:")?.rsplit_once(','));
+        if let Some(b) = data.and_then(|(_, d)| B64.decode(d.trim()).ok())
+            && !boxes.contains(&b)
+        {
+            boxes.push(b);
+        }
+    }
+    mp4::PsshInfo::of(&boxes.concat())
+}
+
+/// The key id of the Widevine `pssh` boxes of one `EXT-X-KEY` set. None unless there is exactly
+/// one.
+fn key_set_kid(set: &[hls::Key]) -> Option<[u8; 16]> {
+    let boxes: Vec<Vec<u8>> = set.iter().filter_map(hls::Key::pssh).collect();
+    match mp4::PsshInfo::of(&boxes.concat()).kids[..] {
+        [kid] => Some(kid),
+        _ => None,
+    }
 }
 
 /// The bytes of one `EXT-X-MAP` init segment (at most `MAX_INIT_BYTES`).
@@ -1034,6 +1143,7 @@ impl Engine {
         } else {
             *shared.lowres.get_mut().unwrap() = Lowres::Wait;
         }
+        shared.src_pssh = mp4::PsshInfo::of(&content.pssh);
         shared.service = nfsource::provider_of(&content.video.url).map(|p| p.service());
         let sh = Arc::new(shared);
         let audio = if opts.no_audio {
@@ -2620,6 +2730,7 @@ fn download_job(
         },
     };
     let (moov, index) = (&ix.0, &ix.1);
+    sh.note_playlist(idx, track, &ix);
     let n = index.fragments.len();
     // A provider (SABR) starts its server request at the target of this job.
     let provider = nfsource::provider_of(url);
@@ -2740,6 +2851,7 @@ fn download_job(
         let deliver = |mut frag: Frag| {
             if frag.moof_start == 0 {
                 sh.trace(idx, TR_MOOF, g);
+                sh.log_moof(idx, fix.2.as_ref().map_or(&fix.0, |h| &h.maps[h.map_of(i)].moov), &frag);
             }
             if let Some(h) = &fix.2 {
                 // The time line must go on across the discontinuity (REQ-DSN-023).
@@ -2771,7 +2883,8 @@ fn download_job(
     };
     if let Some((l, lix, i)) = &lowres {
         sh.lowres_g.store(g, Ordering::SeqCst);
-        if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW, next as u32 + 1)) {
+        sh.note_playlist(idx, V_LOW, lix);
+        if !send(tx, sh, idx, Msg::Init(g, lix.0.clone(), V_LOW, next as u32 + 1, lix.2.as_ref().and_then(|h| h.playlist_kid(*i)))) {
             return Ok(JobEnd::Closed);
         }
         if let Some(end) = fetch(&l.url, lix, *i, next as u32 + 1)? {
@@ -2795,8 +2908,11 @@ fn download_job(
             None => (None, moov),
         }
     };
-    let (mut sent, first) = init_of(next.min(n.saturating_sub(1)));
-    if !send(tx, sh, idx, Msg::Init(g, first.clone(), track, next as u32 + 1)) {
+    let kid_of = |i: usize| ix.2.as_ref().and_then(|h| h.playlist_kid(i));
+    let at = next.min(n.saturating_sub(1));
+    let (mut sent, first) = init_of(at);
+    let mut sent_kid = kid_of(at);
+    if !send(tx, sh, idx, Msg::Init(g, first.clone(), track, next as u32 + 1, sent_kid)) {
         return Ok(JobEnd::Closed);
     }
     // One Range request per fragment: the connection stays in the agent's pool between
@@ -2806,16 +2922,18 @@ fn download_job(
         if sh.current_gen(idx) != g || sh.stopped() {
             return Ok(JobEnd::Superseded);
         }
-        // HLS: a segment with another init segment than the last one sent (DEF-DSN-MULTIMAP).
-        let (m, mv) = init_of(next);
-        if m != sent {
-            if let (Some(k), Some(h)) = (m, &ix.2) {
+        // HLS: a segment with another init segment than the last one sent (DEF-DSN-MULTIMAP),
+        // or with another playlist key for the same one (DEF-ATV-PLAYLIST-KID).
+        let ((m, mv), kid) = (init_of(next), kid_of(next));
+        if m != sent || kid != sent_kid {
+            if m != sent
+                && let (Some(k), Some(h)) = (m, &ix.2) {
                 eprintln!("[engine] hls {} segment {}: init segment {}/{}", STREAM[idx], next + 1, k + 1, h.maps.len());
             }
-            if !send(tx, sh, idx, Msg::Init(g, mv.clone(), track, next as u32 + 1)) {
+            if !send(tx, sh, idx, Msg::Init(g, mv.clone(), track, next as u32 + 1, kid)) {
                 return Ok(JobEnd::Closed);
             }
-            sent = m;
+            (sent, sent_kid) = (m, kid);
         }
         if let Some(p) = &provider {
             let clock = sh.play_us.load(Ordering::Relaxed);
@@ -3298,6 +3416,7 @@ fn new_video_track(vrx: Receiver<Msg>, ftx: SyncSender<VOut>, inject: Vec<u32>) 
         fed_since_init: false,
         switch_to: None,
         moov: Vec::new(),
+        playlist: None,
         log_back: false,
     }
 }
@@ -3316,6 +3435,7 @@ fn new_audio_track(arx: Option<Receiver<Msg>>, autx: Option<SyncSender<AuMsg>>, 
             logged: None,
             crypto: None,
             moov: Vec::new(),
+            playlist: None,
             cur: None,
             pending: None,
             done: false,
@@ -3407,6 +3527,10 @@ struct Cur {
     next: usize,
 }
 
+/// moov, its track info with the key id to use (`Shared::pick_key`), track (`V_MAIN` or
+/// `V_LOW`), fragment number from which it holds, and playlist key (`Msg::Init`).
+type VideoInit = (Vec<u8>, mp4::VideoInfo, usize, u32, Option<[u8; 16]>);
+
 struct VideoTrack {
     rx: Receiver<Msg>,
     /// None once the View has gone.
@@ -3435,11 +3559,13 @@ struct VideoTrack {
     /// A sample went to the decoder since it was configured or reset.
     fed_since_init: bool,
     /// Plan A switch, or another HLS init segment, in the middle of a generation: (moov,
-    /// track, fragment number) to configure once the decoder has given out the frames of
+    /// track info, track, fragment number, playlist key) to configure once the decoder has given out the frames of
     /// the old one (flush).
-    switch_to: Option<(Vec<u8>, usize, u32)>,
+    switch_to: Option<VideoInit>,
     /// moov the decoder is configured for.
     moov: Vec<u8>,
+    /// Playlist key of the last `Msg::Init` taken over (its key id is in `info`).
+    playlist: Option<[u8; 16]>,
     /// Log the first frame after the switch back to the main file.
     log_back: bool,
 }
@@ -3467,10 +3593,8 @@ impl VideoTrack {
         self.fed_since_init = false;
     }
 
-    /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`) from
-    /// fragment `seq` on.
-    fn configure<D: Dec>(&mut self, c: &mut D, sh: &Shared, moov: &[u8], track: usize, seq: u32) -> Result<()> {
-        let vi = mp4::video_info(moov)?;
+    /// Configure the decoder for an init segment.
+    fn configure<D: Dec>(&mut self, c: &mut D, sh: &Shared, (moov, vi, track, seq, playlist): VideoInit) -> Result<()> {
         let first = self.info.is_none();
         let t0 = Instant::now();
         if !first {
@@ -3495,11 +3619,12 @@ impl VideoTrack {
         if len_size != 4 {
             bail!("NAL length size {len_size} not supported");
         }
-        let trex = mp4::trex_default_duration(moov).unwrap_or(0);
-        let origin = if first { edit_origin("video", moov)? } else { mp4::edit_list(moov)?.map_or(0, |e| e.origin_us) };
+        let trex = mp4::trex_default_duration(&moov).unwrap_or(0);
+        let origin = if first { edit_origin("video", &moov)? } else { mp4::edit_list(&moov)?.map_or(0, |e| e.origin_us) };
         self.info = Some((vi, ps, trex, origin));
         self.track = track;
-        self.moov = moov.to_vec();
+        self.moov = moov;
+        self.playlist = playlist;
         self.fed_since_init = false;
         Ok(())
     }
@@ -3531,9 +3656,10 @@ impl VideoTrack {
             match c.decode(None, 0)? {
                 Some(f) => self.emit(f, sh),
                 None => {
-                    let (moov, t, seq) = self.switch_to.take().unwrap();
-                    self.configure(c, sh, &moov, t, seq)?;
-                    self.log_back = t == V_MAIN;
+                    let init = self.switch_to.take().unwrap();
+                    let main = init.2 == V_MAIN;
+                    self.configure(c, sh, init)?;
+                    self.log_back = main;
                 }
             }
             return Ok(true);
@@ -3560,22 +3686,40 @@ impl VideoTrack {
             return Ok(true);
         }
         match sh.frag_recv(VIDEO, &self.rx) {
-            Ok(Msg::Init(g, moov, t, seq)) if g == self.g => {
+            Ok(Msg::Init(g, moov, t, seq, playlist)) if g == self.g => {
+                let mut vi = mp4::video_info(&moov)?;
+                if sh.new_init(&moov) {
+                    eprintln!("{}", init_line(VIDEO, seq, vi.crypto.as_ref(), &vi.pssh, &sh.src_pssh(VIDEO, t), &mp4::stsd_entries(&moov), &c.keys()));
+                }
                 let action = init_action(self.info.is_some(), self.fed_since_init, (self.track, &self.moov), (t, &moov));
+                // The key id is decided once per init segment and playlist key; a seek that
+                // sends the same ones again keeps it.
+                let rekey = action != InitAction::Keep || playlist != self.playlist;
+                if rekey {
+                    sh.pick_key(VIDEO, &c.keys(), vi.crypto.as_mut(), playlist);
+                }
                 // Another init segment of the same file (HLS part): its key must be in the
                 // license; no new license is asked (DEF-DSN-MULTIMAP, decision 54).
-                if action != InitAction::Keep
+                if rekey
                     && self.info.is_some()
                     && t == self.track
-                    && let Err(m) = key_licensed(&c.keys(), mp4::video_info(&moov)?.crypto.as_ref(), seq)
+                    && let Err(m) = key_licensed(&c.keys(), vi.crypto.as_ref(), seq)
                 {
+                    sh.log_license(&c.keys());
                     sh.fail(m);
                     self.done = true;
                     return Ok(false);
                 }
                 match action {
-                    InitAction::Configure => self.configure(c, sh, &moov, t, seq)?,
-                    InitAction::Drain => self.switch_to = Some((moov, t, seq)),
+                    InitAction::Configure => self.configure(c, sh, (moov, vi, t, seq, playlist))?,
+                    InitAction::Drain => self.switch_to = Some((moov, vi, t, seq, playlist)),
+                    // Only the key changes: the decoder goes on.
+                    InitAction::Keep if rekey => {
+                        self.playlist = playlist;
+                        if let Some(info) = &mut self.info {
+                            info.0.crypto = vi.crypto;
+                        }
+                    }
                     InitAction::Keep => {}
                 }
             }
@@ -3849,6 +3993,76 @@ fn init_action(configured: bool, fed: bool, cur: (usize, &[u8]), new: (usize, &[
     }
 }
 
+/// First 8 hex characters of the SHA-256 of a key id: the only form of a key id in the log.
+fn kid_hash(kid: &[u8]) -> String {
+    Sha256::digest(kid)[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `items` joined with commas; `none` when there is no item.
+fn log_list(items: impl Iterator<Item = String>, none: &str) -> String {
+    let v: Vec<String> = items.collect();
+    if v.is_empty() { none.into() } else { v.join(",") }
+}
+
+/// Log line of a new init segment of stream `idx` from fragment `seq`: its key id, whether that key is usable
+/// in the license, the `pssh` boxes of its moov (`moov`), and the key ids and box versions of
+/// the init data of the track (`src`, `Shared::src_pssh`, one version per Widevine box), and
+/// the sample entries of its `stsd`: their number, types and `tenc` key ids.
+/// A clear segment has `kid=- licensed=0`.
+fn init_line(idx: usize, seq: u32, crypto: Option<&mp4::TrackCrypto>, moov: &mp4::PsshInfo, src: &mp4::PsshInfo, stsd: &[mp4::StsdEntry], keys: &[(Vec<u8>, u32)]) -> String {
+    let licensed = crypto.is_some_and(|cr| keys.iter().any(|(id, st)| id[..] == cr.kid[..] && *st == cdm::KEY_USABLE));
+    let hashes = |p: &mp4::PsshInfo, none| log_list(p.kids.iter().map(|k| kid_hash(k)), none);
+    format!(
+        "[engine] init fragment={seq} track={} kid={} licensed={} moov_pssh={} moov_kids={} src_pssh_kid={} src_pssh_ver={} stsd_entries={} stsd={} tenc_kids={}",
+        STREAM[idx],
+        crypto.map_or("-".into(), |cr| kid_hash(&cr.kid)),
+        u8::from(licensed),
+        moov.count,
+        hashes(moov, "-"),
+        hashes(src, "none"),
+        log_list(src.versions.iter().map(u8::to_string), "none"),
+        stsd.len(),
+        log_list(stsd.iter().map(|e| e.kind.escape_ascii().to_string()), "-"),
+        log_list(stsd.iter().filter_map(|e| e.kid).map(|k| kid_hash(&k)), "-")
+    )
+}
+
+/// Log line of the first encrypted moof of stream `idx` (`Shared::log_moof`): the `seig`
+/// groups of its init segment (`moov`) and its own (`moof`).
+fn moof_line(idx: usize, moov: &mp4::SeigInfo, moof: &mp4::SeigInfo) -> String {
+    let kids = |s: &mp4::SeigInfo| log_list(s.kids.iter().map(|k| kid_hash(k)), "-");
+    format!(
+        "[engine] first encrypted moof track={} seig_moov={} seig_moov_kids={} seig_moof={} seig_moof_kids={} sbgp={}",
+        STREAM[idx],
+        u8::from(moov.sgpd),
+        kids(moov),
+        u8::from(moof.sgpd),
+        kids(moof),
+        u8::from(moof.sbgp)
+    )
+}
+
+/// Log line of all keys of the license with their CDM status (`cdm::KEY_USABLE` is 0).
+fn license_line(keys: &[(Vec<u8>, u32)]) -> String {
+    format!("[engine] license kids={}", log_list(keys.iter().map(|(id, st)| format!("{}:{st}", kid_hash(id))), "-"))
+}
+
+/// The key id to use in place of `tenc`, the key id of an init segment (DEF-ATV-PLAYLIST-KID):
+/// `playlist`, the one of the segment's `EXT-X-KEY`, only when the license does not have `tenc`
+/// at all and has `playlist` as a usable key. None: use `tenc`. Some services write a `tenc`
+/// key id that is no real key. A key that the license has but does not allow is not replaced.
+fn playlist_key(keys: &[(Vec<u8>, u32)], tenc: &[u8; 16], playlist: Option<[u8; 16]>) -> Option<[u8; 16]> {
+    if keys.iter().any(|(id, _)| id[..] == tenc[..]) {
+        return None;
+    }
+    playlist.filter(|p| keys.iter().any(|(id, st)| id[..] == p[..] && *st == cdm::KEY_USABLE))
+}
+
+/// Log line of the first use of a playlist key in stream `idx`.
+fn playlist_key_line(idx: usize, tenc: &[u8], playlist: &[u8]) -> String {
+    format!("[engine] key from playlist track={} tenc={} playlist={}", STREAM[idx], kid_hash(tenc), kid_hash(playlist))
+}
+
 /// Error message when the key of an init segment from fragment `seq` (`crypto`, None: clear)
 /// is not a usable key of the license (`cdm::Cdm::keys`).
 fn key_licensed(keys: &[(Vec<u8>, u32)], crypto: Option<&mp4::TrackCrypto>, seq: u32) -> Result<(), String> {
@@ -3905,9 +4119,12 @@ struct AudioTrack {
     origin: i64,
     /// Track whose edit list line was printed last.
     logged: Option<usize>,
+    /// Encryption of the init segment, with the key id to use (`Shared::pick_key`).
     crypto: Option<mp4::TrackCrypto>,
     /// moov of the last `Msg::Init` (DEF-DSN-MULTIMAP: an HLS part with another one).
     moov: Vec<u8>,
+    /// Playlist key of the last `Msg::Init`.
+    playlist: Option<[u8; 16]>,
     cur: Option<Cur>,
     pending: Option<AuMsg>,
     /// The end of this generation was sent; idle until the next one.
@@ -3971,8 +4188,11 @@ impl AudioTrack {
             return Ok(true);
         }
         match sh.frag_recv(AUDIO, &self.rx) {
-            Ok(Msg::Init(g, moov, track, seq)) if g == self.g => {
-                let ai = mp4::audio_info(&moov)?;
+            Ok(Msg::Init(g, moov, track, seq, playlist)) if g == self.g => {
+                let mut ai = mp4::audio_info(&moov)?;
+                if sh.new_init(&moov) {
+                    eprintln!("{}", init_line(AUDIO, seq, ai.crypto.as_ref(), &ai.pssh, &sh.src_pssh(AUDIO, track), &mp4::stsd_entries(&moov), &c.keys()));
+                }
                 // The libav path: an encrypted track stops the play (no other path, decision 54).
                 if ai.crypto.is_some() && c.path() == "libav" {
                     eprintln!("[engine] audio init segment from fragment {seq} is encrypted on the libav path: stopped");
@@ -3980,18 +4200,29 @@ impl AudioTrack {
                     self.done = true;
                     return Ok(false);
                 }
+                // The key id is decided once per init segment and playlist key; a seek that
+                // sends the same ones again keeps it.
+                let same_track = self.logged == Some(track);
+                let rekey = !same_track || moov != self.moov || playlist != self.playlist;
+                if rekey {
+                    sh.pick_key(AUDIO, &c.keys(), ai.crypto.as_mut(), playlist);
+                } else {
+                    ai.crypto = self.crypto.take();
+                }
                 // Another init segment of the same track (HLS part): its key must be in the
                 // license (DEF-DSN-MULTIMAP). The decode thread only flushes for the same
                 // AudioSpecificConfig; the clock and the PCM queue go on.
-                if self.logged == Some(track)
-                    && moov != self.moov
+                if same_track
+                    && rekey
                     && let Err(m) = key_licensed(&c.keys(), ai.crypto.as_ref(), seq)
                 {
+                    sh.log_license(&c.keys());
                     sh.fail(m);
                     self.done = true;
                     return Ok(false);
                 }
                 self.moov = moov.clone();
+                self.playlist = playlist;
                 self.timescale = ai.timescale;
                 self.crypto = ai.crypto;
                 self.trex_dur = mp4::trex_default_duration(&moov).unwrap_or(0);
@@ -5346,7 +5577,7 @@ mod tests {
 
     fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
         let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
-        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto }
+        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh: mp4::PsshInfo::default() }
     }
 
     /// UX-TRAILER-BTN (lead decision 126): the libav path only with a clear manifest (the
@@ -5702,7 +5933,7 @@ mod tests {
         job_run(url, target, AUDIO)
             .into_iter()
             .map(|m| match m {
-                Msg::Init(_, moov, _, seq) => format!("Init({})@{seq}", moov[moov.len() - 1]),
+                Msg::Init(_, moov, _, seq, _) => format!("Init({})@{seq}", moov[moov.len() - 1]),
                 Msg::Frag(_, f) => format!("Frag({}, shift {})", f.seq, f.shift),
                 Msg::End(_) => "End".into(),
             })
@@ -5755,8 +5986,8 @@ mod tests {
     #[test]
     fn region_shift_cases() {
         let p = hls::parse_media("#EXTM3U\n#EXT-X-MAP:URI=\"a\"\n#EXTINF:8.0,\n1\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b\"\n#EXTINF:4.0,\n2\n#EXTINF:4.0,\n3\n", "http://h/v.m3u8").unwrap();
-        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin };
-        let h = HlsSegs { segs: p.segments, maps: vec![m(1000, 0), m(90000, 0)] };
+        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin, tenc: None };
+        let h = HlsSegs { segs: p.segments, maps: vec![m(1000, 0), m(90000, 0)], pssh: Default::default(), key_kids: Vec::new() };
         assert_eq!((h.region(0), h.region(1), h.region(2)), (0, 1, 1));
         // Case 9: tfdt 0 at EXTINF 8 s; the next segment of the region keeps the shift.
         let mut sh = HashMap::new();
@@ -5778,7 +6009,7 @@ mod tests {
         // No tfdt, or no timescale: no shift.
         let mut sh = HashMap::new();
         assert_eq!(region_shift(&h, 1, None, &mut sh, VIDEO), 0);
-        let h0 = HlsSegs { segs: h.segs.clone(), maps: vec![m(0, 0), m(0, 0)] };
+        let h0 = HlsSegs { segs: h.segs.clone(), maps: vec![m(0, 0), m(0, 0)], pssh: Default::default(), key_kids: Vec::new() };
         assert_eq!(region_shift(&h0, 1, Some(0), &mut HashMap::new(), VIDEO), 0);
     }
 
@@ -5815,6 +6046,376 @@ mod tests {
         assert_eq!(key_licensed(&keys, enc.crypto.as_ref(), 3), Ok(()));
         assert!(key_licensed(&[(vec![1u8; 16], cdm::KEY_USABLE)], enc.crypto.as_ref(), 3).unwrap_err().contains("金鑰不在授權中"));
         assert!(key_licensed(&[(vec![7u8; 16], 3)], enc.crypto.as_ref(), 3).is_err());
+    }
+
+    /// DEF-ATV-KEY-DIAG: the log lines have only SHA-256 prefixes, no key id (hex or base64)
+    /// and no PSSH; each moov gets one line per playback.
+    #[test]
+    fn key_log_lines_have_only_hashes() {
+        use base64::prelude::{Engine as _, BASE64_STANDARD as B64};
+        let wv = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+        let (track, other, blocked) = ([7u8; 16], [0xa1u8; 16], [0xc3u8; 16]);
+        let data = [&[0x12, 16][..], &other].concat();
+        let wv_box = bx(b"pssh", &[&[0; 4][..], &wv, &(data.len() as u32).to_be_bytes(), &data].concat());
+        let pr_box = bx(b"pssh", &[&[0; 4][..], &[0x9a; 16], &[0; 4]].concat());
+        let mut moov = bx(b"moov", &[wv_box.clone(), pr_box].concat());
+        let n = moov.len();
+        let (_, pssh) = mp4::rewrite_moov(&mut moov, 0, n).unwrap();
+        let vi = vinfo(576, Some(b"cbcs"));
+
+        let keys = [(other.to_vec(), cdm::KEY_USABLE), (blocked.to_vec(), 2)];
+        let src = mp4::PsshInfo::of(&wv_box);
+        // 2 sample entries, both with a `tenc`.
+        let stsd = [(*b"enca", track), (*b"encv", blocked)].map(|(kind, k)| mp4::StsdEntry { kind, kid: Some(k) });
+        let init = init_line(AUDIO, 3, vi.crypto.as_ref(), &pssh, &src, &stsd, &keys);
+        let (ht, ho, hb) = (kid_hash(&track), kid_hash(&other), kid_hash(&blocked));
+        assert_eq!(init, format!("[engine] init fragment=3 track=audio kid={ht} licensed=0 moov_pssh=2 moov_kids={ho} src_pssh_kid={ho} src_pssh_ver=0 stsd_entries=2 stsd=enca,encv tenc_kids={ht},{hb}"));
+        // All keys with their status, not only the usable ones.
+        let license = license_line(&keys);
+        assert_eq!(license, format!("[engine] license kids={ho}:0,{hb}:2"));
+        // The key id of a version 1 box comes from its KID list.
+        let v1 = bx(b"pssh", &[&[1, 0, 0, 0][..], &wv, &[0, 0, 0, 1], &other, &[0; 4]].concat());
+        let l = init_line(VIDEO, 3, None, &pssh, &mp4::PsshInfo::of(&v1), &[], &keys);
+        assert!(l.contains(&format!(" src_pssh_kid={ho} src_pssh_ver=1 ")), "{l}");
+        // Known value: sha256 of 16 zero bytes starts with 374708ff.
+        assert_eq!(kid_hash(&[0; 16]), "374708ff");
+        // licensed=1 only with a usable key, as `key_licensed`.
+        for (st, want) in [(cdm::KEY_USABLE, "licensed=1"), (2, "licensed=0")] {
+            assert!(init_line(VIDEO, 3, vi.crypto.as_ref(), &pssh, &src, &stsd, &[(track.to_vec(), st)]).contains(want));
+        }
+        let clear = init_line(VIDEO, 1, None, &Default::default(), &Default::default(), &[], &keys);
+        assert_eq!(clear, "[engine] init fragment=1 track=video kid=- licensed=0 moov_pssh=0 moov_kids=- src_pssh_kid=none src_pssh_ver=none stsd_entries=0 stsd=- tenc_kids=-");
+        assert_eq!(license_line(&[]), "[engine] license kids=-");
+
+        // DEF-ATV-KEY-DIAG2: the moof line, with and without `seig`.
+        let seig = |kids: &[[u8; 16]], sbgp| mp4::SeigInfo { sgpd: true, kids: kids.to_vec(), sbgp };
+        let moof = moof_line(AUDIO, &Default::default(), &seig(&[track, other], true));
+        assert_eq!(moof, format!("[engine] first encrypted moof track=audio seig_moov=0 seig_moov_kids=- seig_moof=1 seig_moof_kids={ht},{ho} sbgp=1"));
+        let moov_only = moof_line(AUDIO, &seig(&[other], false), &Default::default());
+        assert_eq!(moov_only, format!("[engine] first encrypted moof track=audio seig_moov=1 seig_moov_kids={ho} seig_moof=0 seig_moof_kids=- sbgp=0"));
+        let none = moof_line(VIDEO, &Default::default(), &Default::default());
+        assert_eq!(none, "[engine] first encrypted moof track=video seig_moov=0 seig_moov_kids=- seig_moof=0 seig_moof_kids=- sbgp=0");
+
+        for line in [&init, &license, &l, &moof, &moov_only] {
+            // No 32 hex digits in a row, whatever they are.
+            assert!(line.split(|c: char| !c.is_ascii_hexdigit()).all(|w| w.len() < 32), "{line}");
+            for k in [track, other, blocked] {
+                let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+                assert!(!line.to_lowercase().contains(&hex) && !line.contains(&B64.encode(k)), "{line}");
+            }
+            assert!(!line.contains(&B64.encode(&wv_box)) && !line.contains(&B64.encode(&data)), "{line}");
+        }
+
+        let sh = Shared::new(0);
+        let (a, b) = (tagged_moov(1), tagged_moov(2));
+        assert_eq!([&a, &b, &a, &b].map(|m| sh.new_init(m)), [true, true, false, false]);
+    }
+
+    /// DEF-ATV-KEY-DIAG2: the download thread marks the first moof after an encrypted init
+    /// segment, also when no CDM thread takes the messages; a clear part does not count. The
+    /// init line of an HLS track shows the `pssh` of its own playlist, a file `Source::pssh`.
+    #[test]
+    fn moof_log_and_playlist_pssh_per_track() {
+        use base64::prelude::{Engine as _, BASE64_STANDARD as B64};
+        let wv = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+        let wv_box = |kid: u8| bx(b"pssh", &[&[0; 4][..], &wv, &18u32.to_be_bytes(), &[0x12, 16], &[kid; 16]].concat());
+        // An enca entry with a tenc.
+        let tenc = bx(b"tenc", &[&[0, 0, 0, 0, 0, 0, 1, 8][..], &[7; 16]].concat());
+        let enca = bx(b"enca", &[&[0; 28][..], &bx(b"sinf", &bx(b"schi", &tenc))].concat());
+        let stbl = bx(b"stbl", &bx(b"stsd", &[&[0; 8][..], &enca].concat()));
+        let enc = bx(b"moov", &bx(b"trak", &bx(b"mdia", &bx(b"minf", &stbl))));
+        let playlist = |second: &str| {
+            format!(
+                "#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,{}\",KEYFORMAT=\"{}\"\n#EXT-X-MAP:URI=\"{second}\"\n#EXTINF:4.0,\ns2.m4s\n#EXT-X-ENDLIST\n",
+                B64.encode(wv_box(5)),
+                hls::WIDEVINE_KEYFORMAT
+            )
+        };
+        let base = serve(vec![
+            ("e.m3u8", playlist("b.mp4").into_bytes()),
+            ("c.m3u8", playlist("a.mp4").into_bytes()),
+            ("a.mp4", tagged_moov(1)),
+            ("b.mp4", enc),
+            ("s1.m4s", moof_tfdt(0)),
+            ("s2.m4s", moof_tfdt(4000)),
+        ]);
+        let agent = ureq::agent();
+        for (name, marked) in [("e.m3u8", true), ("c.m3u8", false)] {
+            let mut sh = Shared::new(0);
+            sh.src_pssh = mp4::PsshInfo::of(&wv_box(6));
+            let url = format!("{base}{name}");
+            let mut cache = HashMap::from([(url.clone(), load_hls_with(&agent, &url).unwrap())]);
+            let (tx, _rx) = mpsc::sync_channel(64);
+            download_job(&agent, &Track { url, sidx: None }, 2, None, &mut cache, &tx, &sh, AUDIO, sh.current_gen(AUDIO), UNSET).unwrap();
+            assert_eq!(sh.key_log.lock().unwrap().moofs, [false, marked], "{name}");
+            assert_eq!(sh.src_pssh(AUDIO, 2).kids, [[5; 16]]);
+            assert_eq!(sh.src_pssh(VIDEO, V_MAIN).kids, [[6; 16]]);
+        }
+    }
+
+    // DEF-ATV-PLAYLIST-KID: the key of the segment's EXT-X-KEY when the license has no `tenc` key.
+
+    /// What the CDM would get: the (key id, IV, scheme) of each sample.
+    #[derive(Default)]
+    struct FakeDec {
+        keys: Vec<(Vec<u8>, u32)>,
+        samples: Vec<(Vec<u8>, Vec<u8>, String)>,
+        inits: usize,
+    }
+
+    impl FakeDec {
+        fn take(&mut self, s: &cdm::Sample) {
+            let scheme = match s.scheme {
+                cdm::Scheme::Cbcs { crypt, skip } => format!("cbcs {crypt}:{skip}"),
+                _ => "cenc".into(),
+            };
+            self.samples.push((s.key_id.to_vec(), s.iv.to_vec(), scheme));
+        }
+        /// First byte of the key id of each sample (the test key ids repeat one byte).
+        fn kids(&self) -> Vec<u8> {
+            self.samples.iter().map(|s| s.0[0]).collect()
+        }
+    }
+
+    impl Dec for FakeDec {
+        fn path(&self) -> &'static str {
+            "fake"
+        }
+        fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+            self.keys.clone()
+        }
+        fn init_video(&mut self, _: &mp4::VideoInfo) -> Result<()> {
+            self.inits += 1;
+            Ok(())
+        }
+        fn deinit_video(&mut self) {}
+        fn reset_video(&mut self) {}
+        fn decode(&mut self, s: Option<&cdm::Sample>, _: i64) -> Result<Option<cdm::VideoFrame>> {
+            if let Some(s) = s {
+                self.take(s);
+            }
+            Ok(None)
+        }
+        fn decrypt(&mut self, s: &cdm::Sample, _: i64, out: &mut Vec<u8>) -> Result<()> {
+            self.take(s);
+            *out = s.data.to_vec();
+            Ok(())
+        }
+    }
+
+    /// moov of an encrypted (cbcs 1:9, 8-byte IV) H.264 or AAC track with the `tenc` key id
+    /// `[tenc; 16]`. `tag` tells 2 moovs apart.
+    fn enc_moov(idx: usize, tenc: u8, tag: u8) -> Vec<u8> {
+        let (kind, frma, head, codec) = if idx == VIDEO {
+            (b"encv", b"avc1", 78, bx(b"avcC", &[1, 100, 0, 31, 0xff, 0xe0, 0]))
+        } else {
+            (b"enca", b"mp4a", 28, bx(b"esds", &[0, 0, 0, 0, 5, 2, 0x12, 0x10]))
+        };
+        let tenc = bx(b"tenc", &[&[1, 0, 0, 0, 0, 0x19, 1, 8][..], &[tenc; 16]].concat());
+        let sinf = [bx(b"frma", frma), bx(b"schm", &[&[0; 4][..], b"cbcs", &[0, 1, 0, 0]].concat()), bx(b"schi", &tenc)].concat();
+        let entry = bx(kind, &[vec![0; head], bx(b"sinf", &sinf), codec].concat());
+        let stbl = bx(b"stbl", &bx(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &entry].concat()));
+        let mdhd = bx(b"mdhd", &[&[0; 12][..], &1000u32.to_be_bytes(), &[0; 8]].concat());
+        let trak = bx(b"trak", &bx(b"mdia", &[mdhd, bx(b"minf", &stbl)].concat()));
+        bx(b"moov", &[mvhd_v0(1000, 0), bx(b"free", &[tag; 4]), trak].concat())
+    }
+
+    /// A segment with one encrypted 8-byte sample, IV `[3; 8]`.
+    fn enc_segment(tfdt: u32) -> Vec<u8> {
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let moof = |off: u32| {
+            let traf = [
+                bx(b"tfhd", &be(&[0x2_0018, 1, 4000, 8])),
+                bx(b"tfdt", &be(&[0, tfdt])),
+                bx(b"trun", &be(&[1, 1, off])),
+                bx(b"senc", &[&be(&[0, 1])[..], &[3; 8]].concat()),
+            ];
+            bx(b"moof", &bx(b"traf", &traf.concat()))
+        };
+        let n = moof(0).len() as u32;
+        [moof(n + 8), bx(b"mdat", &[0, 0, 0, 4, 0x41, 1, 2, 3])].concat()
+    }
+
+    /// `EXT-X-KEY` of Widevine with a `pssh` of the key ids `[k; 16]`.
+    fn wv_key(kids: &[u8]) -> String {
+        use base64::prelude::{Engine as _, BASE64_STANDARD as B64};
+        let wv = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+        let data: Vec<u8> = kids.iter().flat_map(|k| [&[0x12, 16][..], &[*k; 16]].concat()).collect();
+        let b = bx(b"pssh", &[&[0; 4][..], &wv, &(data.len() as u32).to_be_bytes(), &data].concat());
+        format!("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,{}\",KEYFORMAT=\"{}\"\n", B64.encode(b), hls::WIDEVINE_KEYFORMAT)
+    }
+
+    /// The messages of a download of stream `idx`: init segments A and B, both with the
+    /// `tenc` key id 0; `body` is the playlist after `#EXTM3U`, segments `s1` to `s3`.
+    fn key_job(idx: usize, body: &str) -> Vec<Msg> {
+        let base = serve(vec![
+            ("v.m3u8", format!("#EXTM3U\n{body}#EXT-X-ENDLIST\n").into_bytes()),
+            ("a.mp4", enc_moov(idx, 0, 1)),
+            ("b.mp4", enc_moov(idx, 0, 2)),
+            ("s1.m4s", enc_segment(0)),
+            ("s2.m4s", enc_segment(4000)),
+            ("s3.m4s", enc_segment(8000)),
+        ]);
+        job_run(&format!("{base}v.m3u8"), UNSET, idx)
+    }
+
+    /// Give `msgs` to the track of stream `idx` with a license of `keys`.
+    fn key_play(idx: usize, msgs: Vec<Msg>, keys: &[(u8, u32)]) -> (Shared, FakeDec) {
+        let sh = Shared::new(0);
+        let mut c = FakeDec { keys: keys.iter().map(|&(k, st)| (vec![k; 16], st)).collect(), ..Default::default() };
+        let g = match msgs[0] {
+            Msg::Init(g, ..) | Msg::Frag(g, _) | Msg::End(g) => g,
+        };
+        let (tx, rx) = mpsc::sync_channel(64);
+        for m in msgs {
+            sh.frag_sent(idx);
+            tx.send(m).unwrap();
+        }
+        drop(tx);
+        if idx == VIDEO {
+            let (ftx, _frx) = mpsc::sync_channel(64);
+            let mut v = new_video_track(rx, ftx, Vec::new());
+            v.restart(&mut c, &sh, g, UNSET);
+            while v.step(&mut c, &sh).unwrap() {}
+        } else {
+            let (atx, _arx) = mpsc::sync_channel(64);
+            let mut a = new_audio_track(Some(rx), Some(atx), Vec::new()).unwrap();
+            a.restart(g, UNSET);
+            while a.step(&mut c, &sh).unwrap() {}
+        }
+        (sh, c)
+    }
+
+    fn key_logged(sh: &Shared, idx: usize) -> bool {
+        sh.key_log.lock().unwrap().playlist_key[idx]
+    }
+
+    const OK: u32 = cdm::KEY_USABLE;
+    /// Segment 1 with init A, segment 2 with init B.
+    const TWO_INITS: &str = "#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b.mp4\"\n#EXTINF:4.0,\ns2.m4s\n";
+
+    /// The first init segment is encrypted already, and the next one too: both use the
+    /// playlist key. Scheme, pattern and IV stay those of `tenc` and `senc`.
+    #[test]
+    fn playlist_key_when_tenc_is_not_licensed() {
+        for idx in [VIDEO, AUDIO] {
+            let (sh, c) = key_play(idx, key_job(idx, &(wv_key(&[5]) + TWO_INITS)), &[(5, OK)]);
+            let iv = [[3u8; 8], [0; 8]].concat();
+            assert_eq!(c.samples, vec![(vec![5; 16], iv, "cbcs 1:9".to_string()); 2], "stream {idx}");
+            assert!(!sh.failed() && key_logged(&sh, idx), "stream {idx}");
+        }
+    }
+
+    /// The license has the `tenc` key: it is used, whatever the playlist says. Also when the
+    /// license has it but does not allow it: then the second init segment stops the play.
+    #[test]
+    fn tenc_key_in_the_license_is_kept() {
+        for idx in [VIDEO, AUDIO] {
+            let job = || key_job(idx, &(wv_key(&[5]) + TWO_INITS));
+            let (sh, c) = key_play(idx, job(), &[(0, OK), (5, OK)]);
+            assert_eq!(c.kids(), [0, 0]);
+            assert!(!sh.failed() && !key_logged(&sh, idx));
+            let (sh, c) = key_play(idx, job(), &[(0, 2), (5, OK)]);
+            assert_eq!(c.kids(), [0]);
+            assert!(sh.failed() && !key_logged(&sh, idx));
+        }
+    }
+
+    /// No usable playlist key in the license, 2 key ids in its PSSH, or no key: stopped at the
+    /// second init segment with the same message as before.
+    #[test]
+    fn no_single_licensed_playlist_key_stops() {
+        for idx in [VIDEO, AUDIO] {
+            for (key, keys) in [(wv_key(&[5]), vec![(6, OK)]), (wv_key(&[5]), vec![(5, 2)]), (wv_key(&[5, 6]), vec![(5, OK), (6, OK)]), (String::new(), vec![(5, OK)])] {
+                let (sh, c) = key_play(idx, key_job(idx, &(key + TWO_INITS)), &keys);
+                assert_eq!(c.kids(), [0], "{keys:?}");
+                assert_eq!(sh.error.lock().unwrap().as_deref(), Some("這部片有一部分的金鑰不在授權中，已停止播放。"));
+                assert!(!key_logged(&sh, idx));
+            }
+        }
+    }
+
+    /// 2 key sets: each segment uses its own, also when both have the same init segment. Then
+    /// the video decoder is not configured again. A second key that is not licensed stops.
+    #[test]
+    fn each_segment_uses_its_own_key_set() {
+        let one_init = format!("#EXT-X-MAP:URI=\"a.mp4\"\n{}#EXTINF:4.0,\ns1.m4s\n#EXTINF:4.0,\ns2.m4s\n{}#EXTINF:4.0,\ns3.m4s\n", wv_key(&[5]), wv_key(&[6]));
+        let two_inits = one_init.replacen(&wv_key(&[6]), &format!("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b.mp4\"\n{}", wv_key(&[6])), 1);
+        for idx in [VIDEO, AUDIO] {
+            for (body, inits) in [(&one_init, 1), (&two_inits, 2)] {
+                let sent: Vec<_> = key_job(idx, body).iter().filter_map(|m| if let Msg::Init(_, _, _, seq, k) = m { Some((*seq, k.unwrap()[0])) } else { None }).collect();
+                assert_eq!(sent, [(1, 5), (3, 6)]);
+                let (sh, c) = key_play(idx, key_job(idx, body), &[(5, OK), (6, OK)]);
+                assert_eq!(c.kids(), [5, 5, 6]);
+                assert!(!sh.failed());
+                if idx == VIDEO {
+                    assert_eq!(c.inits, inits);
+                }
+                let (sh, c) = key_play(idx, key_job(idx, body), &[(5, OK)]);
+                assert_eq!(c.kids(), [5, 5]);
+                assert!(sh.failed());
+            }
+        }
+    }
+
+    /// The playlist key equals `tenc` (Disney+): no key goes with the init segments, and no
+    /// more init messages than before. Without a playlist (DASH, one file) there is no
+    /// playlist key at all: the download gives None and `tenc` stays.
+    #[test]
+    fn no_playlist_key_when_same_as_tenc_or_not_hls() {
+        let body = format!("#EXT-X-MAP:URI=\"a.mp4\"\n{}#EXTINF:4.0,\ns1.m4s\n{}#EXTINF:4.0,\ns2.m4s\n", wv_key(&[0]), wv_key(&[0, 6]));
+        let inits: Vec<_> = key_job(AUDIO, &body).into_iter().filter_map(|m| if let Msg::Init(_, _, _, seq, k) = m { Some((seq, k)) } else { None }).collect();
+        assert_eq!(inits, [(1, None)]);
+
+        // One file: init segment and fragment with a byte range, no `HlsSegs`.
+        let seg = enc_segment(0);
+        let url = format!("{}f.mp4", serve(vec![("f.mp4", seg.clone())]));
+        let index = SegIndex { timescale: 1000, fragments: vec![Fragment { start: 0, dur: 4000, offset: 0, size: seg.len() as u32 }] };
+        let mut cache = HashMap::from([(url.clone(), Arc::new((enc_moov(AUDIO, 0, 1), index, None)))]);
+        let sh = Shared::new(0);
+        let (tx, rx) = mpsc::sync_channel(64);
+        let _ = download_job(&ureq::agent(), &Track { url, sidx: None }, 0, None, &mut cache, &tx, &sh, AUDIO, sh.current_gen(AUDIO), UNSET);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Init(_, _, _, 1, None))));
+        assert_eq!(playlist_key(&[(vec![5; 16], OK)], &[0; 16], None), None);
+    }
+
+    /// A seek sends the same init segment again: the key id stays, also when the license has
+    /// expired since (the CDM then reports no key, DEF-PAUSE-EXPIRE).
+    #[test]
+    fn seek_keeps_the_playlist_key() {
+        let body = wv_key(&[5]) + "#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n";
+        let sh = Shared::new(0);
+        let mut c = FakeDec { keys: vec![(vec![5; 16], OK)], ..Default::default() };
+        let (vtx, vrx) = mpsc::sync_channel(64);
+        let (atx, arx) = mpsc::sync_channel(64);
+        let (ftx, _frx) = mpsc::sync_channel(64);
+        let (autx, _aurx) = mpsc::sync_channel(64);
+        let mut v = new_video_track(vrx, ftx, Vec::new());
+        let mut a = new_audio_track(Some(arx), Some(autx), Vec::new()).unwrap();
+        for status in [OK, 1] {
+            c.keys[0].1 = status;
+            for (idx, tx) in [(VIDEO, &vtx), (AUDIO, &atx)] {
+                for m in key_job(idx, &body) {
+                    sh.frag_sent(idx);
+                    tx.send(m).unwrap();
+                }
+            }
+            let (vg, ag) = (sh.current_gen(VIDEO), sh.current_gen(AUDIO));
+            v.restart(&mut c, &sh, vg, UNSET);
+            a.restart(ag, UNSET);
+            while v.step(&mut c, &sh).unwrap() {}
+            while a.step(&mut c, &sh).unwrap() {}
+        }
+        assert_eq!(c.kids(), [5; 4]);
+        assert!(!sh.failed());
+    }
+
+    #[test]
+    fn playlist_key_line_has_only_hashes() {
+        let l = playlist_key_line(AUDIO, &[0; 16], &[5; 16]);
+        assert_eq!(l, format!("[engine] key from playlist track=audio tenc=374708ff playlist={}", kid_hash(&[5; 16])));
+        assert!(playlist_key_line(VIDEO, &[0; 16], &[5; 16]).contains(" track=video "));
+        assert!(l.split(|c: char| !c.is_ascii_hexdigit()).all(|w| w.len() < 32), "{l}");
     }
 
     // DEF-DSN-MULTIMOOF: HLS segments with more than one moof + mdat (triage

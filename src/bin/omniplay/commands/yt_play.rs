@@ -360,6 +360,11 @@ fn parse(args: &[String]) -> Result<Args> {
     }
 }
 
+/// The stderr line and the exit code when the video cannot be opened. There is no second try.
+fn open_failed(e: &youtube_play::Error) -> (String, i32) {
+    (e.to_string(), 1)
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let a = match parse(args) {
         Ok(a) => a,
@@ -381,8 +386,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let opened = match youtube_play::open(&cfg, &a.id, http.clone()) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
+            let (msg, code) = open_failed(&e);
+            eprintln!("{msg}");
+            std::process::exit(code);
         }
     };
     let (v, au) = (&opened.video, &opened.audio);
@@ -447,6 +453,12 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// REQ-YT-194 (b).
+    #[test]
+    fn a_members_only_video_prints_its_message_and_exits_1() {
+        assert_eq!(open_failed(&youtube_play::Error::MembersOnly), ("這是頻道會員專屬的影片，加入會員後才能看。".to_string(), 1));
     }
 
     #[test]

@@ -7,6 +7,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::Read;
 
+const WIDEVINE_SYSTEM: [u8; 16] = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+/// Limit of `PsshInfo::kids` (network input).
+const MAX_PSSH_KIDS: usize = 64;
+/// Limit of the `stsd` entries and of the `seig` groups read for the log (network input).
+const MAX_LOG_ENTRIES: usize = 16;
 const PIFF_SENC: [u8; 16] = [0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14, 0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4];
 
 #[derive(Clone, Debug)]
@@ -17,6 +22,42 @@ pub struct TrackCrypto {
     pub const_iv: Vec<u8>,
     pub crypt: u32,
     pub skip: u32,
+}
+
+/// The `pssh` boxes of a moov, of the init data of a source or of a playlist key. The
+/// diagnostic log uses it (the key ids are never printed as they are, DEF-ATV-KEY-DIAG), and
+/// the engine takes the key id of an HLS playlist key from `kids`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PsshInfo {
+    /// Number of `pssh` boxes, all DRM systems.
+    pub count: usize,
+    /// Key ids of the Widevine boxes, each once, in box order, at most `MAX_PSSH_KIDS`.
+    pub kids: Vec<[u8; 16]>,
+    /// Box version of each Widevine box, in box order.
+    pub versions: Vec<u8>,
+}
+
+impl PsshInfo {
+    /// The boxes in `boxes` (CENC init data: `pssh` boxes one after the other).
+    pub fn of(boxes: &[u8]) -> Self {
+        let mut p = Self::default();
+        for (t, s, hl, e) in children_prefix(boxes, 0, boxes.len()).0 {
+            if &t == b"pssh" {
+                p.add(&boxes[s + hl..e]);
+            }
+        }
+        p
+    }
+
+    /// Count one `pssh` box with the body `b` (after the box header). A bad field ends the
+    /// read of its key ids, never an error: the key ids read before it stay in `kids`.
+    fn add(&mut self, b: &[u8]) {
+        self.count += 1;
+        if b.get(4..20).is_some_and(|id| id == WIDEVINE_SYSTEM) {
+            self.versions.push(b[0]);
+            let _ = read_widevine_kids(b, &mut self.kids);
+        }
+    }
 }
 
 pub struct EncSample<'a> {
@@ -94,12 +135,71 @@ fn find<'a>(c: &'a [Child], t: &[u8; 4]) -> Option<&'a Child> {
     c.iter().find(|x| &x.0 == t)
 }
 
-/// Rewrite the init segment (moov) in place; return the track's crypto info.
-pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<TrackCrypto>> {
+/// Add to `kids` the key ids of the Widevine `pssh` box body `b`: the KID list of a version 1
+/// box, then the `key_ids` (field 2) of the WidevinePsshData message. None at a bad field.
+fn read_widevine_kids(b: &[u8], kids: &mut Vec<[u8; 16]>) -> Option<()> {
+    let mut add = |k: &[u8]| {
+        if let Ok(k) = <[u8; 16]>::try_from(k)
+            && kids.len() < MAX_PSSH_KIDS
+            && !kids.contains(&k)
+        {
+            kids.push(k);
+        }
+    };
+    // fullbox(4) SystemID(16), version 1: KID_count(4) KID(16 each), then DataSize(4) Data
+    let mut o = 20;
+    if b[0] > 0 {
+        let n = u32_in(b, o, b.len()).ok()? as usize;
+        let list = field(b, o + 4, n.checked_mul(16)?, b.len()).ok()?;
+        list.as_chunks::<16>().0.iter().for_each(|k| add(k));
+        o += 4 + list.len();
+    }
+    let n = u32_in(b, o, b.len()).ok()? as usize;
+    let mut d = field(b, o + 4, n, b.len()).ok()?;
+    while !d.is_empty() {
+        let tag = varint(&mut d)?;
+        let len = match tag & 7 {
+            0 => {
+                varint(&mut d)?;
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut d)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        let v = d.get(..len)?;
+        if tag == (2 << 3 | 2) {
+            add(v);
+        }
+        d = &d[len..];
+    }
+    Some(())
+}
+
+/// Take one protobuf varint from the front of `d`.
+fn varint(d: &mut &[u8]) -> Option<u64> {
+    let mut v = 0u64;
+    for i in 0..10 {
+        let (&b, rest) = d.split_first()?;
+        *d = rest;
+        v |= u64::from(b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Rewrite the init segment (moov) in place; return the track's crypto info and what the
+/// `pssh` boxes held before they became `free`.
+pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<(Option<TrackCrypto>, PsshInfo)> {
     let mut crypto = None;
+    let mut pssh = PsshInfo::default();
     let moov = children(buf, start + 8, end)?;
-    for (t, s, _, e) in &moov {
+    for (t, s, hl, e) in &moov {
         if t == b"pssh" {
+            pssh.add(&buf[s + hl..*e]);
             buf[s + 4..s + 8].copy_from_slice(b"free");
         }
         if t != b"trak" {
@@ -155,7 +255,153 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<Option<T
             }
         }
     }
-    Ok(crypto)
+    Ok((crypto, pssh))
+}
+
+/// Content range of the box at `path` (the first box of each type) under `range` of `buf`.
+fn descend(buf: &[u8], range: (usize, usize), path: &[&[u8; 4]]) -> Option<(usize, usize)> {
+    path.iter().try_fold(range, |(a, b), t| find(&children_prefix(buf, a, b).0, t).map(|&(_, s, hl, e)| (s + hl, e)))
+}
+
+/// Content range of the `stbl` of each track of `moov` (starts at the box header).
+fn stbls(moov: &[u8]) -> Vec<(usize, usize)> {
+    let traks = children_prefix(moov, 8, moov.len()).0.into_iter().filter(|c| &c.0 == b"trak");
+    traks.filter_map(|(_, s, hl, e)| descend(moov, (s + hl, e), &[b"mdia", b"minf", b"stbl"])).collect()
+}
+
+/// One sample entry of an `stsd`. For the diagnostic log only (DEF-ATV-KEY-DIAG2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StsdEntry {
+    /// Box type before `rewrite_moov`, such as `enca`.
+    pub kind: [u8; 4],
+    /// Key id in the `tenc` of an `encv` or `enca` entry.
+    pub kid: Option<[u8; 16]>,
+}
+
+/// The sample entries of all tracks of `moov` (starts at the box header, not rewritten), at
+/// most `MAX_LOG_ENTRIES`. Read only; a bad box ends the read, never an error.
+pub fn stsd_entries(moov: &[u8]) -> Vec<StsdEntry> {
+    let mut out = Vec::new();
+    for (a, b) in stbls(moov).into_iter().filter_map(|r| descend(moov, r, &[b"stsd"])) {
+        for (kind, s, hl, e) in children_prefix(moov, a + 8, b).0 {
+            let skip = match &kind {
+                b"encv" => Some(78),
+                b"enca" => Some(28),
+                _ => None,
+            };
+            let kid = skip.and_then(|n| {
+                let (a, b) = descend(moov, (s + hl + n, e), &[b"sinf", b"schi", b"tenc"])?;
+                field(moov, a + 8, 16, b).ok()?.try_into().ok()
+            });
+            out.push(StsdEntry { kind, kid });
+        }
+    }
+    out.truncate(MAX_LOG_ENTRIES);
+    out
+}
+
+/// The `seig` sample groups of a moov or a moof. For the diagnostic log only (DEF-ATV-KEY-DIAG2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeigInfo {
+    /// There is an `sgpd` box with grouping type `seig`.
+    pub sgpd: bool,
+    /// Key ids of its entries, in order, at most `MAX_LOG_ENTRIES`.
+    pub kids: Vec<[u8; 16]>,
+    /// There is an `sbgp` box with grouping type `seig`.
+    pub sbgp: bool,
+}
+
+impl SeigInfo {
+    /// Count the group boxes in `buf[from..to]` (the content of a `traf` or `stbl`).
+    fn add(&mut self, buf: &[u8], from: usize, to: usize) {
+        for (t, s, hl, e) in children_prefix(buf, from, to).0 {
+            let b = &buf[s + hl..e];
+            // Both boxes: fullbox(4) grouping_type(4).
+            if b.get(4..8) != Some(&b"seig"[..]) {
+                continue;
+            }
+            match &t {
+                b"sbgp" => self.sbgp = true,
+                b"sgpd" => {
+                    self.sgpd = true;
+                    self.kids.extend(sgpd_kids(b));
+                    self.kids.truncate(MAX_LOG_ENTRIES);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The `seig` groups in the track fragments of `moof` (starts at the box header). Read only;
+/// a bad field ends the read of its box, never an error.
+pub fn moof_seig(moof: &[u8]) -> SeigInfo {
+    let mut out = SeigInfo::default();
+    for (_, s, hl, e) in children_prefix(moof, 8, moof.len()).0.into_iter().filter(|c| &c.0 == b"traf") {
+        out.add(moof, s + hl, e);
+    }
+    out
+}
+
+/// The `seig` groups in the sample tables of `moov`, as `moof_seig`.
+pub fn moov_seig(moov: &[u8]) -> SeigInfo {
+    let mut out = SeigInfo::default();
+    for (a, b) in stbls(moov) {
+        out.add(moov, a, b);
+    }
+    out
+}
+
+/// The key ids of the `seig` `sgpd` box body `b`.
+fn sgpd_kids(b: &[u8]) -> Vec<[u8; 16]> {
+    let ver = b[0];
+    let (kids, whole) = seig_entries(b, 8 + 4 * usize::from(ver.min(2)), ver >= 1);
+    if ver >= 2 && !whole {
+        // Editions of ISO/IEC 14496-12 differ on version 2: the default group index comes
+        // after default_length, or instead of it. The right one fills the box.
+        let (other, whole) = seig_entries(b, 12, false);
+        if whole {
+            return other;
+        }
+    }
+    kids
+}
+
+/// The key ids of the entries of a `seig` `sgpd` body `b` whose entry_count is at `o`, and
+/// true when the entries fill the box. `sized`: default_length is at 8 (0: each entry has a
+/// length of its own); else an entry has the length of its fields.
+fn seig_entries(b: &[u8], mut o: usize, sized: bool) -> (Vec<[u8; 16]>, bool) {
+    let mut kids = Vec::new();
+    let mut read = || -> Result<bool> {
+        let default_len = if sized { u32_in(b, 8, b.len())? } else { 0 };
+        let n = u32_in(b, o, b.len())?;
+        o += 4;
+        for _ in 0..n {
+            let mut len = default_len as usize;
+            if sized && len == 0 {
+                len = u32_in(b, o, b.len())? as usize;
+                o += 4;
+            }
+            // reserved(1) pattern(1) isProtected(1) IV_size(1) KID(16), then for a protected
+            // group with IV size 0: constant IV size(1) and the IV.
+            let e = field(b, o, 20, b.len())?;
+            if !sized {
+                len = 20;
+                if e[2] == 1 && e[3] == 0 {
+                    len += 1 + u8_in(b, o + 20, b.len())? as usize;
+                }
+            }
+            if len < 20 { bail!("seig entry of {len} bytes"); }
+            field(b, o, len, b.len())?;
+            if kids.len() < MAX_LOG_ENTRIES {
+                kids.push(e[4..].try_into()?);
+            }
+            o += len;
+        }
+        Ok(o == b.len())
+    };
+    let whole = read().unwrap_or(false);
+    (kids, whole)
 }
 
 pub struct FragSample {
@@ -279,30 +525,43 @@ pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackC
             None => 0,
         };
 
-        let Some(&(_, rs, _, re)) = find(&traf, b"trun") else { continue };
-        let rver = u8_in(buf, rs + 8, re).context("trun")?;
-        let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
-        let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
-        // Total over all trafs: at most one sample per byte of the fragment.
-        if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
-        let mut o = rs + 16;
-        let data_off = if rflags & 1 != 0 { let d = u32_in(buf, o, re).context("trun")? as i32; o += 4; d } else { 0 };
-        if rflags & 4 != 0 { o += 4; }
-        let mut p = usize::try_from(data_off).map_err(|_| anyhow!("trun: negative data offset {data_off}"))?;
+        // All truns in box order: the samples and the decode time continue from one to the next.
         let first = out.len();
-        for _ in 0..count {
-            let dur = if rflags & 0x100 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_dur };
-            let sz = if rflags & 0x200 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_size } as usize;
-            if rflags & 0x400 != 0 { o += 4; }
-            let cto = if rflags & 0x800 != 0 {
-                let v = u32_in(buf, o, re).context("trun")?; o += 4;
-                if rver == 0 { v as i64 } else { v as i32 as i64 }
-            } else { 0 };
-            let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
-            out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
-            p = end;
-            dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
+        let mut truns = 0;
+        // Data start of a trun without a data offset: the moof start for the first one, else
+        // the end of the data of the trun before it.
+        let mut p = 0;
+        for &(_, rs, _, re) in traf.iter().filter(|c| &c.0 == b"trun") {
+            truns += 1;
+            let rver = u8_in(buf, rs + 8, re).context("trun")?;
+            let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
+            let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
+            // Total over all trafs: at most one sample per byte of the fragment.
+            if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
+            let mut o = rs + 16;
+            if rflags & 1 != 0 {
+                let d = u32_in(buf, o, re).context("trun")? as i32;
+                o += 4;
+                p = usize::try_from(d).map_err(|_| anyhow!("trun: negative data offset {d}"))?;
+            }
+            if rflags & 4 != 0 { o += 4; }
+            for _ in 0..count {
+                let dur = if rflags & 0x100 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_dur };
+                let sz = if rflags & 0x200 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_size } as usize;
+                if rflags & 0x400 != 0 { o += 4; }
+                let cto = if rflags & 0x800 != 0 {
+                    let v = u32_in(buf, o, re).context("trun")?; o += 4;
+                    if rver == 0 { v as i64 } else { v as i32 as i64 }
+                } else { 0 };
+                let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
+                out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
+                p = end;
+                dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
+            }
         }
+        if truns == 0 { continue; }
+        let count = out.len() - first;
+        if truns > 1 { eprintln!("[mp4] traf truns={truns} samples={count}"); }
 
         // Per-sample IVs and subsamples from senc, or the PIFF uuid form
         // (Netflix): same payload after a 16-byte uuid, optional override block.
@@ -314,7 +573,7 @@ pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackC
         if sflags & 1 != 0 { o += 20; } // AlgorithmID(3) + IV_size(1) + KID(16)
         let n = u32_in(buf, o, se).context("senc")? as usize;
         o += 4;
-        if n != count { bail!("senc count {n} != trun count {count}"); }
+        if n != count { bail!("senc count {n} != trun count {count} ({truns} truns)"); }
         if crypto.iv_size > 16 { bail!("IV size {} > 16", crypto.iv_size); }
         for smp in &mut out[first..] {
             if crypto.iv_size > 0 {
@@ -422,6 +681,7 @@ pub struct VideoInfo {
     /// `av1C` record of an AV1 track (`av01`); empty for H.264.
     pub av1c: Vec<u8>,
     pub crypto: Option<TrackCrypto>,
+    pub pssh: PsshInfo,
 }
 
 /// Timescale of an mdhd box at `hs..he`.
@@ -433,8 +693,8 @@ fn mdhd_timescale(m: &[u8], hs: usize, he: usize) -> Result<u32> {
 pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
-    let crypto = rewrite_moov(&mut m, 0, n)?;
-    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto };
+    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
+    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh };
     for (t, s, _, e) in children(&m, 8, n)? {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
@@ -517,7 +777,7 @@ pub fn process_stream(
         match &b[4..8] {
             b"moov" => {
                 let n = b.len();
-                crypto = rewrite_moov(&mut b, 0, n)?;
+                crypto = rewrite_moov(&mut b, 0, n)?.0;
                 emit(b)?;
             }
             b"moof" => {
@@ -564,7 +824,7 @@ pub fn init_kid(buf: &[u8]) -> Option<[u8; 16]> {
     let (_, s, _, e) = *children_prefix(buf, 0, buf.len()).0.iter().find(|x| &x.0 == b"moov")?;
     let mut m = buf[s..e].to_vec();
     let n = m.len();
-    rewrite_moov(&mut m, 0, n).ok().flatten().map(|c| c.kid)
+    rewrite_moov(&mut m, 0, n).ok().and_then(|(c, _)| c).map(|c| c.kid)
 }
 
 /// SPS/PPS from avcC as Annex B, plus the NAL length size. Stops at the first
@@ -614,6 +874,7 @@ pub struct AudioInfo {
     pub asc: Vec<u8>,
     pub timescale: u32,
     pub crypto: Option<TrackCrypto>,
+    pub pssh: PsshInfo,
 }
 
 /// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each) that must end before `end`.
@@ -631,8 +892,8 @@ fn desc_len(b: &[u8], o: &mut usize, end: usize) -> Result<usize> {
 pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
     let mut m = moov.to_vec();
     let n = m.len();
-    let crypto = rewrite_moov(&mut m, 0, n)?;
-    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto };
+    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
+    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto, pssh };
     for (t, s, _, e) in children(&m, 8, n)? {
         if &t != b"trak" { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
@@ -815,6 +1076,141 @@ mod tests {
         assert!(format!("{e:#}").contains("加密的 AV1"), "{e:#}");
     }
 
+    /// `pssh` box body of `system`, version 1 with `v1` as its KID list, or 0 when empty.
+    fn pssh(system: [u8; 16], v1: &[[u8; 16]], data: &[u8]) -> Vec<u8> {
+        let mut b = vec![u8::from(!v1.is_empty()), 0, 0, 0];
+        b.extend(system);
+        if !v1.is_empty() {
+            b.extend((v1.len() as u32).to_be_bytes());
+            b.extend(v1.concat());
+        }
+        b.extend((data.len() as u32).to_be_bytes());
+        b.extend(data);
+        b
+    }
+
+    /// WidevinePsshData: algorithm (varint field 1), `kids` (field 2), provider (field 3).
+    fn wv_data(kids: &[[u8; 16]]) -> Vec<u8> {
+        let mut d = vec![0x08, 1];
+        for k in kids {
+            d.extend([0x12, 16]);
+            d.extend(k);
+        }
+        d.extend([0x1a, 2, b'x', b'y']);
+        d
+    }
+
+    /// DEF-ATV-KEY-DIAG: 2 `pssh` (Widevine and another system) are counted, only the
+    /// Widevine key id is read, and the output bytes are only the renamed box types.
+    #[test]
+    fn moov_pssh_is_reported_and_still_freed() {
+        let playready = [0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95];
+        // `names`: the types of the pssh, encv and sinf boxes, before and after.
+        let moov = |names: [&[u8; 4]; 3]| {
+            let mut e = vec![0; 78];
+            e.extend(bx(names[2], &[bx(b"frma", b"avc1"), tenc(8, &[])].concat()));
+            let mut m = moov_with(&[0; 24], &bx(names[1], &e));
+            m.extend(bx(names[0], &pssh(WIDEVINE_SYSTEM, &[], &wv_data(&[[0xa1; 16]]))));
+            m.extend(bx(names[0], &pssh(playready, &[[0xb2; 16]], &wv_data(&[[0xb3; 16]]))));
+            let n = m.len() as u32;
+            m[..4].copy_from_slice(&n.to_be_bytes());
+            m
+        };
+        let mut m = moov([b"pssh", b"encv", b"sinf"]);
+        let n = m.len();
+        let (crypto, p) = rewrite_moov(&mut m, 0, n).unwrap();
+        assert_eq!(crypto.unwrap().kid, [0x11; 16]);
+        assert_eq!(p, PsshInfo { count: 2, kids: vec![[0xa1; 16]], versions: vec![0] });
+        assert_eq!(m, moov([b"free", b"avc1", b"free"]));
+    }
+
+    /// DEF-ATV-KEY-DIAG2: 2 encrypted sample entries (H7): both types and `tenc` key ids; a
+    /// clear entry has none. Cut anywhere: no panic.
+    #[test]
+    fn stsd_entries_lists_every_entry() {
+        let entry = |t: &[u8; 4], skip: usize, kid: u8| {
+            let mut tenc = vec![0, 0, 0, 0, 0, 0, 1, 8];
+            tenc.extend([kid; 16]);
+            let mut b = vec![0; skip];
+            b.extend(bx(b"sinf", &[bx(b"frma", b"mp4a"), bx(b"schi", &bx(b"tenc", &tenc))].concat()));
+            bx(t, &b)
+        };
+        let m = moov_with(&[0; 24], &[entry(b"enca", 28, 1), entry(b"encv", 78, 2), bx(b"mp4a", &[0; 28])].concat());
+        let e = |kind: &[u8; 4], kid: Option<u8>| StsdEntry { kind: *kind, kid: kid.map(|k| [k; 16]) };
+        assert_eq!(stsd_entries(&m), [e(b"enca", Some(1)), e(b"encv", Some(2)), e(b"mp4a", None)]);
+        for n in 0..m.len() {
+            stsd_entries(&m[..n]);
+        }
+    }
+
+    /// DEF-ATV-KEY-DIAG2 (H6): the `seig` key ids of all `sgpd` versions; other grouping
+    /// types do not count; bad input gives no panic.
+    #[test]
+    fn seig_cases() {
+        let group = |t: &[u8; 4], kind: &[u8; 4], ver: u8, rest: &[u8]| bx(t, &[&[ver, 0, 0, 0][..], kind, rest].concat());
+        let moof = |b: &[Vec<u8>]| bx(b"moof", &bx(b"traf", &b.concat()));
+        let entry = |kid: u8| [&[0, 0x19, 1, 8][..], &[kid; 16]].concat();
+        // Constant IV of 2 bytes.
+        let civ = |kid: u8| [&[0, 0x19, 1, 0][..], &[kid; 16], &[2, 9, 9]].concat();
+        let be = |n: u32| n.to_be_bytes().to_vec();
+        let bodies = [
+            (0, [be(2), civ(1), entry(2)].concat()),
+            (1, [be(20), be(2), entry(1), entry(2)].concat()),
+            (1, [be(0), be(2), be(23), civ(1), be(20), entry(2)].concat()),
+            (2, [be(20), be(1), be(2), entry(1), entry(2)].concat()),
+            // Version 2 without default_length (ISO/IEC 14496-12:2015).
+            (2, [be(1), be(2), civ(1), entry(2)].concat()),
+        ];
+        for (ver, body) in &bodies {
+            let m = moof(&[group(b"sgpd", b"seig", *ver, body), group(b"sbgp", b"seig", 0, &[0; 4])]);
+            assert_eq!(moof_seig(&m), SeigInfo { sgpd: true, kids: vec![[1; 16], [2; 16]], sbgp: true }, "version {ver}");
+            // Only in the sample table of the moov.
+            let stbl = bx(b"stbl", &group(b"sgpd", b"seig", *ver, body));
+            let moov = bx(b"moov", &bx(b"trak", &bx(b"mdia", &bx(b"minf", &stbl))));
+            assert_eq!(moov_seig(&moov), SeigInfo { sgpd: true, kids: vec![[1; 16], [2; 16]], sbgp: false }, "version {ver}");
+            for n in 0..m.len() {
+                moof_seig(&m[..n]);
+            }
+        }
+        // Cut inside the box: no panic.
+        for (ver, body) in &bodies {
+            for n in 0..body.len() {
+                moof_seig(&moof(&[group(b"sgpd", b"seig", *ver, &body[..n])]));
+            }
+        }
+        let roll = moof(&[group(b"sgpd", b"roll", 1, &bodies[1].1), group(b"sbgp", b"roll", 0, &[0; 4])]);
+        assert_eq!(moof_seig(&roll), SeigInfo::default());
+        // A huge count or length ends the read.
+        let huge = moof(&[group(b"sgpd", b"seig", 1, &[be(20), be(u32::MAX), entry(1)].concat())]);
+        assert_eq!(moof_seig(&huge), SeigInfo { sgpd: true, kids: vec![[1; 16]], sbgp: false });
+    }
+
+    #[test]
+    fn widevine_kids_cases() {
+        let widevine_kids = |body: &[u8]| PsshInfo::of(&bx(b"pssh", body)).kids;
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        // Version 1 list and message: each key once.
+        let v1 = pssh(WIDEVINE_SYSTEM, &[a], &wv_data(&[a, b]));
+        assert_eq!(widevine_kids(&v1), [a, b]);
+        // Cut anywhere: no panic, never a key that is not there.
+        for n in 0..v1.len() {
+            assert!(widevine_kids(&v1[..n]).iter().all(|k| *k == a || *k == b));
+        }
+        // A huge KID count or field length ends the read.
+        let mut bad = v1.clone();
+        bad[20..24].fill(0xff);
+        assert!(widevine_kids(&bad).is_empty());
+        let huge = [&[0x12][..], &[0xff; 9], &[1]].concat();
+        assert!(widevine_kids(&pssh(WIDEVINE_SYSTEM, &[], &huge)).is_empty());
+        // A bad pssh does not fail the moov.
+        let mut m = bx(b"moov", &bx(b"pssh", &[0; 3]));
+        let n = m.len();
+        assert_eq!(rewrite_moov(&mut m, 0, n).unwrap().1, PsshInfo { count: 1, ..Default::default() });
+        // At most MAX_PSSH_KIDS.
+        let many: Vec<[u8; 16]> = (0..100).map(|i| [i; 16]).collect();
+        assert_eq!(widevine_kids(&pssh(WIDEVINE_SYSTEM, &[], &wv_data(&many))).len(), MAX_PSSH_KIDS);
+    }
+
     #[test]
     fn box_fields_out_of_bounds() {
         let rw = |mut m: Vec<u8>| {
@@ -823,7 +1219,7 @@ mod tests {
         };
         let frma = bx(b"frma", b"avc1");
         // A good encv: crypto info read, entry renamed.
-        let c = rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(8, &[])]))).unwrap().unwrap();
+        let c = rw(moov_with(&[0; 24], &encv(&[frma.clone(), tenc(8, &[])]))).unwrap().0.unwrap();
         assert_eq!((c.iv_size, c.kid, &c.scheme), (8, [0x11; 16], b"cenc"));
         // frma shorter than its 4-byte field.
         assert!(rw(moov_with(&[0; 24], &encv(&[bx(b"frma", b"av")]))).is_err());
@@ -950,6 +1346,80 @@ mod tests {
         // One traf alone is accepted.
         let one = bx(b"moof", &traf(30, &mut trun));
         assert_eq!(fragment_samples(&one, one.len(), None).unwrap().len(), 30);
+    }
+
+    /// moof+mdat with one traf: tfdt 1000, default duration 10, one trun per entry of `truns`
+    /// (sample sizes; true: with a data offset), and a senc with `senc` 8-byte IVs (`[i; 8]`
+    /// for sample `i`). `gap` bytes come before the data of each trun with a data offset.
+    /// Returns the unit and the moof end.
+    fn multi_trun(truns: &[(&[u32], bool)], gap: usize, senc: Option<u8>) -> (Vec<u8>, usize) {
+        let be = |v: u32| v.to_be_bytes();
+        let build = |moof_len: usize| {
+            let mut data = Vec::new();
+            let mut boxes = vec![bx(b"tfhd", &[be(8), be(1), be(10)].concat()), bx(b"tfdt", &[be(0), be(1000)].concat())];
+            for &(sizes, with_off) in truns {
+                let mut t = [be(0x200 | u32::from(with_off)), be(sizes.len() as u32)].concat();
+                if with_off {
+                    data.resize(data.len() + gap, 0);
+                    t.extend(be((moof_len + 8 + data.len()) as u32));
+                }
+                for &n in sizes {
+                    t.extend(be(n));
+                    data.resize(data.len() + n as usize, 0xAA);
+                }
+                boxes.push(bx(b"trun", &t));
+            }
+            if let Some(n) = senc {
+                let ivs: Vec<u8> = (0..n).flat_map(|i| [i; 8]).collect();
+                boxes.push(bx(b"senc", &[&be(0)[..], &be(n.into()), &ivs].concat()));
+            }
+            (bx(b"moof", &bx(b"traf", &boxes.concat())), data)
+        };
+        let end = build(0).0.len();
+        let (moof, data) = build(end);
+        ([moof, bx(b"mdat", &data)].concat(), end)
+    }
+
+    fn cenc8() -> TrackCrypto {
+        TrackCrypto { scheme: *b"cenc", kid: [1; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 }
+    }
+
+    /// DEF-MP4-MULTI-TRUN: offset (from the first data byte), size and dts of each sample.
+    fn placed(s: &[FragSample], moof_end: usize) -> Vec<(usize, usize, u64)> {
+        s.iter().map(|x| (x.off - moof_end - 8, x.size, x.dts)).collect()
+    }
+
+    #[test]
+    fn multi_trun_encrypted() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 2, Some(5));
+        let s = fragment_samples(&f, end, Some(&cenc8())).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (16, 6, 1030), (22, 7, 1040)]);
+        for (i, x) in s.iter().enumerate() {
+            assert!(x.encrypted);
+            assert_eq!(x.iv[..8], [i as u8; 8]);
+        }
+    }
+
+    #[test]
+    fn multi_trun_clear() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 2, None);
+        let s = fragment_samples(&f, end, None).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (16, 6, 1030), (22, 7, 1040)]);
+        assert!(s.iter().all(|x| !x.encrypted));
+    }
+
+    #[test]
+    fn multi_trun_without_data_offset() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], false)], 2, Some(5));
+        let s = fragment_samples(&f, end, Some(&cenc8())).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (14, 6, 1030), (20, 7, 1040)]);
+    }
+
+    #[test]
+    fn multi_trun_senc_count() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 0, Some(4));
+        let e = fragment_samples(&f, end, Some(&cenc8())).err().expect("count error");
+        assert_eq!(e.to_string(), "senc count 4 != trun count 5 (2 truns)");
     }
 
     /// moov with mvhd (timescale `mts`), one trak with mdhd (timescale `ts`) and, when

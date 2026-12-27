@@ -56,7 +56,7 @@ lease-appletv.lock, state-appletv.lock. The checks below apply to each service s
 or the previous playback ended less than NF_LEASE_GAP seconds ago (default 300; E123 on
 2026-12-14 came 0-2 min after a released license), or the lease expired.
 `run` watches the output: the license line ("license ok"; Disney+: "[disney] license <N> bytes";
-Apple TV: "[appletv] license <N> bytes")
+Apple TV: "[appletv] license <N> bytes", or "[appletv] license requested" before the first request)
 without a later "license released" is recorded as `unreleased` and reported to lead and the
 coordinator. State: ~/.local/state/nfplay/ (NF_LEASE_DIR).
 User rule (2026-12-14): lead approves leases; one at a time; the lease must always come back;
@@ -119,8 +119,9 @@ STATE = Path(os.environ.get("NF_LEASE_DIR", Path.home() / ".local/state/nfplay")
 # obtained license (D1-PLAY prints "[disney] license <N> bytes ..."; all print "license released").
 # quota: the log of "too many concurrent streams" (block reason qname). Disney+: the Display text of
 # PlayError::Quota (src/disney_play.rs), printed as "[engine] ..." / "[disney] license failed: ...".
-# Apple TV has no player yet: its 2 lines are the rule for that player (lead, issue #1006). A playback in
-# a browser is not seen by `run`; it uses only grant and return.
+# asked (only Apple TV, issue #1062): the line before the first license request. The service can have
+# given a license whose answer never arrived, so this line needs a "license released" after it.
+# A playback in a browser is not seen by `run`; it uses only grant and return.
 SERVICES = {"netflix": {"suffix": "", "label": "NETFLIX", "name": "Netflix", "ok": re.compile(r"license ok"),
                         "quota": re.compile(r"E123|CONCURRENT_STREAM_QUOTA_EXCEEDED"), "qname": "E123"},
             "disney": {"suffix": "-disney", "label": "DISNEY+", "name": "Disney+",
@@ -128,6 +129,7 @@ SERVICES = {"netflix": {"suffix": "", "label": "NETFLIX", "name": "Netflix", "ok
                        "quota": re.compile(r"同時播放的裝置數已達上限"), "qname": "Quota"},
             "appletv": {"suffix": "-appletv", "label": "APPLE TV", "name": "Apple TV",
                         "ok": re.compile(r"\[appletv\] license \d+ bytes"),
+                        "asked": re.compile(r"\[appletv\] license requested"),
                         "quota": re.compile(r"\[appletv\] quota:"), "qname": "Quota"}}
 SVC = "netflix"  # set from --service before the command runs
 S = SERVICES[SVC]
@@ -707,6 +709,7 @@ def c_run(a):
             dst.buffer.write(line)
             dst.flush()
             t = line.decode("utf-8", "replace")
+            asked(seen, t)
             if S["ok"].search(t):
                 seen["ok"] = True
             if "license released" in t:
@@ -745,6 +748,12 @@ def c_run(a):
         prompt(NOTIFY["coordinator"], msg)
         print(f"LEASE WARN {msg}", file=sys.stderr)
     sys.exit(rc)
+
+
+def asked(seen, line):
+    """The "asked" line of the service: a license can be held from here until the next "license released"."""
+    if "asked" in S and S["asked"].search(line):
+        seen.update(ok=True, released=False)
 
 
 def run_trial(a):
@@ -804,6 +813,7 @@ def run_trial(a):
             except OSError:  # the terminal is gone (SIGHUP): keep reading for the license lines
                 pass
             x = line.decode("utf-8", "replace")
+            asked(seen, x)
             if S["ok"].search(x):
                 seen["ok"] = True
             if "license released" in x:
@@ -1301,6 +1311,7 @@ def h_run(a):
             except OSError:  # the terminal is gone: keep reading for the license lines
                 pass
             x = line.decode("utf-8", "replace")
+            asked(seen, x)
             if S["ok"].search(x):
                 seen["ok"] = True
             if "license released" in x:

@@ -1,7 +1,8 @@
 //! Apple TV playback tests with a local HTTP server and a fake CDM. All values are made up.
 use super::*;
+use crate::appletv_web::PARAMS;
 use crate::appletv_auth::testutil::{header, jwt, now, NOW, PAGE};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -51,6 +52,9 @@ struct Fake {
     /// `status` for (video `start`, audio `start`, `stop`).
     status: (i64, i64, i64),
     license_http: u16,
+    /// The audio `start`: no answer, or `status` 0 without a `license`.
+    audio_hangs: bool,
+    audio_no_license: bool,
 }
 
 impl Default for Fake {
@@ -66,6 +70,8 @@ impl Default for Fake {
             media_status: 200,
             status: (0, 0, 0),
             license_http: 200,
+            audio_hangs: false,
+            audio_no_license: false,
         }
     }
 }
@@ -91,7 +97,16 @@ impl Fake {
                 r.read_exact(&mut body).unwrap();
                 let q = Seen { head, body: String::from_utf8(body).unwrap() };
                 let (status, extra, answer) = self.answer(&q, &b);
+                let hangs = self.audio_hangs && q.path() == "/fps" && q.key()["lease-action"] == "start" && q.key()["uri"] == key_uri(7);
                 log.lock().unwrap().push(q);
+                if hangs {
+                    // The connection stays open without an answer; the next request is served.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(20));
+                        drop(s);
+                    });
+                    continue;
+                }
                 let extra: String = extra.iter().map(|l| format!("{l}\r\n")).collect();
                 let _ = write!(s, "HTTP/1.1 {status} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
                 let _ = s.write_all(&answer);
@@ -118,7 +133,7 @@ impl Fake {
                 let start = k["lease-action"] == "start";
                 let status = if !start { self.status.2 } else if audio { self.status.1 } else { self.status.0 };
                 let mut a = json!({"id": k["id"], "status": status});
-                if start && status == 0 {
+                if start && status == 0 && !(audio && self.audio_no_license) {
                     a["license"] = json!(B64.encode(if audio { AUDIO_LICENSE } else { VIDEO_LICENSE }));
                     a["renew-after"] = json!(1);
                 }
@@ -148,7 +163,7 @@ impl Server {
         assert_eq!((source.name.as_str(), source.pssh.clone()), (ID, pssh(3)));
         let m = hls::parse_master(&master(), &format!("{}/hls/playlist.m3u8", self.base))?;
         let (t, kept) = s.tracks(m, Vec::new(), PlaylistCookies::from_login(&c))?;
-        let a = assets(&movie(&self.base, Some("TW")), |_| true)?;
+        let a = api_assets(&movie(&self.base, Some("TW")), |_| true)?;
         Ok((AppleLicense::new(&a, client.headers(&c.user_token())?.license(), &t.keys, t.audio_key, kept), t))
     }
 
@@ -194,7 +209,9 @@ fn pssh(n: u8) -> Vec<u8> {
     b.extend([0; 4]);
     b.extend(WIDEVINE_ID);
     b.extend([0, 0, 0, 24]);
-    b.extend([n; 24]);
+    b.extend([0x12, 16]);
+    b.extend([n; 16]);
+    b.extend([0x48, 0xf3, 0xc6, 0x89, 0x9b, 0x06]); // protection scheme `cbcs`
     b
 }
 
@@ -267,6 +284,9 @@ struct FakeCdm {
     cert: Vec<u8>,
     open: Vec<usize>,
     fail_update: bool,
+    keys: Vec<(Vec<u8>, u32)>,
+    /// The key of this session gets the status 2, not usable.
+    not_usable: Option<usize>,
 }
 
 impl Sessions for FakeCdm {
@@ -284,10 +304,15 @@ impl Sessions for FakeCdm {
     }
     fn update(&mut self, id: &usize, license: &[u8]) -> Result<()> {
         self.calls.push(format!("update {id} {}", String::from_utf8_lossy(license)));
-        if self.fail_update { bail!("rejected") } else { Ok(()) }
-    }
-    fn usable(&self, _: usize) -> Result<()> {
+        if self.fail_update {
+            bail!("rejected");
+        }
+        let status = if self.not_usable == Some(*id) { 2 } else { cdm::KEY_USABLE };
+        self.keys.push((vec![self.psshs[id - 1][40]; 16], status));
         Ok(())
+    }
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        self.keys.clone()
     }
     fn close(&mut self, id: &usize) -> Result<()> {
         self.open.retain(|o| o != id);
@@ -310,7 +335,10 @@ fn err(r: Result<impl Sized>) -> String {
 fn urls() {
     let p = |u: &str| parse_url(&Url::parse(u).unwrap());
     let m = p("https://tv.apple.com/tw/movie/%E5%BD%B1/umc.cmc.1abc?x=1").unwrap().unwrap();
-    assert_eq!((m.name.as_str(), m.id.as_str()), ("%E5%BD%B1", ID));
+    assert_eq!((m.name.as_str(), m.id.as_str(), m.ctx_agid), ("%E5%BD%B1", ID, None));
+    let ctx = |q: &str| p(&format!("https://tv.apple.com/tw/movie/a/umc.cmc.1abc?{q}")).unwrap().unwrap().ctx_agid;
+    assert_eq!(ctx("x=1&ctx_agid=123456a7&y=2").as_deref(), Some("123456a7"));
+    assert_eq!(ctx("ctx_agid="), None);
     for k in ["episode", "show"] {
         assert_eq!(p(&format!("https://tv.apple.com/tw/{k}/a/umc.cmc.1abc")), Some(Err(MOVIE_ONLY)));
     }
@@ -360,8 +388,12 @@ fn requests_of_open() {
     }
     for q in [page, api] {
         assert!(q.header("cookie").unwrap().contains("itua=login-itua"));
-        assert!(q.header("authorization").is_none());
+        assert!(q.header("origin").is_none());
     }
+    // APPLETV-OBS7: the page has only cookies, the API has the 2 tokens too.
+    assert!(page.header("authorization").is_none() && page.header("media-user-token").is_none());
+    assert!(api.header("authorization") == Some(&bearer) && api.header("media-user-token") == Some(USER));
+    assert!(!api.path().contains("ctx_agid"));
     let master = &s.requests("/hls/playlist.m3u8")[0];
     assert!(master.path().ends_with("&cc=TW"));
     assert!(master.header("cookie").is_none());
@@ -387,6 +419,112 @@ fn requests_of_open() {
     assert_eq!(s.requests("/sub/").len(), 5);
 }
 
+/// APPLETV-OBS8 section 1: the header names of the movie page. Of its 15 names, only `if-none-match`
+/// is not sent (no stored page).
+#[test]
+fn page_request_headers() {
+    let d = login("pagehead", &["itua"]);
+    // The page after a redirect gets the same headers.
+    let s = Fake { page: (302, "/tw/movie/new/umc.cmc.1abc".into()), ..Fake::default() }.serve();
+    s.open(&d.0).unwrap();
+    let pages = s.requests("/tw/movie/");
+    assert_eq!(pages.len(), 2);
+    for q in &pages {
+        // `host` and `connection` are HTTP/1.1 itself.
+        let mut names: Vec<String> = q.head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, _)| k.to_ascii_lowercase()).filter(|k| k != "host" && k != "connection").collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "accept", "accept-encoding", "accept-language", "cookie", "priority", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
+                "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests", "user-agent",
+            ]
+        );
+        assert!(q.header("accept").unwrap().starts_with("text/html,"));
+        assert_eq!(q.header("sec-ch-ua"), Some(web_ua::sec_ch_ua()));
+        for (k, v) in [("sec-fetch-dest", "document"), ("sec-fetch-mode", "navigate"), ("sec-fetch-site", "none"), ("sec-fetch-user", "?1"), ("upgrade-insecure-requests", "1")] {
+            assert_eq!(q.header(k), Some(v), "{k}");
+        }
+        for (k, v) in crate::appletv_auth::browser_headers().into_iter().filter(|(k, _)| *k != "accept") {
+            assert_eq!(q.header(k), Some(v.as_str()), "{k}");
+        }
+    }
+    // The other requests stay as they were.
+    let api = &s.requests("/api/uts/")[0];
+    assert_eq!(api.header("accept"), Some("*/*"));
+    assert!(api.header("sec-fetch-dest").is_none() && api.header("referer").is_some());
+}
+
+/// A page with the parameters and `docs` in a script after some program text.
+fn page_with(docs: &Value) -> String {
+    page(&PARAMS) + &format!("<script>if (a[0]) {{ b(); }} x.y({{}}, {docs});</script>")
+}
+
+/// The channel's entry of `movie` with `more` fields.
+fn entry(base: &str, more: Value) -> Value {
+    let mut p = movie(base, Some("TW"))["data"]["playables"]["tvs.sbd.4000:X:1"].clone();
+    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    p
+}
+
+/// APPLETV-OBS7: the assets are in the movie page, so the API gets no request.
+#[test]
+fn assets_from_page() {
+    let d = login("frompage", &[]);
+    // The page is made before its server has an address: the playlists are on another server.
+    let files = Fake::default().serve();
+    let list = json!({"tvs.sbd.4000:X:1": entry(&files.base, json!({}))});
+    let named = json!([entry(&files.base, json!({"id": "tvs.sbd.4000:X:1", "canonicalId": ID}))]);
+    let by_content = page_with(&json!([{"data": {"content": {"id": ID}, "playables": list}}]));
+    for html in [
+        // The parameters of the API are not necessary.
+        by_content.replace("sf", "no"),
+        by_content,
+        page_with(&json!({"id": ID, "playables": list})),
+        page_with(&json!({"a": {"playables": named}})),
+    ] {
+        let s = Fake { page: (200, html.clone()), ..Fake::default() }.serve();
+        s.open(&d.0).unwrap();
+        assert!(s.requests("/api/uts/").is_empty());
+        assert!(!files.requests("/hls/playlist.m3u8").is_empty());
+        let (a, from) = s.service().find_assets(&ureq::agent(), &movie_ref(), &html, &Vec::new()).unwrap();
+        assert_eq!((a.hls.as_str(), from), (format!("{}/hls/playlist.m3u8?id=SECRETQUERY&cc=TW", files.base).as_str(), "page"));
+    }
+}
+
+/// No assets in the page: the API, with `ctx_agid` only when the URL of the user has it.
+#[test]
+fn assets_from_api() {
+    let s = Fake::default().serve();
+    let mut m = movie_ref();
+    for ctx in [None, Some("123456a7")] {
+        m.ctx_agid = ctx.map(String::from);
+        let (_, from) = s.service().find_assets(&ureq::agent(), &m, &page(&PARAMS), &Vec::new()).unwrap();
+        assert_eq!(from, "api");
+        let q = s.requests("/api/uts/").pop().unwrap();
+        assert_eq!(q.path().contains("&ctx_agid=123456a7"), ctx.is_some());
+        assert_eq!(q.path().contains("ctx_agid"), ctx.is_some());
+    }
+}
+
+/// `playables` of another title, or of no known title, are not taken from the page.
+#[test]
+fn assets_of_another_title() {
+    let other = "umc.cmc.2def";
+    let b = "http://127.0.0.1:1";
+    let none = |docs: Value| page_assets(&page_with(&docs), ID, |_| true).is_none();
+    let list = json!({"tvs.sbd.4000:Y:1": entry(b, json!({}))});
+    assert!(none(json!({"content": {"id": other}, "playables": list})));
+    assert!(none(json!({"playables": list, "x": {"id": ID}})));
+    // The entry names its title: it wins over the object around it.
+    assert!(none(json!({"content": {"id": ID}, "playables": [entry(b, json!({"canonicalId": other}))]})));
+    // This movie, but without a playlist.
+    assert!(none(json!({"id": ID, "playables": {"tvs.sbd.4000:Y:1": {"canonicalId": ID}}})));
+    let both = json!({"playables": [entry("http://127.0.0.1:2", json!({"canonicalId": other})), entry(b, json!({"canonicalId": ID}))]});
+    let a = page_assets(&page_with(&both), ID, |_| true).unwrap().unwrap();
+    assert_eq!(a.hls.port(), Some(1));
+}
+
 /// REQ-ATV-022: the largest `avc1` with `HDCP-LEVEL=NONE` and AAC of 459 variants.
 #[test]
 fn track_choice() {
@@ -408,6 +546,27 @@ fn track_choice() {
     }
 }
 const B: &str = "https://example.invalid/m.m3u8";
+
+/// REQ-ATV-041: the entry point of the browse window: the playlist of the entry, no page and no
+/// catalog request; the cookies of the pages read before.
+#[test]
+fn playable_of_the_catalog() {
+    let d = login("playable", &["geo"]);
+    let s = Fake::default().serve();
+    let v = movie(&s.base, Some("TW"));
+    let list = playables(v.pointer("/data/playables"));
+    let set_cookie = [(Url::parse(&s.base).unwrap(), vec!["vrep=from-page; Path=/".to_string()])];
+    let p = Playable { id: "umc.cmc.2ep", entry: choose(&list).unwrap(), set_cookie: &set_cookie };
+    let client = Client::for_test(&s.base, now);
+    let source = open_playable(&client, &d.0, &p, |u| u.host_str() == Some("127.0.0.1"), &mut || bail!("no update")).unwrap();
+    assert_eq!((source.name.as_str(), source.pssh.clone()), ("umc.cmc.2ep", pssh(3)));
+    assert!(s.requests("/movie").is_empty() && s.requests("/api/uts/").is_empty() && s.requests("/fps").is_empty());
+    let master = &s.requests("/hls/")[0];
+    assert!(master.path().starts_with("/hls/playlist.m3u8?") && master.header("cookie").is_none());
+    assert_eq!(s.requests("/sub/")[0].header("cookie"), Some("geo=login-geo; vrep=from-page"));
+    // Hosts of others get nothing.
+    assert_eq!(err(open_playable(&client, &d.0, &p, service_host, &mut || bail!("no update"))), GENERAL);
+}
 
 /// REQ-ATV-010 (3), 011 (a): no region or another region ends the open.
 #[test]
@@ -496,7 +655,7 @@ fn allowed_hosts() {
     let ok = |u: &str| service_host(&Url::parse(u).unwrap());
     assert!(ok("https://play-edge.itunes.apple.com/x") && ok("https://tv.apple.com/"));
     assert!(!ok("http://tv.apple.com/") && !ok("https://apple.com.example.com/") && !ok("https://evilapple.com/"));
-    assert!(assets(&movie("https://example.invalid", None), service_host).is_err());
+    assert!(api_assets(&movie("https://example.invalid", None), service_host).is_err());
 }
 
 // ---------------------------------------------------------------- license and release
@@ -534,7 +693,7 @@ fn license_and_release() {
         assert!(cert.header(n).is_none(), "{n}");
     }
     let bytes = VIDEO_LICENSE.len() + AUDIO_LICENSE.len();
-    assert_eq!(l.lines, [format!("[appletv] license {bytes} bytes")]);
+    assert_eq!(l.lines, ["[appletv] license requested".to_string(), format!("[appletv] license {bytes} bytes")]);
 
     c.calls.clear();
     assert!(l.end(&mut c));
@@ -544,11 +703,11 @@ fn license_and_release() {
     assert_eq!((k["lease-action"].as_str(), k["id"].as_u64(), &k["uri"]), (Some("stop"), Some(3), &json!(key_uri(7))));
     assert_eq!(c.calls, ["open 3", "close 3", "close_all"]);
     assert!(c.open.is_empty());
-    assert_eq!(l.lines[1..], ["[appletv] license released"]);
+    assert_eq!(l.lines[2..], ["[appletv] license released"]);
     assert!(l.kept.is_none(), "the playlist texts are gone after the release");
     // Once only.
     assert!(l.end(&mut c));
-    assert_eq!((s.requests("/fps").len(), c.calls.len(), l.lines.len()), (3, 3, 2));
+    assert_eq!((s.requests("/fps").len(), c.calls.len(), l.lines.len()), (3, 3, 3));
 }
 
 /// REQ-ATV-025 (2): a refused `stop`.
@@ -560,6 +719,79 @@ fn refused_release() {
     assert!(c.open.is_empty());
     assert_eq!(l.lines.last().unwrap(), "[appletv] sessions closed n=2");
     assert!(!l.lines.iter().any(|x| x.contains("license released")));
+    assert!(l.lines.iter().any(|x| x == "[appletv] release: 停止時服務沒有確認釋放播放授權（代碼 -1002）"), "{:?}", l.lines);
+    assert!(!l.lines.iter().any(|x| x.contains("沒有發出播放授權")), "{:?}", l.lines);
+}
+
+/// The `fpsRequest`s so far: (`lease-action`, `uri`).
+fn actions(s: &Server) -> Vec<(String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    s.requests("/fps").iter().map(|q| (text(&q.key()["lease-action"]), text(&q.key()["uri"]))).collect()
+}
+
+fn both_starts_and_stop() -> [(String, String); 3] {
+    [("start".into(), key_uri(3)), ("start".into(), key_uri(7)), ("stop".into(), key_uri(7))]
+}
+
+/// The service can have given the audio license when its answer does not arrive or has none.
+#[test]
+fn audio_start_without_a_license_releases() {
+    for (tag, f) in [("hang", Fake { audio_hangs: true, ..Fake::default() }), ("none", Fake { audio_no_license: true, ..Fake::default() })] {
+        let (s, mut l, mut c, _d) = licensed(tag, f);
+        l.agent = agent(Duration::from_secs(1)).build();
+        assert_eq!(err(l.start(&mut c)), LICENSE_GENERAL, "{tag}");
+        assert_eq!(actions(&s), both_starts_and_stop(), "{tag}");
+        // No `license <N> bytes`.
+        assert_eq!(l.lines, ["[appletv] license requested", "[appletv] license released"], "{tag}");
+        assert!(c.open.is_empty(), "{tag}");
+    }
+}
+
+/// Nothing was asked for: no `license requested` and no `stop`.
+#[test]
+fn no_start_no_stop() {
+    let (s, mut l, mut c, _d) = licensed("nostart", Fake::default());
+    assert!(!l.end(&mut c));
+    assert_eq!(actions(&s), []);
+    assert_eq!(l.lines, ["[appletv] sessions closed n=0"]);
+}
+
+/// Each of the 2 keys must be usable.
+#[test]
+fn partial_license_releases() {
+    for id in [1, 2] {
+        let (s, mut l, mut c, _d) = licensed(&format!("partial{id}"), Fake::default());
+        c.not_usable = Some(id);
+        assert_eq!(err(l.start(&mut c)), LICENSE_PARTIAL);
+        assert_eq!(actions(&s), both_starts_and_stop());
+        assert_eq!(l.lines.last().unwrap(), "[appletv] license released");
+    }
+}
+
+#[test]
+fn usable_keys() {
+    assert_eq!(pssh_key_id(&pssh(7)), Some(&[7; 16][..]));
+    let mut with_algorithm = pssh(7);
+    with_algorithm.splice(32..32, [0x08, 1]);
+    assert_eq!(pssh_key_id(&with_algorithm), Some(&[7; 16][..]));
+    assert_eq!(pssh_key_id(&pssh(7)[..40]), None);
+    // Long enough, but the first field is another one (tag 0x1a).
+    let mut other_form = pssh(7);
+    other_form[32] = 0x1a;
+    assert_eq!(pssh_key_id(&other_form), None);
+    let key = |pssh| LicenseKey { uri: String::new(), pssh };
+    let got = |n: u8, st| (vec![n; 16], st);
+    let two = [key(pssh(3)), key(pssh(7))];
+    assert!(all_usable(&two, &[got(3, 0), got(7, 0)]));
+    // 2 usable keys, but not the one of the audio.
+    assert!(!all_usable(&two, &[got(3, 0), got(9, 0), got(7, 2)]));
+    // A key without a known id: the number of usable keys decides.
+    for form in [Vec::new(), other_form] {
+        let unknown = [key(pssh(3)), key(form)];
+        assert!(all_usable(&unknown, &[got(3, 0), got(9, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0)]));
+        assert!(!all_usable(&unknown, &[got(3, 0), got(9, 2)]));
+    }
 }
 
 /// REQ-ATV-023 (5), 027 (2): HTTP 200 with `status` -1002 for the audio key.
@@ -568,17 +800,19 @@ fn refused_license() {
     let (s, mut l, mut c, _d) = licensed("refuse", Fake { status: (0, -1002, 0), ..Fake::default() });
     let e = err(l.start(&mut c));
     assert!(e.contains("服務沒有發出播放授權") && e.contains("-1002") && !e.contains("地區") && !e.contains("登入"), "{e}");
-    assert_eq!(c.calls, ["open 1", "open 2", "close_all"], "no update, no stop without an audio license");
-    assert_eq!(s.requests("/fps").len(), 2);
-    assert_eq!(l.lines.last().unwrap(), "[appletv] sessions closed n=2");
-    assert!(!l.lines.iter().any(|x| x.contains("quota:") || x.contains("[appletv] license ")), "{:?}", l.lines);
+    assert_eq!(c.calls, ["open 1", "open 2", "open 3", "close 3", "close_all"], "no update");
+    assert_eq!(actions(&s), both_starts_and_stop());
+    assert_eq!(l.lines, ["[appletv] license requested", "[appletv] fpsRequest start: status=-1002", "[appletv] license released"]);
 }
 
 #[test]
 fn license_http_error() {
     let (s, mut l, mut c, _d) = licensed("http", Fake { license_http: 503, ..Fake::default() });
     assert!(err(l.start(&mut c)).contains("HTTP 503"));
-    assert_eq!((s.requests("/fps").len(), c.open.len()), (1, 0));
+    // The video `start` failed, so the audio one was not sent. The `stop` has the audio key.
+    assert_eq!(actions(&s), [("start".into(), key_uri(3)), ("stop".into(), key_uri(7))]);
+    assert!(c.open.is_empty());
+    assert_eq!(l.lines[3..], ["[appletv] release: 停止時服務沒有確認釋放播放授權（HTTP 503）", "[appletv] sessions closed n=1"]);
 }
 
 /// Both licenses came, but the CDM refused one: the audio license is released.
@@ -588,7 +822,7 @@ fn cdm_error_releases() {
     c.fail_update = true;
     assert_eq!(err(l.start(&mut c)), LICENSE_GENERAL);
     assert_eq!(s.requests("/fps").last().unwrap().key()["lease-action"], "stop");
-    assert_eq!(l.lines, ["[appletv] license released"]);
+    assert_eq!(l.lines, ["[appletv] license requested", "[appletv] license released"]);
 }
 
 /// A transport error for the user has no address and no query.

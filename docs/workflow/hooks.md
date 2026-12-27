@@ -4,7 +4,7 @@ agent 之間靠 `herdr agent prompt` 互相通知。這份文件說明哪些機�
 
 ## Claude Code hooks
 
-設定在 `.claude/settings.json`，腳本在 `tools/hooks/`。主 tree 與從 main 開的 worktree 都會載入。coordinator 的 session 不受影響（以 `tools/hooks/coordinator.json` 的 `session_id` 判斷）。
+設定在 `.claude/settings.json`，腳本在 `tools/hooks/`。主 tree 與從 main 開的 worktree 都會載入。coordinator 的 session 不受影響（以 `tools/hooks/coordinator.json` 的 `session_id` 判斷）。`rm_guard.py` 除外，它也檢查 coordinator。
 
 | hook | 腳本 | 觸發時機 | 動作 |
 |---|---|---|---|
@@ -21,6 +21,14 @@ Windows 上 `display_guard.py` 的差別：
 - PowerShell 指令（整行）提到播放器名稱時，只放行 2 種寫法，其他一律擋下：
   - 單一直接呼叫 `.\omniplay.exe <參數>` 或 `& .\omniplay.exe <參數>`，照租約與閒置規則判斷。
   - 單純指令：`git`、`gh`、`cargo`（不含 `run`）、`herdr agent`、`python tools\issue.py`、唯讀指令與字串指派。不可以有 `( ) { } & =`。
+
+`display_guard.py` 放行 coordinator：
+
+- 理由：coordinator 是和使用者對話的 session，直接照使用者的指示操作。這個 hook 管的是其他 agent。
+- 判斷：`common.py` 的 `is_coordinator` 讀 hook 輸入的 `session_id`。它和 `coordinator.json` 記錄的值相同才放行。pane 與 agent 名稱不影響結果。
+- 範圍：`main` 在解析指令之前就結束，所以這個 hook 的檢查全部略過。略過的檢查有開視窗、截桌面、播放租約、登入的測試瀏覽器的設定檔。
+- coordinator 換成新的 session 時，`session_id` 不同，hook 照常檢查。更新主 tree 的 `coordinator.json` 後才會放行。
+- 放行只表示 hook 不擋。`AGENTS.md` 的規則對 coordinator 仍然有效。
 
 `Stop` hook 的特例：
 
@@ -53,6 +61,39 @@ Windows 上 `display_guard.py` 的差別：
   - 判定只能送到這次的 PR：`<PR>` 要等於環境變數 `REVIEW_GUARD_PR`，由 `review_run.py` 設定。沒有這個變數，或值不是正整數時，拒絕所有判定。
 - 檢查失敗時拒絕。拒絕的原因不寫路徑。
 - 允許清單加新的 Bash 指令時，`review_run.py` 的 `ALLOWED` 與 `review_guard.py` 的 `PREFIXES` 要一起改。
+
+### `claude -p` 的實測（決定 260）
+
+`tools/qa_run.py` 用同樣的方式起 qa-p。專案的 hook 照常執行。另外用 `--settings` 載入 `qa_guard.py`，它不在 `.claude/settings.json`。
+
+每次執行有 1 個目錄，分成 3 個子目錄：
+
+| 目錄 | 內容 |
+|---|---|
+| `bin/` | `claude` 的啟動檔。它設好暫時的 `HOME` 與 XDG 目錄，再執行真的 `claude`。`claude-api` 用真的 `HOME`，因為它要讀 key 與帳本 |
+| `home/` | 暫時的 `HOME` 與 XDG 目錄 |
+| `work/` | 報告、截圖與解開的 Release 檔。qa-p 只能寫這裡 |
+
+`qa_guard.py` 的規則：
+
+- `Read`、`Grep`、`Glob`：解析 `..` 與 symlink 後，路徑要在主 tree 或 `work/` 裡。
+- `Write`：只能用絕對路徑寫 `work/`。拒絕 `work/release/` 與 `.` 開頭的檔。
+  - 例外只有 2 個空檔：`home/.config/omniplay/fake/netflix/` 的 `cookies.json` 與 `cookies.json.lock`。`browse --fake` 看這 2 個檔在不在，決定 Netflix 失效列的文字。
+  - 路徑要和這次執行目錄的真實路徑完全相同，中間不可以有 symlink，`content` 要是空字串。
+  - `home/` 的其他位置都拒絕，因為 `home/` 也是 `claude` 的 `HOME`。
+- `Bash`：先檢查 `HOME`、4 個 XDG 變數與 `NF_HEADLESS`。值不是這次執行的值，或暫時的 `HOME` 有 YouTube cookie 時，拒絕所有指令。
+  - `tools/headless.sh` 後面只能接 `./target/release/omniplay`。子命令只有 `browse --fake`、`test-play`、`yt-play` 與 `--version`。參數也用名單。
+  - `tools/headless.sh env <變數>=<值>` 只能設名單裡的測試變數，後面一定要有 omniplay。`env` 單獨執行會印出 API key。
+  - `NFVIEW_FAKE_AUTH_EXPIRED`、`NFVIEW_FAKE_YT_STATE`、`NFVIEW_FAKE_NOTIFICATIONS` 的值也要在名單（`ENV_VALUES`）。omniplay 會忽略不認得的值，照一般狀態執行，qa-p 會得到錯的結論。加新的變數時，1 個變數寫 1 條值的規則。
+  - 只有 `NFVIEW_UI_SCRIPT` 的值可以有單引號與 `;`。`shot=` 只能寫 `work/` 裡的 `.png`。
+  - `sha256sum`、`ldd` 只能讀主 tree 與 `work/` 的檔。
+  - `git log`、`gh issue view`、`gh pr view` 照 `review_guard.py` 的規則。另外拒絕 `--web`。
+  - 留言只能是 `python3 tools/issue.py comment <issue> --role qa --body-file <work>/report.md`。`<issue>` 要等於環境變數 `QA_GUARD_ISSUE`。報告要有剛好 1 行 `**qa-p：** PASS` 或 `**qa-p：** FAIL`。
+  - 其他指令都拒絕，包含 `tools/nflease.py`、`--cdp`、`login` 與 `logout`。
+- 檢查失敗時拒絕。拒絕的原因不寫路徑。
+- 允許清單加新的 Bash 指令時，`qa_run.py` 的 `ALLOWED` 與 `qa_guard.py` 的 `PREFIXES` 要一起改。
+
+無頭顯示 `nftest-qa` 由 `qa_run.py` 起動與停止。KWin 會保留起動時的環境，別的 agent 也會用到它。`tools/headless.sh` 會先清掉 `ANTHROPIC_API_KEY` 與 `CLAUDE_CODE_OAUTH_TOKEN`，所以 KWin 與 omniplay 都不帶 key。
 
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 
@@ -111,6 +152,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `pr_queue.py ready-to-merge` 有項目 | platform-merge | PR 編號與 head |
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
 | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | platform | PR 編號與名額。同 1 次審查的同 1 個問題只通知 1 次 |
+| `tools/qa_run.py` 的 qa-p 跑超過 65 分鐘，或鎖檔有紀錄但程序不在 | pm | TaskID、issue 與原因。同 1 次執行的同 1 個問題只通知 1 次。看門狗不停止也不重起 qa-p。`nftest-qa` 顯示還在，而且鎖檔不存在或鎖檔的程序不在時，看門狗停止這個顯示。鎖檔是空的或讀不到時不停止，下 1 次巡查再看 |
 | `tools/cred_browser.py` 的瀏覽器過期 | 持有者與 lead | 服務、埠、TaskID。同 1 次到期各通知 1 次。過期 30 分鐘後，看門狗關閉它並通知。關閉失敗時通知 lead 1 次 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |
@@ -175,7 +217,7 @@ qa 等角色用這支工具自己開關登入的測試瀏覽器。只支援 Linu
 - 工具不連 CDP 的 WebSocket，不讀 cookie、storage 與頁面內容。它只讀 `/json/version`。
 - 關閉前，工具比對程序的設定檔與埠。不符時不結束程序，請 lead 處理。
 - 到期與租約歸還都不會立刻關閉瀏覽器。`patrol.py --act` 在過期 30 分鐘後關閉它。
-- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。
+- `display_guard.py` 擋下直接用這些設定檔啟動 Chrome 的指令，所有 agent 都適用，lead 也一樣。例外是 coordinator（見「`display_guard.py` 放行 coordinator」）。
 - 狀態檔在 `~/.local/state/omniplay/cred-browser/<埠>.json`，權限 600。
 - 新增服務要 lead 同意。改 `tools/cred_browser.py` 的 `SERVICES` 時，一起改 `display_guard.py` 的 `CRED_PROFILE`。
 

@@ -28,7 +28,10 @@ d = Path(os.environ["FAKE_DIR"])
 if sys.argv[1:] == ["status"]:
     with open(d / "status-calls", "a") as f:
         f.write("x")
-    print((d / "status").read_text())
+    print((d / "status").read_text(), flush=True)
+    if (d / "status-exit").read_text() == "hang":
+        time.sleep(60)
+        sys.exit(0)  # without a time limit claude would start
     print("stderr sk-ant-fake-for_tests", file=sys.stderr)
     sys.exit(int((d / "status-exit").read_text()))
 mode = (d / "mode").read_text()
@@ -94,7 +97,8 @@ class ReviewRun(unittest.TestCase):
         self.tree, self.home, self.fake = self.d / "main", self.d / "home", self.d / "fake"
         for p in (self.tree / "tools/hooks", self.home, self.fake / "bin"):
             p.mkdir(parents=True)
-        shutil.copy(TOOLS / "review_run.py", self.tree / "tools")
+        for f in ("review_run.py", "claude_run.py"):
+            shutil.copy(TOOLS / f, self.tree / "tools")
         for f in ("notify_roles.py", "roles.json", "review_guard.py"):
             shutil.copy(TOOLS / "hooks" / f, self.tree / "tools/hooks")
         subprocess.run(["git", "init", "-q", str(self.tree)], check=True)
@@ -210,11 +214,11 @@ class ReviewRun(unittest.TestCase):
 
     # ---- budget (decision 263) ----
 
-    def not_started(self, reason, status, code="0"):
+    def not_started(self, reason, status, code="0", **env):
         for f in ("herdr", "status-calls"):
             (self.fake / f).unlink(missing_ok=True)
         self.put(status=status, **{"status-exit": code})
-        res, text = self.result("PASS")
+        res, text = self.result("PASS", **env)
         self.assertEqual(res, "ERROR")
         self.assertIn(reason, text)
         self.assertEqual((self.fake / "status-calls").read_text(), "x")
@@ -226,20 +230,38 @@ class ReviewRun(unittest.TestCase):
             self.assertFalse(secret in written, "the output of status was written")
 
     def test_too_little_money_does_not_start_claude(self):
-        for left in ("1.99", "0.00", "-3.10"):
+        for left in ("1.99", "0.00", "-3.10", "1", "1.9", "-1,234.56"):
             with self.subTest(left):
                 self.not_started("API 剩餘金額不足 $2", self.status(left))
 
     def test_unknown_budget_does_not_start_claude(self):
         for name, status, code in (("exit code", self.status("199.49"), "1"), ("no amount", "本期 $200", "0"), ("empty", "", "0"),
-                                   ("other format", self.status("1,999.00"), "0"), ("two amounts", self.status("9.00") * 2, "0")):
+                                   ("3 decimals", self.status("9.001"), "0"), ("bad comma", self.status("19,99.00"), "0"),
+                                   ("two amounts", self.status("9.00") * 2, "0")):
             with self.subTest(name):
                 self.not_started("讀不到 API 預算", status, code)
 
+    def test_status_timeout_does_not_start_claude(self):
+        self.not_started("讀不到 API 預算", self.status("199.49"), "hang", REVIEW_RUN_STATUS_TIMEOUT="3")
+
+    def enough(self, *amounts):
+        for left in amounts:
+            with self.subTest(left):
+                for f in ("herdr", "status-calls", "claude.json"):
+                    (self.fake / f).unlink(missing_ok=True)
+                self.put(status=self.status(left), comments="[]")
+                self.assertEqual(self.result("PASS")[0], "PASS")
+                self.assertEqual((self.fake / "status-calls").read_text(), "x")
+                self.assertTrue((self.fake / "claude.json").exists())
+
     def test_two_dollars_start_claude(self):
-        self.put(status=self.status("2.00"))
-        self.assertEqual(self.result("PASS")[0], "PASS")
-        self.assertEqual((self.fake / "status-calls").read_text(), "x")
+        self.enough("2.00", "2.0")
+
+    def test_whole_dollars_start_claude(self):
+        self.enough("2", "199")
+
+    def test_thousands_separator_starts_claude(self):
+        self.enough("1,234.56", "1,234")
 
     # ---- command, key, process ----
 
@@ -364,7 +386,7 @@ class ReviewRun(unittest.TestCase):
             self.assertIsNone(row[k], k)
 
     def test_two_processes_add_whole_lines(self):
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); import review_run as r\n"
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import claude_run as r\n"
                 "for i in range(100): r.add_usage({'who': sys.argv[2], 'i': i, 'pad': 'x' * 9000})")
         ps = [subprocess.Popen([sys.executable, "-I", "-c", code, str(self.tree / "tools"), w], env=self.env) for w in "ab"]
         self.assertEqual([p.wait(30) for p in ps], [0, 0])

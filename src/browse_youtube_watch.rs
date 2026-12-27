@@ -29,7 +29,8 @@
 
 use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
-use crate::browse_youtube::{yscroll::Scroll, skel, badge, length_text, name_link, picture, progress_bar, stats_text, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::browse_youtube::{yscroll::Scroll, skel, badge, card_colors, length_text, name_link, picture, progress_bar, shade, shown_cards, stats_line, Fail, Key, Res, YtCard, YtSource, LOADING};
+use crate::settings::MembersOnly;
 use crate::theme::youtube as st;
 use crate::youtube_catalog::{text_parts, Chapter, Comment, PlaylistItem, PlaylistPos, TextPart, WatchMeta};
 use crate::youtube_resume::Positions;
@@ -205,6 +206,10 @@ pub struct Watch {
     pub data: Option<WatchData>,
     /// The texts of the web layout, from the same answer. Empty before it.
     pub meta: WatchMeta,
+    /// Every recommended video of the answer; `data` has the ones that are shown.
+    related_all: Vec<YtCard>,
+    /// How the members-only videos are shown (REQ-YT-191).
+    members_only: MembersOnly,
     info_rev: u64,
     /// 更多 was pressed.
     pub desc_open: bool,
@@ -280,6 +285,7 @@ impl Watch {
     /// until this video's own answer comes (REQ-YT-092). `positions`: the ones of this run.
     pub fn open_in(source: Arc<dyn YtSource>, wake: Arc<dyn Fn() + Send + Sync>, threads: bool, card: YtCard, list: Option<String>, plist: Option<PlaylistPos>, positions: Positions) -> Watch {
         let (tx, rx) = channel();
+        let members_only = source.members_only();
         let mut w = Watch {
             source,
             wake,
@@ -292,6 +298,8 @@ impl Watch {
             info: Info::Loading,
             data: None,
             meta: WatchMeta::default(),
+            related_all: Vec::new(),
+            members_only,
             info_rev: 0,
             desc_open: false,
             desc_rows: 0,
@@ -335,6 +343,17 @@ impl Watch {
         }
         w.request_info();
         w
+    }
+
+    /// The choice changed (REQ-YT-191): the recommended videos are shown again, with no request.
+    pub fn set_members_only(&mut self, mode: MembersOnly) {
+        self.members_only = mode;
+        if let Some(d) = self.data.as_mut() {
+            d.related = shown_cards(&self.related_all, mode);
+        }
+        if matches!(self.focus, Item::Related(_) | Item::RelatedChannel(_)) {
+            self.focus = self.last_left;
+        }
     }
 
     fn run(&self, work: impl FnOnce() + Send + 'static) {
@@ -384,7 +403,7 @@ impl Watch {
                 Reply::Info { rev, res } if rev == self.info_rev => {
                     changed = true;
                     match *res {
-                        Ok((d, mut meta)) => {
+                        Ok((mut d, mut meta)) => {
                             self.logs.push(format!("youtube watch reply chapters={} related={} comments={}", d.chapters.len(), d.related.len(), d.comments.is_some()));
                             if d.playlist.is_some() {
                                 self.plist = d.playlist.clone();
@@ -392,6 +411,8 @@ impl Watch {
                             if meta.description.is_empty() {
                                 meta.description = text_parts(&d.description);
                             }
+                            self.related_all = std::mem::take(&mut d.related);
+                            d.related = shown_cards(&self.related_all, self.members_only);
                             self.data = Some(d);
                             self.meta = meta;
                             self.info = Info::Ready;
@@ -564,8 +585,9 @@ impl Watch {
     }
 
     /// The page of the next video of the playlist, to play at once when this one ended
-    /// (REQ-YT-092). None: no playlist, the last video, or a list without the next one. The new
-    /// page keeps the playlist and the panel, with the index moved to the next video.
+    /// (REQ-YT-092), past the members-only ones (REQ-YT-193 (b)). None: no playlist, no such video,
+    /// or a list without it. The new page keeps the playlist and the panel, with the index moved to
+    /// the next video.
     pub fn next_in_playlist(&self) -> Option<Watch> {
         self.in_playlist(true)
     }
@@ -575,7 +597,8 @@ impl Watch {
         self.playlist_neighbor(true).is_some()
     }
 
-    fn playlist_neighbor(&self, next: bool) -> Option<&PlaylistItem> {
+    /// The video and its index in the playlist.
+    fn playlist_neighbor(&self, next: bool) -> Option<(usize, &PlaylistItem)> {
         let p = self.list.as_ref().and(self.plist.as_ref())?;
         if next { p.next_after(&self.card.video_id) } else { p.prev_before(&self.card.video_id) }
     }
@@ -583,7 +606,12 @@ impl Watch {
     /// `Shift`+`N` (`next`) or `Shift`+`P` has a video to play (REQ-PLAY-075): the neighbor in
     /// the playlist; outside a playlist only the next one, the first related video.
     pub fn can_step(&self, next: bool) -> bool {
-        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.related_len() > 0)
+        self.playlist_neighbor(next).is_some() || (next && self.list.is_none() && self.next_related().is_some())
+    }
+
+    /// The first recommended video that everyone can play (REQ-YT-193 (b)).
+    fn next_related(&self) -> Option<&YtCard> {
+        self.data.as_ref()?.related.iter().find(|c| !c.members_only)
     }
 
     /// The page of that video, which asks to play it at once.
@@ -591,7 +619,7 @@ impl Watch {
         if self.list.is_some() || !next {
             return self.in_playlist(next);
         }
-        let card = self.data.as_ref()?.related.first()?.clone();
+        let card = self.next_related()?.clone();
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, None, None, self.positions.clone());
         w.play_now();
         Some(w)
@@ -599,9 +627,8 @@ impl Watch {
 
     fn in_playlist(&self, next: bool) -> Option<Watch> {
         let (list, p) = (self.list.as_ref()?, self.plist.as_ref()?);
-        let n = self.playlist_neighbor(next)?;
-        let index = if next { p.current_index + 1 } else { p.current_index - 1 };
-        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None };
+        let (index, n) = self.playlist_neighbor(next)?;
+        let card = YtCard { video_id: n.video_id.clone(), title: n.title.clone(), channel: n.channel.clone(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: n.members_only };
         let moved = PlaylistPos { current_index: index, ..p.clone() };
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, Some(list.clone()), Some(moved), self.positions.clone());
         w.logs.push(format!("youtube playlist {} video={} index={index}", if next { "next" } else { "prev" }, w.card.video_id));
@@ -1517,16 +1544,16 @@ impl Watch {
                         badge(&col.p, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&col.p, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&col.p, c, thumb, st::WATCH_REL_RADIUS);
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     let mut ty = thumb.top();
-                    ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), Color32::WHITE, tw, 2).max(20.0) + 3.0;
+                    ty += paint_font(&col.p, Pos2::new(tx, ty), &c.title, bold(&ctx, st::WATCH_TEXT_FONT), title, tw, 2).max(20.0) + 3.0;
                     if !c.channel.is_empty() {
-                        paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), st::TEXT_DIM, tw, 1);
+                        paint_font(&col.p, Pos2::new(tx, ty), &c.channel, small.clone(), dim, tw, 1);
                     }
                     let name = Pos2::new(tx, ty);
                     ty += 18.0;
-                    if let Some(t) = stats_text(c) {
-                        paint_font(&col.p, Pos2::new(tx, ty), &t, small.clone(), st::TEXT_DIM, tw, 1);
-                    }
+                    stats_line(&col.p, Pos2::new(tx, ty), c, small.clone(), dim, tw);
                     if col.press(Item::Related(i), 0, Rect::from_min_size(thumb.min, Vec2::new(w, pic.y))) {
                         col.p.rect_stroke(thumb, st::WATCH_REL_RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
                     }
@@ -1608,7 +1635,7 @@ mod tests {
     }
 
     fn card(id: &str) -> YtCard {
-        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None, avatar: None }
+        YtCard { video_id: id.into(), title: format!("標題 {id}"), channel: "頻道甲".into(), channel_id: None, length_secs: 600, thumbnail: "x.png".into(), views: Some("3 萬次觀看".into()), published: Some("2 天前".into()), summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false }
     }
 
     fn open(id: &str, state: Option<&str>) -> (Watch, Arc<Spy>) {

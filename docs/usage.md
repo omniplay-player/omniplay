@@ -454,6 +454,17 @@ omniplay login appletv --check    檢查登入，不開視窗
 | `無法取得服務網頁的 token` | 檢查網路，再執行 1 次。 |
 | `讀不到帳號的地區` | 檢查網路與帳號的訂閱，再執行 1 次。 |
 
+選片畫面的 Apple TV：
+
+- 有登入資料時，`omniplay browse` 的首頁有 Apple TV 分區。目錄用帳號的地區。
+- 沒有登入時，也可以看目錄。在 `~/.config/omniplay/services.json` 加上地區，例如 `{"appletv": {"region": "tw"}}`，再啟動 `omniplay browse`。地區是 2 個字母。
+- 登入後，程式改用帳號的地區，並丟掉沒有登入時的目錄。
+- 登入失效時，程式先在背景更新 1 次。更新失敗時，分區顯示 `Apple TV 登入已失效。背景更新失敗。` 與「重新登入」按鈕。
+- 按卡片開詳細頁。電影有播放鍵。影集有季與集的清單，按 1 集就播放這 1 集。
+- 播放要先登入。沒有登入時按播放，程式顯示重新登入的畫面。
+- 停止播放後，服務確認釋放時，log 有 `[appletv] license released`。
+- 搜尋畫面有 Apple TV 的結果。按 1 個結果開詳細頁。搜尋失敗時，畫面顯示 `Apple TV 搜尋失敗` 與原因，其他服務的結果照常顯示。
+
 ## 3. 播放
 
 指令：
@@ -572,7 +583,10 @@ omniplay play https://tv.apple.com/<地區>/movie/<片名>/umc.cmc.<id>
 - 程式一律用帳號的地區。網址的地區和帳號不同時，程式改用帳號的地區。
 - 影片只用 H.264，而且只選服務標示不需要 HDCP 的畫質。觀察到的最大值是 864×432。
 - 第 1 版沒有字幕，也不回報觀看進度。服務的「繼續觀看」不會更新。
-- 結束播放時，程式送出釋放授權的請求，再關閉 CDM 的工作階段。服務確認時，log 有 `[appletv] license released`。沒有確認時，log 有 `[appletv] sessions closed n=<數量>`。
+- 送出第 1 個授權請求之前，log 印 `[appletv] license requested`。
+- 送出過授權請求時，程式在結束時一定送出釋放授權的請求，再關閉 CDM 的工作階段。授權請求逾時或失敗時也一樣。
+- 服務確認釋放時，log 有 `[appletv] license released`。沒有確認時，log 有 `[appletv] sessions closed n=<數量>`。
+- 有 `license requested`、沒有 `license released` 時，服務可能還保留這次的授權。`tools/nflease.py run` 會把這次播放記成 `unreleased`。
 
 | 訊息 | 處理方法 |
 |---|---|
@@ -581,6 +595,8 @@ omniplay play https://tv.apple.com/<地區>/movie/<片名>/umc.cmc.<id>
 | `你的地區沒有這部影片` | 改播帳號的地區有的影片。 |
 | `沒有可以播放的畫質` | 這部影片不能用這台電腦播放。 |
 | `服務沒有發出播放授權（代碼 <數字>），已停止播放。` | 記下代碼，再回報問題。 |
+| `服務只發出了部分的播放授權，已停止播放。` | 影片或音訊的授權不能用。再播放 1 次。訊息相同時，回報問題。 |
+| `停止時服務沒有確認釋放播放授權（代碼 <數字>）`（log） | 記下代碼，再回報問題。 |
 | `服務拒絕了播放清單（HTTP <數字>），已停止播放。` | 記下數字，再回報問題。 |
 
 ### 3.3 播放速度
@@ -670,7 +686,8 @@ NFVIEW_INJECT_EXPIRED=resume tools/headless.sh ./target/release/omniplay browse 
 
 | 情況 | 訊息 |
 |---|---|
-| `playabilityStatus` 不是 `OK` | `這部影片不能播放：` 加服務給的原因 |
+| 頻道會員專屬的影片，帳號不是會員 | `這是頻道會員專屬的影片，加入會員後才能看。`（只送 1 次播放請求，不重試） |
+| `playabilityStatus` 不是 `OK`（其他情況） | `這部影片不能播放：` 加服務給的原因 |
 | 有不能播的廣告項目 | `這部影片有廣告，播放器還不支援廣告` |
 | 片中廣告有 1 則以上不能播，`ad_break` 的回應有不認得的項目，或 `ad_break` 沒有答案（請求失敗 2 次） | `這部影片有片中廣告，播放器還不支援` |
 | 回應的欄位缺少或種類錯誤 | `服務協定改變（欄位名稱）` |
@@ -800,6 +817,7 @@ omniplay browse --fake tests/fixtures/browse
 | `--fake-delay-ms <n>` | 假目錄每次讀取前等 `<n>` 毫秒。必須和 `--fake` 一起用。 |
 | `--fake-fail [<服務>.]<op>:<from_s>:<to_s>` | 在指定時段讓假目錄的讀取失敗。`<op>` 可用 `home`、`row`、`details`、`seasons`、`episodes`、`search`、`continue`、`similars`、`titlegroup`、`all`。`<服務>` 可用 `netflix`、`disney`，省略時是 `netflix`。必須和 `--fake` 一起用，可以重複。 |
 | `--fake-fail play:<from_s>:<to_s>`、`--fake-fail disney.play:<from_s>:<to_s>` | 在指定時段按播放時，假的播放回報登入失效，browse 開重新登入畫面。`play` 作用在 Netflix，`disney.play` 作用在 Disney+。`all` 不包含這 2 個值。必須和 `--fake` 一起用。 |
+| `--fake-fail license:<from_s>:<to_s>` | 在指定時段，播放中的 Netflix 假片回報 license 的登入失效。browse 停止播放並釋放 license。假的背景更新一定失敗，所以 browse 開重新登入畫面，帶這部片與停止的位置。時段從程式啟動起算。`all` 不包含這個值。必須和 `--fake` 一起用。 |
 
 - `--fake-delay-ms` 只作用在 Netflix 的假目錄。
 - `--fake-fail` 依 `<服務>` 作用在該服務的假目錄。例如 `disney.search:0:60` 讓 Disney+ 假目錄的搜尋在前 60 秒失敗。
@@ -1031,6 +1049,23 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 - 啟動與每次切換，終端機印 `[ui] view mode=<merged 或 split> source=<default、settings 或 switch>`。
 - 合併改首頁、我的清單頁、搜尋頁與節目、電影頁（4.9.2～4.9.4 節）。
 
+### 4.9.1.1 YouTube 的會員專屬影片
+
+`settings.json` 的 `yt_members_only` 決定選片畫面怎麼顯示頻道會員專屬的影片（REQ-YT-191）。
+
+| 值 | 畫面 |
+|---|---|
+| `"hide"`（預設） | 不顯示。清單的影片都是會員專屬時，清單頁顯示「這個播放清單只有會員專屬影片」 |
+| `"dim"` | 縮圖與文字變暗，標題下面有「會員專屬」。點卡片或按 `Enter` 時，不播放，畫面顯示「這是頻道會員專屬的影片，加入會員後才能看。」 |
+
+- 沒有這個欄位、值不是上面 2 個，或型別不是字串時，用 `"hide"`。程式不改寫檔案。
+- 設定畫面的「會員專屬影片」選「隱藏」或「變暗顯示」。按 `↑` `↓` 換列，按 `←` `→` 選擇，按 `Enter` 套用。畫面馬上改變，不送新的請求。
+- 直接修改檔案時，重新啟動 `omniplay`。
+- 變暗的卡片，頻道名稱照常可以點。
+- 點變暗的卡片時，log 印 `[youtube] members-only blocked id=<影片 id>`。
+- 規則用在首頁、訂閱、搜尋、播放清單、頻道頁與觀看頁的推薦清單。
+- log 的 `[youtube] catalog skipped live=<n> shorts=<n> members=<n>` 有會員專屬卡片的數量。2 種設定都印。
+
 ### 4.9.2 合併模式的首頁
 
 合併模式的首頁把同類的排混成 1 排，不送新的請求。
@@ -1057,15 +1092,15 @@ XDG_CONFIG_HOME=$(mktemp -d) tools/headless.sh ./target/release/omniplay browse 
 合併模式、2 個服務都在時：
 
 - 「我的清單」頁是 1 排。Netflix 的我的片單與 Disney+ 的片單 1:1 交錯，第 1 張是 Netflix。卡片左上角有服務名稱。開頁時向 2 個服務各要 1 次。
-- 搜尋結果是 1 個結果格，2 個服務的結果 1:1 交錯。同一部片在 2 個服務都有時，各有 1 張卡片。
+- 搜尋結果是 1 個結果格，每個服務輪流 1 張，順序是 Netflix、Disney+、Apple TV。沒有結果的服務跳過。同一部片在 2 個服務都有時，各有 1 張卡片。
 - 一個服務搜尋失敗時，結果格上方有 1 行失敗提示，格內只有另一個服務的結果。
 - 一個服務較慢時，先顯示另一個服務的結果。慢的服務到了以後，已顯示的卡片位置不變，新卡片接在最後。
-- 2 頁上方都有篩選「全部｜Netflix｜Disney+」。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
-- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
+- 2 頁上方都有篩選。我的清單頁是「全部｜Netflix｜Disney+」。搜尋頁是「全部｜Netflix｜Disney+｜Apple TV」，只列已加入的服務。預設是全部。選 1 個服務時，只剩這個服務的卡片，順序照服務給的順序。換篩選不送請求。
+- 篩選在同一次執行中記住，我的清單頁與搜尋頁共用。在搜尋頁選 Apple TV 時，我的清單頁顯示全部。換搜尋詞時保留。重新啟動後回到全部。不寫進 `settings.json`。
 - 篩選用鍵盤操作：我的清單頁在第 1 排按 `↑`，搜尋頁在文字欄按 `↓`。`←` `→` 選項目，`Enter` 套用。也可以用滑鼠點。
 - 只有 1 個服務時沒有篩選。拆開模式的這 2 頁和以前相同（我的清單頁用服務切換，搜尋結果依服務分組）。
 - 切換模式時，我的清單頁的狀態丟掉，再開頁面時重新載入。切換當下不送請求。
-- log：`[ui] merged list page=<my 或 search> filter=<all、netflix 或 disney> items=<張數>`。
+- log：`[ui] merged list page=<my 或 search> filter=<all、netflix、disney 或 appletv> items=<張數>`。
 
 測試用的假資料：搜尋「海」，Netflix 有 6 個結果，Disney+ 有 5 個。
 

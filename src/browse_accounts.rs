@@ -1,7 +1,7 @@
 //! The account hub of the browse settings (UX-ACCOUNT-HUB, lead decision 208, REQ-MSV-086, 087).
 //! Design: `docs/design/UX-ACCOUNT-HUB.md`.
 //!
-//! - One row per service: Netflix, Disney+, YouTube (not on Windows, REQ-YT-060). A row has the
+//! - One row per service: Netflix, Disney+, YouTube (not on Windows, REQ-YT-060), Apple TV (not on Windows). A row has the
 //!   plain service name, the state, the last check time, the expiry time and one button.
 //! - The state comes from the files of the service only: the login data file exists or not
 //!   (`metadata`, the file is never read here), and the expired flag of the browse window.
@@ -29,7 +29,7 @@ pub fn services() -> Vec<ServiceId> {
     if cfg!(windows) {
         vec![ServiceId::Netflix, ServiceId::Disney]
     } else {
-        vec![ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube]
+        vec![ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube, ServiceId::AppleTv]
     }
 }
 
@@ -65,6 +65,7 @@ pub struct Dirs {
     pub netflix: PathBuf,
     pub disney: PathBuf,
     pub youtube: PathBuf,
+    pub appletv: PathBuf,
     /// The file of the last good request times (`login_lastok`).
     pub lastok: PathBuf,
 }
@@ -72,12 +73,12 @@ pub struct Dirs {
 impl Dirs {
     /// The directories of this process (fake data mode: under `omniplay/fake`).
     pub fn current() -> Dirs {
-        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir(), lastok: crate::login_lastok::default_path() }
+        Dirs { netflix: crate::userenv::netflix_dir(), disney: crate::userenv::disney_dir(), youtube: crate::youtube_login::youtube_dir(), appletv: crate::appletv_login::login_dir(), lastok: crate::login_lastok::default_path() }
     }
 
     /// The directories under one base directory (tests).
     pub fn under(base: &Path) -> Dirs {
-        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube"), lastok: base.join(crate::login_lastok::FILE) }
+        Dirs { netflix: base.join("netflix"), disney: base.join("disney"), youtube: base.join("youtube"), appletv: base.join("appletv"), lastok: base.join(crate::login_lastok::FILE) }
     }
 
     fn dir(&self, s: ServiceId) -> &Path {
@@ -85,13 +86,14 @@ impl Dirs {
             ServiceId::Netflix => &self.netflix,
             ServiceId::Disney => &self.disney,
             ServiceId::YouTube => &self.youtube,
+            ServiceId::AppleTv => &self.appletv,
         }
     }
 
     /// The login data file of the service.
     pub fn login_file(&self, s: ServiceId) -> PathBuf {
         self.dir(s).join(match s {
-            ServiceId::Netflix => "cookies.json",
+            ServiceId::Netflix | ServiceId::AppleTv => "cookies.json",
             ServiceId::Disney => "login.json",
             ServiceId::YouTube => "cookies",
         })
@@ -242,6 +244,19 @@ pub fn close_own_browser(profile: &Path) {
     let _ = profile;
 }
 
+/// The lock of the writes of the login data file, for the services whose background writes take it
+/// (Netflix: `msl::save_session_cookies`, Apple TV: `appletv_login`), so a write in progress does
+/// not bring the file back. None: another service, or no directory (never logged in).
+fn lock_login(service: ServiceId, file: &Path) -> std::io::Result<Option<std::fs::File>> {
+    if !matches!(service, ServiceId::Netflix | ServiceId::AppleTv) {
+        return Ok(None);
+    }
+    match crate::msl::lock_login_file(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => r.map(Some),
+    }
+}
+
 /// REQ-MSV-087: remove the login data files and `browser/` of `service`. Other services are not
 /// touched. While a browser holds the profile lock, `close` runs once and the lock is awaited for
 /// at most `wait`; when it is still held, nothing is deleted. A path that is not absolute (a
@@ -262,16 +277,20 @@ pub fn logout(dirs: &Dirs, service: ServiceId, close: &dyn Fn(&Path), wait: Dura
             std::thread::sleep(POLL);
         }
     }
-    match std::fs::remove_file(dirs.login_file(service)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("登入資料刪不掉。請檢查檔案的權限後再試。".to_string()),
+    let file = dirs.login_file(service);
+    let no_delete = |_| "登入資料刪不掉。請檢查檔案的權限後再試。".to_string();
+    // Held until the login data and the profile are gone.
+    let lock = lock_login(service, &file).map_err(no_delete)?;
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(no_delete(e)),
+        _ => {}
     }
     match std::fs::remove_dir_all(&profile) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("專用設定檔目錄刪不乾淨。登入資料已刪除，請關閉使用它的程式後再登出一次。".to_string()),
     }
+    drop(lock);
     crate::login_lastok::forget_in(&dirs.lastok, service);
     reload();
     Ok(())
@@ -579,6 +598,7 @@ mod tests {
         let mut want = vec![(ServiceId::Netflix, "已登入", "登出"), (ServiceId::Disney, "登入已失效", "重新登入")];
         if !cfg!(windows) {
             want.push((ServiceId::YouTube, "已登入", "登出"));
+            want.push((ServiceId::AppleTv, "已登入", "登出"));
         }
         assert_eq!(got, want);
         assert!(r.iter().all(|r| r.checked.is_none() && r.expires_text(now(), 0) == "到期時間不明"));
@@ -617,6 +637,80 @@ mod tests {
         }
         let r = rows(&dirs, |_| false);
         assert_eq!(r[0].state, State::LoggedOut);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Only the files of Apple TV go. The 4 services are named here: `services` (and so `fill`) has
+    /// only 2 of them on Windows.
+    #[test]
+    fn logout_appletv_keeps_other_services() {
+        let d = tmp("logout-atv");
+        let dirs = Dirs::under(&d);
+        let others = [ServiceId::Netflix, ServiceId::Disney, ServiceId::YouTube];
+        for s in others.into_iter().chain([ServiceId::AppleTv]) {
+            std::fs::create_dir_all(dirs.browser(s).join("Default")).unwrap();
+            std::fs::write(dirs.browser(s).join("Default/Cookies"), "x").unwrap();
+            std::fs::write(dirs.login_file(s), "fake").unwrap();
+        }
+        let (login, browser) = (d.join("appletv/cookies.json"), d.join("appletv/browser"));
+        assert!(login.exists() && browser.exists());
+        let reloads = std::cell::Cell::new(0);
+        logout(&dirs, ServiceId::AppleTv, &|_| panic!("no lock: nothing to close"), Duration::from_millis(200), &|| reloads.set(reloads.get() + 1)).unwrap();
+        assert_eq!(reloads.get(), 1);
+        assert!(!login.exists() && !browser.exists());
+        for s in others {
+            assert!(dirs.login_file(s).exists() && dirs.browser(s).join("Default/Cookies").exists(), "{s:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A session cookie write has the lock: the logout waits, then deletes the file. A write after
+    /// the logout does not make it again.
+    #[test]
+    fn logout_netflix_waits_for_the_cookie_lock() {
+        let d = tmp("cookie-lock");
+        let dirs = Dirs::under(&d);
+        fill(&dirs);
+        let file = dirs.login_file(ServiceId::Netflix);
+        std::fs::write(&file, r#"{"NetflixId":"FAKE-1","SecureNetflixId":"FAKE-2"}"#).unwrap();
+        let lock = crate::msl::lock_login_file(&file).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(200), &|| {}));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished() && file.exists(), "the logout waits for the lock");
+            drop(lock);
+            t.join().unwrap().unwrap();
+        });
+        assert!(!file.exists());
+        assert_eq!(crate::msl::save_session_cookies(&file, ("FAKE-1", "FAKE-2"), ("FAKE-3", "FAKE-2")), Err("read"));
+        assert!(!file.exists());
+        // No directory (never logged in): a logout is not an error.
+        std::fs::remove_dir_all(&dirs.netflix).unwrap();
+        logout(&dirs, ServiceId::Netflix, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An Apple TV login data write has the lock: the logout waits, then deletes the file and the
+    /// profile.
+    #[test]
+    fn logout_appletv_waits_for_the_login_lock() {
+        let d = tmp("atv-lock");
+        let dirs = Dirs::under(&d);
+        let (file, browser) = (dirs.login_file(ServiceId::AppleTv), dirs.browser(ServiceId::AppleTv));
+        std::fs::create_dir_all(&browser).unwrap();
+        std::fs::write(&file, "fake").unwrap();
+        let lock = crate::msl::lock_login_file(&file).unwrap();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| logout(&dirs, ServiceId::AppleTv, &|_| {}, Duration::from_millis(200), &|| {}));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!t.is_finished() && file.exists() && browser.exists(), "the logout waits for the lock");
+            drop(lock);
+            t.join().unwrap().unwrap();
+        });
+        assert!(!file.exists() && !browser.exists());
+        // No directory (never logged in): a logout is not an error.
+        std::fs::remove_dir_all(&dirs.appletv).unwrap();
+        logout(&dirs, ServiceId::AppleTv, &|_| {}, Duration::from_millis(200), &|| {}).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

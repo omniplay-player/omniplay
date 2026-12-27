@@ -27,6 +27,7 @@ use crate::browse_home;
 use crate::browse_pagekeys::PageKey;
 use crate::browse_youtube_channel::{self as channel, Channel, Head};
 use crate::browse_youtube_watch::{self as watch, CommentsData, Watch, WatchData};
+use crate::settings::{MembersOnly, Settings};
 use crate::theme::youtube as st;
 use yscroll::Scroll;
 use crate::youtube_catalog::{self as yc, Continuation, Error, Kind as YcKind};
@@ -61,6 +62,8 @@ pub const NO_RESULT: &str = "沒有結果";
 pub const EMPTY_FEED: &str = "這裡沒有影片";
 /// The playlists page of an account with no playlist.
 pub const EMPTY_LISTS: &str = "沒有播放清單";
+/// A playlist whose videos are all for members, and hidden (REQ-YT-192).
+pub const ONLY_MEMBERS: &str = "這個播放清單只有會員專屬影片";
 /// The watch history is off, so the service has nothing to recommend.
 pub const HISTORY_OFF: &str = "這裡沒有影片（觀看紀錄已關閉）";
 /// The line under an empty page.
@@ -103,6 +106,8 @@ pub struct YtCard {
     pub progress_pct: Option<u8>,
     /// The picture of the channel, drawn on the home only (REQ-YT-183). None: not drawn.
     pub avatar: Option<String>,
+    /// For members of the channel only (REQ-YT-190).
+    pub members_only: bool,
 }
 
 impl YtCard {
@@ -112,10 +117,53 @@ impl YtCard {
     }
 }
 
+/// The text under the title of a members-only card (REQ-YT-193 (a)).
+pub const MEMBERS_LABEL: &str = "會員專屬";
+
+/// The colour of the title of `c`, and the one of its other lines, which is `meta` on a card for
+/// everyone.
+pub(crate) fn card_colors(c: &YtCard, meta: Color32) -> (Color32, Color32) {
+    if c.members_only { (st::MEMBERS_TITLE, st::MEMBERS_META) } else { (Color32::WHITE, meta) }
+}
+
+/// The shade over the picture of a members-only card.
+pub(crate) fn shade(p: &egui::Painter, c: &YtCard, r: Rect, radius: f32) {
+    if c.members_only {
+        p.rect_filled(r, radius, st::MEMBERS_SHADE);
+    }
+}
+
+/// The last line of a card in `color`: its views and age, after 會員專屬 on a members-only card.
+pub(crate) fn stats_line(p: &egui::Painter, pos: Pos2, c: &YtCard, font: FontId, color: Color32, width: f32) {
+    let mut job = egui::text::LayoutJob::default();
+    if c.members_only {
+        job.append(MEMBERS_LABEL, 0.0, egui::TextFormat::simple(font.clone(), st::MEMBERS_LABEL));
+    }
+    if let Some(t) = stats_text(c) {
+        let t = if c.members_only { format!(" · {t}") } else { t };
+        job.append(&t, 0.0, egui::TextFormat::simple(font, color));
+    }
+    if job.is_empty() {
+        return;
+    }
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.galley(pos, p.layout_job(job), color);
+}
+
+/// The cards of `all` that are shown (REQ-YT-192).
+pub fn shown_cards(all: &[YtCard], mode: MembersOnly) -> Vec<YtCard> {
+    all.iter().filter(|c| mode == MembersOnly::Dim || !c.members_only).cloned().collect()
+}
+
+/// The saved choice for the members-only videos. A file that cannot be read: the default.
+pub fn saved_members_only() -> MembersOnly {
+    Settings::load(&crate::settings::file()).unwrap_or_default().members_only()
+}
+
 impl From<yc::Card> for YtCard {
     fn from(c: yc::Card) -> YtCard {
         let some = |t: String| Some(t).filter(|t| !t.is_empty());
-        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, channel_id: c.channel_id, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct, avatar: c.avatar }
+        YtCard { video_id: c.video_id, title: c.title, channel: c.channel, channel_id: c.channel_id, length_secs: c.length_secs, thumbnail: c.thumbnail, views: some(c.views), published: some(c.published), summary: None, resume_secs: c.resume_secs, progress_pct: c.progress_pct, avatar: c.avatar, members_only: c.members_only }
     }
 }
 
@@ -224,6 +272,10 @@ pub trait YtSource: Send + Sync {
     fn comments(&self, _token: &str) -> Res<CommentsData> {
         Err(Error::NotInstalled)
     }
+    /// How the members-only videos are shown (REQ-YT-191).
+    fn members_only(&self) -> MembersOnly {
+        MembersOnly::default()
+    }
     /// The file whose change means a new login (REQ-YT-094). None: no check.
     fn login_file(&self) -> Option<PathBuf> {
         None
@@ -295,6 +347,9 @@ impl RealYt {
 }
 
 impl YtSource for RealYt {
+    fn members_only(&self) -> MembersOnly {
+        saved_members_only()
+    }
     fn start_prewarm(&self) {
         if let Ok(cat) = self.catalog() {
             std::thread::spawn(move || cat.prewarm());
@@ -408,26 +463,33 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 ///   `next` too.
 ///
 /// A card: `id`, `title`, `channel`, `channel_id`, `length` (seconds), `thumbnail` (a file of the directory),
-/// and `views`, `published`, `summary` when the answer has them. A card without `id`, `title` or
+/// `members_only` (true or false), and `views`, `published`, `summary` when the answer has them. A card without `id`, `title` or
 /// `thumbnail` is dropped; a file whose cards are all dropped is a changed protocol.
 ///
 /// `youtube-watch-<id>.json` (or `-default`) can also have the fields of `yc::WatchMeta`: `views`,
 /// `date`, `relative_date`, `tags` (texts with `#`), `avatar`, `subscribers`, `subscribed`,
 /// `comment_count`, `comment_sorts` (`[{"title", "token", "selected"}, ...]`), and `thumbnail` in a
-/// chapter. A comment of `youtube-comments-<token>.json` can have `avatar`, `by_channel`, `pinned`.
+/// chapter. An item of its `playlist` can have `members_only`. A comment of `youtube-comments-<token>.json` can have `avatar`, `by_channel`, `pinned`.
 pub struct FakeYt {
     dir: PathBuf,
     state: Option<String>,
+    members_only: MembersOnly,
 }
 
 impl FakeYt {
     /// None: the directory has no `youtube-home.json` (the window has no YouTube tab).
     pub fn load(dir: &Path) -> Option<FakeYt> {
-        dir.join(FAKE_HOME).is_file().then(|| FakeYt { dir: dir.to_path_buf(), state: std::env::var(FAKE_STATE_ENV).ok().filter(|s| !s.is_empty()) })
+        dir.join(FAKE_HOME).is_file().then(|| FakeYt { dir: dir.to_path_buf(), state: std::env::var(FAKE_STATE_ENV).ok().filter(|s| !s.is_empty()), members_only: MembersOnly::default() })
     }
 
     pub fn with_state(mut self, state: Option<&str>) -> FakeYt {
         self.state = state.map(str::to_string);
+        self
+    }
+
+    /// The fake reads no settings file: the caller gives the choice (`browse --fake`: the saved one).
+    pub fn with_members_only(mut self, mode: MembersOnly) -> FakeYt {
+        self.members_only = mode;
         self
     }
 
@@ -489,6 +551,7 @@ impl FakeYt {
                     resume_secs: c.get("resume").and_then(|n| n.as_u64()),
                     progress_pct: c.get("progress").and_then(|n| n.as_u64()).map(|p| p.min(100) as u8),
                     avatar: self.picture(c, "avatar"),
+                    members_only: c.get("members_only").and_then(|b| b.as_bool()).unwrap_or(false),
                 })
             })
             .collect();
@@ -538,6 +601,9 @@ impl FakeYt {
 }
 
 impl YtSource for FakeYt {
+    fn members_only(&self) -> MembersOnly {
+        self.members_only
+    }
     /// `youtube-cookies.txt` of the fake directory: touch it to log in again.
     fn login_file(&self) -> Option<PathBuf> {
         Some(self.dir.join("youtube-cookies.txt"))
@@ -639,7 +705,7 @@ impl YtSource for FakeYt {
         // The playlist panel only for a video opened from a playlist, as the service answers.
         let playlist = playlist.and_then(|_| v.get("playlist")).and_then(|p| {
             let num = |k: &str| p.get(k).and_then(|n| n.as_u64()).map(|n| n as usize);
-            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new() })).collect();
+            let items = p.get("items")?.as_array()?.iter().filter_map(|i| Some(yc::PlaylistItem { video_id: i.get("id")?.as_str()?.to_string(), title: i.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_string(), channel: String::new(), members_only: i.get("members_only").and_then(|b| b.as_bool()).unwrap_or(false) })).collect();
             Some(yc::PlaylistPos { current_index: num("index")?, total: num("total")?, infinite: p.get("infinite").and_then(|b| b.as_bool()).unwrap_or(false), items })
         });
         let some = |k: &str| Some(text(k)).filter(|t| !t.is_empty());
@@ -762,6 +828,8 @@ pub enum Load {
 struct SecState {
     load: Load,
     rev: u64,
+    /// Every card of the answers, and the ones that are shown (`shown_cards`).
+    all: Vec<YtCard>,
     cards: Vec<YtCard>,
     lists: Vec<YtPlaylist>,
     next: Option<Continuation>,
@@ -800,7 +868,7 @@ const CHIPS: usize = 1;
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page", "chips"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
+        SecState { load: Load::Loading, rev, all: Vec::new(), cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page", "chips"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
     }
 
     /// The cards go and the page loads again as `rev`: the chips, their selection and their
@@ -829,6 +897,13 @@ impl SecState {
     /// All the videos are there: no next page, and at least one card. Not for the playlists page.
     fn ended(&self) -> bool {
         self.load == Load::Ready && self.next.is_none() && !self.more && !self.cards.is_empty()
+    }
+
+    /// The members-only cards are shown another way: the focus stays on its card when it is shown.
+    fn show_members(&mut self, mode: MembersOnly) {
+        let on = self.cards.get(self.focus).map(|c| c.video_id.clone());
+        self.cards = shown_cards(&self.all, mode);
+        self.focus = self.cards.iter().position(|c| Some(&c.video_id) == on.as_ref()).unwrap_or(0);
     }
 
     /// The items: a page has cards or playlists, never both.
@@ -998,13 +1073,13 @@ pub mod home {
     }
 
     /// The title at `pos`, at most `TITLE_ROWS` rows. Returns its height.
-    pub fn title(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, width: f32) -> f32 {
-        let format = egui::TextFormat { line_height: Some(TITLE_LINE_H), ..egui::TextFormat::simple(bold(ui.ctx(), FONT_TITLE), Color32::WHITE) };
+    pub fn title(ui: &egui::Ui, p: &egui::Painter, pos: Pos2, text: &str, color: Color32, width: f32) -> f32 {
+        let format = egui::TextFormat { line_height: Some(TITLE_LINE_H), ..egui::TextFormat::simple(bold(ui.ctx(), FONT_TITLE), color) };
         let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
         job.wrap = egui::text::TextWrapping { max_width: width, max_rows: TITLE_ROWS, break_anywhere: false, overflow_character: Some('…') };
         let g = p.layout_job(job);
         let h = g.size().y;
-        p.galley(pos, g, Color32::WHITE);
+        p.galley(pos, g, color);
         h
     }
 
@@ -1067,6 +1142,10 @@ pub struct Yt {
     playing: Option<String>,
     /// Where the videos of this run stopped (REQ-YT-163).
     positions: Positions,
+    /// How the members-only videos are shown (REQ-YT-191).
+    members_only: MembersOnly,
+    /// A members-only card was picked: the window has to say so (`take_blocked`).
+    blocked: bool,
     /// Its watch page while it is not shown (a card was played, or the user left the page): it says
     /// which video is next. It asks for no comments.
     kept: Option<Watch>,
@@ -1102,7 +1181,8 @@ impl Yt {
         let (rtx, rrx) = std::sync::mpsc::channel();
         let _ = yc::t_s();
         source.start_prewarm();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        let members_only = source.members_only();
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1115,6 +1195,29 @@ impl Yt {
 
     fn log(&mut self, msg: String) {
         self.logs.push(msg);
+    }
+
+    /// The choice changed (REQ-YT-191): the loaded pages show their cards again, with no request.
+    pub fn set_members_only(&mut self, mode: MembersOnly) {
+        self.members_only = mode;
+        self.secs.values_mut().chain(self.layers.iter_mut().flat_map(|l| l.parked.values_mut())).for_each(|s| s.show_members(mode));
+        self.watch.iter_mut().chain(&mut self.kept).chain(self.layers.iter_mut().filter_map(|l| l.watch.as_mut())).for_each(|w| w.set_members_only(mode));
+    }
+
+    pub fn members_only(&self) -> MembersOnly {
+        self.members_only
+    }
+
+    /// The members-only video `id` was picked: it is not opened and nothing is asked for
+    /// (REQ-YT-193 (b)).
+    fn block(&mut self, id: &str) {
+        self.log(format!("[youtube] members-only blocked id={id}"));
+        self.blocked = true;
+    }
+
+    /// A members-only card was picked, once: the window shows `youtube_play::MEMBERS_ONLY_MSG`.
+    pub fn take_blocked(&mut self) -> bool {
+        std::mem::take(&mut self.blocked)
     }
 
     /// The tab was opened: the page shown last stays; the first time it is 首頁.
@@ -1316,9 +1419,11 @@ impl Yt {
                 Ok(Data::Page(p)) if more => {
                     s.load = Load::Ready;
                     s.more = false;
-                    let stop = s.take_next(p.cards.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
+                    let shown = shown_cards(&p.cards, self.members_only);
+                    let stop = s.take_next(shown.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
                     line = format!("youtube reply page={} more=true cards={} next={}{stop}", r.sec.name(), p.cards.len(), s.next.is_some());
-                    s.cards.extend(p.cards);
+                    s.cards.extend(shown);
+                    s.all.extend(p.cards);
                 }
                 Ok(Data::Page(p)) => {
                     s.load = Load::Ready;
@@ -1328,7 +1433,8 @@ impl Yt {
                     nudge |= p.nudge && r.sec == Sec::Home;
                     logged_out |= p.logged_out;
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
-                    s.cards = p.cards;
+                    s.cards = shown_cards(&p.cards, self.members_only);
+                    s.all = p.cards;
                     // The answer to a chip has no bar: the one of the home stays.
                     if r.ask == Ask::First {
                         s.chip = p.chips.iter().position(|c| c.selected).unwrap_or(0);
@@ -1469,6 +1575,8 @@ impl Yt {
     /// Open the watch page of `card`. The log lines of the page go to `logs`.
     fn open_watch(&mut self, card: YtCard, list: Option<String>) {
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.bar_focus = self.bar_focus;
         w.keyed = self.keyed;
         self.halt();
@@ -1551,16 +1659,20 @@ impl Yt {
         }
     }
 
-    /// A tab of a channel page without an item that is shown, but with a next page: ask for it, and
-    /// the page stays `Loading` until an item comes (REQ-YT-172). `take_next` ends it after
+    /// A tab of a channel page, or a page whose cards are all hidden (REQ-YT-192), without an item
+    /// that is shown, but with a next page: ask for it, and the page stays `Loading` until an item
+    /// comes (REQ-YT-172). `take_next` ends it after
     /// `MAX_EMPTY_PAGES` next pages.
     fn autoload(&mut self, sec: Sec) {
-        let Some(tab) = self.layers.iter().find(|l| Sec::Channel(l.id) == sec).and_then(|l| l.channel.shown_tab()).map(|t| t.kind.path()) else { return };
-        let Some(s) = self.secs.get_mut(&sec).filter(|s| s.load == Load::Ready && s.len() == 0 && s.next.is_some()) else { return };
+        let tab = self.layers.iter().find(|l| Sec::Channel(l.id) == sec).and_then(|l| l.channel.shown_tab()).map(|t| t.kind.path());
+        let Some(s) = self.secs.get_mut(&sec).filter(|s| s.load == Load::Ready && s.len() == 0 && s.next.is_some() && (tab.is_some() || !s.all.is_empty())) else { return };
         s.load = Load::Loading;
         // The first page is page 1.
         let page = s.empty_pages + 2;
-        self.log(format!("youtube channel tab={tab} autoload page={page}"));
+        self.log(match tab {
+            Some(tab) => format!("youtube channel tab={tab} autoload page={page}"),
+            None => format!("youtube page={} autoload page={page}", sec.name()),
+        });
         self.request(sec, true);
     }
 
@@ -1734,6 +1846,10 @@ impl Yt {
                 self.close_watch();
                 KeyOut::None
             }
+            watch::Out::Open(c) if c.members_only => {
+                self.block(&c.video_id);
+                KeyOut::None
+            }
             watch::Out::Open(c) => {
                 self.open_watch(c, None);
                 KeyOut::None
@@ -1800,6 +1916,7 @@ impl Yt {
 
     fn replace_watch(&mut self, to: Option<Watch>) -> bool {
         let Some(mut w) = to else { return false };
+        w.set_members_only(self.members_only);
         // The user left the page of the video before, or a channel page covers it.
         if self.kept.is_some() || (!self.shows_playing() && self.playing_layer().is_some()) {
             self.kept = Some(w);
@@ -2064,6 +2181,9 @@ impl Yt {
             return;
         }
         let Some(mut card) = s.cards.get(i).cloned() else { return };
+        if card.members_only {
+            return self.block(&card.video_id);
+        }
         // The cards of a channel page have no channel name: it is the one of the page.
         if let Some(c) = self.channel().filter(|_| matches!(cur, Sec::Channel(_))) {
             (card.channel, card.channel_id) = (c.name().to_string(), Some(c.id.clone()));
@@ -2074,6 +2194,8 @@ impl Yt {
         let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
         // It plays at once in the play overlay; this page stays (REQ-YT-150).
         let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
         w.play_now();
         self.halt();
         self.kept = Some(w);
@@ -2160,6 +2282,7 @@ impl Yt {
             Load::Ready if s.len() == 0 && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
             Load::Ready if s.len() == 0 && self.cur == Sec::Playlists => Some((EMPTY_LISTS, EMPTY_HINT)),
             Load::Ready if s.len() == 0 && matches!(self.cur, Sec::Channel(_)) => Some((self.channel().map_or("", Channel::empty_text), "")),
+            Load::Ready if s.len() == 0 && !s.all.is_empty() && matches!(self.cur, Sec::Playlist(_)) => Some((ONLY_MEMBERS, "")),
             Load::Ready if s.len() == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
@@ -2920,7 +3043,7 @@ impl Yt {
         }
         if let Some((text, hint)) = self.status() {
             let c = body.center();
-            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == EMPTY_LISTS || text == HISTORY_OFF || text == NUDGE || text == channel::NO_VIDEOS { st::TEXT_DIM } else { Color32::WHITE };
+            let big = if text == LOADING || text == SEARCH_HINT || text == NO_RESULT || text == EMPTY_FEED || text == EMPTY_LISTS || text == HISTORY_OFF || text == ONLY_MEMBERS || text == NUDGE || text == channel::NO_VIDEOS { st::TEXT_DIM } else { Color32::WHITE };
             p.text(Pos2::new(c.x, c.y - if hint.is_empty() { 0.0 } else { 16.0 }), Align2::CENTER_CENTER, text, FontId::proportional(st::FONT_STATUS), big);
             if !hint.is_empty() {
                 p.text(Pos2::new(c.x, c.y + 20.0), Align2::CENTER_CENTER, hint, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
@@ -3008,6 +3131,7 @@ impl Yt {
                 let name_font = if on_home { home::FONT_META } else { st::FONT_META };
                 if search {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(st::SEARCH_THUMB_W, (st::SEARCH_THUMB_W * 9.0 / 16.0).round()));
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new((main.width() - 2.0 * st::PAD).max(0.0), thumb.height()));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3015,16 +3139,20 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let (tx, tw) = (thumb.right() + st::SEARCH_GAP, (hit.right() - thumb.right() - st::SEARCH_GAP).max(40.0));
                     let mut ty = y + 2.0;
-                    ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, Color32::WHITE, tw, 2) + 4.0;
+                    ty += paint_text(ui, &bp, Pos2::new(tx, ty), &c.title, st::FONT_TITLE + 2.0, title, tw, 2) + 4.0;
+                    if c.members_only {
+                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), MEMBERS_LABEL, st::FONT_META, st::MEMBERS_LABEL, tw, 1) + 2.0;
+                    }
                     let meta = [Some(c.channel.clone()).filter(|c| !c.is_empty()), stats_text(c)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                     if !meta.is_empty() {
                         name = Some((Pos2::new(tx, ty), tw));
-                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), &meta, st::FONT_META, st::TEXT_DIM, tw, 1) + 6.0;
+                        ty += paint_text(ui, &bp, Pos2::new(tx, ty), &meta, st::FONT_META, dim, tw, 1) + 6.0;
                     }
                     if let Some(sum) = &c.summary {
-                        paint_text(ui, &bp, Pos2::new(tx, ty), sum, st::FONT_META, st::TEXT_DIM, tw, 2);
+                        paint_text(ui, &bp, Pos2::new(tx, ty), sum, st::FONT_META, dim, tw, 2);
                     }
                 } else if lists {
                     let l = &s.lists[i];
@@ -3037,6 +3165,7 @@ impl Yt {
                     paint_text(ui, &bp, Pos2::new(x, y + mt.thumb_h + st::TEXT_TOP), &l.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
                 } else if on_home {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::NAV_TEXT);
                     thumb = Rect::from_min_size(Pos2::new(x, y), hm.thumb);
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(hm.card_w, row_h - gap));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3044,28 +3173,30 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let mut tx = thumb.right() + hm.text_gap;
                     if let Some(url) = &c.avatar {
-                        home::avatar(&bp, Pos2::new(tx, y + home::TEXT_TOP), tex(ctx, &format!("avatar {url}"), url));
+                        let at = Pos2::new(tx, y + home::TEXT_TOP);
+                        home::avatar(&bp, at, tex(ctx, &format!("avatar {url}"), url));
+                        shade(&bp, c, Rect::from_min_size(at, Vec2::splat(home::AVATAR)), home::AVATAR / 2.0);
                         tx += home::AVATAR + home::AVATAR_GAP;
                     }
                     let tw = (hit.right() - tx).max(40.0);
                     let mut ty = y + home::TEXT_TOP;
-                    ty += home::title(ui, &bp, Pos2::new(tx, ty), &c.title, tw) + home::TITLE_GAP;
+                    ty += home::title(ui, &bp, Pos2::new(tx, ty), &c.title, title, tw) + home::TITLE_GAP;
                     // The text in the middle of its line.
                     let font = FontId::proportional(home::FONT_META);
                     let lead = (home::META_LINE_H - ui.fonts_mut(|f| f.row_height(&font))) / 2.0;
                     if !c.channel.is_empty() {
                         let at = Pos2::new(tx, ty + lead);
                         name = Some((at, tw));
-                        paint_text(ui, &bp, at, &c.channel, home::FONT_META, st::NAV_TEXT, tw, 1);
+                        paint_text(ui, &bp, at, &c.channel, home::FONT_META, dim, tw, 1);
                         ty += home::META_LINE_H;
                     }
-                    if let Some(t) = stats_text(c) {
-                        paint_text(ui, &bp, Pos2::new(tx, ty + lead), &t, home::FONT_META, st::NAV_TEXT, tw, 1);
-                    }
+                    stats_line(&bp, Pos2::new(tx, ty + lead), c, font, dim, tw);
                 } else {
                     let c = &s.cards[i];
+                    let (title, dim) = card_colors(c, st::TEXT_DIM);
                     thumb = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h));
                     hit = Rect::from_min_size(Pos2::new(x, y), Vec2::new(mt.card_w, mt.thumb_h + st::TEXT_H - 8.0));
                     picture(&bp, thumb, tex(ctx, &c.video_id, &c.thumbnail));
@@ -3073,17 +3204,16 @@ impl Yt {
                         badge(&bp, thumb, &length_text(c.length_secs));
                     }
                     progress_bar(&bp, thumb, self.positions.progress(&c.video_id, c.served()));
+                    shade(&bp, c, thumb, st::RADIUS);
                     let mut ty = y + mt.thumb_h + st::TEXT_TOP;
-                    let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, Color32::WHITE, mt.card_w, 2);
+                    let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, title, mt.card_w, 2);
                     ty += h.max(st::TITLE_LINE_H) + 3.0;
                     if !c.channel.is_empty() {
                         name = Some((Pos2::new(x, ty), mt.card_w));
-                        paint_text(ui, &bp, Pos2::new(x, ty), &c.channel, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
+                        paint_text(ui, &bp, Pos2::new(x, ty), &c.channel, st::FONT_META, dim, mt.card_w, 1);
                         ty += st::META_LINE_H;
                     }
-                    if let Some(t) = stats_text(c) {
-                        paint_text(ui, &bp, Pos2::new(x, ty), &t, st::FONT_META, st::TEXT_DIM, mt.card_w, 1);
-                    }
+                    stats_line(&bp, Pos2::new(x, ty), c, FontId::proportional(st::FONT_META), dim, mt.card_w);
                 }
                 self.thumbs.push((i, thumb));
                 let vis = hit.intersect(body);
@@ -3434,11 +3564,12 @@ mod tests {
         let lists = y.lists_of(&Sec::Playlists);
         assert_eq!(lists.iter().map(|l| (l.title.as_str(), l.count)).collect::<Vec<_>>(), [("週末單車路線", Some(8)), ("夜市料理", Some(5)), ("稍後再看的長片單：從山城到海邊的所有記錄", Some(24)), ("Quiet Lab", Some(3))]);
         assert!(lists[2].thumbnail.is_none() && lists[0].thumbnail.is_some());
-        // A pick opens the playlist: one `browse` request, the cards of the file.
+        // A pick opens the playlist: one `browse` request, the cards of the file (8, without the 3
+        // members-only ones).
         y.activate(0);
         y.poll();
         assert_eq!(y.cur, Sec::Playlist("PLfake1".into()));
-        assert_eq!((y.heading(), y.cards_of(&y.cur.clone()).len(), y.nav_index()), ("週末單車路線".to_string(), 8, Some(2)));
+        assert_eq!((y.heading(), y.cards_of(&y.cur.clone()).len(), y.nav_index()), ("週末單車路線".to_string(), 5, Some(2)));
         assert_eq!(spy.calls(), ["home", "subscriptions", "playlists", "playlist:PLfake1"]);
         // Esc goes back to the list; it is not asked for again.
         y.key(Key::Esc);
@@ -3508,8 +3639,12 @@ mod tests {
 
     /// Open the playlist `PLfake4` (3 videos) at card `i`, and let the watch page answer.
     fn open_fake4(i: usize) -> (Yt, Arc<Spy>) {
+        open_playlist("PLfake4", i)
+    }
+
+    fn open_playlist(id: &str, i: usize) -> (Yt, Arc<Spy>) {
         let (mut y, spy) = yt(None);
-        y.show(Sec::Playlist("PLfake4".into()));
+        y.show(Sec::Playlist(id.into()));
         y.poll();
         y.open_page(i);
         y.poll();
@@ -3626,6 +3761,30 @@ mod tests {
             assert!(y.kept.is_some());
             y.play_over();
             assert!(y.kept.is_none() && !y.can_step(true));
+        }
+    }
+
+    /// REQ-YT-193 (b): the end of a play and `Shift`+`N`, `Shift`+`P` go past the members-only
+    /// videos of a playlist: no play and no request for them. Only such videos left: the end.
+    #[test]
+    fn a_playlist_goes_past_the_members_only_videos() {
+        let (mut y, spy) = open_playlist("PLfake1", 0);
+        for want in ["vid-053", "vid-054", "vid-055", "vid-056"] {
+            assert_eq!(end_of_play(&mut y).as_deref(), Some(want));
+        }
+        let n = spy.calls().len();
+        assert!(!y.can_step(true) && !y.step_video(true) && !y.wants_play());
+        assert_eq!(end_of_play(&mut y), None);
+        assert_eq!(spy.calls().len(), n);
+
+        let (mut y, step_spy) = open_playlist("PLfake1", 0);
+        for (next, want) in [(true, "vid-053"), (false, "vid-050")] {
+            assert!(y.can_step(next) && y.step_video(next));
+            assert_eq!(y.take_play(), Some((want.to_string(), 0)));
+            y.watch.as_mut().unwrap().poll();
+        }
+        for c in spy.calls().iter().chain(&step_spy.calls()) {
+            assert!(!["vid-051", "vid-052", "vid-057"].iter().any(|m| c.contains(m)), "{c}");
         }
     }
 
@@ -5512,6 +5671,227 @@ mod tests {
         list_at: usize,
         fail: bool,
         asked: Mutex<Vec<String>>,
+    }
+
+    /// Pages with members-only cards. The ids that start with `m` are for members.
+    struct Members {
+        mode: MembersOnly,
+        first: Vec<&'static str>,
+        /// The page `more` gives, when there is one. It has a next page (the same cards again)
+        /// when all its cards are for members.
+        more: Option<Vec<&'static str>>,
+        asked: Mutex<Vec<&'static str>>,
+    }
+
+    impl Members {
+        fn page(&self, ids: &[&str], next: bool) -> Page {
+            let of = |id: &&str| YtCard { video_id: id.to_string(), title: id.to_string(), members_only: id.starts_with('m'), ..Pages::page(1, None).cards[0].clone() };
+            Page { cards: ids.iter().map(of).collect(), next: next.then(|| Continuation { kind: YcKind::Browse, token: "t".into() }), ..Pages::page(0, None) }
+        }
+        fn open(mode: MembersOnly, first: Vec<&'static str>, more: Option<Vec<&'static str>>, sec: Sec) -> (Yt, Arc<Members>) {
+            let src = Arc::new(Members { mode, first, more, asked: Mutex::default() });
+            let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+            y.show(sec);
+            y.poll();
+            (y, src)
+        }
+    }
+
+    impl YtSource for Members {
+        fn members_only(&self) -> MembersOnly {
+            self.mode
+        }
+        fn home(&self) -> Res<Page> {
+            self.asked.lock().unwrap().push("page");
+            Ok(self.page(&self.first, self.more.is_some()))
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.home()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            Ok(Vec::new())
+        }
+        fn playlist(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn search(&self, _: &str) -> Res<Page> {
+            self.home()
+        }
+        fn more(&self, _: &Continuation) -> Res<Page> {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push("more");
+            let ids = self.more.as_ref().unwrap();
+            let mut page = self.page(ids, ids.iter().all(|id| id.starts_with('m')));
+            // A token of its own: the same one again also ends the search.
+            page.next.iter_mut().for_each(|n| n.token = format!("t{}", asked.len()));
+            Ok(page)
+        }
+        fn watch(&self, _: &str) -> Res<WatchData> {
+            let related = self.page(&self.first, false).cards;
+            Ok(WatchData { description: String::new(), chapters: Vec::new(), related, comments: None, playlist: None })
+        }
+    }
+
+    /// REQ-YT-192 (1), and the choice of REQ-YT-191: a change shows the loaded cards again in
+    /// their order and sends no request.
+    #[test]
+    fn members_only_cards_are_hidden_and_come_back_without_a_request() {
+        let (mut y, src) = Members::open(MembersOnly::Hide, vec!["a", "m1", "b"], None, Sec::Home);
+        assert_eq!(ids(&y, &Sec::Home), ["a", "b"]);
+        y.secs.get_mut(&Sec::Home).unwrap().focus = 1;
+        y.set_members_only(MembersOnly::Dim);
+        assert_eq!((ids(&y, &Sec::Home), y.focus_of(&Sec::Home)), (vec!["a".to_string(), "m1".into(), "b".into()], 2));
+        y.set_members_only(MembersOnly::Hide);
+        assert_eq!((ids(&y, &Sec::Home), y.focus_of(&Sec::Home)), (vec!["a".to_string(), "b".into()], 1));
+        assert_eq!(*src.asked.lock().unwrap(), ["page"]);
+        // The saved choice is used from the start.
+        assert_eq!(ids(&Members::open(MembersOnly::Dim, vec!["a", "m1"], None, Sec::Home).0, &Sec::Home), ["a", "m1"]);
+    }
+
+    /// The fake has the default choice, whatever the settings file of the user says, and the one
+    /// that the caller gives.
+    #[test]
+    fn the_fake_does_not_read_the_settings_file() {
+        let fake = || FakeYt::load(&fixtures()).unwrap().with_state(None);
+        let shows_members = |f: FakeYt| {
+            let mut y = Yt::new(Arc::new(f), Arc::new(|| {})).sync();
+            y.enter();
+            y.poll();
+            (y.members_only(), y.cards_of(&Sec::Home).iter().any(|c| c.members_only))
+        };
+        assert_eq!(shows_members(fake()), (MembersOnly::Hide, false));
+        assert_eq!(shows_members(fake().with_members_only(MembersOnly::Dim)), (MembersOnly::Dim, true));
+    }
+
+    /// REQ-YT-192 (2): a row of 12 members-only videos leaves no title and no gap: the page is
+    /// drawn as the one without the row.
+    #[test]
+    fn a_row_of_members_only_videos_is_not_shown() {
+        const ROW: [&str; 12] = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"];
+        let with_row = || [&["a", "b"][..], &ROW, &["c"]].concat();
+        let (mut y, _) = Members::open(MembersOnly::Hide, with_row(), None, Sec::Home);
+        assert_eq!(ids(&y, &Sec::Home), ["a", "b", "c"]);
+        let (mut without, _) = Members::open(MembersOnly::Hide, vec!["a", "b", "c"], None, Sec::Home);
+        let drawn = texts(&mut y);
+        assert_eq!(drawn, texts(&mut without));
+        assert!(drawn.0.iter().any(|(t, _)| t == "c"));
+        // The row is drawn when it is not hidden.
+        let (mut dim, _) = Members::open(MembersOnly::Dim, with_row(), None, Sec::Home);
+        assert!(texts(&mut dim).0.iter().any(|(t, _)| t == "m1"));
+    }
+
+    /// REQ-YT-192: 3 next pages with members-only cards only end the search for a card that is
+    /// shown. There is no request for a 4th one.
+    #[test]
+    fn autoload_ends_after_three_pages_of_members_only_videos() {
+        let (mut y, src) = Members::open(MembersOnly::Hide, vec!["m1"], Some(vec!["m2", "m3"]), Sec::Home);
+        y.poll();
+        assert_eq!(*src.asked.lock().unwrap(), ["page", "more", "more", "more"]);
+        assert_eq!(y.logs.iter().filter(|l| l.contains(" autoload page=")).count(), 3, "{:?}", y.logs);
+        assert_eq!((y.load_of(&Sec::Home), y.cards_of(&Sec::Home).len()), (Some(Load::Ready), 0));
+    }
+
+    /// The recommended videos of the watch page follow the same rule, and so does the next video.
+    #[test]
+    fn members_only_related_videos_are_hidden() {
+        let (mut y, _) = Members::open(MembersOnly::Hide, vec!["a", "m1", "b"], None, Sec::Home);
+        y.open_page(0);
+        y.poll();
+        let related = |y: &Yt| y.watch.as_ref().unwrap().data.as_ref().unwrap().related.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>();
+        assert_eq!(related(&y), ["a", "b"]);
+        y.set_members_only(MembersOnly::Dim);
+        assert_eq!(related(&y), ["a", "m1", "b"]);
+    }
+
+    /// A watch page that opens after the choice changed has the new choice, also when the source
+    /// still gives the old one (`browse --fake`): from a card, from
+    /// the video before and from a recommended video.
+    #[test]
+    fn a_new_watch_page_has_the_changed_members_only_choice() {
+        let related = |w: Option<&watch::Watch>| w.unwrap().data.as_ref().unwrap().related.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>();
+        for (from, to, want) in [(MembersOnly::Hide, MembersOnly::Dim, vec!["a", "m1", "b"]), (MembersOnly::Dim, MembersOnly::Hide, vec!["a", "b"])] {
+            let open = || {
+                let (mut y, _) = Members::open(from, vec!["a", "m1", "b"], None, Sec::Home);
+                y.set_members_only(to);
+                y
+            };
+            let mut y = open();
+            y.open_page(want.len() - 1);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
+            assert_eq!(related(y.watch.as_ref()), want);
+            assert!(y.step_video(true));
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // A recommended video.
+            let out = y.watch.as_mut().unwrap().activate(watch::Item::Related(want.len() - 1));
+            y.apply_watch(out);
+            y.poll();
+            assert_eq!(y.watch.as_ref().unwrap().card.video_id, "b");
+            assert_eq!(related(y.watch.as_ref()), want);
+            // The video plays over the page.
+            let mut y = open();
+            y.activate(0);
+            y.poll();
+            y.kept.as_mut().unwrap().poll();
+            assert_eq!(related(y.kept.as_ref()), want);
+        }
+    }
+
+    /// REQ-YT-193 (b), (d): a click (`activate`) or `Enter` on a members-only card asks for nothing
+    /// and opens nothing. The card for everyone next to it plays.
+    #[test]
+    fn a_members_only_card_is_blocked() {
+        let blocked = |y: &mut Yt, id: &str| {
+            let line = format!("[youtube] members-only blocked id={id}");
+            y.take_blocked() && !y.take_blocked() && std::mem::take(&mut y.logs).iter().filter(|l| **l == line).count() == 1
+        };
+        for sec in [Sec::Home, Sec::Subs, Sec::Playlist("PLx".into())] {
+            let (mut y, src) = Members::open(MembersOnly::Dim, vec!["m1", "a"], None, sec);
+            y.activate(0);
+            assert!(blocked(&mut y, "m1"));
+            y.zone = Zone::Grid;
+            y.key(Key::Enter);
+            assert!(blocked(&mut y, "m1"));
+            assert!(!y.wants_play() && y.watch.is_none() && y.kept.is_none() && y.opened.is_none());
+            assert_eq!(*src.asked.lock().unwrap(), ["page"]);
+            y.activate(1);
+            assert!(!y.take_blocked() && y.wants_play());
+        }
+    }
+
+    /// REQ-YT-193 (b) in the recommended videos: the watch page stays, and `Shift`+`N` goes on to
+    /// the first video for everyone.
+    #[test]
+    fn a_members_only_related_video_is_blocked_and_skipped() {
+        let (mut y, _) = Members::open(MembersOnly::Dim, vec!["a", "m1", "b"], None, Sec::Home);
+        y.open_page(0);
+        y.poll();
+        let out = y.watch.as_mut().unwrap().activate(watch::Item::Related(1));
+        y.apply_watch(out);
+        assert!(y.take_blocked() && !y.wants_play());
+        assert_eq!(y.watch.as_ref().unwrap().card.video_id, "a");
+        let (mut y, _) = Members::open(MembersOnly::Dim, vec!["m1", "b"], None, Sec::Home);
+        y.open_page(1);
+        y.poll();
+        assert_eq!(y.watch.unwrap().step(true).map(|w| w.card.video_id).as_deref(), Some("b"));
+    }
+
+    /// REQ-YT-192 (3): a playlist with only members-only videos says so. With a next page that has
+    /// a video for everyone, that page is asked for and its video is shown.
+    #[test]
+    fn a_playlist_of_members_only_videos_has_its_text() {
+        let list = || Sec::Playlist("PLx".into());
+        let (mut y, _) = Members::open(MembersOnly::Hide, vec!["m1"; 63], None, list());
+        assert_eq!((y.cards_of(&list()).len(), y.status()), (0, Some(("這個播放清單只有會員專屬影片", ""))));
+        y.set_members_only(MembersOnly::Dim);
+        assert_eq!((y.cards_of(&list()).len(), y.status()), (63, None));
+        let (y, src) = Members::open(MembersOnly::Hide, vec!["m1", "m2"], Some(vec!["m3", "a"]), list());
+        assert_eq!((ids(&y, &list()), y.status()), (vec!["a".to_string()], None));
+        assert_eq!(*src.asked.lock().unwrap(), ["page", "more"]);
+        // An empty playlist keeps its own text.
+        assert_eq!(Members::open(MembersOnly::Hide, Vec::new(), None, list()).0.status(), Some((EMPTY_FEED, EMPTY_HINT)));
     }
 
     impl Filtered {

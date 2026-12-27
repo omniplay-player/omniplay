@@ -10,7 +10,8 @@ session id to handoff/closed-agents.md (name review-pr<PR>) and prompts platform
   PASS, FAIL    claude ended well and a new verdict (`tools/issue.py review`) is on the PR
   NO_VERDICT    claude ended well, no new verdict
   ERROR         exit code not 0 (124 = timeout), is_error, no JSON, or the PR could not be read; also when claude
-                was not started: `claude-api status` shows less than $2 left, or no amount (decision 263)
+                was not started (decision 263): `claude-api status` shows less than $2 left, it fails (exit code
+                not 0, or no readable amount), or it does not end in 30 s
 --resume continues the last session of this PR in closed-agents.md (review after a fix).
 Exit codes of start: 0 started, 1 other error, 2 all slots used, 3 this PR is being reviewed.
 
@@ -25,50 +26,34 @@ the cost to its ledger, which `status` reads. This file never reads the key. Whe
 example, no key) the result is ERROR.
 Each claude run also adds 1 line to the API usage ledger shared by the projects, $API_USAGE_FILE (default
 ~/Projects/netflix-linux-poc/api-usage/usage.jsonl; format: FORMAT.md in that directory).
-Tests: $REVIEW_RUN_CLAUDE replaces claude-api (also its `status`), $REVIEW_RUN_TIMEOUT the 2700 s.
+The parts shared with tools/qa_run.py are in tools/claude_run.py.
+Tests: $REVIEW_RUN_CLAUDE replaces claude-api (also its `status`), $REVIEW_RUN_TIMEOUT the 2700 s,
+$REVIEW_RUN_STATUS_TIMEOUT the 30 s.
 """
 import argparse
-import contextlib
-import ctypes
 import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
-import tempfile
 import time
-from datetime import datetime
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows: patrol.py still imports this file
-    fcntl = None
-
 TOOLS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TOOLS / "hooks"))  # python -I leaves it out
-from notify_roles import override
+sys.path.insert(0, str(TOOLS))  # python -I leaves it out
+import claude_run as cr
 
-REPO = os.environ.get("NF_REPO", "omniplay-player/omniplay")
 RUNS = Path.home() / ".cache/omniplay/review-runs"
-CLAUDE_API = Path.home() / ".local/bin/claude-api"
-LEDGER = Path.home() / ".local/state/claude-api/ledger.tsv"  # time, USD, directory, model, note
 NOTE = "review PR#"
-USAGE = Path(os.environ.get("API_USAGE_FILE") or Path.home() / "Projects/netflix-linux-poc/api-usage/usage.jsonl")
 SLOTS = 4
 TIMEOUT = 2700
 MODEL = "haiku"  # decided by the user
-MIN_LEFT = 2.0  # USD; with less left on the API key no claude is started (decision 263)
-UTF8 = {"encoding": "utf-8", "errors": "replace"}
 # Decision 257, section 1.1: a new entry needs lead's agreement, and Bash also a change of tools/hooks/review_guard.py.
 ALLOWED = ("Read", "Grep", "Glob", "Bash(gh pr diff:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)",
            "Bash(gh issue view:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)",
            "Bash(python3 tools/rereview.py:*)", "Bash(python3 tools/issue.py review:*)")
 DISALLOWED = ("Edit", "Write", "NotebookEdit", "AskUserQuestion")
-API_KEY = re.compile(r"sk-ant-[\w-]+")
-LEFT = re.compile(r"剩 \$(-?\d+\.\d\d)(?![\d.])")  # in the line of `claude-api status`
 VERDICT = re.compile(r"\*\*Review：\*\* (PASS|FAIL)\s*\n\*\*Head：\*\* [0-9a-f]{40}")
 
 # "請執行 issue #N" at the start makes the Stop hook ask for the issue.py report (tools/hooks/stop_guard.py).
@@ -95,56 +80,12 @@ def die(msg, code=1):
     sys.exit(code)
 
 
-def sh(cmd, timeout=60):
-    r = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, **UTF8)
-    if r.returncode != 0:
-        raise RuntimeError(f"{' '.join(cmd[:3])} exit {r.returncode}: {r.stderr.strip()[-300:]}")
-    return r.stdout
-
-
-def main_tree():
-    """The main tree, also when this file runs from a worktree."""
-    return Path(sh(["git", "-C", str(TOOLS), "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()).parent
-
-
-def tilde(path):
-    home = str(Path.home())
-    return "~" + str(path)[len(home):] if str(path).startswith(home + "/") else str(path)
-
-
-def local_time(t):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
-
-
 # ---- slots ----------------------------------------------------------------
-
-def start_ticks(pid):
-    """Start time of a process (clock ticks after boot), None when it is gone. Tells a reused pid apart."""
-    try:
-        f = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
-        return None
-    return None if f[0] == "Z" else int(f[19])
-
 
 def read_slots(runs=None):
     """[(slot, info)] of the slots with text; info["alive"] tells whether the process still runs. Takes no lock."""
-    out = []
-    for n in range(1, SLOTS + 1):
-        try:
-            info = json.loads((Path(runs or RUNS) / f"slot-{n}.lock").read_text(encoding="utf-8"))
-            info["alive"] = info["ticks"] is not None and start_ticks(info["pid"]) == info["ticks"]
-            info["pr"], info["started"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue  # no file, or empty: a free slot
-        out.append((n, info))
-    return out
-
-
-def set_slot(fd, info):
-    os.ftruncate(fd, 0)
-    if info:
-        os.pwrite(fd, json.dumps(info).encode("utf-8"), 0)
+    slots = ((n, cr.read_lock(Path(runs or RUNS) / f"slot-{n}.lock", "pr", "started")) for n in range(1, SLOTS + 1))
+    return [(n, info) for n, info in slots if info]
 
 
 def take_slot(pr):
@@ -153,11 +94,8 @@ def take_slot(pr):
     text = {n: i["pr"] for n, i in read_slots()}
     free = []
     for n in range(1, SLOTS + 1):
-        fd = os.open(RUNS / f"slot-{n}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
+        fd = cr.lock_slot(RUNS / f"slot-{n}.lock")
+        if fd is None:
             if text.get(n) == pr:
                 die(f"PR #{pr} 已在審查中（slot-{n}）", 3)
             continue
@@ -173,24 +111,13 @@ def take_slot(pr):
 # ---- GitHub, herdr, closed-agents.md --------------------------------------
 
 def pr_info(pr, fields):
-    return json.loads(sh(["gh", "pr", "view", str(pr), "-R", REPO, "--json", fields]))
+    return cr.gh_view("pr", pr, fields)
 
 
 def verdicts(pr):
     """[(comment id, PASS|FAIL)] of our own account, oldest first. The repo is public: others can comment too."""
     rows = [(c["id"], VERDICT.search(c.get("body") or "")) for c in pr_info(pr, "comments")["comments"] if c.get("viewerDidAuthor")]
     return [(i, m.group(1)) for i, m in rows if m]
-
-
-def retry(fn, wait=5):
-    """fn(); a failed gh or herdr call is tried 3 times."""
-    for left in (2, 1, 0):
-        try:
-            return fn()
-        except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-            if not left:
-                raise
-            time.sleep(wait)
 
 
 def last_session(log, pr):
@@ -212,12 +139,7 @@ def log_session(log, pr, cwd, sid, result):
         "| 時間 | 名稱 | cwd | session id | 原因 |\n|---|---|---|---|---|\n")
     log.parent.mkdir(exist_ok=True)
     with open(log, "a", encoding="utf-8") as f:
-        f.write(f"{head}| {local_time(time.time())} | review-pr{pr} | {tilde(cwd)} | {sid} | review {result} |\n")
-
-
-def notify_platform(text):
-    roles = override(json.loads((TOOLS / "hooks/roles.json").read_text(encoding="utf-8")))
-    sh([os.environ.get("HERDR_BIN_PATH") or "herdr", "agent", "prompt", roles["platform"], text], timeout=15)
+        f.write(f"{head}| {cr.local_time(time.time())} | review-pr{pr} | {cr.tilde(cwd)} | {sid} | review {result} |\n")
 
 
 # ---- start ----------------------------------------------------------------
@@ -233,7 +155,7 @@ def guard_settings(root):
 
 
 def claude_api():
-    return os.environ.get("REVIEW_RUN_CLAUDE") or str(CLAUDE_API)
+    return os.environ.get("REVIEW_RUN_CLAUDE") or str(cr.CLAUDE_API)
 
 
 def claude_cmd(prompt, session):
@@ -248,16 +170,16 @@ def claude_cmd(prompt, session):
 
 
 def c_start(a):
-    if fcntl is None or not sys.platform.startswith("linux"):
+    if cr.fcntl is None or not sys.platform.startswith("linux"):
         die("只能在 Linux 執行")
     brief = ""
     if a.brief:
         p = Path(a.brief).resolve()
         if not p.is_file():
-            die(f"找不到審查重點檔：{tilde(p)}")
+            die(f"找不到審查重點檔：{cr.tilde(p)}")
         # The text goes into the prompt: the file is often outside the main tree, where Read is denied.
         brief = f"\n- 下列的審查重點，每一項都要檢查。\n\n<審查重點>\n{p.read_text(encoding='utf-8').strip()}\n</審查重點>\n"
-    root = main_tree()
+    root = cr.main_tree()
     session = None
     if a.resume:
         session = last_session(root / "handoff/closed-agents.md", a.pr)
@@ -265,7 +187,7 @@ def c_start(a):
             die(f"handoff/closed-agents.md 沒有 review-pr{a.pr} 的 session id，不能用 --resume")
     RUNS.mkdir(parents=True, exist_ok=True)
     with open(RUNS / "start.lock", "w") as gate:  # one start at a time, so the check and the slot belong together
-        fcntl.flock(gate, fcntl.LOCK_EX)
+        cr.fcntl.flock(gate, cr.fcntl.LOCK_EX)
         slot = take_slot(a.pr)
         try:
             info = pr_info(a.pr, "state,body,headRefOid")
@@ -280,7 +202,7 @@ def c_start(a):
                 if session else f"審查 PR #{a.pr}。")
         head, files = info["headRefOid"], ""
         try:  # objects only, no ref changes in the main tree
-            sh(["git", "-C", str(root), "fetch", "-q", "origin", f"pull/{a.pr}/head"])
+            cr.sh(["git", "-C", str(root), "fetch", "-q", "origin", f"pull/{a.pr}/head"])
             files = f"輸出太長時，逐檔執行 `git diff origin/main...{head} -- <檔>`。"
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             print(f"review_run: PR 的 commit 抓不到，審查只能用 gh pr diff：{e}", file=sys.stderr)
@@ -292,72 +214,22 @@ def c_start(a):
         with open(f"{stem}.log", "w", encoding="utf-8") as log:
             p = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_run"], cwd=root, stdin=subprocess.PIPE,
                                  stdout=log, stderr=log, start_new_session=True, pass_fds=(slot,))
-        set_slot(slot, {"pr": a.pr, "issue": job["issue"], "pid": p.pid, "ticks": start_ticks(p.pid), "started": now})
+        cr.set_slot(slot, {"pr": a.pr, "issue": job["issue"], "pid": p.pid, "ticks": cr.start_ticks(p.pid), "started": now})
         p.stdin.write(json.dumps(job).encode("utf-8"))  # it waits for this, so the slot text is there before it runs
         p.stdin.close()
-    print(f"started PR #{a.pr} pid={p.pid} json={tilde(stem)}.json" + (f" resume={session}" if session else ""))
+    print(f"started PR #{a.pr} pid={p.pid} json={cr.tilde(stem)}.json" + (f" resume={session}" if session else ""))
 
 
 # ---- background process ---------------------------------------------------
 
-def die_with_parent():
-    ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG: no claude is left without its slot
-
-
 def budget_problem():
-    """Why claude must not start, None when enough money is left. The output of `status` is never shown."""
-    try:
-        r = subprocess.run([claude_api(), "status"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **UTF8)
-    except (OSError, subprocess.TimeoutExpired):
-        return "讀不到 API 預算，沒有起審查"
-    left = LEFT.findall(r.stdout)
-    if r.returncode != 0 or len(left) != 1:
-        return "讀不到 API 預算，沒有起審查"
-    return f"API 剩餘金額不足 ${MIN_LEFT:g}，沒有起審查" if float(left[0]) < MIN_LEFT else None
+    return cr.budget_problem(claude_api(), float(os.environ.get("REVIEW_RUN_STATUS_TIMEOUT") or 30), "審查")
 
 
 def run_claude(job):
-    """(exit code, stdout, stderr). The output passes through unnamed files: a pipe would stay open as long
-    as a grandchild of a killed claude lives, and text that looks like an API key must not reach a named file."""
     # REVIEW_GUARD_PR: review_guard.py, a hook of claude, lets a verdict go only to this PR.
     env = dict(os.environ, CLAUDE_API_NOTE=f"{NOTE}{job['pr']}", REVIEW_GUARD_PR=str(job["pr"]))
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        rc = subprocess.run(claude_cmd(job["prompt"], job["session"]), cwd=job["root"], env=env, stdin=subprocess.DEVNULL,
-                            stdout=out, stderr=err, preexec_fn=die_with_parent).returncode
-        texts = []
-        for f in (out, err):
-            f.seek(0)
-            texts.append(API_KEY.sub("[redacted]", f.read().decode("utf-8", errors="replace")))
-    return rc, *texts
-
-
-def usage_row(pr, data, result):
-    """One row of the shared ledger (FORMAT.md). The tokens are summed over all models, like total_cost_usd.
-    An unknown number is None."""
-    models = data.get("modelUsage") or {}
-
-    def tokens(key):
-        return sum(m.get(key) or 0 for m in models.values()) if models else None
-
-    return {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "project": "netflix-linux-poc", "role": "review",
-            "note": f"{NOTE}{pr}", "model": ",".join(models), "session_id": data.get("session_id") or "",
-            "num_turns": data.get("num_turns"), "input_tokens": tokens("inputTokens"), "output_tokens": tokens("outputTokens"),
-            "cache_creation_tokens": tokens("cacheCreationInputTokens"), "cache_read_tokens": tokens("cacheReadInputTokens"),
-            "total_cost_usd": data.get("total_cost_usd"), "result": result}
-
-
-def add_usage(row):
-    USAGE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(os.open(USAGE.with_name("usage.lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        with open(os.open(USAGE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
-def outcome(rc, data, verdict, read_ok):
-    if rc != 0 or not data or data.get("is_error") or not read_ok:
-        return "ERROR"
-    return verdict or "NO_VERDICT"
+    return cr.run_claude(claude_cmd(job["prompt"], job["session"]), job["root"], env)
 
 
 def c_run(_):
@@ -366,7 +238,7 @@ def c_run(_):
         return  # start failed before it wrote the slot
     pr, notes, rc, out, verdict, read_ok = job["pr"], [], None, "", None, False
     try:
-        old = {i for i, _ in retry(lambda: verdicts(pr))}
+        old = {i for i, _ in cr.retry(lambda: verdicts(pr))}
         problem = budget_problem()
         if problem:
             print(f"review_run: {problem}", file=sys.stderr)
@@ -374,7 +246,7 @@ def c_run(_):
         else:
             rc, out, err = run_claude(job)
             sys.stderr.write(err)
-            new = [v for i, v in retry(lambda: verdicts(pr)) if i not in old]
+            new = [v for i, v in cr.retry(lambda: verdicts(pr)) if i not in old]
             verdict, read_ok = (new[-1] if new else None), True
     except Exception as e:  # every end is reported to platform
         print(f"review_run: {type(e).__name__}: {e}", file=sys.stderr)
@@ -385,7 +257,7 @@ def c_run(_):
         data = None
     if not isinstance(data, dict):
         data = None
-    result = outcome(rc, data, verdict, read_ok)
+    result = cr.outcome(rc, data, verdict, read_ok)
     if rc:
         notes.append("逾時" if rc in (124, 137) else f"結束碼 {rc}")
     if result == "ERROR" and verdict:
@@ -397,19 +269,19 @@ def c_run(_):
     rec["review_run"] = {"pr": pr, "issue": job["issue"], "result": result, "verdict": verdict, "exit": rc,
                          "started": job["started"], "ended": time.time()}
     path = Path(job["stem"] + ".json")
-    text = f"review PR #{pr} {result}" + (f"（{'；'.join(notes)}）" if notes else "") + f"，見 {tilde(path)}"
+    text = f"review PR #{pr} {result}" + (f"（{'；'.join(notes)}）" if notes else "") + f"，見 {cr.tilde(path)}"
     # One step that fails must not stop the next ones.
     for step in (lambda: path.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8"),
                  lambda: rec.get("session_id") and log_session(Path(job["root"]) / "handoff/closed-agents.md", pr, job["root"],
                                                                rec["session_id"], result),
-                 lambda: retry(lambda: notify_platform(text)),
+                 lambda: cr.retry(lambda: cr.notify("platform", text)),
                  # Last: another project could hold the lock. No row when claude did not run.
-                 lambda: rc is not None and add_usage(usage_row(pr, data or {}, result))):
+                 lambda: rc is not None and cr.add_usage(cr.usage_row("review", f"{NOTE}{pr}", data or {}, result))):
         try:
             step()
         except Exception as e:
             print(f"review_run: {type(e).__name__}: {e}", file=sys.stderr)
-    set_slot(job["slot"], None)
+    cr.set_slot(job["slot"], None)
 
 
 # ---- status ---------------------------------------------------------------
@@ -418,21 +290,9 @@ def c_status(_):
     used = dict(read_slots())
     for n in range(1, SLOTS + 1):
         i = used.get(n)
-        print(f"slot-{n} " + (f"PR #{i['pr']} started={local_time(i['started'])} "
+        print(f"slot-{n} " + (f"PR #{i['pr']} started={cr.local_time(i['started'])} "
                               + (f"running pid={i['pid']}" if i["alive"] else "crashed（程序不在）") if i else "空"))
-    total, today = 0.0, datetime.now().date()
-    try:
-        lines = LEDGER.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
-    for line in lines:
-        c = line.split("\t")
-        with contextlib.suppress(ValueError, IndexError):  # a line that is not a cost row
-            t, cost, note = datetime.fromisoformat(c[0]).astimezone(), float(c[1]), c[4]
-            if note.startswith(NOTE) and t.date() == today:
-                total += cost
-                print(f"{t:%Y-%m-%d %H:%M} {note} ${cost:.2f}")
-    print(f"today total=${total:.2f}")
+    cr.print_today(NOTE)
 
 
 def main():

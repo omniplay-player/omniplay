@@ -1189,3 +1189,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（lead `lead-atv-nouser-tech.md`、`pm-atv-nouser.md` Reply）：第 332 列 #1183 擱置；第 333 列 DEF-ATV-NOUSER 開 #1184，ready（需 lead，review tab）。第 7 節 log 併進第 333 列。
 2026-12-27 pm（coordinator）：第 333 列 DEF-ATV-NOUSER #1184 派給 swe-576，in-progress。
 2026-12-27 pm（coordinator）：第 333 列 #1184 PR #1185 已開（只改 `src/appletv_login.rs`），review，等 lead 審查重點。
+2026-12-27 pm（lead r1185 第 5 節第 3 點）：待併：下次改 `docs/usage.md` 的任務，把 Apple TV 登入的 2 行 log 範例（第 429 行 `login ok names=<數量>`、第 441 行 `--check` 的那行）改成 #1184 的新格式（加 `user=<yes/no>`，登入成功另加 `user_after_s`），不另開任務。

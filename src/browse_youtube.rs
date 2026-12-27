@@ -2495,16 +2495,29 @@ pub(crate) mod yscroll {
             self.flick.no_click
         }
 
-        /// Everything stops where it is.
+        /// Everything stops where it is. Pane 0 with rows, when it moves or still has to go to a
+        /// row, is there at once: nothing moves on the way back (REQ-YT-112 (e)).
         pub fn halt(&mut self) {
-            let moved = self.rows.is_some() && self.panes[0].anim.running();
+            let p = &self.panes[0];
+            let (at, moves) = (p.pos, self.aligning || self.touched.is_some() || p.anim.running());
+            let to = if self.aligning { p.anim.target() } else { self.rest(at) };
             for p in &mut self.panes {
                 p.anim.jump(p.pos);
             }
-            if std::mem::take(&mut self.aligning) || moved {
-                self.touched = Some(Instant::now());
+            if self.rows.is_some() && moves && to != at {
+                let p = &mut self.panes[0];
+                p.anim.jump(to);
+                p.pos = to;
+                self.ui(|_| format!("youtube halt rest pos={at:.2} to={to:.2}"));
             }
+            (self.touched, self.aligning) = (None, false);
             self.flick = Flick::default();
+        }
+
+        /// Tests: pane 0 still has to go to a row, or is on the way.
+        #[cfg(test)]
+        pub fn unsettled(&self) -> bool {
+            self.touched.is_some() || self.aligning
         }
 
         /// Pane `i` of `old`, where it is; what moves it goes on.
@@ -5647,6 +5660,83 @@ mod tests {
         w.run(PAGE, 240);
         w.frame(1, vec![button(1000.0, 600.0, true)]);
         assert!(w.at(PAGE).0 == w.at(PAGE).1 && w.at(PAGE).0 < 227.0);
+    }
+
+    /// Leave the tab: the home is at `to` at once, and nothing moves in the second after the way
+    /// back.
+    fn assert_left_at(w: &mut Win, to: f32) {
+        w.y.leave();
+        assert_eq!(w.at(0), (to, to));
+        assert!(!w.y.secs[&Sec::Home].scroll.unsettled());
+        let v = w.run(0, 1008);
+        assert!(v.iter().all(|p| *p == to), "{to}: {v:?}");
+    }
+
+    /// REQ-YT-112 (e): the home left during a wheel movement, on the way to a row, or during a
+    /// page key is between two rows at once; one that rests there stays.
+    #[test]
+    fn yscroll_leave_rests_between_two_rows() {
+        let home = || pages().remove(0).1;
+        // One notch, on its way.
+        let mut w = home();
+        w.frame(16, vec![moved(700.0, 400.0), notch(-1.0)]);
+        while w.at(0).0 < 50.0 {
+            w.frame(16, vec![]);
+        }
+        let (at, to) = w.at(0);
+        assert!(at < to && w.y.secs[&Sec::Home].scroll.unsettled(), "{at} {to}");
+        assert_left_at(&mut w, 0.0);
+        // On the way from 10 to 0.
+        let mut w = home();
+        w.drag(700.0, 600.0, -10.0, 1);
+        w.frame(200, vec![button(700.0, 590.0, false)]);
+        assert_eq!(w.at(0), (10.0, 10.0));
+        while w.at(0).0 == 10.0 {
+            w.frame(16, vec![]);
+        }
+        let (at, to) = w.at(0);
+        assert!(at > 0.0 && to == 0.0, "{at} {to}");
+        assert_left_at(&mut w, 0.0);
+        // A page key, on its way: the row near the place it was left at.
+        let mut w = home();
+        w.frame(16, vec![key(egui::Key::PageDown)]);
+        w.run(0, 96);
+        let (at, to) = w.at(0);
+        assert!(at > 0.0 && at < to, "{at} {to}");
+        let near = rest(&w, at);
+        assert_left_at(&mut w, near);
+        // At the first row after the top already.
+        let row = grid_of("home").1;
+        let mut w = home();
+        w.y.secs.get_mut(&Sec::Home).unwrap().scroll.key_to(0, row, w.now);
+        w.run(0, 800);
+        assert_eq!(w.at(0), (row, row));
+        assert_left_at(&mut w, row);
+    }
+
+    /// Panes without rows stop where they are: the search results, and the chips of the home.
+    #[test]
+    fn yscroll_leave_stays_without_rows() {
+        let mut w = pages().remove(1).1;
+        w.frame(16, vec![moved(700.0, 400.0), notch(-1.0)]);
+        w.run(0, 64);
+        let (at, to) = w.at(0);
+        assert!(at > 0.0 && at < to, "{at} {to}");
+        w.y.leave();
+        assert!(w.run(0, 1008).iter().all(|p| *p == at));
+
+        let mut s: Scroll<2> = Scroll::new(["page", "chips"]);
+        let now = Instant::now();
+        s.set_rows(190.0, 900.0, now);
+        let place = |s: &mut Scroll<2>, now| (0..2).for_each(|i| s.place(i, Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 1000.0)), 2000.0, now));
+        place(&mut s, now);
+        s.key_to(1, 300.0, now);
+        place(&mut s, now + Duration::from_millis(60));
+        let at = s.pos(1);
+        assert!(at > 0.0 && at < 300.0, "{at}");
+        s.halt();
+        place(&mut s, now + Duration::from_secs(1));
+        assert_eq!((s.pos(0), s.pos(1), s.target(1)), (0.0, at, at));
     }
 
     /// REQ-YT-182 (7): as near up as down goes up; the ends of the page are places to rest too.

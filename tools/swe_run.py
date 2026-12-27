@@ -22,7 +22,8 @@ Files in ~/.cache/omniplay/swe-runs (local, never sent to GitHub):
   <TaskID>-<time>/     one task; --resume uses it again
     bin/claude         launcher: claude-api finds it in PATH; it starts the sandbox. claude-api itself runs outside, with
                        the real HOME, for its key and ledger. This file never reads the key.
-    home/              HOME in the sandbox, with the claude session
+    home/              HOME in the sandbox. New for each run; --resume brings only the record of the session, see new_home()
+    empty.json         `{}`, mounted read-only over the settings files in home/
     work/              pr.md, written by claude: the text of the PR; line 1 is the commit message
     pr.md              the checked copy, sent to GitHub
     state.json         session, files in the worktree before the first run
@@ -62,14 +63,17 @@ ALLOWED = ("Read", "Grep", "Glob", "Edit", "Write", "Bash(python3:*)", "Bash(nod
 DISALLOWED = ("Read(//proc/**)",)  # claude itself has the API key in its environment; SCRUB is only for programs that it starts
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # Words of the **Scope:** part, see scope_files().
-NOT_CHANGED = re.compile(r"不(?:改|動|碰)")
+LEAVE = r"(?:不(?:用|需要?|必)?(?:改|動|碰)|[無毋][須需](?:改|動|碰)|參考|維持原狀)"
+NOT_CHANGED = re.compile(LEAVE)
 NOT_HERE = re.compile(r"不要|不得|不可|不能|不修改|不包?含|不包括|只讀|唯讀|除了|以外|禁止|勿"
-                      r"|`\s*(?:（[^）]*）|\([^)]*\))?\s*[都也則先就均皆]?不(?:改|動|碰)|不(?:改|動|碰)\s*(?:[，；、,;）)]|$)")
+                      r"|`\s*(?:（[^）]*）|\([^)]*\))?[\s|*]*[都也則先就均皆]?" + LEAVE + "|" + LEAVE + r"\**\s*(?:[，；、,;）)|]|$)")
 STAMP = "[0-9]" * 8 + "-" + "[0-9]" * 6
+SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PROGRAMS = ("pasta", "bwrap", "setpriv")
 KEEP_ENV = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ")  # all that claude-api and claude get
 SUFFIXES = (".py", ".md")
 FORBIDDEN = (".claude/", ".github/", ".cargo/", "tools/hooks/")
+SETTINGS = ("settings.json", "settings.local.json")  # in ~/.claude
 PR_MAX = 60000  # bytes; GitHub takes 65536 characters
 PROMPT_MAX = 120000  # bytes; Linux takes 128 KiB in one argument
 LONG_KEY = re.compile(r"sk-ant-[\w-]{40,}")  # the tests in this repo have short fake ones
@@ -177,30 +181,41 @@ def take_slot(task):
 
 # ---- issue ----------------------------------------------------------------
 
-def scope_files(body):
-    """The .py and .md files in backticks in the **Scope:** part of an issue. Too few files stop the commit, too many would let
+def scope_names(body):
+    """The names in backticks in the **Scope:** part of an issue. Too few files stop the commit, too many would let
     a wrong change through, so a sentence that also names files to leave alone counts less or not at all:
-    - with a word of NOT_HERE, or 不改 (不動, 不碰) right behind a file or without an object: none of its files;
-    - with 不改 in another place: only the files before it.
-    When such a sentence ends with a colon, the list or table below it does not count."""
+    - with a word of NOT_HERE, or a word of LEAVE (such as 不改) right behind a file or without an object: none of its files;
+    - with a word of LEAVE in another place: only the files before it.
+    When such a sentence ends with a colon, the list or table below it does not count. A row of a table is one sentence."""
     m = re.search(r"^\*\*Scope[:：]\*\*(.*?)(?=^\*\*|^#|\Z)", body.replace("\r\n", "\n"), re.M | re.S)
+    # A line that goes on with the line before it is one line with it.
+    text = re.sub(r"\n[ \t]+(?![\s*+|-]|\d+[.)、])|(?<=[，、,])\n(?!\s)", " ", m.group(1)) if m else ""
     out, skip = set(), False
-    for line in m.group(1).split("\n") if m else ():
+    for line in text.split("\n"):
         if not line.strip() or (skip and re.match(r"\s*(?:[-*+|]|\d+[.)、])", line)):
             continue
         skip = False
         for text in line.split("。"):
             keep = "" if NOT_HERE.search(text) else NOT_CHANGED.split(text, maxsplit=1)[0]
             skip = keep != text and text.rstrip(" *").endswith(("：", ":"))
-            out |= {n for n in re.findall(r"`([^`\n]+)`", keep) if re.fullmatch(r"[\w.][\w./-]*", n) and n.endswith(SUFFIXES)}
-    return sorted(n for n in out if os.path.normpath(n) == n and not n.startswith(".."))
+            out |= {n for n in re.findall(r"`([^`\n]+)`", keep) if re.fullmatch(r"[\w.][\w./-]*", n)}
+    return sorted(n for n in out if os.path.normpath(n) == n.rstrip("/") and not n.startswith(".."))
+
+
+def scope_files(body):
+    """The files that a run may change."""
+    return [n for n in scope_names(body) if n.endswith(SUFFIXES)]
+
+
+def high_risk(name):
+    return name.startswith(FORBIDDEN) or bool(pr_queue.HIGH_RISK.match(name))
 
 
 def refused(name):
     """Why a file must not be changed by a run at all, None when it may."""
     if not name.endswith(SUFFIXES):
         return "不是 .py 或 .md"
-    if name.startswith(FORBIDDEN) or pr_queue.HIGH_RISK.match(name):
+    if high_risk(name):
         return "高風險的檔"
     return None
 
@@ -216,8 +231,9 @@ def own_comments(rows, since=0):
 
 def sandbox_cmd(programs, tree, git_dir, common_dir, run, claude):
     """The command in front of the program that runs in the sandbox. programs: {name: path} of PROGRAMS. git_dir is inside
-    common_dir (the .git of the main tree). stdin must be a pipe that starts with a line with the API key (or an empty one): the sandbox ends when its other
-    end is closed, see WATCH."""
+    common_dir (the .git of the main tree). new_home() has made run/home. stdin must be a pipe that starts with a line with the
+    API key (or an empty one): the sandbox ends when its other end is closed, see WATCH."""
+    dot = str(run / "home/.claude")
     # docs/process/autoflow.md section 3.4. No path is added here without a decision.
     return [programs["setpriv"], "--pdeathsig", "KILL",
             programs["pasta"], "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--",
@@ -230,7 +246,10 @@ def sandbox_cmd(programs, tree, git_dir, common_dir, run, claude):
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--ro-bind", str(claude), str(claude), "--ro-bind", str(common_dir), str(common_dir),
             "--bind", str(tree), str(tree), "--ro-bind", str(tree / ".git"), str(tree / ".git"),
-            "--bind", str(run / "home"), str(run / "home"), "--bind", str(run / "work"), str(run / "work"),
+            "--bind", str(run / "home"), str(run / "home"),
+            # claude reads its settings again while it runs. .claude is a mount of its own, so it cannot be renamed.
+            "--bind", dot, dot, *(a for n in SETTINGS for a in ("--ro-bind", str(run / "empty.json"), f"{dot}/{n}")),
+            "--bind", str(run / "work"), str(run / "work"),
             "--chdir", str(tree), "--", "/usr/bin/python3", "-I", "-c", WATCH]
 
 
@@ -238,6 +257,61 @@ def sandbox_env(run):
     """Set in the sandbox. SCRUB: without it a program that claude starts with Bash can read the API key."""
     return {"HOME": str(run / "home"), "PATH": "/usr/local/bin:/usr/bin", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "DISABLE_AUTOUPDATER": "1",
             "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def read_session(home, session):
+    """(directory name, content) of the record of a session: home/.claude/projects/<directory>/<session>.jsonl. Programs in the
+    sandbox could write there: no link is followed. ValueError when there is not exactly one."""
+    if not SESSION.fullmatch(session):
+        raise ValueError("session id 不是 UUID")
+    fds, found = [], []
+
+    def go(name, parent=None, flags=os.O_DIRECTORY):
+        fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | flags, dir_fd=parent))
+        return fds[-1]
+    try:
+        projects = go("projects", go(".claude", go(home)))
+        for name in os.listdir(projects):
+            with contextlib.suppress(OSError):  # not a directory, a link, or without the file
+                fd = go(f"{session}.jsonl", go(name, projects), 0)
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    found.append((name, fd))
+        if len(found) != 1:
+            raise ValueError(f"session 紀錄有 {len(found)} 個，要剛好 1 個")
+        with open(found[0][1], "rb", closefd=False) as f:
+            return found[0][0], f.read()
+    except OSError as e:
+        raise ValueError(f"讀不到 session 紀錄：{e.strerror}") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def new_home(run, session=None):
+    """Make a new run/home, with only the record of the session to go on with. Everything else that was written in the old one
+    is left out: claude would load settings, and also `env` of .claude.json, which could send the API key to another host. No
+    option turns that one off. ValueError: no usable record, the old home is unchanged."""
+    home, new, old = run / "home", run / "home.new", run / f"home-{time.time_ns()}.old"
+    record = read_session(home, session) if session else None
+    if new.exists():
+        shutil.rmtree(new)  # we made it, but did not come to the end
+    (new / ".claude").mkdir(mode=0o700, parents=True)
+    for n in SETTINGS:
+        (new / ".claude" / n).touch(mode=0o600)  # mount points
+    (run / "empty.json").write_text("{}", encoding="utf-8")
+    if record:
+        d = new / ".claude/projects" / record[0]
+        d.mkdir(mode=0o700, parents=True)
+        with open(os.open(d / f"{session}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(record[1])
+    if home.exists():
+        home.rename(old)
+    new.rename(home)
+    try:
+        if old.exists():
+            shutil.rmtree(old)
+    except OSError as e:
+        print(f"swe_run: 刪不掉 {cr.tilde(old)}：{e.strerror}", file=sys.stderr)
 
 
 def write_launcher(job, programs):
@@ -320,7 +394,7 @@ def c_start(a):
     scope = scope_files(info["body"])
     if not scope:
         die("issue 的 Scope 沒有 .py 或 .md 檔")
-    bad = [n for n in scope if refused(n)]
+    bad = [n for n in scope_names(info["body"]) if high_risk(n)]  # any suffix
     if bad:
         die(f"Scope 有高風險的檔，改由 swe tab 做：{'、'.join(bad)}")
 
@@ -334,8 +408,7 @@ def c_start(a):
         comments = own_comments(info["comments"], state["seen"])
     else:
         run = RUNS / f"{a.id}-{stamp}"
-        for d in (run / "home", run / "work"):
-            d.mkdir(mode=0o700, parents=True)
+        (run / "work").mkdir(mode=0o700, parents=True)
         state = {"session": None, "seen": 0, "before": snapshot(tree)}
         save(run / "state.json", state)
         comments = own_comments(info["comments"])
@@ -372,14 +445,16 @@ def start_problem(programs):
 
 def run_claude(job, programs, session):
     """claude-api adds `-p` itself. No permission mode: SCRUB sets it to `default`, where a tool that is not in the list is
-    denied. --setting-sources user: HOME is new, so there are no settings, and .claude/ of the worktree is not read."""
+    denied. No settings file is loaded, of the user or of the worktree, and no MCP server: an empty --setting-sources does that in
+    2.1.358, but --help does not say so. The mounts of sandbox_cmd() and new_home() do not depend on it."""
     run = Path(job["run"])
     write_launcher(job, programs)
     env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
     env.update(CLAUDE_API_NOTE=f"{NOTE}{job['id']}", PATH=f"{run / 'bin'}:{env.get('PATH', os.defpath)}")
     cmd = ["timeout", "--kill-after=30", os.environ.get("SWE_RUN_TIMEOUT") or str(TIMEOUT),
            programs["setpriv"], "--pdeathsig", "KILL", claude_api(), job["prompt"],
-           "--model", MODEL, "--output-format", "json", "--setting-sources", "user", "--add-dir", str(run / "work"),
+           "--model", MODEL, "--output-format", "json", "--setting-sources", "", "--strict-mcp-config",
+           "--add-dir", str(run / "work"),
            "--allowedTools", ",".join(ALLOWED), "--disallowedTools", ",".join(DISALLOWED), "--resume" if job["resume"] else "--session-id", session]
     return cr.run_claude(cmd, job["tree"], env)
 
@@ -502,6 +577,11 @@ def c_run(_):
     notes, rc, data, out, text, result = [], None, None, "", None, "ERROR"
     try:
         problem = start_problem(programs)
+        if not problem:
+            try:
+                new_home(run, job["resume"])
+            except ValueError as e:
+                problem = f"不能接續：{e}，沒有起 claude"
         if problem:
             print(f"swe_run: {problem}", file=sys.stderr)
             notes.append(problem)

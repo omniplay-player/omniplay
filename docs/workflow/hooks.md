@@ -104,6 +104,7 @@ Windows 上 `display_guard.py` 的差別：
 | 這個任務的 worktree | 可以寫 |
 | worktree 的 `.git` 檔、主 tree 的 `.git/` | 只讀 |
 | 執行目錄的 `home/`（暫時的 `HOME`）與 `work/`（`pr.md`） | 可以寫 |
+| `home/.claude/settings.json`、`settings.local.json` | 只讀，內容是 `{}` |
 | `/usr`、`/etc`、`claude` 執行檔、`/run/systemd/resolve` | 只讀 |
 | `/tmp` | 暫時的 |
 | 其他，包含主 tree 的工作目錄、真的 `HOME`、`/run/user` 的 socket | 不掛 |
@@ -114,7 +115,11 @@ Windows 上 `display_guard.py` 的差別：
 - `--disallowedTools "Read(//proc/**)"`：`claude` 自己的環境有 key，`SCRUB` 管不到 `Read`。
 - `--uid`、`--gid`：在 `pasta` 裡使用者是 uid 0，`bwrap` 會留給 uid 0 全部的 capability，沙箱裡的程式就可以把只讀的 `.git` 重新掛成可以寫。改成一般的 uid 後，沒有 capability。
 - key 只在 `claude` 的環境裡。啟動檔把 key 從環境拿掉，再用管線交給 `WATCH`，`WATCH` 只放進 `claude` 的環境。`pasta`、`bwrap` 與 `WATCH` 的環境沒有 key。`WATCH` 設 `PR_SET_DUMPABLE` 為 0，其他程式讀不到它的記憶體。
-- `--setting-sources user`：`HOME` 是暫時的，沒有使用者設定。worktree 的 `.claude/` 不載入，所以專案的 hook 也不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
+- 設定檔：`claude` 執行中會重新讀設定檔。程式在沙箱裡寫設定，就可能把 key 送到別的主機，或放寬允許的工具。下列 3 層擋住它：
+  - 每次執行都用新的 `HOME`。`--resume` 只帶 session 紀錄（`.claude/projects/` 的 1 個 `.jsonl` 檔）。紀錄不是剛好 1 個，或路徑有 symlink 時，結果是 `ERROR`。`.claude.json` 的 `env` 只有這一層擋得住。
+  - `--setting-sources ""` 加 `--strict-mcp-config`：不載入使用者與專案的設定檔，也不載入 MCP。`claude --help` 沒有寫空值的意思，這是 2.1.358 的實測結果。升級 `claude` 後，重跑 `tools/test_swe_run.py` 與探測。
+  - `home/.claude/` 單獨掛載，所以不能改名。裡面的 2 個設定檔只讀。
+- 專案的 hook 不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
 - `AGENTS.md` 不會自動載入。提示的第 1 步要 `claude` 讀它。
 - 環境變數只留 `KEEP_ENV` 列出的。
 - 結束：啟動檔握住 1 條管線，另一端是沙箱裡第 1 個程式（`WATCH`）的 stdin。啟動檔不論怎麼結束，管線都會關閉，`WATCH` 就結束，核心再結束沙箱裡的全部程序。

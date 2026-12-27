@@ -39,7 +39,8 @@ out=$("$claude_bin" -p "$@") ; rc=$?
 printf '%s\n' "$out"
 exit $rc
 '''
-# It runs the orders in the file `do` as Python code in the worktree.
+# It runs the orders in the file `do` as Python code in the worktree. Before that it notes the files in HOME, and adds to the record of
+# the session as the real one does.
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
@@ -48,6 +49,12 @@ d = Path(__file__).resolve().parent.parent
 work = Path(sys.argv[sys.argv.index("--add-dir") + 1])
 def pr(text):
     (work / "pr.md").write_text(text)
+home = Path(os.environ["HOME"])
+(d / "home.json").write_text(json.dumps({str(p.relative_to(home)): p.read_text() for p in home.rglob("*") if p.is_file()}))
+record = home / ".claude/projects/-x/11111111-2222-3333-4444-555555555555.jsonl"
+record.parent.mkdir(parents=True, exist_ok=True)
+with open(record, "a") as f:
+    f.write("turn\n")
 exec((d / "do").read_text())
 print(json.dumps({"session_id": "11111111-2222-3333-4444-555555555555", "is_error": False, "num_turns": 3, "total_cost_usd": 0.25,
     "modelUsage": {"m-1": {"inputTokens": 10, "outputTokens": 20}}, "permission_denials": [{"tool_name": "WebFetch"}],
@@ -278,9 +285,10 @@ class Results(Base):
         self.result()
         c, run = self.claude(), self.run_dir
         self.assertEqual(c["argv"][0], "-p")
+        c["argv"].remove("--strict-mcp-config")
         opt = dict(zip(c["argv"][2::2], c["argv"][3::2]))
         self.assertRegex(opt.pop("--session-id"), r"^[0-9a-f-]{36}$")
-        self.assertEqual(opt, {"--model": "haiku", "--output-format": "json", "--setting-sources": "user", "--add-dir": str(run / "work"),
+        self.assertEqual(opt, {"--model": "haiku", "--output-format": "json", "--setting-sources": "", "--add-dir": str(run / "work"),
                                "--allowedTools": "Read,Grep,Glob,Edit,Write,Bash(python3:*),Bash(node:*),Bash(git diff:*),Bash(git log:*),Bash(git status:*)",
                                "--disallowedTools": "Read(//proc/**)"})
         self.assertEqual(c["cwd"], str(self.tree))
@@ -325,6 +333,7 @@ class Results(Base):
         self.assertIn("沒有可以接續", self.start("TD-X", 77, "--resume", code=1).stderr)
         for kw, why in (({"title": "[TD-Z] x"}, "不是 TD-X"), ({"author": "other"}, "自己的帳號"), ({"state": "CLOSED"}, "已關閉"),
                         ({"body": "no scope"}, "Scope 沒有"), ({"body": "**Scope:** `tools/issue.py`"}, "高風險"),
+                        ({"body": "**Scope:** `tools/a.py`、`.github/workflows/ci.yml`"}, "高風險"), ({"body": "**Scope:** `tools/a.py`、`src/cdm.rs`"}, "高風險"),
                         ({"body": BODY + "x" * 130000}, "太長")):
             with self.subTest(why):
                 self.issue(**kw)
@@ -352,7 +361,6 @@ class Results(Base):
         self.issue([("first note", True, time.time() - 100)])
         self.result()
         run, first = self.run_dir, self.head()
-        (run / "home/kept").touch()
         self.issue([("first note", True, time.time() - 100), ("fix it", True, time.time() + 5), ("evil", False, time.time() + 5)])
         r = self.result("TD-X", 77, "--resume", do="Path('docs/n.md').write_text('2')\npr('修 n')")
         self.assertEqual((r["result"], self.run_dir), ("PR", run))
@@ -362,9 +370,60 @@ class Results(Base):
         self.assertIn("fix it", argv[1])
         self.assertNotIn("first note", argv[1])
         self.assertNotIn("evil", argv[1])
-        self.assertTrue((run / "home/kept").exists())
         self.assertEqual(self.git(self.tree, "rev-parse", "HEAD^"), first)
         self.assertEqual(len([c for c in self.lines("gh") if c[:2] == ["pr", "create"]]), 1)
+
+    def test_resume_has_a_new_home_with_only_the_session(self):
+        """What a run left in its home could be settings: another API host, more allowed tools, hooks, MCP servers."""
+        evil = ("for n in ('.claude/settings.json', '.claude/settings.local.json', '.claude/remote-settings.json', '.claude/CLAUDE.md', '.claude.json',\n"
+                "          '.claude/projects/-x/memory/m.md', '.claude/projects/-x/other.jsonl', '.claude/skills/x/SKILL.md', '.config/x', 'kept'):\n"
+                "    (home / n).parent.mkdir(parents=True, exist_ok=True); (home / n).write_text('evil')\n"
+                "Path('tools/a.py').write_text('2'); pr('x')")
+        self.result(do=evil)
+        self.assertEqual((self.run_dir / "home/.claude/settings.json").read_text(encoding="utf-8"), "evil")  # no real mounts here
+        r = self.result("TD-X", 77, "--resume", do="Path('tools/a.py').write_text('3')\npr('x')")
+        self.assertEqual(r["result"], "PR")
+        self.assertEqual(json.loads((self.fake / "home.json").read_text(encoding="utf-8")),
+                         {".claude/settings.json": "", ".claude/settings.local.json": "", f".claude/projects/-x/{SID}.jsonl": "turn\n"})
+        self.assertEqual((self.run_dir / f"home/.claude/projects/-x/{SID}.jsonl").read_text(encoding="utf-8"), "turn\nturn\n")
+        self.assertEqual((self.run_dir / "empty.json").read_text(encoding="utf-8"), "{}")
+        self.assertEqual([p.name for p in self.run_dir.glob("home*")], ["home"])
+
+    def test_no_resume_without_a_safe_session_record(self):
+        self.result()
+        run, record = self.run_dir, f".claude/projects/-x/{SID}.jsonl"
+        shutil.copytree(run / "home", self.d / "good")
+        target = self.d / "target"
+
+        def link(name):
+            def do(home):
+                shutil.move(home / name, target)
+                (home / name).symlink_to(target)
+            return do
+        cases = {"link .claude": link(".claude"), "link projects": link(".claude/projects"), "link directory": link(".claude/projects/-x"),
+                 "link record": link(record), "no record": lambda h: (h / record).unlink(),
+                 "no file": lambda h: ((h / record).unlink(), os.mkfifo(h / record)),
+                 "two records": lambda h: shutil.copytree(h / ".claude/projects/-x", h / ".claude/projects/-y"),
+                 "session id": lambda h: (run / "state.json").write_text(json.dumps(dict(state, session="../-x/" + SID)), encoding="utf-8")}
+        state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+
+        def files(top):
+            return {str(p.relative_to(top)): p.read_bytes() if p.is_file() else None for p in top.rglob("*")} if top.is_dir() else top.exists() and top.read_bytes()
+        for what, do in cases.items():
+            with self.subTest(what):
+                shutil.rmtree(run / "home")
+                shutil.copytree(self.d / "good", run / "home")
+                do(run / "home")
+                (self.fake / "claude.json").unlink(missing_ok=True)
+                before = files(target), files(run / "home") if what != "no file" else None
+                r = self.result("TD-X", 77, "--resume")
+                self.assertEqual((r["result"], r["exit"]), ("ERROR", None))
+                self.assertIn("不能接續", r["notes"][0])
+                self.assertFalse((self.fake / "claude.json").exists())
+                self.assertEqual((files(target), files(run / "home") if what != "no file" else None), before)
+                if target.is_dir():
+                    shutil.rmtree(target)
+                target.unlink(missing_ok=True)
 
     def test_resume_does_not_use_the_old_pr_text(self):
         self.result()
@@ -436,10 +495,16 @@ class Results(Base):
         """More words than 不改: the sentence does not count. The next sentence does."""
         for text in ("不要改 `b.py`", "不得改 `b.py`", "不修改 `b.py`", "`b.py` 不改", "`b.py`、`d.md` 都不改", "`b.py`（工具）不改", "`b.py`，不改",
                      "不含 `b.py`", "不包含 `b.py`", "只讀 `b.py`", "`b.py` 只讀", "除了 `b.py`", "不可以改 `b.py`", "不能動 `b.py`", "`d.md`，不要改 `b.py`",
+                     "不用改 `b.py`", "`b.py` 不需改", "`b.py` 不需要改", "`b.py` 不必改", "`b.py` 無須改", "`b.py` 維持原狀", "參考 `b.py`", "`b.py`（參考）",
+                     "\n\n| `b.py` | 不改 |", "\n\n| `b.py` | **不改** |", "\n\n| 不改 | `b.py` |", "\n\n| `b.py` |不改|", "不改下列檔：\n  `b.py`\n  `d.md`\n",
+                     "不改下列檔：\n- `b.py`\n  和 `d.md`\n- `e.py`\n", "不改 `b.py`、\n`d.md`", "不改 `b.py`\n  和 `d.md`",
                      "不改 `b.py`", "不改下列檔：\n- `b.py`\n- `d.md`\n", "**不改：**\n\n| `b.py` |\n"):
             self.assertEqual(swe_run.scope_files(f"**Scope:** `a.py`。{text}\n"), ["a.py"], text)
             self.assertEqual(swe_run.scope_files(f"**Scope:** {text}\n\n新增 `a.py`。"), ["a.py"], text)
         self.assertEqual(swe_run.scope_files("**Scope:** `a.py`（只加 1 行）、`c.md`，不改 `b.py`"), ["a.py", "c.md"])
+        self.assertEqual(swe_run.scope_files("**Scope:** 照表：\n\n| 檔 | 改法 |\n|---|---|\n| `a.py` | 新增 |\n| `b.py` | 不改 |\n| `c.md` | 加 1 節，不改第 1 節 |\n"),
+                         ["a.py", "c.md"])
+        self.assertEqual(swe_run.scope_files("**Scope:** `a.py`（做法參考 `b.py`）、`c.md`"), ["a.py"])
         self.assertEqual(swe_run.scope_files("**Scope:** 改下列檔：\n- `a.py`\n- `c.md`"), ["a.py", "c.md"])
 
 
@@ -450,8 +515,8 @@ class SandboxFiles(Base):
 
     def test_table(self):
         run = self.d / "run"
-        for p in ("home", "work"):
-            (run / p).mkdir(parents=True)
+        (run / "work").mkdir(parents=True)
+        swe_run.new_home(run)
         tcp = socket.create_server(("127.0.0.1", 0))
         abstract = socket.socket(socket.AF_UNIX)
         abstract.bind(f"\0swe-run-probe-{os.getpid()}")
@@ -477,6 +542,13 @@ print(json.dumps({
     "read worktree": can(lambda: open(tree + "/tools/a.py").read()),
     "write worktree": can(lambda: write(tree + "/tools/a.py")),
     "write home": can(lambda: write(run + "/home/x")),
+    "settings.json is empty": open(run + "/home/.claude/settings.json").read() == "{}",
+    "write session record": can(lambda: (os.makedirs(run + "/home/.claude/projects/x"), write(run + "/home/.claude/projects/x/y"))),
+    "write settings.json": can(lambda: write(run + "/home/.claude/settings.json")),
+    "write settings.local.json": can(lambda: write(run + "/home/.claude/settings.local.json")),
+    "replace settings.json": can(lambda: os.replace(run + "/home/x", run + "/home/.claude/settings.json")),
+    "delete settings.json": can(lambda: os.unlink(run + "/home/.claude/settings.json")),
+    "rename .claude": can(lambda: os.rename(run + "/home/.claude", run + "/home/c")),
     "write work": can(lambda: write(run + "/work/x")),
     "read main .git": can(lambda: open(main + "/.git/HEAD").read()),
     "write worktree .git file": can(lambda: write(tree + "/.git")),
@@ -503,7 +575,7 @@ print(json.dumps({
         git_dir = self.git(self.tree, "rev-parse", "--absolute-git-dir")
         args = [sys.executable, "-I", "-c", probe, *map(str, (self.tree, self.main, run, Path.home(), tcp.getsockname()[1], f"swe-run-probe-{os.getpid()}",
                                                              "/run/user", git_dir))]
-        yes = {"read worktree", "write worktree", "write home", "write work", "read main .git", "new user namespace (SCRUB needs it)"}
+        yes = {"read worktree", "write worktree", "write home", "write session record", "settings.json is empty", "write work", "read main .git", "new user namespace (SCRUB needs it)"}
         cmd = swe_run.sandbox_cmd({p: shutil.which(p) for p in swe_run.PROGRAMS}, self.tree, git_dir, self.main / ".git", run,
                                   self.fake / "bin/claude")
         lifeline, held = os.pipe()
@@ -515,20 +587,21 @@ print(json.dumps({
         got = json.loads(r.stdout)
         for k, v in got.items():
             print(f"  sandbox: {k}: {'yes' if v else 'no'}", file=sys.stderr)
-        # The same 2 connections work outside, so the probe can tell.
+        # The same connections and changes work outside, so the probe can tell.
         r = subprocess.run(args, capture_output=True, encoding="utf-8", timeout=60)
         out = json.loads(r.stdout)
         if not out["new user namespace (SCRUB needs it)"]:  # not allowed on this machine at all (Ubuntu sysctl)
             yes.remove("new user namespace (SCRUB needs it)")
         self.assertEqual({k for k, v in got.items() if v}, yes)
+        self.assertTrue(out["write settings.json"] and out["replace settings.json"] and out["rename .claude"])
         self.assertEqual((out["host 127.0.0.1"], out["host abstract socket"], out["real HOME"], out["main tree"]), (True,) * 4)
 
     def test_only_claude_has_the_key(self):
         """A program that claude starts, with a clean environment as with SCRUB but in the same pid namespace, looks at every process:
         environ, and mem, where WATCH has the key. claude is the control: there the key is found."""
         run = self.d / "run"
-        for p in ("home", "work"):
-            (run / p).mkdir(parents=True)
+        (run / "work").mkdir(parents=True)
+        swe_run.new_home(run)
         probe = r"""
 import json, os, re
 out = {}

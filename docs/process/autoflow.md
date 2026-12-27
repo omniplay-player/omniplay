@@ -151,8 +151,8 @@ issue 的條件：
 
 - 自己的帳號開的，狀態是 open。
 - Scope 把每個檔的完整路徑寫在反引號裡，例如 `docs/usage.md`。只算 `.py` 與 `.md`。
-- 不能改的檔另外寫 1 句，用「不改」開頭。同 1 句有「不要」「不得」「不修改」「不含」「只讀」「除了」，或檔名後面接「不改」時，整句的檔都不算。
-- Scope 沒有高風險的檔。有的時候 `start` 會停止，改用 swe tab。
+- 不能改的檔另外寫 1 句，用「不改」開頭。同 1 句有「不要」「不得」「不修改」「不含」「只讀」「除了」，或檔名後面接「不改」「參考」「維持原狀」時，整句的檔都不算。表格的 1 列算 1 句。
+- Scope 沒有高風險的檔，包含 `.py` 與 `.md` 以外的檔，例如 `.github/workflows/build.yml`。有的時候 `start` 會停止，改用 swe tab。
 
 執行：
 
@@ -161,7 +161,7 @@ issue 的條件：
 - 提示有 issue 內文與自己帳號的留言。別人的留言不放。
 - `claude` 結束後，工具在沙箱外檢查改動、commit，再用 `tools/issue.py pr` 開 PR。
 - API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `swe`。
-- 輸出在 `~/.cache/omniplay/swe-runs/`。不 commit，不貼 GitHub。`--resume` 要用這個目錄，任務合併前不刪。
+- 輸出在 `~/.cache/omniplay/swe-runs/`。不 commit，不貼 GitHub。`--resume` 要用這個目錄的 session 紀錄，任務合併前不刪。
 
 | `start` 的結束碼 | 意思 | coordinator 的處理 |
 |---|---|---|

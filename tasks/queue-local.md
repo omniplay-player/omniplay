@@ -1174,3 +1174,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（sa 98f7b43a）：REQ-ATV-030 加第 3 個已知差異（媒體結尾前 5 s 的 `vodEvent.playHeadInMilliseconds`），#1179 的 lead 第 2 點完成。
 2026-12-27 pm（triage 234f21d9，lead `lead-atv-resume-cursor.md`）：新增第 331 列 DEF-ATV-RESUME-LEAD #1181（cargo，等第 258 列 #1179 合併）。
 2026-12-27 pm（lead Reply `platform-1180-obs.md`）：PR #1180 PASS。重開時多送 1 次回報交 sa 加已知差異；`play-metadata/vod` 不回應的測試併進第 331 列 #1181。
+2026-12-27 pm（sa ffc1f0e1）：REQ-ATV-030 加第 4 個已知差異（license 過期重開多送 1 次回報），驗收 (1) 補 1 句。

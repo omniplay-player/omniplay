@@ -230,6 +230,14 @@ pub fn pick_episode(eps: &[Episode], current: Option<&str>) -> Option<EpPick> {
     })
 }
 
+/// The index of the season that comes after the shown one. None: the last season, or season 0
+/// (特別篇, REQ-ATV-041) on either side: only a pick in the season list opens that one.
+pub fn next_season(d: &DetailsState) -> Option<usize> {
+    let next = d.season + 1;
+    let special = |i: usize| d.seasons.get(i).is_some_and(|s| s.number == 0);
+    (next < d.seasons.len() && !special(d.season) && !special(next)).then_some(next)
+}
+
 /// The play button's episode of `found` (`pick_episode` on the shown season). `auto`: it comes
 /// from the details' current episode (`Pick::auto`). None: no episodes.
 fn pick_of(d: &DetailsState, found: Option<EpPick>, auto: bool) -> Option<Pick> {
@@ -239,8 +247,8 @@ fn pick_of(d: &DetailsState, found: Option<EpPick>, auto: bool) -> Option<Pick> 
     };
     Some(match found? {
         EpPick::At { index, resume } => at(index, resume),
-        EpPick::NextSeason => match d.seasons.get(d.season + 1) {
-            Some(s) => Pick { season: d.season + 1, index: 0, season_no: s.number, number: 1, resume: false, auto },
+        EpPick::NextSeason => match next_season(d) {
+            Some(s) => Pick { season: s, index: 0, season_no: d.seasons[s].number, number: 1, resume: false, auto },
             // The last episode of the show is watched: it again, from 0 (an unreleased one is
             // not played, REQ-UX-071).
             None => at(d.episodes.iter().rposition(|e| !e.unreleased).unwrap_or(d.episodes.len() - 1), false),
@@ -966,7 +974,7 @@ impl Model {
                 .and_then(|n| d.seasons.iter().position(|s| s.number == n))
                 .filter(|&si| si != d.season && !here)
                 .map(|si| (si, "current episode"))
-                .or_else(|| (found == Some(EpPick::NextSeason) && d.season + 1 < d.seasons.len()).then_some((d.season + 1, "next season")));
+                .or_else(|| next_season(d).filter(|_| found == Some(EpPick::NextSeason)).map(|si| (si, "next season")));
             // After the season of the current episode, its next season may still come.
             d.auto_season = to.is_some_and(|(_, why)| why == "current episode");
             if let Some((si, why)) = to {
@@ -3455,6 +3463,99 @@ mod tests {
         let want = "第 2 季第 1 集：第 1 集：細節 2-1".to_string();
         assert_eq!(m.details_episode().map(|e| e.0), Some(want));
         assert_eq!(m.details_progress(), None, "no bookmark yet");
+    }
+
+    /// The fake with season 0 (特別篇) after the 2 seasons of the show 89203, as the Apple TV
+    /// catalog lists it. The last episode of each season is watched, the others are not started.
+    struct Specials<'a>(NoCurrent<'a>);
+
+    impl Source for Specials<'_> {
+        fn home(&self, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::Home> {
+            self.0.home(rows, per_row)
+        }
+        fn row_op(&self, old: &crate::catalog::Row, from: u32, rows: usize, per_row: usize) -> crate::service::Res<crate::catalog::RowOutcome> {
+            self.0.row_op(old, from, rows, per_row)
+        }
+        fn details(&self, id: &str) -> crate::service::Res<Details> {
+            let mut d = self.0.details(id)?;
+            d.current_episode = self.0.current.clone();
+            Ok(d)
+        }
+        fn seasons(&self, show_id: &str) -> crate::service::Res<Vec<crate::catalog::Season>> {
+            let mut all = self.0.seasons(show_id)?;
+            all.push(crate::catalog::Season { id: "specials".into(), number: 0, short_name: String::new(), episode_count: 2 });
+            Ok(all)
+        }
+        fn episodes(&self, season_id: &str, from: u32) -> crate::service::Res<crate::catalog::Page<Episode>> {
+            let mut page = if season_id == "specials" {
+                let items = (1..=2).map(|n| Episode { season: 0, number: n, ..ep(&format!("special{n}"), None) }).collect();
+                crate::catalog::Page { items, next: None }
+            } else {
+                self.0.episodes(season_id, from)?
+            };
+            assert_eq!(page.next, None);
+            for e in &mut page.items {
+                e.bookmark_s = None;
+            }
+            let last = page.items.last_mut().unwrap();
+            last.bookmark_s = last.runtime_s;
+            Ok(page)
+        }
+        fn search(&self, term: &str, from: u32) -> crate::service::Res<crate::catalog::Page<TitleRef>> {
+            self.0.search(term, from)
+        }
+        fn continue_watching(&self) -> crate::service::Res<Option<crate::catalog::Row>> {
+            self.0.continue_watching()
+        }
+    }
+
+    /// DEF-SPECIALS-NEXT (REQ-ATV-041 (6)): seasons 1, 2, 0 with season 2 watched. The page, the
+    /// play button and the next episode of the player do not go to season 0; a pick in the
+    /// season list opens and plays it.
+    #[test]
+    fn specials_are_not_the_next_season() {
+        use crate::player_next::NextPick;
+        let f = fake();
+        // The service's current episode is the last one of season 2, or there is none (the page
+        // then comes to season 2 as the next season of season 1).
+        let last = f.seasons("89203").and_then(|s| f.episodes(&s[1].id, 0)).unwrap().items.pop().unwrap();
+        for current in [Some(crate::catalog::EpisodeRef { id: last.id.clone(), season: Some(2) }), None] {
+            let src = Specials(NoCurrent { f: &f, current });
+            let (mut m, t) = ready(&src, ServiceId::Disney);
+            m.open_details(ServiceId::Disney, test_title(&f, "89203"), t);
+            settle(&mut m, &src, t);
+            let d = m.details.as_ref().unwrap();
+            assert_eq!(d.seasons.iter().map(|s| s.number).collect::<Vec<_>>(), [1, 2, 0]);
+            // The page stays on season 2, the play button plays its last episode again.
+            let end = d.episodes.len() - 1;
+            assert_eq!((d.season, d.episodes[end].id.as_str()), (1, last.id.as_str()));
+            assert_eq!(d.pick.map(|p| (p.season, p.index, p.resume)), Some((1, end, false)));
+            // The player: no next season, so no countdown.
+            let req = |m: &Model, i: usize| {
+                let d = m.details.as_ref().unwrap();
+                crate::browse::PlayReq { id: TitleKey::new(d.key.service, &d.episodes[i].id), title: d.key.clone(), trailer: false }
+            };
+            let e = m.play_episodes(&req(&m, end), 0).unwrap();
+            assert_eq!((e.next_season.clone(), e.next()), (None, None));
+            m.play_next(NextPick::NextSeason, 0, t);
+            assert_eq!((m.details.as_ref().unwrap().season, m.play_first), (1, None));
+            // Season 0 picked by hand: it opens and plays; nothing comes after it.
+            m.select_season(2, t);
+            settle(&mut m, &src, t);
+            assert_eq!(m.details.as_ref().unwrap().season, 2);
+            m.request_play(Some(0), t);
+            assert_eq!(m.play.take().map(|r| r.id.id), Some("special1".to_string()));
+            assert_eq!(m.play_episodes(&req(&m, 0), 0).unwrap().next(), Some(NextPick::Episode(1)));
+            let e = m.play_episodes(&req(&m, 1), 0).unwrap();
+            assert_eq!((e.next_season.clone(), e.next()), (None, None));
+            // Also when the service lists season 0 first.
+            let d = m.details.as_mut().unwrap();
+            d.seasons.rotate_right(1);
+            d.season = 0;
+            assert_eq!(next_season(d), None);
+            d.season = 1;
+            assert_eq!(next_season(d), Some(2));
+        }
     }
 
     /// DEF-EPISODE-ROW-STALE N1: back from a play only the details are read again; their current

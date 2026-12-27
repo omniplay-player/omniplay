@@ -5953,6 +5953,18 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
     eprintln!("[browse] t={:.3} {}", t0.elapsed().as_secs_f64(), msg.as_ref());
 }
 
+/// Where the player starts for `start_s`, and that as text for the log line `play start position`.
+/// `in_content`: `start_s` is a position in the main content, `content_start_s` after the start of
+/// the media (None: not known). Else it is a position of the player already.
+fn player_start(start_s: u32, in_content: bool, content_start_s: Option<f64>) -> (f64, String) {
+    let at = f64::from(start_s);
+    match content_start_s {
+        _ if !in_content => (at, format!("start_s={start_s}")),
+        Some(lead) => (at + lead, format!("start_s={start_s} player_s={:.3}", at + lead)),
+        None => (at, format!("start_s={start_s} player_s={at:.3} content_start=unknown")),
+    }
+}
+
 /// The work of a playback start: open the title, then start the engine (its CDM thread asks
 /// for the license). Stops between the steps when cancelled.
 /// Then seeks to the start position (REQ-BRW-023). A new `PlayReport` for each start (no
@@ -5960,6 +5972,7 @@ fn log_at(t0: Instant, msg: impl AsRef<str>) {
 /// `episodes`: `ui::Config::episodes` of the playing screen (UX-NEXT).
 /// `carry`: the next episode of a show starts with the choice of the episode before
 /// (REQ-PLAY-063, `carry_audio`). `intro`, `recap`: `Started::intro`, `Started::recap` (UX-SKIP).
+/// `in_content`: as in `player_start`, for the start position of `title`.
 #[allow(clippy::too_many_arguments)]
 fn start_work(
     opener: Opener,
@@ -5970,6 +5983,7 @@ fn start_work(
     carry: Option<crate::player_next::Carry>,
     intro: Option<(u32, u32)>,
     recap: Option<(u32, u32)>,
+    in_content: bool,
     t0: Instant,
     log_id: String,
 ) -> impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static {
@@ -5990,6 +6004,7 @@ fn start_work(
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
         let recap = recap.or(opened.cfg.recap);
+        let content_start_s = opened.link.content_start_s;
         let report = PlayReport::new(opened.link, title);
         if cancelled.load(Ordering::SeqCst) {
             report.end();
@@ -6021,8 +6036,9 @@ fn start_work(
             st
         });
         if start_s > 0 && ads.as_ref().is_none_or(|a| a.cur.is_none()) {
-            view.seek(f64::from(start_s));
-            log_at(t0, format!("play start position id={id} start_s={start_s} (bookmark)"));
+            let (at, text) = player_start(start_s, in_content, content_start_s);
+            view.seek(at);
+            log_at(t0, format!("play start position id={id} {text} (bookmark)"));
         }
         // The actual start: the engine clamps the seek to the movie (review N6).
         report.clamp_start(view.duration());
@@ -6568,6 +6584,9 @@ struct Flow {
     /// The start of the last next-episode request (`App::next_start`): a retry after E123
     /// starts the same episode at the same position.
     next_start: Option<(TitleKey, u32)>,
+    /// The title whose `next_start` is a position of the player (`App::reopen_play`), not one in
+    /// the main content (`App::start_in_content`).
+    player_pos: Option<TitleKey>,
     /// `Options::license_login`.
     license_login: Option<LicenseLogin>,
     /// The play request started again after a license said "log in again" (`App::login_play`): no
@@ -7867,7 +7886,7 @@ impl App {
         // Lead decision 166: no credits position (the GraphQL episode list has none): read it
         // while the episode plays (`App::prefetch_credits`).
         self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.t0, req.log_id().to_string());
+        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.start_in_content(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -7878,12 +7897,22 @@ impl App {
         })
     }
 
+    /// The start position of `req` is one in the main content: Apple TV's "continue watching"
+    /// (DEF-ATV-RESUME-LEAD). Not after an expiry, where it is the player's own.
+    fn start_in_content(&self, req: &PlayReq) -> bool {
+        req.id.service == ServiceId::AppleTv && self.flow.player_pos.as_ref() != Some(&req.id)
+    }
+
     /// The start of `req` when it is the next episode (the transition is on, REQ-UX-035):
     /// `playreport::next_start` with the postplay data of the episode before, as far as it has
     /// come (no wait, REQ-UX-036). One log line. Another play: no next start.
     fn next_start(&mut self, req: &PlayReq, now: Instant) {
         // After a re-login: where the expired login stopped it (DEF-NF-MIDPLAY-RELOGIN).
         self.flow.next_start = self.model.play_at.take().filter(|(k, _)| *k == req.id);
+        // A re-login after a failed reopen: the position is still the player's.
+        if self.flow.next_start.is_none() {
+            self.flow.player_pos = None;
+        }
         self.flow.carry = None;
         let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
@@ -8107,6 +8136,7 @@ impl App {
         eprintln!("[play] reopen after expiry id={} start_s={start_s}", req.log_id());
         // `start_work` takes the position and the choice of this request.
         self.flow.next_start = Some((req.id.clone(), start_s));
+        self.flow.player_pos = Some(req.id.clone());
         self.flow.carry = Some((req.id.clone(), carry));
         let (t0, id) = (self.t0, req.log_id().to_string());
         let finish = move |(e, r, l, _ads): (Engine, PlayReport, LicenseLog, Option<AdState>)| {
@@ -15045,6 +15075,14 @@ mod tests {
         assert!(l.idle());
     }
 
+    /// DEF-ATV-RESUME-LEAD: a bookmark of Apple TV is a position in the main content.
+    #[test]
+    fn player_start_after_the_lead() {
+        assert_eq!(player_start(326, true, Some(8.008)), (334.008, "start_s=326 player_s=334.008".into()));
+        assert_eq!(player_start(326, true, None), (326.0, "start_s=326 player_s=326.000 content_start=unknown".into()));
+        assert_eq!(player_start(326, false, Some(8.008)), (326.0, "start_s=326".into()));
+    }
+
     /// Start position and catalog ids of a play request (B4-WIRE, REQ-BRW-023).
     #[test]
     fn play_title_start_position() {
@@ -18930,6 +18968,29 @@ mod tests {
         p.req = req.clone();
         p.ads = None;
         p.player.view.seek(42.7);
+    }
+
+    /// DEF-ATV-RESUME-LEAD: only a bookmark of Apple TV is in the main content. The position that a
+    /// reopen starts at is the player's, also after a re-login; the next play ends that.
+    #[test]
+    fn start_in_content_not_after_expiry() {
+        let (mut app, _, nf, _) = license_app(None, true, "boom");
+        let t = Instant::now();
+        let id = TitleKey::new(ServiceId::AppleTv, "umc.cmc.1abc");
+        let atv = PlayReq { id: id.clone(), title: id.clone(), trailer: false };
+        assert!(app.start_in_content(&atv) && !app.start_in_content(&nf));
+        license_plays(&mut app, &atv, Some(engine::EXPIRED_MESSAGE));
+        app.reopen_play(t);
+        // The fake media has no expiry position: 0.
+        assert_eq!(app.flow.next_start, Some((id.clone(), 0)));
+        assert!(!app.start_in_content(&atv), "the reopen");
+        poll_until_ended(&mut app);
+        assert!(!app.start_in_content(&atv), "a retry of it");
+        app.model.play_at = Some((id.clone(), 42));
+        app.next_start(&atv, t);
+        assert!(!app.start_in_content(&atv) && app.flow.next_start.is_some(), "the re-login");
+        app.next_start(&atv, t);
+        assert!(app.start_in_content(&atv) && app.flow.next_start.is_none(), "the next play");
     }
 
     /// Test 1, the order: the engine that played is finished (1 release), 1 update, 1 new start.

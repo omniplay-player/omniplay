@@ -468,10 +468,10 @@ fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_ope
 /// (REQ-ATV-029). The observer sends the viewing progress (REQ-ATV-030).
 fn appletv_opener(catalog: Arc<AppleCatalog>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
-        let appletv_play::Opened { source, observer } = catalog.open_title(&key.id)?;
+        let appletv_play::Opened { source, observer, content_start_s } = catalog.open_title(&key.id)?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = disney_open::config(&key.id, Vec::new(), audio, opacity);
-        Ok(Opened { source, cfg, link: playreport::Link::observer(observer), audio_source: None, quality: None, ads: None })
+        Ok(Opened { source, cfg, link: playreport::Link::observer(observer).with_content_start(content_start_s), audio_source: None, quality: None, ads: None })
     })
 }
 

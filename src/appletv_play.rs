@@ -420,6 +420,7 @@ impl Service {
         let text = String::from_utf8_lossy(&text);
         let master = hls::parse_master(&text, master_url.as_str())?;
         let (title, kept) = self.tracks(master, &text, without_tokens(headers.media()), cookies)?;
+        let content_start_s = title.timing.as_ref().map(Timing::content_start_s);
         let progress = Progress::new(Setup::new(&self.web, id, a.progress.clone(), params, headers, &l.c, title.timing));
         let mut license = AppleLicense::new(a, headers.license(), &title.keys, title.audio_key, kept);
         license.progress = Some(progress.clone());
@@ -431,7 +432,7 @@ impl Service {
             pssh: title.video_pssh,
             license: Box::new(license),
         };
-        Ok(Opened { source, observer: Arc::new(move |s| progress.observe(s)) })
+        Ok(Opened { source, observer: Arc::new(move |s| progress.observe(s)), content_start_s })
     }
 
     /// Choose the tracks of `master` and read their playlists (REQ-ATV-021, 022). `text`: the one of
@@ -466,6 +467,9 @@ pub struct Opened {
     pub source: Source,
     /// Gets the player's state (`playreport::Link::observer`), for the viewing progress.
     pub observer: Observer,
+    /// Where the main content starts in the player's time, in seconds (`Timing::content_start_s`).
+    /// None: not known.
+    pub content_start_s: Option<f64>,
 }
 
 /// The login of a playback. No `Debug`: it has the tokens and cookies.

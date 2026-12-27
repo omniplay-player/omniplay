@@ -1200,3 +1200,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（platform-merge）：v0.26.0 出版完成（tag 86a89fd9），交 qa 出版驗收。
 2026-12-27 pm（使用者需求，唯讀分頁轉達）：新增第 334 列 UX-MOCKUP-OVERLAY #1186（designer，只有文件），ready。使用者選定後 sa 寫 REQ，pm 開實作任務。
 2026-12-27 pm（coordinator）：第 334 列 UX-MOCKUP-OVERLAY #1186 派給 designer-577，in-progress。
+2026-12-27 pm（使用者補充需求，唯讀分頁轉達）：第 334 列 #1186 併入「滑過卡片時預覽並自動播放」（issue 內文 pm 補充 1，驗收第 7、8 項）。行為規則 5 點（停留時間、觀看紀錄（決定 252）、廣告（決定 71）、會員專屬、節流）等示意稿選定後由 sa 寫 REQ，廣告與觀看紀錄請 lead 確認。

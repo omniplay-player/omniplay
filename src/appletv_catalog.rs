@@ -1,6 +1,6 @@
 //! Apple TV catalog for the browse window: the home (APPLETV-CATALOG, REQ-ATV-040, 004, 011), the
-//! details, seasons and episodes, and what a title plays (APPLETV-DETAIL, REQ-ATV-041), and the
-//! search (APPLETV-SEARCH, REQ-ATV-042).
+//! details, seasons and episodes, and what a title plays (APPLETV-DETAIL, REQ-ATV-041), the
+//! search (APPLETV-SEARCH, REQ-ATV-042), and "continue watching" (APPLETV-CONTINUE, REQ-ATV-043).
 //!
 //! - Home: the page of the region (`/<region>`) for the common parameters, then
 //!   `uts/v3/canvases/channels/tvs.sbd.4000` with them. Each shelf is a row, in the order of the
@@ -28,6 +28,12 @@
 //!   all its shelves in 1 list. `uts/v3/search/hints` is not asked for: the browse window has no
 //!   list of suggestions.
 //!
+//! - Continue watching (APPLETV-CONTINUE, REQ-ATV-043): with a login, the `upNextLockup` shelf of the
+//!   home is read again from `uts/v3/shelves/uts.col.ChannelUpNext.tvs.sbd.4000` (`data.shelf`).
+//!   It stays in its place as an Apple TV row, not in the merged row. `playable.playEvent` of an
+//!   item has the position, the length and `isDone`; `playable` is also what the item plays.
+//!   That position counts the main content only; a play starts at it (REQ-ATV-030).
+//!
 //! No token, cookie or URL query goes to the log or an error.
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,6 +46,7 @@ use crate::appletv_auth::{self, account_region, AuthError, Client};
 use crate::appletv_login;
 use crate::appletv_play::{self, choose, playables, Playable};
 use crate::appletv_web::{agent, cookie_header, page_params, send, service_host, title_path, without_tokens, Answer, HeaderList, SetCookies, MAX_REDIRECTS, WEB};
+use crate::browse::CONTINUE;
 use crate::catalog::{CatalogError, Details, DetailsExtra, Episode, Home, Image, Kind, Page, Row, RowId, RowOutcome, Season, TitleRef};
 use crate::disney_auth::Secret;
 use crate::seek_index::redact_queries;
@@ -49,13 +56,20 @@ use crate::svcconfig::ServicesConfig;
 const HOME: &str = "/api/uts/v3/canvases/channels/tvs.sbd.4000";
 const TITLES: &str = "/api/uts/v3";
 const SEARCH: &str = "/api/uts/v3/search";
+const UP_NEXT: &str = "/api/uts/v3/shelves/uts.col.ChannelUpNext.tvs.sbd.4000";
+/// `displayType` of the "continue watching" shelf.
+const UP_NEXT_TYPE: &str = "upNextLockup";
+/// The parameters that the web client adds to `UP_NEXT` (APPLETV-OBS4 section 4).
+const UP_NEXT_PARAMS: [&str; 3] = ["ctx_brand", "ctx_cvs", "ctx_shelf"];
+/// A play from the last seconds starts at 0 (REQ-ATV-043, as REQ-YT-160 (d)).
+const END_S: u32 = 5;
 /// `topResultsOnly` of a search: the web client always sends this value (APPLETV-OBS9).
 const TOP_RESULTS_ONLY: &str = "true";
 /// Episodes asked for in 1 page (`nextToken=<start>:<count>`), as the web client does.
 const PAGE_EPISODES: u32 = 10;
 /// Most pages read after the first answer of a show: 300 episodes.
 const MAX_PAGES: u32 = 30;
-/// `Row::context` of every row: no special row of the browse window.
+/// `Row::context` of a row that is no special row of the browse window.
 const CONTEXT: &str = "shelf";
 /// Width asked for a picture (`{w}` of its address), as the pictures of the other services.
 const IMAGE_W: u32 = 665;
@@ -422,10 +436,37 @@ impl AppleCatalog {
         })
     }
 
-    /// The title `id` as the home or a search has it.
+    /// Puts the items of `UP_NEXT` in the "continue watching" shelf of the `home` answer. No such
+    /// shelf: no request. A failed request: the items of the home stay; an expired login is an error.
+    fn read_up_next(&self, s: &Session, home: &mut Value) -> Res<()> {
+        let list = home.pointer_mut("/data/canvas/shelves").and_then(Value::as_array_mut);
+        let Some(shelf) = list.and_then(|l| l.iter_mut().find(|s| is_up_next(s))) else { return Ok(()) };
+        // Only values that the service gave with the shelf: where the web client has them from was
+        // not observed.
+        let url = text(shelf, "url").and_then(|u| self.web.join(&u).ok());
+        let more: Vec<(String, String)> = url.iter().flat_map(|u| u.query_pairs().into_owned()).filter(|(n, _)| UP_NEXT_PARAMS.contains(&n.as_str())).collect();
+        let pairs: Vec<(&str, &str)> = more.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        let items = self.api(s, UP_NEXT, &pairs, "up next").and_then(|mut v| match v.pointer_mut("/data/shelf/items").map(Value::take) {
+            Some(Value::Array(items)) => Ok(items),
+            _ => Err(CatalogError::Parse("up next: data.shelf.items".into())),
+        });
+        match items {
+            Ok(items) => {
+                eprintln!("[appletv] up next items={} ctx={}", items.len(), pairs.len());
+                shelf["items"] = Value::Array(items);
+            }
+            Err(e @ CatalogError::NotLoggedIn(_)) => return Err(e),
+            Err(e) => eprintln!("[appletv] {e}"),
+        }
+        Ok(())
+    }
+
+    /// The title `id` as the home or a search has it. The "continue watching" row comes first: it
+    /// has the position.
     fn title(&self, id: &str) -> Option<TitleRef> {
         let st = self.current();
-        st.rows.iter().flat_map(|r| &r.items).find(|t| t.id == id).or_else(|| st.found.get(id)).cloned()
+        let (first, others): (Vec<&Row>, Vec<&Row>) = st.rows.iter().partition(|r| r.context == CONTINUE);
+        first.into_iter().chain(others).flat_map(|r| &r.items).find(|t| t.id == id).or_else(|| st.found.get(id)).cloned()
     }
 }
 
@@ -479,16 +520,54 @@ fn results(answer: &Value) -> Res<Vec<TitleRef>> {
     Ok(items.filter_map(title).filter(|t| t.kind != Kind::Unknown && seen.insert(t.id.clone())).collect())
 }
 
+/// The "continue watching" shelf.
+fn is_up_next(shelf: &Value) -> bool {
+    shelf.get("displayType").and_then(Value::as_str) == Some(UP_NEXT_TYPE)
+}
+
+/// A card of the "continue watching" shelf: `title` with its length, and its position when it is
+/// not watched to the end.
+fn up_next_title(v: &Value) -> Option<TitleRef> {
+    let mut t = title(v)?;
+    if let Some(e) = v.pointer("/playable/playEvent") {
+        t.runtime_s = number(e, "contentMediaLengthInSeconds");
+        t.bookmark_s = number(e, "contentPlayCursorInSeconds").filter(|_| e["isDone"] != Value::Bool(true));
+    }
+    Some(t)
+}
+
+/// The `playable` of each movie and episode of the "continue watching" shelf, by title id. A show
+/// plays from its episodes. Never an entry that names another title.
+fn up_next_playables(home: &Value) -> HashMap<String, Value> {
+    let shelves = home.pointer("/data/canvas/shelves").and_then(Value::as_array).into_iter().flatten();
+    let items = shelves.filter(|s| is_up_next(s)).filter_map(|s| s["items"].as_array()).flatten();
+    let one = |v: &Value| {
+        let t = title(v).filter(|t| matches!(t.kind, Kind::Movie | Kind::Episode))?;
+        let show = text(v, "showId").filter(|_| t.kind == Kind::Episode);
+        let own = |p: &&Value| !of_another(p, show.as_deref().unwrap_or(&t.id), &t.id);
+        let p = v.get("playable").filter(|p| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).filter(own)?;
+        Some((t.id, p.clone()))
+    };
+    items.filter_map(one).collect()
+}
+
+/// Where a play starts (REQ-ATV-043): at the position, but at 0 in the last `END_S` seconds.
+pub fn start_s(bookmark_s: Option<u32>, runtime_s: Option<u32>) -> u32 {
+    let at = bookmark_s.unwrap_or(0);
+    if runtime_s.is_some_and(|r| at.saturating_add(END_S) >= r) { 0 } else { at }
+}
+
 /// The rows of a home answer, in its order. The name of a row is `header.title`, else the `title`
 /// of the shelf, else empty. A shelf without a card to show is left out; `rank` is the place in
 /// the answer.
 fn rows(answer: &Value, generation: u64) -> Res<Vec<Row>> {
     let shelves = shelves(answer, "home")?;
     let row = |(rank, s): (usize, &Value)| {
-        let items: Vec<TitleRef> = s.get("items")?.as_array()?.iter().filter_map(title).collect();
+        let (context, card): (_, fn(&Value) -> Option<TitleRef>) = if is_up_next(s) { (CONTINUE, up_next_title) } else { (CONTEXT, title) };
+        let items: Vec<TitleRef> = s.get("items")?.as_array()?.iter().filter_map(card).collect();
         let list_id = text(s, "id").unwrap_or_else(|| format!("shelf-{rank}"));
         let name = s.get("header").and_then(|h| text(h, "title")).or_else(|| text(s, "title")).unwrap_or_default();
-        (!items.is_empty()).then(|| Row { rank, id: RowId { generation, list_id }, context: CONTEXT.into(), name, length: items.len(), items })
+        (!items.is_empty()).then(|| Row { rank, id: RowId { generation, list_id }, context: context.into(), name, length: items.len(), items })
     };
     Ok(shelves.iter().enumerate().filter_map(row).collect())
 }
@@ -528,7 +607,7 @@ fn poster(images: &Value) -> Option<Image> {
 
 /// The details of title `id` from `content` of its answer; `card`: the title as the home or a search has it.
 fn title_details(id: &str, kind: Kind, content: &Value, card: Option<TitleRef>) -> Res<Details> {
-    let (name, picture) = card.map_or((None, None), |t| (Some(t.title), t.poster));
+    let (name, picture, bookmark_s, runtime_s) = card.map_or((None, None, None, None), |t| (Some(t.title), t.poster, t.bookmark_s, t.runtime_s));
     let names = |n: &str| -> Vec<String> { content.get(n).and_then(Value::as_array).map_or(Vec::new(), |a| a.iter().filter_map(|g| text(g, "name")).collect()) };
     Ok(Details {
         id: id.to_string(),
@@ -537,10 +616,11 @@ fn title_details(id: &str, kind: Kind, content: &Value, card: Option<TitleRef>) 
         synopsis: text(content, "description").unwrap_or_default(),
         year: content.get("releaseDate").and_then(year),
         maturity: content.get("rating").and_then(|r| text(r, "displayName")),
-        runtime_s: number(content, "duration").filter(|_| kind == Kind::Movie),
+        // The length that the position is of comes first.
+        runtime_s: runtime_s.or(number(content, "duration").filter(|_| kind == Kind::Movie)),
         season_count: None,
         episode_count: None,
-        bookmark_s: None,
+        bookmark_s,
         credits_offset_s: None,
         intro_s: None,
         recap_s: None,
@@ -679,7 +759,13 @@ impl Source for AppleCatalog {
         let mut again = true;
         loop {
             let account = appletv_login::load(&self.dir).is_some();
-            let answer = self.open_session().and_then(|s| self.api(&s, HOME, &[], "home").map(|v| (s, v)));
+            let answer = self.open_session().and_then(|s| {
+                let mut v = self.api(&s, HOME, &[], "home")?;
+                if account {
+                    self.read_up_next(&s, &mut v)?;
+                }
+                Ok((s, v))
+            });
             // A login or a logout during the requests: the answer is not of this user.
             let changed = appletv_login::load(&self.dir).is_some() != account;
             if changed && std::mem::replace(&mut again, false) {
@@ -695,6 +781,7 @@ impl Source for AppleCatalog {
             st.account = account;
             st.session = Some(Arc::new(session));
             st.rows = rows(&answer, st.generation)?;
+            st.playables.extend(up_next_playables(&answer));
             let kinds: Vec<_> = st.rows.iter().flat_map(|r| &r.items).map(|t| (t.id.clone(), t.kind)).collect();
             st.kinds.extend(kinds);
             eprintln!("[appletv] home login={} rows={}", u8::from(account), st.rows.len());
@@ -773,8 +860,9 @@ impl Source for AppleCatalog {
         Ok(Page { items, next: None })
     }
 
+    /// The row of the last home: no request.
     fn continue_watching(&self) -> Res<Option<Row>> {
-        Ok(None)
+        Ok(self.current().rows.iter().find(|r| r.context == CONTINUE).cloned())
     }
 }
 

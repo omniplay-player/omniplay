@@ -62,7 +62,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut h = [0u8; 8];
         r.read_exact(&mut h)?;
         drop(r);
-        let tfdt = mp4::moof_tfdt(&moof)?;
+        let tfdt = mp4::moof_tfdt(&moof, None)?;
         let unit = moof.len() as u64 + u32::from_be_bytes(h[..4].try_into().unwrap()) as u64;
         let ok = tfdt as i64 == f.start && &h[4..8] == b"mdat" && unit == f.size as u64;
         if ok { good += 1; } else { fails += 1; }

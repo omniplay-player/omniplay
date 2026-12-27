@@ -191,9 +191,92 @@ fn varint(d: &mut &[u8]) -> Option<u64> {
     None
 }
 
+/// Handler type (`hdlr`) of a video and of an audio track.
+pub const VIDEO: &[u8; 4] = b"vide";
+pub const AUDIO: &[u8; 4] = b"soun";
+
+/// One `trak` of a moov.
+struct Trak {
+    /// Box start, and the range of its content.
+    start: usize,
+    body: (usize, usize),
+    /// `track_ID` of the `tkhd`.
+    id: Option<u32>,
+    /// Handler type of the `hdlr`.
+    handler: Option<[u8; 4]>,
+}
+
+/// The tracks of `moov` (starts at the box header), in box order. A `tkhd` or `hdlr` that is
+/// missing or too short leaves its field None.
+fn traks(moov: &[u8]) -> Result<Vec<Trak>> {
+    let list = children(moov, 8, moov.len())?.into_iter().filter(|c| &c.0 == b"trak");
+    Ok(list
+        .map(|(_, start, hl, e)| {
+            let body = (start + hl, e);
+            // tkhd: fullbox(4), creation and modification time (4 each, version 1: 8), track_ID(4)
+            let id = descend(moov, body, &[b"tkhd"]).and_then(|(a, b)| {
+                let o = if u8_in(moov, a, b).ok()? == 1 { 20 } else { 12 };
+                u32_in(moov, a + o, b).ok()
+            });
+            // hdlr: fullbox(4) pre_defined(4) handler_type(4)
+            let handler = descend(moov, body, &[b"mdia", b"hdlr"]).and_then(|(a, b)| field(moov, a + 8, 4, b).ok()?.try_into().ok());
+            Trak { start, body, id, handler }
+        })
+        .collect())
+}
+
+/// The one track of `moov` with the handler type `kind` (`VIDEO` or `AUDIO`), and its
+/// `track_ID` when `moov` has other tracks too. None or several of them: an error.
+///
+/// A moov with one track gives the id None: there is nothing to tell apart, so every `traf`
+/// and the first `trex` are its own. Its `hdlr` may be missing.
+fn select(moov: &[u8], kind: &[u8; 4]) -> Result<(Trak, Option<u32>)> {
+    let mut all = traks(moov)?;
+    let total = all.len();
+    all.retain(|t| t.handler.map_or(total == 1, |h| &h == kind));
+    if all.len() != 1 {
+        bail!("moov with {total} tracks has {} of type {}, not 1", all.len(), kind.escape_ascii());
+    }
+    let trak = all.remove(0);
+    let id = if total == 1 { None } else { Some(trak.id.ok_or_else(|| anyhow!("trak without a tkhd track_ID"))?) };
+    Ok((trak, id))
+}
+
+/// The `track_id` of the track of type `kind`, as in `VideoInfo` and `AudioInfo`.
+pub fn track_id(moov: &[u8], kind: &[u8; 4]) -> Result<Option<u32>> {
+    Ok(select(moov, kind)?.1)
+}
+
+/// Log line of an init segment: the number of tracks, the id of the one of type `kind`, and
+/// the sample entry types of the others.
+pub fn init_line(moov: &[u8], kind: &[u8; 4]) -> Result<String> {
+    let all = traks(moov)?;
+    let play = select(moov, kind)?.0;
+    let others: Vec<String> = all
+        .iter()
+        .filter(|t| t.start != play.start)
+        .filter_map(|t| descend(moov, t.body, &[b"mdia", b"minf", b"stbl", b"stsd"]))
+        .flat_map(|(a, b)| children_prefix(moov, a + 8, b).0)
+        .take(MAX_LOG_ENTRIES)
+        .map(|c| c.0.escape_ascii().to_string())
+        .collect();
+    Ok(format!(
+        "[mp4] init traks={} play_track={} others={}",
+        all.len(),
+        play.id.map_or("-".into(), |i| i.to_string()),
+        if others.is_empty() { "-".into() } else { others.join(",") }
+    ))
+}
+
 /// Rewrite the init segment (moov) in place; return the track's crypto info and what the
 /// `pssh` boxes held before they became `free`.
 pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<(Option<TrackCrypto>, PsshInfo)> {
+    rewrite_moov_trak(buf, start, end, None)
+}
+
+/// `rewrite_moov` for the `trak` box that starts at `only`: the others are not read and stay
+/// as they are. None: all of them.
+fn rewrite_moov_trak(buf: &mut [u8], start: usize, end: usize, only: Option<usize>) -> Result<(Option<TrackCrypto>, PsshInfo)> {
     let mut crypto = None;
     let mut pssh = PsshInfo::default();
     let moov = children(buf, start + 8, end)?;
@@ -202,7 +285,7 @@ pub fn rewrite_moov(buf: &mut [u8], start: usize, end: usize) -> Result<(Option<
             pssh.add(&buf[s + hl..*e]);
             buf[s + 4..s + 8].copy_from_slice(b"free");
         }
-        if t != b"trak" {
+        if t != b"trak" || only.is_some_and(|o| o != *s) {
             continue;
         }
         let path = [b"mdia", b"minf", b"stbl", b"stsd"];
@@ -418,15 +501,16 @@ pub struct FragSample {
 
 /// Parse the samples of a moof+mdat unit (`buf` starts at moof).
 pub fn fragment_samples(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>) -> Result<Vec<FragSample>> {
-    fragment_samples_with(buf, moof_end, crypto, 0)
+    fragment_samples_with(buf, moof_end, crypto, 0, None)
 }
 
-/// `default_sample_duration` of the first `moov/mvex/trex` box (`moov` starts at the box
-/// header). DASH files hold one track, so the first trex is the track's. None without trex.
-pub fn trex_default_duration(moov: &[u8]) -> Option<u32> {
+/// `default_sample_duration` of the `moov/mvex/trex` box of `track` (`moov` starts at the box
+/// header); `track` None (a moov with one track): of the first trex. None without that trex.
+pub fn trex_default_duration(moov: &[u8], track: Option<u32>) -> Option<u32> {
     let top = children(moov, 8, moov.len()).ok()?;
     let &(_, xs, xhl, xe) = find(&top, b"mvex")?;
-    let &(_, ts, _, te) = find(&children(moov, xs + xhl, xe).ok()?, b"trex")?;
+    let trexs = children(moov, xs + xhl, xe).ok()?;
+    let &(_, ts, _, te) = trexs.iter().find(|c| &c.0 == b"trex" && track.is_none_or(|id| u32_in(moov, c.1 + 12, c.3).is_ok_and(|t| t == id)))?;
     // fullbox(4) track_ID(4) default_sample_description_index(4) default_sample_duration(4)
     u32_in(moov, ts + 20, te).ok()
 }
@@ -458,15 +542,19 @@ impl EditList {
     }
 }
 
-/// Edit list of the first track in `moov` (starts at the box header). DASH files hold one
-/// track. Version 0 and 1. `Ok(None)` without edts/elst; a box or entry past its end, a
+/// Edit list of `track` in `moov` (starts at the box header); None (a moov with one track): of
+/// the first one. Version 0 and 1. `Ok(None)` without edts/elst; a box or entry past its end, a
 /// zero timescale or an overflow is an error, never a panic (network input, G5-FIX).
-pub fn edit_list(moov: &[u8]) -> Result<Option<EditList>> {
+pub fn edit_list(moov: &[u8], track: Option<u32>) -> Result<Option<EditList>> {
     let top = children(moov, 8, moov.len())?;
     let Some(&(_, hs, _, he)) = find(&top, b"mvhd") else { bail!("no mvhd") };
     let movie_timescale = if u8_in(moov, hs + 8, he).context("mvhd")? == 1 { u32_in(moov, hs + 28, he) } else { u32_in(moov, hs + 20, he) }.context("mvhd")?;
-    let Some(&(_, ts, thl, te)) = find(&top, b"trak") else { return Ok(None) };
-    let trak = children(moov, ts + thl, te)?;
+    let body = match track {
+        None => find(&top, b"trak").map(|&(_, s, hl, e)| (s + hl, e)),
+        Some(_) => Some(traks(moov)?.iter().find(|t| t.id == track).ok_or_else(|| anyhow!("no trak with the track_ID"))?.body),
+    };
+    let Some((ts, te)) = body else { return Ok(None) };
+    let trak = children(moov, ts, te)?;
     let Some(&(_, es, ehl, ee)) = find(&trak, b"edts") else { return Ok(None) };
     let Some(&(_, ls, _, le)) = find(&children(moov, es + ehl, ee)?, b"elst") else { return Ok(None) };
     let Some(&(_, ms, mhl, me)) = find(&trak, b"mdia") else { bail!("trak without mdia") };
@@ -506,14 +594,20 @@ pub fn edit_list(moov: &[u8]) -> Result<Option<EditList>> {
 }
 
 /// `fragment_samples` with the trex `default_sample_duration`, used when neither the trun
-/// nor the tfhd gives a duration (ISO/IEC 14496-12).
-pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>, trex_dur: u32) -> Result<Vec<FragSample>> {
+/// nor the tfhd gives a duration (ISO/IEC 14496-12), and only the track fragments of `track`
+/// (`VideoInfo::track_id`; None: all of them, for a moov with one track).
+pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackCrypto>, trex_dur: u32, track: Option<u32>) -> Result<Vec<FragSample>> {
     let mut out = Vec::new();
     for &(t, ts, _, te) in &children(buf, 8, moof_end)? {
         if &t != b"traf" { continue; }
         let traf = children(buf, ts + 8, te)?;
         let Some(&(_, hs, _, he)) = find(&traf, b"tfhd") else { bail!("no tfhd") };
         let hflags = u32_in(buf, hs + 8, he).context("tfhd")? & 0xFFFFFF;
+        if let Some(id) = track
+            && u32_in(buf, hs + 12, he).context("tfhd")? != id
+        {
+            continue;
+        }
         let mut o = hs + 16;
         let base = if hflags & 1 != 0 { let b = u64_in(buf, o, he).context("tfhd")?; o += 8; b } else { 0 };
         if base != 0 { bail!("absolute base-data-offset not supported"); }
@@ -599,6 +693,22 @@ pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackC
     Ok(out)
 }
 
+/// Track id and number of samples of each `traf` that `fragment_samples_with` leaves out for
+/// `track`. For the log only: a bad field ends the read, never an error.
+pub fn skipped_trafs(buf: &[u8], moof_end: usize, track: Option<u32>) -> Vec<(u32, u64)> {
+    let Some(track) = track else { return Vec::new() };
+    let trafs = children_prefix(buf, 8, moof_end).0.into_iter().filter(|c| &c.0 == b"traf");
+    trafs
+        .filter_map(|(_, s, hl, e)| {
+            let traf = children_prefix(buf, s + hl, e).0;
+            let &(_, hs, _, he) = find(&traf, b"tfhd")?;
+            let id = u32_in(buf, hs + 12, he).ok().filter(|&id| id != track)?;
+            let count = |c: &Child| u32_in(buf, c.1 + 12, c.3).map_or(0, u64::from);
+            Some((id, traf.iter().filter(|c| &c.0 == b"trun").map(count).sum()))
+        })
+        .collect()
+}
+
 /// A PIFF sample-encryption box: `uuid` with the PIFF senc uuid inside the box.
 fn is_piff(buf: &[u8], c: &Child) -> bool {
     &c.0 == b"uuid" && field(buf, c.1 + 8, 16, c.3).is_ok_and(|u| u == PIFF_SENC)
@@ -613,13 +723,18 @@ fn tfdt_value(buf: &[u8], ds: usize, de: usize) -> Result<u64> {
     })
 }
 
-/// baseMediaDecodeTime (tfdt) of the first track fragment of a moof box (`moof` starts
-/// at the box header).
-pub fn moof_tfdt(moof: &[u8]) -> Result<u64> {
+/// baseMediaDecodeTime (tfdt) of the first track fragment of `track` in a moof box (`moof`
+/// starts at the box header); None (a moov with one track): of the first one.
+pub fn moof_tfdt(moof: &[u8], track: Option<u32>) -> Result<u64> {
     if moof.get(4..8) != Some(&b"moof"[..]) { bail!("not a moof box"); }
     for &(t, ts, _, te) in &children(moof, 8, moof.len())? {
         if &t != b"traf" { continue; }
-        let Some(&(_, ds, _, de)) = find(&children(moof, ts + 8, te)?, b"tfdt") else { bail!("no tfdt") };
+        let traf = children(moof, ts + 8, te)?;
+        if let Some(id) = track {
+            let Some(&(_, hs, _, he)) = find(&traf, b"tfhd") else { bail!("no tfhd") };
+            if u32_in(moof, hs + 12, he).context("tfhd")? != id { continue; }
+        }
+        let Some(&(_, ds, _, de)) = find(&traf, b"tfdt") else { bail!("no tfdt") };
         return tfdt_value(moof, ds, de);
     }
     bail!("no traf")
@@ -682,6 +797,8 @@ pub struct VideoInfo {
     pub av1c: Vec<u8>,
     pub crypto: Option<TrackCrypto>,
     pub pssh: PsshInfo,
+    /// `track_ID` of the video track when the moov has other tracks too; None: it is the only one.
+    pub track_id: Option<u32>,
 }
 
 /// Timescale of an mdhd box at `hs..he`.
@@ -690,13 +807,15 @@ fn mdhd_timescale(m: &[u8], hs: usize, he: usize) -> Result<u32> {
     u32_in(m, o, he).context("mdhd")
 }
 
+/// Info of the video track of `moov`. Other tracks (captions) are not read.
 pub fn video_info(moov: &[u8]) -> Result<VideoInfo> {
+    let (trak, track_id) = select(moov, VIDEO)?;
     let mut m = moov.to_vec();
     let n = m.len();
-    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
-    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh };
+    let (crypto, pssh) = rewrite_moov_trak(&mut m, 0, n, Some(trak.start))?;
+    let mut info = VideoInfo { width: 0, height: 0, timescale: 0, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh, track_id };
     for (t, s, _, e) in children(&m, 8, n)? {
-        if &t != b"trak" { continue; }
+        if &t != b"trak" || s != trak.start { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
         let mdia = children(&m, ms + mhl, me)?;
         if let Some(&(_, hs, _, he)) = find(&mdia, b"mdhd") {
@@ -819,12 +938,14 @@ pub fn dump(buf: &[u8], from: usize, to: usize, depth: usize) {
 }
 
 /// Default KID from the init segment (moov) found in the first bytes of a stream
-/// (the buffer may end inside a later box).
+/// (the buffer may end inside a later box): of its video track, else of its audio track.
+/// None when that track is clear, or when neither can be told.
 pub fn init_kid(buf: &[u8]) -> Option<[u8; 16]> {
     let (_, s, _, e) = *children_prefix(buf, 0, buf.len()).0.iter().find(|x| &x.0 == b"moov")?;
     let mut m = buf[s..e].to_vec();
     let n = m.len();
-    rewrite_moov(&mut m, 0, n).ok().and_then(|(c, _)| c).map(|c| c.kid)
+    let (trak, _) = select(&m, VIDEO).or_else(|_| select(&m, AUDIO)).ok()?;
+    rewrite_moov_trak(&mut m, 0, n, Some(trak.start)).ok()?.0.map(|c| c.kid)
 }
 
 /// SPS/PPS from avcC as Annex B, plus the NAL length size. Stops at the first
@@ -875,6 +996,8 @@ pub struct AudioInfo {
     pub timescale: u32,
     pub crypto: Option<TrackCrypto>,
     pub pssh: PsshInfo,
+    /// As `VideoInfo::track_id`, for the audio track.
+    pub track_id: Option<u32>,
 }
 
 /// Read an MPEG-4 descriptor length (1-4 bytes, 7 bits each) that must end before `end`.
@@ -889,13 +1012,15 @@ fn desc_len(b: &[u8], o: &mut usize, end: usize) -> Result<usize> {
     Ok(n)
 }
 
+/// Info of the audio track of `moov`. Other tracks are not read.
 pub fn audio_info(moov: &[u8]) -> Result<AudioInfo> {
+    let (trak, track_id) = select(moov, AUDIO)?;
     let mut m = moov.to_vec();
     let n = m.len();
-    let (crypto, pssh) = rewrite_moov(&mut m, 0, n)?;
-    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto, pssh };
+    let (crypto, pssh) = rewrite_moov_trak(&mut m, 0, n, Some(trak.start))?;
+    let mut info = AudioInfo { asc: Vec::new(), timescale: 0, crypto, pssh, track_id };
     for (t, s, _, e) in children(&m, 8, n)? {
-        if &t != b"trak" { continue; }
+        if &t != b"trak" || s != trak.start { continue; }
         let Some(&(_, ms, mhl, me)) = find(&children(&m, s + 8, e)?, b"mdia") else { continue };
         let mdia = children(&m, ms + mhl, me)?;
         if let Some(&(_, hs, _, he)) = find(&mdia, b"mdhd") {
@@ -1266,9 +1391,9 @@ mod tests {
         let mut tfdt = vec![1, 0, 0, 0];
         tfdt.extend(123456789u64.to_be_bytes());
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt)].concat()));
-        assert_eq!(moof_tfdt(&moof).unwrap(), 123456789);
+        assert_eq!(moof_tfdt(&moof, None).unwrap(), 123456789);
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt[..8])].concat()));
-        assert!(moof_tfdt(&moof).is_err());
+        assert!(moof_tfdt(&moof, None).is_err());
         assert!(fragment_samples(&moof, moof.len(), None).is_err());
     }
 
@@ -1300,20 +1425,20 @@ mod tests {
         trex.extend(1024u32.to_be_bytes());
         trex.extend([0; 8]);
         let moov = bx(b"moov", &[bx(b"mvhd", &[0; 20]), bx(b"mvex", &bx(b"trex", &trex))].concat());
-        assert_eq!(trex_default_duration(&moov), Some(1024));
-        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvhd", &[0; 20]))), None);
+        assert_eq!(trex_default_duration(&moov, None), Some(1024));
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvhd", &[0; 20])), None), None);
         // trex cut before the duration.
-        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvex", &bx(b"trex", &trex[..14])))), None);
+        assert_eq!(trex_default_duration(&bx(b"moov", &bx(b"mvex", &bx(b"trex", &trex[..14]))), None), None);
         // Neither trun nor tfhd has a duration: the trex value counts.
         let f = frag_with(0, 0, 1000, 3);
         let moof_end = f.len() - 11;
-        let s = fragment_samples_with(&f, moof_end, None, 1024).unwrap();
+        let s = fragment_samples_with(&f, moof_end, None, 1024, None).unwrap();
         assert_eq!(s.iter().map(|x| (x.dts, x.dur)).collect::<Vec<_>>(), vec![(1000, 1024), (2024, 1024), (3048, 1024)]);
         // Without trex (old entry point) the duration stays 0, as before.
         assert!(fragment_samples(&f, moof_end, None).unwrap().iter().all(|x| x.dts == 1000 && x.dur == 0));
         // The tfhd default wins over trex.
         let f = frag_with(8, 512, 0, 2);
-        let s = fragment_samples_with(&f, f.len() - 10, None, 1024).unwrap();
+        let s = fragment_samples_with(&f, f.len() - 10, None, 1024, None).unwrap();
         assert_eq!(s.iter().map(|x| x.dur).collect::<Vec<_>>(), vec![512, 512]);
     }
 
@@ -1458,38 +1583,38 @@ mod tests {
     fn edit_list_versions() {
         // AAC priming: 1024 samples at 48 kHz, v0 and v1.
         for ver in [0, 1] {
-            let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(ver, &[(0, 1024)])))).unwrap().unwrap();
+            let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(ver, &[(0, 1024)]))), None).unwrap().unwrap();
             assert_eq!((e.media_time, e.empty, e.timescale, e.origin_us), (1024, 0, 48000, 21333), "v{ver}");
             assert!((e.media_time_secs() - 1024.0 / 48000.0).abs() < 1e-12);
             assert_eq!(e.empty_secs(), 0.0);
         }
         // v1 with a media_time past 32 bits.
-        let e = edit_list(&elst_moov(1000, 90000, Some(elst_body(1, &[(0, 90000 << 20)])))).unwrap().unwrap();
+        let e = edit_list(&elst_moov(1000, 90000, Some(elst_body(1, &[(0, 90000 << 20)]))), None).unwrap().unwrap();
         assert_eq!(e.origin_us, 1_000_000 << 20);
     }
 
     #[test]
     fn edit_list_empty_edit() {
         // 0.5 s empty edit (movie timescale 1000), then media_time 2 frames at 12800.
-        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(0, &[(500, -1), (100_000, 1024)])))).unwrap().unwrap();
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(0, &[(500, -1), (100_000, 1024)]))), None).unwrap().unwrap();
         assert_eq!((e.media_time, e.empty), (1024, 500));
         assert_eq!(e.empty_secs(), 0.5);
         assert_eq!(e.origin_us, 80_000 - 500_000);
         // Only empty edits: media_time 0.
-        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(1, &[(250, -1)])))).unwrap().unwrap();
+        let e = edit_list(&elst_moov(1000, 12800, Some(elst_body(1, &[(250, -1)]))), None).unwrap().unwrap();
         assert_eq!((e.media_time, e.empty, e.origin_us), (0, 250, -250_000));
         // The edits after the first one with media_time >= 0 are not read.
-        let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(0, &[(0, 2112), (10, -1)])))).unwrap().unwrap();
+        let e = edit_list(&elst_moov(1000, 48000, Some(elst_body(0, &[(0, 2112), (10, -1)]))), None).unwrap().unwrap();
         assert_eq!((e.media_time, e.empty, e.origin_us), (2112, 0, 44_000));
     }
 
     #[test]
     fn edit_list_missing() {
-        assert_eq!(edit_list(&elst_moov(1000, 48000, None)).unwrap(), None);
+        assert_eq!(edit_list(&elst_moov(1000, 48000, None), None).unwrap(), None);
         // No trak at all.
         let mut hd = vec![0; 20];
         hd[12..16].copy_from_slice(&1000u32.to_be_bytes());
-        assert_eq!(edit_list(&bx(b"moov", &bx(b"mvhd", &hd))).unwrap(), None);
+        assert_eq!(edit_list(&bx(b"moov", &bx(b"mvhd", &hd)), None).unwrap(), None);
     }
 
     #[test]
@@ -1498,21 +1623,196 @@ mod tests {
         for (ver, n) in [(0u8, 2u32), (1, 2), (0, u32::MAX), (1, u32::MAX)] {
             let mut b = elst_body(ver, &[(0, 1024)]);
             b[4..8].copy_from_slice(&n.to_be_bytes());
-            assert!(edit_list(&elst_moov(1000, 48000, Some(b))).is_err(), "v{ver} count {n}");
+            assert!(edit_list(&elst_moov(1000, 48000, Some(b)), None).is_err(), "v{ver} count {n}");
         }
         // Truncated header, unknown version, zero timescales, empty edit overflow.
-        assert!(edit_list(&elst_moov(1000, 48000, Some(vec![0, 0, 0, 0, 0, 0]))).is_err());
-        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(2, &[])))).is_err());
-        assert!(edit_list(&elst_moov(1000, 0, Some(elst_body(0, &[(0, 1024)])))).is_err());
-        assert!(edit_list(&elst_moov(0, 48000, Some(elst_body(0, &[(5, -1), (0, 0)])))).is_err());
-        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(1, &[(u64::MAX, -1), (1, -1), (0, 0)])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(vec![0, 0, 0, 0, 0, 0])), None).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(2, &[]))), None).is_err());
+        assert!(edit_list(&elst_moov(1000, 0, Some(elst_body(0, &[(0, 1024)]))), None).is_err());
+        assert!(edit_list(&elst_moov(0, 48000, Some(elst_body(0, &[(5, -1), (0, 0)]))), None).is_err());
+        assert!(edit_list(&elst_moov(1000, 48000, Some(elst_body(1, &[(u64::MAX, -1), (1, -1), (0, 0)]))), None).is_err());
         // media_time near i64::MAX at timescale 1: the µs value does not fit.
-        assert!(edit_list(&elst_moov(1000, 1, Some(elst_body(1, &[(0, i64::MAX)])))).is_err());
+        assert!(edit_list(&elst_moov(1000, 1, Some(elst_body(1, &[(0, i64::MAX)]))), None).is_err());
         // Bad box sizes inside the trak.
         let mut m = elst_moov(1000, 48000, Some(elst_body(0, &[(0, 1024)])));
         let n = m.len();
         m[n - 28..n - 24].copy_from_slice(&999u32.to_be_bytes()); // elst size past its parent
-        assert!(edit_list(&m).is_err());
+        assert!(edit_list(&m, None).is_err());
+    }
+
+    /// A track of `two_tracks`: track_ID, handler type, media timescale, elst media_time and
+    /// sample entry.
+    type TrakSpec<'a> = (u32, &'a [u8; 4], u32, i64, &'a [u8]);
+
+    /// moov with one trak and one trex (default duration 100 * track_ID) per entry of `list`.
+    fn moov_of(list: &[TrakSpec]) -> Vec<u8> {
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let mut boxes = vec![bx(b"mvhd", &be(&[0, 0, 0, 1000, 0]))];
+        let mut trexs = Vec::new();
+        for &(id, kind, ts, media_time, entry) in list {
+            let stsd = [&be(&[0, 1])[..], entry].concat();
+            let mdia = [
+                bx(b"mdhd", &be(&[0, 0, 0, ts, 0])),
+                bx(b"hdlr", &[&be(&[0, 0])[..], kind, &[0; 13]].concat()),
+                bx(b"minf", &bx(b"stbl", &bx(b"stsd", &stsd))),
+            ];
+            let trak = [
+                bx(b"tkhd", &be(&[0, 0, 0, id, 0])),
+                bx(b"edts", &bx(b"elst", &elst_body(0, &[(0, media_time)]))),
+                bx(b"mdia", &mdia.concat()),
+            ];
+            boxes.push(bx(b"trak", &trak.concat()));
+            trexs.extend(bx(b"trex", &be(&[0, id, 1, 100 * id, 0, 0])));
+        }
+        boxes.push(bx(b"mvex", &trexs));
+        bx(b"moov", &boxes.concat())
+    }
+
+    /// Encrypted H.264 sample entry, 1920x1080, with key id `[0x11; 16]`.
+    fn encv_avc() -> Vec<u8> {
+        let mut e = vec![0; 78];
+        e[24..26].copy_from_slice(&1920u16.to_be_bytes());
+        e[26..28].copy_from_slice(&1080u16.to_be_bytes());
+        e.extend(bx(b"avcC", &[1, 0x64, 0, 0x28, 0xFF, 0xE0, 0]));
+        e.extend(bx(b"sinf", &[bx(b"frma", b"avc1"), tenc(8, &[])].concat()));
+        bx(b"encv", &e)
+    }
+
+    /// Clear AAC sample entry with a 2-byte AudioSpecificConfig.
+    fn mp4a() -> Vec<u8> {
+        bx(b"mp4a", &[&[0; 28][..], &bx(b"esds", &[0, 0, 0, 0, 0x05, 2, 0x11, 0x90])].concat())
+    }
+
+    /// DEF-MP4-MULTI-TRACK: a video track and a CEA-608 caption track, in both orders: every
+    /// value is the video track's.
+    #[test]
+    fn caption_track_is_not_read() {
+        let (e, c608) = (encv_avc(), bx(b"c608", &[0; 8]));
+        let video: TrakSpec = (1, VIDEO, 24000, 2002, &e);
+        let caption: TrakSpec = (2, b"clcp", 600, 77, &c608);
+        for list in [[video, caption], [caption, video]] {
+            let m = moov_of(&list);
+            let vi = video_info(&m).unwrap();
+            assert_eq!((vi.width, vi.height, vi.timescale, vi.track_id), (1920, 1080, 24000, Some(1)));
+            assert_eq!(vi.crypto.unwrap().kid, [0x11; 16]);
+            assert_eq!(track_id(&m, VIDEO).unwrap(), Some(1));
+            let el = edit_list(&m, vi.track_id).unwrap().unwrap();
+            assert_eq!((el.media_time, el.timescale), (2002, 24000));
+            assert_eq!(trex_default_duration(&m, vi.track_id), Some(100));
+            assert_eq!(init_line(&m, VIDEO).unwrap(), "[mp4] init traks=2 play_track=1 others=c608");
+            assert!(audio_info(&m).is_err());
+            // Cut anywhere: no panic.
+            for n in 8..m.len() {
+                let _ = (video_info(&m[..n]), init_line(&m[..n], VIDEO), edit_list(&m[..n], Some(1)));
+            }
+        }
+        // An id that no track has.
+        let m = moov_of(&[video, caption]);
+        assert!(edit_list(&m, Some(9)).is_err());
+        assert_eq!(trex_default_duration(&m, Some(9)), None);
+    }
+
+    /// The audio track next to an encrypted video track: its own values, and no key of the video.
+    #[test]
+    fn audio_track_next_to_video() {
+        let (e, a) = (encv_avc(), mp4a());
+        for list in [[(1, VIDEO, 24000, 0, &e[..]), (2, AUDIO, 48000, 1024, &a[..])], [(2, AUDIO, 48000, 1024, &a[..]), (1, VIDEO, 24000, 0, &e[..])]] {
+            let m = moov_of(&list);
+            let ai = audio_info(&m).unwrap();
+            assert_eq!((ai.asc, ai.timescale, ai.track_id), (vec![0x11, 0x90], 48000, Some(2)));
+            assert!(ai.crypto.is_none());
+            assert_eq!(edit_list(&m, Some(2)).unwrap().unwrap().media_time, 1024);
+            assert_eq!(trex_default_duration(&m, Some(2)), Some(200));
+        }
+    }
+
+    #[test]
+    fn needs_one_track_of_the_type() {
+        let (e, c608) = (encv_avc(), bx(b"c608", &[0; 8]));
+        let video = |id| (id, VIDEO, 24000, 0, &e[..]);
+        let caption = |id| (id, b"clcp", 600, 0, &c608[..]);
+        let err = |list: &[TrakSpec]| video_info(&moov_of(list)).err().expect("error").to_string();
+        assert_eq!(err(&[caption(1), caption(2)]), "moov with 2 tracks has 0 of type vide, not 1");
+        assert_eq!(err(&[caption(1)]), "moov with 1 tracks has 0 of type vide, not 1");
+        assert_eq!(err(&[video(1), video(2)]), "moov with 2 tracks has 2 of type vide, not 1");
+        assert_eq!(err(&[]), "moov with 0 tracks has 0 of type vide, not 1");
+        // One track: there is no other to tell it from.
+        let m = moov_of(&[video(5)]);
+        assert_eq!(video_info(&m).unwrap().track_id, None);
+        assert_eq!(init_line(&m, VIDEO).unwrap(), "[mp4] init traks=1 play_track=5 others=-");
+    }
+
+    /// An encrypted video and an encrypted audio track with different key ids: the video's key
+    /// id, in both orders. Without a video track: the audio's.
+    #[test]
+    fn init_kid_is_of_the_selected_track() {
+        let e = encv_avc();
+        let mut schi = tenc(8, &[]);
+        let n = schi.len();
+        schi[n - 16..].fill(0x22);
+        let a = bx(b"enca", &[&[0; 28][..], &bx(b"sinf", &[bx(b"frma", b"mp4a"), schi].concat())].concat());
+        let c608 = bx(b"c608", &[0; 8]);
+        let video: TrakSpec = (1, VIDEO, 24000, 0, &e);
+        let audio: TrakSpec = (2, AUDIO, 48000, 0, &a);
+        let caption: TrakSpec = (3, b"clcp", 600, 0, &c608);
+        assert_eq!(init_kid(&moov_of(&[video, audio])), Some([0x11; 16]));
+        assert_eq!(init_kid(&moov_of(&[audio, video])), Some([0x11; 16]));
+        assert_eq!(init_kid(&moov_of(&[caption, audio])), Some([0x22; 16]));
+        assert_eq!(init_kid(&moov_of(&[audio])), Some([0x22; 16]));
+        // A clear video track: not the key of the audio.
+        let clear = bx(b"avc1", &[0; 78]);
+        assert_eq!(init_kid(&moov_of(&[(1, VIDEO, 24000, 0, &clear), audio])), None);
+    }
+
+    /// moof+mdat with one traf per entry of `list`: track_ID, tfdt, number of samples and
+    /// sample size; the sample data in the same order, each byte the track_ID. A senc with
+    /// 8-byte IVs for track 1. Returns the unit and the moof end.
+    fn multi_traf(list: &[(u32, u32, u32, u32)]) -> (Vec<u8>, usize) {
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let build = |moof_len: usize| {
+            let (mut data, mut trafs) = (Vec::new(), Vec::new());
+            for &(id, tfdt, n, size) in list {
+                let mut boxes = vec![
+                    bx(b"tfhd", &be(&[0x18, id, 10, size])),
+                    bx(b"tfdt", &be(&[0, tfdt])),
+                    bx(b"trun", &be(&[1, n, (moof_len + 8 + data.len()) as u32])),
+                ];
+                if id == 1 {
+                    boxes.push(bx(b"senc", &[be(&[0, n]), (0..n).flat_map(|i| [i as u8; 8]).collect()].concat()));
+                }
+                trafs.extend(bx(b"traf", &boxes.concat()));
+                data.resize(data.len() + (n * size) as usize, id as u8);
+            }
+            (bx(b"moof", &trafs), data)
+        };
+        let end = build(0).0.len();
+        let (moof, data) = build(end);
+        ([moof, bx(b"mdat", &data)].concat(), end)
+    }
+
+    /// DEF-MP4-MULTI-TRACK: 87 video samples and 2 caption samples in one moof, in both orders.
+    #[test]
+    fn caption_traf_is_skipped() {
+        let (video, caption) = ((1, 5000, 87, 3), (2, 70, 2, 4));
+        for (list, at) in [([video, caption], 0), ([caption, video], 8)] {
+            let (f, end) = multi_traf(&list);
+            let s = fragment_samples_with(&f, end, Some(&cenc8()), 0, Some(1)).unwrap();
+            assert_eq!(s.len(), 87);
+            for (i, x) in s.iter().enumerate() {
+                assert_eq!((x.off, x.size, x.dts), (end + 8 + at + 3 * i, 3, 5000 + 10 * i as u64));
+                assert_eq!(f[x.off..x.off + x.size], [1; 3]);
+                assert!(x.encrypted && x.iv[..8] == [i as u8; 8]);
+            }
+            assert_eq!(moof_tfdt(&f[..end], Some(1)).unwrap(), 5000);
+            assert_eq!(moof_tfdt(&f[..end], Some(2)).unwrap(), 70);
+            assert_eq!(moof_tfdt(&f[..end], None).unwrap(), u64::from(list[0].1));
+            assert!(moof_tfdt(&f[..end], Some(9)).is_err());
+            assert_eq!(skipped_trafs(&f, end, Some(1)), [(2, 2)]);
+            assert_eq!(skipped_trafs(&f, end, Some(2)), [(1, 87)]);
+            // A moov with one track: nothing is left out.
+            assert_eq!(fragment_samples(&f, end, None).unwrap().len(), 89);
+            assert!(skipped_trafs(&f, end, None).is_empty());
+        }
     }
 
     #[test]

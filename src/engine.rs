@@ -256,13 +256,23 @@ impl FragBuf {
 impl Frag {
     /// Samples of this moof; their offsets are in `buf`. The trun data offsets count from
     /// the start of this moof (DEF-DSN-MULTIMOOF).
-    fn samples(&self, crypto: Option<&mp4::TrackCrypto>, trex: u32) -> Result<Vec<mp4::FragSample>> {
+    fn samples(&self, crypto: Option<&mp4::TrackCrypto>, trex: u32, track: Option<u32>) -> Result<Vec<mp4::FragSample>> {
         let d = self.buf.data.lock().unwrap();
-        let mut v = mp4::fragment_samples_with(&d[self.moof_start..], self.moof_end - self.moof_start, crypto, trex)?;
+        let mut v = mp4::fragment_samples_with(&d[self.moof_start..], self.moof_end - self.moof_start, crypto, trex, track)?;
         for s in &mut v {
             s.off += self.moof_start;
         }
         Ok(v)
+    }
+    /// Log the track fragments that `samples` leaves out for `track`, once per track (`seen`).
+    fn log_skipped(&self, track: Option<u32>, seen: &mut Vec<u32>) {
+        let d = self.buf.data.lock().unwrap();
+        for (id, n) in mp4::skipped_trafs(&d[self.moof_start..], self.moof_end - self.moof_start, track) {
+            if seen.len() < 16 && !seen.contains(&id) {
+                seen.push(id);
+                eprintln!("[mp4] traf skipped track={id} samples={n}");
+            }
+        }
     }
     /// The moof box (it has arrived when the `Frag` is sent).
     fn moof(&self) -> Option<Vec<u8>> {
@@ -729,19 +739,21 @@ struct HlsMap {
     timescale: u32,
     /// Edit list origin in µs (`mp4::EditList::origin_us`).
     origin: i64,
-    /// `tenc` key id; None: clear.
+    /// `track_ID` of the track these values are of (`mp4::VideoInfo::track_id`).
+    track_id: Option<u32>,
+    /// `tenc` key id of that track; None: clear.
     tenc: Option<[u8; 16]>,
 }
 
 impl HlsMap {
     fn new(moov: Vec<u8>) -> Self {
-        let timescale = match mp4::video_info(&moov) {
-            Ok(v) => v.timescale,
-            Err(_) => mp4::audio_info(&moov).map_or(0, |a| a.timescale),
+        let (timescale, track_id) = match mp4::video_info(&moov) {
+            Ok(v) => (v.timescale, v.track_id),
+            Err(_) => mp4::audio_info(&moov).map_or((0, None), |a| (a.timescale, a.track_id)),
         };
-        let origin = mp4::edit_list(&moov).ok().flatten().map_or(0, |e| e.origin_us);
+        let origin = mp4::edit_list(&moov, track_id).ok().flatten().map_or(0, |e| e.origin_us);
         let tenc = mp4::init_kid(&moov);
-        HlsMap { moov, timescale, origin, tenc }
+        HlsMap { moov, timescale, origin, track_id, tenc }
     }
 }
 
@@ -2739,7 +2751,7 @@ fn download_job(
         p.begin((target != UNSET).then_some(target));
     }
     // The target is a presentation time; the sidx times are media times (G7-AV).
-    let origin = mp4::edit_list(moov).ok().flatten().map_or(0, |e| e.origin_us);
+    let origin = file_origin(moov, if idx == VIDEO { mp4::VIDEO } else { mp4::AUDIO });
     let mut next = if target == UNSET { 0 } else { index.locate(target.saturating_add(origin) as f64 / 1e6) };
     if ix.2.is_some() && target != UNSET {
         let start = index.bounds_us(next).map_or(0, |(a, _)| a - index.fragments[0].start);
@@ -2856,7 +2868,7 @@ fn download_job(
             if let Some(h) = &fix.2 {
                 // The time line must go on across the discontinuity (REQ-DSN-023).
                 frag.shift = *seg_shift.get_or_insert_with(|| {
-                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m).ok());
+                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m, h.maps[h.map_of(i)].track_id).ok());
                     region_shift(h, i, tfdt, &mut shifts, idx)
                 });
             }
@@ -2990,7 +3002,7 @@ fn shift_us(start: f64, tfdt: u64, timescale: u32, origin: i64) -> i64 {
 /// cover the same presentation times, so the main file goes on at `next + 1` without a gap
 /// or an overlap (frames never go back). `Err("unaligned")` when it does not.
 fn lowres_fragment(main: &SegIndex, origin: i64, next: usize, lix: &Indexed, target: i64) -> Result<usize, &'static str> {
-    let lorigin = mp4::edit_list(&lix.0).ok().flatten().map_or(0, |e| e.origin_us);
+    let lorigin = file_origin(&lix.0, mp4::VIDEO);
     let i = lix.1.locate(target.saturating_add(lorigin) as f64 / 1e6);
     let m = main.bounds_us(next).map(|(a, b)| (a - origin, b - origin));
     let l = lix.1.bounds_us(i).map(|(a, b)| (a - lorigin, b - lorigin));
@@ -3418,6 +3430,7 @@ fn new_video_track(vrx: Receiver<Msg>, ftx: SyncSender<VOut>, inject: Vec<u32>) 
         moov: Vec::new(),
         playlist: None,
         log_back: false,
+        skipped: Vec::new(),
     }
 }
 
@@ -3431,6 +3444,8 @@ fn new_audio_track(arx: Option<Receiver<Msg>>, autx: Option<SyncSender<AuMsg>>, 
             langs,
             timescale: 0,
             trex_dur: 0,
+            track_id: None,
+            skipped: Vec::new(),
             origin: 0,
             logged: None,
             crypto: None,
@@ -3568,6 +3583,8 @@ struct VideoTrack {
     playlist: Option<[u8; 16]>,
     /// Log the first frame after the switch back to the main file.
     log_back: bool,
+    /// Tracks in the log already as left out (`Frag::log_skipped`).
+    skipped: Vec<u32>,
 }
 
 impl VideoTrack {
@@ -3619,8 +3636,8 @@ impl VideoTrack {
         if len_size != 4 {
             bail!("NAL length size {len_size} not supported");
         }
-        let trex = mp4::trex_default_duration(&moov).unwrap_or(0);
-        let origin = if first { edit_origin("video", &moov)? } else { mp4::edit_list(&moov)?.map_or(0, |e| e.origin_us) };
+        let trex = mp4::trex_default_duration(&moov, vi.track_id).unwrap_or(0);
+        let origin = if first { edit_origin("video", &moov, vi.track_id)? } else { mp4::edit_list(&moov, vi.track_id)?.map_or(0, |e| e.origin_us) };
         self.info = Some((vi, ps, trex, origin));
         self.track = track;
         self.moov = moov;
@@ -3689,6 +3706,7 @@ impl VideoTrack {
             Ok(Msg::Init(g, moov, t, seq, playlist)) if g == self.g => {
                 let mut vi = mp4::video_info(&moov)?;
                 if sh.new_init(&moov) {
+                    eprintln!("{}", mp4::init_line(&moov, mp4::VIDEO)?);
                     eprintln!("{}", init_line(VIDEO, seq, vi.crypto.as_ref(), &vi.pssh, &sh.src_pssh(VIDEO, t), &mp4::stsd_entries(&moov), &c.keys()));
                 }
                 let action = init_action(self.info.is_some(), self.fed_since_init, (self.track, &self.moov), (t, &moov));
@@ -3726,7 +3744,8 @@ impl VideoTrack {
             Ok(Msg::Frag(g, frag)) if g == self.g => {
                 sh.trace(VIDEO, TR_CDM, g);
                 let (vi, _, trex, _) = self.info.as_ref().ok_or_else(|| anyhow!("video moof before moov"))?;
-                let samples = frag.samples(vi.crypto.as_ref(), *trex)?;
+                let samples = frag.samples(vi.crypto.as_ref(), *trex, vi.track_id)?;
+                frag.log_skipped(vi.track_id, &mut self.skipped);
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => self.flushing = true,
@@ -4115,6 +4134,10 @@ struct AudioTrack {
     langs: Vec<Arc<str>>,
     timescale: u32,
     trex_dur: u32,
+    /// `mp4::AudioInfo::track_id` of the init segment.
+    track_id: Option<u32>,
+    /// Tracks in the log already as left out (`Frag::log_skipped`).
+    skipped: Vec<u32>,
     /// Edit list origin in µs of the current track (`mp4::EditList::origin_us`).
     origin: i64,
     /// Track whose edit list line was printed last.
@@ -4191,6 +4214,7 @@ impl AudioTrack {
             Ok(Msg::Init(g, moov, track, seq, playlist)) if g == self.g => {
                 let mut ai = mp4::audio_info(&moov)?;
                 if sh.new_init(&moov) {
+                    eprintln!("{}", mp4::init_line(&moov, mp4::AUDIO)?);
                     eprintln!("{}", init_line(AUDIO, seq, ai.crypto.as_ref(), &ai.pssh, &sh.src_pssh(AUDIO, track), &mp4::stsd_entries(&moov), &c.keys()));
                 }
                 // The libav path: an encrypted track stops the play (no other path, decision 54).
@@ -4225,10 +4249,11 @@ impl AudioTrack {
                 self.playlist = playlist;
                 self.timescale = ai.timescale;
                 self.crypto = ai.crypto;
-                self.trex_dur = mp4::trex_default_duration(&moov).unwrap_or(0);
+                self.track_id = ai.track_id;
+                self.trex_dur = mp4::trex_default_duration(&moov, ai.track_id).unwrap_or(0);
                 self.origin = match self.logged {
-                    Some(t) if t == track => mp4::edit_list(&moov)?.map_or(0, |e| e.origin_us),
-                    _ => edit_origin("audio", &moov)?,
+                    Some(t) if t == track => mp4::edit_list(&moov, ai.track_id)?.map_or(0, |e| e.origin_us),
+                    _ => edit_origin("audio", &moov, ai.track_id)?,
                 };
                 self.logged = Some(track);
                 let lang = self.langs.get(track).cloned().unwrap_or_else(|| Arc::from("-"));
@@ -4239,7 +4264,8 @@ impl AudioTrack {
                 if self.timescale == 0 {
                     bail!("audio moof before moov");
                 }
-                let samples = frag.samples(self.crypto.as_ref(), self.trex_dur)?;
+                let samples = frag.samples(self.crypto.as_ref(), self.trex_dur, self.track_id)?;
+                frag.log_skipped(self.track_id, &mut self.skipped);
                 self.cur = Some(Cur { frag, samples, next: 0 });
             }
             Ok(Msg::End(g)) if g == self.g => {
@@ -4282,9 +4308,15 @@ fn cut_frames(pts: i64, target: i64, frames: usize) -> usize {
     ((cut.saturating_sub(pts) as f64 * OUT_RATE as f64 / 1e6).round() as usize).min(frames)
 }
 
-/// Edit list origin in µs of the track in `moov`, and its log line (G7-AV).
-fn edit_origin(stream: &str, moov: &[u8]) -> Result<i64> {
-    Ok(match mp4::edit_list(moov)? {
+/// Edit list origin in µs of the track of type `kind` in `moov`; 0 when it has none or is bad
+/// (the decoder threads report the error).
+fn file_origin(moov: &[u8], kind: &[u8; 4]) -> i64 {
+    mp4::track_id(moov, kind).and_then(|t| mp4::edit_list(moov, t)).ok().flatten().map_or(0, |e| e.origin_us)
+}
+
+/// Edit list origin in µs of `track` in `moov`, and its log line (G7-AV).
+fn edit_origin(stream: &str, moov: &[u8], track: Option<u32>) -> Result<i64> {
+    Ok(match mp4::edit_list(moov, track)? {
         Some(e) => {
             eprintln!("[engine] edit list {stream} media_time={:.6} empty={:.6}", e.media_time_secs(), e.empty_secs());
             e.origin_us
@@ -5513,8 +5545,8 @@ mod tests {
             let mut buf = Vec::new();
             seek_index::open_fragment(&testcontent::agent(), &t.url, &ix.1, 0, 0).unwrap().read_to_end(&mut buf).unwrap();
             let moof_end = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
-            let trex = mp4::trex_default_duration(&ix.0).unwrap_or(0);
-            let samples = mp4::fragment_samples_with(&buf, moof_end, None, trex).unwrap();
+            let trex = mp4::trex_default_duration(&ix.0, None).unwrap_or(0);
+            let samples = mp4::fragment_samples_with(&buf, moof_end, None, trex, None).unwrap();
             (ix.0.clone(), samples)
         }
         for c in [testcontent::sintel(), testcontent::angel().unwrap()] {
@@ -5524,10 +5556,10 @@ mod tests {
             let (am, as_) = first_frag(&src.audio[0].track);
             let (vts, ats) = (mp4::video_info(&vm).unwrap().timescale, mp4::audio_info(&am).unwrap().timescale);
             assert_eq!(ats, OUT_RATE, "AU frames below assume 48 kHz");
-            let (vo, ao) = (edit_origin("video", &vm).unwrap(), edit_origin("audio", &am).unwrap());
+            let (vo, ao) = (edit_origin("video", &vm, None).unwrap(), edit_origin("audio", &am, None).unwrap());
             let mut diffs = Vec::new();
             // The first audible sample is the one the edit list starts at (media_time).
-            let mv = mp4::edit_list(&am).unwrap().map_or(0, |e| e.media_time) as u64;
+            let mv = mp4::edit_list(&am, None).unwrap().map_or(0, |e| e.media_time) as u64;
             for (vo, ao, cut) in [(0, 0, false), (vo, ao, true)] {
                 let v = vs.iter().map(|s| presentation_us(s.dts, s.cto, vts, vo)).min().unwrap();
                 // Clock time of the first sample played, left after the cut as `audio_decode`
@@ -5577,7 +5609,7 @@ mod tests {
 
     fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
         let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
-        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh: mp4::PsshInfo::default() }
+        mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), av1c: Vec::new(), crypto, pssh: mp4::PsshInfo::default(), track_id: None }
     }
 
     /// UX-TRAILER-BTN (lead decision 126): the libav path only with a clear manifest (the
@@ -5986,7 +6018,7 @@ mod tests {
     #[test]
     fn region_shift_cases() {
         let p = hls::parse_media("#EXTM3U\n#EXT-X-MAP:URI=\"a\"\n#EXTINF:8.0,\n1\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b\"\n#EXTINF:4.0,\n2\n#EXTINF:4.0,\n3\n", "http://h/v.m3u8").unwrap();
-        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin, tenc: None };
+        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin, track_id: None, tenc: None };
         let h = HlsSegs { segs: p.segments, maps: vec![m(1000, 0), m(90000, 0)], pssh: Default::default(), key_kids: Vec::new() };
         assert_eq!((h.region(0), h.region(1), h.region(2)), (0, 1, 1));
         // Case 9: tfdt 0 at EXTINF 8 s; the next segment of the region keeps the shift.
@@ -6457,7 +6489,7 @@ mod tests {
     fn frag_summary(f: &[Frag]) -> Vec<(usize, usize, u64, Vec<Vec<u8>>)> {
         f.iter()
             .map(|f| {
-                let s = f.samples(None, 1).unwrap();
+                let s = f.samples(None, 1, None).unwrap();
                 let bytes = s.iter().map(|s| f.buf.get(s.off, s.size).unwrap()).collect();
                 (f.moof_start, s.len(), s[0].dts, bytes)
             })
@@ -6556,7 +6588,7 @@ mod tests {
         let msgs = job_run(&multimoof_server(seg2), UNSET, VIDEO);
         let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
         assert_eq!(frags.iter().map(|f| (f.seq, f.shift)).collect::<Vec<_>>(), [(1, 0), (2, 4_000_000), (2, 4_000_000), (2, 4_000_000)]);
-        let samples: Vec<Vec<mp4::FragSample>> = frags[1..].iter().map(|f| f.samples(None, 1).unwrap()).collect();
+        let samples: Vec<Vec<mp4::FragSample>> = frags[1..].iter().map(|f| f.samples(None, 1, None).unwrap()).collect();
         assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 12);
         assert_eq!(samples.iter().map(|s| s[0].dts).collect::<Vec<_>>(), [0, 4, 8]);
         // All bytes arrived: every sample is read from the mdat of its own group.
@@ -6581,7 +6613,7 @@ mod tests {
         let msgs = job_run(&multimoof_server(seg2), UNSET, AUDIO);
         let frags: Vec<&Frag> = msgs.iter().filter_map(|m| if let Msg::Frag(_, f) = m { Some(f) } else { None }).collect();
         assert_eq!(frags.len(), 3);
-        let s: Vec<mp4::FragSample> = frags[1..].iter().flat_map(|f| f.samples(None, 0).unwrap()).collect();
+        let s: Vec<mp4::FragSample> = frags[1..].iter().flat_map(|f| f.samples(None, 0, None).unwrap()).collect();
         assert_eq!(s.len(), 4);
         assert_eq!(s.iter().map(|x| x.dur as u64).sum::<u64>(), 2048);
         assert_eq!(s.iter().map(|x| x.dts).collect::<Vec<_>>(), [0, 512, 1024, 1536]);
@@ -6719,7 +6751,7 @@ mod tests {
         for (k, seg) in p.segments.iter().enumerate() {
             let b = get(&seg.uri);
             let (o, n) = first_moof_at(&b);
-            let count = mp4::fragment_samples_with(&b[o..], n, None, 0).unwrap().len();
+            let count = mp4::fragment_samples_with(&b[o..], n, None, 0, None).unwrap().len();
             total += count;
             if (2..5).contains(&k) {
                 groups.push(count);

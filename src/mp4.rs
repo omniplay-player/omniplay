@@ -24,8 +24,9 @@ pub struct TrackCrypto {
     pub skip: u32,
 }
 
-/// The `pssh` boxes of a moov or of the init data of a source. For the diagnostic log only: the key ids are never printed as
-/// they are (DEF-ATV-KEY-DIAG).
+/// The `pssh` boxes of a moov, of the init data of a source or of a playlist key. The
+/// diagnostic log uses it (the key ids are never printed as they are, DEF-ATV-KEY-DIAG), and
+/// the engine takes the key id of an HLS playlist key from `kids`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PsshInfo {
     /// Number of `pssh` boxes, all DRM systems.
@@ -49,7 +50,7 @@ impl PsshInfo {
     }
 
     /// Count one `pssh` box with the body `b` (after the box header). A bad field ends the
-    /// read of its key ids, never an error: only the log uses the result.
+    /// read of its key ids, never an error: the key ids read before it stay in `kids`.
     fn add(&mut self, b: &[u8]) {
         self.count += 1;
         if b.get(4..20).is_some_and(|id| id == WIDEVINE_SYSTEM) {
@@ -524,30 +525,43 @@ pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackC
             None => 0,
         };
 
-        let Some(&(_, rs, _, re)) = find(&traf, b"trun") else { continue };
-        let rver = u8_in(buf, rs + 8, re).context("trun")?;
-        let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
-        let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
-        // Total over all trafs: at most one sample per byte of the fragment.
-        if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
-        let mut o = rs + 16;
-        let data_off = if rflags & 1 != 0 { let d = u32_in(buf, o, re).context("trun")? as i32; o += 4; d } else { 0 };
-        if rflags & 4 != 0 { o += 4; }
-        let mut p = usize::try_from(data_off).map_err(|_| anyhow!("trun: negative data offset {data_off}"))?;
+        // All truns in box order: the samples and the decode time continue from one to the next.
         let first = out.len();
-        for _ in 0..count {
-            let dur = if rflags & 0x100 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_dur };
-            let sz = if rflags & 0x200 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_size } as usize;
-            if rflags & 0x400 != 0 { o += 4; }
-            let cto = if rflags & 0x800 != 0 {
-                let v = u32_in(buf, o, re).context("trun")?; o += 4;
-                if rver == 0 { v as i64 } else { v as i32 as i64 }
-            } else { 0 };
-            let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
-            out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
-            p = end;
-            dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
+        let mut truns = 0;
+        // Data start of a trun without a data offset: the moof start for the first one, else
+        // the end of the data of the trun before it.
+        let mut p = 0;
+        for &(_, rs, _, re) in traf.iter().filter(|c| &c.0 == b"trun") {
+            truns += 1;
+            let rver = u8_in(buf, rs + 8, re).context("trun")?;
+            let rflags = u32_in(buf, rs + 8, re).context("trun")? & 0xFFFFFF;
+            let count = u32_in(buf, rs + 12, re).context("trun")? as usize;
+            // Total over all trafs: at most one sample per byte of the fragment.
+            if out.len().saturating_add(count) > buf.len() { bail!("trun: {} samples in a {}-byte fragment", out.len().saturating_add(count), buf.len()); }
+            let mut o = rs + 16;
+            if rflags & 1 != 0 {
+                let d = u32_in(buf, o, re).context("trun")? as i32;
+                o += 4;
+                p = usize::try_from(d).map_err(|_| anyhow!("trun: negative data offset {d}"))?;
+            }
+            if rflags & 4 != 0 { o += 4; }
+            for _ in 0..count {
+                let dur = if rflags & 0x100 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_dur };
+                let sz = if rflags & 0x200 != 0 { let v = u32_in(buf, o, re).context("trun")?; o += 4; v } else { def_size } as usize;
+                if rflags & 0x400 != 0 { o += 4; }
+                let cto = if rflags & 0x800 != 0 {
+                    let v = u32_in(buf, o, re).context("trun")?; o += 4;
+                    if rver == 0 { v as i64 } else { v as i32 as i64 }
+                } else { 0 };
+                let end = p.checked_add(sz).filter(|&e| e <= buf.len()).ok_or_else(|| anyhow!("sample outside fragment"))?;
+                out.push(FragSample { off: p, size: sz, iv: [0; 16], subs: Vec::new(), dts, dur, cto, encrypted: false });
+                p = end;
+                dts = dts.checked_add(dur as u64).ok_or_else(|| anyhow!("trun: decode time overflow"))?;
+            }
         }
+        if truns == 0 { continue; }
+        let count = out.len() - first;
+        if truns > 1 { eprintln!("[mp4] traf truns={truns} samples={count}"); }
 
         // Per-sample IVs and subsamples from senc, or the PIFF uuid form
         // (Netflix): same payload after a 16-byte uuid, optional override block.
@@ -559,7 +573,7 @@ pub fn fragment_samples_with(buf: &[u8], moof_end: usize, crypto: Option<&TrackC
         if sflags & 1 != 0 { o += 20; } // AlgorithmID(3) + IV_size(1) + KID(16)
         let n = u32_in(buf, o, se).context("senc")? as usize;
         o += 4;
-        if n != count { bail!("senc count {n} != trun count {count}"); }
+        if n != count { bail!("senc count {n} != trun count {count} ({truns} truns)"); }
         if crypto.iv_size > 16 { bail!("IV size {} > 16", crypto.iv_size); }
         for smp in &mut out[first..] {
             if crypto.iv_size > 0 {
@@ -1332,6 +1346,80 @@ mod tests {
         // One traf alone is accepted.
         let one = bx(b"moof", &traf(30, &mut trun));
         assert_eq!(fragment_samples(&one, one.len(), None).unwrap().len(), 30);
+    }
+
+    /// moof+mdat with one traf: tfdt 1000, default duration 10, one trun per entry of `truns`
+    /// (sample sizes; true: with a data offset), and a senc with `senc` 8-byte IVs (`[i; 8]`
+    /// for sample `i`). `gap` bytes come before the data of each trun with a data offset.
+    /// Returns the unit and the moof end.
+    fn multi_trun(truns: &[(&[u32], bool)], gap: usize, senc: Option<u8>) -> (Vec<u8>, usize) {
+        let be = |v: u32| v.to_be_bytes();
+        let build = |moof_len: usize| {
+            let mut data = Vec::new();
+            let mut boxes = vec![bx(b"tfhd", &[be(8), be(1), be(10)].concat()), bx(b"tfdt", &[be(0), be(1000)].concat())];
+            for &(sizes, with_off) in truns {
+                let mut t = [be(0x200 | u32::from(with_off)), be(sizes.len() as u32)].concat();
+                if with_off {
+                    data.resize(data.len() + gap, 0);
+                    t.extend(be((moof_len + 8 + data.len()) as u32));
+                }
+                for &n in sizes {
+                    t.extend(be(n));
+                    data.resize(data.len() + n as usize, 0xAA);
+                }
+                boxes.push(bx(b"trun", &t));
+            }
+            if let Some(n) = senc {
+                let ivs: Vec<u8> = (0..n).flat_map(|i| [i; 8]).collect();
+                boxes.push(bx(b"senc", &[&be(0)[..], &be(n.into()), &ivs].concat()));
+            }
+            (bx(b"moof", &bx(b"traf", &boxes.concat())), data)
+        };
+        let end = build(0).0.len();
+        let (moof, data) = build(end);
+        ([moof, bx(b"mdat", &data)].concat(), end)
+    }
+
+    fn cenc8() -> TrackCrypto {
+        TrackCrypto { scheme: *b"cenc", kid: [1; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 }
+    }
+
+    /// DEF-MP4-MULTI-TRUN: offset (from the first data byte), size and dts of each sample.
+    fn placed(s: &[FragSample], moof_end: usize) -> Vec<(usize, usize, u64)> {
+        s.iter().map(|x| (x.off - moof_end - 8, x.size, x.dts)).collect()
+    }
+
+    #[test]
+    fn multi_trun_encrypted() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 2, Some(5));
+        let s = fragment_samples(&f, end, Some(&cenc8())).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (16, 6, 1030), (22, 7, 1040)]);
+        for (i, x) in s.iter().enumerate() {
+            assert!(x.encrypted);
+            assert_eq!(x.iv[..8], [i as u8; 8]);
+        }
+    }
+
+    #[test]
+    fn multi_trun_clear() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 2, None);
+        let s = fragment_samples(&f, end, None).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (16, 6, 1030), (22, 7, 1040)]);
+        assert!(s.iter().all(|x| !x.encrypted));
+    }
+
+    #[test]
+    fn multi_trun_without_data_offset() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], false)], 2, Some(5));
+        let s = fragment_samples(&f, end, Some(&cenc8())).unwrap();
+        assert_eq!(placed(&s, end), [(2, 3, 1000), (5, 4, 1010), (9, 5, 1020), (14, 6, 1030), (20, 7, 1040)]);
+    }
+
+    #[test]
+    fn multi_trun_senc_count() {
+        let (f, end) = multi_trun(&[(&[3, 4, 5], true), (&[6, 7], true)], 0, Some(4));
+        let e = fragment_samples(&f, end, Some(&cenc8())).err().expect("count error");
+        assert_eq!(e.to_string(), "senc count 4 != trun count 5 (2 truns)");
     }
 
     /// moov with mvhd (timescale `mts`), one trak with mdhd (timescale `ts`) and, when

@@ -15,10 +15,10 @@
 //!   goes, they are dropped, and their row ids are stale (REQ-ATV-011 (d)). The answers of the
 //!   titles go with them.
 //! - Details: `uts/v3/movies/<id>` (with `ctx_agid` when the service gave one for this movie) and
-//!   `uts/v3/shows/<id>`. Seasons and episodes: 1 request, `uts/v3/shows/<id>/episodes` with
-//!   `includeSeasonSummary`. The parameters are those of the home page. Observed are only
-//!   `data.playables` and the names of the parameters (APPLETV-OBS7, APPLETV-PROGRESS-OBS 2.1);
-//!   the other field names here are to be checked by qa. A title of another kind has only what the
+//!   `uts/v3/shows/<id>`. Seasons and episodes: `uts/v3/shows/<id>/episodes` with
+//!   `includeSeasonSummary`, then pages of 10 with `nextToken=<start>:10` up to
+//!   `totalEpisodeCount`, as the web client asks for them (APPLETV-OBS10). The answers do not name
+//!   a next page. The parameters are those of the home page. A title of another kind has only what the
 //!   home or the search gave.
 //! - Playback (`open_title`): the entry of `data.playables` of the movie or the episode, from the
 //!   answer the details page has, as the web client does. `appletv_play::open_playable` plays it.
@@ -51,6 +51,10 @@ const TITLES: &str = "/api/uts/v3";
 const SEARCH: &str = "/api/uts/v3/search";
 /// `topResultsOnly` of a search: the web client always sends this value (APPLETV-OBS9).
 const TOP_RESULTS_ONLY: &str = "true";
+/// Episodes asked for in 1 page (`nextToken=<start>:<count>`), as the web client does.
+const PAGE_EPISODES: u32 = 10;
+/// Most pages read after the first answer of a show: 300 episodes.
+const MAX_PAGES: u32 = 30;
 /// `Row::context` of every row: no special row of the browse window.
 const CONTEXT: &str = "shelf";
 /// Width asked for a picture (`{w}` of its address), as the pictures of the other services.
@@ -75,6 +79,30 @@ struct Show {
     episodes: Vec<Episode>,
 }
 
+/// The `episodes` answers of a show.
+struct EpisodePages {
+    /// The first answer, then the pages in their order. A page that failed is not here.
+    answers: Vec<Value>,
+    /// `totalEpisodeCount` of the first answer.
+    total: Option<u32>,
+    /// All requests, with the first one and a failed one.
+    requests: u32,
+    stopped: Stopped,
+}
+
+/// Why no more pages of a show were read.
+enum Stopped {
+    /// The first answer had all episodes.
+    None,
+    /// The first answer had no `totalEpisodeCount`.
+    NoTotal,
+    End,
+    Empty,
+    Limit,
+    /// The request with this `nextToken` failed.
+    Error(String),
+}
+
 /// What the service gave for the login of now.
 #[derive(Default)]
 struct State {
@@ -84,10 +112,15 @@ struct State {
     /// The state is that of a login.
     account: bool,
     rows: Vec<Row>,
-    /// The search results so far, by title id: their details pages need the card.
+    /// The results of the last search, by title id: their details pages need the card.
     found: HashMap<String, TitleRef>,
+    /// The term asked for last. The late answer of an older one does not replace `found`.
+    term: String,
     session: Option<Arc<Session>>,
     shows: HashMap<String, Arc<Show>>,
+    /// The shows of which a page failed, for the details page that is open. The next one reads
+    /// them again.
+    partial: HashMap<String, Arc<Show>>,
     /// The `playables` entry of each movie and episode read, by title id.
     playables: HashMap<String, Value>,
     /// The kinds of the titles seen, and the show of each episode seen. They stay when the rest is
@@ -105,6 +138,7 @@ impl State {
         self.found.clear();
         self.session = None;
         self.shows.clear();
+        self.partial.clear();
         self.playables.clear();
     }
 }
@@ -251,20 +285,65 @@ impl AppleCatalog {
         Ok(v)
     }
 
+    /// The `episodes` answers of show `id`, 1 request after the other. An expired login is
+    /// always an error, another failure only that of the first one: after it, what was read counts.
+    fn episode_pages(&self, s: &Session, id: &str) -> Res<EpisodePages> {
+        let path = format!("{TITLES}/shows/{id}/episodes");
+        let first = self.api(s, &path, &[("includeSeasonSummary", "true")], "episodes")?;
+        let count = episode_list(&first)?.len();
+        eprintln!("{}", keys_log(&first));
+        let total = number(&first["data"], "totalEpisodeCount");
+        let mut pages = EpisodePages { answers: vec![first], total, requests: 1, stopped: Stopped::None };
+        let Some(total) = total else {
+            pages.stopped = Stopped::NoTotal;
+            return Ok(pages);
+        };
+        if count >= total as usize {
+            return Ok(pages);
+        }
+        let mut start = 0;
+        // A page with only known episodes does not end it: the first answer can be from the middle.
+        pages.stopped = loop {
+            if start >= total {
+                break Stopped::End;
+            }
+            if start >= MAX_PAGES * PAGE_EPISODES {
+                break Stopped::Limit;
+            }
+            let token = format!("{start}:{PAGE_EPISODES}");
+            let more = [("nextToken", token.as_str()), ("selectedSeasonEpisodesOnly", "false"), ("includeSeasonSummary", "false")];
+            pages.requests += 1;
+            let answer = self.api(s, &path, &more, "episodes").and_then(|v| Ok((episode_list(&v)?.is_empty(), v)));
+            match answer {
+                Ok((true, _)) => break Stopped::Empty,
+                Ok((false, v)) => pages.answers.push(v),
+                Err(e @ CatalogError::NotLoggedIn(_)) => return Err(e),
+                Err(e) => {
+                    eprintln!("[appletv] {e}");
+                    break Stopped::Error(token);
+                }
+            }
+            start += PAGE_EPISODES;
+        };
+        Ok(pages)
+    }
+
     /// The seasons and episodes of show `id`, from the service. They and the `playables` entries
     /// are kept.
     fn show(&self, id: &str) -> Res<Arc<Show>> {
         let (epoch, s) = self.session()?;
-        let v = self.api(&s, &format!("{TITLES}/shows/{id}/episodes"), &[("includeSeasonSummary", "true")], "episodes")?;
-        let (show, found) = show(id, &v)?;
-        let total: u32 = show.seasons.iter().map(|s| s.episode_count).sum();
-        eprintln!("[appletv] show seasons={} episodes={}/{total} playable={}", show.seasons.len(), show.episodes.len(), found.len());
+        let pages = self.episode_pages(&s, id)?;
+        let (show, found) = show(id, &pages.answers)?;
+        eprintln!("{}", show_log(&show, found.len(), &pages));
         let show = Arc::new(show);
         let mut st = self.current();
         st.show_of.extend(show.episodes.iter().map(|e| (e.id.clone(), id.to_string())));
         if st.epoch == epoch {
             st.playables.extend(found);
-            st.shows.insert(id.to_string(), show.clone());
+            st.partial.remove(id);
+            let failed = matches!(pages.stopped, Stopped::Error(_));
+            let known = if failed { &mut st.partial } else { &mut st.shows };
+            known.insert(id.to_string(), show.clone());
         }
         Ok(show)
     }
@@ -484,22 +563,58 @@ fn year(date: &Value) -> Option<u16> {
     iso.as_deref().or(date.as_str())?.get(..4)?.parse().ok()
 }
 
-/// The seasons and episodes of an `episodes` answer for show `id`, and the `playables` entry of
-/// each episode that has one. The seasons are those of the summary and those of the episodes.
-fn show(id: &str, answer: &Value) -> Res<(Show, Vec<(String, Value)>)> {
-    let data = &answer["data"];
-    let list = data["episodes"].as_array().ok_or_else(|| CatalogError::Parse("episodes: data.episodes".into()))?;
-    let all = playables(data.get("playables"));
-    let (mut episodes, mut found) = (Vec::new(), Vec::new());
+/// The episodes of an `episodes` answer.
+fn episode_list(answer: &Value) -> Res<&Vec<Value>> {
+    answer["data"]["episodes"].as_array().ok_or_else(|| CatalogError::Parse("episodes: data.episodes".into()))
+}
+
+/// The log line of the field names of the first `episodes` answer. No values.
+fn keys_log(answer: &Value) -> String {
+    let keys: Vec<&str> = answer["data"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+    format!("[appletv] episodes data keys={}", keys.join(","))
+}
+
+/// The log line of a show that was read.
+fn show_log(show: &Show, playable: usize, pages: &EpisodePages) -> String {
+    let total = pages.total.map_or("-".into(), |n| n.to_string());
+    let stopped = match &pages.stopped {
+        Stopped::None => "none".into(),
+        Stopped::NoTotal => "no_total".into(),
+        Stopped::End => "end".into(),
+        Stopped::Empty => "empty".into(),
+        Stopped::Limit => "limit".into(),
+        Stopped::Error(token) => format!("error nextToken={token}"),
+    };
+    format!("[appletv] show seasons={} episodes={}/{total} playable={playable} pages={} stopped={stopped}", show.seasons.len(), show.episodes.len(), pages.requests)
+}
+
+/// The seasons and episodes of the `episodes` answers for show `id`, and the `playables` entry of
+/// each episode that has one. The seasons are those of the summary, which only the first answer
+/// has, and those of the episodes. Each episode is there once, in the order of the numbers.
+fn show(id: &str, answers: &[Value]) -> Res<(Show, HashMap<String, Value>)> {
+    let (mut episodes, mut found) = (Vec::new(), HashMap::new());
+    let mut seen = HashSet::new();
     let mut listed: BTreeMap<u32, u32> = BTreeMap::new();
-    for e in list {
-        let (Some(ep), Some(title)) = (text(e, "id"), text(e, "title")) else { continue };
+    let mut list = Vec::new();
+    for a in answers {
+        let all = playables(a["data"].get("playables"));
+        for e in episode_list(a)? {
+            let Some(ep) = text(e, "id") else { continue };
+            // Also of an episode that is known: its first answer can be without the entry.
+            if let Some(p) = episode_playable(&all, id, &ep, e) {
+                found.entry(ep.clone()).or_insert_with(|| p.clone());
+            }
+            list.push((ep, e));
+        }
+    }
+    for (ep, e) in list {
+        let Some(title) = text(e, "title") else { continue };
+        if !seen.insert(ep.clone()) {
+            continue;
+        }
         let season = number(e, "seasonNumber").unwrap_or(1);
         let count = listed.entry(season).or_default();
         *count += 1;
-        if let Some(p) = episode_playable(&all, id, &ep, e) {
-            found.push((ep.clone(), p.clone()));
-        }
         episodes.push(Episode {
             id: ep,
             season,
@@ -516,9 +631,10 @@ fn show(id: &str, answer: &Value) -> Res<(Show, Vec<(String, Value)>)> {
             avail_text: None,
         });
     }
+    episodes.sort_by_key(|e| (e.season, e.number));
     let season = |number: u32, short_name: String, episode_count: u32| (number, Season { id: format!("{id}/{number}"), number, short_name, episode_count });
     let mut seasons: BTreeMap<u32, Season> = listed.iter().map(|(n, count)| season(*n, String::new(), *count)).collect();
-    for s in data["seasonSummaries"].as_array().into_iter().flatten() {
+    for s in answers[0]["data"]["seasonSummaries"].as_array().into_iter().flatten() {
         let Some(n) = number(s, "seasonNumber") else { continue };
         let count = number(s, "episodeCount").or(listed.get(&n).copied()).unwrap_or(0);
         seasons.extend([season(n, text(s, "title").or(text(s, "label")).unwrap_or_default(), count)]);
@@ -609,15 +725,20 @@ impl Source for AppleCatalog {
         title_details(id, kind.unwrap_or(Kind::Unknown), content, card)
     }
 
+    /// A details page opens with it: a show of which a page failed is read again.
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
-        Ok(self.show(show_id)?.seasons.clone())
+        let known = self.current().shows.get(show_id).cloned();
+        Ok(known.map_or_else(|| self.show(show_id), Ok)?.seasons.clone())
     }
 
-    /// All episodes of the season (`<show id>/<number>`), from the answer of `seasons`.
+    /// All episodes of the season (`<show id>/<number>`), from the answers of `seasons`.
     fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
         let parsed = season_id.rsplit_once('/').and_then(|(show, n)| Some((show, n.parse::<u32>().ok()?)));
         let (show_id, number) = parsed.ok_or_else(|| CatalogError::Api("episodes: season id".into()))?;
-        let known = self.current().shows.get(show_id).cloned();
+        let known = {
+            let st = self.current();
+            st.shows.get(show_id).or_else(|| st.partial.get(show_id)).cloned()
+        };
         let show = known.map_or_else(|| self.show(show_id), Ok)?;
         let items: Vec<Episode> = show.episodes.iter().filter(|e| e.season == number).skip(from as usize).cloned().collect();
         // Not an empty list: the page would say that the season has no episode.
@@ -634,6 +755,7 @@ impl Source for AppleCatalog {
             return Ok(Page { items: Vec::new(), next: None });
         }
         let (epoch, s) = self.session()?;
+        self.current().term = term.to_string();
         let answer = self.api(&s, SEARCH, &[("searchTerm", term), ("topResultsOnly", TOP_RESULTS_ONLY)], "search")?;
         drop(s);
         let items = results(&answer)?;
@@ -641,7 +763,9 @@ impl Source for AppleCatalog {
         let mut st = self.current();
         let own_epoch = st.epoch == epoch;
         st.kinds.extend(items.iter().map(|t| (t.id.clone(), t.kind)));
-        st.found.extend(items.iter().map(|t| (t.id.clone(), t.clone())));
+        if st.term == term {
+            st.found = items.iter().map(|t| (t.id.clone(), t.clone())).collect();
+        }
         // The movie links of the answer, as those of the home.
         if let Some(own) = st.session.as_mut().filter(|_| own_epoch) {
             Arc::make_mut(own).ctx_agid.extend(ctx_agids(&answer.to_string()));

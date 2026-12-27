@@ -75,3 +75,37 @@
 - 第 6 項：按 1 集播放時，播的是按下的那 1 集。
 - 第 7 項：驗收 0a 的 `[appletv] license released`。
 - 這次沒有按播放。`play pick` 行記錄播放鍵指向哪 1 集，例如 `play pick season=1 episode=4`。這行不是播放。
+
+## 8. 補充（2026-12-27）：第 3 項再找特別篇，第 6、7 項
+
+執行檔：main `100c6354` 的 release build。已登入的選片畫面，`tools/headless.sh`，沒有播放，沒有租約。
+
+找法：
+
+- 搜尋 10 個詞。搜尋結果切到 Apple TV，開第 1 個結果的詳細頁。
+- 季號看 omniplay 的 log：`seasons count=`，以及 `season index=0 number=`（第 1 季的季號）。
+- 片名用測試瀏覽器（9339）開網頁版的劇頁，讀頁面標題。
+
+| 搜尋詞 | 第 1 個結果 | log |
+|---|---|---|
+| Mythic Quest | 神話任務（劇） | `seasons=4 episodes=40/40`，第 1 季的季號 1，第 1 季 11 集 |
+| Doctor Who | 時光大盜（劇） | `seasons=1 episodes=10/10`，季號 1 |
+| Sherlock | 黑鳥（劇） | `seasons=1 episodes=6/6`，季號 1 |
+| Downton Abbey | 電影，不是劇 | 沒有季 |
+| Friends | 掩耳盜鄰（劇） | `seasons=2 episodes=19/19`，季號 1，第 1 季 9 集 |
+| The Office | 片廠風雲（劇） | `seasons=1 episodes=10/10`，季號 1 |
+| 特別篇 | Apple TV 沒有結果 | 沒有開詳細頁 |
+| Carpool Karaoke | Carpool Karaoke 兜風 KTV（劇） | `seasons=1 episodes=22/22`，只有第 5 季，22 集 |
+| Snoopy | 電影，不是劇 | 沒有季 |
+| Fraggle Rock | Fraggle Rock（劇） | `seasons=4 episodes=96/96`，季號 1，第 1 季 24 集 |
+
+結果：
+
+- 8 部劇都沒有第 0 季。所以第 3 項還是沒有做，請 pm 照先前的決定用 `cargo test` 判定。
+- 神話任務的 2 集特別篇，網頁版本身就放在第 1 季。網頁版的季與集數是 `1:11 2:9 3:10 4:10`。omniplay 的第 1 季也是 11 集，和網頁版相同。
+- 程式碼的觀察：`src/appletv_catalog.rs` 的集沒有 `seasonNumber` 時，歸到第 1 季（`unwrap_or(1)`）。這 8 部的集都有季號，所以沒有遇到這種情況。
+
+第 6、7 項：
+
+- 已在 Apple TV 租約下實測，2 項都通過。
+- 結果在 `docs/qa/DEF-MP4-MULTI-TRACK.md` 第 4 節。

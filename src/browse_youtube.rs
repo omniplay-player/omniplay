@@ -5799,6 +5799,42 @@ mod tests {
         assert_eq!((s.pos(0), s.target(0), s.unsettled()), (570.0, 570.0, false));
     }
 
+    /// `End` with a target in the row of skeletons, between two stops: the page left on the way is
+    /// where it comes to rest when it is not left.
+    #[test]
+    fn yscroll_halt_during_end_in_the_skeletons() {
+        let (now, ctx) = (Instant::now(), egui::Context::default());
+        let (end, max, old) = (2300.0, 2490.0, 2400.0);
+        let place = |s: &mut Scroll<1>, now| s.place(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 640.0)), max + 640.0, now);
+        // 100 ms after the key.
+        let on_the_way = || {
+            let mut s: Scroll<1> = Scroll::new(["page"]);
+            s.set_rows(190.0, end, now);
+            place(&mut s, now);
+            s.key_to(0, old, now);
+            assert_eq!(s.page_key(0, PageKey::End, end, now), (old, old));
+            place(&mut s, now + Duration::from_millis(100));
+            assert!(s.pos(0) > 0.0 && s.pos(0) < end && s.target(0) == old, "{}", s.pos(0));
+            s
+        };
+        let mut left = on_the_way();
+        let to = left.rest(old);
+        assert!(to != old && to != left.rest(left.pos(0)), "{to}");
+        left.halt();
+        assert_eq!((left.pos(0), left.target(0), left.unsettled()), (to, to, false));
+        // Not left: the movement, then the way to the row.
+        let mut stays = on_the_way();
+        let mut reached = false;
+        for ms in (100..3000).step_by(16) {
+            let t = now + Duration::from_millis(ms);
+            place(&mut stays, t);
+            stays.end_frame(&ctx, t);
+            reached |= stays.pos(0) == old;
+        }
+        assert!(reached, "it was at the target of the key first");
+        assert_eq!((stays.pos(0), stays.target(0), stays.unsettled()), (to, to, false));
+    }
+
     /// Panes without rows stop where they are: the search results, and the chips of the home.
     #[test]
     fn yscroll_leave_stays_without_rows() {

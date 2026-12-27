@@ -89,7 +89,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    3. 身分：User-Agent、`sec-ch-ua*`、ESN、裝置資訊、送給服務的身分欄位（例如 `bundleId`、`source`）。
    4. 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    5. 新服務的第 1 個播放路徑。
-   6. 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   6. 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/swe_run.py`、`tools/draft_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    7. 架構：改 3 個以上主要檔案的共用介面。例如 `nfsource::LicenseProvider`、`engine.rs` 的結構、`ServiceId` 以外的跨服務 trait。
    8. Windows 受保護播放與 YouTube 沙箱（見第 4 節第 4 點）。
 
@@ -133,6 +133,62 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
 5. 不用任何服務的商標、標誌、品牌配色與專用字型。
 6. 示意稿只有文件，不佔 cargo 名額。使用者送出表單後，designer 照常開 PR，結果交 sa 寫 REQ。
 
+### 3.4 不是高風險的 `py` 任務：`tools/swe_run.py`（決定 265）
+
+```
+python3 -I tools/swe_run.py start <TaskID> <issue> [--resume]
+python3 -I tools/swe_run.py status
+```
+
+起動（coordinator，在主 tree）：
+
+1. 照第 3.1 節建 worktree。分支名稱是 `<TaskID>`。不開 tab。
+2. 執行 `status`，加上正在做 `py` 任務的 swe tab。合計少於 2 個時才起動。
+3. 執行 `start <TaskID> <issue>`。輸出的 `scope:` 是可以改的檔。漏了檔時，請 pm 改 issue 的 Scope。
+4. 照第 3.1 節更新 `tasks/inflight.md` 與 issue 的狀態，通知 pm。
+
+issue 的條件：
+
+- 自己的帳號開的，狀態是 open。
+- Scope 把每個檔的完整路徑寫在反引號裡，例如 `docs/usage.md`。只算 `.py` 與 `.md`。同 1 句裡，「不改」後面的檔不算。
+- Scope 沒有高風險的檔。有的時候 `start` 會停止，改用 swe tab。
+
+執行：
+
+- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `haiku`，時間上限 60 分鐘。名額 2 個，同 1 個任務只能有 1 個。
+- `claude` 在 `pasta` 加 `bwrap` 的沙箱裡改檔、跑測試，再寫 PR 內文。界線見 `docs/workflow/hooks.md`。
+- 提示有 issue 內文與自己帳號的留言。別人的留言不放。
+- `claude` 結束後，工具在沙箱外檢查改動、commit，再用 `tools/issue.py pr` 開 PR。
+- API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `swe`。
+- 輸出在 `~/.cache/omniplay/swe-runs/`。不 commit，不貼 GitHub。`--resume` 要用這個目錄，任務合併前不刪。
+
+| `start` 的結束碼 | 意思 | coordinator 的處理 |
+|---|---|---|
+| 0 | 已在背景執行 | 等通知 |
+| 1 | 其他錯誤，例如沒有 worktree、Scope 有高風險的檔 | 照訊息修正 |
+| 2 | 名額已滿 | 等 1 個執行結束 |
+| 3 | 這個任務已在執行 | 等通知 |
+
+| 結果 | 意思 | 處理 |
+|---|---|---|
+| `PR` | PR 已開或已更新 | platform 照第 4 節起審查 |
+| `NEEDS_WORK` | 沒有改動、檢查沒過，或 `pr.md` 有 `Needs Clarification` | 工具沒有 commit，在 issue 留言並通知 pm。pm 補資訊後，請 coordinator 執行 `start --resume` |
+| `ERROR` | 結束碼不是 0、逾時、`is_error`、預算不足、沒有 `pasta` 或 `bwrap`，或開 PR 失敗 | 工具通知 coordinator。看 `run-<時間>.log`，排除原因後重跑。通知寫「已 commit」時，只執行通知裡的 `tools/issue.py pr` 指令 |
+
+退回與接手：
+
+- review 判定 `FAIL` 時，platform 照舊在 issue 留言，再請 coordinator 執行 `start <TaskID> <issue> --resume`。工具只給 `claude` 上次執行之後的留言。
+- 下面 1 項成立時，coordinator 在同 1 個 worktree 開 swe tab 接手：
+  - 同 1 個 PR 第 2 次 `FAIL`。
+  - `ERROR` 後重跑，仍然是 `ERROR`。
+- 執行超過 65 分鐘或程序當掉時，看門狗通知 coordinator。
+
+觀察期：
+
+1. 只派不是高風險的 `py` 任務。觀察前 5 次。
+2. coordinator 記下 review 的 `FAIL` 次數、接手次數與費用，交給 architect。
+3. 5 次裡有 2 次要 swe tab 接手時，architect 通知 lead。要換模型時由使用者決定。
+
 ## 4. 審查與合併（platform）
 
 1. swe、design 開 PR 時用 `--notify platform`，不再通知 lead。
@@ -146,7 +202,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。
    - 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
-   - 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
+   - 流程工具：`tools/issue.py`、`tools/claude_run.py`、`tools/review_run.py`、`tools/qa_run.py`、`tools/swe_run.py`、`tools/draft_run.py`、`tools/patrol.py`、`tools/agent_*.py`、`tools/release.py`、`.github/workflows/`。
    - 新增相依套件或改套件的來源。只改版本號（同名、同來源）不算。`pr_queue.py` 讀不到檔案時當成高風險。符合下面任何 1 項就算：
      - `Cargo.toml` 的相依套件表有新的套件。`[build-dependencies]`、`[dev-dependencies]`、`[workspace.dependencies]` 與 `[target.*]` 底下的表也算。
      - `Cargo.toml` 的現有套件在任何 1 個表改了 `git`、`path`、`registry`、`branch`、`rev` 或 `tag`。

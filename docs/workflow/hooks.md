@@ -95,6 +95,37 @@ Windows 上 `display_guard.py` 的差別：
 
 無頭顯示 `nftest-qa` 由 `qa_run.py` 起動與停止。KWin 會保留起動時的環境，別的 agent 也會用到它。`tools/headless.sh` 會先清掉 `ANTHROPIC_API_KEY` 與 `CLAUDE_CODE_OAUTH_TOKEN`，所以 KWin 與 omniplay 都不帶 key。
 
+### `claude -p` 的 `py` 任務（決定 265）
+
+`tools/swe_run.py` 不載入專案的 hook，界線是沙箱。`claude-api` 在沙箱外執行，因為它要讀 key 與帳本。`PATH` 前面的啟動檔用 `pasta` 與 `bwrap` 起真的 `claude`。
+
+| 路徑 | 沙箱裡 |
+|---|---|
+| 這個任務的 worktree | 可以寫 |
+| worktree 的 `.git` 檔、主 tree 的 `.git/` | 只讀 |
+| 執行目錄的 `home/`（暫時的 `HOME`）與 `work/`（`pr.md`） | 可以寫 |
+| `/usr`、`/etc`、`claude` 執行檔、`/run/systemd/resolve` | 只讀 |
+| `/tmp` | 暫時的 |
+| 其他，包含主 tree 的工作目錄、真的 `HOME`、`/run/user` 的 socket | 不掛 |
+
+- 網路：`bwrap` 在 `pasta` 的網路空間裡執行，連不到主機的 `127.0.0.1` 與 abstract socket。仍然連得到網際網路與區域網路的其他機器。lead 接受這個風險。
+- 找不到 `pasta`、`bwrap` 或 `setpriv` 時不起 `claude`，結果是 `ERROR`。沒有關掉沙箱的選項。
+- `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`：`claude` 用 Bash 執行的程式讀不到 API key。這個變數把權限模式改成 `default`，所以允許的工具全部寫在 `ALLOWED`。
+- `--setting-sources user`：`HOME` 是暫時的，沒有使用者設定。worktree 的 `.claude/` 不載入，所以專案的 hook 也不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
+- `AGENTS.md` 不會自動載入。提示的第 1 步要 `claude` 讀它。
+- 環境變數只留 `KEEP_ENV` 列出的。
+- 任何 1 個程序收到 `KILL` 時，`setpriv --pdeathsig` 與 `--die-with-parent` 會結束其他程序。
+
+`claude` 寫的檔都當成不可信。工具在沙箱外 commit 前做下列檢查：
+
+- git 指令明確指定 `--git-dir` 與 `--work-tree`。
+- 刪除這次新增的 0 byte 檔（`SCRUB` 留下的占位檔）與 `__pycache__`。起動前就有的檔不刪。
+- 改動只能是 Scope 列出的 `.py` 或 `.md`。`.gitignore` 忽略的檔也檢查。
+- 拒絕 symlink、`.claude/`、`.github/`、`.cargo/`、`tools/hooks/`、`tools/pr_queue.py` 判斷為高風險的檔，以及有 key 或本機路徑的檔。
+- 只 `git add` 通過檢查的檔。有 1 個檔沒過時，全部不 commit。worktree 保留。
+
+在允許清單、掛載的路徑或環境變數加新的項目時，算高風險 PR。
+
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 
 1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。
@@ -140,6 +171,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `STALL ...` | lead 閒置、backlog 還有 Pending 或 Redo，而且沒有 agent 在工作 | 查是哪一棒漏了通知，補送通知 |
 | `HUNG <pid> ...` | 無頭顯示上的 `test-` 指令執行超過 20 分鐘，可能卡住 | 通知該程序的負責 agent 結束並重跑 |
 | `REVIEW-RUN PR #N ...` | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | `--act` 會通知 platform。platform 用 `tools/review_run.py status` 查，再重跑 |
+| `SWE-RUN <TaskID> #N ...` | `tools/swe_run.py` 的執行超過 65 分鐘，或鎖檔有紀錄但程序不在 | 用 `tools/swe_run.py status` 查，再重跑或改用 swe tab |
 | `CRED-BROWSER <埠> ...` | 登入的測試瀏覽器過期，或它的狀態檔內容不對 | 過期時不用處理，`--act` 會通知持有者與 lead。狀態檔不對時通知 lead |
 | `OK ...` | 沒有要處理的事 | 不動作 |
 
@@ -153,6 +185,7 @@ coordinator 每 30 分鐘執行一次，當作 hooks 的備援。腳本只讀，
 | `pr_queue.py list` 有項目 | platform | 待審的 PR 編號 |
 | `tools/review_run.py` 的審查跑超過 50 分鐘，或鎖檔有紀錄但程序不在 | platform | PR 編號與名額。同 1 次審查的同 1 個問題只通知 1 次 |
 | `tools/qa_run.py` 的 qa-p 跑超過 65 分鐘，或鎖檔有紀錄但程序不在 | pm | TaskID、issue 與原因。同 1 次執行的同 1 個問題只通知 1 次。看門狗不停止也不重起 qa-p。`nftest-qa` 顯示還在，而且鎖檔不存在或鎖檔的程序不在時，看門狗停止這個顯示。鎖檔是空的或讀不到時不停止，下 1 次巡查再看 |
+| `tools/swe_run.py` 的執行超過 65 分鐘，或鎖檔有紀錄但程序不在 | coordinator | TaskID、issue、名額與原因。同 1 次執行的同 1 個問題只通知 1 次。正在執行的也算進 py 的名額 |
 | `tools/cred_browser.py` 的瀏覽器過期 | 持有者與 lead | 服務、埠、TaskID。同 1 次到期各通知 1 次。過期 30 分鐘後，看門狗關閉它並通知。關閉失敗時通知 lead 1 次 |
 | 最新 `v*` tag 之後 main 有合併，main 的 CI 全過，60 分鐘內沒有新合併 | platform-merge | 照決定 203 出版 |
 | 本機佇列有 `ready`，本機 swe 與 design 少於 2 個 | coordinator | 派工 |

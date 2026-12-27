@@ -1192,3 +1192,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（lead r1185 第 5 節第 3 點）：待併：下次改 `docs/usage.md` 的任務，把 Apple TV 登入的 2 行 log 範例（第 429 行 `login ok names=<數量>`、第 441 行 `--check` 的那行）改成 #1184 的新格式（加 `user=<yes/no>`，登入成功另加 `user_after_s`），不另開任務。
 2026-12-27 pm（patrol 補單）：cargo 空 1、py 空 2，沒有可派的項目。第 329 列 #1177 擱置（TD-5 觸發條件未到），第 332 列 #1183 擱置（等第 333 列），第 333 列 #1184 PR #1185 審查中。backlog 的 Pending 列是 home、x1 或條件式（TD-AV-TRACE、Y-SHORTS-SHELF 等 qa 觀察第 180 列），architect 技術債 TD-2～TD-5 都是觸發條件未到。名額空著（lead：不派填空的任務）。
 2026-12-27 pm（platform-merge）：第 331 列 #1181 合併（73e57415，regress pass=16 diff=0），#1181 重新開啟、merged。驗收 2 第 3 點要觀看狀態送出，和 #1179 (17) 一起等 #1184。review 備註第 1、2 點記在 backlog。
+2026-12-27 pm（patrol 補單）：和上 1 次相同，沒有可派的項目（第 331 列等 qa、第 332 列擱置、第 333 列 PR #1185 合併中，技術債的觸發條件未到）。名額空著。

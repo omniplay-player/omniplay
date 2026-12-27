@@ -187,14 +187,20 @@ pub const NOT_SUPPORTED: &str = "此平台不支援";
 ///   Edge on Windows, REQ-XPL-033).
 /// - `browse` with the real account says Edge on Windows (`msl::Client::windows_edge`) and
 ///   has Netflix only.
-/// - `login netflix` and `login --help` run (X1-WIN-LOGIN); other `login` forms do not.
+/// - `login netflix` and `login --help` run (X1-WIN-LOGIN). `login disney [--cdp <addr>]`
+///   runs and only says that it is not supported. Other `login` forms do not run.
 pub fn supported(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None | Some("--version" | "--help" | "-h" | "help" | "browse" | "mfprobe") => true,
         Some("test-poster") => false,
-        // `login netflix` and the help only: Disney+ and YouTube logins are not for Windows
-        // (X1-WIN-LOGIN). The cookie goes in a hidden prompt; the check asks as Edge on Windows.
-        Some("login") => matches!(args.get(1..), Some([s]) if matches!(s.as_str(), "netflix" | "--help" | "-h")),
+        // `login netflix` and the help (X1-WIN-LOGIN): the cookie goes in a hidden prompt; the
+        // check asks as Edge on Windows. `login disney [--cdp <addr>]` runs only to say that
+        // Disney+ is not supported (`disney_login_browser::login`, DEF-DSN-WIN-ENTRY).
+        Some("login") => match args.get(1..) {
+            Some([s]) => matches!(s.as_str(), "netflix" | "disney" | "--help" | "-h"),
+            Some([s, o, _]) => s == "disney" && o == "--cdp",
+            _ => false,
+        },
         Some(c) => c.starts_with("test-") || c.starts_with('-'),
     }
 }
@@ -515,6 +521,9 @@ mod tests {
             &["login", "netflix"],
             &["login", "--help"],
             &["login", "-h"],
+            // They only say "not supported" (DEF-DSN-WIN-ENTRY).
+            &["login", "disney"],
+            &["login", "disney", "--cdp", "127.0.0.1:1"],
         ] {
             assert!(supported(&args(a)), "{a:?}");
         }
@@ -578,9 +587,10 @@ mod tests {
     #[test]
     fn service_commands_not_supported() {
         for a in [
-            &["login", "disney"][..],
-            &["login", "youtube"],
+            &["login", "youtube"][..],
             &["login", "disney", "--from-browser"],
+            &["login", "disney", "--cdp"],
+            &["login", "youtube", "--cdp", "127.0.0.1:1"],
             &["login"],
             &["play", "80000000"],
             &["play", "--fake", "80000000"],

@@ -7,6 +7,7 @@
 use super::play::{env_sub_lang, user_error};
 use anyhow::{anyhow, bail, Result};
 use omniplay::browse::Opened;
+use omniplay::disney_auth::DisneyError;
 use omniplay::disney_play::{self, Account, Net, TitleRef};
 use omniplay::hls;
 use omniplay::cdm::Cdm;
@@ -26,9 +27,13 @@ pub fn playlists() -> Playlists {
 }
 
 /// The account: public login page and SDK configuration (`Account::connect`). The login data
-/// file is read at each request. An error: the detail to the log, a general message.
+/// file is read at each request. An error: the detail to the log, a general message; on
+/// Windows its own message (`DisneyError::UnsupportedOs`).
 pub fn connect(net: Arc<dyn Net>, login: &Path) -> Result<Arc<Account>> {
-    let account = Account::connect(net, login).map_err(|e| user_error(e, "無法連線到服務。請檢查網路後重新播放。"))?;
+    let account = Account::connect(net, login).map_err(|e| match e.downcast_ref::<DisneyError>() {
+        Some(DisneyError::UnsupportedOs) => e,
+        _ => user_error(e, "無法連線到服務。請檢查網路後重新播放。"),
+    })?;
     Ok(Arc::new(account))
 }
 
@@ -170,6 +175,20 @@ mod tests {
         for bad in ["", "entity-", "entity-a&b=c", "entity-a/b", "81034", "season-1"] {
             assert!(title_ref(bad).is_none(), "{bad}");
         }
+    }
+
+    /// DEF-DSN-WIN-ENTRY: the message of the screen, and no request (the public login page too).
+    #[cfg(windows)]
+    #[test]
+    fn windows_connect_sends_nothing() {
+        struct NoNet;
+        impl Net for NoNet {
+            fn send(&self, _: &disney_play::Request) -> Result<(u16, Vec<u8>)> {
+                panic!("a request on Windows")
+            }
+        }
+        let e = connect(Arc::new(NoNet), Path::new("no-such-login.json")).err().unwrap();
+        assert_eq!(e.to_string(), "Windows 版還不支援 Disney+");
     }
 
     #[test]

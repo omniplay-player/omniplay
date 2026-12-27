@@ -305,6 +305,10 @@ struct UreqHttp(ureq::Agent);
 
 impl Http for UreqHttp {
     fn send(&self, url: &str, headers: &[(String, String)], body: Option<&str>) -> Result<(u16, String), String> {
+        // DEF-DSN-WIN-ENTRY: as `check_os` of the login and playback transports.
+        if cfg!(windows) {
+            return Err(DisneyError::UnsupportedOs.to_string());
+        }
         let mut req = if body.is_some() { self.0.post(url) } else { self.0.get(url) };
         for (k, v) in headers {
             req = req.set(k, v);
@@ -1492,6 +1496,18 @@ mod tests {
 
     fn e(n: u32) -> String {
         format!("entity-{U}{n:02}")
+    }
+
+    /// DEF-DSN-WIN-ENTRY: the catalog transport sends nothing on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn windows_transport_sends_nothing() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/x", l.local_addr().unwrap());
+        let http = UreqHttp(crate::msl::http_agent(Duration::from_secs(2)));
+        assert_eq!(http.send(&url, &[], None), Err("Windows 版還不支援 Disney+".to_string()));
+        assert_eq!(l.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[test]

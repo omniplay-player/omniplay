@@ -87,6 +87,13 @@ struct Session {
     set_cookie: SetCookies,
 }
 
+impl Session {
+    /// The `sf` parameter: the region of the answers.
+    fn region(&self) -> Option<&str> {
+        self.params.iter().find(|(n, _)| *n == "sf").map(|(_, v)| v.as_str())
+    }
+}
+
 /// The seasons and episodes of a show.
 struct Show {
     seasons: Vec<Season>,
@@ -121,7 +128,7 @@ enum Stopped {
 #[derive(Default)]
 struct State {
     generation: u64,
-    /// Plus 1 each time everything is dropped: an answer from before is not kept.
+    /// Plus 1 each time the login or the region changes: an answer from before is not kept.
     epoch: u64,
     /// The state is that of a login.
     account: bool,
@@ -759,7 +766,10 @@ impl Source for AppleCatalog {
     fn home(&self, _rows: usize, _per_row: usize) -> Res<Home> {
         let mut again = true;
         loop {
-            let account = appletv_login::load(&self.dir).is_some();
+            let (account, epoch) = {
+                let st = self.current();
+                (st.account, st.epoch)
+            };
             let answer = self.open_session().and_then(|s| {
                 let mut v = self.api(&s, HOME, &[], "home")?;
                 if account {
@@ -778,7 +788,14 @@ impl Source for AppleCatalog {
             }
             session.ctx_agid.extend(ctx_agids(&answer.to_string()));
             let mut st = self.lock();
-            st.drop_all();
+            // A home of the same login and region replaces the rows only: the rest is still of use.
+            let same = st.epoch == epoch && st.account == account && st.session.as_ref().is_some_and(|old| old.region() == session.region());
+            if same {
+                st.generation += 1;
+                st.rows.clear();
+            } else {
+                st.drop_all();
+            }
             st.account = account;
             st.session = Some(Arc::new(session));
             st.rows = rows(&answer, st.generation)?;

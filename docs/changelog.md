@@ -2,6 +2,61 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.26.0
+
+Apple TV 的影片可以播放了。v0.25.0 播約 8 秒後影片停住的問題已修正。Apple TV 頁多了「繼續觀看」。選片畫面的 Page Up 與 Page Down 直接捲到列與列之間。
+
+### Apple TV
+
+- 播放。以前：播約 8 秒後，影片停在同 1 個畫面。現在：影片照常播放（DEF-MP4-MULTI-TRACK #1136、APPLETV-PLAY #1036）。影片檔同時有字幕軌時，程式只取要播的影片軌。
+- 從頭播時，不加密的片頭接加密的正片，不再跳過約 10 秒（DEF-ATV-LEAD-SHIFT #1156）。
+- 跳轉後先播的低解析度第 1 段，用正確的 key（DEF-ATV-SEEK-LOWRES #1155）。
+- Apple TV 頁新增「繼續觀看」列（APPLETV-CONTINUE #1046、TD-ATV-UPNEXT-FIXTURE #1154）。只在 Apple TV 頁，不進合併模式的「繼續觀看」。
+- 影集的「下一季」不再從一般季進到第 0 季（特別篇）。第 0 季只能手動選（DEF-SPECIALS-NEXT #1168）。
+- 搜尋途中登入改變時，舊登入的結果不再寫進新的狀態（DEF-ATV-SEARCH-EPOCH #1144）。
+- [待驗收] 播放時向服務回報觀看狀態，讓帳號的「繼續觀看」和網頁版一致（APPLETV-PROGRESS #1179）。見已知問題。
+- [待驗收] 從「繼續觀看」開始時，從正片的位置接著播。以前早開始 1 段片頭的長度（DEF-ATV-RESUME-LEAD #1181）。
+- [待驗收] 登入後多讀最多 20 秒的 cookie，等帳號的識別資料出現（DEF-ATV-NOUSER #1184）。登入成功的訊息多了 `user=yes` 或 `user=no`，`login appletv --check` 也印出。
+
+### YouTube
+
+- 首頁的捲動動畫中換頁，回來時重新對齊到列與列之間（DEF-YT-HALT-ALIGN #1150）。
+
+### Disney+
+
+- [待驗收] Windows 版在入口就停止：`login disney` 不開瀏覽器，畫面顯示「Windows 版還不支援 Disney+」（DEF-DSN-WIN-ENTRY #1060）。
+- 格狀頁載入失敗時，顯示的文字和其他頁相同（DEF-DSN-GRID-TEXT #1157）。
+
+### 選片畫面與共通
+
+- 有列間對齊的頁面，Page Up 與 Page Down 直接捲到列與列之間，不再先捲過頭再往回（UX-PAGEKEY-ROW-SNAP #1141、UX-PAGEKEY-ROW-SNAP-FOLLOW #1149）。
+- 在導覽列的設定檔按鈕上雙擊，視窗不再最大化（DEF-CSD-BAR-DOUBLE #1152）。
+- `docs/usage.md`：逐格按鍵的方向改寫成不會讀反的寫法（DOC-FRAMESTEP-WORDING #1148）。
+
+### 內部與工具
+
+- 不是高風險的 Python 與文件任務，改由背景的 `claude -p` 在沙箱裡做（TD-SWE-CLAUDE-P #1138、TD-SWE-RUN-FOLLOWUP #1158）。
+- 新增 `draft_run.py`，用 `claude -p` 寫 triage、測試報告、結構、技術債與需求的草稿（TD-DRAFT-CLAUDE-P #1139、TD-DRAFT-CLAUDE-P2 #1140）。
+- qa-p 的結論只寫有指令輸出或截圖的項目（TD-QAP-EVIDENCE #1146）。
+- `docs/usage.md` 列出 browse 腳本的動作，補 5 個缺口（TD-QAP-SCRIPT-DOC #1151、TD-QAP-SCRIPT-DOC2 #1174）。
+
+### 已知問題
+
+- Apple TV 的觀看狀態可能送不出去。v0.25.0 登入的資料缺少帳號的識別資料（`pldfltcid`），播放時 log 有 `status=nouser`。請重新執行 1 次 `omniplay login appletv`。結果仍是 `user=no` 時，觀看狀態不會送出，修正中（DEF-ATV-NOUSER）。
+- Apple TV 不顯示字幕。
+- `omniplay play` 的 Apple TV 網址只接受電影。影集從選片畫面播放。
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- Apple TV 的觀看狀態回報與從「繼續觀看」接著播（#1179、#1181）。等重新登入的結果是 `user=yes` 後，qa 用 2 次 Apple TV 租約實測。
+- Apple TV 登入後補讀 cookie（#1184），只有 CI 的測試。等使用者重新登入 1 次。
+- Windows 版 Disney+ 的入口畫面（#1060），等 Windows 實機驗收。
+
 ## v0.25.0
 
 YouTube 改在選片視窗的展開卡播放，取代 v0.24.0 的播放視窗。YouTube 多了頻道頁、左圖右文的首頁與續播。Apple TV 可以登入、看目錄與搜尋，但是電影播約 8 秒後影片會停住。

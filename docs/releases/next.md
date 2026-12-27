@@ -2,6 +2,21 @@
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
+## v0.26.0：Apple TV 播放、繼續觀看、Page 鍵列間對齊（pm，2026-12-27）
+
+- 版號：MINOR 0.26.0（決定 220 第 3 點）。v0.25.0 之後有使用者看得到的新功能：Apple TV 的影片可以播放（v0.25.0 播約 8 秒停住），Apple TV 頁的「繼續觀看」，Page 鍵直接捲到列間。
+- 內容：v0.25.0 之後到 ed47efc1（#1185）合併進 main 的 24 個任務，見 `docs/changelog.md` 的 v0.26.0 段落。
+- 不等 Apple TV 觀看狀態：持續出版（決定 203）。#1179、#1181、#1184 已合併但還沒實測，changelog 標「[待驗收]」，`status=nouser` 寫在已知問題。
+- 出版條件：qa 在要出版的 commit 的 release build 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。不用帳號租約。
+  1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
+  2. 選片畫面（`tools/headless.sh`）的 YouTube 首頁：按 1 次 Page Down 後停在列與列之間（#1141）。開 1 部影片在展開卡播放，`Esc` 關閉後回到原本的頁面與捲動位置。
+- 已合併但未 Done 的任務（changelog 標「[待驗收]」）：
+  - APPLETV-PROGRESS（#1179）、DEF-ATV-RESUME-LEAD（#1181）：等 DEF-ATV-NOUSER 的登入結果 `user=yes`，qa 用 2 次 Apple TV 租約（lead 預先同意）。
+  - DEF-ATV-NOUSER（#1184）：等使用者重新登入 1 次。
+  - DEF-DSN-WIN-ENTRY（#1060）：等 home 的 Windows 實機驗收。
+  - TD-SWE-CLAUDE-P（#1138）、TD-DRAFT-CLAUDE-P2（#1140）：內部工具，驗收還沒完成。
+- 已知問題與未驗證的項目照 changelog。
+
 ## v0.25.0：YouTube 展開卡播放、頻道頁、Apple TV 目錄與搜尋（pm，2026-12-27）
 
 - 版號：MINOR 0.25.0（決定 220 第 3 點）。v0.24.0 之後有使用者看得到的新功能。

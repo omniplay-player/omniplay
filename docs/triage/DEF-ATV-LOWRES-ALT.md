@@ -100,3 +100,11 @@
 
 - Disney+ 也沒有給低解析度檔（`src/disney_play.rs:1637`）。要做時另開任務，交 pm 與 architect。
 - #1155 的驗收 3 照 lead `lead-1155-qa.md` 第 2 節判定，這份交接單不影響。
+
+## 7. 更正（2026-12-27，architect `wt/lead-build/arch-atv-lowres-alt.md`）
+
+- 第 4.1 節「不改 `src/engine.rs` 的 plan A」不成立。
+- engine 的 plan A 只用低解析度檔的第 1 個 init：seek 時送 `lix.0`（`src/engine.rs:2917`），開啟時的檢查也只比第 1 個 init。
+- Apple TV 的第 1 個 init 是不加密的片頭。只改 `src/appletv_play.rs` 時，seek 到正片會配到不加密的 init。現在正常的 seek 會壞掉。
+- triage 查的時候只看了「為什麼沒有低解析度檔」，沒有查 engine 怎麼用多個 map 的低解析度檔。這是 triage 的遺漏。
+- 下一步照 lead 對 architect 第 4 節的決定。triage 同意建議 A：先擱置，第 3 節記成技術債。

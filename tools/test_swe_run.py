@@ -2,7 +2,7 @@
 """Tests of tools/swe_run.py (issue #1138). The tool runs from a copy in a temporary git repo with a temporary home and
 fake claude-api, claude, gh and herdr commands. No GitHub, no real claude, no key.
 
-Results uses a fake pasta and bwrap, so it also runs where these are missing. SandboxFiles and SandboxEnds use the real
+Results uses a fake pasta and bwrap, so it also runs where these are missing. The Sandbox classes use the real
 ones and are skipped without them.
 
   python3 -I tools/test_swe_run.py"""
@@ -168,7 +168,7 @@ class Base(unittest.TestCase):
             if fn():
                 return
             time.sleep(0.05)
-        self.fail(f"timeout {what}; logs: " + "".join(p.read_text(encoding="utf-8") for p in self.runs.glob("*/run-*.log")))
+        self.fail(f"timeout {what() if callable(what) else what}; logs: " + "".join(p.read_text(encoding="utf-8") for p in self.runs.glob("*/run-*.log")))
 
     def finish(self):
         self.until(lambda: not any(p.read_text(encoding="utf-8") for p in self.runs.glob("slot-*.lock")))
@@ -497,7 +497,10 @@ print(json.dumps({
         yes = {"read worktree", "write worktree", "write home", "write work", "read main .git"}
         cmd = swe_run.sandbox_cmd({p: shutil.which(p) for p in swe_run.PROGRAMS}, self.tree, git_dir, self.main / ".git", run,
                                   self.fake / "bin/claude")
-        r = subprocess.run([*cmd, "/usr/bin/python3", *args[1:]], capture_output=True, encoding="utf-8", timeout=60)
+        lifeline, held = os.pipe()
+        self.addCleanup(os.close, held)
+        r = subprocess.run([*cmd, "/usr/bin/python3", *args[1:]], stdin=lifeline, capture_output=True, encoding="utf-8", timeout=60)
+        os.close(lifeline)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
         for k, v in got.items():
@@ -541,11 +544,13 @@ class SandboxEnds(Base):
             pid = int(p.parent.name)
             if pid != os.getpid() and (str(self.d) in text or self.mark in text):
                 name = os.path.basename(args[0].decode())
+                if len(args) > 2 and args[2].endswith(b"/bin/claude") and args[1] == b"-I":
+                    name = "launcher"
                 out.setdefault("sleep" if args[-2:-1] == [self.mark.encode()] and name == "sleep" else name, []).append(pid)
         return out
 
     def gone(self):
-        self.until(lambda: not self.procs(), f"left: {self.procs()}")
+        self.until(lambda: not self.procs(), lambda: f"left: {self.procs()}")
 
     def begin(self, **env):
         self.start(**env)
@@ -568,24 +573,51 @@ class SandboxEnds(Base):
         self.stop(self.pid)
         self.gone()
         r = subprocess.run(["timeout", "-s", "KILL", "2", str(launcher)], capture_output=True, timeout=30, start_new_session=True)
-        self.assertEqual(r.returncode, -signal.SIGKILL)
+        self.assertIn(r.returncode, (-signal.SIGKILL, 124, 137))  # GNU, uutils (Ubuntu 26.04)
         self.gone()
 
     def test_kill_only_one_process(self):
         """SIGKILL for 1 process of the chain; the group gets nothing."""
-        for who in ("run", "timeout", "api", "pasta", "bwrap"):
+        for who in ("run", "timeout", "api", "launcher", "pasta", "bwrap"):
             with self.subTest(who):
-                self.begin()
-                p = self.procs()
-                chain = {"run": self.pid, "timeout": p["timeout"][0], "api": min(p["bash"]), "bwrap": min(p["bwrap"]),
-                         "pasta": next(v[0] for k, v in p.items() if k.startswith("pa"))}
-                os.kill(chain[who], signal.SIGKILL)
-                self.gone()
-                if who == "run":
-                    self.assertIn("crashed", self.tool("status").stdout)
-                    (self.runs / "slot-1.lock").write_text("", encoding="utf-8")
-                self.until(lambda: not any(f.read_text(encoding="utf-8") for f in self.runs.glob("slot-*.lock")))
-                time.sleep(1.05)
+                self.addCleanup(self.clean)
+                try:
+                    self.begin()
+                    p = self.procs()
+                    chain = {"run": self.pid, "timeout": p["timeout"][0], "api": min(p["bash"]), "launcher": p["launcher"][0],
+                             "bwrap": min(p["bwrap"]), "pasta": next(v[0] for k, v in p.items() if k.startswith("pa"))}
+                    os.kill(chain[who], signal.SIGKILL)
+                    self.gone()
+                    if who == "run":
+                        self.assertIn("crashed", self.tool("status").stdout)
+                    else:
+                        self.finish()
+                finally:
+                    self.clean()
+
+    def clean(self):
+        """A failed case must not disturb the next one: only our own processes, see procs()."""
+        for pids in self.procs().values():
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.gone()
+        for f in self.runs.glob("slot-*.lock"):
+            f.write_text("", encoding="utf-8")
+        time.sleep(1.05)  # the run directory is named after the second
+
+
+class SandboxEndsWithoutSignals(SandboxEnds):
+    """As on Ubuntu, where AppArmor stops the signal that --die-with-parent asks for: a bwrap that does not get the option."""
+
+    def setUp(self):
+        super().setUp()
+        f = self.fake / "bin/bwrap"
+        f.write_text('#!/bin/sh\nfor a; do shift; [ "$a" = --die-with-parent ] || set -- "$@" "$a"; done\n'
+                     f'exec {shutil.which("bwrap")} "$@"\n', encoding="utf-8")
+        f.chmod(0o755)
 
 
 if __name__ == "__main__":

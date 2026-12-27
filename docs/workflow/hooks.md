@@ -115,7 +115,8 @@ Windows 上 `display_guard.py` 的差別：
 - `--setting-sources user`：`HOME` 是暫時的，沒有使用者設定。worktree 的 `.claude/` 不載入，所以專案的 hook 也不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
 - `AGENTS.md` 不會自動載入。提示的第 1 步要 `claude` 讀它。
 - 環境變數只留 `KEEP_ENV` 列出的。
-- 任何 1 個程序收到 `KILL` 時，`setpriv --pdeathsig` 與 `--die-with-parent` 會結束其他程序。
+- 結束：啟動檔握住 1 條管線，另一端是沙箱裡第 1 個程式（`WATCH`）的 stdin。啟動檔不論怎麼結束，管線都會關閉，`WATCH` 就結束，核心再結束沙箱裡的全部程序。
+  - `setpriv --pdeathsig` 與 `--die-with-parent` 照舊使用，但是不夠。Ubuntu 的 AppArmor 限制 `pasta`，它結束時的訊號到不了 `bwrap`。
 
 `claude` 寫的檔都當成不可信。工具在沙箱外 commit 前做下列檢查：
 

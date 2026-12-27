@@ -37,7 +37,6 @@ import contextlib
 import json
 import os
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -74,6 +73,31 @@ FORBIDDEN = (".claude/", ".github/", ".cargo/", "tools/hooks/")
 PR_MAX = 60000  # bytes; GitHub takes 65536 characters
 PROMPT_MAX = 120000  # bytes; Linux takes 128 KiB in one argument
 LONG_KEY = re.compile(r"sk-ant-[\w-]{40,}")  # the tests in this repo have short fake ones
+
+# The first program in the sandbox. Its stdin is a pipe that the launcher holds open: when the launcher ends, however that
+# happens, this program ends, and the kernel then kills everything in the pid namespace. The signals of --pdeathsig and
+# --die-with-parent are not enough: AppArmor (Ubuntu) confines pasta and has no rule that lets its signals reach bwrap.
+WATCH = """import os, subprocess, sys, threading
+def watch():
+    try:
+        while os.read(0, 1): pass
+    finally:
+        os._exit(1)
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL)
+threading.Thread(target=watch, daemon=True).start()
+rc = child.wait()
+os._exit(rc if rc >= 0 else 128 - rc)
+"""
+LAUNCHER = """#!{python} -I
+import ctypes, os, subprocess, sys
+ctypes.CDLL(None).prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
+os.environ.update({env!r})
+lifeline, held = os.pipe()  # only this process has `held`, see WATCH in tools/swe_run.py
+child = subprocess.Popen([*{cmd!r}, *sys.argv[1:]], stdin=lifeline)
+os.close(lifeline)
+rc = child.wait()
+sys.exit(rc if rc >= 0 else 128 - rc)
+"""
 
 COMMON = """- 你在非互動模式，不能問人。目前目錄是這個任務的 worktree。
 - 你在沙箱裡。沒有 `gh`、帳號、顯示與音訊。不 commit，不 push，不開 PR：你結束後，工具會檢查改動並做這些事。
@@ -177,7 +201,7 @@ def own_comments(rows, since=0):
 
 def sandbox_cmd(programs, tree, git_dir, common_dir, run, claude):
     """The command in front of the program that runs in the sandbox. programs: {name: path} of PROGRAMS. git_dir is inside
-    common_dir (the .git of the main tree). When any process of the chain is killed, the next one gets SIGKILL."""
+    common_dir (the .git of the main tree). stdin must be a pipe: the sandbox ends when its other end is closed, see WATCH."""
     # docs/process/autoflow.md section 3.4. No path is added here without a decision.
     return [programs["setpriv"], "--pdeathsig", "KILL",
             programs["pasta"], "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--",
@@ -188,7 +212,7 @@ def sandbox_cmd(programs, tree, git_dir, common_dir, run, claude):
             "--ro-bind", str(claude), str(claude), "--ro-bind", str(common_dir), str(common_dir),
             "--bind", str(tree), str(tree), "--ro-bind", str(tree / ".git"), str(tree / ".git"),
             "--bind", str(run / "home"), str(run / "home"), "--bind", str(run / "work"), str(run / "work"),
-            "--chdir", str(tree), "--"]
+            "--chdir", str(tree), "--", "/usr/bin/python3", "-I", "-c", WATCH]
 
 
 def sandbox_env(run):
@@ -203,8 +227,7 @@ def write_launcher(job, programs):
     cmd = [*sandbox_cmd(programs, Path(job["tree"]), job["git_dir"], job["common_dir"], run, job["claude"]), job["claude"]]
     (run / "bin").mkdir(mode=0o700, exist_ok=True)
     f = run / "bin/claude"
-    f.write_text("#!/bin/sh\nexport " + " ".join(f"{k}={shlex.quote(v)}" for k, v in sandbox_env(run).items())
-                 + f"\nexec {shlex.join(cmd)} \"$@\"\n", encoding="utf-8")
+    f.write_text(LAUNCHER.format(python=sys.executable, env=sandbox_env(run), cmd=cmd), encoding="utf-8")
     f.chmod(0o700)
 
 

@@ -537,13 +537,15 @@ fn up_next_title(v: &Value) -> Option<TitleRef> {
 }
 
 /// The `playable` of each movie and episode of the "continue watching" shelf, by title id. A show
-/// plays from its episodes.
+/// plays from its episodes. Never an entry that names another title.
 fn up_next_playables(home: &Value) -> HashMap<String, Value> {
     let shelves = home.pointer("/data/canvas/shelves").and_then(Value::as_array).into_iter().flatten();
     let items = shelves.filter(|s| is_up_next(s)).filter_map(|s| s["items"].as_array()).flatten();
     let one = |v: &Value| {
         let t = title(v).filter(|t| matches!(t.kind, Kind::Movie | Kind::Episode))?;
-        let p = v.get("playable").filter(|p| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string))?;
+        let show = text(v, "showId").filter(|_| t.kind == Kind::Episode);
+        let own = |p: &&Value| !of_another(p, show.as_deref().unwrap_or(&t.id), &t.id);
+        let p = v.get("playable").filter(|p| p.pointer("/assets/hlsUrl").is_some_and(Value::is_string)).filter(own)?;
         Some((t.id, p.clone()))
     };
     items.filter_map(one).collect()
@@ -779,7 +781,7 @@ impl Source for AppleCatalog {
             st.account = account;
             st.session = Some(Arc::new(session));
             st.rows = rows(&answer, st.generation)?;
-            st.playables = up_next_playables(&answer);
+            st.playables.extend(up_next_playables(&answer));
             let kinds: Vec<_> = st.rows.iter().flat_map(|r| &r.items).map(|t| (t.id.clone(), t.kind)).collect();
             st.kinds.extend(kinds);
             eprintln!("[appletv] home login={} rows={}", u8::from(account), st.rows.len());

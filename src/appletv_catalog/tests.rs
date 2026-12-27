@@ -848,14 +848,19 @@ fn up_next_item(hls: &str, id: &str, kind: &str, at: u32, length: u32, done: boo
 /// A service whose home has the "continue watching" shelf in second place, with an old item.
 /// `up_next`: the answer of the shelf request.
 fn up_next_service(hls: String, up_next: impl Fn() -> (u16, String) + Send + Sync + 'static) -> Server {
+    up_next_service_with(hls, "ctx_brand=b1&ctx_cvs=c1&ctx_shelf=s1&other=x", account_tw, up_next)
+}
+
+/// `up_next_service` with the `query` of the shelf's address and the `me/account` answer.
+fn up_next_service_with(hls: String, query: &'static str, account: impl Fn() -> (u16, String) + Send + Sync + 'static, up_next: impl Fn() -> (u16, String) + Send + Sync + 'static) -> Server {
     Server::new(move |path, _| match path.split('?').next().unwrap() {
         "/" => (200, format!("{PAGE}{}", page("143441"))),
         "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
-        "/v1/me/account" => account_tw(),
+        "/v1/me/account" => account(),
         "/tw" => (200, page("143470")),
         HOME => (200, json!({"data": {"canvas": {"shelves": [
             {"id": "s.a", "header": {"title": "Alpha"}, "items": [item("umc.cmc.3", "Movie", "three")]},
-            {"id": "s.up", "header": {"title": "Up"}, "displayType": UP_NEXT_TYPE, "url": "https://tv.example/tw/shelf/a?ctx_brand=b1&ctx_cvs=c1&ctx_shelf=s1&other=x",
+            {"id": "s.up", "header": {"title": "Up"}, "displayType": UP_NEXT_TYPE, "url": format!("https://tv.example/tw/shelf/a?{query}"),
                 "items": [up_next_item(&hls, "umc.cmc.3", "Movie", 1, 5400, false)]},
         ]}}}).to_string()),
         UP_NEXT => up_next(),
@@ -945,6 +950,77 @@ fn up_next_request() {
     let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     assert_eq!(query.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), [&PARAMS[..], &UP_NEXT_PARAMS].concat());
     assert_eq!(query[PARAMS.len()..].iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["b1", "c1", "s1"]);
+}
+
+/// A `ctx_` parameter that the shelf's address does not have is not sent.
+#[test]
+fn up_next_request_without_a_ctx() {
+    for (tag, query, want) in [("upnextctx1", "ctx_cvs=c1&other=x", &["ctx_cvs"][..]), ("upnextctx0", "", &[])] {
+        let d = dir(tag);
+        login(&d.0, USER);
+        let s = up_next_service_with("http://127.0.0.1:1".into(), query, account_tw, || shelf_answer(json!([])));
+        catalog(&s, &d.0, no_refresh()).home(20, 20).unwrap();
+        let q = s.requests(UP_NEXT);
+        assert_eq!(q.len(), 1);
+        let url = Url::parse(&s.base).unwrap().join(q[0].split(' ').nth(1).unwrap()).unwrap();
+        assert_eq!(url.query_pairs().map(|(n, _)| n.into_owned()).collect::<Vec<_>>(), [&PARAMS[..], want].concat());
+    }
+}
+
+/// A home without the shelf: no request for it.
+#[test]
+fn no_up_next_shelf_no_request() {
+    let (s, d) = (serve(|_| account_tw()), dir("upnextnone"));
+    login(&d.0, USER);
+    let c = catalog(&s, &d.0, no_refresh());
+    assert_eq!(c.home(20, 20).unwrap().rows.len(), 3);
+    assert_eq!((s.requests(HOME).len(), s.requests(UP_NEXT).len()), (1, 0));
+    assert_eq!(c.continue_watching(), Ok(None));
+}
+
+/// The login expires at the shelf request: the expired login, not a home without it.
+#[test]
+fn up_next_expired_login() {
+    let d = dir("upnext401");
+    login(&d.0, USER);
+    let ok = Arc::new(AtomicBool::new(true));
+    let good = ok.clone();
+    let account = move || if good.load(Ordering::SeqCst) { account_tw() } else { (401, String::new()) };
+    let s = up_next_service_with("http://127.0.0.1:1".into(), "", account, move || {
+        ok.store(false, Ordering::SeqCst);
+        (401, String::new())
+    });
+    let c = catalog(&s, &d.0, Box::new(|| anyhow::bail!("no update")));
+    assert_eq!(c.home(20, 20).err(), Some(CatalogError::NotLoggedIn("appletv")));
+    assert_eq!(s.requests(UP_NEXT).len(), 1);
+}
+
+/// Only the entry of the title itself is kept, never one that names another title. The show of
+/// an episode is no other title.
+#[test]
+fn up_next_playable_of_another_title() {
+    let d = dir("upnextother");
+    login(&d.0, USER);
+    let s = up_next_service("http://127.0.0.1:1".into(), || {
+        let i = |id: &str, kind: &str, field: &str, named: &str| {
+            let mut v = up_next_item("http://127.0.0.1:1", id, kind, 600, 2400, false);
+            v["showId"] = json!("umc.cmc.1");
+            v["playable"][field] = json!(named);
+            v
+        };
+        shelf_answer(json!([
+            i("umc.cmc.3", "Movie", "canonicalId", "umc.cmc.9"),
+            i("umc.cmc.4", "Movie", "canonicalId", "umc.cmc.4"),
+            i("umc.cmc.e1", "Episode", "canonicalId", "umc.cmc.9"),
+            i("umc.cmc.e2", "Episode", "canonicalId", "umc.cmc.e2"),
+            i("umc.cmc.e3", "Episode", "showId", "umc.cmc.1"),
+        ]))
+    });
+    let c = catalog(&s, &d.0, no_refresh());
+    // The cards stay.
+    assert_eq!(c.home(20, 20).unwrap().rows[1].items.len(), 5);
+    let kept: HashSet<String> = c.lock().playables.keys().cloned().collect();
+    assert_eq!(kept, ["umc.cmc.4", "umc.cmc.e2", "umc.cmc.e3"].map(String::from).into());
 }
 
 /// A failed shelf request does not take the home away: the items of the home answer stay.

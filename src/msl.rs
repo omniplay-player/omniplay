@@ -328,11 +328,14 @@ fn cookie_date(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + m * 60 + sec)
 }
 
+/// The lock file of a login data file has the name of that file and this suffix.
+pub const LOCK_SUFFIX: &str = ".lock";
+
 /// Lock the login data file `path` for a write: an exclusive lock of `<path>.lock` (mode 600),
 /// until the returned file is dropped. The directory must exist.
 pub fn lock_login_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut lock = path.as_os_str().to_owned();
-    lock.push(".lock");
+    lock.push(LOCK_SUFFIX);
     let lock = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), 0o600).open(lock)?;
     lock.lock()?;
     Ok(lock)

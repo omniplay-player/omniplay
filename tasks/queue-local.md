@@ -1170,3 +1170,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（lead Reply `pm-1179-sa-defaults.md`、sa 4b6317c5）：#1179 的 2 個 sa 預設 lead 確認：`hlsAssetDuration` 2 種來源都四捨五入，`progress sent` 那行加 `hls_s`。sa 與 swe-574 已收到。
 2026-12-27 pm（coordinator）：第 258 列 #1179 PR #1180。cargo 0/2、py 0/2，沒有可派的項目。
 2026-12-27 pm（lead `r1180.md` 第 6、8 節）：第 258 列 #1179 PR #1180 的 6 點判斷完；第 2 點交 sa；第 4 點等 triage 的交接單再開任務。
+2026-12-27 pm（sa 98f7b43a）：REQ-ATV-030 加第 3 個已知差異（媒體結尾前 5 s 的 `vodEvent.playHeadInMilliseconds`），#1179 的 lead 第 2 點完成。

@@ -2471,7 +2471,7 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 | `key=<名稱>` | 按 1 個鍵，不分大小寫，例如 `down`、`arrowright`、`enter`、`escape`、`slash`、`q`、`f5` |
 | `key=<修飾鍵>+<名稱>` | 按住修飾鍵再按鍵。修飾鍵是 `shift`、`ctrl`、`alt`，例如 `key=shift+f10` |
 | `text=<文字>` | 輸入文字，例如在搜尋框打字。文字不可以有 `;`。log 只印字數 |
-| `click=<排>,<欄>` | 點首頁的 1 張卡片 |
+| `click=<排>,<欄>` | 點首頁的 1 張卡片。排與欄都從 0 開始算，例如 `click=0,0` 是第 1 排第 1 張 |
 | `tap=<x>,<y>` | 把滑鼠移到這個位置，按 1 下左鍵 |
 | `rtap=<x>,<y>` | 把滑鼠移到這個位置，按 1 下右鍵 |
 | `hover=<x>,<y>` | 只把滑鼠移到這個位置 |
@@ -2513,11 +2513,11 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 - `script: unknown key <名稱>`：沒有這個鍵。
 - `script: unknown action <動作>`：沒有這個動作。
 
-`tools/headless.sh` 傳回 omniplay 的結束碼。執行超過時間上限時傳回 124，log 印 `HEADLESS TIMEOUT`。上限預設是 1800 秒。
+`tools/headless.sh` 傳回 omniplay 的結束碼。執行超過時間上限時傳回 124，log 印 `HEADLESS TIMEOUT`。上限預設是 1800 秒。到上限時，程式先收到 TERM。15 秒後還沒結束時，程式收到 KILL，結束碼是 137，log 沒有 `HEADLESS TIMEOUT`。
 
 `NFVIEW_UI_SCRIPT` 的結束測試動作（`browse`）：
 
-- `term=<秒>`：等指定的秒數，再對自己的程序送 SIGTERM。log 印 `script: SIGTERM sent`。
+- `term=<秒>`：等指定的秒數，再對自己的程序送 SIGTERM。log 印 `script: SIGTERM sent`。Windows 不支援這個動作，log 印 `script: term not supported`。
 - `minimize`：把視窗縮小。
 - 視窗縮小後，程式不跑腳本的下一個動作。所以 `term=` 要寫在 `minimize` 之前。
 
@@ -2562,8 +2562,11 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `move=<x>,<y>` | 把滑鼠移到這個位置，單位是 point |
 | `tap=<x>,<y>` | 把滑鼠移到這個位置，再按 1 下左鍵 |
 | `drag=<x>,<y>,<dx>,<dy>` | 把滑鼠移到 `x,y`，按住左鍵，分 10 步移動 `dx,dy`，再放開。單位是 point。測試顯示沒有視窗管理員的指標，所以視窗不會真的移動。log 有 `window drag start`。 |
+| `wheel=<x>,<y>,<dy>` | 把滑鼠移到 `x,y`，再轉滾輪 `dy`。單位是 point。`dy` 負數，內容往上，顯示下面的部分 |
 | `close` | YouTube 的展開卡開著時，關閉它，和 × 相同。其他時候關閉視窗，和視窗系統的關閉相同。 |
 | `maximize=on`、`maximize=off` | 把視窗最大化或還原。視窗最大化時，`drag=` 不移動視窗，log 有 `window drag skipped (maximized)`，沒有 `window drag start`。 |
+
+播放視窗的 `bad item <項目>` 只檢查秒數，和 `browse` 不同。`drag=`、`wheel=` 的值不對時，log 印 `script: bad drag <值>`、`script: bad wheel <值>`，不印 `bad item`。
 
 `NFVIEW_UI_LAYOUT=1` 時，控制列、字幕位置或 `buffered=` 改變時，log 印 1 行 `[ui] layout`。`bar=` 是控制列與各按鈕的矩形，控制列隱藏時是 `bar=hidden`。`subs=` 是字幕區的矩形，沒有字幕時是 `subs=none`。控制列的項目名稱與 `style=` 的欄位見 `docs/design/UX-STYLE-PLAYER.md` 第 6 節。
 

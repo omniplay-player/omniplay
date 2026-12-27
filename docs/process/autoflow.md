@@ -477,21 +477,15 @@ python3 -I tools/qa_run.py status
 
 任何 1 項失敗時，停用 qa-p，交 triage。
 
-觀察期：
+模型的規則（決定 260 補充 2、3）：
 
-1. 改成 `haiku` 後重新計算，觀察前 5 次。
-2. 每次結束後，pm 把執行目錄的名稱通知 architect。
-3. 互動的 qa 對同 1 個任務也做 1 次，pm 把 qa 的結果交給 architect。
-4. architect 看這次的截圖與報告，和 qa 的結果比對。記下：
-   - 結果：`PASS`、`FAIL`、`NO_VERDICT` 或 `ERROR`。
-   - 漏判：截圖有錯，報告寫通過。
-   - 誤判：截圖正確，報告寫不通過。
-   - 沒有證據：報告寫看過畫面，但是沒有對應的截圖。
-   - `permission_denials` 的次數、費用、時間。
-5. 下面 1 項成立時，architect 通知 lead。lead 請 coordinator 回報使用者，由使用者決定要不要改回原本的模型：
-   - 漏判 1 次，或沒有證據卻寫通過 1 次。
-   - `NO_VERDICT` 或 `ERROR` 合計 2 次，而且原因是模型。執行檔太舊、預算不足、顯示起不來不算。
-6. 5 次都沒有問題時，architect 通知 lead 結束觀察期。
+1. 觀察期已結束。模型維持 `haiku`。
+2. pm 或 qa 發現下面 1 項時，通知 architect：
+   - 漏判：qa-p 寫通過，但是截圖或 log 有錯。
+   - 沒有證據：qa-p 寫通過，但是沒有對應的截圖或指令輸出。
+3. architect 用 session 紀錄與 log 核對。確認是模型的錯時，通知 lead。原因是樣本或派工時不算，例如舊的驗收條件。
+4. lead 交 pm 開任務，把 `MODEL` 改回 `sonnet`，並請 coordinator 告訴使用者。
+5. 重驗舊任務時，用 `--brief` 附上較新的 REQ-ID。
 
 ## 5. tab 的生命週期
 

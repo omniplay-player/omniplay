@@ -459,7 +459,9 @@ class SandboxFiles(Base):
         for s in (tcp, abstract):
             self.addCleanup(s.close)
         probe = r'''
-import json, os, socket, sys
+import json, os, socket, subprocess, sys
+def sh(*a):
+    return subprocess.run(a, capture_output=True).returncode == 0
 tree, main, run, home, port, name, user_run, git_dir = sys.argv[1:]
 def can(fn):
     try:
@@ -481,6 +483,13 @@ print(json.dumps({
     "replace worktree .git file": can(lambda: os.rename(tree + "/.git", tree + "/g")),
     "write main .git": can(lambda: write(main + "/.git/config")),
     "write git dir of the worktree": can(lambda: write(git_dir + "/index")),
+    "capabilities": any(int(l.split()[1], 16) for l in open("/proc/self/status") if l.startswith(("CapEff", "CapPrm"))),
+    "remount main .git": sh("mount", "-o", "remount,rw,bind", main + "/.git"),
+    "unmount worktree .git file": sh("umount", tree + "/.git"),
+    "remount main .git in a new user namespace": sh("unshare", "-Urm", "mount", "-o", "remount,rw,bind", main + "/.git"),
+    "unmount worktree .git file in a new user namespace": sh("unshare", "-Urm", "umount", tree + "/.git"),
+    "write main .git after that": can(lambda: write(main + "/.git/config")),
+    "new user namespace (SCRUB needs it)": sh("unshare", "-Ur", "true"),
     "write /usr": can(lambda: write("/usr/x")),
     "write /etc": can(lambda: write("/etc/x")),
     "real HOME": can(lambda: os.stat(home)),
@@ -494,11 +503,12 @@ print(json.dumps({
         git_dir = self.git(self.tree, "rev-parse", "--absolute-git-dir")
         args = [sys.executable, "-I", "-c", probe, *map(str, (self.tree, self.main, run, Path.home(), tcp.getsockname()[1], f"swe-run-probe-{os.getpid()}",
                                                              "/run/user", git_dir))]
-        yes = {"read worktree", "write worktree", "write home", "write work", "read main .git"}
+        yes = {"read worktree", "write worktree", "write home", "write work", "read main .git", "new user namespace (SCRUB needs it)"}
         cmd = swe_run.sandbox_cmd({p: shutil.which(p) for p in swe_run.PROGRAMS}, self.tree, git_dir, self.main / ".git", run,
                                   self.fake / "bin/claude")
         lifeline, held = os.pipe()
         self.addCleanup(os.close, held)
+        os.write(held, b"\n")
         r = subprocess.run([*cmd, "/usr/bin/python3", *args[1:]], stdin=lifeline, capture_output=True, encoding="utf-8", timeout=60)
         os.close(lifeline)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -510,6 +520,49 @@ print(json.dumps({
         r = subprocess.run(args, capture_output=True, encoding="utf-8", timeout=60)
         out = json.loads(r.stdout)
         self.assertEqual((out["host 127.0.0.1"], out["host abstract socket"], out["real HOME"], out["main tree"]), (True,) * 4)
+
+    def test_only_claude_has_the_key(self):
+        """A program that claude starts, with a clean environment as with SCRUB but in the same pid namespace, looks at every process:
+        environ, and mem, where WATCH has the key. claude is the control: there the key is found."""
+        run = self.d / "run"
+        for p in ("home", "work"):
+            (run / p).mkdir(parents=True)
+        probe = r"""
+import json, os, re
+out = {}
+for p in filter(str.isdigit, os.listdir("/proc")):
+    if int(p) == os.getpid():
+        continue
+    args = open(f"/proc/{p}/cmdline", "rb").read().split(b"\0")
+    name = "watch" if b"PR_SET_DUMPABLE" in b"".join(args[:4]) and args[0].endswith(b"python3") else os.path.basename(args[0].decode())
+    name = "claude" if len(args) > 1 and args[1].endswith(b"/bin/claude") else name
+    try:
+        env = "key" if b"sk-ant-" in open(f"/proc/{p}/environ", "rb").read() else "no key"
+    except OSError:
+        env = "unreadable"
+    try:
+        open(f"/proc/{p}/mem", "rb").close(); mem = "readable"
+    except OSError:
+        mem = "unreadable"
+    out[name] = [env, mem]
+print(json.dumps(out))
+"""
+        (self.fake / "bin/claude").write_text("#!/usr/bin/python3\nimport os, subprocess, sys\n"
+            f"env = {{k: v for k, v in os.environ.items() if k != 'ANTHROPIC_API_KEY'}}\n"
+            f"sys.exit(subprocess.run(['/usr/bin/python3', '-I', '-c', {probe!r}], env=env).returncode)\n", encoding="utf-8")
+        job = {"run": str(run), "tree": str(self.tree), "git_dir": self.git(self.tree, "rev-parse", "--absolute-git-dir"),
+               "common_dir": str(self.main / ".git"), "claude": str(self.fake / "bin/claude")}
+        swe_run.write_launcher(job, {p: shutil.which(p) for p in swe_run.PROGRAMS})
+        r = subprocess.run([str(run / "bin/claude"), "-p"], env={"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": KEY}, capture_output=True,
+                           encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        print(f"  sandbox: [environ, mem]: {got}", file=sys.stderr)
+        self.assertEqual(set(got), {"bwrap", "watch", "claude"})
+        self.assertEqual(got["claude"][0], "key")
+        self.assertEqual(got["bwrap"][0], "no key")
+        self.assertEqual(got["watch"], ["unreadable", "unreadable"])
+        self.assertNotIn(KEY, (run / "bin/claude").read_text(encoding="utf-8"))
 
     def test_run_in_the_real_sandbox(self):
         """The whole tool with the fake claude in the real sandbox. The fake has its orders in itself: its directory is

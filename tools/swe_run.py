@@ -77,13 +77,25 @@ LONG_KEY = re.compile(r"sk-ant-[\w-]{40,}")  # the tests in this repo have short
 # The first program in the sandbox. Its stdin is a pipe that the launcher holds open: when the launcher ends, however that
 # happens, this program ends, and the kernel then kills everything in the pid namespace. The signals of --pdeathsig and
 # --die-with-parent are not enough: AppArmor (Ubuntu) confines pasta and has no rule that lets its signals reach bwrap.
-WATCH = """import os, subprocess, sys, threading
+# The API key comes as the first line of the pipe and goes only into the environment of claude: pasta, bwrap and this program
+# do not have it in theirs, where a program in the sandbox could read it (/proc/<pid>/environ). This program has it in
+# its memory, so it also makes itself unreadable for the other programs; that does not pass to claude.
+WATCH = """import ctypes, os, subprocess, sys, threading
+if ctypes.CDLL(None).prctl(4, 0, 0, 0, 0): sys.exit("prctl failed")  # PR_SET_DUMPABLE
+key = b""
+while not key.endswith(b"\\n"):
+    c = os.read(0, 1)
+    if not c: sys.exit("no key line")
+    key += c
 def watch():
     try:
         while os.read(0, 1): pass
     finally:
         os._exit(1)
-child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL)
+env = dict(os.environb)
+if key.strip(): env[b"ANTHROPIC_API_KEY"] = key.strip()
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, env=env)
+del env, key
 threading.Thread(target=watch, daemon=True).start()
 rc = child.wait()
 os._exit(rc if rc >= 0 else 128 - rc)
@@ -91,10 +103,13 @@ os._exit(rc if rc >= 0 else 128 - rc)
 LAUNCHER = """#!{python} -I
 import ctypes, os, subprocess, sys
 ctypes.CDLL(None).prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
+key = os.environ.pop("ANTHROPIC_API_KEY", "")
 os.environ.update({env!r})
 lifeline, held = os.pipe()  # only this process has `held`, see WATCH in tools/swe_run.py
 child = subprocess.Popen([*{cmd!r}, *sys.argv[1:]], stdin=lifeline)
 os.close(lifeline)
+try: os.write(held, key.encode() + b"\\n")
+except BrokenPipeError: pass  # the sandbox did not start
 rc = child.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 """
@@ -201,11 +216,15 @@ def own_comments(rows, since=0):
 
 def sandbox_cmd(programs, tree, git_dir, common_dir, run, claude):
     """The command in front of the program that runs in the sandbox. programs: {name: path} of PROGRAMS. git_dir is inside
-    common_dir (the .git of the main tree). stdin must be a pipe: the sandbox ends when its other end is closed, see WATCH."""
+    common_dir (the .git of the main tree). stdin must be a pipe that starts with a line with the API key (or an empty one): the sandbox ends when its other
+    end is closed, see WATCH."""
     # docs/process/autoflow.md section 3.4. No path is added here without a decision.
     return [programs["setpriv"], "--pdeathsig", "KILL",
             programs["pasta"], "--config-net", "--no-map-gw", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--",
             programs["bwrap"], "--unshare-all", "--share-net", "--unshare-pid", "--die-with-parent", "--new-session",
+            # In pasta we are uid 0, and bwrap leaves uid 0 all capabilities: a program could then mount .git writable
+            # and read the memory of WATCH. Another uid has none.
+            "--uid", str(os.getuid() or 1000), "--gid", str(os.getgid() or 1000),
             "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
@@ -222,7 +241,7 @@ def sandbox_env(run):
 
 
 def write_launcher(job, programs):
-    """The API key is in the environment that claude-api gives to the launcher, never in an argument."""
+    """The API key is in the environment that claude-api gives to the launcher, never in an argument or a file."""
     run = Path(job["run"])
     cmd = [*sandbox_cmd(programs, Path(job["tree"]), job["git_dir"], job["common_dir"], run, job["claude"]), job["claude"]]
     (run / "bin").mkdir(mode=0o700, exist_ok=True)

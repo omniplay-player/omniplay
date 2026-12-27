@@ -141,7 +141,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 318 | UX-PAGEKEY-ROW-SNAP-FOLLOW | design | `docs/design/Y-BROWSE-PAGEKEYS.md` 第 4 節、`src/browse_youtube.rs` 的 `yscroll` 測試 | pending（cargo，低優先，一般，PR #1143 review 備註第 1、2 點，只改文件與測試） | #1149 | 第 314 列合併（已達成）、第 319 列合併（同檔，缺陷先做） |
 | 319 | DEF-YT-HALT-ALIGN | design | `src/browse_youtube.rs`（`Scroll::halt`）與測試 | ready（cargo，一般，triage `docs/triage/Y-SCROLL-PARITY-863.md` 第 4 節）：捲動動畫中換頁，回來時重播列間對齊的動畫。排在第 318 列前面 | #1150 | 第 314 列合併（已達成，100c6354） |
 | 320 | TD-QAP-SCRIPT-DOC | py | `docs/usage.md` 第 9 節、`tools/qa_run.py`（只改 `PROMPT`）、`tools/test_qa_run.py` | pending（py，低優先，高風險：流程工具，architect `arch-qap-haiku-obs1b.md` 第 4 節，lead `lead-qap-haiku-obs1b.md`；lead 在 PR 開出後寫審查重點；合併前要測拖曳、雙擊、打字時，起 qa-p 的角色把動作的寫法放進 `--brief`；architect `arch-qap-haiku-obs4.md` 加驗收 5：`PROMPT` 寫明可以用 `NFVIEW_UI_LAYOUT=1`，動作表包括 `wheel=`） | #1151 | 第 315 列合併（同改 `PROMPT`） |
-| 321 | DEF-CSD-BAR-DOUBLE | design | `src/app_window.rs`（`BarFrame`、`Chrome::bar_input`）、`src/browse.rs`（只改 `chrome_bar` 與測試） | ready（cargo，一般，triage `docs/triage/DEF-CSD-BAR-DOUBLE.md`，#898 互動 qa 第 5 節） | #1152 | 無 |
+| 321 | DEF-CSD-BAR-DOUBLE | design | `src/app_window.rs`（`BarFrame`、`Chrome::bar_input`）、`src/browse.rs`（只改 `chrome_bar` 與測試） | 進行中（design-560，基底 origin/main，cargo，一般，triage `docs/triage/DEF-CSD-BAR-DOUBLE.md`，#898 互動 qa 第 5 節） | #1152 | 無 |
 | 322 | TD-FIXTURE-YT-PLAYLIST-LONG | py（測試資料） | `tests/fixtures/browse/gen-youtube.py`、`youtube-playlist-PLfake3.json` | ready（py，低優先，一般，#863 互動 qa 第 3 節，REQ-YT-110 驗收要 3 個畫面高） | #1153 | 無 |
 | 323 | TD-ATV-UPNEXT-FIXTURE | swe | `src/appletv_catalog/tests.rs`（必要時 `src/appletv_catalog.rs` 的判斷） | ready（cargo，低優先，一般，REQ-ATV-043 驗收 (4)，sa c0ba393c；加驗收 5：第 0 季（特別篇）的單元測試） | #1154 | 無 |
 | 324 | DEF-ATV-LEAD-SHIFT | swe | `src/engine.rs`（`region_shift`、`HlsSegs`）與測試 | 進行中（swe-559，基底 origin/main，lead `lead-atv-lead-shift.md` 技術段落已在 issue，review tab；cargo，高風險：HLS 的時間處理，需 lead，lead 寫技術段落；triage `docs/triage/DEF-ATV-LEAD-SHIFT.md` f5737f22）：Apple TV 從頭播時，不加密段接加密段跳過約 10 秒，之後聲音可能比畫面晚約 10 s。優先於第 304 列（同檔） | #1156 | lead 技術段落（已達成） |
@@ -1084,3 +1084,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（coordinator）：第 326 列 #1158 派 swe-558（py，swe tab）。
 2026-12-27 pm（coordinator）：第 317 列 #1148 用 `swe_run.py` 起動（#1138 驗收 4）。第 312 列 #1139 排在第 326 列 #1158 後面（同檔，決定 192）。
 2026-12-27 pm（coordinator）：第 324 列 #1156 派 swe-559（cargo）。
+2026-12-27 pm（coordinator）：第 321 列 #1152 派 design-560（cargo）。

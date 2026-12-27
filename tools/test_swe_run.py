@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS), str(TOOLS / "hooks")]
@@ -39,9 +40,20 @@ out=$("$claude_bin" -p "$@") ; rc=$?
 printf '%s\n' "$out"
 exit $rc
 '''
+# `claude --version`, in front of the fakes in Python and sh. The file `version` is Python code for another answer.
+VERSION_PY = f'''#!/usr/bin/env python3
+import os, sys, time
+if sys.argv[1:] == ["--version"]:
+    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version")
+    exec(open(f).read() if os.path.exists(f) else "print('{swe_run.PROBED} (Claude Code)')")
+    sys.exit()
+'''
+VERSION_SH = f'''#!/bin/sh
+[ "$*" = --version ] && echo '{swe_run.PROBED} (Claude Code)' && exit
+'''
 # It runs the orders in the file `do` as Python code in the worktree. Before that it notes the files in HOME, and adds to the record of
 # the session as the real one does.
-FAKE_CLAUDE = r'''#!/usr/bin/env python3
+FAKE_CLAUDE = VERSION_PY + r'''
 import json, os, sys, time
 from pathlib import Path
 d = Path(__file__).resolve().parent.parent
@@ -242,12 +254,67 @@ class Results(Base):
                 self.git(self.tree, "checkout", "-q", "tools/a.py")
 
     def error(self, why, **kw):
-        r = self.result(**kw)
+        return self.is_error(self.result(**kw), why)
+
+    def is_error(self, r, why, roles=("coordinator",)):
+        """The result is ERROR, and exactly these roles were told since the last call."""
         self.assertEqual(r["result"], "ERROR", r)
         self.assertIn(why, "；".join(r["notes"]))
-        pane = json.loads((TOOLS / "hooks/roles.json").read_text(encoding="utf-8"))["coordinator"]
-        self.assertEqual(self.lines("herdr")[-1][2], pane)
+        panes = json.loads((TOOLS / "hooks/roles.json").read_text(encoding="utf-8"))
+        self.assertEqual([p[2] for p in self.lines("herdr")], [panes[n] for n in roles])
+        (self.fake / "herdr").unlink()
         return r
+
+    def version_error(self, why, *a):
+        """Nothing was started, not even `claude-api status`; architect is told too."""
+        for name in ("claude.json", "api-env"):
+            (self.fake / name).unlink(missing_ok=True)
+        self.put(status="")  # the version comes first: no message about the money
+        r = self.is_error(self.result(*a), why, ("coordinator", "architect"))
+        self.assertEqual((r["exit"], len(r["notes"])), (None, 1))
+        self.assertFalse((self.fake / "claude.json").exists())
+        self.assertFalse((self.fake / "api-env").exists())
+
+    def test_version_not_probed(self):
+        for version in ("9.9.9", swe_run.PROBED + "0", "v" + swe_run.PROBED):
+            with self.subTest(version):
+                self.put(version=f"print('{version} (Claude Code)')")
+                self.version_error(f"claude 是 {version}，探測過的是 {swe_run.PROBED}，要重新探測")
+
+    def test_version_not_readable(self):
+        for what, do in {"exit code": f"print('{swe_run.PROBED}'); sys.exit(1)", "no output": "", "only stderr": f"print('{swe_run.PROBED}', file=sys.stderr)"}.items():
+            with self.subTest(what):
+                self.put(version=do)
+                self.version_error("讀不到 claude 的版本")
+
+    def test_version_timeout_and_missing_file(self):
+        """A grandchild that keeps stdout open must not hold the run after the timeout."""
+        self.put(version="import subprocess; subprocess.run(['sleep', '15'])")
+        with mock.patch.object(swe_run, "VERSION_TIMEOUT", 0.5):
+            t = time.monotonic()
+            self.assertIn("讀不到", swe_run.version_problem(str(self.fake / "bin/claude")))
+            self.assertLess(time.monotonic() - t, 10)
+        self.assertIn("讀不到", swe_run.version_problem(str(self.fake / "bin/nothing")))
+
+    def test_version_check_gets_no_key(self):
+        self.put(version=f"open({str(self.d / 'version-env')!r}, 'w').write(repr(sorted(os.environ))); print('{swe_run.PROBED}')")
+        self.assertEqual(self.result(ANTHROPIC_API_KEY=KEY)["result"], "PR")
+        text = (self.d / "version-env").read_text(encoding="utf-8")
+        self.assertIn("'HOME'", text)
+        self.assertNotIn("ANTHROPIC", text)
+        self.assertNotIn("OTHER_VAR", text)
+
+    def test_resume_checks_the_version_and_keeps_the_home(self):
+        self.result()
+        (self.fake / "herdr").unlink()  # to platform
+
+        def files():
+            return {str(p.relative_to(self.run_dir)): (p.stat().st_ino, p.read_bytes() if p.is_file() else None) for p in (self.run_dir / "home").rglob("*")}
+        before = files()
+        self.put(version="print('9.9.9')")
+        self.version_error("claude 是 9.9.9", "TD-X", 77, "--resume")
+        self.assertEqual(files(), before)
+        self.assertIn(f"home/.claude/projects/-x/{SID}.jsonl", before)
 
     def test_errors(self):
         change = "Path('tools/a.py').write_text('n')\npr('x')\n"
@@ -263,7 +330,7 @@ class Results(Base):
         self.assertFalse((self.d / "usage").exists())
 
     def test_no_sandbox_no_claude(self):
-        for name in ("pasta", "bwrap"):
+        for name in ("pasta", "bwrap", "setpriv"):
             with self.subTest(name):
                 tools = self.d / f"bin-{name}"  # a PATH without the program, also when the machine has it
                 tools.mkdir()
@@ -339,6 +406,23 @@ class Results(Base):
                 self.issue(**kw)
                 self.assertIn(why, self.start(code=1).stderr)
         self.assertFalse((self.fake / "claude.json").exists())
+
+    def test_scope_with_files_that_a_run_cannot_commit(self):
+        for scope, name in (("`tools/a.py`、`docs/x.json`", "docs/x.json"), ("`tools/a.py`、`x.json`", "x.json"), ("`tools/a.py`、`.gitignore`", ".gitignore"),
+                            ("\n- `tools/a.py`\n- `docs/`", "docs/")):
+            with self.subTest(name):
+                self.issue(body=f"**Scope:** {scope}\n")
+                self.assertIn(f"改由 swe tab 做：{name}\n", self.start(code=1).stderr)
+                self.assertEqual(list(self.runs.glob("TD-X-*")), [])
+                self.assertIn("slot-1 空\nslot-2 空\n", self.tool("status").stdout)
+        self.assertFalse((self.fake / "api-env").exists())
+
+    def test_scope_with_other_names_starts(self):
+        for scope in ("`tools/a.py` 的 `scope_names`", "`tools/a.py`。不改 `src/`。", "\n- `tools/a.py`\n- `src/`（不改）"):
+            with self.subTest(scope):
+                self.issue(body=f"**Scope:** {scope}\n")
+                self.assertIn("scope: tools/a.py\n", self.start().stdout)
+                self.finish()
 
     def test_slots(self):
         self.put(do="while not (d / 'go').exists(): time.sleep(0.05)")
@@ -658,7 +742,7 @@ class SandboxEnds(Base):
     def setUp(self):
         super().setUp()
         self.mark = f"{os.getpid()}{time.time_ns() % 10**9}"
-        (self.fake / "bin/claude").write_text(f"#!/bin/sh\nexec sleep {self.mark}\n", encoding="utf-8")
+        (self.fake / "bin/claude").write_text(f"{VERSION_SH}exec sleep {self.mark}\n", encoding="utf-8")
 
     def procs(self):
         """{program: pid} of the processes with our directory or our sleep in the command line, the test itself left out."""
@@ -685,7 +769,7 @@ class SandboxEnds(Base):
         self.until(lambda: "sleep" in self.procs(), "sleep")
 
     def test_normal_end(self):
-        (self.fake / "bin/claude").write_text("#!/bin/sh\nexec sleep 0.1\n", encoding="utf-8")
+        (self.fake / "bin/claude").write_text(f"{VERSION_SH}exec sleep 0.1\n", encoding="utf-8")
         self.start()
         self.finish()
         self.gone()

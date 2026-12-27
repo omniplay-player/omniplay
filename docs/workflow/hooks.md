@@ -117,7 +117,7 @@ Windows 上 `display_guard.py` 的差別：
 - key 只在 `claude` 的環境裡。啟動檔把 key 從環境拿掉，再用管線交給 `WATCH`，`WATCH` 只放進 `claude` 的環境。`pasta`、`bwrap` 與 `WATCH` 的環境沒有 key。`WATCH` 設 `PR_SET_DUMPABLE` 為 0，其他程式讀不到它的記憶體。
 - 設定檔：`claude` 執行中會重新讀設定檔。程式在沙箱裡寫設定，就可能把 key 送到別的主機，或放寬允許的工具。下列 3 層擋住它：
   - 每次執行都用新的 `HOME`。`--resume` 只帶 session 紀錄（`.claude/projects/` 的 1 個 `.jsonl` 檔）。紀錄不是剛好 1 個，或路徑有 symlink 時，結果是 `ERROR`。`.claude.json` 的 `env` 只有這一層擋得住。
-  - `--setting-sources ""` 加 `--strict-mcp-config`：不載入使用者與專案的設定檔，也不載入 MCP。`claude --help` 沒有寫空值的意思，這是 2.1.358 的實測結果。升級 `claude` 後，重跑 `tools/test_swe_run.py` 與探測。
+  - `--setting-sources ""` 加 `--strict-mcp-config`：不載入使用者與專案的設定檔，也不載入 MCP。`claude --help` 沒有寫空值的意思，這是 2.1.358 的實測結果。版本和 `PROBED` 不同時，`swe_run.py` 不起動。architect 重新探測，通過後開 PR 改 `PROBED`。
   - `home/.claude/` 單獨掛載，所以不能改名。裡面的 2 個設定檔只讀。
 - 專案的 hook 不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
 - `AGENTS.md` 不會自動載入。提示的第 1 步要 `claude` 讀它。

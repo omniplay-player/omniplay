@@ -150,6 +150,7 @@ impl State {
         self.epoch += 1;
         self.rows.clear();
         self.found.clear();
+        self.term.clear();
         self.session = None;
         self.shows.clear();
         self.partial.clear();
@@ -842,7 +843,13 @@ impl Source for AppleCatalog {
             return Ok(Page { items: Vec::new(), next: None });
         }
         let (epoch, s) = self.session()?;
-        self.current().term = term.to_string();
+        {
+            let mut st = self.current();
+            // Else the login changed: this is not the last term of the new state.
+            if st.epoch == epoch {
+                st.term = term.to_string();
+            }
+        }
         let answer = self.api(&s, SEARCH, &[("searchTerm", term), ("topResultsOnly", TOP_RESULTS_ONLY)], "search")?;
         drop(s);
         let items = results(&answer)?;
@@ -850,7 +857,7 @@ impl Source for AppleCatalog {
         let mut st = self.current();
         let own_epoch = st.epoch == epoch;
         st.kinds.extend(items.iter().map(|t| (t.id.clone(), t.kind)));
-        if st.term == term {
+        if own_epoch && st.term == term {
             st.found = items.iter().map(|t| (t.id.clone(), t.clone())).collect();
         }
         // The movie links of the answer, as those of the home.

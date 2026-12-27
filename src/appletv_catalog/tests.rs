@@ -781,6 +781,38 @@ fn late_search_keeps_the_new_results() {
     assert_eq!(c.details("umc.cmc.52").unwrap().title, "umc.cmc.52");
 }
 
+/// The login changes before the answer comes: the new state gets nothing of the old login, also when
+/// the same term was asked for again.
+#[test]
+fn search_during_a_login_change_is_not_kept() {
+    for again in [false, true] {
+        let d = dir(if again { "searchepoch2" } else { "searchepoch1" });
+        let s = Server::new(|path, _| match path.split('?').next().unwrap() {
+            "/" => (200, format!("{PAGE}{}", page("143441"))),
+            SEARCH => (200, search_answer()),
+            _ => (404, String::new()),
+        });
+        let (base, arrived, go) = delayed(&s, "searchTerm=one");
+        let c = AppleCatalog::new(Url::parse(&base).unwrap(), Client::for_test(&base, now), d.0.clone(), d.0.join("services.json"), no_refresh());
+        std::thread::scope(|t| {
+            let old = t.spawn(|| c.search("one", 0).unwrap());
+            arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(c.lock().term, "one");
+            c.reload();
+            assert_eq!(c.lock().term, "");
+            if again {
+                // As a search of the new login that has no answer yet.
+                c.lock().term = "one".into();
+            }
+            go.send(()).unwrap();
+            assert!(!old.join().unwrap().items.is_empty());
+        });
+        assert!(c.lock().found.is_empty() && c.lock().session.is_none());
+        assert!(c.title("umc.cmc.55").is_none());
+        assert!(c.details("umc.cmc.55").is_err());
+    }
+}
+
 #[test]
 fn search_answers_and_errors() {
     assert_eq!(results(&json!({"data": {"canvas": {"shelves": []}}})), Ok(Vec::new()));

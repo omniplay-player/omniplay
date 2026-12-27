@@ -4751,7 +4751,7 @@ impl Model {
             season: name(d.season).unwrap_or_default(),
             list: d.episodes.iter().map(|e| EpisodeItem { number: e.number, title: e.title.clone(), runtime_s: e.runtime_s, unreleased: e.unreleased_label() }).collect(),
             current,
-            next_season: name(d.season + 1),
+            next_season: details::next_season(d).and_then(name),
             credits_s: d.episodes[current].credits_offset_s,
             late_credits: Default::default(),
             unattended,
@@ -4792,10 +4792,7 @@ impl Model {
                 }
             }
             NextPick::NextSeason => {
-                let s = d.season + 1;
-                if s >= d.seasons.len() {
-                    return;
-                }
+                let Some(s) = details::next_season(d) else { return };
                 self.log(now, format!("play next season index={s} episode=0 (after its episodes load)"));
                 self.play_season_first(s, unattended, now);
             }
@@ -4825,7 +4822,7 @@ impl Model {
                 }
             }
             NextPick::NextSeason => {
-                if let Some(s) = d.seasons.get(d.season + 1) {
+                if let Some(s) = details::next_season(d).map(|i| &d.seasons[i]) {
                     t.season = Some(s.number);
                     t.episode = Some(1);
                 }

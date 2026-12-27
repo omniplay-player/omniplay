@@ -214,7 +214,11 @@ impl Model {
                     // Nothing to show: the page fails, with the retry button (`Model::retry`).
                     self.home.head.grids.remove(&service);
                     if let Some(sec) = self.home.sections.iter_mut().find(|s| s.service == service) {
-                        sec.load = if expired { Load::Ready } else { Load::Failed(e.to_string()) };
+                        sec.load = match &e {
+                            _ if expired => Load::Ready,
+                            PageError::Failed(e) => Load::Failed(crate::browse::failed_text(e)),
+                            PageError::Unsupported => Load::Failed(e.to_string()),
+                        };
                     }
                 }
             }
@@ -779,6 +783,24 @@ mod tests {
         assert!(matches!(sec.load, Load::Failed(_)));
         m.retry("test", t);
         assert!(m.out.iter().any(|(j, _)| matches!(j, Job::Page { service: ServiceId::Disney, .. })));
+    }
+
+    /// DEF-DSN-GRID-TEXT: the text of a failed first batch is `failed_text` of the error, as on
+    /// the home page: "not supported" has no prefix, the other errors are as before.
+    #[test]
+    fn failed_first_batch_text_is_failed_text() {
+        use crate::catalog::CatalogError;
+        let unsupported = || CatalogError::Api(crate::disney_auth::DisneyError::UnsupportedOs.to_string());
+        let errors: [fn() -> CatalogError; 3] = [unsupported, || CatalogError::Api("x".into()), || CatalogError::Network];
+        for err in errors {
+            let (mut m, _, t) = open(NavPage::Movies);
+            // As before the first batch: no tab is read.
+            m.home.head.grids.get_mut(&ServiceId::Disney).unwrap().tabs[0].loaded = false;
+            m.grid_set_done(ServiceId::Disney, NavPage::Movies, 0, false, Err(PageError::Failed(err())), t);
+            let sec = m.home.sections.iter().find(|s| s.service == ServiceId::Disney).unwrap();
+            assert_eq!(sec.load, Load::Failed(crate::browse::failed_text(&err())));
+        }
+        assert_eq!(crate::browse::failed_text(&unsupported()), "Windows 版還不支援 Disney+");
     }
 
     /// Disney+ alone: the first lines come, the focus is on the first card (not past the lines).

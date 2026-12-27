@@ -19298,8 +19298,6 @@ mod tests {
         assert_eq!(ys[..3], [10.0, 10.0 + SECTION_H, 10.0 + SECTION_H + SEARCH_ROW_H]);
     }
 
-    /// N2 (REQ-UX-050): a failed home section can be retried by key while the other section
-    /// has rows (`any_failed` is the F5 condition; Enter still opens a title).
     /// DEF-DSN-WIN-ENTRY: "not supported" shows as it is; other errors as before.
     #[test]
     fn failed_text_of_unsupported_os() {
@@ -19309,6 +19307,8 @@ mod tests {
         assert_eq!(failed_text(&e), e.to_string());
     }
 
+    /// N2 (REQ-UX-050): a failed home section can be retried by key while the other section
+    /// has rows (`any_failed` is the F5 condition; Enter still opens a title).
     #[test]
     fn home_failed_section_retry_by_key() {
         let mut f = fake();

@@ -57,7 +57,7 @@ from qa_guard import DISPLAY, VERDICT, XDG
 RUNS = Path.home() / ".cache/omniplay/qa-runs"
 NOTE = "qa "
 TIMEOUT = 3600
-MODEL = "sonnet"  # it reads screenshots
+MODEL = "haiku"  # decided by the user
 # Decision 260, section 3: a new entry needs lead's agreement, and Bash also a change of tools/hooks/qa_guard.py.
 ALLOWED = ("Read", "Grep", "Glob", "Write", "Bash(tools/headless.sh:*)", "Bash(python3 tools/issue.py comment:*)",
            "Bash(sha256sum:*)", "Bash(ldd:*)", "Bash(git log:*)", "Bash(gh issue view:*)", "Bash(gh pr view:*)")

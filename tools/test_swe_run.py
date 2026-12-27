@@ -665,14 +665,20 @@ class SandboxEnds(Base):
 
 
 class SandboxEndsWithoutSignals(SandboxEnds):
-    """As on Ubuntu, where AppArmor stops the signal that --die-with-parent asks for: a bwrap that does not get the option."""
+    """As on Ubuntu, where AppArmor stops the signal that --die-with-parent asks for: bwrap does not get the option. A script in
+    front of pasta drops it, not one in front of bwrap: the same AppArmor profile lets pasta start only programs in /usr/bin."""
 
     def setUp(self):
         super().setUp()
-        f = self.fake / "bin/bwrap"
+        f = self.fake / "bin/pasta"
         f.write_text('#!/bin/sh\nfor a; do shift; [ "$a" = --die-with-parent ] || set -- "$@" "$a"; done\n'
-                     f'exec {shutil.which("bwrap")} "$@"\n', encoding="utf-8")
+                     f'exec {shutil.which("pasta")} "$@"\n', encoding="utf-8")
         f.chmod(0o755)
+
+    def begin(self, **env):
+        super().begin(**env)
+        bwrap = Path(f"/proc/{min(self.procs()['bwrap'])}/cmdline").read_bytes().split(b"\0")
+        self.assertNotIn(b"--die-with-parent", bwrap)
 
 
 if __name__ == "__main__":

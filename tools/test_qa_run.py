@@ -309,7 +309,7 @@ class QaRun(unittest.TestCase):
         self.assertIn(f"python3 tools/issue.py comment 77 --role qa --body-file {self.run_dir}/work/report.md", a[1])
         opt = dict(zip(a[2::2], a[3::2]))
         self.assertEqual((opt["--model"], opt["--output-format"], opt["--permission-mode"], opt["--setting-sources"]),
-                         ("sonnet", "json", "dontAsk", "project"))
+                         ("haiku", "json", "dontAsk", "project"))
         self.assertEqual(opt["--disallowedTools"], "Edit,NotebookEdit,AskUserQuestion")
         self.assertEqual(opt["--allowedTools"].split(","), [
             "Read", "Grep", "Glob", "Write", "Bash(tools/headless.sh:*)", "Bash(python3 tools/issue.py comment:*)", "Bash(sha256sum:*)",

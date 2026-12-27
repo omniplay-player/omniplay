@@ -2460,6 +2460,61 @@ NFVIEW_FAKE_E123=1 tools/headless.sh ./target/release/omniplay play --fake
 - 播放服務的影片時，程式拒絕截圖。log 印 `shot refused: not test content`，程式不寫檔。
 - 截圖成功時，log 印 `shot saved <路徑> <寬>x<高>`。
 
+`browse` 的 `NFVIEW_UI_SCRIPT` 動作：
+
+- 格式是 `<秒>:<動作>`，用 `;` 分開。秒數從視窗開啟算起，可以有小數。
+- 座標與距離的單位是 point，和 `[ui] layout` 行相同。
+- 這張表只用於 `browse`，包括在 `browse` 裡播放時。`play`、`test-play`、`yt-play` 的播放視窗用本節後面的「播放畫面操作」表。2 種視窗的 `drag=` 與 `wheel=` 格式不同。
+
+| 動作 | 結果 |
+|---|---|
+| `key=<名稱>` | 按 1 個鍵，不分大小寫，例如 `down`、`arrowright`、`enter`、`escape`、`slash`、`q`、`f5` |
+| `key=<修飾鍵>+<名稱>` | 按住修飾鍵再按鍵。修飾鍵是 `shift`、`ctrl`、`alt`，例如 `key=shift+f10` |
+| `text=<文字>` | 輸入文字，例如在搜尋框打字。文字不可以有 `;`。log 只印字數 |
+| `click=<排>,<欄>` | 點首頁的 1 張卡片 |
+| `tap=<x>,<y>` | 把滑鼠移到這個位置，按 1 下左鍵 |
+| `rtap=<x>,<y>` | 把滑鼠移到這個位置，按 1 下右鍵 |
+| `hover=<x>,<y>` | 只把滑鼠移到這個位置 |
+| `press=<x>,<y>` | 把滑鼠移到這個位置，按住左鍵 |
+| `move=<x>,<y>` | 移動滑鼠。左鍵按住時是拖曳 |
+| `release=<x>,<y>` | 在這個位置放開左鍵 |
+| `drag=<x>,<y>,<dx>,<dy>,<毫秒>[,<停住毫秒>]` | 拖曳。前 5 個值必填，說明見下方 |
+| `wheel=<n>` | 轉 n 格直向滾輪。負數往下。n 是 -100 到 100 的整數 |
+| `hwheel=<n>` | 轉 n 格橫向滾輪。負數往右。n 是 -100 到 100 的整數 |
+| `pan=start`、`pan=<dx>,<dy>`、`pan=end`、`pan=cancel` | 送 1 個觸控板捲動事件：開始、移動、結束、取消。`dy` 負數，頁面往下 |
+| `swipe=<dx>,<dy>,<次數>,<間隔毫秒>[,noend]` | 送 1 次完整的觸控板捲動。次數是 1 到 100，間隔是 0 到 10000。加 `noend` 時不送結束 |
+| `size=<寬>,<高>` | 改變視窗大小。寬與高都不可以小於 200。寬度小於視窗下限時，改用下限 |
+| `fullscreen=on`、`fullscreen=off` | 切到全螢幕或切回視窗 |
+| `window-focus=on`、`window-focus=off` | 視窗得到或失去鍵盤焦點 |
+| `retry` | 按「重試」按鈕 |
+| `start-fail` | 下 1 次開始播放會失敗 |
+| `start-delay=<秒>` | 下 1 次開始播放先等這個秒數 |
+| `shot=<檔案.png>` | 把下一個畫面存成 PNG |
+| `close` | 播放的展開卡開著時，關閉它，和 × 相同。其他時候關閉視窗 |
+| `term=<秒>`、`minimize` | 結束測試用，說明見下方 |
+
+`drag=` 的值依序是：
+
+1. `x`：按下位置的橫座標。
+2. `y`：按下位置的縱座標。
+3. `dx`：橫向移動的距離。正數往右。
+4. `dy`：縱向移動的距離。正數往下。
+5. `毫秒`：移動用的時間，0 到 10000。
+6. `停住毫秒`：移動後停住再放開的時間，0 到 10000。可以不寫，預設是 0。
+
+例如 `3:drag=640,640,0,-300,100` 在第 3 秒按下，用 100 ms 往上拖 300 點。
+
+雙擊用 2 個相隔 0.12 秒的 `tap=`，位置相同。例如 `3:tap=800,40;3.12:tap=800,40`。
+
+動作沒有作用時，先看 log，再核對上表的格式：
+
+- `bad item <項目>`：秒數不對，或 `drag=`、`swipe=`、`wheel=`、`hwheel=` 的值不對。程式略過這 1 項。
+- `script: bad <動作> <值>`：其他動作的值不對。
+- `script: unknown key <名稱>`：沒有這個鍵。
+- `script: unknown action <動作>`：沒有這個動作。
+
+`tools/headless.sh` 傳回 omniplay 的結束碼。執行超過時間上限時傳回 124，log 印 `HEADLESS TIMEOUT`。上限預設是 1800 秒。
+
 `NFVIEW_UI_SCRIPT` 的結束測試動作（`browse`）：
 
 - `term=<秒>`：等指定的秒數，再對自己的程序送 SIGTERM。log 印 `script: SIGTERM sent`。

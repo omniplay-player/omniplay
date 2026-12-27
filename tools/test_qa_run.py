@@ -205,6 +205,10 @@ class QaRun(unittest.TestCase):
     def order(self):
         return (self.fake / "order").read_text(encoding="utf-8").splitlines()
 
+    def check_script_rules(self, prompt):
+        self.assertIn("log 有 `bad item` 時，先核對動作的格式，再判斷能不能測。", prompt)
+        self.assertIn("可以在 `env` 後面加 `NFVIEW_UI_LAYOUT=1`", prompt)
+
     def check_evidence_rules(self, prompt):
         """The rules come before the example of the report, and the example has the only result line."""
         rules, example = prompt.split("有做的條件都通過才是 PASS：\n\n# ")
@@ -315,6 +319,7 @@ class QaRun(unittest.TestCase):
         self.assertIn(f"omniplay 1.2.3 ({self.base[:8]})", a[1])
         self.assertNotIn("不留言", a[1])
         self.check_evidence_rules(a[1])
+        self.check_script_rules(a[1])
         self.assertIn(f"python3 tools/issue.py comment 77 --role qa --body-file {self.run_dir}/work/report.md", a[1])
         opt = dict(zip(a[2::2], a[3::2]))
         self.assertEqual((opt["--model"], opt["--output-format"], opt["--permission-mode"], opt["--setting-sources"]),
@@ -574,6 +579,7 @@ class QaRun(unittest.TestCase):
         self.assertIn(f"{release}/yt-play.log", self.claude()["argv"][1])
         self.assertIn("未執行（要 root）", self.claude()["argv"][1])
         self.check_evidence_rules(self.claude()["argv"][1])
+        self.check_script_rules(self.claude()["argv"][1])
         self.assertTrue((self.tree / "docs/qa/v1.2.3.md").exists())
 
     def test_release_that_does_not_play(self):

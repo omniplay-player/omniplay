@@ -131,6 +131,8 @@ class HighRisk(unittest.TestCase):
                      "tools/claude_run.py",
                      "tools/review_run.py",
                      "tools/qa_run.py",
+                     "tools/swe_run.py",
+                     "tools/draft_run.py",
                      "tools/patrol.py",
                      "tools/agent_tab.py",
                      "tools/agent_close.py",

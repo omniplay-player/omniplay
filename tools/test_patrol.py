@@ -40,6 +40,9 @@ def setUpModule():
     q = mock.patch.object(patrol.qa_run, "RUNS", Path(tmp.name) / "qa-runs")  # never the real slot of tools/qa_run.py
     q.start()
     unittest.addModuleCleanup(q.stop)
+    s = mock.patch.object(patrol.swe_run, "RUNS", Path(tmp.name) / "swe-runs")  # never the real slots of tools/swe_run.py
+    s.start()
+    unittest.addModuleCleanup(s.stop)
 
 
 def ag(pane, status="idle", name=None, cwd=MAIN, agent="claude", ws=None):
@@ -1001,6 +1004,73 @@ class QaRuns(unittest.TestCase):
         self.display_on, self.stop_rc = True, 1
         self.act()
         self.assertIn("stop nftest-qa: 1", self.err.getvalue())
+
+
+class SweRuns(unittest.TestCase):
+    """TD-SWE-CLAUDE-P: the slots of tools/swe_run.py."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.sent = []
+        for p in (mock.patch.object(patrol.swe_run, "RUNS", self.d), mock.patch.object(patrol, "STATE_DIR", self.d),
+                  mock.patch.object(patrol.swe_run.cr, "start_ticks", lambda pid: 7)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def slot(self, n, started, alive=True):
+        (self.d / f"slot-{n}.lock").write_text(json.dumps({"id": f"T-{n}", "issue": n, "pid": n, "ticks": 7 if alive else 8,
+                                                           "started": started}), encoding="utf-8")
+
+    def act(self, now, status="idle", ready_py=0):
+        def fake(cmd, timeout=60):
+            if cmd[0] == "herdr":
+                if "prompt" in cmd:
+                    self.sent.append((cmd[3], cmd[-1]))
+                return ""
+            raise RuntimeError("down")
+
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "REMOTE_LINES", []), \
+                mock.patch.object(patrol, "queue_ready", lambda p: ready_py), mock.patch.object(patrol, "queue_ready_py", lambda p: ready_py), \
+                mock.patch.object(patrol, "read_btime", lambda: None), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            patrol.run_act(ROLES2, [ag(ROLES2["coordinator"], status)], [], now=now)
+
+    def test_slow_and_crashed(self):
+        self.assertEqual(patrol.swe_runs(NOW), [])  # no lock file
+        self.slot(1, NOW - 64 * 60)
+        self.slot(2, NOW - 66 * 60)
+        self.assertEqual(patrol.swe_runs(NOW), [(f"swe-run-T-2-{int(NOW) - 66 * 60}-slow", "T-2 #2 slot-2 已跑 66 分鐘（pid 2）")])
+        self.slot(1, NOW - 60, alive=False)
+        self.assertEqual([k for k, _ in patrol.swe_runs(NOW)], [f"swe-run-T-1-{int(NOW) - 60}-crashed", f"swe-run-T-2-{int(NOW) - 66 * 60}-slow"])
+        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        self.assertEqual(len(patrol.swe_runs(NOW)), 1)
+
+    def test_coordinator_is_told_once(self):
+        self.slot(1, NOW - 60, alive=False)
+        self.act(NOW, "working")
+        self.assertEqual(self.sent, [])
+        for t in (0, 20 * 60, 30 * 3600):
+            self.act(NOW + t)
+        self.assertEqual([p for p, _ in self.sent], [ROLES2["coordinator"]])
+        self.assertIn("T-1 #1", self.sent[0][1])
+        self.assertIn("swe_run.py status", self.sent[0][1])
+        (self.d / "slot-1.lock").write_text("", encoding="utf-8")
+        self.act(NOW + 33 * 3600)
+        self.assertEqual((len(self.sent), patrol.load_state()["told"]), (1, {}))
+
+    def test_live_runs_use_py_slots(self):
+        self.slot(1, NOW - 60)
+        self.act(NOW, ready_py=1)
+        self.assertEqual(len(self.sent), 1)  # 1 of 2 slots is free
+        self.assertIn("py 1/2", self.sent[0][1])
+        self.slot(2, NOW - 60)
+        self.act(NOW + 3600, ready_py=1)
+        self.assertEqual(len(self.sent), 1)
+        self.slot(2, NOW - 60, alive=False)  # a crashed run holds no slot
+        self.act(NOW + 7200, ready_py=1)
+        self.assertEqual(len([t for _, t in self.sent if "請派工" in t]), 2)
 
 
 class CredBrowser(unittest.TestCase):

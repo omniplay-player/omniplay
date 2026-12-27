@@ -12,6 +12,8 @@
                             still names it (--act tells platform once per run)
   QA-RUN <TaskID> #N <why>  the run of tools/qa_run.py takes > 65 min, or its process is gone but its lock file still
                             names it (--act tells pm once per run, and stops a display nftest-qa that no run uses)
+  SWE-RUN <TaskID> #N <why>  a run of tools/swe_run.py takes > 65 min, or its process is gone but its lock file still
+                            names it (--act tells coordinator once per run)
   CRED-BROWSER <port> ...   a logged-in test browser of tools/cred_browser.py is past its time (--act: the holder and
                             lead are told once; closed 30 min after the expiry), or its record is unusable
   WATCHDOG-STALE <min>      the heartbeat of `patrol.py --act` is older than 15 min (timer not running)
@@ -43,6 +45,7 @@ sys.path.insert(0, str(ROOT / "tools"))  # python -I leaves it out
 import cred_browser
 import qa_run
 import review_run
+import swe_run
 
 WS = os.environ.get("NF_WORKSPACE", "w1A")
 CAP = 2  # local slots, lead decision 168 (90ec0aec): local 2 + home 2; patrol sees only local agents; an agent:urgent issue adds no slot (issue #212)
@@ -183,6 +186,21 @@ def qa_runs(now=None):
     return [(f"qa-run-{i['id']}-{int(i['started'])}-{why}", f"{i['id']} #{i['issue']} {text}")]
 
 
+def swe_runs(now=None):
+    """[(key, text)] of the runs of tools/swe_run.py that need coordinator (decision 265), as in review_runs()."""
+    now = time.time() if now is None else now
+    out = []
+    for n, i in swe_run.read_slots():
+        if not i["alive"]:
+            why, text = "crashed", f"slot-{n} 的程序不在了，沒有送出結果"
+        elif now - i["started"] > SWE_RUN_MAX:
+            why, text = "slow", f"slot-{n} 已跑 {int((now - i['started']) // 60)} 分鐘（pid {i['pid']}）"
+        else:
+            continue
+        out.append((f"swe-run-{i['id']}-{int(i['started'])}-{why}", f"{i['id']} #{i['issue']} {text}"))
+    return out
+
+
 def cred_expired(now=None):
     """Records of the logged-in test browsers that are past their time (decision 261)."""
     now = time.time() if now is None else now
@@ -215,6 +233,7 @@ def main():
               and "review" not in l.split()[1]]  # reviews run in review_run.py (decision 257), not in tabs
     found += [f"REVIEW-RUN {text}" for _, text in review_runs()]
     found += [f"QA-RUN {text}" for _, text in qa_runs()]
+    found += [f"SWE-RUN {text}" for _, text in swe_runs()]
     found += [f"CRED-BROWSER {e['port']} {e['name']} {e['task']} {e['holder']} expired {int((time.time() - e['expires']) // 60)} min ago"
               for e in cred_expired()]
     found += [f"CRED-BROWSER {text}" for text in cred_browser.entries()[1]]
@@ -241,6 +260,7 @@ HEARTBEAT_MAX = 15 * 60
 SWE_IDLE = 10 * 60
 REVIEW_MAX = 50 * 60  # tools/review_run.py stops claude after 45 min
 QA_MAX = 65 * 60  # tools/qa_run.py stops claude after 60 min
+SWE_RUN_MAX = 65 * 60  # tools/swe_run.py stops claude after 60 min
 RELEASE_QUIET = 60 * 60
 STALL_AFTER = 90 * 60
 BOOT_WAIT = 120  # after a reboot wait this long (uptime) so the sessions finish resuming
@@ -347,13 +367,16 @@ def plan(f, now, state, status_of):
         items.append((key, f["roles"].get("platform"), f"review_run：{text}。請執行 tools/review_run.py status，再決定重跑或改用 review tab"))
     for key, text in f.get("qa_runs", []):
         items.append((key, f["roles"].get("pm"), f"qa_run：{text}。請執行 tools/qa_run.py status，再決定重跑或交給 qa"))
+    for key, text in f.get("swe_runs", []):
+        items.append((key, f["roles"].get("coordinator"), f"swe_run：{text}。請執行 tools/swe_run.py status，再決定重跑或改用 swe tab"))
     for e in f.get("cred", []):
         text = (f"CRED 過期：{e['name']} {e['port']} {e['task']} {e['holder']}。持有者用完請執行 tools/cred_browser.py close {e['port']}，"
                 f"還要用時執行 extend {e['port']} --minutes N。過期 {cred_browser.CLOSE_AFTER // 60} 分鐘後 patrol 會關閉它")
         items += [(cred_key(e, "expired"), pane, text) for pane in dict.fromkeys((e["holder"], f["roles"].get("lead")))]
     if f["release_due"]:
         items.append(("release", f["roles"].get("platform-merge"), "最新 v* tag 之後 main 有新合併，main 的 CI 通過，60 分鐘內沒有新合併。請照決定 203 出版"))
-    # cargo and py slots are counted apart (AGENTS.md: cargo 2 + py 2). swe_count = cargo swe/design tabs, swe_py = py tabs.
+    # cargo and py slots are counted apart (AGENTS.md: cargo 2 + py 2). swe_count = cargo swe/design tabs, swe_py = py tabs
+    # and live runs of tools/swe_run.py.
     ready_py, swe_py = f.get("ready_py", 0), f.get("swe_py", 0)
     free = LOCAL_SLOTS - f["swe_count"]
     free_py = PY_SLOTS - swe_py
@@ -501,7 +524,7 @@ def gather(roles, agents, swe, errors, now, state):
     state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
          "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": [], "review_runs": review_runs(now),
-         "qa_runs": qa_runs(now), "cred": cred_expired(now)}
+         "qa_runs": qa_runs(now), "swe_runs": swe_runs(now), "cred": cred_expired(now)}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
@@ -516,6 +539,7 @@ def gather(roles, agents, swe, errors, now, state):
     f["local_ready"] = max(0, queue_ready(qlocal) - f["ready_py"])
     f["swe_py"], n_doc = count_py_swe(swe, qlocal)
     f["swe_count"] = len(swe) - f["swe_py"] - n_doc
+    f["swe_py"] += sum(i["alive"] for _, i in swe_run.read_slots())  # they share the py slots (decision 265)
     for machine, queue in REMOTE_LINES:
         if not paused(machine) and (ROOT / queue).exists():  # else: no queue check, no herdr command to that machine
             f["remote"][machine] = {"ready": queue_ready(ROOT / queue), "win_lead": None, "status": {}}
@@ -665,7 +689,7 @@ def run_act(roles, agents, swe, now=None):
     track_idle(state, {a["pane_id"]: a["agent_status"] for a in swe}, now)
     f = gather(roles, agents, swe, errors, now, state)
     remote = {m: r["status"] for m, r in f["remote"].items()}
-    keys = [k for k, _ in f["review_runs"] + f["qa_runs"]] + [cred_key(e, what) for e in f["cred"] for what in ("expired", "closefail")]
+    keys = [k for k, _ in f["review_runs"] + f["qa_runs"] + f["swe_runs"]] + [cred_key(e, what) for e in f["cred"] for what in ("expired", "closefail")]
     state["told"] = {k: t for k, t in state["told"].items() if k.endswith(tuple(keys))}  # solved problems are forgotten
     status_of = lambda t: (remote.get(t[0], {}) if t[0] else local).get(t[1])
     sent = 0

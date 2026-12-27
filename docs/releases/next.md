@@ -15,6 +15,7 @@
   2. 選片畫面（`tools/headless.sh`）開 1 部 YouTube：在展開卡播放，`Esc` 關閉展開卡後回到原本的頁面與捲動位置。
 - 出版條件結果：PASS（qa `docs/qa/v0.25.0.md`，2026-12-27，main 60cf1780 的 release build）。決定 222 檢查：已登入 1153 格、未登入 1157 格，結束碼都是 0。展開卡播放 500 格，`decode_errors=0`；`Esc` 關閉後仍是首頁，捲動位置 681 與焦點不變。60cf1780 之後只有文件的 commit。pm 請 platform-merge 出 0.25.0。
 - 出版結果：2026-12-27 platform-merge 出版 v0.25.0，tag 在 034113a0，https://github.com/omniplay-player/omniplay/releases/tag/v0.25.0 。
+- 出版驗收：PASS（qa `docs/qa/v0.25.0.md` 下半，2026-12-27）。5 個檔與 `SHA256SUMS`、Arch 版 install.sh 加實播 YouTube 20 s、Ubuntu 容器的 `ldd` 與 `--version` 都通過。
 - 已知問題：照 changelog 的「已知問題」。
 - 已合併但未 Done 的任務（changelog 標「[待驗收]」）：
   - APPLETV-PLAY（#1036，Redo）：加密段的影片等 #1136。

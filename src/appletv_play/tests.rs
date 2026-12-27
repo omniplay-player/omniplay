@@ -419,6 +419,41 @@ fn requests_of_open() {
     assert_eq!(s.requests("/sub/").len(), 5);
 }
 
+/// APPLETV-OBS8 section 1: the header names of the movie page. Of its 15 names, `if-none-match`
+/// (no stored page) and `sec-ch-ua` (lead decision 259) are not sent.
+#[test]
+fn page_request_headers() {
+    let d = login("pagehead", &["itua"]);
+    // The page after a redirect gets the same headers.
+    let s = Fake { page: (302, "/tw/movie/new/umc.cmc.1abc".into()), ..Fake::default() }.serve();
+    s.open(&d.0).unwrap();
+    let pages = s.requests("/tw/movie/");
+    assert_eq!(pages.len(), 2);
+    for q in &pages {
+        // `host` and `connection` are HTTP/1.1 itself.
+        let mut names: Vec<String> = q.head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, _)| k.to_ascii_lowercase()).filter(|k| k != "host" && k != "connection").collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "accept", "accept-encoding", "accept-language", "cookie", "priority", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest", "sec-fetch-mode",
+                "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests", "user-agent",
+            ]
+        );
+        assert!(q.header("accept").unwrap().starts_with("text/html,"));
+        for (k, v) in [("sec-fetch-dest", "document"), ("sec-fetch-mode", "navigate"), ("sec-fetch-site", "none"), ("sec-fetch-user", "?1"), ("upgrade-insecure-requests", "1")] {
+            assert_eq!(q.header(k), Some(v), "{k}");
+        }
+        for (k, v) in crate::appletv_auth::browser_headers().into_iter().filter(|(k, _)| *k != "accept") {
+            assert_eq!(q.header(k), Some(v.as_str()), "{k}");
+        }
+    }
+    // The other requests stay as they were.
+    let api = &s.requests("/api/uts/")[0];
+    assert_eq!(api.header("accept"), Some("*/*"));
+    assert!(api.header("sec-fetch-dest").is_none() && api.header("referer").is_some());
+}
+
 /// A page with the parameters and `docs` in a script after some program text.
 fn page_with(docs: &Value) -> String {
     page(&PARAMS) + &format!("<script>if (a[0]) {{ b(); }} x.y({{}}, {docs});</script>")

@@ -85,7 +85,7 @@ PROMPT = """請執行 issue #{issue} 的{what}
   - `NFVIEW_FAKE_AUTH_EXPIRED`（登入失效）：`netflix`、`disney`、`netflix,disney`、`disney,netflix`
   - `NFVIEW_FAKE_YT_STATE`（YouTube 的狀態）：`notlogged`、`notinstalled`、`protocol`、`network`、`empty`、`anon`、`nudge`、`nudge-cards`、`nochips`
   - `NFVIEW_FAKE_NOTIFICATIONS`（通知的假資料檔）：tests/fixtures/browse 裡的檔名，例如 `notifications-9.json`、`notifications-read.json`
-- 可以在 `env` 後面加 `NFVIEW_UI_LAYOUT=1`，上面的 omniplay 指令都能用，不算偏離。捲動與版面的驗收要看 log 的 `[ui] scroll` 與 `[ui] layout` 行，這 2 種行只在它是 1 時印出。
+- 可以在 `env` 後面加 `NFVIEW_UI_LAYOUT=1`，上面的 omniplay 指令都能用，不算偏離。捲動與版面的驗收要看 log 的 `[ui] scroll` 與 `[ui] layout` 行，這 2 種行只在 `NFVIEW_UI_LAYOUT` 是 1 時印出。
 - 驗收條件要看 Netflix 失效列的文字時，照順序做下面 3 步。你不能刪檔，所以順序不能換。每 1 步都用 `NFVIEW_FAKE_AUTH_EXPIRED=netflix` 重新起動 omniplay，截 1 張圖，檔名不同，再關閉。檔案在起動前建好，執行中不寫。用 Write 建檔，content 是空字串。報告不寫這 2 個檔的絕對路徑：
   1. 不建檔，起動。
   2. 建 {work.parent}/home/.config/omniplay/fake/netflix/cookies.json.lock，再起動。

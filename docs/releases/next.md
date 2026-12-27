@@ -15,6 +15,7 @@
   - DEF-ATV-NOUSER（#1184）：等使用者重新登入 1 次。
   - DEF-DSN-WIN-ENTRY（#1060）：等 home 的 Windows 實機驗收。
   - TD-SWE-CLAUDE-P（#1138）、TD-DRAFT-CLAUDE-P2（#1140）：內部工具，驗收還沒完成。
+- 出版條件結果：PASS（qa `docs/qa/v0.26.0.md`，2026-12-27，main ed47efc1 的 release build）。決定 222 檢查：已登入 1156 格、未登入 1157 格，結束碼都是 0，丟幀 0。Page Down 停在 908（4 × 列高 227，第 5 列在頂端）；展開卡播放後 `Esc` 關閉，仍是首頁，捲動位置 908 與焦點不變，`decode_errors=0`。ed47efc1 之後只有文件的 commit。pm 請 platform-merge 出 0.26.0。
 - 已知問題與未驗證的項目照 changelog。
 
 ## v0.25.0：YouTube 展開卡播放、頻道頁、Apple TV 目錄與搜尋（pm，2026-12-27）

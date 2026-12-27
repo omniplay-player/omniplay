@@ -142,7 +142,7 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | w1A:p1H4 | swe-558 | TD-SWE-RUN-FOLLOWUP | #1158 | — | py 高風險（流程工具、沙箱、hooks），review tab，基底 origin/main（461b0eb2），開工中 | 6673ec63-d87e-43cc-b3c1-09a6a76eec9d |
 | 本機 | w1A:p1H5 | swe-559 | DEF-ATV-LEAD-SHIFT | #1156 | — | cargo 高風險（HLS 時間），review tab，基底 origin/main（461b0eb2），開工中 | edc1c259-5c93-471c-844f-cb56b8c5dc74 |
 | 本機 | w1A:p1H6 | design-560 | DEF-CSD-BAR-DOUBLE | #1152 | — | design cargo，基底 origin/main（461b0eb2），開工中 | 9bedce88-36c2-4f6c-b986-f592460c3e22 |
-| 本機 | （swe_run） | swe-p | TD-FIXTURE-YT-PLAYLIST-LONG | #1153 | — | py，swe_run 第 2 次，worktree ../wt/TD-FIXTURE-YT-PLAYLIST-LONG-swep，執行目錄 TD-FIXTURE-YT-PLAYLIST-LONG-20261227-121956，執行中；工具的 scope 只有 gen-youtube.py（.json 不算） | — |
+| 本機 | w1A:p1H7 | swe-561 | TD-FIXTURE-YT-PLAYLIST-LONG | #1153 | — | py，swe_run 第 2 次 NEEDS_WORK（PLfake3.json 不在工具 Scope，$0.03，執行目錄 TD-FIXTURE-YT-PLAYLIST-LONG-20261227-121956）；同 worktree 開 swe tab 接手，暫停等 pm 確認（PLfake3 已有 24 張，qa 可能測 PLfake2） | 7408a085-b15c-4820-9c62-79382943adec |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-27 03:55 watchdog 失敗：pane 名稱掉了且 cwd 不在專案 clone。04:1x 已在 C:\Users\HOME\Projects\omniplay 用 --resume 38339262 重開並命名 win-lead，patrol 恢復 OK | — |

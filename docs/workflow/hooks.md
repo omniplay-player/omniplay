@@ -135,6 +135,17 @@ Windows 上 `display_guard.py` 的差別：
 
 在允許清單、掛載的路徑或環境變數加新的項目時，算高風險 PR。
 
+### `claude -p` 的草稿（決定 265）
+
+`tools/draft_run.py` 用和審查同樣的方式起 `claude -p`。專案的 hook 照常執行，使用者自己的設定不載入。
+
+- `claude` 只能讀。允許清單是審查的清單去掉 `tools/rereview.py` 與 `tools/issue.py`，沒有 `Edit` 與 `Write`。
+- `review_guard.py` 用 `--settings` 載入，規則和審查相同。`Read`、`Grep`、`Glob` 只能讀主 tree。
+- 工具從 `claude` 的環境拿掉 `REVIEW_GUARD_PR`。沒有這個變數時，`review_guard.py` 拒絕所有判定。
+- 提示不用「請執行」開頭，所以 `stop_guard.py` 不要求回報。
+- `--input` 的內容放在有亂數標籤的區塊裡。輸入的文字不知道標籤，所以不能提早結束區塊。
+- 允許清單加新的 Bash 指令時，指令要在 `review_guard.py` 的 `PREFIXES` 裡。
+
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 
 1. 取得 session id：`herdr agent get <pane>`，讀 `agent_session.value`。

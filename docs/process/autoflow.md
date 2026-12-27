@@ -192,6 +192,64 @@ issue 的條件：
 2. coordinator 記下 review 的 `FAIL` 次數、接手次數與費用，交給 architect。
 3. 5 次裡有 2 次要 swe tab 接手時，architect 通知 lead。要換模型時由使用者決定。
 
+### 3.5 草稿：`tools/draft_run.py`（決定 265）
+
+```
+python3 -I tools/draft_run.py start <種類> <名稱> --input <檔> [--input <檔>]...
+python3 -I tools/draft_run.py status
+```
+
+`claude -p` 只寫草稿。負責的角色核對後才採用。
+
+| 種類 | 負責的角色 | 輸入 | 草稿 |
+|---|---|---|---|
+| `triage` | triage | 缺陷回報、qa 的報告 | `docs/triage/<ID>.md` 的格式 |
+
+執行：
+
+- `start` 在背景起 1 個 `claude -p`，馬上結束。模型是 `haiku`，cwd 是主 tree，時間上限 45 分鐘。名額 2 個。
+- `claude` 只能讀，不能改檔、不能送留言。界線見 `docs/workflow/hooks.md`。
+- `--input` 的內容由工具放進提示，並標明是資料。
+  - 檔案要在主 tree 或 `wt/lead-build/` 裡。工具先解析 symlink 再檢查。
+  - 合計上限 100 KB。超過時工具停止，不截斷。
+- 工具不 commit，不貼 GitHub。輸出在 `~/.cache/omniplay/draft-runs/`。
+- API key、預算下限（$2，決定 263）與用量帳本照第 4.0.1 節。帳本的 `role` 是 `draft`。
+
+| `start` 的結束碼 | 意思 | 負責的角色的處理 |
+|---|---|---|
+| 0 | 已在背景執行 | 等通知 |
+| 1 | 其他錯誤，例如輸入太大 | 照訊息修正 |
+| 2 | 名額已滿，或參數寫錯 | 照訊息處理 |
+| 3 | 同種類、同名稱的草稿已在執行 | 等通知 |
+
+執行結束時，工具通知負責的角色 1 次。
+
+| 結果 | 意思 | 負責的角色的處理 |
+|---|---|---|
+| `DRAFT` | 有草稿，在 `draft.md` | 檢查草稿 |
+| `EMPTY` | `claude` 正常結束，沒有文字 | 重跑 1 次，或自己寫 |
+| `ERROR` | 結束碼不是 0、逾時、`is_error` 或預算不足 | 看 `run.log`，自己寫 |
+
+看門狗不檢查 `draft_run.py`。50 分鐘後還沒有通知時，負責的角色執行 `status`。顯示 `crashed` 時重跑。
+
+`triage` 的規則：
+
+1. 1 次查 1 個缺陷。`<名稱>` 用任務 ID。
+2. 要重現、播放或登入的缺陷由 triage 自己查。
+3. triage 核對草稿的每個引用與根因。
+4. triage 把改好的內容寫進 `docs/triage/<ID>.md`，自己 commit。
+5. 核對後才把修正交接單交 pm。高風險的缺陷照第 2 節第 3 點（決定 259）。
+
+觀察期：
+
+1. 每個種類觀察前 5 次。
+2. 負責的角色每次記下 2 項，交給 architect：
+   - 採用、改後採用或不採用。
+   - 錯的引用數。
+3. 下面 1 項成立時，architect 通知 lead。要換模型時由使用者決定。
+   - 5 次裡有 2 次不採用。
+   - `triage` 有 1 次寫錯根因。
+
 ## 4. 審查與合併（platform）
 
 1. swe、design 開 PR 時用 `--notify platform`，不再通知 lead。

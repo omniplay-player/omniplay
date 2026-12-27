@@ -42,6 +42,7 @@ use crate::disney_auth::Secret;
 use crate::hls;
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use crate::seek_index::redact_queries;
+use crate::web_ua;
 
 /// The cookies of the media playlist requests (APPLETV-OBS4 section 1.2).
 const PLAYLIST_COOKIES: [&str; 4] = ["cmrc_shld_mk_ck", "geo", "itspod", "vrep"];
@@ -302,7 +303,7 @@ impl ureq::Middleware for PlaylistHeaders {
 /// The headers of the movie page: `general` with those of a page load of the web client
 /// (APPLETV-OBS8 section 1). `accept-encoding` is left to the HTTP library. No `if-none-match`:
 /// there is no stored page. No `referer`: the web client has none here.
-/// `sec-ch-ua` is not sent: a change of the identity headers needs a lead decision (259).
+/// The identity headers have the values of the other requests (`web_ua`, lead decision 56).
 fn page_headers(general: HeaderList, cookie: (&'static str, String)) -> HeaderList {
     let mut h: HeaderList = general.into_iter().filter(|(k, _)| !matches!(*k, "accept" | "referer")).collect();
     let fixed = [
@@ -316,6 +317,7 @@ fn page_headers(general: HeaderList, cookie: (&'static str, String)) -> HeaderLi
         ("upgrade-insecure-requests", "1"),
     ];
     h.extend(fixed.map(|(k, v)| (k, v.to_string())));
+    h.push(("sec-ch-ua", web_ua::sec_ch_ua().to_string()));
     h.push(cookie);
     h
 }

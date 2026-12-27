@@ -419,8 +419,8 @@ fn requests_of_open() {
     assert_eq!(s.requests("/sub/").len(), 5);
 }
 
-/// APPLETV-OBS8 section 1: the header names of the movie page. Of its 15 names, `if-none-match`
-/// (no stored page) and `sec-ch-ua` (lead decision 259) are not sent.
+/// APPLETV-OBS8 section 1: the header names of the movie page. Of its 15 names, only `if-none-match`
+/// is not sent (no stored page).
 #[test]
 fn page_request_headers() {
     let d = login("pagehead", &["itua"]);
@@ -436,11 +436,12 @@ fn page_request_headers() {
         assert_eq!(
             names,
             [
-                "accept", "accept-encoding", "accept-language", "cookie", "priority", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest", "sec-fetch-mode",
-                "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests", "user-agent",
+                "accept", "accept-encoding", "accept-language", "cookie", "priority", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
+                "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests", "user-agent",
             ]
         );
         assert!(q.header("accept").unwrap().starts_with("text/html,"));
+        assert_eq!(q.header("sec-ch-ua"), Some(web_ua::sec_ch_ua()));
         for (k, v) in [("sec-fetch-dest", "document"), ("sec-fetch-mode", "navigate"), ("sec-fetch-site", "none"), ("sec-fetch-user", "?1"), ("upgrade-insecure-requests", "1")] {
             assert_eq!(q.header(k), Some(v), "{k}");
         }

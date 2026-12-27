@@ -187,7 +187,7 @@ fn stream(c: &mut cdm::Cdm, tx: &SyncSender<cdm::VideoFrame>, ctx: egui::Context
                 if len_size != 4 {
                     bail!("NAL length size {len_size} not supported");
                 }
-                for mut s in mp4::fragment_samples(&b, moof_end, vi.crypto.as_ref())? {
+                for mut s in mp4::fragment_samples_with(&b, moof_end, vi.crypto.as_ref(), 0, vi.track_id)? {
                     if stop.load(Ordering::SeqCst) {
                         return Ok(());
                     }

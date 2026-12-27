@@ -42,6 +42,7 @@ use crate::disney_auth::Secret;
 use crate::hls;
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
 use crate::seek_index::redact_queries;
+use crate::web_ua;
 
 /// The cookies of the media playlist requests (APPLETV-OBS4 section 1.2).
 const PLAYLIST_COOKIES: [&str; 4] = ["cmrc_shld_mk_ck", "geo", "itspod", "vrep"];
@@ -299,6 +300,28 @@ impl ureq::Middleware for PlaylistHeaders {
     }
 }
 
+/// The headers of the movie page: `general` with those of a page load of the web client
+/// (APPLETV-OBS8 section 1). `accept-encoding` is left to the HTTP library. No `if-none-match`:
+/// there is no stored page. No `referer`: the web client has none here.
+/// The identity headers have the values of the other requests (`web_ua`, lead decision 56).
+fn page_headers(general: HeaderList, cookie: (&'static str, String)) -> HeaderList {
+    let mut h: HeaderList = general.into_iter().filter(|(k, _)| !matches!(*k, "accept" | "referer")).collect();
+    let fixed = [
+        ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"),
+        ("accept-language", "en-US,en;q=0.9"),
+        ("priority", "u=0, i"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-site", "none"),
+        ("sec-fetch-user", "?1"),
+        ("upgrade-insecure-requests", "1"),
+    ];
+    h.extend(fixed.map(|(k, v)| (k, v.to_string())));
+    h.push(("sec-ch-ua", web_ua::sec_ch_ua().to_string()));
+    h.push(cookie);
+    h
+}
+
 /// The addresses of the service.
 struct Service {
     web: Url,
@@ -314,6 +337,9 @@ impl Service {
         for _ in 0..=MAX_REDIRECTS {
             let a = send(agent, &url, headers, None)?;
             cookies.take(&url, &a.set_cookie);
+            if !(300..=399).contains(&a.status) {
+                eprintln!("[appletv] page html status={} bytes={}", a.status, a.body.len());
+            }
             match a.status {
                 200 => return Ok(String::from_utf8_lossy(&a.body).into_owned()),
                 404 => return Err(shown(NOT_IN_REGION)),
@@ -360,12 +386,9 @@ impl Service {
     /// The engine source of `m`. `dir`: the login data. `refresh`: the background login update.
     fn open(&self, client: &Client, dir: &Path, m: &Movie, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
         let (c, region, headers) = login(client, dir, refresh)?;
-        let general = without_tokens(headers.media());
-
         let plain = agent(Duration::from_secs(20)).build();
         let cookie = ("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES));
-        let mut web = general;
-        web.push(cookie.clone());
+        let web = page_headers(without_tokens(headers.media()), cookie.clone());
         let mut cookies = PlaylistCookies::from_login(&c);
         let html = self.page(&plain, m, &region, &web, &mut cookies)?;
         // The same site: a cookie and no `origin` (APPLETV-OBS7 section 2.1).

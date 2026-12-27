@@ -65,16 +65,37 @@ pub enum ListFilter {
     All,
     Netflix,
     Disney,
+    /// The search results only (UX-MERGED-FILTER-ATV, REQ-MSV-074).
+    AppleTv,
 }
 
 impl ListFilter {
-    /// The items of the filter, in the order drawn.
-    pub const ALL: [ListFilter; 3] = [ListFilter::All, ListFilter::Netflix, ListFilter::Disney];
+    /// The items of the filter of 我的清單, in the order drawn.
+    pub const MY: [ListFilter; 3] = [ListFilter::All, ListFilter::Netflix, ListFilter::Disney];
+
+    /// The items of the filter of the search results of `services`, in the order drawn: all,
+    /// then one for each service.
+    pub fn search_items(services: impl Iterator<Item = crate::service::ServiceId>) -> Vec<ListFilter> {
+        use crate::service::ServiceId;
+        let item = |s| match s {
+            ServiceId::Netflix => Some(ListFilter::Netflix),
+            ServiceId::Disney => Some(ListFilter::Disney),
+            ServiceId::AppleTv => Some(ListFilter::AppleTv),
+            ServiceId::YouTube => None,
+        };
+        std::iter::once(ListFilter::All).chain(services.filter_map(item)).collect()
+    }
+
+    /// The filter of a page that has only `items` (the pages share one filter): all services
+    /// when the page does not have this item.
+    pub fn within(self, items: &[ListFilter]) -> ListFilter {
+        if items.contains(&self) { self } else { ListFilter::All }
+    }
 
     /// A card of `service` shows with this filter.
     pub fn allows(self, service: crate::service::ServiceId) -> bool {
         use crate::service::ServiceId;
-        matches!((self, service), (ListFilter::All, _) | (ListFilter::Netflix, ServiceId::Netflix) | (ListFilter::Disney, ServiceId::Disney))
+        matches!((self, service), (ListFilter::All, _) | (ListFilter::Netflix, ServiceId::Netflix) | (ListFilter::Disney, ServiceId::Disney) | (ListFilter::AppleTv, ServiceId::AppleTv))
     }
 
     /// For log lines.
@@ -83,6 +104,7 @@ impl ListFilter {
             ListFilter::All => "all",
             ListFilter::Netflix => "netflix",
             ListFilter::Disney => "disney",
+            ListFilter::AppleTv => "appletv",
         }
     }
 
@@ -93,13 +115,15 @@ impl ListFilter {
             ListFilter::All => "全部",
             ListFilter::Netflix => ServiceId::Netflix.label(),
             ListFilter::Disney => ServiceId::Disney.label(),
+            ListFilter::AppleTv => ServiceId::AppleTv.label(),
         }
     }
 
-    /// The item next to `self` in the direction (`right`); the first and last item stay.
-    pub fn neighbour(self, right: bool) -> ListFilter {
-        let i = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ALL[if right { (i + 1).min(2) } else { i.saturating_sub(1) }]
+    /// The item of `items` next to `self` in the direction (`right`); the first and last item stay.
+    pub fn neighbour(self, items: &[ListFilter], right: bool) -> ListFilter {
+        let i = items.iter().position(|f| *f == self).unwrap_or(0);
+        let next = if right { (i + 1).min(items.len().saturating_sub(1)) } else { i.saturating_sub(1) };
+        items.get(next).copied().unwrap_or(self)
     }
 }
 
@@ -148,13 +172,19 @@ mod tests {
 
     #[test]
     fn filter_items() {
-        use crate::service::ServiceId::{Disney, Netflix};
+        use crate::service::ServiceId::{AppleTv, Disney, Netflix};
         assert!(ListFilter::All.allows(Netflix) && ListFilter::All.allows(Disney));
         assert!(ListFilter::Netflix.allows(Netflix) && !ListFilter::Netflix.allows(Disney));
         assert!(ListFilter::Disney.allows(Disney) && !ListFilter::Disney.allows(Netflix));
-        assert_eq!(ListFilter::All.neighbour(false), ListFilter::All);
-        assert_eq!(ListFilter::All.neighbour(true), ListFilter::Netflix);
-        assert_eq!(ListFilter::Disney.neighbour(true), ListFilter::Disney);
+        let my = &ListFilter::MY;
+        assert_eq!(ListFilter::All.neighbour(my, false), ListFilter::All);
+        assert_eq!(ListFilter::All.neighbour(my, true), ListFilter::Netflix);
+        assert_eq!(ListFilter::Disney.neighbour(my, true), ListFilter::Disney);
+        let two = ListFilter::search_items([Netflix, AppleTv].into_iter());
+        assert_eq!(two, [ListFilter::All, ListFilter::Netflix, ListFilter::AppleTv]);
+        assert_eq!(ListFilter::Netflix.neighbour(&two, true), ListFilter::AppleTv);
+        assert_eq!((ListFilter::AppleTv.within(my), ListFilter::AppleTv.within(&two)), (ListFilter::All, ListFilter::AppleTv));
+        assert!(ListFilter::AppleTv.allows(AppleTv) && !ListFilter::AppleTv.allows(Netflix) && !ListFilter::Disney.allows(AppleTv));
         assert_eq!(ListFilter::Disney.label(), "Disney+");
     }
 }

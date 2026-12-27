@@ -1146,3 +1146,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（lead Reply `platform-1171-obs.md`）：PR #1171 PASS。備註第 1 點（多 key 時 seek 的判斷）記成技術債，由 architect 登錄；第 2 點由驗收 3 的實測看 log。Apple TV 租約預先同意 1 次，交接 `pm-1155-qa.md` 等合併通知後送 qa。
 2026-12-27 pm（platform `platform-1172-note.md`）：PR #1172 PASS。Netflix、Disney+ 的季名第 1 個數字是 0 時會被當成特別篇；目前沒有看過這種季名，不開任務，記在 backlog。
 2026-12-27 pm（platform `platform-1173-obs.md`）：PR #1173 PASS。#1140 合併後的驗收 3 另外記下，交接 `pm-1140-acc3.md` 等合併後送出。
+2026-12-27 pm（lead、architect Reply `platform-1173-obs.md`）：PR #1173 備註 3 點不開任務，architect 登錄成技術債 TD-4（`arch-techdebt.md`），下次改 `tools/draft_run.py` 的任務一起做。#1140 驗收 3 的交接 `pm-1140-acc3.md` 加錯的結論數、通知 architect、樣本選還沒有現成答案的。

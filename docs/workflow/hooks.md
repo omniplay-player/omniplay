@@ -145,6 +145,11 @@ Windows 上 `display_guard.py` 的差別：
 - 提示不用「請執行」開頭，所以 `stop_guard.py` 不要求回報。
 - `--input` 的內容放在有亂數標籤的區塊裡。輸入的文字不知道標籤，所以不能提早結束區塊。
 - 允許清單加新的 Bash 指令時，指令要在 `review_guard.py` 的 `PREFIXES` 裡。
+- 5 個種類（`triage`、`report`、`structure`、`debt`、`req`）用相同的允許清單與 hook。
+- `report` 的數字由工具在 `claude` 外面產生，不經過 hook：
+  - 只用 `gh pr view`、`gh run view --log` 與 `git diff --stat`。這些指令只讀 PR、CI 與 git 的紀錄，不寫 GitHub。
+  - 工具用參數清單執行指令，不經過 shell。
+  - 工具先從環境拿掉 `ANTHROPIC_API_KEY` 與 `CLAUDE_CODE_OAUTH_TOKEN`。
 
 hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook 腳本的行為後，要重啟 agent 才生效：
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of tools/draft_run.py (issue #1139). The tool runs from a copy in a temporary git repo with a temporary
-home and fake claude-api and herdr commands. No network, no real claude, no key file.
+"""Tests of tools/draft_run.py (issues #1139, #1140). The tool runs from a copy in a temporary git repo with a temporary
+home and fake claude-api, herdr, gh and git commands. No network, no real claude, no key file.
 
   python3 -I -B tools/test_draft_run.py"""
 import json
@@ -44,7 +44,8 @@ if mode == "not-json":
 out = {"session_id": "11111111-2222-3333-4444-555555555555", "is_error": mode == "is_error", "num_turns": 3, "total_cost_usd": 0.25,
        "modelUsage": {"m-1": {"inputTokens": 10, "outputTokens": 20, "cacheReadInputTokens": 300, "cacheCreationInputTokens": 40}},
        "permission_denials": [{"tool_name": "Bash"}, {"tool_name": "Bash"}] if mode == "denied" else [],
-       "result": {"empty": " \n", "null": None, "leak": "# x sk-ant-fake-for_tests"}.get(mode, "\n# 草稿\n\n內容\n")}
+       "result": {"empty": " \n", "null": None, "leak": "# x sk-ant-fake-for_tests",
+                  "numbers": "PR #999，1 passed，77 failed"}.get(mode, "\n# 草稿\n\n內容\n")}
 if mode == "leak":
     print("stderr sk-ant-fake-for_tests", file=sys.stderr)
 print(json.dumps(out))
@@ -56,6 +57,32 @@ from pathlib import Path
 with open(Path(os.environ["FAKE_DIR"]) / "herdr", "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 '''
+# gh and git: the output is a file of $FAKE_DIR, without the file they fail. Other git commands go to the real git.
+FAKE_READ = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+d, a = Path(os.environ["FAKE_DIR"]), sys.argv[1:]
+tool = Path(sys.argv[0]).name
+if tool == "git" and "diff" not in a:
+    os.execv(os.environ["REAL_GIT"], ["git", *a])
+with open(d / "reads", "a") as f:
+    f.write(json.dumps({"argv": [tool, *a], "keys": [k for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if k in os.environ]}) + "\n")
+out = d / ("stat" if tool == "git" else "pr.json" if a[0] == "pr" else "log-" + a[a.index("--job") + 1])
+if not out.exists():
+    sys.exit(f"{tool} failed")
+print(out.read_text(encoding="utf-8"))
+'''
+HEAD, MERGE = "a" * 40, "b" * 40
+STAT = " tools/a.py | 12 +++++++++---\n 1 file changed, 9 insertions(+), 3 deletions(-)"
+
+
+def ci_check(name, job, conclusion="SUCCESS", started="2026-12-27T01:00:00Z"):
+    return {"name": name, "conclusion": conclusion, "status": "COMPLETED" if conclusion else "IN_PROGRESS", "startedAt": started,
+            "detailsUrl": f"https://github.com/o/r/actions/runs/7/job/{job}"}
+
+
+def ci_log(*lines):
+    return "\n".join(f"job\t{step}\t2026-12-27T01:00:00.1234567Z {text}" for step, text in lines)
 
 
 class Limits(unittest.TestCase):
@@ -75,7 +102,10 @@ class Limits(unittest.TestCase):
 
     def test_kinds(self):
         roles = json.loads((TOOLS / "hooks/roles.json").read_text(encoding="utf-8"))
-        self.assertEqual({k: (v.role, v.model) for k, v in draft_run.KINDS.items()}, {"triage": ("triage", "haiku")})
+        self.assertEqual({k: (v.role, v.model) for k, v in draft_run.KINDS.items()},
+                         {"triage": ("triage", "haiku"), "report": ("platform-merge", "haiku"), "structure": ("architect", "haiku"),
+                          "debt": ("architect", "haiku"), "req": ("sa", "haiku")})
+        self.assertEqual([k for k, v in draft_run.KINDS.items() if v.facts], ["report"])
         for kind, k in draft_run.KINDS.items():
             self.assertIn(k.role, roles)
             self.assertFalse(draft_run.make_prompt(kind, "DEF-X", [("a", "b")]).startswith("請執行"))
@@ -99,7 +129,7 @@ class DraftRun(unittest.TestCase):
         for f in ("notify_roles.py", "roles.json", "review_guard.py"):
             shutil.copy(TOOLS / "hooks" / f, self.tree / "tools/hooks")
         subprocess.run(["git", "init", "-q", str(self.tree)], check=True)
-        for name, text in (("claude", FAKE_CLAUDE), ("herdr", FAKE_HERDR)):
+        for name, text in (("claude", FAKE_CLAUDE), ("herdr", FAKE_HERDR), ("gh", FAKE_READ), ("git", FAKE_READ)):
             f = self.fake / "bin" / name
             f.write_text(text, encoding="utf-8")
             f.chmod(0o755)
@@ -109,6 +139,7 @@ class DraftRun(unittest.TestCase):
         self.runs = self.home / ".cache/omniplay/draft-runs"
         env = {k: v for k, v in os.environ.items() if k not in ("NF_ROLES_FILE", "HERDR_BIN_PATH", "ANTHROPIC_API_KEY")
                and not k.startswith(("GIT_", "DRAFT_RUN_"))}
+        env["REAL_GIT"] = shutil.which("git")
         # REVIEW_GUARD_PR: the caller can be a review.
         self.env = dict(env, HOME=str(self.home), PATH=f"{self.fake / 'bin'}:{env['PATH']}", FAKE_DIR=str(self.fake), OTHER_VAR="kept",
                         DRAFT_RUN_CLAUDE=str(self.fake / "bin/claude"), API_USAGE_FILE=str(self.d / "usage/usage.jsonl"), REVIEW_GUARD_PR="5")
@@ -121,14 +152,19 @@ class DraftRun(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(self.tree / "tools/draft_run.py"), *map(str, a)], env=dict(self.env, **env),
                               cwd=self.d, capture_output=True, encoding="utf-8", timeout=60)
 
-    def start(self, name="DEF-X", *inputs, kind="triage", code=0, **env):
-        args = [x for f in inputs or [self.report] for x in ("--input", f)]
+    def run_dirs(self):
+        return {p for p in self.runs.glob("*") if p.is_dir()}
+
+    def start(self, name="DEF-X", *inputs, kind="triage", pr=None, code=0, **env):
+        """Without inputs and pr: the report file is the input."""
+        args = [x for f in inputs or ([] if pr else [self.report]) for x in ("--input", f)] + (["--pr", pr] if pr else [])
+        before = self.run_dirs()
         r = self.tool("start", kind, name, *args, **env)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         if code == 0:
             self.addCleanup(self.stop, int(re.search(r"pid=(\d+)", r.stdout).group(1)))
         else:
-            self.assertFalse((self.fake / "claude.json").exists() and not self.slots(), "claude was started")
+            self.assertEqual(self.run_dirs(), before, "a run was started")
         return r
 
     def stop(self, pid):
@@ -155,13 +191,13 @@ class DraftRun(unittest.TestCase):
     def claude(self):
         return json.loads((self.fake / "claude.json").read_text(encoding="utf-8"))
 
-    def finish(self):
+    def finish(self, role="triage"):
         """Wait for the end of the only run: (its directory, its JSON, the prompt to the role)."""
         self.until(lambda: list(self.runs.glob("slot-*.lock")) and not self.slots())
         run, = [p for p in self.runs.iterdir() if p.is_dir()]
         (_, _, pane, text), = self.prompts()
         roles = json.loads((TOOLS / "hooks/roles.json").read_text(encoding="utf-8"))
-        self.assertEqual(pane, roles["triage"])
+        self.assertEqual(pane, roles[role])
         return run, json.loads((run / "result.json").read_text(encoding="utf-8")), text
 
     def usage(self):
@@ -317,6 +353,146 @@ class DraftRun(unittest.TestCase):
         self.start(kind="other", code=2)  # argparse
         self.assertEqual(self.tool("start", "triage", "DEF-X").returncode, 2)
         self.assertFalse(self.runs.exists())
+
+    def test_missing_and_refused_options(self):
+        pr, file = ("--pr", "5"), ("--input", self.report)
+        for kind, args, why in (("triage", (), "需要 --input"), ("triage", pr + file, "不接受 --pr"),
+                                ("report", (), "需要 --pr"), ("report", pr + file, "不接受 --input"),
+                                ("structure", (), "需要 --pr"), ("structure", file, "需要 --pr"),
+                                ("debt", (), "需要 --input"), ("debt", pr + file, "不接受 --pr"),
+                                ("req", (), "需要 --input"), ("req", pr + file, "不接受 --pr")):
+            with self.subTest((kind, args)):
+                r = self.tool("start", kind, "X", *args)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"{kind} {why}", r.stderr)
+        for n in ("0", "-1", "05", "1.5", "5;id", "", "x", "٣"):
+            with self.subTest(n):
+                self.assertEqual(self.tool("start", "structure", "X", f"--pr={n}").returncode, 2)
+        self.assertFalse(self.runs.exists())
+
+    # ---- the other kinds ----
+
+    def kind(self, kind, role, *inputs, pr=None):
+        """Run the kind as DRAFT, EMPTY and ERROR; the prompt to claude."""
+        for mode, result in (("ok", "DRAFT"), ("empty", "EMPTY"), ("exit1", "ERROR")):
+            with self.subTest(mode):
+                shutil.rmtree(self.runs, ignore_errors=True)
+                (self.fake / "herdr").unlink(missing_ok=True)
+                self.put(mode=mode)
+                self.start("X", *inputs, kind=kind, pr=pr)
+                run, rec, text = self.finish(role)
+                self.assertEqual(rec["draft_run"]["result"], result)
+                self.assertEqual((run / "draft.md").exists(), mode == "ok")
+                self.assertIn(f"草稿 {kind} X {result}", text)
+        self.assertFalse((self.fake / "reads").exists(), "only a report reads numbers")
+        return self.claude()["argv"][0]
+
+    def test_structure(self):
+        prompt = self.kind("structure", "architect", pr=5)
+        self.assertIn("gh pr diff 5", prompt)
+        self.assertIn("沒有輸入資料。", prompt)
+
+    def test_structure_with_input(self):
+        prompt = self.kind("structure", "architect", self.report, pr=5)
+        self.assertIn("gh pr diff 5", prompt)
+        self.assertIn("缺陷 {x} 的回報", prompt)
+
+    def test_debt(self):
+        self.assertIn("缺陷 {x} 的回報", self.kind("debt", "architect", self.report))
+
+    def test_req(self):
+        self.assertIn("缺陷 {x} 的回報", self.kind("req", "sa", self.report))
+
+    # ---- report ----
+
+    def put_pr(self, checks=(), merge=MERGE, issues=(1140,)):
+        self.put(stat=STAT, **{"pr.json": json.dumps({"headRefOid": HEAD, "mergeCommit": merge and {"oid": merge}, "statusCheckRollup": list(checks),
+                                                     "closingIssuesReferences": [{"number": n} for n in issues]})})
+
+    def put_report(self):
+        self.put_pr([ci_check("linux", 11), ci_check("windows", 12, "FAILURE"), ci_check("arch", 13), ci_check("late", 14, ""),
+                     ci_check("linux", 10, "FAILURE", "2026-12-27T00:00:00Z")])
+        self.put(**{"log-11": ci_log(("cargo", "test result: ok. 2312 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out"),
+                                     ("cargo", "test result: ok. 55 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out"),
+                                     ("cargo", "echo test result: ok. 9 passed; 9 failed; 9 ignored;"),
+                                     ("py", "Ran 26 tests in 0.1s"), ("py", "OK (skipped=4)"), ("py", "Ran 1 test in 0.1s"), ("py", "OK")),
+                    "log-12": ci_log(("cargo", "test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out")),
+                    "log-13": ci_log(("build", "no tests here"))})
+
+    NUMBERS = "\n".join([
+        "# 測試報告：X", "", "- **Issue／PR：** issue #1140，PR #5", f"- **Head：** `{HEAD}`", f"- **合併 commit：** `{MERGE}`", "",
+        "## 改動檔案", "", "```", STAT, "```", "",
+        "## CI", "", "| 檢查 | 結果 |", "|---|---|", "| linux | SUCCESS |", "| windows | FAILURE |", "| arch | SUCCESS |", "| late | IN_PROGRESS |", "",
+        "## 測試數量", "", "| 檢查 | 步驟 | 數量 |", "|---|---|---|",
+        "| linux | cargo | 2367 passed，0 failed，9 ignored |", "| linux | py | 27 ran，4 skipped |",
+        "| windows | cargo | 7 passed，2 failed，0 ignored |", "| arch | — | 找不到 |", "| late | — | 找不到 |", "",
+        "## 說明", "", "這一節由 `claude` 寫。數字以上面各節為準。", "", ""])
+
+    def draft_of_report(self, result, note="", **env):
+        self.start("X", kind="report", pr=5, **env)
+        run, rec, text = self.finish("platform-merge")
+        self.assertEqual(rec["draft_run"]["result"], result)
+        self.assertIn(note, text)
+        draft = run / "draft.md"
+        self.assertTrue(text.endswith("/draft.md" if draft.exists() else "/run.log"), text)
+        return draft.read_text(encoding="utf-8") if draft.exists() else None
+
+    def test_report_numbers_come_from_git_and_gh(self):
+        self.put_report()
+        self.put(mode="numbers")
+        draft = self.draft_of_report("DRAFT", ANTHROPIC_API_KEY=KEY, CLAUDE_CODE_OAUTH_TOKEN=KEY)
+        numbers, _, text = draft.partition("## 說明")
+        self.assertEqual(numbers, self.NUMBERS.partition("## 說明")[0])
+        self.assertIn("PR #999，1 passed，77 failed", text)
+        self.assertNotIn("999", numbers)
+        self.assertNotIn("{pr}", self.claude()["argv"][0])
+        self.assertIn("gh pr diff 5", self.claude()["argv"][0])
+
+        reads = [json.loads(l) for l in (self.fake / "reads").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["keys"] for r in reads], [[]] * len(reads), "a key reached git or gh")
+        kinds = {tuple(r["argv"][:3]) for r in reads if r["argv"][0] == "gh"}
+        self.assertEqual(kinds, {("gh", "pr", "view"), ("gh", "run", "view")})
+        diff, = [r["argv"] for r in reads if r["argv"][0] == "git"]
+        self.assertEqual(diff[-2:], [f"{MERGE}^1", MERGE])
+
+    def test_report_without_text(self):
+        self.put_report()
+        self.put(mode="empty")
+        self.assertEqual(self.draft_of_report("EMPTY"), self.NUMBERS + "未產生\n")
+
+    def test_report_when_claude_fails(self):
+        self.put_report()
+        self.put(mode="exit1")
+        self.assertEqual(self.draft_of_report("ERROR", "結束碼 1"), self.NUMBERS + "未產生\n")
+
+    def test_report_names_an_error_of_claude(self):
+        self.put_report()
+        self.put(mode="is_error")
+        self.assertTrue(self.draft_of_report("ERROR", "claude 回報錯誤").endswith("未產生\n"))
+
+    def test_report_without_money(self):
+        self.put_report()
+        self.put(status="已用 $198.01／$200，剩 $1.99，還有 23 天")
+        draft = self.draft_of_report("ERROR", "API 剩餘金額不足 $2")
+        self.assertEqual(draft, self.NUMBERS + "未產生\n")
+        self.assertFalse((self.fake / "claude.json").exists())
+
+    def test_report_when_git_or_gh_fails(self):
+        for missing in ("stat", "pr.json", "log-11"):
+            with self.subTest(missing):
+                shutil.rmtree(self.runs, ignore_errors=True)
+                (self.fake / "herdr").unlink(missing_ok=True)
+                self.put_report()
+                (self.fake / missing).unlink()
+                self.assertIsNone(self.draft_of_report("ERROR", "RuntimeError"))
+                self.assertFalse((self.fake / "claude.json").exists())
+                self.assertEqual(self.usage(), [])
+
+    def test_report_without_data(self):
+        self.put_pr(merge=None, issues=())
+        draft = self.draft_of_report("DRAFT")
+        for line in ("issue 找不到，PR #5", "**合併 commit：** 找不到", "```\n找不到\n```", "| — | 找不到 |", "| — | — | 找不到 |"):
+            self.assertIn(line, draft)
 
     # ---- slots ----
 

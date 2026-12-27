@@ -2466,6 +2466,9 @@ pub(crate) mod yscroll {
         /// between two rows, or is on the way (`aligning`, or a page key).
         touched: Option<Instant>,
         aligning: bool,
+        /// Where the page key that moves pane 0 goes. It is kept in the frame in which another key
+        /// stops that movement: the key can leave the page (`halt`).
+        paged: Option<f32>,
         flick: Flick,
         /// The pane of the gesture.
         on: usize,
@@ -2476,7 +2479,7 @@ pub(crate) mod yscroll {
 
     impl<const N: usize> Scroll<N> {
         pub fn new(names: [&'static str; N]) -> Self {
-            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), rows: None, touched: None, aligning: false, flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
+            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), rows: None, touched: None, aligning: false, paged: None, flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
         }
 
         /// The position of pane `i` in this frame.
@@ -2496,11 +2499,12 @@ pub(crate) mod yscroll {
         }
 
         /// Everything stops where it is. Pane 0 with rows, when it moves or still has to go to a
-        /// row, is there at once: nothing moves on the way back (REQ-YT-112 (e)).
+        /// row, is there at once: nothing moves on the way back (REQ-YT-112 (e)). During a page key
+        /// that is the row the key goes to, else the nearest one.
         pub fn halt(&mut self) {
             let p = &self.panes[0];
             let (at, moves) = (p.pos, self.aligning || self.touched.is_some() || p.anim.running());
-            let to = if self.aligning { p.anim.target() } else { self.rest(at) };
+            let to = if self.aligning { p.anim.target() } else { self.rest(self.paged.unwrap_or(at)) };
             for p in &mut self.panes {
                 p.anim.jump(p.pos);
             }
@@ -2510,7 +2514,7 @@ pub(crate) mod yscroll {
                 p.pos = to;
                 self.ui(|_| format!("youtube halt rest pos={at:.2} to={to:.2}"));
             }
-            (self.touched, self.aligning) = (None, false);
+            (self.touched, self.aligning, self.paged) = (None, false, None);
             self.flick = Flick::default();
         }
 
@@ -2534,7 +2538,7 @@ pub(crate) mod yscroll {
             {
                 let p = &mut self.panes[0];
                 p.anim.jump(p.anim.pos(now) / old * h);
-                (self.touched, self.aligning) = (Some(now), false);
+                (self.touched, self.aligning, self.paged) = (Some(now), false, None);
             }
             self.rows = Some((h, end.max(0.0)));
         }
@@ -2561,6 +2565,7 @@ pub(crate) mod yscroll {
                 p.anim.jump(p.anim.pos(now));
             }
             self.touched = Some(now);
+            self.paged = None;
         }
 
         /// Pane 0 stopped, and nothing holds it: after `REST` it goes to the nearest row.
@@ -2678,6 +2683,9 @@ pub(crate) mod yscroll {
             let p = &mut self.panes[i];
             let to = p.keep(stop.unwrap_or_else(|| k.target(from, view, end.max(old))));
             p.anim.page_to(to, now);
+            if i == 0 && self.rows.is_some() {
+                self.paged = Some(to);
+            }
             // `End` keeps a place in the row of skeletons, which can be between two stops.
             if i == 0 && (self.rest(to) - to).abs() < 0.5 {
                 self.touched = None;
@@ -2741,6 +2749,9 @@ pub(crate) mod yscroll {
         pub fn input(&mut self, ctx: &egui::Context, now: Instant, on: bool, t0: Option<Instant>) -> Vec<String> {
             self.t0 = t0;
             self.flick.no_click = false;
+            if !self.panes[0].anim.running() {
+                self.paged = None;
+            }
             if on && self.panes.iter().any(|p| p.rect.is_some()) {
                 self.events(ctx, now);
             } else {
@@ -2833,7 +2844,9 @@ pub(crate) mod yscroll {
                     // The page keys add to the movement of the page (REQ-PLAY-079).
                     ref e if PageKey::pressed(e) => {}
                     Event::Key { pressed: true, .. } => {
+                        let to = self.paged;
                         self.stop_flings(now);
+                        self.paged = to;
                     }
                     _ => {}
                 }
@@ -5051,6 +5064,7 @@ mod tests {
             let v = w.run(PAGE, 1600);
             assert!(if to > from { rising(&v) } else { falling(&v) }, "{k:?}: {v:?}");
             assert_eq!(w.at(PAGE), (to, to), "{k:?}");
+            assert!(!w.y.secs[&Sec::Home].scroll.unsettled(), "{k:?}: no way to a row after it");
             let r = w.y.thumb(w.y.focus_of(&Sec::Home));
             assert!(r.top() >= 80.0 && r.bottom() <= 720.0, "{k:?}: {r}");
         }
@@ -5060,6 +5074,7 @@ mod tests {
         w.frame(100, vec![key(egui::Key::PageDown)]);
         assert!(rising(&w.run(PAGE, 1600)));
         assert_eq!(w.at(PAGE), (1140.0, 1140.0));
+        assert!(!w.y.secs[&Sec::Home].scroll.unsettled());
         let mut w = start();
         w.frame(16, vec![moved(700.0, 400.0), key(egui::Key::PageDown)]);
         w.frame(100, vec![notch(-1.0)]);
@@ -5080,7 +5095,7 @@ mod tests {
     }
 
     /// The places of the page keys: the end of the page, a row of skeletons under the last loaded
-    /// row, a page that rests at its old end, a view lower than a row.
+    /// row, a page that got longer (from 500, its old end, to a row), a view lower than a row.
     #[test]
     fn page_keys_at_the_ends_of_the_rows() {
         let now = Instant::now();
@@ -5123,6 +5138,11 @@ mod tests {
         assert!(w.y.cards_of(&Sec::Home).len() > n);
         w.frame(16, vec![key(egui::Key::End)]);
         assert!(w.at(0).1 > end && w.y.focus_of(&Sec::Home) > f);
+        // The new last row, with the line under it (沒有更多影片), is at the lower edge.
+        assert!(w.y.secs[&Sec::Home].ended());
+        let ((cols, row_h, view, [above, _, under]), n) = (grid_of("home"), w.y.cards_of(&Sec::Home).len());
+        let rows = n.div_ceil(cols);
+        assert_eq!((w.at(0).1, w.y.focus_of(&Sec::Home) / cols), (above + rows as f32 * row_h + END_H + under - view, rows - 1));
     }
 
     /// The watch page: the keys scroll the column of the focus ring, or the one under the pointer
@@ -5672,8 +5692,8 @@ mod tests {
         assert!(v.iter().all(|p| *p == to), "{to}: {v:?}");
     }
 
-    /// REQ-YT-112 (e): the home left during a wheel movement, on the way to a row, or during a
-    /// page key is between two rows at once; one that rests there stays.
+    /// REQ-YT-112 (e): the home left during a wheel movement or on the way to a row is between two
+    /// rows at once; one that rests there stays.
     #[test]
     fn yscroll_leave_rests_between_two_rows() {
         let home = || pages().remove(0).1;
@@ -5697,14 +5717,6 @@ mod tests {
         let (at, to) = w.at(0);
         assert!(at > 0.0 && to == 0.0, "{at} {to}");
         assert_left_at(&mut w, 0.0);
-        // A page key, on its way: the row near the place it was left at.
-        let mut w = home();
-        w.frame(16, vec![key(egui::Key::PageDown)]);
-        w.run(0, 96);
-        let (at, to) = w.at(0);
-        assert!(at > 0.0 && at < to, "{at} {to}");
-        let near = rest(&w, at);
-        assert_left_at(&mut w, near);
         // At the first row after the top already.
         let row = grid_of("home").1;
         let mut w = home();
@@ -5712,6 +5724,79 @@ mod tests {
         w.run(0, 800);
         assert_eq!(w.at(0), (row, row));
         assert_left_at(&mut w, row);
+    }
+
+    /// `docs/design/Y-BROWSE-PAGEKEYS.md` section 4: the home left during a page key is at the row
+    /// the key goes to, also when a key leaves it. Another scroll input after the page key: the
+    /// nearest row.
+    #[test]
+    fn yscroll_leave_during_a_page_key_goes_to_its_row() {
+        let row = grid_of("home").1;
+        let on_the_way = |k: egui::Key| {
+            let mut w = pages().remove(0).1;
+            w.y.zone = Zone::Grid;
+            if matches!(k, egui::Key::Home | egui::Key::PageUp) {
+                w.y.secs.get_mut(&Sec::Home).unwrap().scroll.key_to(0, 3.0 * row, w.now);
+                w.run(0, 800);
+            }
+            let from = w.at(0).0;
+            w.frame(16, vec![moved(700.0, 400.0), key(k)]);
+            let to = w.at(0).1;
+            // Still nearer to the start than to the first row on the way.
+            while (w.at(0).0 - from).abs() < 20.0 {
+                w.frame(16, vec![]);
+            }
+            let at = w.at(0).0;
+            assert!(rest(&w, at) != to && at != to, "{k:?}: {from} {at} {to}");
+            (w, to)
+        };
+        for k in [egui::Key::PageDown, egui::Key::PageUp, egui::Key::Home, egui::Key::End] {
+            let (mut w, to) = on_the_way(k);
+            match k {
+                egui::Key::PageDown => assert_eq!(to, 3.0 * row),
+                egui::Key::End => assert!(to > 3.0 * row),
+                _ => assert_eq!(to, 0.0),
+            }
+            assert_left_at(&mut w, to);
+        }
+        // `Enter` stops the movement and opens the card in the same frame.
+        let (mut w, to) = on_the_way(egui::Key::PageDown);
+        w.frame(16, vec![key(egui::Key::Enter)]);
+        assert!(w.y.take_play().is_some());
+        assert_eq!(w.at(0), (to, to));
+        // A key that does not leave the page: it stops there and goes to the nearest row.
+        let (mut w, _) = on_the_way(egui::Key::PageDown);
+        w.frame(1, vec![key(egui::Key::A)]);
+        let at = w.at(0).0;
+        assert_eq!(w.at(0).1, at);
+        w.frame(16, vec![]);
+        let near = rest(&w, at);
+        assert_left_at(&mut w, near);
+        // The wheel takes over.
+        let (mut w, _) = on_the_way(egui::Key::PageDown);
+        w.frame(1, vec![notch(-1.0)]);
+        let near = rest(&w, w.at(0).0);
+        assert_left_at(&mut w, near);
+    }
+
+    /// `halt` of a movement by itself: only the animation runs (`touched` and `aligning` are off).
+    /// At rest it changes nothing.
+    #[test]
+    fn yscroll_halt_while_the_animation_runs() {
+        let now = Instant::now();
+        let place = |s: &mut Scroll<1>, now| s.place(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 640.0)), 3000.0, now);
+        let mut s: Scroll<1> = Scroll::new(["page"]);
+        s.set_rows(190.0, 2300.0, now);
+        place(&mut s, now);
+        assert_eq!(s.page_key(0, PageKey::PageDown, 2300.0, now), (0.0, 570.0));
+        place(&mut s, now + Duration::from_millis(100));
+        let at = s.pos(0);
+        assert!(at > 0.0 && at < 95.0 && !s.unsettled(), "{at}");
+        s.halt();
+        assert_eq!((s.pos(0), s.target(0), s.unsettled()), (570.0, 570.0, false));
+        s.halt();
+        place(&mut s, now + Duration::from_secs(1));
+        assert_eq!((s.pos(0), s.target(0), s.unsettled()), (570.0, 570.0, false));
     }
 
     /// Panes without rows stop where they are: the search results, and the chips of the home.

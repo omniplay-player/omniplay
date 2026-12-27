@@ -835,6 +835,206 @@ fn search_result_opens_the_details() {
     assert_eq!(c.details("umc.cmc.55").unwrap().title, "Found episode");
 }
 
+// ---------------------------------------------------------------- continue watching
+
+/// An item of the "continue watching" shelf at `at` of `length` seconds; it plays `<hls>/<id>`.
+fn up_next_item(hls: &str, id: &str, kind: &str, at: u32, length: u32, done: bool) -> Value {
+    let mut v = item(id, kind, id);
+    v["playable"] = entry(hls, id);
+    v["playable"]["playEvent"] = json!({"contentPlayCursorInSeconds": at, "contentMediaLengthInSeconds": length, "isDone": done});
+    v
+}
+
+/// A service whose home has the "continue watching" shelf in second place, with an old item.
+/// `up_next`: the answer of the shelf request.
+fn up_next_service(hls: String, up_next: impl Fn() -> (u16, String) + Send + Sync + 'static) -> Server {
+    up_next_service_with(hls, "ctx_brand=b1&ctx_cvs=c1&ctx_shelf=s1&other=x", account_tw, up_next)
+}
+
+/// `up_next_service` with the `query` of the shelf's address and the `me/account` answer.
+fn up_next_service_with(hls: String, query: &'static str, account: impl Fn() -> (u16, String) + Send + Sync + 'static, up_next: impl Fn() -> (u16, String) + Send + Sync + 'static) -> Server {
+    Server::new(move |path, _| match path.split('?').next().unwrap() {
+        "/" => (200, format!("{PAGE}{}", page("143441"))),
+        "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
+        "/v1/me/account" => account(),
+        "/tw" => (200, page("143470")),
+        HOME => (200, json!({"data": {"canvas": {"shelves": [
+            {"id": "s.a", "header": {"title": "Alpha"}, "items": [item("umc.cmc.3", "Movie", "three")]},
+            {"id": "s.up", "header": {"title": "Up"}, "displayType": UP_NEXT_TYPE, "url": format!("https://tv.example/tw/shelf/a?{query}"),
+                "items": [up_next_item(&hls, "umc.cmc.3", "Movie", 1, 5400, false)]},
+        ]}}}).to_string()),
+        UP_NEXT => up_next(),
+        "/api/uts/v3/movies/umc.cmc.3" => (200, movie_answer(&hls, "account")),
+        _ => (404, String::new()),
+    })
+}
+
+fn shelf_answer(items: Value) -> (u16, String) {
+    (200, json!({"data": {"shelf": {"id": "s.up", "displayType": UP_NEXT_TYPE, "items": items}}}).to_string())
+}
+
+/// REQ-ATV-043 (1)..(3), through the browse window: the bar of each card, and where the play
+/// button of its page starts.
+#[test]
+fn continue_watching_bars_and_starts() {
+    let hls = Server::new(|_, _| (404, String::new()));
+    let at = hls.base.clone();
+    let s = up_next_service(hls.base.clone(), move || {
+        let i = |id: &str, kind: &str, pos: u32, done: bool| up_next_item(&at, id, kind, pos, 2400, done);
+        shelf_answer(json!([
+            i("umc.cmc.e1", "Episode", 600, false),
+            i("umc.cmc.e2", "Episode", 600, true),
+            i("umc.cmc.e3", "Episode", 2397, false),
+            i("umc.cmc.3", "Movie", 2300, false),
+            i("umc.cmc.e4", "Episode", 0, false),
+        ]))
+    });
+    let d = dir("upnext");
+    login(&d.0, USER);
+    let mut c = catalog(&s, &d.0, no_refresh());
+    c.allowed = |u| u.host_str() == Some("127.0.0.1");
+    let c = Arc::new(c);
+    let mut l = Loader::new(Sources::from([(ATV, c.clone() as Arc<dyn Source>)]), Arc::new(|| {}));
+    let mut m = Model::new(&[ATV], Instant::now());
+    settle(&mut m, &mut l);
+    // In the place of the home answer, with the items of the shelf answer.
+    assert_eq!(m.home.rows.iter().map(|r| (r.row.name.as_str(), r.row.context.as_str(), r.row.items.len())).collect::<Vec<_>>(), [("Alpha", CONTEXT, 1), ("Up", CONTINUE, 5)]);
+    let cards = m.home.rows[1].row.items.clone();
+    let bars: Vec<Option<f32>> = cards.iter().map(|t| m.card_progress(ATV, t, true, false).0.map(|p| p.0)).collect();
+    assert_eq!(bars, [Some(0.25), None, Some(2397.0 / 2400.0), Some(2300.0 / 2400.0), None]);
+    let start = |m: &mut Model, l: &mut Loader, card: &TitleRef| {
+        m.open_details(ATV, card.clone(), Instant::now());
+        settle(m, l);
+        m.play_button(Instant::now());
+        let req = m.play.take().unwrap();
+        assert_eq!(req.id.id, card.id);
+        let at = m.play_title(&req).start_s;
+        m.back(Instant::now());
+        at
+    };
+    // 2300 of 2400: not in the last 5 seconds.
+    assert_eq!(cards.iter().map(|t| start(&mut m, &mut l, t)).collect::<Vec<_>>(), [600, 0, 0, 2300, 0]);
+    // The same movie from another row.
+    let other = m.home.rows[0].row.items[0].clone();
+    assert_eq!((other.bookmark_s, start(&mut m, &mut l, &other)), (None, 2300));
+    // An episode plays its own entry, without another request.
+    let n = s.seen.lock().unwrap().len();
+    assert!(c.open_title("umc.cmc.e1").is_err(), "the playlist is HTTP 404");
+    assert_eq!(hls.requests("/umc.cmc.e1?").len(), 1);
+    assert!(s.seen.lock().unwrap()[n..].iter().all(|q| !q.contains("/api/uts/")));
+    assert_eq!(c.continue_watching().unwrap().unwrap().items, cards);
+}
+
+#[test]
+fn start_in_the_last_seconds() {
+    assert_eq!([2394, 2395, 2400, 3000].map(|at| start_s(Some(at), Some(2400))), [2394, 0, 0, 0]);
+    assert_eq!((start_s(Some(600), None), start_s(None, Some(2400))), (600, 0));
+}
+
+/// 1 request with the parameters of the home page and the `ctx_` values of the shelf's address.
+#[test]
+fn up_next_request() {
+    let d = dir("upnextreq");
+    let s = up_next_service("http://127.0.0.1:1".into(), || shelf_answer(json!([])));
+    let c = catalog(&s, &d.0, no_refresh());
+    // Without a login: no request.
+    c.home(20, 20).unwrap();
+    assert!(s.requests(UP_NEXT).is_empty());
+    login(&d.0, USER);
+    // No item: no row.
+    assert_eq!(c.home(20, 20).unwrap().rows.len(), 1);
+    assert_eq!(c.continue_watching(), Ok(None));
+    let q = s.requests(UP_NEXT);
+    assert_eq!((q.len(), header(&q[0], "media-user-token")), (1, Some(USER)));
+    let url = Url::parse(&s.base).unwrap().join(q[0].split(' ').nth(1).unwrap()).unwrap();
+    let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    assert_eq!(query.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), [&PARAMS[..], &UP_NEXT_PARAMS].concat());
+    assert_eq!(query[PARAMS.len()..].iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["b1", "c1", "s1"]);
+}
+
+/// A `ctx_` parameter that the shelf's address does not have is not sent.
+#[test]
+fn up_next_request_without_a_ctx() {
+    for (tag, query, want) in [("upnextctx1", "ctx_cvs=c1&other=x", &["ctx_cvs"][..]), ("upnextctx0", "", &[])] {
+        let d = dir(tag);
+        login(&d.0, USER);
+        let s = up_next_service_with("http://127.0.0.1:1".into(), query, account_tw, || shelf_answer(json!([])));
+        catalog(&s, &d.0, no_refresh()).home(20, 20).unwrap();
+        let q = s.requests(UP_NEXT);
+        assert_eq!(q.len(), 1);
+        let url = Url::parse(&s.base).unwrap().join(q[0].split(' ').nth(1).unwrap()).unwrap();
+        assert_eq!(url.query_pairs().map(|(n, _)| n.into_owned()).collect::<Vec<_>>(), [&PARAMS[..], want].concat());
+    }
+}
+
+/// A home without the shelf: no request for it.
+#[test]
+fn no_up_next_shelf_no_request() {
+    let (s, d) = (serve(|_| account_tw()), dir("upnextnone"));
+    login(&d.0, USER);
+    let c = catalog(&s, &d.0, no_refresh());
+    assert_eq!(c.home(20, 20).unwrap().rows.len(), 3);
+    assert_eq!((s.requests(HOME).len(), s.requests(UP_NEXT).len()), (1, 0));
+    assert_eq!(c.continue_watching(), Ok(None));
+}
+
+/// The login expires at the shelf request: the expired login, not a home without it.
+#[test]
+fn up_next_expired_login() {
+    let d = dir("upnext401");
+    login(&d.0, USER);
+    let ok = Arc::new(AtomicBool::new(true));
+    let good = ok.clone();
+    let account = move || if good.load(Ordering::SeqCst) { account_tw() } else { (401, String::new()) };
+    let s = up_next_service_with("http://127.0.0.1:1".into(), "", account, move || {
+        ok.store(false, Ordering::SeqCst);
+        (401, String::new())
+    });
+    let c = catalog(&s, &d.0, Box::new(|| anyhow::bail!("no update")));
+    assert_eq!(c.home(20, 20).err(), Some(CatalogError::NotLoggedIn("appletv")));
+    assert_eq!(s.requests(UP_NEXT).len(), 1);
+}
+
+/// Only the entry of the title itself is kept, never one that names another title. The show of
+/// an episode is no other title.
+#[test]
+fn up_next_playable_of_another_title() {
+    let d = dir("upnextother");
+    login(&d.0, USER);
+    let s = up_next_service("http://127.0.0.1:1".into(), || {
+        let i = |id: &str, kind: &str, field: &str, named: &str| {
+            let mut v = up_next_item("http://127.0.0.1:1", id, kind, 600, 2400, false);
+            v["showId"] = json!("umc.cmc.1");
+            v["playable"][field] = json!(named);
+            v
+        };
+        shelf_answer(json!([
+            i("umc.cmc.3", "Movie", "canonicalId", "umc.cmc.9"),
+            i("umc.cmc.4", "Movie", "canonicalId", "umc.cmc.4"),
+            i("umc.cmc.e1", "Episode", "canonicalId", "umc.cmc.9"),
+            i("umc.cmc.e2", "Episode", "canonicalId", "umc.cmc.e2"),
+            i("umc.cmc.e3", "Episode", "showId", "umc.cmc.1"),
+        ]))
+    });
+    let c = catalog(&s, &d.0, no_refresh());
+    // The cards stay.
+    assert_eq!(c.home(20, 20).unwrap().rows[1].items.len(), 5);
+    let kept: HashSet<String> = c.lock().playables.keys().cloned().collect();
+    assert_eq!(kept, ["umc.cmc.4", "umc.cmc.e2", "umc.cmc.e3"].map(String::from).into());
+}
+
+/// A failed shelf request does not take the home away: the items of the home answer stay.
+#[test]
+fn up_next_failure_keeps_the_home() {
+    for (tag, status, body) in [("upnext500", 500, ""), ("upnextparse", 200, "{\"data\":{}}")] {
+        let d = dir(tag);
+        login(&d.0, USER);
+        let s = up_next_service("http://127.0.0.1:1".into(), move || (status, body.into()));
+        let h = catalog(&s, &d.0, no_refresh()).home(20, 20).unwrap();
+        assert_eq!((h.rows.len(), h.rows[1].items[0].bookmark_s), (2, Some(1)), "{tag}");
+    }
+}
+
 // ---------------------------------------------------------------- without a login
 
 /// REQ-ATV-011 (c): the pasted URL, then the set region, then the service's own page.

@@ -2514,11 +2514,15 @@ pub struct DetailsState {
 
 impl DetailsState {
     /// Start position of the movie (REQ-BRW-023): the details bookmark, else the bookmark of the
-    /// opened item ("continue watching"); 0 when watched (`playreport::start_position_s`).
+    /// opened item ("continue watching"); 0 when watched (`playreport::start_position_s`, Apple TV
+    /// `appletv_catalog::start_s`, REQ-ATV-043).
     pub fn movie_start_s(&self) -> u32 {
         let data = self.data.as_ref();
         let bookmark = data.and_then(|x| x.bookmark_s).or(self.item.bookmark_s);
         let runtime = data.and_then(|x| x.runtime_s).or(self.item.runtime_s);
+        if self.key.service == ServiceId::AppleTv {
+            return crate::appletv_catalog::start_s(bookmark, runtime);
+        }
         playreport::start_position_s(bookmark, data.and_then(|x| x.credits_offset_s), runtime)
     }
 

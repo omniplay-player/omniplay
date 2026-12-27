@@ -645,6 +645,11 @@ fn number(v: &Value, name: &str) -> Option<u32> {
     v.get(name)?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
 }
 
+/// The `seasonNumber` of an episode or a season summary: 0 is the season of the specials.
+fn season_number(v: &Value) -> Option<u32> {
+    v.get("seasonNumber")?.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
 /// The year of a date: Unix milliseconds, or a text that starts with the year.
 fn year(date: &Value) -> Option<u16> {
     let iso = date.as_u64().map(crate::disney_play::iso_time);
@@ -700,7 +705,7 @@ fn show(id: &str, answers: &[Value]) -> Res<(Show, HashMap<String, Value>)> {
         if !seen.insert(ep.clone()) {
             continue;
         }
-        let season = number(e, "seasonNumber").unwrap_or(1);
+        let season = season_number(e).unwrap_or(1);
         let count = listed.entry(season).or_default();
         *count += 1;
         episodes.push(Episode {
@@ -723,11 +728,13 @@ fn show(id: &str, answers: &[Value]) -> Res<(Show, HashMap<String, Value>)> {
     let season = |number: u32, short_name: String, episode_count: u32| (number, Season { id: format!("{id}/{number}"), number, short_name, episode_count });
     let mut seasons: BTreeMap<u32, Season> = listed.iter().map(|(n, count)| season(*n, String::new(), *count)).collect();
     for s in answers[0]["data"]["seasonSummaries"].as_array().into_iter().flatten() {
-        let Some(n) = number(s, "seasonNumber") else { continue };
+        let Some(n) = season_number(s) else { continue };
         let count = number(s, "episodeCount").or(listed.get(&n).copied()).unwrap_or(0);
         seasons.extend([season(n, text(s, "title").or(text(s, "label")).unwrap_or_default(), count)]);
     }
-    Ok((Show { seasons: seasons.into_values().collect(), episodes }, found))
+    // The specials come last: the details page opens at the first season.
+    let specials = seasons.remove(&0);
+    Ok((Show { seasons: seasons.into_values().chain(specials).collect(), episodes }, found))
 }
 
 /// The `playables` entry of episode `id`: one in the episode `e` itself, one that `e` names by its

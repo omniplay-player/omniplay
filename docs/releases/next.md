@@ -17,7 +17,7 @@
   - TD-SWE-CLAUDE-P（#1138）、TD-DRAFT-CLAUDE-P2（#1140）：內部工具，驗收還沒完成。
 - 出版條件結果：PASS（qa `docs/qa/v0.26.0.md`，2026-12-27，main ed47efc1 的 release build）。決定 222 檢查：已登入 1156 格、未登入 1157 格，結束碼都是 0，丟幀 0。Page Down 停在 908（4 × 列高 227，第 5 列在頂端）；展開卡播放後 `Esc` 關閉，仍是首頁，捲動位置 908 與焦點不變，`decode_errors=0`。ed47efc1 之後只有文件的 commit。pm 請 platform-merge 出 0.26.0。
 - 出版結果：2026-12-27 platform-merge 出版 v0.26.0，tag 在 86a89fd9（CI 的 base 是 7fcce292），5 個檔（ubuntu tar.gz、arch tar.gz、windows exe、windows zip、SHA256SUMS），https://github.com/omniplay-player/omniplay/releases/tag/v0.26.0 。
-- 出版驗收：等 qa（`docs/workflow/release.md` 的「出版驗收」）。
+- 出版驗收：PASS（qa `docs/qa/v0.26.0.md` 下半，2026-12-27）。Release 不是 Draft，`sha256sum -c` 4 個檔都 OK；Arch 版 install.sh 裝到暫時的 HOME，實播 YouTube 20 s 結束碼 0；Ubuntu 版 `ldd` 沒有 `not found`，`--version` 是 0.26.0，有 `omniplay-ytbg`。v0.26.0 的出版完成。
 - 已知問題與未驗證的項目照 changelog。
 
 ## v0.25.0：YouTube 展開卡播放、頻道頁、Apple TV 目錄與搜尋（pm，2026-12-27）

@@ -151,6 +151,8 @@ issue 的條件：
 
 - 自己的帳號開的，狀態是 open。
 - Scope 把每個檔的完整路徑寫在反引號裡，例如 `docs/usage.md`。只算 `.py` 與 `.md`。
+- Scope 的每 1 個檔都是 `.py` 或 `.md`。有其他檔或目錄的任務用 swe tab，`start` 會停止。coordinator 起動前看 issue 的 Scope。
+- Scope 用清單，1 行 1 個檔。不用分成「要改」與「不改」2 欄的表。起動後，派工的角色核對 `start` 印出的 `scope:`。
 - 不能改的檔另外寫 1 句，用「不改」開頭。同 1 句有「不要」「不得」「不修改」「不含」「只讀」「除了」，或檔名後面接「不改」「參考」「維持原狀」時，整句的檔都不算。表格的 1 列算 1 句。
 - Scope 沒有高風險的檔，包含 `.py` 與 `.md` 以外的檔，例如 `.github/workflows/build.yml`。有的時候 `start` 會停止，改用 swe tab。
 
@@ -174,7 +176,7 @@ issue 的條件：
 |---|---|---|
 | `PR` | PR 已開或已更新 | platform 照第 4 節起審查 |
 | `NEEDS_WORK` | 沒有改動、檢查沒過，或 `pr.md` 有 `Needs Clarification` | 工具沒有 commit，在 issue 留言並通知 pm。pm 補資訊後，請 coordinator 執行 `start --resume` |
-| `ERROR` | 結束碼不是 0、逾時、`is_error`、預算不足、沒有 `pasta` 或 `bwrap`，或開 PR 失敗 | 工具通知 coordinator。看 `run-<時間>.log`，排除原因後重跑。通知寫「已 commit」時，只執行通知裡的 `tools/issue.py pr` 指令 |
+| `ERROR` | 結束碼不是 0、逾時、`is_error`、預算不足、沒有 `pasta`、`bwrap` 或 `setpriv`、`claude` 的版本沒有探測過，或開 PR 失敗 | 工具通知 coordinator。看 `run-<時間>.log`，排除原因後重跑。版本沒有探測過時，工具也通知 architect。等 architect 探測，期間 `py` 任務改派 swe tab。通知寫「已 commit」時，只執行通知裡的 `tools/issue.py pr` 指令 |
 
 退回與接手：
 

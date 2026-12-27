@@ -9,8 +9,8 @@ returns at once; a background process (own session) runs claude for at most 60 m
 sandbox, it checks the changes, commits them and opens the PR with tools/issue.py. Results:
   PR            the PR is open or updated; tools/issue.py has told platform
   NEEDS_WORK    no change, a check failed, or pr.md has `Needs Clarification`: no commit; comment on the issue, prompt to pm
-  ERROR         exit code not 0 (124 = timeout), is_error, no JSON, too little money, no pasta or bwrap, or the commit or
-                the PR failed: prompt to coordinator
+  ERROR         exit code not 0 (124 = timeout), is_error, no JSON, too little money, no pasta, bwrap or setpriv, a claude
+                version that is not PROBED (prompt to architect too), or the commit or the PR failed: prompt to coordinator
 Exit codes of start: 0 started, 1 other error, 2 no free slot, 3 this task already runs.
 --resume goes on with the claude session of the last run of the task (after a review FAIL).
 
@@ -42,6 +42,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime
@@ -57,6 +58,10 @@ SLOTS = (1, 2)  # shared with the swe tabs of `py` tasks: coordinator counts bot
 NOTE = "swe "
 TIMEOUT = 3600
 MODEL = "haiku"
+# The only claude version that runs. SCRUB, which keeps the API key from the programs that claude starts, is built into claude and
+# another version could change it. Change this only after architect has probed the new version and it passed.
+PROBED = "2.1.358"
+VERSION_TIMEOUT = 30  # seconds
 # A new entry needs a decision: it is run with the network and with write access to the worktree.
 ALLOWED = ("Read", "Grep", "Glob", "Edit", "Write", "Bash(python3:*)", "Bash(node:*)", "Bash(git diff:*)", "Bash(git log:*)",
            "Bash(git status:*)")
@@ -397,6 +402,10 @@ def c_start(a):
     bad = [n for n in scope_names(info["body"]) if high_risk(n)]  # any suffix
     if bad:
         die(f"Scope 有高風險的檔，改由 swe tab 做：{'、'.join(bad)}")
+    # The run could not commit these. A name without a dot or a slash can be a function or a variable.
+    bad = [n for n in scope_names(info["body"]) if not n.endswith(SUFFIXES) and ("." in n or "/" in n)]
+    if bad:
+        die(f"Scope 有 .py、.md 以外的檔或目錄，改由 swe tab 做：{'、'.join(bad)}")
 
     now = time.time()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
@@ -435,12 +444,38 @@ def claude_api():
     return os.environ.get("SWE_RUN_CLAUDE") or str(cr.CLAUDE_API)
 
 
-def start_problem(programs):
-    """Why claude must not start, None when it can."""
+def kept_env():
+    return {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+
+
+def version_problem(claude):
+    """Why this claude must not start, None when it is the PROBED version. claude: the file that the sandbox runs, not a name to
+    find in PATH. There is no way to skip this check."""
+    try:
+        # A file, not a pipe: a grandchild would keep a pipe open after the timeout.
+        with tempfile.TemporaryFile() as out:
+            rc = subprocess.run([claude, "--version"], env=dict(kept_env(), DISABLE_AUTOUPDATER="1"), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.DEVNULL, timeout=VERSION_TIMEOUT).returncode
+            out.seek(0)
+            words = out.read(1000).decode("utf-8", errors="replace").split()
+    except (OSError, subprocess.TimeoutExpired):
+        rc, words = None, []
+    if rc != 0 or not words:
+        return f"讀不到 claude 的版本，探測過的是 {PROBED}，沒有起 claude"
+    if words[0] != PROBED:
+        return f"claude 是 {shown(words[0])}，探測過的是 {PROBED}，要重新探測，沒有起 claude"
+    return None
+
+
+def start_problem(programs, claude):
+    """(why claude must not start or None, roles to tell besides coordinator)."""
     missing = [n for n, p in programs.items() if not p]
     if missing:
-        return f"沒有沙箱：找不到 {'、'.join(missing)}，沒有起 claude"
-    return cr.budget_problem(claude_api(), float(os.environ.get("SWE_RUN_STATUS_TIMEOUT") or 30), " claude")
+        return f"沒有沙箱：找不到 {'、'.join(missing)}，沒有起 claude", ()
+    problem = version_problem(claude)
+    if problem:
+        return problem, ("architect",)
+    return cr.budget_problem(claude_api(), float(os.environ.get("SWE_RUN_STATUS_TIMEOUT") or 30), " claude"), ()
 
 
 def run_claude(job, programs, session):
@@ -449,7 +484,7 @@ def run_claude(job, programs, session):
     2.1.358, but --help does not say so. The mounts of sandbox_cmd() and new_home() do not depend on it."""
     run = Path(job["run"])
     write_launcher(job, programs)
-    env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    env = kept_env()
     env.update(CLAUDE_API_NOTE=f"{NOTE}{job['id']}", PATH=f"{run / 'bin'}:{env.get('PATH', os.defpath)}")
     cmd = ["timeout", "--kill-after=30", os.environ.get("SWE_RUN_TIMEOUT") or str(TIMEOUT),
            programs["setpriv"], "--pdeathsig", "KILL", claude_api(), job["prompt"],
@@ -575,8 +610,9 @@ def c_run(_):
     state = json.loads((run / "state.json").read_text(encoding="utf-8"))
     programs = {n: shutil.which(n) for n in PROGRAMS}
     notes, rc, data, out, text, result = [], None, None, "", None, "ERROR"
+    also = ()  # roles to tell besides coordinator
     try:
-        problem = start_problem(programs)
+        problem, also = start_problem(programs, job["claude"])
         if not problem:
             try:
                 new_home(run, job["resume"])
@@ -626,16 +662,17 @@ def c_run(_):
                       "resume": bool(job["resume"]), "started": job["started"], "ended": time.time()}
     name = f"run-{job['stamp']}.json"
 
-    def tell():
-        role = {"NEEDS_WORK": "pm", "ERROR": "coordinator"}.get(result)
-        if role:  # PR: tools/issue.py has told platform
-            told = "；".join(notes + ([f"被拒的工具：{'、'.join(denied)}"] if denied else []))
-            cr.retry(lambda: cr.notify(role, f"swe_run {task} #{job['issue']} {result}（{told[:600]}），見 {cr.tilde(run)}/{name}"))
+    # PR: tools/issue.py has told platform.
+    roles = {"NEEDS_WORK": ("pm",), "ERROR": ("coordinator", *also)}.get(result, ())
+
+    def tell(role):
+        told = "；".join(notes + ([f"被拒的工具：{'、'.join(denied)}"] if denied else []))
+        cr.retry(lambda: cr.notify(role, f"swe_run {task} #{job['issue']} {result}（{told[:600]}），見 {cr.tilde(run)}/{name}"))
 
     # One step that fails must not stop the next ones.
     for step in (lambda: save(run / name, rec),
                  lambda: result == "NEEDS_WORK" and comment(job, notes, text),
-                 tell,
+                 *(lambda role=role: tell(role) for role in roles),
                  # Last: another project could hold the lock. No row when claude did not run.
                  lambda: rc is not None and cr.add_usage(cr.usage_row("swe", f"{NOTE}{task}", data or {}, result))):
         try:

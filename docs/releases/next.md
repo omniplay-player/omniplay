@@ -1,4 +1,4 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號未定。前一版 0.25.0（pm，2026-12-27，tag 在 034113a0，見下方 v0.25.0 段落）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號未定。前一版 0.26.0（pm，2026-12-27，tag 在 86a89fd9，見下方 v0.26.0 段落）。再前一版 0.25.0（pm，2026-12-27，tag 在 034113a0）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
@@ -16,6 +16,8 @@
   - DEF-DSN-WIN-ENTRY（#1060）：等 home 的 Windows 實機驗收。
   - TD-SWE-CLAUDE-P（#1138）、TD-DRAFT-CLAUDE-P2（#1140）：內部工具，驗收還沒完成。
 - 出版條件結果：PASS（qa `docs/qa/v0.26.0.md`，2026-12-27，main ed47efc1 的 release build）。決定 222 檢查：已登入 1156 格、未登入 1157 格，結束碼都是 0，丟幀 0。Page Down 停在 908（4 × 列高 227，第 5 列在頂端）；展開卡播放後 `Esc` 關閉，仍是首頁，捲動位置 908 與焦點不變，`decode_errors=0`。ed47efc1 之後只有文件的 commit。pm 請 platform-merge 出 0.26.0。
+- 出版結果：2026-12-27 platform-merge 出版 v0.26.0，tag 在 86a89fd9（CI 的 base 是 7fcce292），5 個檔（ubuntu tar.gz、arch tar.gz、windows exe、windows zip、SHA256SUMS），https://github.com/omniplay-player/omniplay/releases/tag/v0.26.0 。
+- 出版驗收：等 qa（`docs/workflow/release.md` 的「出版驗收」）。
 - 已知問題與未驗證的項目照 changelog。
 
 ## v0.25.0：YouTube 展開卡播放、頻道頁、Apple TV 目錄與搜尋（pm，2026-12-27）

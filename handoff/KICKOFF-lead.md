@@ -4450,3 +4450,16 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
   2. 本機執行會佔建置名額與記憶體。
 - platform 的 review tab brief 加 1 句：「不寫、不執行任何程式，只讀 diff、程式碼、issue 與 CI。」
 - 這次 #1079 的結果照常採用，不重審。
+
+### 決定 260 補充 1（2026-12-27，qa-p 的模型改成 haiku）
+
+使用者決定，由唯讀查詢的 session 轉達，原話「qa-p（sonnet） 改為haiku」。
+
+1. `tools/qa_run.py` 的模型從 `sonnet` 改成 `haiku`。取代決定 260 第 2 點的「模型 `sonnet`」。其他規則不變。
+2. 任務是 TD-QAP-HAIKU。技術段落是 `wt/lead-build/arch-qap-haiku-tech.md`（architect 寫，lead 確認）。高風險（流程工具），審查重點由 lead 寫，「結構」一節由 architect 寫。
+3. 觀察期照技術段落：改成 `haiku` 後觀察前 5 次。architect 用互動 qa 的結果比對。
+4. 下面 1 項成立時，architect 通知 lead：
+   - 漏判 1 次，或沒有截圖卻寫通過 1 次。
+   - 原因是模型的 `NO_VERDICT` 或 `ERROR` 合計 2 次。
+5. 第 4 點成立時，lead 請 coordinator 把結果回報使用者，由使用者決定要不要改回 `sonnet`。lead 不自己改回。
+6. 5 次都沒有問題時，architect 通知 lead，觀察期結束。

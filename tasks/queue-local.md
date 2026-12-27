@@ -144,7 +144,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 321 | DEF-CSD-BAR-DOUBLE | design | `src/app_window.rs`（`BarFrame`、`Chrome::bar_input`）、`src/browse.rs`（只改 `chrome_bar` 與測試） | ready（cargo，一般，triage `docs/triage/DEF-CSD-BAR-DOUBLE.md`，#898 互動 qa 第 5 節） | #1152 | 無 |
 | 322 | TD-FIXTURE-YT-PLAYLIST-LONG | py（測試資料） | `tests/fixtures/browse/gen-youtube.py`、`youtube-playlist-PLfake3.json` | ready（py，低優先，一般，#863 互動 qa 第 3 節，REQ-YT-110 驗收要 3 個畫面高） | #1153 | 無 |
 | 323 | TD-ATV-UPNEXT-FIXTURE | swe | `src/appletv_catalog/tests.rs`（必要時 `src/appletv_catalog.rs` 的判斷） | ready（cargo，低優先，一般，REQ-ATV-043 驗收 (4)，sa c0ba393c；加驗收 5：第 0 季（特別篇）的單元測試） | #1154 | 無 |
-| 324 | DEF-ATV-LEAD-SHIFT | swe | `src/engine.rs`（`region_shift`、`HlsSegs`）與測試 | ready（lead `lead-atv-lead-shift.md` 技術段落已在 issue，review tab；cargo，高風險：HLS 的時間處理，需 lead，lead 寫技術段落；triage `docs/triage/DEF-ATV-LEAD-SHIFT.md` f5737f22）：Apple TV 從頭播時，不加密段接加密段跳過約 10 秒，之後聲音可能比畫面晚約 10 s。優先於第 304 列（同檔） | #1156 | lead 技術段落（已達成） |
+| 324 | DEF-ATV-LEAD-SHIFT | swe | `src/engine.rs`（`region_shift`、`HlsSegs`）與測試 | 進行中（swe-559，基底 origin/main，lead `lead-atv-lead-shift.md` 技術段落已在 issue，review tab；cargo，高風險：HLS 的時間處理，需 lead，lead 寫技術段落；triage `docs/triage/DEF-ATV-LEAD-SHIFT.md` f5737f22）：Apple TV 從頭播時，不加密段接加密段跳過約 10 秒，之後聲音可能比畫面晚約 10 s。優先於第 304 列（同檔） | #1156 | lead 技術段落（已達成） |
 | 325 | DEF-DSN-GRID-TEXT | swe | `src/browse_grid.rs`（失敗文字 1 處）、`src/browse.rs`（只移動 1 個測試） | ready（cargo，低優先，一般，PR #1077 review 備註 N1、N2，platform `platform-1077-note.md`） | #1157 | PR #1077 合併（已達成，fab27aec） |
 | 326 | TD-SWE-RUN-FOLLOWUP | py | `tools/swe_run.py`、`tools/test_swe_run.py`、`docs/process/autoflow.md`、`docs/workflow/hooks.md`、`tools/hooks/roles.json`（只加 architect） | 進行中（swe-558，基底 origin/main，py，低優先，高風險：流程工具與沙箱、hooks，swe tab，review tab；architect `arch-swe-run-followup-tech.md` 技術段落已在 issue，lead 補充 1、2 確認） | #1158 | 第 311 列合併（已達成，887fd927） |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
@@ -1083,3 +1083,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（platform-merge）：第 311 列 #1138 合併 887fd927。驗收 4 用第 317 列 #1148 跑 `swe_run.py`。第 312 列 #1139 基底改 origin/main。第 326 列 #1158 改 ready（swe tab）。
 2026-12-27 pm（coordinator）：第 326 列 #1158 派 swe-558（py，swe tab）。
 2026-12-27 pm（coordinator）：第 317 列 #1148 用 `swe_run.py` 起動（#1138 驗收 4）。第 312 列 #1139 排在第 326 列 #1158 後面（同檔，決定 192）。
+2026-12-27 pm（coordinator）：第 324 列 #1156 派 swe-559（cargo）。

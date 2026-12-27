@@ -391,7 +391,10 @@ fn paged(tag: &str, first: Value, page_of: impl Fn(u32) -> (u16, Value) + Send +
     let seasons = c.seasons("umc.cmc.1").unwrap();
     let queries: Vec<_> = s.requests("/episodes?").iter().map(|q| query(q.split(' ').nth(1).unwrap())).collect();
     // The page shows what was read, without a new request.
-    let show = c.lock().shows["umc.cmc.1"].clone();
+    let show = {
+        let st = c.lock();
+        st.shows.get("umc.cmc.1").or(st.partial.get("umc.cmc.1")).unwrap().clone()
+    };
     for n in show.episodes.iter().map(|e| e.season).collect::<HashSet<_>>() {
         assert_eq!(c.episodes(&format!("umc.cmc.1/{n}"), 0).unwrap().items.len(), show.episodes.iter().filter(|e| e.season == n).count());
     }
@@ -478,6 +481,75 @@ fn episode_pages_playables() {
     let mut first = ep_answer(0..6, Some(20), true);
     first["data"]["playables"] = json!({});
     paged("pagesplay", first, |s| ten(s, 20)).has(0..20);
+}
+
+/// A season that the summary does not have is there too: its episodes could not be opened.
+#[test]
+fn episode_pages_season_without_a_summary() {
+    let mut first = ep_answer(0..6, Some(51), true);
+    first["data"]["seasonSummaries"].as_array_mut().unwrap().truncate(5);
+    // `paged` opens each season.
+    let p = paged("pagesnosummary", first, |s| ten(s, 51));
+    p.has(0..51);
+    assert_eq!(p.seasons.len(), 6);
+    assert_eq!((p.seasons[5].number, p.seasons[5].short_name.as_str(), p.seasons[5].episode_count), (6, "", 1));
+}
+
+/// After a failed page the next details page reads the show again; a show read to its end is not
+/// asked for again.
+#[test]
+fn episode_pages_read_again_after_a_failure() {
+    let d = dir("pagesagain");
+    let ok = Arc::new(AtomicBool::new(false));
+    let good = ok.clone();
+    let s = Server::new(move |path, _| match path.split('?').next().unwrap() {
+        "/" => (200, format!("{PAGE}{}", page("143441"))),
+        "/api/uts/v3/shows/umc.cmc.1/episodes" => match path.split_once("nextToken=").map(|(_, t)| t.split_once("%3A").unwrap().0.parse().unwrap()) {
+            None => (200, ep_answer(0..6, Some(30), true).to_string()),
+            Some(20) if !good.load(Ordering::SeqCst) => (500, String::new()),
+            Some(start) => (200, ten(start, 30).1.to_string()),
+        },
+        _ => (404, String::new()),
+    });
+    let c = catalog(&s, &d.0, no_refresh());
+    let requests = || s.requests("/episodes?").len();
+    let season = |n: u32| c.episodes(&format!("umc.cmc.1/{n}"), 0).map(|p| p.items.len());
+    c.seasons("umc.cmc.1").unwrap();
+    // The page that is open shows what was read, without a new request.
+    assert_eq!((season(1), season(2), season(3).is_err()), (Ok(10), Ok(10), true));
+    assert!(c.lock().shows.is_empty());
+    assert_eq!((requests(), c.lock().playables.len()), (4, 20));
+    ok.store(true, Ordering::SeqCst);
+    c.seasons("umc.cmc.1").unwrap();
+    assert_eq!((requests(), season(3)), (8, Ok(10)));
+    assert!(c.lock().partial.is_empty());
+    c.seasons("umc.cmc.1").unwrap();
+    assert_eq!((requests(), season(1)), (8, Ok(10)));
+}
+
+/// The login expires between 2 pages: the expired login, not a part of the episodes.
+#[test]
+fn episode_pages_expired_login() {
+    let d = dir("pages401");
+    login(&d.0, USER);
+    let expired = AtomicBool::new(false);
+    let s = Server::new(move |path, _| match path.split('?').next().unwrap() {
+        "/" => (200, PAGE.into()),
+        "/assets/b.js" => (200, format!("t=\"{}\"", jwt(NOW + 100))),
+        "/v1/me/account" if !expired.load(Ordering::SeqCst) => account_tw(),
+        "/tw" => (200, page("143470")),
+        "/api/uts/v3/shows/umc.cmc.1/episodes" if !path.contains("nextToken=") => (200, ep_answer(0..6, Some(50), true).to_string()),
+        "/api/uts/v3/shows/umc.cmc.1/episodes" if path.contains("nextToken=0%3A10") => (200, ten(0, 50).1.to_string()),
+        "/api/uts/v3/shows/umc.cmc.1/episodes" => {
+            expired.store(true, Ordering::SeqCst);
+            (401, String::new())
+        }
+        _ => (401, String::new()),
+    });
+    let c = catalog(&s, &d.0, Box::new(|| anyhow::bail!("no update")));
+    assert_eq!(c.seasons("umc.cmc.1"), Err(CatalogError::NotLoggedIn("appletv")));
+    assert_eq!(s.requests("nextToken=").len(), 2);
+    assert!(c.lock().shows.is_empty() && c.lock().partial.is_empty());
 }
 
 /// The names of the fields, no values.
@@ -649,6 +721,64 @@ fn new_search_drops_the_old_results() {
     assert_eq!(c.details("umc.cmc.52").unwrap().title, "umc.cmc.52");
     assert_eq!(c.title("umc.cmc.1").unwrap().title, "account one");
     assert!(c.lock().kinds.contains_key("umc.cmc.51"));
+}
+
+/// A server before `s` that answers each connection in its own thread. A request with `slow` in it
+/// says so on the first channel and waits for the second one.
+fn delayed(s: &Server, slow: &'static str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let (arrived, wait) = std::sync::mpsc::channel();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = Arc::new(Mutex::new(held));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let to = s.base.trim_start_matches("http://").to_string();
+    std::thread::spawn(move || {
+        for from in l.incoming() {
+            let (mut from, to, arrived, held) = (from.unwrap(), to.clone(), arrived.clone(), held.clone());
+            std::thread::spawn(move || {
+                let mut head = String::new();
+                let mut r = BufReader::new(from.try_clone().unwrap());
+                while r.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                if head.contains(slow) {
+                    arrived.send(()).unwrap();
+                    let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                }
+                let mut service = TcpStream::connect(to).unwrap();
+                service.write_all(head.as_bytes()).unwrap();
+                let mut answer = Vec::new();
+                service.read_to_end(&mut answer).unwrap();
+                let _ = from.write_all(&answer);
+            });
+        }
+    });
+    (base, wait, go)
+}
+
+/// The answer of the older term comes after that of the newer one: the newer results stay.
+#[test]
+fn late_search_keeps_the_new_results() {
+    let d = dir("searchlate");
+    let s = Server::new(|path, _| match path.split('?').next().unwrap() {
+        "/" => (200, format!("{PAGE}{}", page("143441"))),
+        SEARCH => {
+            let id = if path.contains("searchTerm=one") { "umc.cmc.51" } else { "umc.cmc.52" };
+            (200, json!({"data": {"canvas": {"shelves": [{"items": [item(id, "Episode", id)]}]}}}).to_string())
+        }
+        _ => (404, String::new()),
+    });
+    let (base, arrived, go) = delayed(&s, "searchTerm=one");
+    let c = AppleCatalog::new(Url::parse(&base).unwrap(), Client::for_test(&base, now), d.0.clone(), d.0.join("services.json"), no_refresh());
+    std::thread::scope(|t| {
+        let old = t.spawn(|| c.search("one", 0).unwrap());
+        arrived.recv_timeout(Duration::from_secs(20)).unwrap();
+        c.search("two", 0).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(old.join().unwrap().items[0].id, "umc.cmc.51");
+    });
+    assert_eq!(c.lock().found.keys().collect::<Vec<_>>(), ["umc.cmc.52"]);
+    assert_eq!(c.details("umc.cmc.52").unwrap().title, "umc.cmc.52");
 }
 
 #[test]

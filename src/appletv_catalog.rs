@@ -118,6 +118,9 @@ struct State {
     term: String,
     session: Option<Arc<Session>>,
     shows: HashMap<String, Arc<Show>>,
+    /// The shows of which a page failed, for the details page that is open. The next one reads
+    /// them again.
+    partial: HashMap<String, Arc<Show>>,
     /// The `playables` entry of each movie and episode read, by title id.
     playables: HashMap<String, Value>,
     /// The kinds of the titles seen, and the show of each episode seen. They stay when the rest is
@@ -135,6 +138,7 @@ impl State {
         self.found.clear();
         self.session = None;
         self.shows.clear();
+        self.partial.clear();
         self.playables.clear();
     }
 }
@@ -281,8 +285,8 @@ impl AppleCatalog {
         Ok(v)
     }
 
-    /// The `episodes` answers of show `id`, 1 request after the other. Only a failure of the first
-    /// one is an error: after it, what was read counts.
+    /// The `episodes` answers of show `id`, 1 request after the other. An expired login is
+    /// always an error, another failure only that of the first one: after it, what was read counts.
     fn episode_pages(&self, s: &Session, id: &str) -> Res<EpisodePages> {
         let path = format!("{TITLES}/shows/{id}/episodes");
         let first = self.api(s, &path, &[("includeSeasonSummary", "true")], "episodes")?;
@@ -313,6 +317,7 @@ impl AppleCatalog {
             match answer {
                 Ok((true, _)) => break Stopped::Empty,
                 Ok((false, v)) => pages.answers.push(v),
+                Err(e @ CatalogError::NotLoggedIn(_)) => return Err(e),
                 Err(e) => {
                     eprintln!("[appletv] {e}");
                     break Stopped::Error(token);
@@ -335,7 +340,10 @@ impl AppleCatalog {
         st.show_of.extend(show.episodes.iter().map(|e| (e.id.clone(), id.to_string())));
         if st.epoch == epoch {
             st.playables.extend(found);
-            st.shows.insert(id.to_string(), show.clone());
+            st.partial.remove(id);
+            let failed = matches!(pages.stopped, Stopped::Error(_));
+            let known = if failed { &mut st.partial } else { &mut st.shows };
+            known.insert(id.to_string(), show.clone());
         }
         Ok(show)
     }
@@ -717,15 +725,20 @@ impl Source for AppleCatalog {
         title_details(id, kind.unwrap_or(Kind::Unknown), content, card)
     }
 
+    /// A details page opens with it: a show of which a page failed is read again.
     fn seasons(&self, show_id: &str) -> Res<Vec<Season>> {
-        Ok(self.show(show_id)?.seasons.clone())
+        let known = self.current().shows.get(show_id).cloned();
+        Ok(known.map_or_else(|| self.show(show_id), Ok)?.seasons.clone())
     }
 
     /// All episodes of the season (`<show id>/<number>`), from the answers of `seasons`.
     fn episodes(&self, season_id: &str, from: u32) -> Res<Page<Episode>> {
         let parsed = season_id.rsplit_once('/').and_then(|(show, n)| Some((show, n.parse::<u32>().ok()?)));
         let (show_id, number) = parsed.ok_or_else(|| CatalogError::Api("episodes: season id".into()))?;
-        let known = self.current().shows.get(show_id).cloned();
+        let known = {
+            let st = self.current();
+            st.shows.get(show_id).or_else(|| st.partial.get(show_id)).cloned()
+        };
         let show = known.map_or_else(|| self.show(show_id), Ok)?;
         let items: Vec<Episode> = show.episodes.iter().filter(|e| e.season == number).skip(from as usize).cloned().collect();
         // Not an empty list: the page would say that the season has no episode.

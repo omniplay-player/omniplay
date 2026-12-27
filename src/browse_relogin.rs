@@ -76,11 +76,24 @@ const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁
 /// login appletv`.
 const OWN_BROWSER_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the login directories `expired_lines` looks at on this thread (None: it looks at no
+    /// directory, never at those of the user).
+    static TEST_DIRS: std::cell::RefCell<Option<crate::browse_accounts::Dirs>> = const { std::cell::RefCell::new(None) };
+}
+
+fn login_dirs() -> Option<crate::browse_accounts::Dirs> {
+    #[cfg(test)]
+    return TEST_DIRS.with(|d| d.borrow().clone());
+    #[cfg(not(test))]
+    Some(crate::browse_accounts::Dirs::current())
+}
+
 /// The text of the expired-login bar after a failed background update, or after a logout, which
 /// skips the update (REQ-MSV-085).
 pub fn expired_lines(service: ServiceId) -> [String; 2] {
-    // The unit tests of this crate do not look at the login directories of the user.
-    let out = !cfg!(test) && logged_out(service, &crate::browse_accounts::Dirs::current().login_file(service));
+    let out = login_dirs().is_some_and(|d| logged_out(service, &d.login_file(service)));
     bar_lines(service, out)
 }
 
@@ -291,15 +304,17 @@ mod tests {
     }
 
     /// REQ-MSV-085: line 1 of the bar of `service` with login data, then after a logout of the
-    /// user, then after a new login. Line 2 is the same each time.
+    /// user, then after a new login. Line 2 is the same each time. Every service has the lock file
+    /// here, so only the condition on the service keeps the text of Disney+.
     fn bar_after_logout(service: ServiceId) -> [String; 3] {
         let base = std::env::temp_dir().join(format!("omniplay-relogin-skip-{}-{}", service.name(), std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dirs = crate::browse_accounts::Dirs::under(&base);
         let file = dirs.login_file(service);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        TEST_DIRS.with(|d| *d.borrow_mut() = Some(dirs.clone()));
         let line = || {
-            let [l1, l2] = bar_lines(service, logged_out(service, &file));
+            let [l1, l2] = expired_lines(service);
             assert_eq!(l2, "要再登入一次，才能看訂閱與推薦。");
             l1
         };
@@ -307,9 +322,11 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         let failed = line();
         crate::browse_accounts::logout(&dirs, service, &|_| {}, Duration::ZERO, &|| {}).unwrap();
+        drop(crate::msl::lock_login_file(&file).unwrap());
         let out = line();
         std::fs::write(&file, "{}").unwrap();
         let again = line();
+        TEST_DIRS.with(|d| *d.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&base);
         [failed, out, again]
     }

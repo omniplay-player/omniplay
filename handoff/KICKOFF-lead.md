@@ -4492,3 +4492,12 @@ architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `
    - 之後要擋區域網路時，另開任務。
 3. 驗收加 1 項：作者在 `pasta` 加 `bwrap` 的沙箱裡跑 1 次 `tools/` 的全部測試檔，輸出貼在 PR。沙箱外也失敗的項目要寫出來。
 4. 驗收的探測要包含：沙箱結束後，`pasta` 的程序也結束。
+
+### 決定 260 補充 2（2026-12-27，qa-p 觀察第 1 次的使用者決定）
+
+使用者決定，由 coordinator 轉達：維持 `haiku`，加規則（lead 與 architect 的建議，`wt/lead-build/lead-qap-haiku-obs1.md`）。
+
+1. `tools/qa_run.py` 的 `PROMPT` 加：「結論只寫有指令輸出或截圖的項目。沒有測的按鈕或動作，列在未執行。」任務是 TD-QAP-EVIDENCE（#1146）。
+2. 觀察期再出現 1 次「沒有證據卻寫通過」，就改回 `sonnet`。這次已經由使用者決定，不用再問使用者。architect 通知 lead，lead 交 pm 開任務改 `MODEL`。
+3. 計數：第 1 次（#898），「沒有證據」1 次。第 2～4 次（#863、#904、#1141）都是 0。
+4. 補充 1 第 4 點的另 1 項（原因是模型的 `NO_VERDICT` 或 `ERROR` 合計 2 次）照舊：成立時，lead 請 coordinator 回報使用者。

@@ -739,19 +739,21 @@ struct HlsMap {
     timescale: u32,
     /// Edit list origin in µs (`mp4::EditList::origin_us`).
     origin: i64,
-    /// `tenc` key id; None: clear.
+    /// `track_ID` of the track these values are of (`mp4::VideoInfo::track_id`).
+    track_id: Option<u32>,
+    /// `tenc` key id of that track; None: clear.
     tenc: Option<[u8; 16]>,
 }
 
 impl HlsMap {
     fn new(moov: Vec<u8>) -> Self {
-        let (timescale, track) = match mp4::video_info(&moov) {
+        let (timescale, track_id) = match mp4::video_info(&moov) {
             Ok(v) => (v.timescale, v.track_id),
             Err(_) => mp4::audio_info(&moov).map_or((0, None), |a| (a.timescale, a.track_id)),
         };
-        let origin = mp4::edit_list(&moov, track).ok().flatten().map_or(0, |e| e.origin_us);
+        let origin = mp4::edit_list(&moov, track_id).ok().flatten().map_or(0, |e| e.origin_us);
         let tenc = mp4::init_kid(&moov);
-        HlsMap { moov, timescale, origin, tenc }
+        HlsMap { moov, timescale, origin, track_id, tenc }
     }
 }
 
@@ -2866,7 +2868,7 @@ fn download_job(
             if let Some(h) = &fix.2 {
                 // The time line must go on across the discontinuity (REQ-DSN-023).
                 frag.shift = *seg_shift.get_or_insert_with(|| {
-                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m).ok());
+                    let tfdt = frag.moof().and_then(|m| mp4::moof_tfdt(&m, h.maps[h.map_of(i)].track_id).ok());
                     region_shift(h, i, tfdt, &mut shifts, idx)
                 });
             }
@@ -6016,7 +6018,7 @@ mod tests {
     #[test]
     fn region_shift_cases() {
         let p = hls::parse_media("#EXTM3U\n#EXT-X-MAP:URI=\"a\"\n#EXTINF:8.0,\n1\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b\"\n#EXTINF:4.0,\n2\n#EXTINF:4.0,\n3\n", "http://h/v.m3u8").unwrap();
-        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin, tenc: None };
+        let m = |timescale, origin| HlsMap { moov: Vec::new(), timescale, origin, track_id: None, tenc: None };
         let h = HlsSegs { segs: p.segments, maps: vec![m(1000, 0), m(90000, 0)], pssh: Default::default(), key_kids: Vec::new() };
         assert_eq!((h.region(0), h.region(1), h.region(2)), (0, 1, 1));
         // Case 9: tfdt 0 at EXTINF 8 s; the next segment of the region keeps the shift.

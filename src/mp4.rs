@@ -723,13 +723,18 @@ fn tfdt_value(buf: &[u8], ds: usize, de: usize) -> Result<u64> {
     })
 }
 
-/// baseMediaDecodeTime (tfdt) of the first track fragment of a moof box (`moof` starts
-/// at the box header).
-pub fn moof_tfdt(moof: &[u8]) -> Result<u64> {
+/// baseMediaDecodeTime (tfdt) of the first track fragment of `track` in a moof box (`moof`
+/// starts at the box header); None (a moov with one track): of the first one.
+pub fn moof_tfdt(moof: &[u8], track: Option<u32>) -> Result<u64> {
     if moof.get(4..8) != Some(&b"moof"[..]) { bail!("not a moof box"); }
     for &(t, ts, _, te) in &children(moof, 8, moof.len())? {
         if &t != b"traf" { continue; }
-        let Some(&(_, ds, _, de)) = find(&children(moof, ts + 8, te)?, b"tfdt") else { bail!("no tfdt") };
+        let traf = children(moof, ts + 8, te)?;
+        if let Some(id) = track {
+            let Some(&(_, hs, _, he)) = find(&traf, b"tfhd") else { bail!("no tfhd") };
+            if u32_in(moof, hs + 12, he).context("tfhd")? != id { continue; }
+        }
+        let Some(&(_, ds, _, de)) = find(&traf, b"tfdt") else { bail!("no tfdt") };
         return tfdt_value(moof, ds, de);
     }
     bail!("no traf")
@@ -933,12 +938,14 @@ pub fn dump(buf: &[u8], from: usize, to: usize, depth: usize) {
 }
 
 /// Default KID from the init segment (moov) found in the first bytes of a stream
-/// (the buffer may end inside a later box).
+/// (the buffer may end inside a later box): of its video track, else of its audio track.
+/// None when that track is clear, or when neither can be told.
 pub fn init_kid(buf: &[u8]) -> Option<[u8; 16]> {
     let (_, s, _, e) = *children_prefix(buf, 0, buf.len()).0.iter().find(|x| &x.0 == b"moov")?;
     let mut m = buf[s..e].to_vec();
     let n = m.len();
-    rewrite_moov(&mut m, 0, n).ok().and_then(|(c, _)| c).map(|c| c.kid)
+    let (trak, _) = select(&m, VIDEO).or_else(|_| select(&m, AUDIO)).ok()?;
+    rewrite_moov_trak(&mut m, 0, n, Some(trak.start)).ok()?.0.map(|c| c.kid)
 }
 
 /// SPS/PPS from avcC as Annex B, plus the NAL length size. Stops at the first
@@ -1384,9 +1391,9 @@ mod tests {
         let mut tfdt = vec![1, 0, 0, 0];
         tfdt.extend(123456789u64.to_be_bytes());
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt)].concat()));
-        assert_eq!(moof_tfdt(&moof).unwrap(), 123456789);
+        assert_eq!(moof_tfdt(&moof, None).unwrap(), 123456789);
         let moof = bx(b"moof", &bx(b"traf", &[bx(b"tfhd", &[0; 8]), bx(b"tfdt", &tfdt[..8])].concat()));
-        assert!(moof_tfdt(&moof).is_err());
+        assert!(moof_tfdt(&moof, None).is_err());
         assert!(fragment_samples(&moof, moof.len(), None).is_err());
     }
 
@@ -1735,6 +1742,28 @@ mod tests {
         assert_eq!(init_line(&m, VIDEO).unwrap(), "[mp4] init traks=1 play_track=5 others=-");
     }
 
+    /// An encrypted video and an encrypted audio track with different key ids: the video's key
+    /// id, in both orders. Without a video track: the audio's.
+    #[test]
+    fn init_kid_is_of_the_selected_track() {
+        let e = encv_avc();
+        let mut schi = tenc(8, &[]);
+        let n = schi.len();
+        schi[n - 16..].fill(0x22);
+        let a = bx(b"enca", &[&[0; 28][..], &bx(b"sinf", &[bx(b"frma", b"mp4a"), schi].concat())].concat());
+        let c608 = bx(b"c608", &[0; 8]);
+        let video: TrakSpec = (1, VIDEO, 24000, 0, &e);
+        let audio: TrakSpec = (2, AUDIO, 48000, 0, &a);
+        let caption: TrakSpec = (3, b"clcp", 600, 0, &c608);
+        assert_eq!(init_kid(&moov_of(&[video, audio])), Some([0x11; 16]));
+        assert_eq!(init_kid(&moov_of(&[audio, video])), Some([0x11; 16]));
+        assert_eq!(init_kid(&moov_of(&[caption, audio])), Some([0x22; 16]));
+        assert_eq!(init_kid(&moov_of(&[audio])), Some([0x22; 16]));
+        // A clear video track: not the key of the audio.
+        let clear = bx(b"avc1", &[0; 78]);
+        assert_eq!(init_kid(&moov_of(&[(1, VIDEO, 24000, 0, &clear), audio])), None);
+    }
+
     /// moof+mdat with one traf per entry of `list`: track_ID, tfdt, number of samples and
     /// sample size; the sample data in the same order, each byte the track_ID. A senc with
     /// 8-byte IVs for track 1. Returns the unit and the moof end.
@@ -1774,6 +1803,10 @@ mod tests {
                 assert_eq!(f[x.off..x.off + x.size], [1; 3]);
                 assert!(x.encrypted && x.iv[..8] == [i as u8; 8]);
             }
+            assert_eq!(moof_tfdt(&f[..end], Some(1)).unwrap(), 5000);
+            assert_eq!(moof_tfdt(&f[..end], Some(2)).unwrap(), 70);
+            assert_eq!(moof_tfdt(&f[..end], None).unwrap(), u64::from(list[0].1));
+            assert!(moof_tfdt(&f[..end], Some(9)).is_err());
             assert_eq!(skipped_trafs(&f, end, Some(1)), [(2, 2)]);
             assert_eq!(skipped_trafs(&f, end, Some(2)), [(1, 87)]);
             // A moov with one track: nothing is left out.

@@ -123,8 +123,15 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 .nm .on{color:#fff;font-weight:700}
 .cur{position:absolute;width:28px;height:28px;z-index:20;pointer-events:none}
 .prev{border-radius:8px;overflow:hidden;box-shadow:0 0 0 2px #e1e1e1,0 10px 40px rgba(0,0,0,.85);cursor:pointer}
-.prev .line{position:absolute;left:0;right:0;bottom:0;height:4px;background:linear-gradient(90deg,#fff 3%,rgba(255,255,255,.38) 3%)}
-.prev .len{position:absolute;right:10px;bottom:14px;background:rgba(0,0,0,.8);font-size:14px;border-radius:4px;padding:1px 7px}
+.prev .line{position:absolute;left:0;right:0;bottom:0;height:6px;background:linear-gradient(90deg,#fff var(--p,0%),rgba(255,255,255,.38) var(--p,0%))}
+.live .prev .pic{animation:pan 5s ease-in-out infinite alternate}
+@keyframes pan{from{transform:translate(-50%,-50%) scale(1.02)}to{transform:translate(-54%,-47%) scale(1.18)}}
+.live .cell{cursor:pointer}.cell:focus-visible{outline-color:#e1e1e1}
+.cell.arm .th{box-shadow:0 0 0 3px #e1e1e1}
+.hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 18px;margin:0 0 12px;padding:10px 16px;background:var(--sheet);min-height:54px}
+.hint b{font-size:20px;color:var(--pick)}
+.hint button{border:1px solid var(--ink);background:none;border-radius:4px;padding:4px 14px;cursor:pointer}
+.prev .len{position:absolute;right:10px;top:10px;font-variant-numeric:tabular-nums;background:rgba(0,0,0,.8);font-size:14px;border-radius:4px;padding:1px 7px}
 .prev .keys{display:flex;gap:8px}
 .prev .play{background:#fff;color:#000}.prev .play:hover{background:#e1e1e1}
 .open{background:var(--sheet);padding:14px 16px 16px;margin:0 0 34px}
@@ -163,11 +170,12 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 
 <main>
 <h1>展開卡播放畫面：選 1 版</h1>
-<p class="intro">先點上排看 5 個版本，再點大圖下面的 6 個狀態。大圖裡的最大化、還原、章節按鈕可以按。在「滑過預覽」按一下預覽框，會接到展開卡。「原尺寸」用全螢幕看。影片、頻道與標題都是假資料。</p>
+<p class="intro">先點上排選版本，再把滑鼠移到大圖裡的卡片上。按下預覽框會接到展開卡。大圖下面的 6 個按鈕切換狀態。「原尺寸」用全螢幕看。影片、頻道與標題都是假資料。</p>
 <div class="picker" role="tablist" aria-label="版本" id="picker"></div>
 <section id="panel" role="tabpanel">
  <div class="head"><div><h2 id="vt"></h2><p id="vd"></p></div>
  <div class="acts"><button type="button" id="fs">原尺寸</button><button type="button" class="go" id="choose">選這一版</button></div></div>
+ <div class="hint" id="hint"></div>
  <div class="box live" id="big"></div>
  <div class="states" id="states"></div>
  <table class="how"><tbody id="how"></tbody></table>
@@ -220,17 +228,25 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 
 <script>
 (function(){
-var TITLE='四十年老木工教你修一張搖晃的椅子：榫頭鬆了別急著上膠，先看木紋、再量間隙，最後才決定要換料還是補片';
-var DESC='椅子會搖，多半不是膠老化，是榫頭縮了。這集把整張椅子拆開，一處一處量給你看，也說明什麼時候不值得修。';
-var CH=[['0:00','為什麼會搖',0],['2:40','拆開看榫頭',160],['6:15','量間隙',375],['9:50','換料還是補片',590],['14:20','上膠與夾具',860],['18:05','隔天再坐上去',1085]];
-var LEN=1247,POS=489,NOW=2;
+var MAIN=2,LONG='四十年老木工教你修一張搖晃的椅子：榫頭鬆了別急著上膠，先看木紋、再量間隙，最後才決定要換料還是補片';
+var DESC0='椅子會搖，多半不是膠老化，是榫頭縮了。這集把整張椅子拆開，一處一處量給你看，也說明什麼時候不值得修。';
+var CH0=[['0:00','為什麼會搖',0],['2:40','拆開看榫頭',160],['6:15','量間隙',375],['9:50','換料還是補片',590],['14:20','上膠與夾具',860],['18:05','隔天再坐上去',1085]];
 var FEED=[['四十年老木工教你修一張搖晃的椅子：榫頭鬆了別急著上膠','榫卯筆記','3.2 萬次觀看 · 2 天前','20:47',0],['稜線上的 48 小時：一個人走完北段','遠景工作室','88 萬次觀看 · 2 年前','43:04',1],['末班公車開往哪裡','城市散步','5.1 萬次觀看 · 1 天前','35:28',2],['一鍋到底的番茄燉飯，連米都不用洗','廚房實驗室','27 萬次觀看 · 5 個月前','13:59',3],['第一次自己開船出海','小島日記','4.7 萬次觀看 · 8 天前','16:57',4],['夜市收攤後的一小時','城市散步','2.2 萬次觀看 · 4 天前','28:10',2],['霧裡等日出，等了三天','遠景工作室','12 萬次觀看 · 3 週前','9:45',1],['鐵鍋養護：不要再抹那麼多油','廚房實驗室','6 千次觀看 · 昨天','18:07',3],['帆布補丁怎麼縫才不漏水','小島日記','9 千次觀看 · 6 天前','11:33',4]];
 FEED.splice(2,1,FEED.splice(0,1,FEED[2])[0]);
+/* 現在畫的是哪一部影片。f 是播放位置的比例 */
+var TITLE,CHN,META,DUR,SCN,CH,LEN,POS,NOW,DESC,CAP;
+function fmt(s){s=Math.floor(s);return Math.floor(s/60)+':'+('0'+s%60).slice(-2)}
+function setVid(i,f){var x=FEED[i],m=i===MAIN,d=x[3].split(':');
+ TITLE=m?LONG:x[0];CHN=x[1];META=x[2];DUR=x[3];SCN=x[4];LEN=d[0]*60+ +d[1];
+ CH=m?CH0:['開場','出發前的準備','第一個難題','換個做法','收尾','這次學到的事'].map(function(n,k){var s=Math.round(LEN*[0,.12,.3,.5,.7,.88][k]);return [fmt(s),n,s]});
+ DESC=m?DESC0:'這是假的說明文字。實際的說明由服務提供，這裡最多顯示 2 行。';CAP=m?'先別上膠，拿尺量一下':'等一下，再看一次';
+ POS=LEN*(f==null?.392:f);NOW=0;CH.forEach(function(c,k){if(c[2]<=POS)NOW=k})}
 function ic(n){return '<svg aria-hidden="true"><use href="#i-'+n+'"/></svg>'}
 function sc(n,w,h){return '<svg class="pic" width="'+w+'" height="'+h+'" aria-hidden="true"><use href="#s'+n+'"/></svg>'}
 function b(n,t,o){o=o||{};return '<button type="button" class="b '+(o.off?'off ':'')+(o.c||'')+'" data-t="'+t+'" aria-label="'+t+'"'+(o.a?' data-a="'+o.a+'"':'')+'>'+ic(n)+'</button>'}
 function pos(x,y,w,h){return 'left:'+x+'px;top:'+y+'px;width:'+w+'px;'+(h==null?'':'height:'+h+'px;')}
-function av(){return '<span class="av">榫</span>'}
+var AVC=['#5d7770','#7a6a86','#87694f','#4f6d87','#7c7a4a'];
+function av(){return '<span class="av" style="background:'+AVC[SCN]+'">'+CHN[0]+'</span>'}
 
 /* 選片畫面。one=右欄讓給面板，只剩 1 欄 */
 function browse(one){
@@ -240,7 +256,7 @@ function browse(one){
  [['min',1738],['res',1784],['x',1830]].forEach(function(x){s+=ic(x[0]).replace('<svg','<svg style="left:'+x[1]+'px"')});
  s+='</div><div class="side"><span class="on" style="top:12px">首頁</span><span style="top:64px">訂閱</span><span style="top:116px">播放清單</span><i></i><span style="top:190px">全部主題</span><span style="top:242px">手作</span><span style="top:294px">旅行</span><span style="top:346px">料理</span></div>';
  for(var r=0;r<5;r++)for(var c=0;c<(one?1:2);c++){var v=FEED[(one?r:r*2+c)%FEED.length];
-  s+='<div class="cell" style="left:'+(308+806*c)+'px;top:'+(116+227*r)+'px"><div class="th">'+sc(v[4],340,191)+'<span class="len">'+v[3]+'</span></div><span class="av" style="background:'+['#5d7770','#7a6a86','#87694f','#4f6d87','#7c7a4a'][v[4]]+'">'+v[1][0]+'</span><div class="tx"><b>'+v[0]+'</b><small>'+v[1]+'<br>'+v[2]+'</small></div></div>'}
+  s+='<div class="cell" tabindex="0" role="button" aria-label="'+v[0]+'" data-i="'+FEED.indexOf(v)+'" data-x="'+(308+806*c)+'" data-y="'+(116+227*r)+'" style="left:'+(308+806*c)+'px;top:'+(116+227*r)+'px"><div class="th">'+sc(v[4],340,191)+'<span class="len">'+v[3]+'</span></div><span class="av" style="background:'+AVC[v[4]]+'">'+v[1][0]+'</span><div class="tx"><b>'+v[0]+'</b><small>'+v[1]+'<br>'+v[2]+'</small></div></div>'}
  return s}
 
 function prog(x,y,w,S,tip){
@@ -250,25 +266,25 @@ function prog(x,y,w,S,tip){
   s+='<div class="seg'+(tip&&k===3?' tip':'')+'" data-n="'+c[0]+'　'+c[1]+'" style="flex:'+(e-c[2])+' 1 0;--f:'+f+'%"></div>'});
  return s+'<span class="knob" style="left:'+POS/LEN*100+'%"></span></div>'}
 function left(S){return b('pause','暫停')+b('b10','倒退 10 秒',{off:S.ad})+b('f10','快轉 10 秒',{off:S.ad})+b('vol','靜音')+'<i class="vol"></i>'+time(S)}
-function time(S){return '<span class="time">'+(S.ad?(S.go?'0:12':'0:17'):'8:09 <i>/ 20:47</i>')+'</span>'}
+function time(S){return '<span class="time">'+(S.ad?(S.go?'0:12':'0:17'):fmt(POS)+' <i>/ '+DUR+'</i>')+'</span>'}
 function adl(S,short){return '<span class="ad"><b>廣告</b>第 1 則，共 2 則'+(S.go||short?'':'<span>剩餘 17 秒</span>')+'</span>'}
 function opts(S){return b('cc','音軌與字幕',{off:S.ad})+b('hd','畫質',{off:S.ad})+b('spd','播放速度',{off:S.ad})}
 function win(S,c){return b(S.max?'res':'max',S.max?'還原':'最大化',{a:'max',c:c})+b('x','關閉',{c:(c||'')+' last'})}
 function watch(){return '<button type="button" class="tb">觀看頁</button>'}
 function chBtn(){return '<button type="button" class="tb" data-a="menu" style="margin-left:14px">'+ic('list')+CH[NOW][1]+'</button>'}
 function skip(S,bot){return S.ad?'<div class="skip'+(S.go?' go':'')+'" style="bottom:'+bot+'px">'+(S.go?'略過廣告（Enter）':'2 秒後可略過')+'</div>':''}
-function pic(S,w,h){var W=Math.min(w,h*16/9);return sc(S.ad?5:0,W,W*9/16)}
-function cap(S,bot){return S.ad?'':'<div class="cap" style="bottom:'+bot+'px">先別上膠，拿尺量一下</div>'}
+function pic(S,w,h){var W=Math.min(w,h*16/9);return sc(S.ad?5:SCN,W,W*9/16)}
+function cap(S,bot){return S.ad?'':'<div class="cap" style="bottom:'+bot+'px">'+CAP+'</div>'}
 function list(S,h){return '<div class="'+(S.ad?'dim':'')+'">'+CH.map(function(c,k){return '<div class="li'+(k===NOW&&!S.ad?' on':'')+'" style="min-height:'+(h||46)+'px"><time>'+c[0]+'</time>'+c[1]+'</div>'}).join('')+'</div>'}
 function menu(S,l,bot){return S.menu?'<div class="menu" style="left:'+l+'px;bottom:'+bot+'px">'+list(S)+'</div>':''}
 function cur(x,y){return ic('cur').replace('<svg','<svg class="cur" style="left:'+x+'px;top:'+y+'px"')}
 function ttl(st){return '<h4 class="ti" style="'+(st||'')+'">'+TITLE+'</h4>'}
-function chan(){return '<div class="ch">'+av()+'榫卯筆記<small>3.2 萬次觀看 · 2 天前</small></div>'}
-function maxTop(){return '<div class="shadeT" style="height:150px"></div><div class="abs" style="left:32px;top:20px;width:1180px">'+ttl()+'<div style="font-size:18px;margin-top:4px;color:#ddd">榫卯筆記</div></div>'}
+function chan(){return '<div class="ch">'+av()+''+CHN+'<small>'+META+'</small></div>'}
+function maxTop(){return '<div class="shadeT" style="height:150px"></div><div class="abs" style="left:32px;top:20px;width:1180px">'+ttl()+'<div style="font-size:18px;margin-top:4px;color:#ddd">'+CHN+'</div></div>'}
 
 /* 版本 1：對齊格線，1 列控制 */
 function v1(S){
- if(S.pre)return preview('tall');
+ if(S.pre)return preview('tall',S.live);
  var w=S.max?1920:1146,h=S.max?970:645,x=S.max?0:308,y=S.max?80:116,show=!S.hide;
  var s=browse()+'<div class="card grow" style="'+pos(x,y,w,S.max?970:h+134)+(S.max?'':'border-radius:0 0 6px 6px;')+'"><div class="vid" style="'+pos(0,0,w,h)+'">'+pic(S,w,h)+cap(S,show?112:36);
  if(show)s+=(S.max?maxTop():'')+'<div class="shade" style="height:150px"></div>'+prog(20,h-84,w-40,S)+'<div class="row" style="left:14px;right:14px;bottom:10px">'+left(S)+(S.ad?adl(S):chBtn())+'<span class="sp"></span>'+opts(S)+'<i class="cut"></i>'+(S.max?watch():'')+win(S)+b('full','全螢幕',{c:'last'})+'</div>'+menu(S,430,66)+skip(S,108);
@@ -278,18 +294,18 @@ function v1(S){
 
 /* 版本 2：靠右面板 */
 function v2(S){
- if(S.pre)return preview('tall');
+ if(S.pre)return preview('tall',S.live);
  var show=!S.hide,W=806,H=453,x=1114;
  var ctl=function(w,h){return show?'<div class="shade" style="height:150px"></div>'+prog(20,h-84,w-40,S)+'<div class="row" style="left:12px;right:12px;bottom:10px">'+left(S)+(S.ad?adl(S,w<1000):'')+'<span class="sp"></span>'+opts(S)+b('full','全螢幕',{c:'last'})+'</div>'+skip(S,104):''};
  if(S.max)return browse()+'<div class="card" style="'+pos(0,80,1920,970)+'"><div class="vid" style="inset:0">'+pic(S,1920,970)+cap(S,112)+maxTop()+'<div class="row" style="right:20px;top:16px">'+watch()+win(S,'dn')+'</div>'+ctl(1920,970)+'</div></div>'+cur(1150,560);
- var s=browse(1)+'<div class="card grow" style="'+pos(x,80,W,970)+'"><div class="row" style="left:24px;right:16px;top:6px"><div class="ch" style="flex:1">'+av()+'榫卯筆記</div>'+watch()+win(S,'dn')+'</div><div class="vid" style="'+pos(0,60,W,H)+'">'+pic(S,W,H)+cap(S,show?104:24)+ctl(W,H)+'</div>';
- s+='<div class="abs" style="left:24px;right:24px;top:530px">'+ttl()+'<div style="color:#a8a8a8;margin:7px 0 6px">3.2 萬次觀看 · 2 天前</div><div style="font-size:17px;line-height:27px;color:#d5d5d5">'+DESC+'</div><div class="'+(S.ad?'dim':'')+'" style="display:grid;grid-template-columns:repeat(3,240px);gap:16px 19px;margin-top:20px">';
- CH.forEach(function(c,k){s+='<div class="tile'+(k===NOW&&!S.ad?' on':'')+'"><div class="p">'+sc(0,240,135)+'<span>'+c[0]+'</span></div><em>'+c[1]+'</em></div>'});
+ var s=browse(1)+'<div class="card grow" style="'+pos(x,80,W,970)+'"><div class="row" style="left:24px;right:16px;top:6px"><div class="ch" style="flex:1">'+av()+''+CHN+'</div>'+watch()+win(S,'dn')+'</div><div class="vid" style="'+pos(0,60,W,H)+'">'+pic(S,W,H)+cap(S,show?104:24)+ctl(W,H)+'</div>';
+ s+='<div class="abs" style="left:24px;right:24px;top:530px">'+ttl()+'<div style="color:#a8a8a8;margin:7px 0 6px">'+META+'</div><div style="font-size:17px;line-height:27px;color:#d5d5d5">'+DESC+'</div><div class="'+(S.ad?'dim':'')+'" style="display:grid;grid-template-columns:repeat(3,240px);gap:16px 19px;margin-top:20px">';
+ CH.forEach(function(c,k){s+='<div class="tile'+(k===NOW&&!S.ad?' on':'')+'"><div class="p">'+sc(SCN,240,135)+'<span>'+c[0]+'</span></div><em>'+c[1]+'</em></div>'});
  return s+'</div></div></div>'+(show?cur(1560,300):cur(760,660))}
 
 /* 版本 3：填滿內容區，資訊疊在影片上 */
 function v3(S){
- if(S.pre)return preview('large');
+ if(S.pre)return preview('large',S.live);
  var x=S.max?0:260,w=1920-x,h=970,show=!S.hide;
  var s=browse()+'<div class="card grow" style="'+pos(x,80,w,h)+'"><div class="vid" style="inset:0">'+pic(S,w,h)+cap(S,show?168:56);
  if(show){s+='<div class="shadeT" style="height:230px"></div><div class="abs" style="left:32px;top:22px;width:'+(w-520)+'px">'+ttl('font-size:26px;line-height:36px')+'<div style="margin-top:8px">'+chan()+'</div></div><div class="row" style="right:24px;top:20px">'+watch()+win(S,'dn')+'</div><div class="shade" style="height:220px"></div>';
@@ -299,20 +315,20 @@ function v3(S){
 
 /* 版本 4：小影片加底部播放列 */
 function v4(S){
- if(S.pre)return preview('wide');
+ if(S.pre)return preview('wide',S.live);
  var show=!S.hide,s=browse(),B=946;
  if(S.max)s+='<div class="card" style="'+pos(0,80,1920,866)+'"><div class="vid" style="inset:0">'+pic(S,1920,866)+cap(S,36)+skip(S,16)+'</div></div>';
  else s+='<div class="card grow" style="'+pos(1114,504,758,426)+'"><div class="vid" style="inset:0">'+pic(S,758,426)+cap(S,24)+skip(S,16)+'</div></div>';
  var o=show?'':' style="visibility:hidden"';
  s+='<div class="card" style="'+pos(0,B,1920,104)+'z-index:6;box-shadow:0 -4px 24px rgba(0,0,0,.6)">'+prog(0,-10,1920,S,show&&!S.max&&!S.menu)+
- '<div class="abs" style="left:24px;top:18px;width:600px;display:flex;gap:14px">'+av()+'<div style="min-width:0">'+ttl('font-size:18px;line-height:25px')+'<div style="color:#b0b0b0;margin-top:1px">榫卯筆記</div></div></div>'+
+ '<div class="abs" style="left:24px;top:18px;width:600px;display:flex;gap:14px">'+av()+'<div style="min-width:0">'+ttl('font-size:18px;line-height:25px')+'<div style="color:#b0b0b0;margin-top:1px">'+CHN+'</div></div></div>'+
  '<div class="row" style="left:664px;top:32px;width:600px"><span'+o+' ><span style="display:flex;gap:6px">'+b('b10','倒退 10 秒',{off:S.ad})+b('pause','暫停')+b('f10','快轉 10 秒',{off:S.ad})+'</span></span><span style="margin-left:12px">'+time(S)+'</span>'+(S.ad?adl(S):show?chBtn():'')+'</div>'+
  '<div class="row" style="right:20px;top:32px"><span'+o+'><span style="display:flex;gap:6px;align-items:center">'+b('vol','靜音')+'<i class="vol"></i>'+opts(S)+'<i class="cut"></i>'+watch()+win(S)+b('full','全螢幕',{c:'last'})+'</span></span></div>'+menu(S,930,100)+'</div>';
  return s+(show?cur(S.max?1100:905,S.max?600:940):cur(700,420))}
 
 /* 版本 5：左右寬卡 */
 function v5(S){
- if(S.pre)return preview('wide');
+ if(S.pre)return preview('wide',S.live);
  var show=!S.hide,vw=S.max?(S.menu?1504:1920):1148,h=S.max?970:646,x=S.max?0:308,y=S.max?80:116,iw=416,side=!S.max||S.menu;
  var s=browse()+'<div class="card grow" style="'+pos(x,y,side?vw+iw:vw,h)+(S.max?'':'border-radius:0 6px 6px 0;')+'"><div class="vid" style="'+pos(0,0,vw,h)+'">'+pic(S,vw,h)+cap(S,show?112:36);
  if(show)s+='<div class="shade" style="height:150px"></div>'+prog(20,h-84,vw-40,S)+'<div class="row" style="left:14px;right:14px;bottom:10px">'+left(S)+(S.ad?adl(S):'')+'<span class="sp"></span>'+opts(S)+(S.max?b('list','資訊與章節',{a:'menu'}):'')+b('full','全螢幕',{c:'last'})+'</div>'+skip(S,108)+(S.max&&!side?'<div class="shadeT" style="height:110px"></div><div class="row" style="right:20px;top:16px">'+watch()+win(S,'dn')+'</div>':'');
@@ -320,15 +336,19 @@ function v5(S){
  if(side)s+='<div class="abs" style="'+pos(vw,0,iw,h)+'"><div class="row" style="left:20px;right:12px;top:10px">'+watch()+'<span class="sp"></span>'+win(S,'dn')+'</div><div class="abs" style="left:20px;right:20px;top:72px">'+ttl('-webkit-line-clamp:4')+'<div style="margin-top:14px">'+chan()+'</div></div><div class="abs" style="left:0;right:0;top:'+(S.max?290:h-368)+'px"><div style="padding:0 20px 8px;color:#a8a8a8">'+(S.ad?'章節（廣告播完後可以選）':'章節')+'</div>'+list(S,54)+'</div></div>';
  return s+'</div>'+(show?cur(x+vw*.6,y+h*.45):cur(700,900))}
 
-/* 滑過預覽。來源卡片是第 2 列第 1 欄：縮圖 x=308 y=343 */
+/* 滑過預覽。x、y 是來源縮圖的左上角 */
+var KIND=['tall','tall','large','wide','wide'];
+var BOX={tall:[510,453,48,510,287],wide:[780,261,35,464,261],large:[758,426,117,758,426]};/* 寬、高、往上移、影片寬、影片高 */
 function keys(){return '<div class="keys"><button type="button" class="tb play" data-a="play">播放</button>'+watch()+'</div>'}
-function pvid(w,h,x){return '<div class="vid" style="'+pos(0,0,w,h)+'">'+sc(0,w,h)+(x||'')+'<span class="len">20:47</span><i class="line"></i></div>'}
-function preview(k){
- var s=browse();
- if(k==='tall')s+='<div class="card grow prev" data-a="play" style="'+pos(308,295,510,453)+'">'+pvid(510,287)+'<div class="abs" style="left:16px;right:16px;top:299px">'+ttl('font-size:19px;line-height:27px')+'<div style="margin:6px 0 10px">'+chan().replace('class="ch"','class="ch" style="font-size:17px"')+'</div></div><div class="abs" style="left:16px;bottom:10px">'+keys()+'</div></div>';
- if(k==='wide')s+='<div class="card grow prev" data-a="play" style="'+pos(308,308,780,261)+'">'+pvid(464,261)+'<div class="abs" style="left:480px;right:16px;top:12px">'+ttl('font-size:19px;line-height:27px;-webkit-line-clamp:4')+'<div style="margin-top:8px;font-size:17px">榫卯筆記</div><div style="font-size:16px;color:#a8a8a8">3.2 萬次觀看 · 2 天前</div></div><div class="abs" style="left:480px;bottom:14px">'+keys()+'</div></div>';
- if(k==='large')s+='<div class="card grow prev" data-a="play" style="'+pos(308,226,758,426)+'">'+pvid(758,426,'<div class="shade" style="height:220px"></div>')+'<div class="abs" style="left:20px;right:90px;bottom:22px">'+ttl()+'<div style="display:flex;gap:20px;align-items:center;margin-top:10px">'+chan().replace('<small>','<small style="color:#e0e0e0">')+keys()+'</div></div></div>';
- return s+(k==='large'?cur(640,400):cur(530,430))}
+function pvBox(k,x,y){var b=BOX[k];return [x,Math.max(88,Math.min(y-b[2],1042-b[1])),b[0],b[1]]}
+function pv(k,x,y,f){
+ var b=BOX[k],r=pvBox(k,x,y),s='<div class="card prev" data-a="play" style="'+pos(r[0],r[1],r[2],r[3])+'"><div class="vid" style="'+pos(0,0,b[3],b[4])+'">'+sc(SCN,'100%','100%')+(k==='large'?'<div class="shade inf" style="height:220px"></div>':'')+'<span class="len">播放中　<span class="now">'+fmt(LEN*f)+'</span> / '+DUR+'</span><i class="line" style="--p:'+f*100+'%"></i></div>';
+ if(k==='tall')s+='<div class="abs inf" style="left:16px;width:478px;top:299px">'+ttl('font-size:19px;line-height:27px')+'<div style="margin:6px 0 10px">'+chan().replace('class="ch"','class="ch" style="font-size:17px"')+'</div></div><div class="abs inf" style="left:16px;top:403px">'+keys()+'</div>';
+ if(k==='wide')s+='<div class="abs inf" style="left:480px;width:284px;top:12px">'+ttl('font-size:19px;line-height:27px;-webkit-line-clamp:4')+'<div style="margin-top:8px;font-size:17px">'+CHN+'</div><div style="font-size:16px;color:#a8a8a8">'+META+'</div></div><div class="abs inf" style="left:480px;top:207px">'+keys()+'</div>';
+ if(k==='large')s+='<div class="abs inf" style="left:20px;width:718px;bottom:26px">'+ttl()+'<div style="display:flex;gap:20px;align-items:center;margin-top:10px">'+chan().replace('<small>','<small style="color:#e0e0e0">')+keys()+'</div></div>';
+ return s+'</div>'}
+/* live=大圖：只畫選片畫面，等滑鼠。小圖畫放大後的樣子 */
+function preview(k,live){return browse()+(live?'':pv(k,308,343,.2)+cur(530,430))}
 
 var V=[
  {n:'版本 1　格線卡',s:'格線卡',f:v1,d:'取捨：最接近現在的卡片，也還是從點的卡片放大；代價是章節要多按 1 下才看得到全部。',h:[
@@ -366,11 +386,12 @@ var V=[
   '拿掉，位置留空。',
   '觀看頁、最大化、關閉在右欄最上面，一直顯示。標題最多 4 行，頻道 18 px 加頭像。',
   '影片 464×261，標題、頻道與按鍵在右邊。放大後剛好留在自己的格子裡。按下後放大成同樣左右排列的寬卡。取捨：不蓋住其他卡片；代價是預覽畫面較小。']}];
-var ST=[['播放中，滑鼠在影片上',{}],['滑鼠移開，控制列隱藏',{hide:1}],['最大化',{max:1}],['滑過預覽',{pre:1}],['廣告，還不能略過',{ad:1}],['廣告，可以略過',{ad:1,go:1}]];
+var ST=[['滑過預覽',{pre:1}],['播放中，滑鼠在影片上',{}],['滑鼠移開，控制列隱藏',{hide:1}],['最大化',{max:1}],['廣告，還不能略過',{ad:1}],['廣告，可以略過',{ad:1,go:1}]];
 var Q=['1. 位置沒有對齊','2. 進度條有 2 條','3. 章節看不清楚','4. 服務名稱占位置','5. 視窗按鈕分開、標題太短','滑過預覽'];
 var v=0,st=0,S={};
 function $(i){return document.getElementById(i)}
-function put(el,k,s,live){el.innerHTML='<div class="w"'+(live?'':' inert')+'>'+V[k].f(s)+'</div>';fit(el)}
+var cv=MAIN,cf=null;
+function put(el,k,s,live){setVid(live?cv:MAIN,live?cf:null);s=Object.assign({live:live},s);el.innerHTML='<div class="w"'+(live?'':' inert')+'>'+V[k].f(s)+'</div>';fit(el)}
 function fit(el){var w=el.firstChild;if(!w)return;var k=Math.min(el.clientWidth/1920,el.clientHeight/1050),full=document.fullscreenElement===el;w.style.transform=(full?'translate('+(el.clientWidth-1920*k)/2+'px,'+(el.clientHeight-1050*k)/2+'px) ':'')+'scale('+k+')'}
 var ro=new ResizeObserver(function(e){e.forEach(function(x){fit(x.target)})});
 V.forEach(function(d,k){var e=document.createElement('button');e.type='button';e.id='t'+k;e.setAttribute('role','tab');e.setAttribute('aria-controls','panel');e.innerHTML='<div class="box"></div><b>'+d.n+'</b>';e.onclick=function(){show(k)};
@@ -379,11 +400,41 @@ V.forEach(function(d,k){var e=document.createElement('button');e.type='button';e
 ST.forEach(function(d,k){var e=document.createElement('button');e.type='button';e.innerHTML='<div class="box"></div><span>'+d[0]+'</span>';e.onclick=function(){state(k)};$('states').append(e);ro.observe(e.firstChild)});
 ro.observe($('big'));
 function big(){put($('big'),v,S,true)}
-function state(k){st=k;S=Object.assign({},ST[k][1]);[].forEach.call($('states').children,function(e,j){e.setAttribute('aria-pressed',j===k)});big()}
-function show(k){v=k;V.forEach(function(_,j){$('t'+j).setAttribute('aria-selected',j===k);$('t'+j).tabIndex=j===k?0:-1});$('panel').setAttribute('aria-labelledby','t'+k);$('vt').textContent=V[k].n;$('vd').textContent=V[k].d;
+function state(k){drop();st=k;S=Object.assign({},ST[k][1]);[].forEach.call($('states').children,function(e,j){e.setAttribute('aria-pressed',j===k)});big();
+ $('hint').innerHTML=S.pre?'<b>把滑鼠移到卡片上試試看</b><span>停 0.5 秒後，卡片原地放大並播放。移開就收回。0.5 秒是示範值，影片進度加快顯示。</span>':'<span>這是按下卡片後的展開卡。</span><button type="button" id="back">回選片畫面試滑過預覽</button>'}
+$('hint').onclick=function(e){if(e.target.id==='back')state(0)};
+/* 滑過預覽的互動 */
+var src=null,box=null,wait=0,tick=0,frac=0,WAIT=500;
+function drop(){clearTimeout(wait);clearInterval(tick);if(src)src.classList.remove('arm');src=box=null}
+function rect(c){return [+c.dataset.x,+c.dataset.y,340,191]}
+function kf(q){return {left:q[0]+'px',top:q[1]+'px',width:q[2]+'px',height:q[3]+'px'}}
+function arm(c){if(src===c)return;shut();src=c;c.classList.add('arm');wait=setTimeout(open,WAIT)}
+function open(){var c=src,q=rect(c),k=KIND[v],b=BOX[k],o={duration:320,easing:'cubic-bezier(.2,.7,.2,1)'};
+ setVid(+c.dataset.i);frac=0;$('big').firstChild.insertAdjacentHTML('beforeend',pv(k,q[0],q[1],0));box=$('big').firstChild.lastChild;
+ box.animate([kf(q),kf(pvBox(k,q[0],q[1]))],o);
+ box.firstChild.animate([{width:'340px',height:'191px'},{width:b[3]+'px',height:b[4]+'px'}],o);
+ box.querySelectorAll('.inf').forEach(function(e){e.animate([{opacity:0},{opacity:0,offset:.5},{opacity:1}],{duration:480})});
+ var t0=performance.now(),L=LEN,el=box;
+ tick=setInterval(function(){frac=Math.min(1,(performance.now()-t0)/40000);el.querySelector('.line').style.setProperty('--p',frac*100+'%');el.querySelector('.now').textContent=fmt(L*frac)},60)}
+function shut(){var c=src,e=box;drop();if(!e)return;
+ var q=rect(c),o={duration:220,easing:'ease-in',fill:'forwards'},a=e.offsetLeft,w=e.firstChild;e.style.pointerEvents='none';e.style.zIndex=4;
+ e.querySelectorAll('.inf').forEach(function(x){x.style.opacity=0});
+ w.animate([{width:w.offsetWidth+'px',height:w.offsetHeight+'px'},{width:'340px',height:'191px'}],o);
+ e.animate([kf([a,e.offsetTop,e.offsetWidth,e.offsetHeight]),kf(q)],o).onfinish=function(){e.remove()}}
+function over(e){if(!S.pre)return;var n=e.target,p=n.closest('.prev'),c=n.closest('.cell');if(p&&p===box)return;if(c)arm(c);else shut()}
+$('big').addEventListener('mousemove',over);
+$('big').addEventListener('mouseleave',shut);
+$('big').addEventListener('focusin',over);
+$('big').addEventListener('keydown',function(e){if(S.pre&&e.key==='Enter'&&e.target.closest('.cell')){e.preventDefault();play(e.target.closest('.cell'))}});
+function play(c){var e=box&&src===c?box:null,q=e?[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight]:rect(c);
+ cv=+c.dataset.i;cf=e?Math.max(frac,.005):.005;state(1);
+ var g=$('big').querySelector('.card.grow');g.style.animation='none';g.style.transformOrigin='0 0';
+ g.animate([{transform:'translate('+(q[0]-g.offsetLeft)+'px,'+(q[1]-g.offsetTop)+'px) scale('+q[2]/g.offsetWidth+','+q[3]/g.offsetHeight+')'},{transform:'none'}],{duration:320,easing:'cubic-bezier(.2,.7,.2,1)'})}
+function show(k){v=k;cv=MAIN;cf=null;V.forEach(function(_,j){$('t'+j).setAttribute('aria-selected',j===k);$('t'+j).tabIndex=j===k?0:-1});$('panel').setAttribute('aria-labelledby','t'+k);$('vt').textContent=V[k].n;$('vd').textContent=V[k].d;
  $('how').innerHTML=Q.map(function(q,j){return '<tr><th scope="row">'+q+'</th><td>'+V[k].h[j]+'</td></tr>'}).join('');
  [].forEach.call($('states').children,function(e,j){put(e.firstChild,k,ST[j][1])});state(st);mark()}
-$('big').onclick=function(e){var a=e.target.closest('[data-a]');if(!a)return;if(a.dataset.a==='play')state(0);else if(a.dataset.a==='max'){if(S.ad){S.max=!S.max;big()}else state(S.max?0:2)}else{S.menu=!S.menu;big()}};
+$('big').onclick=function(e){if(S.pre){var c=e.target.closest('.prev')===box&&box?src:e.target.closest('.cell');if(c)play(c);return}
+ var a=e.target.closest('[data-a]');if(!a)return;if(a.dataset.a==='max'){if(S.ad){S.max=!S.max;big()}else state(S.max?1:3)}else{S.menu=!S.menu;big()}};
 $('fs').onclick=function(){$('big').requestFullscreen()};
 function mark(){var r=document.querySelector('input[name=version]:checked');V.forEach(function(_,j){$('t'+j).querySelector('b').classList.toggle('chosen',!!r&&r.value==='V'+(j+1))});$('choose').textContent=r&&r.value==='V'+(v+1)?'已選這一版':'選這一版'}
 $('choose').onclick=function(){document.querySelector('input[value=V'+(v+1)+']').checked=true;mark()};

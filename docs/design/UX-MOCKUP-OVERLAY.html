@@ -338,18 +338,18 @@ function v5(S){
 
 /* 滑過預覽。x、y 是來源縮圖的左上角 */
 var KIND=['tall','tall','large','wide','wide'];
-/* 寬、高、影片寬、影片高。寬 838：對齊卡片（縮圖加文字，寬 758）的中心時，剛好不蓋住左側導覽，也不超出視窗 */
-var BOX={tall:[838,601,838,471],wide:[838,315,560,315],large:[838,471,838,471]};
+/* 寬、高、影片寬、影片高。預覽框的中心固定在視窗的中心 */
+var BOX={tall:[960,670,960,540],wide:[1180,486,864,486],large:[1120,630,1120,630]};
 function keys(){return '<div class="keys"><button type="button" class="tb play" data-a="play">播放</button>'+watch()+'</div>'}
-function pvBox(k,x,y){var b=BOX[k];return [x+379-b[0]/2,Math.max(88,Math.min(Math.round(y+95.5-b[1]/2),1042-b[1])),b[0],b[1]]}
+function pvBox(k){var b=BOX[k];return [960-b[0]/2,525-b[1]/2,b[0],b[1]]}
 function pv(k,x,y,f){
  var b=BOX[k],r=pvBox(k,x,y),s='<div class="card prev" data-a="play" style="'+pos(r[0],r[1],r[2],r[3])+'"><div class="vid" style="'+pos(0,0,b[2],b[3])+'">'+sc(SCN,'100%','100%')+(k==='large'?'<div class="shade inf" style="height:220px"></div>':'')+'<span class="len">播放中　<span class="now">'+fmt(LEN*f)+'</span> / '+DUR+'</span><i class="line" style="--p:'+f*100+'%"></i></div>';
- if(k==='tall')s+='<div class="abs inf" style="left:20px;width:798px;top:485px">'+ttl()+'</div><div class="abs inf" style="left:20px;width:798px;top:552px;display:flex;justify-content:space-between;align-items:center">'+chan()+keys()+'</div>';
- if(k==='wide')s+='<div class="abs inf" style="left:576px;width:246px;top:14px">'+ttl('font-size:19px;line-height:27px;-webkit-line-clamp:4')+'<div style="margin-top:8px;font-size:17px">'+CHN+'</div><div style="font-size:16px;color:#a8a8a8">'+META+'</div></div><div class="abs inf" style="left:576px;top:261px">'+keys()+'</div>';
- if(k==='large')s+='<div class="abs inf" style="left:20px;width:798px;bottom:26px">'+ttl()+'<div style="display:flex;gap:20px;align-items:center;margin-top:10px">'+chan().replace('<small>','<small style="color:#e0e0e0">')+keys()+'</div></div>';
+ if(k==='tall')s+='<div class="abs inf" style="left:20px;width:920px;top:554px">'+ttl()+'</div><div class="abs inf" style="left:20px;width:920px;top:621px;display:flex;justify-content:space-between;align-items:center">'+chan()+keys()+'</div>';
+ if(k==='wide')s+='<div class="abs inf" style="left:884px;width:276px;top:18px">'+ttl('font-size:19px;line-height:27px;-webkit-line-clamp:4')+'<div style="margin-top:8px;font-size:17px">'+CHN+'</div><div style="font-size:16px;color:#a8a8a8">'+META+'</div></div><div class="abs inf" style="left:884px;top:428px">'+keys()+'</div>';
+ if(k==='large')s+='<div class="abs inf" style="left:24px;width:1072px;bottom:28px">'+ttl()+'<div style="display:flex;gap:20px;align-items:center;margin-top:10px">'+chan().replace('<small>','<small style="color:#e0e0e0">')+keys()+'</div></div>';
  return s+'</div>'}
 /* live=大圖：只畫選片畫面，等滑鼠。小圖畫放大後的樣子 */
-function preview(k,live){return browse()+(live?'':pv(k,308,343,.2)+cur(530,430))}
+function preview(k,live){return browse()+(live?'':pv(k,308,343,.2)+cur(335,440))}
 
 var V=[
  {n:'版本 1　格線卡',s:'格線卡',f:v1,d:'取捨：最接近現在的卡片，也還是從點的卡片放大；代價是章節要多按 1 下才看得到全部。',h:[
@@ -358,35 +358,35 @@ var V=[
   '控制列顯示目前的章節名稱，按下開章節選單。滑鼠停在進度條上，顯示那一段的名稱。',
   '拿掉。位置給章節按鈕。',
   '最大化、關閉併入控制列右端，用細線和播放設定分開。標題 2 行、22 px，頻道 18 px 加頭像。',
-  '預覽框對齊卡片的中心，影片 838×471，下面是標題、頻道與「播放」「觀看頁」。按下後從預覽框放大成格線卡，影片接著播。取捨：和展開卡同一個樣子；代價是蓋住上下 2 列的大部分。']},
+  '預覽框在視窗的正中央，影片 960×540，下面是標題、頻道與「播放」「觀看頁」。按下後從預覽框放大成格線卡，影片接著播。取捨：和展開卡同一個樣子；代價是蓋住中間大部分的卡片。']},
  {n:'版本 2　靠右面板',s:'靠右面板',f:v2,d:'取捨：左邊可以一直瀏覽，說明與章節都看得到；代價是影片只有 806 寬，選片剩 1 欄。',h:[
   '佔滿右欄，從導覽列到視窗底。選片畫面改排成 1 欄，沒有卡片被蓋住。',
   '只留影片上的 1 條。',
   '章節是影片下面的縮圖格，每格有時間與名稱，目前的章節加外框。',
   '拿掉，位置留空。',
   '觀看頁、最大化、關閉在面板最上面，和頻道同 1 列，一直顯示。標題 2 行，加上說明文字。',
-  '和版本 1 相同：預覽框對齊卡片的中心，影片 838×471，下面是標題、頻道與「播放」「觀看頁」。按下後預覽框移到右欄，選片畫面改排成 1 欄。取捨：和面板一樣上圖下文；代價是按下後影片會換位置。']},
+  '和版本 1 相同：預覽框在視窗的正中央，影片 960×540，下面是標題、頻道與「播放」「觀看頁」。按下後預覽框移到右欄，選片畫面改排成 1 欄。取捨：和面板一樣上圖下文；代價是按下後影片會換位置。']},
  {n:'版本 3　填滿內容區',s:'填滿內容區',f:v3,d:'取捨：影片最大，控制列隱藏後只剩畫面；代價是播放時看不到選片畫面，要換影片得先關閉。',h:[
   '填滿左側導覽以外的範圍。只留導覽，沒有露出一半的卡片。',
   '只留影片上的 1 條。',
   '章節名稱排在進度條上方，各自對齊自己那一段，底下有深色漸層。目前的章節用粗體。',
   '拿掉，位置留空。',
   '觀看頁、最大化、關閉在右上角，和標題同 1 列，跟著控制列一起隱藏。標題 2 行、26 px。',
-  '預覽框對齊卡片的中心，影片 838×471。標題、頻道與按鍵疊在影片下緣。按下後放大到整個內容區。取捨：預覽最清楚；代價是蓋住上下 2 列的一部分。']},
+  '預覽框在視窗的正中央，影片 1120×630。標題、頻道與按鍵疊在影片下緣。按下後放大到整個內容區。取捨：預覽最清楚；代價是蓋住中間大部分的卡片。']},
  {n:'版本 4　底部播放列',s:'底部播放列',f:v4,d:'取捨：控制列不會蓋住影片與字幕，選片畫面露出最多；代價是影片最小，只有 758 寬。',h:[
   '影片對齊右欄的左右緣，放在右下。播放列貼齊視窗底，和視窗同寬。',
   '只留 1 條，在播放列的上緣，和視窗同寬，比較好點準。',
   '播放列顯示目前的章節名稱，按下開選單。滑鼠停在進度條上，顯示那一段的名稱。',
   '拿掉，位置給章節按鈕。',
   '全部按鈕在同 1 列：標題、播放、視窗按鈕。標題 2 行。滑鼠移開時按鈕隱藏，標題、時間與進度條留著。',
-  '預覽框對齊卡片的中心，寬 838，影片 560×315，標題、頻道與按鍵在右邊。按下後影片移到右下，播放列從視窗底出現。取捨：蓋住的卡片最少；代價是預覽畫面較小。']},
+  '預覽框在視窗的正中央，寬 1180，影片 864×486，標題、頻道與按鍵在右邊。按下後影片移到右下，播放列從視窗底出現。取捨：高度最小，上下的卡片露出最多；代價是左右最寬。']},
  {n:'版本 5　左右寬卡',s:'左右寬卡',f:v5,d:'取捨：影片 1148 寬，同時看得到完整標題與全部章節；代價是卡片最寬，蓋住前 3 列的選片畫面。',h:[
   '左右對齊 2 欄的外緣，上下對齊第 1 到第 3 列。整列蓋住，不會切到半張卡片。',
   '只留影片上的 1 條。',
   '右欄是章節清單，時間在前，目前的章節有底色。最大化時按「資訊與章節」打開同 1 欄。',
   '拿掉，位置留空。',
   '觀看頁、最大化、關閉在右欄最上面，一直顯示。標題最多 4 行，頻道 18 px 加頭像。',
-  '預覽框對齊卡片的中心，寬 838，影片 560×315，標題、頻道與按鍵在右邊。按下後放大成同樣左右排列的寬卡。取捨：蓋住的卡片最少；代價是預覽畫面較小。']}];
+  '預覽框在視窗的正中央，寬 1180，影片 864×486，標題、頻道與按鍵在右邊。按下後放大成同樣左右排列的寬卡。取捨：高度最小，上下的卡片露出最多；代價是左右最寬。']}];
 var ST=[['滑過預覽',{pre:1}],['播放中，滑鼠在影片上',{}],['滑鼠移開，控制列隱藏',{hide:1}],['最大化',{max:1}],['廣告，還不能略過',{ad:1}],['廣告，可以略過',{ad:1,go:1}]];
 var Q=['1. 位置沒有對齊','2. 進度條有 2 條','3. 章節看不清楚','4. 服務名稱占位置','5. 視窗按鈕分開、標題太短','滑過預覽'];
 var v=0,st=0,S={};
@@ -402,11 +402,12 @@ ST.forEach(function(d,k){var e=document.createElement('button');e.type='button';
 ro.observe($('big'));
 function big(){put($('big'),v,S,true)}
 function state(k){drop();st=k;S=Object.assign({},ST[k][1]);[].forEach.call($('states').children,function(e,j){e.setAttribute('aria-pressed',j===k)});big();
- $('hint').innerHTML=S.pre?'<b>把滑鼠移到卡片上試試看</b><span>停 0.5 秒後，卡片原地放大並播放。移開就收回。0.5 秒是示範值，影片進度加快顯示。</span>':'<span>這是按下卡片後的展開卡。</span><button type="button" id="back">回選片畫面試滑過預覽</button>'}
+ $('hint').innerHTML=S.pre?'<b>把滑鼠移到卡片上試試看</b><span>停 0.5 秒後，從那張卡片放大到畫面中央並播放。移開就收回。0.5 秒是示範值，影片進度加快顯示。</span>':'<span>這是按下卡片後的展開卡。</span><button type="button" id="back">回選片畫面試滑過預覽</button>'}
 $('hint').onclick=function(e){if(e.target.id==='back')state(0)};
 /* 滑過預覽的互動 */
-var src=null,box=null,wait=0,tick=0,frac=0,WAIT=500;
-function drop(){clearTimeout(wait);clearInterval(tick);if(src)src.classList.remove('arm');src=box=null}
+/* 預覽框可能離滑鼠很遠。離開來源卡片後留 GRACE 毫秒，讓滑鼠移到預覽框 */
+var src=null,box=null,wait=0,tick=0,frac=0,grace=0,last=null,WAIT=500,GRACE=400;
+function drop(){clearTimeout(wait);clearTimeout(grace);grace=0;clearInterval(tick);if(src)src.classList.remove('arm');src=box=null}
 function rect(c){return [+c.dataset.x,+c.dataset.y,340,191]}
 function kf(q){return {left:q[0]+'px',top:q[1]+'px',width:q[2]+'px',height:q[3]+'px'}}
 function arm(c){if(src===c)return;shut();src=c;c.classList.add('arm');wait=setTimeout(open,WAIT)}
@@ -422,9 +423,12 @@ function shut(){var c=src,e=box;drop();if(!e)return;
  e.querySelectorAll('.inf').forEach(function(x){x.style.opacity=0});
  w.animate([{width:w.offsetWidth+'px',height:w.offsetHeight+'px'},{width:'340px',height:'191px'}],o);
  e.animate([kf([a,e.offsetTop,e.offsetWidth,e.offsetHeight]),kf(q)],o).onfinish=function(){e.remove()}}
-function over(e){if(!S.pre)return;var n=e.target,p=n.closest('.prev'),c=n.closest('.cell');if(p&&p===box)return;if(c)arm(c);else shut()}
+function over(e){if(!S.pre)return;var p=e.target.closest('.prev');last=e.target.closest('.cell');
+ if(!box){if(last)arm(last);else shut();return}
+ if(p===box||last===src){clearTimeout(grace);grace=0}
+ else if(!grace)grace=setTimeout(function(){shut();if(last)arm(last)},GRACE)}
 $('big').addEventListener('mousemove',over);
-$('big').addEventListener('mouseleave',shut);
+$('big').addEventListener('mouseleave',function(){last=null;shut()});
 $('big').addEventListener('focusin',over);
 $('big').addEventListener('keydown',function(e){if(S.pre&&e.key==='Enter'&&e.target.closest('.cell')){e.preventDefault();play(e.target.closest('.cell'))}});
 function play(c){var e=box&&src===c?box:null,q=e?[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight]:rect(c);

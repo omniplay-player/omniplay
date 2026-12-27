@@ -4480,3 +4480,15 @@ x1 是 i7-1370P，14 核 20 執行緒，RAM 31.7 GB。
    - 測試報告的數字由工具用 `git` 與 `gh` 產生。`claude` 只寫「說明」1 節。
 4. 2 個任務都是高風險（決定 259 第 6 項）。審查重點由 lead 寫，「結構」一節由 architect 寫。TD-SWE-CLAUDE-P 改沙箱與權限，用 review tab。TD-DRAFT-CLAUDE-P 用 `review_run.py` 加 brief。
 5. 模型與觀察期照設計第 6 節：都從 `haiku` 開始。要換模型時，由使用者決定。
+
+### 決定 265 補充 1（2026-12-27，swe_run.py 的沙箱要在 pasta 裡執行）
+
+architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `127.0.0.1` 與 abstract socket，例如登入測試瀏覽器的除錯埠、mockup-confirm、X11。技術段落是 `wt/lead-build/arch-swe-claude-p-tech.md` 第 2 節。
+
+1. 同意第 2 節。`bwrap` 在 `pasta --config-net --no-map-gw` 裡執行，埠的轉送全部關閉。找不到 `pasta` 或 `bwrap` 時結果是 `ERROR`，不退回沒有沙箱的執行。
+2. 接受 1 項剩下的風險：沙箱仍然連得到網際網路與區域網路的其他機器。理由：
+   - 沙箱裡沒有 key、登入資料與主 tree 的本機檔。
+   - 提示只放公開的 repo 與自己帳號的留言。
+   - 之後要擋區域網路時，另開任務。
+3. 驗收加 1 項：作者在 `pasta` 加 `bwrap` 的沙箱裡跑 1 次 `tools/` 的全部測試檔，輸出貼在 PR。沙箱外也失敗的項目要寫出來。
+4. 驗收的探測要包含：沙箱結束後，`pasta` 的程序也結束。

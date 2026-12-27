@@ -515,10 +515,12 @@ print(json.dumps({
         got = json.loads(r.stdout)
         for k, v in got.items():
             print(f"  sandbox: {k}: {'yes' if v else 'no'}", file=sys.stderr)
-        self.assertEqual({k for k, v in got.items() if v}, yes)
         # The same 2 connections work outside, so the probe can tell.
         r = subprocess.run(args, capture_output=True, encoding="utf-8", timeout=60)
         out = json.loads(r.stdout)
+        if not out["new user namespace (SCRUB needs it)"]:  # not allowed on this machine at all (Ubuntu sysctl)
+            yes.remove("new user namespace (SCRUB needs it)")
+        self.assertEqual({k for k, v in got.items() if v}, yes)
         self.assertEqual((out["host 127.0.0.1"], out["host abstract socket"], out["real HOME"], out["main tree"]), (True,) * 4)
 
     def test_only_claude_has_the_key(self):

@@ -2,6 +2,114 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.25.0
+
+YouTube 改在選片視窗的展開卡播放，取代 v0.24.0 的播放視窗。YouTube 多了頻道頁、左圖右文的首頁與續播。Apple TV 可以登入、看目錄與搜尋，但是電影播約 8 秒後影片會停住。
+
+### YouTube
+
+- 播放位置。以前：影片開在另一個視窗。現在：按卡片後，影片在同一個視窗的展開卡播放（Y-OVERLAY-PLAY #1008）。
+  - 展開卡從按下的卡片放大。播放中可以捲動、換頁與選片。
+  - 「展開」按鈕換成觀看頁，影片繼續播放。「最大化」讓影片填滿標題列以下的範圍。`F` 切換全螢幕。
+  - `Esc` 每按 1 次只做 1 件事：關閉選單、離開全螢幕、離開最大化、關閉展開卡。`Q`、`Backspace` 與 × 結束播放。
+  - 展開卡不記視窗大小。
+- 展開卡的選單開著時，點展開卡外面只關閉選單（TD-OVERLAY-MENU-CLOSE #1015）。
+- 新增頻道頁。按卡片、展開卡或觀看頁的頻道名稱進入。頁面有「影片」與「播放清單」2 個分頁（Y-CHANNEL #1011）。訂閱只顯示狀態，不送訂閱請求。
+- 頻道頁切換分頁時，不再重複載入影片。播放清單的第 1 頁都濾掉時，自動載入下一頁（DEF-YT-CHANNEL-TABS #1021）。
+- 首頁。以前：卡片格，上方有標籤列。現在：2 欄，左邊縮圖、右邊文字，標籤移到左邊導覽下面（Y-HOME-STYLE #1023）。捲動停在列與列之間。回應有頭像時顯示頻道頭像。
+- 續播。已登入時從服務記的位置接著播。卡片顯示已看的進度條，展開卡顯示已看時間（Y-RESUME-POS #1010）。這次執行中播過的影片也從停止位置接著播。未登入時不寫本機紀錄。
+- 頻道會員專屬影片。以前：清單照常顯示，點了才知道不能播。現在：預設隱藏（Y-MEMBERS-ONLY #1070）。
+- 設定畫面可以選「變暗顯示」。影片標「會員專屬」，點了只顯示提示（UX-MEMBERS-DIM #1081）。
+- 播放清單的「下一部」與自動接續會跳過會員專屬影片（Y-PLAYLIST-MEMBERS #1094）。
+- 頻道首頁會員區塊的影片也算會員專屬（Y-MEMBERS-SHELF #1083）。
+
+### Netflix
+
+- 以前：服務要求重新登入時（205000），畫面顯示「無法取得影片資訊」。現在：當成登入失效，先在背景更新 1 次（DEF-NF-205000 #1054）。
+- 播放中途登入失效時，先在背景更新 1 次。更新失敗時開重新登入畫面（DEF-NF-MIDPLAY-RELOGIN #1056）。
+- 服務換發登入資料時，程式存下新的值，減少 205000（DEF-NF-COOKIE-ROTATE #1066）。
+- 登出後，寫回與背景更新不再重新建立登入資料檔（DEF-NF-COOKIE-LOCK-FOLLOWUP #1089、DEF-NF-REFRESH-AFTER-LOGOUT #1097）。
+- 1 次網路錯誤不再讓之後每次播放都失敗（DEF-NF-STICKY-NETWORK #1076）。
+
+### Disney+
+
+- Windows 版不再送 Linux 的 User-Agent（DEF-UA-PER-OS #1052，Apple TV 相同）。
+
+### Apple TV
+
+Apple TV 是新服務。**本版的 Apple TV 播放還不完整**：電影播約 8 秒後，影片停在同 1 個畫面（見已知問題）。
+
+- `omniplay login appletv` 用專用瀏覽器登入（APPLETV-LOGIN #1035）。
+- 選片畫面的首頁有 Apple TV 分區。沒有登入時，設定地區後也可以看目錄（APPLETV-CATALOG #1043）。
+- [待驗收] 詳細頁有電影的播放鍵，以及影集的季與集清單（APPLETV-DETAIL #1044）。
+- 影集詳細頁列出全部的集。以前只列第 1 頁（DEF-ATV-EPISODES-PAGE #1120）。
+- 搜尋畫面有 Apple TV 的結果（APPLETV-SEARCH #1045）。
+- 合併模式的搜尋篩選多了「Apple TV」。3 個服務的結果輪流排列（UX-MERGED-FILTER-ATV #1122）。
+- 登出後，背景更新不再寫回登入資料檔。重新登入後可以再背景更新 1 次（DEF-ATV-REFRESH-FIXES #1109）。
+- [待驗收] 播放路徑已合併，但是影片的加密分段還不能播放（APPLETV-PLAY #1036）。
+- [待驗收] 授權請求失敗或逾時時，程式也送出釋放授權的請求（DEF-ATV-START-RELEASE #1062）。
+
+### 選片畫面與共通
+
+- 快轉與倒轉時，畫面兩側顯示跳了幾秒。連按時累加（UX-SEEK-FEEDBACK #1009）。
+- 右鍵選單開著時，在外面按左鍵或右鍵只關閉選單。以前按右鍵會開新的選單（TD-MENU-OUTSIDE-CLICK #1018）。
+- 視窗大小改變時，關閉右鍵選單（TD-MENU-CLOSE-ON-RESIZE #1027）。
+- 視窗很矮時，設定畫面的關閉鍵與說明文字不再超出視窗（UX-SETTINGS-SHORT #1095）。
+- 合併模式的首頁把「登入已失效」列放在上方，不用捲動就看得到（UX-EXPIRED-ROW-TOP #1067）。
+- 登出後，失效列寫「<服務> 已登出。」，不再寫「背景更新失敗」。沒有登入檔時寫「<服務> 未登入。」（UX-RELOGIN-SKIP-TEXT #1117、UX-RELOGIN-SKIP-FOLLOWUP #1127）。
+
+### 內部與工具
+
+#### 播放核心與診斷
+
+- CDM 支援多個 license session（TD-CDM-MULTISESSION #1031）。
+- mp4 的 1 個 `traf` 有多個 `trun` 時，讀全部的樣本（DEF-MP4-MULTI-TRUN #1128）。
+- Apple TV 的 key id 不在 license 時，改用播放清單的 key id（DEF-ATV-PLAYLIST-KID #1114）。
+- Apple TV 加上 key id 的雜湊 log（DEF-ATV-KEY-DIAG #1096）。
+- Apple TV 加上軌別與 `stsd` 的 log（DEF-ATV-KEY-DIAG2 #1106）。
+- Apple TV 修正電影頁的請求 header（DEF-ATV-PAGE-PLAYABLES #1124）。
+- YouTube 觀看頁的版面 log 加上焦點項目與矩形（TD-WATCH-LAYOUT-LOG #1003）。
+
+#### 測試與清理
+
+- 補 YouTube 會員專屬的測試（TD-YT-MEMBERS-TESTS #1078）。
+- 修正 1 個不穩定的時間測試（TD-FLAKY-EVENTS-PARAMS #1038）。
+- 刪除沒有使用的標籤列常數（TD-THEME-CHIP-CLEANUP #1039）。
+
+#### 流程工具
+
+- review 改用非互動的 `claude -p`（TD-REVIEW-CLAUDE-P #1034）。
+- review 的 hook 只放行這次 PR 的判定（TD-REVIEW-GUARD-PR #1050）。
+- API 剩餘金額不足時，`review_run.py` 不起程序（TD-REVIEW-RUN-BUDGET-FLOOR #1063）。
+- `review_run.py` 修正金額格式並補測試（TD-REVIEW-RUN-BUDGET-NOTES #1071）。
+- [待驗收] qa 的合併後實測改用 `claude -p`（TD-QA-CLAUDE-P #1048）。
+- `qa_run.py` 比對執行檔的 commit，守門更嚴格（TD-QA-RUN-FIXES #1103）。
+- `qa_run.py` 補說明與測試（TD-QA-RUN-NOTES #1118）。
+- qa-p 可以用假的登入失效狀態看失效列（TD-QAP-FAKE-ENV #1130）。
+- `patrol.py` 監看 qa-p 的名額（TD-PATROL-QAP #1091）。
+- 2 個工具的共用部分移到 `claude_run.py`（TD-CLAUDE-RUN-SHARED #1092）。
+- 新增 `cred_browser.py`，由 qa 開關登入的測試瀏覽器（TD-CRED-BROWSER #1049）。
+- 租約工具支援 Apple TV（TD-LEASE-APPLETV #1006）。
+- 套件換來源的 PR 算高風險（TD-PRQUEUE-DEP-SOURCE #1057）。
+- watchdog 的逾時改成 240 秒（TD-WATCHDOG-TIMEOUT #1026）。
+
+#### 文件與研究
+
+- Apple TV 可行性研究（R-APPLETV #1024）。
+- YouTube 首頁示意稿（Y-HOME-STYLE-MOCK #1012）。
+- 限縮「需 lead」的範圍，新增 architect 角色（DOC-NEED-LEAD-SCOPE #1047）。
+- `hooks.md` 寫出 coordinator 的例外（TD-HOOKS-DOC-COORD #1073）。
+- 建置輸出改放 `/var/tmp`（DOC-BUILD-OUT-VARTMP #1084）。
+
+### 已知問題
+
+- Apple TV 的電影從頭播約 8 秒後，影片停在同 1 個畫面，聲音照常播。停止播放後 license 會釋放。修正中（DEF-MP4-MULTI-TRACK #1136）。
+- Apple TV 第 1 版只支援電影的播放網址，不顯示字幕，也不回報觀看進度。
+- Apple TV 的「繼續觀看」還沒有（APPLETV-CONTINUE）。
+- YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
 ## v0.24.0
 
 YouTube 改在另一個視窗播放。選片視窗留在原地，內容與捲動位置不變。觀看頁的版面改成和網頁版相同。片中廣告播完後，正片接著播。

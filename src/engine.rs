@@ -772,6 +772,10 @@ impl HlsSegs {
     fn region(&self, i: usize) -> usize {
         self.segs.iter().take(i + 1).filter(|s| s.discontinuity).count()
     }
+    /// The playlist has an `EXT-X-DISCONTINUITY`: every region follows the `EXTINF` times.
+    fn has_discontinuity(&self) -> bool {
+        self.segs.iter().any(|s| s.discontinuity)
+    }
 }
 
 /// Largest init segment read (bytes).
@@ -2964,24 +2968,25 @@ fn download_job(
 
 /// Time shift in µs of HLS segment `i` (`Frag::shift`, DEF-DSN-MULTIMAP). One per
 /// discontinuity region and generation, from the first segment of the region that arrives
-/// (`shifts`): 0 for the region of the first segment; else the `EXTINF` start minus the
-/// sample time of its tfdt (`shift_us`). Logs the segments after a discontinuity and the
-/// first one of a region.
+/// (`shifts`): the `EXTINF` start minus the sample time of its tfdt (`shift_us`). This
+/// includes the region of the first segment, whose tfdt may not start at 0
+/// (DEF-ATV-LEAD-SHIFT). 0 for a playlist without a discontinuity. Logs the segments after a
+/// discontinuity and the first one of a region.
 fn region_shift(h: &HlsSegs, i: usize, tfdt: Option<u64>, shifts: &mut HashMap<usize, i64>, idx: usize) -> i64 {
-    let (r, r0) = (h.region(i), h.region(0));
+    let (r, multi) = (h.region(i), h.has_discontinuity());
     let Some(seg) = h.segs.get(i) else { return 0 };
     let map = &h.maps[h.map_of(i)];
     let known = shifts.get(&r).copied();
     let shift = known.unwrap_or_else(|| {
         // No tfdt or no timescale (moov not read): the sample times as they are.
         let s = match tfdt {
-            Some(t) if r != r0 && map.timescale > 0 => shift_us(seg.start, t, map.timescale, map.origin),
+            Some(t) if multi && map.timescale > 0 => shift_us(seg.start, t, map.timescale, map.origin),
             _ => 0,
         };
         shifts.insert(r, s);
         s
     });
-    if seg.discontinuity || (known.is_none() && r != r0) {
+    if seg.discontinuity || (known.is_none() && multi) {
         let t = tfdt.map_or("?".into(), |t| format!("{:.3}s", t as f64 / map.timescale.max(1) as f64));
         let at = if seg.discontinuity { "after EXT-X-DISCONTINUITY".to_string() } else { format!("first of region {r}") };
         eprintln!("[engine] hls {} segment {} {at}: EXTINF start {:.3}s, tfdt {t}, shift {:.3}s", STREAM[idx], i + 1, seg.start, shift as f64 / 1e6);
@@ -5836,6 +5841,11 @@ mod tests {
     /// Playlist: segment 1 with init A, then a discontinuity and segments 2-3 with init B
     /// (4 s each). Segment 2 starts its media time at 0 (another encoding); timescale 1000.
     fn multimap_server(extra: &str) -> (String, Vec<u8>, Vec<u8>) {
+        multimap_server_from(0, extra)
+    }
+
+    /// `multimap_server` with segment 1 at media time `tfdt1`.
+    fn multimap_server_from(tfdt1: u32, extra: &str) -> (String, Vec<u8>, Vec<u8>) {
         let (a, b) = (tagged_moov(1), tagged_moov(2));
         let pl = format!(
             "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4.0,\ns1.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"b.mp4\"\n#EXTINF:4.0,\ns2.m4s\n#EXTINF:4.0,\ns3.m4s\n{extra}#EXT-X-ENDLIST\n"
@@ -5844,7 +5854,7 @@ mod tests {
             ("v.m3u8", pl.into_bytes()),
             ("a.mp4", [bx(b"ftyp", b"iso6"), a.clone()].concat()),
             ("b.mp4", [bx(b"ftyp", b"iso6"), b.clone()].concat()),
-            ("s1.m4s", moof_tfdt(0)),
+            ("s1.m4s", moof_tfdt(tfdt1)),
             ("s2.m4s", moof_tfdt(0)),
             ("s3.m4s", moof_tfdt(4000)),
         ];
@@ -5999,6 +6009,14 @@ mod tests {
         assert_eq!(job_messages(&url, UNSET), ["Init(1)@1", "Frag(1, shift 0)", "Init(2)@2", "Frag(2, shift 4000000)", "Frag(3, shift 4000000)"]);
     }
 
+    /// DEF-ATV-LEAD-SHIFT: part A starts its media time at 10 s: its samples move to 0 s, and
+    /// part B goes on at 4 s as before.
+    #[test]
+    fn fetcher_shifts_the_first_part() {
+        let (url, _, _) = multimap_server_from(10_000, "");
+        assert_eq!(job_messages(&url, UNSET), ["Init(1)@1", "Frag(1, shift -10000000)", "Init(2)@2", "Frag(2, shift 4000000)", "Frag(3, shift 4000000)"]);
+    }
+
     /// Case 7: a seek into part B starts with B's Init (and its shift).
     #[test]
     fn fetcher_seek_into_second_part() {
@@ -6043,6 +6061,28 @@ mod tests {
         assert_eq!(region_shift(&h, 1, None, &mut sh, VIDEO), 0);
         let h0 = HlsSegs { segs: h.segs.clone(), maps: vec![m(0, 0), m(0, 0)], pssh: Default::default(), key_kids: Vec::new() };
         assert_eq!(region_shift(&h0, 1, Some(0), &mut HashMap::new(), VIDEO), 0);
+    }
+
+    /// DEF-ATV-LEAD-SHIFT: region 0 at media time 10 s moves to 0 s when the playlist has a
+    /// discontinuity, also for its next segment. Without a discontinuity: no shift.
+    #[test]
+    fn region_shift_first_region() {
+        let segs = |disc: &str| {
+            let pl = format!("#EXTM3U\n#EXT-X-MAP:URI=\"a\"\n#EXTINF:4.0,\n1\n#EXTINF:4.0,\n2\n{disc}#EXTINF:4.0,\n3\n");
+            let maps = vec![HlsMap { moov: Vec::new(), timescale: 1000, origin: 0, track_id: None, tenc: None }];
+            HlsSegs { segs: hls::parse_media(&pl, "http://h/v.m3u8").unwrap().segments, maps, pssh: Default::default(), key_kids: Vec::new() }
+        };
+        let h = segs("#EXT-X-DISCONTINUITY\n");
+        let mut sh = HashMap::new();
+        assert_eq!(region_shift(&h, 0, Some(10_000), &mut sh, VIDEO), -10_000_000);
+        assert_eq!(region_shift(&h, 1, Some(14_000), &mut sh, VIDEO), -10_000_000);
+        assert_eq!(region_shift(&h, 2, Some(10_000), &mut sh, VIDEO), -2_000_000);
+        // A seek to segment 2 gives the same shift.
+        assert_eq!(region_shift(&h, 1, Some(14_000), &mut HashMap::new(), VIDEO), -10_000_000);
+        let h = segs("");
+        let mut sh = HashMap::new();
+        assert_eq!(region_shift(&h, 0, Some(10_000), &mut sh, VIDEO), 0);
+        assert_eq!(region_shift(&h, 1, Some(14_000), &mut sh, VIDEO), 0);
     }
 
     /// Case 8: another moov of the same track drains the decoder first, then configures; the

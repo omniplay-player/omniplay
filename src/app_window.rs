@@ -143,6 +143,12 @@ pub struct BarFrame {
     pub held: Option<Pos2>,
     /// The mouse left the window.
     pub gone: bool,
+    /// The free part took a click.
+    pub clicked: bool,
+    /// A click anywhere in the window, on an item of the bar or a page too.
+    pub any_click: bool,
+    /// The free part took a click that egui counts as the second one. egui counts for the whole
+    /// window: the first one may have been on something else.
     pub double_clicked: bool,
 }
 
@@ -165,6 +171,8 @@ pub struct Chrome {
     edge_press: bool,
     /// The press on the top bar that did not move far enough yet.
     bar_press: Option<Pos2>,
+    /// The free part of the top bar took the last click.
+    bar_clicked: bool,
 }
 
 impl Chrome {
@@ -220,14 +228,21 @@ impl Chrome {
     pub fn bar_input(&mut self, f: BarFrame) -> Option<BarAct> {
         if !self.client() || f.gone {
             self.bar_press = None;
+            self.bar_clicked = false;
             return None;
+        }
+        // Both clicks on the free part (DEF-CSD-BAR-DOUBLE): the first one on the profile button
+        // opens a page without a bar, and the second one is then on the free part.
+        let pair = f.double_clicked && self.bar_clicked;
+        if f.any_click {
+            self.bar_clicked = f.clicked;
         }
         if f.pressed.is_some() {
             self.bar_press = f.pressed;
         }
         let Some(at) = f.held else {
             self.bar_press = None;
-            return f.double_clicked.then_some(BarAct::ToggleMaximize);
+            return pair.then_some(BarAct::ToggleMaximize);
         };
         if self.bar_press.is_some_and(|o| o.distance(at) > DRAG_START) {
             self.bar_press = None;
@@ -425,7 +440,32 @@ mod tests {
             assert_eq!(c.bar_input(BarFrame { held: Some(o + Vec2::splat(20.0)), ..Default::default() }), None);
             assert_eq!(c.bar_input(BarFrame { double_clicked: true, ..Default::default() }), None);
         }
-        assert_eq!(chrome(false).bar_input(BarFrame { double_clicked: true, ..Default::default() }), Some(BarAct::ToggleMaximize));
+        let mut c = chrome(false);
+        assert_eq!(c.bar_input(BarFrame { clicked: true, any_click: true, ..Default::default() }), None);
+        assert_eq!(c.bar_input(BarFrame { double_clicked: true, ..Default::default() }), Some(BarAct::ToggleMaximize));
+    }
+
+    /// DEF-CSD-BAR-DOUBLE: a double click is 2 clicks on the free part of the bar.
+    #[test]
+    fn double_click_needs_both_on_the_bar() {
+        let elsewhere = BarFrame { any_click: true, ..Default::default() };
+        let first = BarFrame { clicked: true, ..elsewhere };
+        let second = BarFrame { double_clicked: true, ..first };
+        let gone = BarFrame { gone: true, ..Default::default() };
+        // The last answer; the frames before it give none.
+        let last = |frames: &[BarFrame]| {
+            let mut c = chrome(false);
+            let (end, before) = frames.split_last().unwrap();
+            for f in before {
+                assert_eq!(c.bar_input(*f), None);
+            }
+            c.bar_input(*end)
+        };
+        assert_eq!(last(&[elsewhere, second]), None, "the first click on an item");
+        assert_eq!(last(&[first, second]), Some(BarAct::ToggleMaximize));
+        assert_eq!(last(&[first, BarFrame::default(), second]), Some(BarAct::ToggleMaximize), "frames without a click between");
+        assert_eq!(last(&[first, elsewhere, second]), None, "a click on an item between");
+        assert_eq!(last(&[first, gone, second]), None, "the mouse left the window");
     }
 
     /// The buttons are in the bar, in order, off the edges that resize the window.

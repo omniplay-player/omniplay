@@ -10611,11 +10611,13 @@ impl App {
             return;
         }
         let resp = ui.interact(r, egui::Id::unique("window-bar"), egui::Sense::click());
-        let (on, double_clicked) = (resp.is_pointer_button_down_on(), resp.double_clicked());
+        let (on, clicked, double_clicked) = (resp.is_pointer_button_down_on(), resp.clicked(), resp.double_clicked());
         let f = self.ctx.input(|i| BarFrame {
             pressed: (on && i.pointer.primary_pressed()).then(|| i.pointer.press_origin()).flatten(),
             held: i.pointer.primary_down().then(|| i.pointer.latest_pos()).flatten(),
             gone: i.events.iter().any(|e| matches!(e, Event::PointerGone)),
+            clicked,
+            any_click: i.pointer.any_click(),
             double_clicked,
         });
         match self.chrome.bar_input(f) {
@@ -12632,6 +12634,55 @@ mod tests {
             let ctx = app.ctx.clone();
             let out = ctx.run_ui(egui::RawInput::default(), |_| app.nav(Nav::Window(b), "enter", Instant::now()));
             assert!(commands(out).is_empty(), "{b:?} pressed while not shown");
+        }
+    }
+
+    /// DEF-CSD-BAR-DOUBLE (REQ-UX-101 (5)): 2 clicks on the profile button, 0.12 s apart, open the
+    /// profile menu and do not maximize the window: the second one is on the free part of a page
+    /// without a bar. 2 clicks on the free part of the bar do.
+    #[test]
+    fn double_click_on_the_profile_button_does_not_maximize() {
+        const STEP: f64 = 0.02;
+        fn frame(app: &mut App, clock: &mut f64, events: Vec<Event>) -> Vec<String> {
+            *clock += STEP;
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(*clock), events, ..Default::default() };
+            let ctx = app.ctx.clone();
+            let mut out = ctx.run_ui(raw, |ui| app.page_ui(ui, Instant::now()));
+            out.textures_delta.clear();
+            let all = out.viewport_output.into_values().flat_map(|v| v.commands).map(|c| format!("{c:?}"));
+            all.filter(|c| c.starts_with("Maximized")).collect()
+        }
+        let nf = ServiceId::Netflix;
+        for on_profile in [true, false] {
+            let (mut app, _tx) = start_app();
+            let dir = std::env::temp_dir().join(format!("omniplay-bar-double-{on_profile}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.profiles = Profiles::new(&[nf], dir.join("services.json"));
+            sync_until(&mut app, "first menu", |a| a.profiles.menu.is_some());
+            app.profiles.key(profile::MenuKey::Enter);
+            sync_until(&mut app, "chosen", |a| a.profiles.current(nf).is_some() && a.profiles.menu.is_none());
+            settle_all(&mut app.model, &netflix(Arc::new(fake())), Instant::now());
+            app.chrome.set_decorated(false);
+            app.model.set_win_buttons(true);
+
+            let mut clock = 0.0;
+            for _ in 0..3 {
+                frame(&mut app, &mut clock, vec![]);
+            }
+            let button = app.ctx.read_response(egui::Id::unique(("bar-item", Nav::Profile.name()))).expect("the profile button").rect;
+            let at = if on_profile { button.center() } else { Pos2::new(700.0, 40.0) };
+            let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let mut got = frame(&mut app, &mut clock, vec![Event::PointerMoved(at)]);
+            // 6 frames from press to press: 0.12 s.
+            for events in [vec![press(true)], vec![press(false)], vec![], vec![], vec![], vec![], vec![press(true)], vec![press(false)], vec![]] {
+                got.extend(frame(&mut app, &mut clock, events));
+            }
+            assert_eq!(app.profiles.menu.is_some(), on_profile, "the profile menu");
+            let want: &[&str] = if on_profile { &[] } else { &["Maximized(true)"] };
+            assert_eq!(got, want, "on the profile button: {on_profile}");
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

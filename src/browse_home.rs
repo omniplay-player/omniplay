@@ -518,7 +518,7 @@ impl Model {
             bar.extend(WinButton::ALL.map(Nav::Window));
         }
         // The service switch of the page, between the top bar and the billboard.
-        let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.list_filter)));
+        let switch = self.switch_selected().map(Focus::Switch).or_else(|| self.filter_shown().then_some(Focus::Filter(self.my_filter())));
         let next = match (self.home.head.focus, dir) {
             (None, Dir::Up) if self.home.focus == self.first_row() => first(bb).or(switch).or(Some(Focus::Nav(bar[0]))),
             (None, _) => return false,
@@ -533,7 +533,7 @@ impl Model {
             (Some(Focus::Switch(s)), Dir::Left | Dir::Right) => self.switch_neighbour(s, dir).map(Focus::Switch).or(switch),
             (Some(Focus::Switch(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Switch(_)), Dir::Down) => first(bb),
-            (Some(Focus::Filter(f)), Dir::Left | Dir::Right) => Some(Focus::Filter(f.neighbour(dir == Dir::Right))),
+            (Some(Focus::Filter(f)), Dir::Left | Dir::Right) => Some(Focus::Filter(f.neighbour(&crate::merge::ListFilter::MY, dir == Dir::Right))),
             (Some(Focus::Filter(_)), Dir::Up) => Some(Focus::Nav(bar[0])),
             (Some(Focus::Filter(_)), Dir::Down) => first(bb),
             (Some(Focus::Billboard(_)), Dir::Left) => first(bb),
@@ -2147,6 +2147,8 @@ impl Slot {
 }
 
 struct Mix {
+    /// The filter the merged rows were made with.
+    filter: crate::merge::ListFilter,
     /// What each row of `HomeState::rows` is.
     slots: Vec<Slot>,
     /// The rows of the services that went into merged rows, with their place.
@@ -2255,9 +2257,15 @@ impl Model {
     fn mix_table(&self) -> (&'static [(&'static str, &'static str, &'static str)], crate::merge::ListFilter) {
         match self.nav.tab {
             None => (MERGED, crate::merge::ListFilter::All),
-            Some(NavPage::My) => (MERGED_MY, self.list_filter),
+            Some(NavPage::My) => (MERGED_MY, self.my_filter()),
             Some(_) => (&[], crate::merge::ListFilter::All),
         }
+    }
+
+    /// The filter of the 我的清單 page: it has no Apple TV item (REQ-MSV-073), so that filter of the
+    /// search page shows all cards here.
+    pub fn my_filter(&self) -> crate::merge::ListFilter {
+        self.list_filter.within(&crate::merge::ListFilter::MY)
     }
 
     /// The filter of the merged list is drawn on the page shown: the merged 我的清單 page.
@@ -2300,6 +2308,11 @@ impl Model {
     pub(crate) fn sync_mix(&mut self) {
         self.search_sync();
         let want = self.merged_home() && !self.home.rows.is_empty();
+        // The filter changed on the search page: the list is made again, in the order of the services.
+        if self.home.mix.cur.as_ref().is_some_and(|m| m.filter != self.mix_table().1) {
+            self.unmix();
+            self.home.mix.memo.clear();
+        }
         match (want, self.home.mix.cur.is_some()) {
             (true, false) => self.mix(),
             (false, true) => self.unmix(),
@@ -2416,7 +2429,7 @@ impl Model {
         let to = |o: usize| slots.iter().position(|s| s.has(o)).unwrap_or(o).min(last);
         let (focus, top, anchor) = (to(focus), to(top), anchor.map(|(r, off)| (to(r), off)));
         self.home.rows = rows;
-        self.home.mix.cur = Some(Mix { slots, parked });
+        self.home.mix.cur = Some(Mix { filter, slots, parked });
         self.home.focus = focus;
         self.home.top = top;
         self.restore(anchor);

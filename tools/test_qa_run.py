@@ -76,6 +76,8 @@ from pathlib import Path
 d = Path(os.environ["FAKE_DIR"])
 prs = json.loads((d / "prs").read_text())  # {number: [state, merge commit]}
 if sys.argv[1:3] == ["pr", "view"]:
+    if (d / "no-pr-view").exists():
+        sys.exit("fake pr view failure")
     state, commit = prs[sys.argv[3]]
     print(json.dumps({"state": state, "mergeCommit": commit and {"oid": commit}}))
     sys.exit()
@@ -284,6 +286,16 @@ class QaRun(unittest.TestCase):
             with self.subTest(prs):
                 self.put(prs=json.dumps(prs))
                 self.no_claude("找不到 issue #77 合併的 PR")
+
+    def test_failed_pr_view_is_error(self):
+        """Not NO_VERDICT: it is not known if the player is too old."""
+        self.put(**{"no-pr-view": ""})
+        res, text = self.result()
+        self.assertEqual(res, "ERROR")
+        self.assertIn("RuntimeError，見 run.log", text)
+        self.assertIn("gh pr view exit 1: fake pr view failure", (self.run_dir / "run.log").read_text(encoding="utf-8"))
+        self.assertFalse((self.fake / "order").exists(), "claude or the display was started")
+        self.assertFalse((self.d / "usage").exists(), "a usage row without a run")
 
     # ---- command and environment ----
 

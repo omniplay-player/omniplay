@@ -76,9 +76,38 @@ const FROM_BROWSER_STEPS: &[&str] = &["1. 先在 Chrome 登入 Disney+ 的網頁
 /// login appletv`.
 const OWN_BROWSER_STEPS: &[&str] = &["1. 在終端機執行上面的指令。", "2. 在開出的瀏覽器視窗登入。登入完成後，瀏覽器自己關閉。"];
 
-/// The text of the expired-login bar after a failed background update (REQ-MSV-085).
+#[cfg(test)]
+thread_local! {
+    /// Tests: the login directories `expired_lines` looks at on this thread (None: it looks at no
+    /// directory, never at those of the user).
+    static TEST_DIRS: std::cell::RefCell<Option<crate::browse_accounts::Dirs>> = const { std::cell::RefCell::new(None) };
+}
+
+fn login_dirs() -> Option<crate::browse_accounts::Dirs> {
+    #[cfg(test)]
+    return TEST_DIRS.with(|d| d.borrow().clone());
+    #[cfg(not(test))]
+    Some(crate::browse_accounts::Dirs::current())
+}
+
+/// The text of the expired-login bar (REQ-MSV-085). Line 1 is for the state of the login data.
 pub fn expired_lines(service: ServiceId) -> [String; 2] {
-    [format!("{} 登入已失效。背景更新失敗。", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
+    let state = login_dirs().map_or(REFRESH_FAILED, |d| bar_state(service, &d.login_file(service)));
+    [format!("{} {state}", service.label()), "要再登入一次，才能看訂閱與推薦。".to_string()]
+}
+
+const REFRESH_FAILED: &str = "登入已失效。背景更新失敗。";
+
+/// Line 1 without the service name. Netflix and Apple TV: a login data `file` that is gone is no
+/// failed update. Its lock file (`msl::lock_login_file`) is made only when there is or was a
+/// login. Neither file: never logged in, or both were removed. No file is opened.
+fn bar_state(service: ServiceId, file: &Path) -> &'static str {
+    if !matches!(service, ServiceId::Netflix | ServiceId::AppleTv) || file.exists() {
+        return REFRESH_FAILED;
+    }
+    let mut lock = file.as_os_str().to_owned();
+    lock.push(crate::msl::LOCK_SUFFIX);
+    if Path::new(&lock).exists() { "已登出。" } else { "未登入。" }
 }
 
 /// The services with a background update of an expired login (REQ-MSV-084): their bar has the
@@ -271,6 +300,54 @@ mod tests {
         // REQ-ATV-004 (b).
         assert!(has_background_refresh(ServiceId::AppleTv));
         assert_eq!(expired_lines(ServiceId::AppleTv)[0], "Apple TV 登入已失效。背景更新失敗。");
+    }
+
+    /// REQ-MSV-085: line 1 of the bar of `service` with no file (never logged in), with login
+    /// data, after a logout of the user, and after a new login. Line 2 is the same each time. After
+    /// the logout every service has the lock file here, so only the condition on the service keeps
+    /// the text of Disney+.
+    fn bar_states(service: ServiceId) -> [String; 4] {
+        let base = std::env::temp_dir().join(format!("omniplay-relogin-skip-{}-{}", service.name(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = crate::browse_accounts::Dirs::under(&base);
+        let file = dirs.login_file(service);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        TEST_DIRS.with(|d| *d.borrow_mut() = Some(dirs.clone()));
+        let line = || {
+            let [l1, l2] = expired_lines(service);
+            assert_eq!(l2, "要再登入一次，才能看訂閱與推薦。");
+            l1
+        };
+        let never = line();
+        std::fs::write(&file, "{}").unwrap();
+        let failed = line();
+        crate::browse_accounts::logout(&dirs, service, &|_| {}, Duration::ZERO, &|| {}).unwrap();
+        drop(crate::msl::lock_login_file(&file).unwrap());
+        let out = line();
+        std::fs::write(&file, "{}").unwrap();
+        let again = line();
+        TEST_DIRS.with(|d| *d.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&base);
+        [never, failed, out, again]
+    }
+
+    #[test]
+    fn bar_states_netflix() {
+        let failed = "Netflix 登入已失效。背景更新失敗。";
+        assert_eq!(bar_states(ServiceId::Netflix), ["Netflix 未登入。", failed, "Netflix 已登出。", failed]);
+    }
+
+    #[test]
+    fn bar_states_appletv() {
+        let failed = "Apple TV 登入已失效。背景更新失敗。";
+        assert_eq!(bar_states(ServiceId::AppleTv), ["Apple TV 未登入。", failed, "Apple TV 已登出。", failed]);
+    }
+
+    /// Disney+ is not in the scope of the logged-out and not-logged-in texts.
+    #[test]
+    fn logged_out_bar_not_disney() {
+        let failed = "Disney+ 登入已失效。背景更新失敗。";
+        assert_eq!(bar_states(ServiceId::Disney), [failed; 4]);
     }
 
     /// A temporary login file: a change of its modification time is found within 2 checks; no

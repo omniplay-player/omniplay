@@ -8,7 +8,8 @@ The run directory holds bin/ (launcher of claude), home/ (temporary HOME and XDG
 screenshots, unpacked release files).
 - Read, Grep, Glob: the real path must be inside the main tree or work/. So the login data in ~/.config/omniplay,
   ~/.config/nfplay and ~/.config/claude-oauth, and the API key in /proc/<pid>/environ, are out of reach.
-- Write: only in work/, not in work/release/ (qa_run.py makes it) and no dot files.
+- Write: only in work/, not in work/release/ (qa_run.py makes it) and no dot files. Also the 2 files FAKE_LOGIN in home/,
+  only empty: `browse --fake` looks if they exist. Nothing else in home/, it is the HOME of claude too.
 - Bash: $HOME, $XDG_* and $NF_HEADLESS must be the ones of this run, or everything is denied. One command:
   - tools/headless.sh [env <test variable>=<value>...] ./target/release/omniplay, then `browse --fake <dir>`,
     `test-play`, `yt-play <id>` or `--version` with the options below. The player must follow `env`: alone it
@@ -36,6 +37,11 @@ VERDICT = re.compile(r"^\*\*qa-p：\*\* (PASS|FAIL)[ \t]*\r?$", re.M)
 SCRIPT = re.compile(r"(?<= )NFVIEW_UI_SCRIPT='([^'\r\n]*)'(?= )")
 PLAIN = re.compile(r"[\w./:=,%+@ -]*", re.A)  # nothing that a shell expands or splits at
 ENV = {"NFVIEW_UI_SCRIPT", "NFVIEW_UI_LAYOUT", "OMNIPLAY_NO_AUDIO", "OMNIPLAY_WINDOW_SIZE", "NFVIEW_FAKE_E123", "NFVIEW_FAKE_LICENSE_ERR"}
+# More test variables, with their values: omniplay ignores a value that it does not know, and the tester would see the normal state.
+ENV_VALUES = {"NFVIEW_FAKE_AUTH_EXPIRED": "netflix|disney|netflix,disney|disney,netflix",
+              "NFVIEW_FAKE_YT_STATE": "notlogged|notinstalled|protocol|network|empty|anon|nudge|nudge-cards|nochips",
+              "NFVIEW_FAKE_NOTIFICATIONS": r"notifications[A-Za-z0-9-]*\.json"}
+FAKE_LOGIN = ("home/.config/omniplay/fake/netflix/cookies.json", "home/.config/omniplay/fake/netflix/cookies.json.lock")
 NUMBER, WORD = r"[0-9]+(\.[0-9]+)?", r"[A-Za-z0-9][\w.:-]*"
 FIXTURE, TREE = "tests/fixtures", "."  # values that are paths: the directory of the main tree that must hold them
 OPTIONS = {"browse": {"--fake": FIXTURE, "--fake-delay-ms": NUMBER, "--fake-fail": WORD},
@@ -56,6 +62,12 @@ def writable(work, path):
         return False
     parts = os.path.relpath(p, work).split(os.sep)
     return parts[0] != "release" and not any(x.startswith(".") for x in parts)
+
+
+def fake_login(run, args):
+    """One of the 2 empty files. The path is compared as it is written, then again without symlinks."""
+    path = args["file_path"]
+    return path in [os.path.join(run, p) for p in FAKE_LOGIN] and os.path.realpath(path) == path and args.get("content") == ""
 
 
 def env_problem(run):
@@ -86,9 +98,11 @@ def check_player(root, work, toks, script):
     if toks[:1] == ["env"]:
         toks, seen = toks[1:], set()
         while toks and "=" in toks[0]:
-            name = toks.pop(0).split("=", 1)[0]
-            if name not in ENV or name in seen:
+            name, value = toks.pop(0).split("=", 1)
+            if name not in ENV and name not in ENV_VALUES or name in seen:
                 return "env 只能設清單裡的測試變數，每個 1 次"
+            if name in ENV_VALUES and not re.fullmatch(ENV_VALUES[name], value, re.A):
+                return f"{name} 的值不在清單"
             seen.add(name)
         if "NFVIEW_UI_SCRIPT" in seen:
             why = "NFVIEW_UI_SCRIPT 的值要用 1 對單引號包住" if script is None else check_script(work, script)
@@ -179,7 +193,9 @@ def check(root, run, inp):
     if tool in ("Read", "Grep", "Glob"):
         return OUTSIDE if review_guard.check(root, inp) and review_guard.check(work, inp) else None
     if tool == "Write":
-        return None if writable(work, args["file_path"]) else "Write 只能用絕對路徑寫 work 目錄（release 除外）"
+        if writable(work, args["file_path"]) or fake_login(run, args):
+            return None
+        return "Write 只能用絕對路徑寫 work 目錄（release 除外），與 2 個空的假登入檔"
     if tool in ("Edit", "MultiEdit", "NotebookEdit") or "command" in args:
         return "qa-p 不可以用這個工具"
     return None

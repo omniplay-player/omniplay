@@ -55,6 +55,8 @@ struct Fake {
     /// The audio `start`: no answer, or `status` 0 without a `license`.
     audio_hangs: bool,
     audio_no_license: bool,
+    /// The status of `np/play/json`.
+    now_playing: u16,
 }
 
 impl Default for Fake {
@@ -72,6 +74,7 @@ impl Default for Fake {
             license_http: 200,
             audio_hangs: false,
             audio_no_license: false,
+            now_playing: 204,
         }
     }
 }
@@ -125,6 +128,8 @@ impl Fake {
             "/assets/b.js" => ok(&format!("t=\"{}\"", jwt(NOW + 100))),
             "/v1/me/account" => (self.account.0, Vec::new(), self.account.1.into()),
             "/api/uts/v3/movies/umc.cmc.1abc" => (self.movie_status, Vec::new(), movie(base, self.cc).to_string().into_bytes()),
+            "/api/uts/v3/contents/play-metadata/vod" => ok(r#"{"data":{"nowPlayingPassThrough":"FAKE-PASS"}}"#),
+            "/api/np/play/json" => (self.now_playing, Vec::new(), Vec::new()),
             "/hls/playlist.m3u8" => (200, set(&self.master_cookies), self.master.clone().into_bytes()),
             "/cert" => (200, Vec::new(), CERT.to_vec()),
             "/fps" => {
@@ -159,16 +164,16 @@ impl Server {
         let client = Client::for_test(&self.base, now);
         let c = appletv_login::load(dir).unwrap();
         // `Service::open` gives a boxed provider; the steps again for the provider itself.
-        let source = s.open(&client, dir, &movie_ref(), &mut || bail!("no update"))?;
+        let source = s.open(&client, dir, &movie_ref(), &mut || bail!("no update"))?.source;
         assert_eq!((source.name.as_str(), source.pssh.clone()), (ID, pssh(3)));
         let m = hls::parse_master(&master(), &format!("{}/hls/playlist.m3u8", self.base))?;
-        let (t, kept) = s.tracks(m, Vec::new(), PlaylistCookies::from_login(&c))?;
+        let (t, kept) = s.tracks(m, &master(), Vec::new(), PlaylistCookies::from_login(&c))?;
         let a = api_assets(&movie(&self.base, Some("TW")), |_| true)?;
         Ok((AppleLicense::new(&a, client.headers(&c.user_token())?.license(), &t.keys, t.audio_key, kept), t))
     }
 
     fn open(&self, dir: &Path) -> Result<Source> {
-        self.service().open(&Client::for_test(&self.base, now), dir, &movie_ref(), &mut || bail!("no update"))
+        Ok(self.service().open(&Client::for_test(&self.base, now), dir, &movie_ref(), &mut || bail!("no update"))?.source)
     }
 
     fn service(&self) -> Service {
@@ -405,7 +410,7 @@ fn requests_of_open() {
         assert_eq!(q.header("cookie"), Some("cmrc_shld_mk_ck=login-cmrc_shld_mk_ck; geo=login-geo; itspod=login-itspod; vrep=login-vrep"));
         assert!(q.header("authorization").is_none() && q.header("media-user-token").is_none());
     }
-    // REQ-ATV-030: no request of the viewing progress. No license before the engine asks.
+    // REQ-ATV-030: nothing plays yet, so no request of the viewing progress. No license before the engine asks.
     for part in ["np/play", "player-tabs", "play-metadata", "/fps", "/cert"] {
         assert!(s.requests(part).is_empty(), "{part}");
     }
@@ -556,9 +561,9 @@ fn playable_of_the_catalog() {
     let v = movie(&s.base, Some("TW"));
     let list = playables(v.pointer("/data/playables"));
     let set_cookie = [(Url::parse(&s.base).unwrap(), vec!["vrep=from-page; Path=/".to_string()])];
-    let p = Playable { id: "umc.cmc.2ep", entry: choose(&list).unwrap(), set_cookie: &set_cookie };
+    let p = Playable { id: "umc.cmc.2ep", entry: choose(&list).unwrap(), set_cookie: &set_cookie, params: &[] };
     let client = Client::for_test(&s.base, now);
-    let source = open_playable(&client, &d.0, &p, |u| u.host_str() == Some("127.0.0.1"), &mut || bail!("no update")).unwrap();
+    let source = open_playable(&client, &d.0, &p, |u| u.host_str() == Some("127.0.0.1"), &mut || bail!("no update")).unwrap().source;
     assert_eq!((source.name.as_str(), source.pssh.clone()), ("umc.cmc.2ep", pssh(3)));
     assert!(s.requests("/movie").is_empty() && s.requests("/api/uts/").is_empty() && s.requests("/fps").is_empty());
     let master = &s.requests("/hls/")[0];
@@ -832,4 +837,51 @@ fn errors_have_no_address() {
     let e = send(&a, &Url::parse("http://127.0.0.1:9/x?t=SECRETQUERY").unwrap(), &Vec::new(), None).err().unwrap();
     assert!(!format!("{e:#}").contains("SECRETQUERY"));
     assert_eq!(for_user(e, GENERAL).to_string(), GENERAL);
+}
+
+/// REQ-ATV-030 (3), (5): the report of the stop, also a refused one, and the release of the license.
+#[test]
+fn progress_at_the_release() {
+    for (status, line) in [(204, "[appletv] progress sent status=204 source=playlist play_head_ms="), (500, "[appletv] progress failed status=500")] {
+        let d = login(&format!("progress{status}"), &["pldfltcid"]);
+        let s = Fake { now_playing: status, ..Fake::default() }.serve();
+        let (mut l, t) = s.open_movie(&d.0).unwrap();
+        let c = appletv_login::load(&d.0).unwrap();
+        let headers = Client::for_test(&s.base, now).headers(&c.user_token()).unwrap();
+        let fields = Fields::new(&json!({"externalId": "x", "channelId": "c", "playablePassThrough": "p"}));
+        let params = PARAMS.map(|n| (n, "143470".to_string()));
+        let p = Progress::new(Setup::new(&Url::parse(&s.base).unwrap(), ID, fields, &params, &headers, &c, t.timing));
+        l.progress = Some(p.clone());
+        let mut cdm = FakeCdm::default();
+        l.start(&mut cdm).unwrap();
+        p.observe(crate::playreport::Snapshot { position_s: Some(3.0), ..Default::default() });
+        assert!(l.end(&mut cdm));
+        assert_eq!(actions(&s), both_starts_and_stop());
+        assert_eq!(l.lines.last().unwrap(), "[appletv] license released");
+        assert_eq!((s.requests("play-metadata/vod").len(), s.requests("np/play/json").len()), (1, 1));
+        assert!(p.lines.lock().unwrap().iter().any(|x| x.starts_with(line)), "{status}");
+        // Once only.
+        l.end(&mut cdm);
+        assert_eq!(s.requests("np/play/json").len(), 1);
+    }
+}
+
+/// The observer of an opened movie sends `player-tabs` with the parameters of its page.
+#[test]
+fn observer_of_a_movie() {
+    let d = login("observer", &["pldfltcid"]);
+    // The page has the assets, with the text that the request needs.
+    let files = Fake::default().serve();
+    let more = json!({"canonicalId": ID, "playablePassThrough": "p"});
+    let html = page_with(&json!({"playables": [entry(&files.base, more)]}));
+    let s = Fake { page: (200, html), ..Fake::default() }.serve();
+    let o = s.service().open(&Client::for_test(&s.base, now), &d.0, &movie_ref(), &mut || bail!("no update")).unwrap();
+    (o.observer)(crate::playreport::Snapshot { position_s: Some(0.0), ..Default::default() });
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while s.requests("/player-tabs").is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let q = &s.requests("/player-tabs")[0];
+    assert!(q.path().starts_with("/api/uts/v3/contents/umc.cmc.1abc/player-tabs?caller=val-caller&"), "{}", q.path());
+    assert!(!q.path().contains("utsk"));
 }

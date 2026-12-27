@@ -389,7 +389,7 @@ impl AppleCatalog {
 
     /// Open movie or episode `id` for playback (REQ-ATV-041). The error text is for the user; an
     /// expired login is `CatalogError::NotLoggedIn`.
-    pub fn open_title(&self, id: &str) -> anyhow::Result<crate::nfsource::Source> {
+    pub fn open_title(&self, id: &str) -> anyhow::Result<appletv_play::Opened> {
         let expired = || CatalogError::NotLoggedIn(ServiceId::AppleTv.name());
         if appletv_login::load(&self.dir).is_none() {
             return Err(expired().into());
@@ -403,7 +403,7 @@ impl AppleCatalog {
             }
         })?;
         let entry = entry.ok_or_else(|| anyhow::anyhow!("這部影片沒有可以播放的內容"))?;
-        let p = Playable { id, entry: &entry, set_cookie: &session.set_cookie };
+        let p = Playable { id, entry: &entry, set_cookie: &session.set_cookie, params: &session.params };
         appletv_play::open_playable(&self.client, &self.dir, &p, self.allowed, &mut || (self.refresh)()).map_err(|e| match e.downcast_ref() {
             Some(AuthError::LoginExpired) => expired().into(),
             _ => e,

@@ -29,6 +29,7 @@ use super::disney_open;
 use super::play::{fake_config, ui_config, user_error};
 use anyhow::{anyhow, bail, Context, Result};
 use omniplay::appletv_catalog::AppleCatalog;
+use omniplay::appletv_play;
 use omniplay::browse::{self, FakeFail, FakeSource, Opened, Opener, Options, Service, Services, Source};
 use omniplay::browse_relogin::{self, Auth, Auths};
 use omniplay::catalog::{self as cat, Catalog, CatalogError};
@@ -464,13 +465,13 @@ fn disney_opener(account: Arc<DisneyAccount>, opacity: u8, playlists: disney_ope
 }
 
 /// Real account: `AppleCatalog::open_title` of a movie or an episode (REQ-ATV-041). No subtitles
-/// (REQ-ATV-029) and no progress reports: the observer drops each snapshot (REQ-ATV-030).
+/// (REQ-ATV-029). The observer sends the viewing progress (REQ-ATV-030).
 fn appletv_opener(catalog: Arc<AppleCatalog>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
-        let source = catalog.open_title(&key.id)?;
+        let appletv_play::Opened { source, observer } = catalog.open_title(&key.id)?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = disney_open::config(&key.id, Vec::new(), audio, opacity);
-        Ok(Opened { source, cfg, link: playreport::Link::observer(Arc::new(|_| {})), audio_source: None, quality: None, ads: None })
+        Ok(Opened { source, cfg, link: playreport::Link::observer(observer), audio_source: None, quality: None, ads: None })
     })
 }
 

@@ -22,7 +22,9 @@
 //! - Release (REQ-ATV-025): 1 `fpsRequest` with `stop` for the audio key, as the web client. Then
 //!   all sessions are closed. The `stop` goes out after any `start` that was sent, whatever its
 //!   result: the service can have given a license that did not arrive.
-//! - No renewal, no subtitles, no viewing progress requests (REQ-ATV-026, 029, 030).
+//! - No renewal, no subtitles (REQ-ATV-026, 029).
+//! - Viewing progress (`appletv_progress`, REQ-ATV-030): `Opened::observer` gets the player's state,
+//!   and the end steps send the report of the stop. The `stop` of the license does not wait for it.
 //!
 //! No token, cookie, challenge, license, PSSH, key URI or URL query goes to the log or an error.
 use anyhow::{anyhow, bail, Result};
@@ -36,11 +38,13 @@ use url::Url;
 
 use crate::appletv_auth::{account_region, AuthError, Client, Headers, Region};
 use crate::appletv_login::{self, Cookies};
+use crate::appletv_progress::{Fields, Progress, Setup, Timing};
 use crate::appletv_web::{agent, collect_objects, cookie_header, ok_body, page_params, script_json, send, service_host, shown, title_path, without_tokens, HeaderList, Shown, MAX_REDIRECTS, WEB};
 use crate::cdm::{self, Cdm};
 use crate::disney_auth::Secret;
 use crate::hls;
 use crate::nfsource::{AudioSource, LicenseProvider, Source, Track};
+use crate::playreport::Observer;
 use crate::seek_index::redact_queries;
 use crate::web_ua;
 
@@ -114,6 +118,8 @@ struct Assets {
     adam_id: Value,
     svc_id: Value,
     is_external: Value,
+    /// What the viewing progress requests need of the playable.
+    progress: Fields,
 }
 
 /// The entries of `playables` with a playlist, with their ids. It is a list or an object by id.
@@ -186,6 +192,7 @@ fn assets(playable: &Value, allowed: fn(&Url) -> bool) -> Result<Assets> {
         adam_id: param("adamId")?,
         svc_id: param("svcId")?,
         is_external: param("isExternal")?,
+        progress: Fields::new(playable),
     })
 }
 
@@ -384,8 +391,8 @@ impl Service {
     }
 
     /// The engine source of `m`. `dir`: the login data. `refresh`: the background login update.
-    fn open(&self, client: &Client, dir: &Path, m: &Movie, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
-        let (c, region, headers) = login(client, dir, refresh)?;
+    fn open(&self, client: &Client, dir: &Path, m: &Movie, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Opened> {
+        let Login { c, region, headers } = login(client, dir, refresh)?;
         let plain = agent(Duration::from_secs(20)).build();
         let cookie = ("cookie", cookie_header(&c, appletv_login::COOKIE_NAMES));
         let web = page_headers(without_tokens(headers.media()), cookie.clone());
@@ -396,32 +403,40 @@ impl Service {
         api.push(cookie);
         let (a, from) = self.find_assets(&plain, m, &html, &api)?;
         eprintln!("[appletv] assets from={from}");
-        self.source(&m.id, &a, &region, &headers, cookies)
+        // Without them there are no viewing progress requests, but the movie plays.
+        let params = page_params(&html).unwrap_or_default();
+        self.source(&m.id, &a, &Login { c, region, headers }, &params, cookies)
     }
 
     /// The engine source of title `id` with its assets: the master playlist, the tracks and the
-    /// license provider.
-    fn source(&self, id: &str, a: &Assets, region: &Region, headers: &Headers, mut cookies: PlaylistCookies) -> Result<Source> {
-        let master_url = with_region(a.hls.clone(), region)?;
+    /// license provider. `params`: the common parameters of the page.
+    fn source(&self, id: &str, a: &Assets, l: &Login, params: &[(&'static str, String)], mut cookies: PlaylistCookies) -> Result<Opened> {
+        let headers = &l.headers;
+        let master_url = with_region(a.hls.clone(), &l.region)?;
         let answer = send(&agent(Duration::from_secs(20)).build(), &master_url, &headers.media(), None)?;
         cookies.take(&master_url, &answer.set_cookie);
         eprintln!("[appletv] playlist cookies have={}/{}", cookies.count(), PLAYLIST_COOKIES.len());
         let text = ok_body(answer, "master playlist")?;
-        let master = hls::parse_master(&String::from_utf8_lossy(&text), master_url.as_str())?;
-        let (title, kept) = self.tracks(master, without_tokens(headers.media()), cookies)?;
-        let license = AppleLicense::new(a, headers.license(), &title.keys, title.audio_key, kept);
-        Ok(Source {
+        let text = String::from_utf8_lossy(&text);
+        let master = hls::parse_master(&text, master_url.as_str())?;
+        let (title, kept) = self.tracks(master, &text, without_tokens(headers.media()), cookies)?;
+        let progress = Progress::new(Setup::new(&self.web, id, a.progress.clone(), params, headers, &l.c, title.timing));
+        let mut license = AppleLicense::new(a, headers.license(), &title.keys, title.audio_key, kept);
+        license.progress = Some(progress.clone());
+        let source = Source {
             name: id.to_string(),
             video: Track { url: title.video, sidx: None },
             video_alternates: Vec::new(),
             audio: title.audio,
             pssh: title.video_pssh,
             license: Box::new(license),
-        })
+        };
+        Ok(Opened { source, observer: Arc::new(move |s| progress.observe(s)) })
     }
 
-    /// Choose the tracks of `master` and read their playlists (REQ-ATV-021, 022).
-    fn tracks(&self, mut master: hls::Master, general: HeaderList, cookies: PlaylistCookies) -> Result<(Tracks, hls::KeptTexts)> {
+    /// Choose the tracks of `master` and read their playlists (REQ-ATV-021, 022). `text`: the one of
+    /// `master`.
+    fn tracks(&self, mut master: hls::Master, text: &str, general: HeaderList, cookies: PlaylistCookies) -> Result<(Tracks, hls::KeptTexts)> {
         master.variants.retain(|v| v.hdcp_level.as_deref() == Some("NONE"));
         // The service's limit is `HDCP-LEVEL`; no limit of our own.
         let no_limit = (u32::MAX, u32::MAX);
@@ -442,12 +457,26 @@ impl Service {
         let (w, h) = o.title.selection.video.resolution.unwrap_or_default();
         eprintln!("[appletv] video {w}x{h} hdcp=NONE");
         let kept = hls::keep_texts(o.texts.clone());
-        Ok((Tracks::new(&o)?, kept))
+        Ok((Tracks::new(&o, text)?, kept))
     }
 }
 
+/// A title that is open for playback.
+pub struct Opened {
+    pub source: Source,
+    /// Gets the player's state (`playreport::Link::observer`), for the viewing progress.
+    pub observer: Observer,
+}
+
+/// The login of a playback. No `Debug`: it has the tokens and cookies.
+struct Login {
+    c: Cookies,
+    region: Region,
+    headers: Headers,
+}
+
 /// The login data in `dir`, the region of the account and the headers.
-fn login(client: &Client, dir: &Path, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<(Cookies, Region, Headers)> {
+fn login(client: &Client, dir: &Path, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Login> {
     let Some(c) = appletv_login::load(dir) else {
         eprintln!("{}", appletv_login::NOT_LOGGED_IN);
         return Err(shown(NOT_LOGGED_IN));
@@ -457,7 +486,7 @@ fn login(client: &Client, dir: &Path, refresh: &mut dyn FnMut() -> Result<Secret
     // The update writes new login data.
     let c = appletv_login::load(dir).unwrap_or(c);
     let headers = client.headers(&c.user_token())?;
-    Ok((c, region, headers))
+    Ok(Login { c, region, headers })
 }
 
 /// A movie or an episode of the browse window, with what its details gave.
@@ -467,23 +496,25 @@ pub(crate) struct Playable<'a> {
     pub(crate) entry: &'a Value,
     /// The `Set-Cookie` lines of the pages read before, for the media playlists.
     pub(crate) set_cookie: &'a [(Url, Vec<String>)],
+    /// The common parameters of the page read before (`appletv_web::page_params`).
+    pub(crate) params: &'a [(&'static str, String)],
 }
 
 /// Open `p` for playback. `allowed`: the hosts that can get tokens and cookies (`service_host`).
 /// The error text is for the user, or it is an `AuthError`.
-pub(crate) fn open_playable(client: &Client, dir: &Path, p: &Playable, allowed: fn(&Url) -> bool, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Source> {
+pub(crate) fn open_playable(client: &Client, dir: &Path, p: &Playable, allowed: fn(&Url) -> bool, refresh: &mut dyn FnMut() -> Result<Secret>) -> Result<Opened> {
     let s = Service { web: Url::parse(WEB).expect("web address"), allowed };
     let mut run = || {
-        let (c, region, headers) = login(client, dir, refresh)?;
-        let mut cookies = PlaylistCookies::from_login(&c);
+        let l = login(client, dir, refresh)?;
+        let mut cookies = PlaylistCookies::from_login(&l.c);
         p.set_cookie.iter().for_each(|(url, lines)| cookies.take(url, lines));
-        s.source(p.id, &assets(p.entry, allowed)?, &region, &headers, cookies)
+        s.source(p.id, &assets(p.entry, allowed)?, &l, p.params, cookies)
     };
     run().map_err(|e| for_user(e, GENERAL))
 }
 
 /// Open `m` for playback. The error text is for the user.
-pub fn open(client: &Client, m: &Movie) -> Result<Source> {
+pub fn open(client: &Client, m: &Movie) -> Result<Opened> {
     let s = Service { web: Url::parse(WEB).expect("web address"), allowed: service_host };
     s.open(client, &appletv_login::login_dir(), m, &mut appletv_login::refresh_once).map_err(|e| for_user(e, GENERAL))
 }
@@ -546,10 +577,13 @@ struct Tracks {
     keys: Vec<LicenseKey>,
     /// Index in `keys` of the audio key, the one that is released.
     audio_key: Option<usize>,
+    /// Where the main content is (`None`: not known), for the viewing progress.
+    timing: Option<Timing>,
 }
 
 impl Tracks {
-    fn new(o: &hls::OpenedMaster) -> Result<Tracks> {
+    /// `master`: the text of the master playlist.
+    fn new(o: &hls::OpenedMaster, master: &str) -> Result<Tracks> {
         let mut keys = playlist_keys(&o.video)?;
         let video_pssh = keys.iter().flat_map(|k| k.pssh.clone()).collect();
         let first = playlist_keys(o.audio.first().ok_or_else(|| shown(NO_QUALITY))?)?;
@@ -562,7 +596,7 @@ impl Tracks {
             return Err(shown(NO_ENCRYPTION));
         }
         let audio_key = first.first().and_then(|k| keys.iter().position(|x| x.pssh == k.pssh));
-        let mut audio = Vec::new();
+        let (mut audio, mut playlists) = (Vec::new(), Vec::new());
         for (r, p) in o.title.selection.audio.iter().zip(&o.audio) {
             // A track with a key of its own could not play: no license is asked for it.
             let licensed = playlist_keys(p)?.iter().all(|k| keys.iter().any(|x| x.pssh == k.pssh));
@@ -570,8 +604,10 @@ impl Tracks {
             let lang = r.lang.clone().unwrap_or_else(|| r.name.clone());
             let name = if r.name.is_empty() { lang.clone() } else { r.name.clone() };
             audio.push(AudioSource { lang, name, track: Track { url, sidx: None } });
+            playlists.push(p);
         }
-        Ok(Tracks { video: o.title.selection.video.uri.clone(), video_pssh, audio, keys, audio_key })
+        let timing = Timing::new(master, &o.video, playlists.into_iter());
+        Ok(Tracks { video: o.title.selection.video.uri.clone(), video_pssh, audio, keys, audio_key, timing })
     }
 }
 
@@ -631,6 +667,8 @@ struct AppleLicense {
     ended: bool,
     /// The playlist texts for the engine, until the end steps.
     kept: Option<hls::KeptTexts>,
+    /// The viewing progress reports: the end steps send the one of the stop.
+    progress: Option<Arc<Progress>>,
     #[cfg(test)]
     lines: Vec<String>,
 }
@@ -653,6 +691,7 @@ impl AppleLicense {
             requested: false,
             ended: false,
             kept: Some(kept),
+            progress: None,
             #[cfg(test)]
             lines: Vec::new(),
         }
@@ -748,6 +787,8 @@ impl AppleLicense {
         if std::mem::replace(&mut self.ended, true) {
             return true;
         }
+        // On its own thread, so the license is released at once.
+        let report = self.progress.take().and_then(|p| p.stop());
         let released = match self.audio_key.filter(|_| self.requested) {
             Some(k) => self.stop(c, k).map_err(|e| self.log(format!("[appletv] release: {}", redact_queries(&format!("{e:#}"))))).is_ok(),
             None => false,
@@ -763,6 +804,9 @@ impl AppleLicense {
             self.log(format!("[appletv] sessions closed n={n}"));
         }
         self.kept = None;
+        if let Some(r) = report {
+            r.wait();
+        }
         released
     }
 

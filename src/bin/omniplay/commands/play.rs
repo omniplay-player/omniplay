@@ -5,7 +5,7 @@
 //! host picks the service (DEF-PLAY-URL). Anything else: 1 line on stderr,
 //! exit code 2.
 //! Apple TV: only a movie URL (`tv.apple.com/<region>/movie/<name>/umc.cmc.<id>`, REQ-ATV-020),
-//! `run_appletv`, `appletv_play::open`. No subtitles and no progress reports.
+//! `run_appletv`, `appletv_play::open`. No subtitles.
 //!
 //! Disney+ (`run_disney`, `disney_open`, shared with `browse`): login data and endpoints -> ad
 //! plan check -> playback URL -> HLS playlists -> `Engine::start` with `DisneyLicense`; progress
@@ -226,17 +226,17 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     play(0, source, cfg, report, since, restart, current)
 }
 
-/// An Apple TV movie (REQ-ATV-020). No subtitles (REQ-ATV-029) and no progress reports: the
-/// observer drops each snapshot (REQ-ATV-030).
+/// An Apple TV movie (REQ-ATV-020). No subtitles (REQ-ATV-029). The observer sends the
+/// viewing progress (REQ-ATV-030).
 fn run_appletv(m: appletv_play::Movie, opacity: u8) -> Result<()> {
     eprintln!("[play] service=appletv title {} (movie)", m.id);
     // 1 client for the retries too: it keeps the web token in memory.
     let client = Arc::new(appletv_auth::Client::production());
     let since = Instant::now();
     let open = Arc::new(move || -> Result<(nfsource::Source, ui::Config, PlayReport)> {
-        let source = appletv_play::open(&client, &m)?;
+        let appletv_play::Opened { source, observer } = appletv_play::open(&client, &m)?;
         let cfg = disney_open::config(&m.id, Vec::new(), audio_names(&source), opacity);
-        Ok((source, cfg, PlayReport::new(Link::observer(Arc::new(|_| {})), Title::default())))
+        Ok((source, cfg, PlayReport::new(Link::observer(observer), Title::default())))
     });
     let (source, cfg, report) = open()?;
     exit_if_interrupted();

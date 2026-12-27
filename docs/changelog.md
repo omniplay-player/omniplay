@@ -4,7 +4,7 @@
 
 ## v0.25.0
 
-YouTube 改在選片視窗的展開卡播放，取代 v0.24.0 的播放視窗。YouTube 多了頻道頁、左圖右文的首頁與續播。Apple TV 可以登入、看目錄與搜尋，但是影片還不能播放。
+YouTube 改在選片視窗的展開卡播放，取代 v0.24.0 的播放視窗。YouTube 多了頻道頁、左圖右文的首頁與續播。Apple TV 可以登入、看目錄與搜尋，但是電影播約 8 秒後影片會停住。
 
 ### YouTube
 
@@ -37,7 +37,7 @@ YouTube 改在選片視窗的展開卡播放，取代 v0.24.0 的播放視窗。
 
 ### Apple TV
 
-Apple TV 是新服務。**本版還不能播放 Apple TV 的影片。**
+Apple TV 是新服務。**本版的 Apple TV 播放還不完整**：電影播約 8 秒後，影片停在同 1 個畫面（見已知問題）。
 
 - `omniplay login appletv` 用專用瀏覽器登入（APPLETV-LOGIN #1035）。
 - 選片畫面的首頁有 Apple TV 分區。沒有登入時，設定地區後也可以看目錄（APPLETV-CATALOG #1043）。
@@ -103,7 +103,7 @@ Apple TV 是新服務。**本版還不能播放 Apple TV 的影片。**
 
 ### 已知問題
 
-- Apple TV 影片的加密分段還不能播放。修正中（DEF-MP4-MULTI-TRACK #1136）。
+- Apple TV 的電影從頭播約 8 秒後，影片停在同 1 個畫面，聲音照常播。停止播放後 license 會釋放。修正中（DEF-MP4-MULTI-TRACK #1136）。
 - Apple TV 第 1 版只支援電影的播放網址，不顯示字幕，也不回報觀看進度。
 - Apple TV 的「繼續觀看」還沒有（APPLETV-CONTINUE）。
 - YouTube 首頁的 Shorts 區塊還沒有（Y-SHORTS-SHELF）。

@@ -281,7 +281,8 @@ class Results(Base):
         opt = dict(zip(c["argv"][2::2], c["argv"][3::2]))
         self.assertRegex(opt.pop("--session-id"), r"^[0-9a-f-]{36}$")
         self.assertEqual(opt, {"--model": "haiku", "--output-format": "json", "--setting-sources": "user", "--add-dir": str(run / "work"),
-                               "--allowedTools": "Read,Grep,Glob,Edit,Write,Bash(python3:*),Bash(node:*),Bash(git diff:*),Bash(git log:*),Bash(git status:*)"})
+                               "--allowedTools": "Read,Grep,Glob,Edit,Write,Bash(python3:*),Bash(node:*),Bash(git diff:*),Bash(git log:*),Bash(git status:*)",
+                               "--disallowedTools": "Read(//proc/**)"})
         self.assertEqual(c["cwd"], str(self.tree))
         env = c["env"]
         self.assertEqual((env["HOME"], env["PATH"], env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]), (str(run / "home"), "/usr/local/bin:/usr/bin", "1"))
@@ -402,7 +403,7 @@ class Results(Base):
                 self.git(self.tree, "checkout", "-q", ".")
 
     def test_high_risk_files_are_refused_even_in_the_scope(self):
-        for name in ("tools/hooks/x.py", "tools/issue.py", "tools/swe_run.py", ".claude/a.md", ".github/a.md", "tools/a.sh"):
+        for name in ("tools/hooks/x.py", "tools/issue.py", "tools/cred_browser.py", "tools/swe_run.py", ".claude/a.md", ".github/a.md", "tools/a.sh"):
             self.assertTrue(swe_run.refused(name), name)
         self.assertIsNone(swe_run.refused("tools/a.py"))
 
@@ -430,6 +431,16 @@ class Results(Base):
                            ("**Scope：** 照表：\n\n| `x/y.py` | 新增 |\n\n**順序：** `z.py`", ["x/y.py"]),
                            ("**Scope:** `../a.py` `/etc/b.py` `x/../c.py` `src/a.rs` `*.py`", []), ("no scope `a.py`", [])):
             self.assertEqual(swe_run.scope_files(text), want, text)
+
+    def test_scope_files_to_leave_alone(self):
+        """More words than 不改: the sentence does not count. The next sentence does."""
+        for text in ("不要改 `b.py`", "不得改 `b.py`", "不修改 `b.py`", "`b.py` 不改", "`b.py`、`d.md` 都不改", "`b.py`（工具）不改", "`b.py`，不改",
+                     "不含 `b.py`", "不包含 `b.py`", "只讀 `b.py`", "`b.py` 只讀", "除了 `b.py`", "不可以改 `b.py`", "不能動 `b.py`", "`d.md`，不要改 `b.py`",
+                     "不改 `b.py`", "不改下列檔：\n- `b.py`\n- `d.md`\n", "**不改：**\n\n| `b.py` |\n"):
+            self.assertEqual(swe_run.scope_files(f"**Scope:** `a.py`。{text}\n"), ["a.py"], text)
+            self.assertEqual(swe_run.scope_files(f"**Scope:** {text}\n\n新增 `a.py`。"), ["a.py"], text)
+        self.assertEqual(swe_run.scope_files("**Scope:** `a.py`（只加 1 行）、`c.md`，不改 `b.py`"), ["a.py", "c.md"])
+        self.assertEqual(swe_run.scope_files("**Scope:** 改下列檔：\n- `a.py`\n- `c.md`"), ["a.py", "c.md"])
 
 
 @unittest.skipIf(MISSING, f"no sandbox here: {' '.join(MISSING)}")

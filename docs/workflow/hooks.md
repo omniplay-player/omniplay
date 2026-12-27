@@ -111,6 +111,7 @@ Windows 上 `display_guard.py` 的差別：
 - 網路：`bwrap` 在 `pasta` 的網路空間裡執行，連不到主機的 `127.0.0.1` 與 abstract socket。仍然連得到網際網路與區域網路的其他機器。lead 接受這個風險。
 - 找不到 `pasta`、`bwrap` 或 `setpriv` 時不起 `claude`，結果是 `ERROR`。沒有關掉沙箱的選項。
 - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`：`claude` 用 Bash 執行的程式讀不到 API key。這個變數把權限模式改成 `default`，所以允許的工具全部寫在 `ALLOWED`。
+- `--disallowedTools "Read(//proc/**)"`：`claude` 自己的環境有 key，`SCRUB` 管不到 `Read`。
 - `--setting-sources user`：`HOME` 是暫時的，沒有使用者設定。worktree 的 `.claude/` 不載入，所以專案的 hook 也不載入。沙箱裡沒有顯示與音訊的 socket，不需要 `display_guard.py`。
 - `AGENTS.md` 不會自動載入。提示的第 1 步要 `claude` 讀它。
 - 環境變數只留 `KEEP_ENV` 列出的。

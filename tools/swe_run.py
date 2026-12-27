@@ -60,7 +60,12 @@ MODEL = "haiku"
 # A new entry needs a decision: it is run with the network and with write access to the worktree.
 ALLOWED = ("Read", "Grep", "Glob", "Edit", "Write", "Bash(python3:*)", "Bash(node:*)", "Bash(git diff:*)", "Bash(git log:*)",
            "Bash(git status:*)")
+DISALLOWED = ("Read(//proc/**)",)  # claude itself has the API key in its environment; SCRUB is only for programs that it starts
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Words of the **Scope:** part, see scope_files().
+NOT_CHANGED = re.compile(r"不(?:改|動|碰)")
+NOT_HERE = re.compile(r"不要|不得|不可|不能|不修改|不包?含|不包括|只讀|唯讀|除了|以外|禁止|勿"
+                      r"|`\s*(?:（[^）]*）|\([^)]*\))?\s*[都也則先就均皆]?不(?:改|動|碰)|不(?:改|動|碰)\s*(?:[，；、,;）)]|$)")
 STAMP = "[0-9]" * 8 + "-" + "[0-9]" * 6
 PROGRAMS = ("pasta", "bwrap", "setpriv")
 KEEP_ENV = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ")  # all that claude-api and claude get
@@ -134,12 +139,22 @@ def take_slot(task):
 # ---- issue ----------------------------------------------------------------
 
 def scope_files(body):
-    """The .py and .md files in backticks in the **Scope:** part of an issue. The rest of a sentence after 不改 (不動, 不碰)
-    is left out: too few files stop the commit, too many would let a wrong change through."""
+    """The .py and .md files in backticks in the **Scope:** part of an issue. Too few files stop the commit, too many would let
+    a wrong change through, so a sentence that also names files to leave alone counts less or not at all:
+    - with a word of NOT_HERE, or 不改 (不動, 不碰) right behind a file or without an object: none of its files;
+    - with 不改 in another place: only the files before it.
+    When such a sentence ends with a colon, the list or table below it does not count."""
     m = re.search(r"^\*\*Scope[:：]\*\*(.*?)(?=^\*\*|^#|\Z)", body.replace("\r\n", "\n"), re.M | re.S)
-    text = re.sub(r"不(?:可以?)?(?:改|動|碰)[^。\n]*", "", m.group(1)) if m else ""
-    names = (n for n in re.findall(r"`([^`\n]+)`", text) if re.fullmatch(r"[\w.][\w./-]*", n) and n.endswith(SUFFIXES))
-    return sorted({n for n in names if os.path.normpath(n) == n and not n.startswith("..")})
+    out, skip = set(), False
+    for line in m.group(1).split("\n") if m else ():
+        if not line.strip() or (skip and re.match(r"\s*(?:[-*+|]|\d+[.)、])", line)):
+            continue
+        skip = False
+        for text in line.split("。"):
+            keep = "" if NOT_HERE.search(text) else NOT_CHANGED.split(text, maxsplit=1)[0]
+            skip = keep != text and text.rstrip(" *").endswith(("：", ":"))
+            out |= {n for n in re.findall(r"`([^`\n]+)`", keep) if re.fullmatch(r"[\w.][\w./-]*", n) and n.endswith(SUFFIXES)}
+    return sorted(n for n in out if os.path.normpath(n) == n and not n.startswith(".."))
 
 
 def refused(name):
@@ -323,7 +338,7 @@ def run_claude(job, programs, session):
     cmd = ["timeout", "--kill-after=30", os.environ.get("SWE_RUN_TIMEOUT") or str(TIMEOUT),
            programs["setpriv"], "--pdeathsig", "KILL", claude_api(), job["prompt"],
            "--model", MODEL, "--output-format", "json", "--setting-sources", "user", "--add-dir", str(run / "work"),
-           "--allowedTools", ",".join(ALLOWED), "--resume" if job["resume"] else "--session-id", session]
+           "--allowedTools", ",".join(ALLOWED), "--disallowedTools", ",".join(DISALLOWED), "--resume" if job["resume"] else "--session-id", session]
     return cr.run_claude(cmd, job["tree"], env)
 
 

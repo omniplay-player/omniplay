@@ -85,7 +85,7 @@ triage 找到根因後，把修正交接單交 pm 開任務。屬於高風險 8 
 2. 每個佇列至少保持 2 個 `ready`。少於 2 個時，pm 補項目。缺技術段落時，pm 通知 lead。
 3. 只有高風險的任務標「需 lead」（決定 259）。技術段落寫好後改 `ready`。符合下面任何 1 項就是高風險：
    1. 硬界線：CDM、`DecryptAndDecodeFrame`、license、MSL、DRM、解密、內容金鑰。
-   2. 登入狀態與帳號：cookie、token、帳密、登入資料檔的讀寫、`handoff/CREDENTIALS.md` 的範圍。
+   2. 登入狀態與帳號：cookie、token、帳密、登入資料檔的讀寫、`handoff/CREDENTIALS.md` 的範圍、`tools/cred_browser.py`。
    3. 身分：User-Agent、`sec-ch-ua*`、ESN、裝置資訊、送給服務的身分欄位（例如 `bundleId`、`source`）。
    4. 租約與播放的守門：`tools/nflease.py`、`src/playguard.rs`、`tools/hooks/`。
    5. 新服務的第 1 個播放路徑。
@@ -150,7 +150,8 @@ python3 -I tools/swe_run.py status
 issue 的條件：
 
 - 自己的帳號開的，狀態是 open。
-- Scope 把每個檔的完整路徑寫在反引號裡，例如 `docs/usage.md`。只算 `.py` 與 `.md`。同 1 句裡，「不改」後面的檔不算。
+- Scope 把每個檔的完整路徑寫在反引號裡，例如 `docs/usage.md`。只算 `.py` 與 `.md`。
+- 不能改的檔另外寫 1 句，用「不改」開頭。同 1 句有「不要」「不得」「不修改」「不含」「只讀」「除了」，或檔名後面接「不改」時，整句的檔都不算。
 - Scope 沒有高風險的檔。有的時候 `start` 會停止，改用 swe tab。
 
 執行：
@@ -197,7 +198,7 @@ issue 的條件：
    - CI 還沒過：等 CI，不開審查。
 3. CI 過、沒有衝突時，platform 執行 `python3 -I tools/review_run.py start <PR>`（決定 257，見第 4.0.1 節）。審查依據是 issue 的驗收條件與 `AGENTS.md` 的硬界線。
 4. 高風險 PR 先請 lead 寫審查重點 `wt/lead-build/r<PR>.md`，再起審查，並加 `--brief <審查重點檔>`。「結構」一節由 architect 寫（第 1.1 節）。其他 PR 直接起審查，不等 lead。高風險的條件（`tools/pr_queue.py` 照這張表判斷，路徑在 `src/` 底下任何一層）：
-   - 登入與換新：檔名含 `auth`、`login`。
+   - 登入與換新：檔名含 `auth`、`login`，以及登入的測試瀏覽器 `tools/cred_browser.py`。
    - CDM、license、MSL、DRM、解密：檔名含 `cdm`、`license`、`msl`、`drm`、`decrypt`。
    - Windows 的受保護播放：`src/platform/windows/mfplay.rs`、`mfcontent.rs`、`mfnetflix.rs`。
    - YouTube 的沙箱：`src/youtube_jsc.rs`、`vendor/`。

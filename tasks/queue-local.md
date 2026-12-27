@@ -1166,3 +1166,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（lead `lead-atv-progress-tech.md`、sa 3977390c）：第 258 列 APPLETV-PROGRESS 開 issue #1179，改 ready（cargo，review tab）。
 2026-12-27 pm（coordinator）：第 258 列 #1179 派 swe-574（cargo），基底 origin/main。
 2026-12-27 pm（lead `lead-1179-supp2.md`）：第 258 列 #1179 Scope 加 3 個檔、算法改照網頁版 JS、驗收加 3 項。合併後的 qa 實測結果交 sa 更新 REQ-ATV-030 的 2 個已知差異。
+2026-12-27 pm（sa 508ce150）：REQ-ATV-030 照 #1179 lead 補充 2 改，驗收 (14)～(17)。2 個 sa 預設（`hlsAssetDuration` 的捨入、log 加 `hls_s`）交 lead 確認（`pm-1179-sa-defaults.md`）。

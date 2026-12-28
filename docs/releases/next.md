@@ -10,6 +10,7 @@
 - 出版條件：qa 在 42baa25e（或之後只多文件 commit 的 main）的 release build 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。不用帳號租約。
   1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
   2. `test-play` 的最大化與全螢幕拖動：照 `docs/qa/UX-FULLSCREEN-DRAG.md` 的腳本跑 1 次。log 有 2 次 `window drag start`，全螢幕那次有 `fullscreen=false via=drag`，沒有 `skipped (maximized)`，dropped 0。
+- 出版條件結果：PASS（qa `docs/qa/v0.27.0.md`，2026-12-28，main 42baa25e 的 release build）。決定 222 檢查：已登入 1149 格、未登入 1138 格，結束碼都是 0。test-play 的最大化與全螢幕拖動：`window drag start` 2 行，全螢幕那次有 `fullscreen=false via=drag`，沒有 `skipped (maximized)`，dropped 0，結束碼 0。42baa25e 之後只有文件的 commit。pm 請 platform-merge 出 0.27.0。
 - 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
 - 已知問題與未驗證的項目照 changelog。
 

@@ -158,7 +158,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 335 | UX-FULLSCREEN-DRAG | swe | `src/ui.rs`、`src/browse.rs`（含測試） | 等使用者確認（不佔名額；merged 1918f13e，PR #1188；驗收 2 qa 通過 `docs/qa/UX-FULLSCREEN-DRAG.md`）：驗收 3 由使用者在桌面確認 1 次（coordinator 轉，`pm-1187-user-check.md`），通過時判 Done；Windows 實測排 queue-home 第 36 列 | #1187 | — |
 | 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | 等 qa（不佔名額；merged f2df058e，PR #1190）：不設 `NF_HEADLESS` 的 `--stop` 回傳 1，帶名稱的停止正常，共用的 nftest 不受影響 | #1189 | — |
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | Done（42baa25e，PR #1192；pm 用驗收的 rg 指令核對） | #1191 | — |
-| 338 | Y-SHORTS-SHELF | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`docs/design/Y-SHORTS-SHELF.md`（新） | 等 qa（不佔名額；merged eeb9cd5c，PR #1194；qa-p 不起，交 qa `pm-1193-qa.md`）：實測照設計第 8 節看假資料版面、真的首頁按 Shorts 卡片；同一次做接續頁 Shorts 的網頁版觀察 | #1193 | — |
+| 338 | Y-SHORTS-SHELF | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`docs/design/Y-SHORTS-SHELF.md`（新） | 等 triage（不佔名額；merged eeb9cd5c；qa `docs/qa/Y-SHORTS-SHELF.md`：驗收 2、3 通過，真的首頁 2 個區塊都是 `row=0` 放在最上面，不符 REQ-YT-201 (a)，qa 已交 triage）：triage 結論出來後判 Done 或 Redo | #1193 | — |
 | 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | review（PR #1196，`merge:hold`，swe-582 已關；#1194 已合併，hold 可以解；不是高風險）：觀看頁的頻道名稱，卡片沒有時用 next 回應的名稱 | #1195 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
 | 185 | Y-ADS-SLOT-CONFIG | swe | `src/youtube_ads.rs`（`parse_ad` 讀 `playerVars`）、`src/youtube_play.rs`（拿掉廣告的 `player` 請求）、`src/youtube_media.rs`（每個串流各自的狀態）、`src/youtube_sabr.rs`（需要時） | Done（6f16d97a，PR #931；qa `docs/qa/Y-ADS-SLOT-CONFIG.md`）：驗收 4 PASS。驗收 3：20 次中 1 次有片頭廣告，廣告播放成功（`ad1` itag 140、160，210942 bytes，`ad stage over via=ended`），正片接著播，結束碼 0；`has no player_response` 0 次。另 2 項交 lead：(1) 其他 19 次 `forecast_only=1 real=0` 時 `ads stop: preroll is empty`，停在 `ADS_MSG`，結束碼 1；(2) `ad2` 仍是 no video id | #930 | — |
@@ -1232,3 +1232,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（platform `platform-1194-note.md`）：第 338 列 #1193 PR #1194 review PASS。pm 關 design-581 的 tab（agent_close）。備註第 1 點（觀看頁頻道名稱空白）交 triage，第 2 點（接續頁）合併後排 qa 觀察，第 3 點寫進合併後的 qa 交接。
 2026-12-29 pm（triage 67b6c7cd，暫代派工）：新增第 339 列 DEF-YT-WATCH-CHANNEL #1195，從 #1194 的分支開工（決定 186），派給 swe-582（w1A:p1J4），in-progress。
 2026-12-29 pm（patrol，暫代派工）：PR #1194 合併（eeb9cd5c），#1193 重新開啟、merged，交 qa。PR #1196（#1195）已開，pm 關 swe-582 的 tab；#1194 已合併，`merge:hold` 的前提已滿足。
+2026-12-29 pm（qa）：第 338 列 #1193 驗收 2、3 通過，區塊位置不符交 triage。接續頁沒有 Shorts，交 sa 改 REQ-YT-201 (e)（`pm-shorts-201e.md`）。

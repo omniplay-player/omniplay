@@ -156,7 +156,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 333 | DEF-ATV-NOUSER | swe | `src/appletv_login.rs`（含 mod tests） | Merged（ed47efc1，PR #1185）。等使用者執行 1 次 `omniplay login appletv`（coordinator 安排，`pm-1184-login.md`），最後 1 行交 lead：`user=yes` 時第 258、331 列交 qa；`user=no` 時恢復第 332 列 | #1184 | — |
 | 334 | UX-MOCKUP-OVERLAY | designer（只有文件） | `docs/design/UX-MOCKUP-OVERLAY.html`、`.md` | in-progress（designer-577，worktree `../wt/UX-MOCKUP-OVERLAY-designer-577/`；不佔 cargo 名額，決定 198）：YouTube 展開卡播放畫面的 5 版示意稿，mockup-confirm 單選加各版備註 | #1186 | — |
 | 335 | UX-FULLSCREEN-DRAG | swe | `src/ui.rs`、`src/browse.rs`（含測試） | 等使用者確認（不佔名額；merged 1918f13e，PR #1188；驗收 2 qa 通過 `docs/qa/UX-FULLSCREEN-DRAG.md`）：驗收 3 由使用者在桌面確認 1 次（coordinator 轉，`pm-1187-user-check.md`），通過時判 Done；Windows 實測排 queue-home 第 36 列 | #1187 | — |
-| 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | 等 qa（不佔名額；merged f2df058e，PR #1190）：不設 `NF_HEADLESS` 的 `--stop` 回傳 1，帶名稱的停止正常，共用的 nftest 不受影響 | #1189 | — |
+| 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | done（qa 合併後的檢查 3 項通過，docs/qa/DEF-HEADLESS-STOP.md） | #1189 | — |
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | Done（42baa25e，PR #1192；pm 用驗收的 rg 指令核對） | #1191 | — |
 | 338 | Y-SHORTS-SHELF | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`docs/design/Y-SHORTS-SHELF.md`（新） | done（qa 驗收 2、3 通過；位置由 #1197 修正，docs/qa/Y-SHORTS-SHELF.md 第 3 節） | #1193 | — |
 | 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | done（qa 驗收 3、4 通過，docs/qa/DEF-YT-WATCH-CHANNEL.md） | #1195 | — |
@@ -1247,3 +1247,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（qa）：第 340 列 DEF-YT-SHORTS-ROW #1197 done（驗收 3、4 通過，用已登入的首頁）。第 338 列 Y-SHORTS-SHELF #1193 一起 done。
 2026-12-29 pm（platform-merge）：第 342 列 TD-MERGE-BASE-MAIN #1200 合併（50fc3970，PR #1202），驗收是單元測試，pm 判定 done。
 2026-12-29 pm（patrol）：第 341 列 DOC-SHORTS-DESIGN-ROW #1199 合併（150b8e56，PR #1201），pm 核對文件後 done。v0.28.0 出版條件交 qa。
+2026-12-29 pm（qa）：第 336 列 DEF-HEADLESS-STOP #1189 done（合併後的檢查 3 項通過）。

@@ -1201,3 +1201,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-27 pm（使用者需求，唯讀分頁轉達）：新增第 334 列 UX-MOCKUP-OVERLAY #1186（designer，只有文件），ready。使用者選定後 sa 寫 REQ，pm 開實作任務。
 2026-12-27 pm（coordinator）：第 334 列 UX-MOCKUP-OVERLAY #1186 派給 designer-577，in-progress。
 2026-12-27 pm（使用者補充需求，唯讀分頁轉達）：第 334 列 #1186 併入「滑過卡片時預覽並自動播放」（issue 內文 pm 補充 1，驗收第 7、8 項）。行為規則 5 點（停留時間、觀看紀錄（決定 252）、廣告（決定 71）、會員專屬、節流）等示意稿選定後由 sa 寫 REQ，廣告與觀看紀錄請 lead 確認。
+2026-12-28 pm（lead，唯讀分頁轉達）：coordinator 不在線。暫停開新的 swe、designer tab 與建 worktree，等 coordinator 回來；pm 只直接 prompt 已開的 tab（designer-577 #1186）處理它手上的 issue。開 PR 後 tab 先留著。`omniplay login appletv`（#1184）由 lead 直接告訴使用者。#1186 示意稿加使用者指定的預覽規格（pm 補充 2）與背景卡片資訊的觀感（triage：不是缺陷）。

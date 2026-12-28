@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run a GUI command on a private headless display, never on the user's desktop.
 #   tools/headless.sh <command...>      e.g. tools/headless.sh ./target/release/omniplay test-video 60
-#   tools/headless.sh --stop            stop the headless compositor
+#   NF_HEADLESS=<socket> tools/headless.sh --stop   stop that display (name required; nftest* defaults are shared)
 #   NF_HEADLESS_X11=1 tools/headless.sh <command...>   run as an X11 client (XWayland) instead
 #   NF_HEADLESS_IME=fcitx5   (DEF-YT-SEARCH-IME) start this display with fcitx5 as its input method, on its
 #   own socket (default nftest-ime), own D-Bus and a temporary fcitx5 config. Never the desktop's fcitx5.
@@ -27,6 +27,8 @@ case "$IME" in ""|fcitx5) ;; *) echo "HEADLESS FAIL NF_HEADLESS_IME must be fcit
 RUN=${XDG_RUNTIME_DIR:?}
 LOG=$RUN/$SOCK.kwin.log
 if [ "${1:-}" = "--stop" ]; then
+  # No default here: a forgotten name must not stop the display that all agents share.
+  [ -n "${NF_HEADLESS:-}" ] || { echo "HEADLESS FAIL --stop needs NF_HEADLESS=<socket>; not stopping the shared $SOCK" >&2; exit 1; }
   pkill -f "kwin_wayland --virtual --socket $SOCK " || true
   exit 0
 fi

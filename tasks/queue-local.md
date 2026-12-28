@@ -160,7 +160,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | Done（42baa25e，PR #1192；pm 用驗收的 rg 指令核對） | #1191 | — |
 | 338 | Y-SHORTS-SHELF | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`docs/design/Y-SHORTS-SHELF.md`（新） | 等 triage（不佔名額；merged eeb9cd5c；qa `docs/qa/Y-SHORTS-SHELF.md`：驗收 2、3 通過，真的首頁 2 個區塊都是 `row=0` 放在最上面，不符 REQ-YT-201 (a)，qa 已交 triage）：triage 結論出來後判 Done 或 Redo | #1193 | — |
 | 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | done（qa 驗收 3、4 通過，docs/qa/DEF-YT-WATCH-CHANNEL.md） | #1195 | — |
-| 340 | DEF-YT-SHORTS-ROW | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | review（PR #1198 PASS，等合併；swe-583 已關；不佔名額）：合併後 qa 驗收 3、4，和 #1193 一起判 Done | #1197 | — |
+| 340 | DEF-YT-SHORTS-ROW | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | 等 qa（不佔名額；merged 3b0f89ab，PR #1198）：驗收 3、4 由 qa 實測（platform-merge 已交），通過後和 #1193 一起 Done | #1197 | — |
 | 341 | DOC-SHORTS-DESIGN-ROW | py（swe tab） | `docs/design/Y-SHORTS-SHELF.md` | review（PR #1201 已開，swe-584 已關；不佔名額） | #1199 | — |
 | 342 | TD-MERGE-BASE-MAIN | py（swe tab） | `tools/issue.py`、`tools/test_issue.py` | review（PR #1202 已開，swe-585 已關；不佔名額）：審查用 review tab，重點是檢查在 git 操作之前 | #1200 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
@@ -1243,3 +1243,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（platform 1198、lead 1196）：第 340 列 PR #1198 PASS，review。新增第 341 列 DOC-SHORTS-DESIGN-ROW #1199（swe-584）、第 342 列 TD-MERGE-BASE-MAIN #1200（swe-585，lead 技術段落），都是 py，in-progress。
 2026-12-29 pm（patrol）：第 341、342 列的角色欄改成「py（swe tab）」，patrol 才算成 py 名額（原本寫 swe，算成 cargo）。
 2026-12-29 pm（看門狗）：第 341 列 PR #1201、第 342 列 PR #1202 已開，swe-584、swe-585 已關，review。
+2026-12-29 pm（platform-merge）：第 340 列 #1197 合併（3b0f89ab，PR #1198），重新開啟、merged，等 qa。

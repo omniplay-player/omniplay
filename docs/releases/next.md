@@ -12,7 +12,7 @@
   2. `test-play` 的最大化與全螢幕拖動：照 `docs/qa/UX-FULLSCREEN-DRAG.md` 的腳本跑 1 次。log 有 2 次 `window drag start`，全螢幕那次有 `fullscreen=false via=drag`，沒有 `skipped (maximized)`，dropped 0。
 - 出版條件結果：PASS（qa `docs/qa/v0.27.0.md`，2026-12-28，main 42baa25e 的 release build）。決定 222 檢查：已登入 1149 格、未登入 1138 格，結束碼都是 0。test-play 的最大化與全螢幕拖動：`window drag start` 2 行，全螢幕那次有 `fullscreen=false via=drag`，沒有 `skipped (maximized)`，dropped 0，結束碼 0。42baa25e 之後只有文件的 commit。pm 請 platform-merge 出 0.27.0。
 - 出版結果：2026-12-29 platform-merge 出版 v0.27.0，tag 在 1b617f9c，5 個檔（ubuntu tar.gz、arch tar.gz、windows exe、windows zip、SHA256SUMS），https://github.com/omniplay-player/omniplay/releases/tag/v0.27.0 。tag 的 CI 超過 60 分鐘（linux job 卡在 apt），`release.py publish` 先放棄，build 成功後用 `release.py attach` 補上附檔。
-- 出版驗收：等 qa（`docs/workflow/release.md` 的「出版驗收」）。
+- 出版驗收：PASS（qa `docs/qa/v0.27.0.md` 下半，2026-12-29）。Release 不是 Draft，5 個檔與 `SHA256SUMS` 相符；Arch 版 install.sh 裝到暫時的 HOME，實播 YouTube 結束碼 0；Ubuntu 版 `ldd` 沒有 `not found`，`--version` 是 0.27.0，有 `omniplay-ytbg`。v0.27.0 的出版完成。
 - 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
 - 已知問題與未驗證的項目照 changelog。
 

@@ -342,8 +342,10 @@ pub struct CardPage {
 /// One Shorts shelf of the home (REQ-YT-200).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortsShelf {
-    /// `rowIndex`: the number of rows of videos before the shelf (REQ-YT-201).
-    pub row: usize,
+    /// The number of `CardPage::cards` that are before the shelf in `contents[]` (REQ-YT-201 (b)).
+    pub before: usize,
+    /// `rowIndex` of the answer. Only for the log: the web page counts it for its own columns.
+    pub row_index: Option<u64>,
     /// The text of the answer (`Shorts`).
     pub title: String,
     pub cards: Vec<Short>,
@@ -1316,21 +1318,18 @@ fn short(r: &Value) -> Option<Short> {
     Some(Short { card, badge: of("/badge/badgeViewModel/badgeText").unwrap_or_default() })
 }
 
-/// The Shorts shelves under `root`, and the card renderers in them, with or without a card. An
-/// `adSlotRenderer` in a shelf is not read.
-fn shorts_shelves<'a>(root: &'a Value, log: &Log) -> (Vec<ShortsShelf>, Vec<&'a Value>) {
+/// The Shorts shelves under `root`, also the ones without a card, and the card renderers in them
+/// with the index of their shelf. `before` is not known yet. An `adSlotRenderer` in a shelf is not
+/// read.
+fn shorts_shelves(root: &Value) -> (Vec<ShortsShelf>, Vec<(usize, &Value)>) {
     let (mut shelves, mut read) = (Vec::new(), Vec::new());
     for shelf in all(root, "richShelfRenderer") {
         let items = shelf.get("contents").and_then(Value::as_array).into_iter().flatten();
         let lockups: Vec<&Value> = items.filter_map(|i| i.pointer("/richItemRenderer/content/shortsLockupViewModel")).collect();
         let cards: Vec<Short> = lockups.iter().filter_map(|r| short(r)).collect();
-        read.extend(lockups);
-        if cards.is_empty() {
-            continue;
-        }
-        let row = shelf.get("rowIndex").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0) as usize;
-        log(&format!("[youtube] shorts shelf row={row} cards={}", cards.len()));
-        shelves.push(ShortsShelf { row, title: shelf.get("title").and_then(text).unwrap_or_default(), cards });
+        read.extend(lockups.into_iter().map(|r| (shelves.len(), r)));
+        let row_index = shelf.get("rowIndex").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+        shelves.push(ShortsShelf { before: 0, row_index, title: shelf.get("title").and_then(text).unwrap_or_default(), cards });
     }
     (shelves, read)
 }
@@ -1347,7 +1346,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     collect(root, keys, &mut found);
     let mut in_members_shelf = Vec::new();
     all(root, "shelfRenderer").into_iter().filter(|s| members_shelf(s)).for_each(|s| collect(s, keys, &mut in_members_shelf));
-    let (shorts, in_shelves) = if kind == Kind::Home { shorts_shelves(root, log) } else { Default::default() };
+    let (mut shorts, in_shelves) = if kind == Kind::Home { shorts_shelves(root) } else { Default::default() };
     let members = shorts.iter().flat_map(|s| &s.cards).filter(|c| c.card.members_only).count() as u32;
     let mut skipped = Skipped { members, ..Skipped::default() };
     let mut cards = Vec::new();
@@ -1359,7 +1358,9 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     }
     let mut other_lockups: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for (name, r) in found {
-        if in_shelves.iter().any(|s| std::ptr::eq(*s, r)) {
+        if let Some((k, _)) = in_shelves.iter().find(|(_, s)| std::ptr::eq(*s, r)) {
+            // `found` is in the order of `contents[]`: the cards so far are before the shelf.
+            shorts[*k].before = cards.len();
             continue;
         }
         let class = match name {
@@ -1387,6 +1388,12 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
                 }
             },
         }
+    }
+    shorts.retain(|s| !s.cards.is_empty());
+    for s in &shorts {
+        // `row` is the row of the home in 2 columns (REQ-YT-180).
+        let row_index = s.row_index.map_or("none".to_string(), |n| n.to_string());
+        log(&format!("[youtube] shorts shelf row={} before={} row_index={row_index} cards={}", s.before.div_ceil(2), s.before, s.cards.len()));
     }
     if dropped > 0 {
         log(&format!("[youtube] catalog dropped n={dropped}"));
@@ -2063,7 +2070,7 @@ mod tests {
 
         let home = body(vec![shelf_of(1, nine(0)), shelf_of(3, nine(10))]);
         let (page, log) = read(&home, Kind::Home);
-        assert_eq!(page.shorts.iter().map(|s| (s.row, s.title.as_str(), s.cards.len())).collect::<Vec<_>>(), [(1, "Shorts", 9), (3, "Shorts", 9)]);
+        assert_eq!(page.shorts.iter().map(|s| (s.row_index, s.title.as_str(), s.cards.len())).collect::<Vec<_>>(), [(Some(1), "Shorts", 9), (Some(3), "Shorts", 9)]);
         let ids: Vec<&str> = page.shorts[0].cards.iter().map(|c| c.card.video_id.as_str()).collect();
         assert_eq!(ids, ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]);
         let c = &page.shorts[0].cards[0];
@@ -2071,7 +2078,7 @@ mod tests {
         assert_eq!(page.shorts[0].cards[1].badge, "");
         assert!(page.cards.is_empty());
         assert_eq!(log.matches("[youtube] shorts shelf row=").count(), 2);
-        assert!(log.contains("[youtube] shorts shelf row=3 cards=9"), "{log}");
+        assert!(log.contains("[youtube] shorts shelf row=0 before=0 row_index=3 cards=9"), "{log}");
         assert!(!log.contains("catalog skipped"), "{log}");
 
         // Only a 9:16 picture; no video id; an ad; a shelf with no card left.
@@ -2090,6 +2097,58 @@ mod tests {
         let (page, log) = read(&home, Kind::Browse);
         assert!(page.shorts.is_empty() && page.cards.is_empty());
         assert!(log.contains("[youtube] catalog skipped live=0 shorts=18 members=0"), "{log}");
+    }
+
+    /// REQ-YT-201 (b): a shelf is placed by the videos before it in `contents[]`, not by `rowIndex`.
+    #[test]
+    fn shorts_shelves_by_their_place() {
+        let read = |contents: Vec<Value>| {
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let out = lines.clone();
+            let log: Log = Arc::new(move |l: &str| out.lock().unwrap().push(l.to_string()));
+            let body = json!({"contents": {"richGridRenderer": {"contents": contents}}}).to_string();
+            (cards_page(&body, Kind::Home, false, &log).unwrap(), lines.lock().unwrap().join("\n"))
+        };
+        let item = |r: Value| json!({"richItemRenderer": {"content": r}});
+        let videos = |r: std::ops::Range<usize>| r.map(|n| item(json!({"videoRenderer": video(&format!("v{n}"))}))).collect::<Vec<_>>();
+        let shelf = |row_index: Option<usize>, cards: Vec<Value>| {
+            let mut s = shelf_of(0, cards);
+            let r = s["richSectionRenderer"]["content"]["richShelfRenderer"].as_object_mut().unwrap();
+            r.remove("rowIndex");
+            r.extend(row_index.map(|n| ("rowIndex".to_string(), json!(n))));
+            s
+        };
+        let in_order = |page: &CardPage, n: usize| assert_eq!(page.cards.iter().map(|c| c.video_id.clone()).collect::<Vec<_>>(), (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>());
+
+        // 4 videos, a shelf, 6 videos with an ad and a video that is dropped between them, a
+        // shelf, 2 videos. A shelf without a card changes nothing.
+        let mut bad = video("bad");
+        bad.as_object_mut().unwrap().remove("title");
+        let mut no_id = lockup_short(30, false);
+        no_id["onTap"] = json!({});
+        let contents = [
+            videos(0..4),
+            vec![shelf(None, vec![lockup_short(1, false), lockup_short(2, false)])],
+            videos(4..7),
+            vec![item(json!({"adSlotRenderer": {"videoRenderer": video("ad")}})), item(json!({"videoRenderer": bad})), shelf(None, vec![no_id])],
+            videos(7..10),
+            vec![shelf(None, vec![lockup_short(11, false)])],
+            videos(10..12),
+        ]
+        .concat();
+        let (page, log) = read(contents);
+        assert_eq!(page.shorts.iter().map(|s| (s.before, s.row_index, s.cards.len())).collect::<Vec<_>>(), [(4, None, 2), (10, None, 1)]);
+        in_order(&page, 12);
+        let shelves: Vec<&str> = log.lines().filter(|l| l.contains("shorts shelf")).collect();
+        assert_eq!(shelves, ["[youtube] shorts shelf row=2 before=4 row_index=none cards=2", "[youtube] shorts shelf row=5 before=10 row_index=none cards=1"]);
+
+        // An odd number of videos; the `rowIndex` of the answer changes only the log.
+        for (index, name) in [(None, "none"), (Some(1), "1")] {
+            let (page, log) = read([videos(0..3), vec![shelf(index, vec![lockup_short(1, false)])], videos(3..6)].concat());
+            assert_eq!(page.shorts[0].before, 3);
+            in_order(&page, 6);
+            assert!(log.contains(&format!("[youtube] shorts shelf row=2 before=3 row_index={name} cards=1")), "{log}");
+        }
     }
 
     #[cfg(unix)]

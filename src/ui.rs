@@ -556,6 +556,8 @@ pub enum OverlayAsk {
     Fullscreen(bool),
     /// From maximized back to the card.
     Card,
+    /// Move the window with the mouse (REQ-YT-151 (h)).
+    Drag,
 }
 
 impl Player {
@@ -1331,6 +1333,24 @@ impl Player {
             self.fs_saved = fs_save(self.fs_check, self.fs_saved, cur);
         }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
+    }
+
+    /// Move the window with the mouse, out of fullscreen first (REQ-PLAY-044). The window system
+    /// takes a maximized window out of that state itself. The play overlay's window is the browse
+    /// window's.
+    fn drag_window(&mut self, now: Instant) {
+        if self.windowed {
+            self.overlay_ask = Some(OverlayAsk::Drag);
+            self.ctx.request_repaint();
+            return;
+        }
+        if self.fullscreen {
+            self.toggle_fullscreen("drag");
+            // The window goes where the mouse takes it, not back to its place (`watch_geometry`).
+            self.fs_saved = None;
+        }
+        eprintln!("[ui] t={:.3} window drag start", self.secs(now));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 
     /// Start a download of subtitle track `i` unless it is cached or already loading.
@@ -2268,19 +2288,14 @@ impl Player {
         // fullscreen, press and move = drag the window (`VideoPointer`).
         let video_resp = ui.interact(area, Id::unique("video"), Sense::click());
         let controls: Vec<Rect> = if show_bar { std::iter::once(bar).chain(back).collect() } else { Vec::new() };
-        let f = pointer_frame(&self.ctx, &video_resp, now, &controls, self.menu_rect, self.menu.is_some(), self.fullscreen);
+        let f = pointer_frame(&self.ctx, &video_resp, now, &controls, self.menu_rect, self.menu.is_some());
         for a in self.clicks.step(&f) {
             match a {
                 VideoAction::CloseMenu => self.close_menu("click-outside"),
                 VideoAction::Fullscreen => self.toggle_fullscreen("double-click"),
                 VideoAction::Pause(c) => self.toggle_pause("click", c),
-                // The overlay stays where it is, and so does the window under it.
-                VideoAction::StartDrag | VideoAction::DragSkipped if self.windowed => {}
-                VideoAction::StartDrag => {
-                    eprintln!("[ui] t={:.3} window drag start", self.secs(now));
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                VideoAction::DragSkipped => eprintln!("[ui] t={:.3} window drag skipped (maximized)", self.secs(now)),
+                VideoAction::StartDrag => self.drag_window(now),
+                VideoAction::DragSkipped => eprintln!("[ui] t={:.3} window drag skipped (double-click window)", self.secs(now)),
             }
         }
 
@@ -2371,10 +2386,6 @@ struct PointerFrame {
     /// The press is in the open menu.
     in_menu: bool,
     menu_open: bool,
-    fullscreen: bool,
-    /// The window is maximized (unknown counts as not maximized). No window drag then: the
-    /// window manager would un-maximize it (REQ-PLAY-044, DEF-BACK-SHRINK).
-    maximized: bool,
     /// egui saw a click on the video area (released near the press, not held too long).
     clicked: bool,
     /// The primary button went up.
@@ -2396,8 +2407,9 @@ enum Gesture {
     #[default]
     Idle,
     /// Pressed, not moved past `DRAG_START` yet. `second`: second press of a double click.
-    /// `can_drag`: windowed, no menu open, not on the controls (REQ-PLAY-044).
-    /// `skip`: same, but maximized; past `DRAG_START` only logs once (DEF-BACK-SHRINK).
+    /// `can_drag`: no menu open, not on the controls (REQ-PLAY-044).
+    /// `skip`: same, but within the double-click time after a release; past `DRAG_START` only
+    /// logs once (DEF-BACK-SHRINK).
     Pressed { origin: Pos2, second: bool, can_drag: bool, skip: bool },
     /// `StartDrag` sent; the window manager moves the window. `outer`: window frame then.
     Dragging { outer: Option<Rect> },
@@ -2414,7 +2426,7 @@ enum VideoAction {
     CloseMenu,
     /// Move the window with the mouse (`ViewportCommand::StartDrag`).
     StartDrag,
-    /// A drag past `DRAG_START` on a maximized window: nothing moves, only a log line.
+    /// A drag past `DRAG_START` right after a click: nothing moves, only a log line.
     DragSkipped,
 }
 
@@ -2426,6 +2438,8 @@ struct VideoPointer {
     gesture: Gesture,
     /// Release time of a single click, waiting for a possible second click.
     pending_click: Option<Instant>,
+    /// The last release of the button, after any press.
+    released_at: Option<Instant>,
     /// The next click release on the video closed a menu: no pause.
     swallow_click: bool,
 }
@@ -2455,8 +2469,9 @@ impl VideoPointer {
                     // Decided at the release: a drag is no second click.
                     self.pending_click = None;
                 }
-                let drag = !f.fullscreen && !f.menu_open && !f.in_menu;
-                self.gesture = Gesture::Pressed { origin, second, can_drag: drag && !f.maximized, skip: drag && f.maximized };
+                let drag = !f.menu_open && !f.in_menu;
+                let recent = self.released_at.is_some_and(|r| f.now - r < DOUBLE_CLICK);
+                self.gesture = Gesture::Pressed { origin, second, can_drag: drag && !recent, skip: drag && recent };
             }
         }
         if let (Gesture::Pressed { origin, can_drag: true, .. }, Some(pos)) = (self.gesture, f.held_at)
@@ -2484,6 +2499,7 @@ impl VideoPointer {
             }
         }
         if f.released {
+            self.released_at = Some(f.now);
             self.gesture = Gesture::Idle;
             self.swallow_click = false;
         }
@@ -2504,7 +2520,7 @@ pub(crate) fn on_window_button(ctx: &egui::Context, pos: Pos2) -> bool {
 
 /// The pointer input of this pass for `VideoPointer::step`. `resp`: the video area;
 /// `controls`: control bar and back button rectangles while they are shown.
-fn pointer_frame(ctx: &egui::Context, resp: &egui::Response, now: Instant, controls: &[Rect], menu_rect: Option<Rect>, menu_open: bool, fullscreen: bool) -> PointerFrame {
+fn pointer_frame(ctx: &egui::Context, resp: &egui::Response, now: Instant, controls: &[Rect], menu_rect: Option<Rect>, menu_open: bool) -> PointerFrame {
     // The response reads the context: not inside `ctx.input` (its lock is not reentrant).
     let (hovered, clicked) = (resp.hovered(), resp.clicked());
     ctx.input(|i| {
@@ -2517,8 +2533,6 @@ fn pointer_frame(ctx: &egui::Context, resp: &egui::Response, now: Instant, contr
             on_controls: controls.iter().any(at),
             in_menu: menu_rect.as_ref().is_some_and(at),
             menu_open,
-            fullscreen,
-            maximized: i.viewport().maximized.unwrap_or(false),
             clicked,
             released: p.primary_released(),
             held_at: p.primary_down().then(|| p.latest_pos()).flatten(),
@@ -3504,6 +3518,8 @@ pub(crate) mod tests {
         maximized: bool,
         /// The window system was asked to move the window.
         moves: u32,
+        /// `Maximized` commands.
+        max_cmds: u32,
         t: f64,
         /// A focused text field next to the player.
         text: Option<String>,
@@ -3540,7 +3556,7 @@ pub(crate) mod tests {
             if youtube {
                 p.set_windowed();
             }
-            let mut w = Win { ctx, p, fullscreen: false, maximized: false, moves: 0, t: 0.0, text: None, state: PlayerState::Running, size: WIN };
+            let mut w = Win { ctx, p, fullscreen: false, maximized: false, moves: 0, max_cmds: 0, t: 0.0, text: None, state: PlayerState::Running, size: WIN };
             w.frame(vec![Event::PointerMoved(Pos2::new(500.0, 300.0))]);
             w
         }
@@ -3569,14 +3585,21 @@ pub(crate) mod tests {
             match self.p.take_overlay_ask() {
                 Some(OverlayAsk::Fullscreen(on)) => self.fullscreen = on,
                 Some(OverlayAsk::Card) => self.maximized = false,
+                Some(OverlayAsk::Drag) => self.moves += 1,
                 None => {}
             }
             for c in &out.viewport_output[&egui::ViewportId::ROOT].commands {
                 assert!(!self.p.windowed || matches!(c, egui::ViewportCommand::SetTheme(_)), "the overlay sends no window command: {c:?}");
                 match c {
                     egui::ViewportCommand::Fullscreen(on) => self.fullscreen = *on,
-                    egui::ViewportCommand::Maximized(on) => self.maximized = *on,
-                    egui::ViewportCommand::StartDrag => self.moves += 1,
+                    egui::ViewportCommand::Maximized(on) => {
+                        self.maximized = *on;
+                        self.max_cmds += 1;
+                    }
+                    egui::ViewportCommand::StartDrag => {
+                        assert!(!self.fullscreen, "out of fullscreen first");
+                        self.moves += 1;
+                    }
                     _ => {}
                 }
             }
@@ -3610,6 +3633,19 @@ pub(crate) mod tests {
             self.frame(vec![Event::PointerMoved(pos)]);
             self.frame(vec![b(true)]);
             self.frame(vec![b(false)]);
+        }
+
+        /// Press on the picture, move by `dx`, release, and wait for a click to count.
+        fn drag(&mut self, dx: f32) {
+            let at = Pos2::new(300.0, 300.0);
+            let b = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let to = at + Vec2::new(dx, 0.0);
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![b(at, true)]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![b(to, false)]);
+            std::thread::sleep(DOUBLE_CLICK);
+            self.frame(Vec::new());
         }
 
         /// The center of a control in the last `[ui] layout` line.
@@ -4301,17 +4337,35 @@ pub(crate) mod tests {
         assert_eq!(w.p.chapter_builds, n + 3);
     }
 
-    /// A press that moves on the picture of the overlay does not move the window, and is no click.
+    /// REQ-YT-151 (h): a press that moves on the picture of the overlay asks the browse window for
+    /// the move, once, and is no click.
     #[test]
-    fn a_drag_in_the_overlay_moves_nothing() {
-        let mut w = Win::new(true);
-        let at = Pos2::new(300.0, 300.0);
-        w.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
-        w.frame(vec![Event::PointerMoved(at + Vec2::new(40.0, 0.0))]);
-        w.frame(vec![Event::PointerButton { pos: at + Vec2::new(40.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
-        std::thread::sleep(DOUBLE_CLICK);
-        w.frame(Vec::new());
-        assert!(w.moves == 0 && !w.p.view.is_paused());
+    fn a_drag_in_the_overlay_asks_for_a_move() {
+        for full in [false, true] {
+            let mut w = Win::new(true);
+            w.fullscreen = full;
+            w.frame(Vec::new());
+            w.drag(40.0);
+            assert!(w.moves == 1 && !w.p.view.is_paused(), "full={full}");
+            assert_eq!(w.fullscreen, full, "the browse window leaves it");
+        }
+    }
+
+    /// REQ-PLAY-044 (1) (e), (e2), (g): a drag leaves fullscreen first, then asks for one move; the
+    /// window system un-maximizes. The video plays on.
+    #[test]
+    fn windrag_window_commands() {
+        for (full, max) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut w = Win::new(false);
+            (w.fullscreen, w.maximized) = (full, max);
+            w.frame(Vec::new());
+            w.p.fs_saved = Some((Rect::ZERO, Pos2::ZERO));
+            w.drag(7.0);
+            assert_eq!((w.fullscreen, w.moves, w.max_cmds), (false, 1, 0), "full={full} max={max}");
+            assert_eq!(w.size(), WIN);
+            assert!(!w.p.view.is_paused());
+            assert!(!full || w.p.fs_saved.is_none(), "X11: not moved back");
+        }
     }
 
     /// REQ-YT-152 (e): `Q` and `Backspace` end the play, in the card and in
@@ -4466,9 +4520,6 @@ pub(crate) mod tests {
         /// egui time (seconds).
         t: f64,
         pos: Pos2,
-        fullscreen: bool,
-        /// `ViewportInfo::maximized` is `Some(this)`.
-        maximized: bool,
         menu: Option<Rect>,
         outer: Option<Rect>,
         bar_clicks: usize,
@@ -4481,7 +4532,7 @@ pub(crate) mod tests {
 
     impl Mouse {
         fn new() -> Self {
-            let mut m = Mouse { ctx: egui::Context::default(), vp: VideoPointer::default(), t0: Instant::now(), t: 0.0, pos: Pos2::new(400.0, 200.0), fullscreen: false, maximized: false, menu: None, outer: None, bar_clicks: 0, acts: Vec::new() };
+            let mut m = Mouse { ctx: egui::Context::default(), vp: VideoPointer::default(), t0: Instant::now(), t: 0.0, pos: Pos2::new(400.0, 200.0), menu: None, outer: None, bar_clicks: 0, acts: Vec::new() };
             m.frame(vec![Event::PointerMoved(m.pos)], 0);
             m
         }
@@ -4493,12 +4544,11 @@ pub(crate) mod tests {
             let mut raw = egui::RawInput { screen_rect: Some(AREA), time: Some(self.t), events, ..Default::default() };
             let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
             info.outer_rect = self.outer;
-            info.maximized = Some(self.maximized);
             let (vp, acts, clicks) = (&mut self.vp, &mut self.acts, &mut self.bar_clicks);
-            let (fullscreen, menu) = (self.fullscreen, self.menu);
+            let menu = self.menu;
             let mut out = self.ctx.run_ui(raw, |ui| {
                 let resp = ui.interact(AREA, Id::unique("video"), Sense::click());
-                let f = pointer_frame(ui.ctx(), &resp, now, &[BAR, BACK], menu, menu.is_some(), fullscreen);
+                let f = pointer_frame(ui.ctx(), &resp, now, &[BAR, BACK], menu, menu.is_some());
                 acts.extend(vp.step(&f));
                 for r in [BAR, BACK] {
                     if ui.put(r, egui::Button::new("x")).clicked() {
@@ -4552,23 +4602,20 @@ pub(crate) mod tests {
 
     /// REQ-UX-076 (7), REQ-UX-073: right clicks on the video are no left-click actions: two
     /// within the double-click time do not toggle fullscreen, none pauses, a right press that
-    /// moves past `DRAG_START` drags no window (maximized or not).
+    /// moves past `DRAG_START` drags no window.
     #[test]
     fn right_clicks_no_video_action() {
-        for maximized in [false, true] {
-            let mut m = Mouse::new();
-            m.maximized = maximized;
-            let right = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
-            for _ in 0..2 {
-                m.frame(vec![right(m.pos, true)], 16);
-                m.frame(vec![right(m.pos, false)], 16);
-            }
+        let mut m = Mouse::new();
+        let right = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        for _ in 0..2 {
             m.frame(vec![right(m.pos, true)], 16);
-            m.drag_by(20.0);
             m.frame(vec![right(m.pos, false)], 16);
-            assert_eq!(m.settle(), Vec::new(), "maximized={maximized}");
-            assert_eq!(m.bar_clicks, 0);
         }
+        m.frame(vec![right(m.pos, true)], 16);
+        m.drag_by(20.0);
+        m.frame(vec![right(m.pos, false)], 16);
+        assert_eq!(m.settle(), Vec::new());
+        assert_eq!(m.bar_clicks, 0);
     }
 
     fn pauses(a: &[VideoAction]) -> usize {
@@ -4645,19 +4692,7 @@ pub(crate) mod tests {
         assert_eq!(pauses(&a), 1, "{a:?}");
         let mut m = Mouse::new();
         m.gesture(0.0).gesture(7.0);
-        assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
-    }
-
-    /// REQ-PLAY-044 (1)(e): fullscreen, (b) = no drag (and no click: moved too far).
-    /// Double click still leaves fullscreen.
-    #[test]
-    fn windrag_e_no_drag_in_fullscreen() {
-        let mut m = Mouse::new();
-        m.fullscreen = true;
-        m.gesture(7.0);
-        assert_eq!(m.settle(), vec![]);
-        m.gesture(0.0).gesture(0.0);
-        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
+        assert_eq!(m.settle(), vec![VideoAction::DragSkipped]);
     }
 
     /// REQ-PLAY-044 (1)(f): (b) on the control bar, the back button, in the menu, or outside
@@ -4689,28 +4724,19 @@ pub(crate) mod tests {
         assert_eq!(pauses(&m.settle()), 1);
     }
 
-    /// REQ-PLAY-044 (1)(g), DEF-BACK-SHRINK: maximized, (b) = no drag, no click, one log
-    /// action per press. Then (a) within the double-click time = single click, no fullscreen.
-    /// (b) as the second press of a double click: no fullscreen, no pause. A double click
-    /// still toggles fullscreen; restored, (b) drags again.
+    /// REQ-PLAY-044 (1)(h), DEF-BACK-SHRINK: a press within the double-click time after a release,
+    /// (b) = no drag, no click, no half of a double click, one log action per press. Also after a
+    /// double click. After that time (b) drags.
     #[test]
-    fn windrag_g_no_drag_when_maximized() {
+    fn windrag_h_no_drag_right_after_a_click() {
         let mut m = Mouse::new();
-        m.maximized = true;
-        m.press().drag_by(7.0);
-        assert_eq!(m.acts, vec![VideoAction::DragSkipped]);
+        m.gesture(0.0).gesture(0.0).press().drag_by(7.0);
+        assert_eq!(m.acts, vec![VideoAction::Fullscreen, VideoAction::DragSkipped]);
         m.drag_by(50.0).release();
-        assert_eq!(m.acts, vec![VideoAction::DragSkipped], "one log per press");
+        assert_eq!(m.acts.len(), 2, "one log per press");
         m.gesture(0.0);
         let a = m.settle();
-        assert_eq!(a.iter().filter(|x| **x == VideoAction::Fullscreen).count(), 0, "{a:?}");
-        assert_eq!(pauses(&a), 1, "{a:?}");
-        assert_eq!(a.len(), 2, "{a:?}");
-        m.gesture(0.0).gesture(7.0);
-        assert_eq!(m.settle(), vec![VideoAction::DragSkipped]);
-        m.gesture(0.0).gesture(0.0);
-        assert_eq!(m.settle(), vec![VideoAction::Fullscreen]);
-        m.maximized = false;
+        assert_eq!((a.len(), pauses(&a)), (3, 1), "a single click: {a:?}");
         m.gesture(7.0);
         assert_eq!(m.settle(), vec![VideoAction::StartDrag]);
     }

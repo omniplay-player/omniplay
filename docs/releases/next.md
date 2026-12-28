@@ -1,4 +1,4 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.28.0（見下方 v0.28.0 段落）。前一版 0.27.0（pm，2026-12-29，tag 在 1b617f9c，見下方 v0.27.0 段落）。再前一版 0.26.0（pm，2026-12-27，tag 在 86a89fd9）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號未定。前一版 0.28.0（pm，2026-12-29，tag 在 1d21025d，見下方 v0.28.0 段落）。再前一版 0.27.0（pm，2026-12-29，tag 在 1b617f9c）。再前一版 0.26.0（pm，2026-12-27，tag 在 86a89fd9）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
@@ -11,6 +11,7 @@
   1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
   2. Shorts 區塊：用 `docs/qa/Y-SHORTS-SHELF.md` 的 fixture 跑 `browse --fake`（`tools/headless.sh`，暫時的 HOME 與 XDG 目錄）。log 的 2 行 `[youtube] shorts shelf` 的 `row=` 都不是 0 而且不同。按 Shorts 卡片，log 有 `youtube open video=`，在展開卡播放，結束碼 0。
 - 出版條件結果：PASS（qa `docs/qa/v0.28.0.md`，2026-12-29，main 150b8e56 的 release build）。決定 222 檢查：已登入 1155 格、未登入 1157 格，結束碼都是 0，丟幀 0。Shorts 區塊：`browse --fake` 按 Shorts 卡片在展開卡播放，dropped 0，結束碼 0。`browse --fake` 不印 `[youtube] shorts shelf` 的行，所以 `row=` 用已登入的真首頁確認：`row=1`、`row=3`，`row_index=none`。150b8e56 之後只有文件的 commit。pm 請 platform-merge 出 0.28.0。
+- 出版結果：2026-12-29 platform-merge 出版 v0.28.0，tag 在 1d21025d（release.py 的版號 commit，CI 的 base 是 bbd690a6），5 個檔（ubuntu tar.gz、arch tar.gz、windows exe、windows zip、SHA256SUMS），https://github.com/omniplay-player/omniplay/releases/tag/v0.28.0 。
 - 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
 - 已知問題與未驗證的項目照 changelog。
 

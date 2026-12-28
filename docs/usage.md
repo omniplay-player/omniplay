@@ -2236,6 +2236,13 @@ YouTube 的展開卡（REQ-YT-150 到 154）：在 `omniplay browse` 中按 YouT
 
 關閉展開卡後，選片畫面在原來的位置，omniplay 不結束。視窗標題列的 × 與 `Alt+F4` 結束 omniplay。
 
+展開卡的拖動（REQ-YT-151 (h)）：
+
+- 展開卡全螢幕時拖動，照上面「播放畫面」的拖動規則。
+- 主視窗本來就是全螢幕時：
+  - 展開卡是全螢幕：主視窗離開全螢幕，回到選片畫面進全螢幕前的狀態，再移動。
+  - 展開卡是卡片或最大化：不拖動，不離開全螢幕。log 印 1 行 `[ui] t=<秒> window drag skipped (browse fullscreen)`。
+
 log 有下列 4 種行：
 
 - 開啟：`[ui] player overlay open service=youtube`。

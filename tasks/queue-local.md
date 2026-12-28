@@ -1208,3 +1208,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-28 pm（architect `arch-1187-scope.md`）：第 335 列 #1187 Scope 改成 `src/ui.rs`、`src/browse.rs`（拿掉 `window_state.rs`），跨模組，1 個任務，ready。coordinator 回來後派。REQ-PLAY-044 驗收的「取消最大化 1 次」交 sa 改。
 2026-12-28 pm（coordinator）：coordinator 回來。第 335 列 #1187 派給 swe-578，in-progress。
 2026-12-28 pm（coordinator）：第 335 列 #1187 PR #1188（`src/ui.rs`、`src/browse.rs`，+231 −93），review。swe-578 清理時誤停共用的 nftest（20:43:43，20:44 重啟），交 triage 查。
+2026-12-28 pm（platform `platform-1188-ask.md` 第 2 點）：待併：`docs/usage.md` 第 2125、2132、2566、2567 行附近的「全螢幕與最大化不拖動」是舊規則。和 #1184 的 Apple TV 登入 log 範例（第 429、441 行）一起，#1188 合併後開 1 個 py 文件任務改 `docs/usage.md`。

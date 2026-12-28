@@ -1,6 +1,17 @@
-**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號未定。前一版 0.27.0（pm，2026-12-29，tag 在 1b617f9c，見下方 v0.27.0 段落）。再前一版 0.26.0（pm，2026-12-27，tag 在 86a89fd9）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
+**出版方式：** 持續出版（lead 決定 203（e37d2e5c），2026-12-25）。review PASS 而且 head 的 CI 通過就合併進 main，不再有目標任務、切線、rc。出版直接在 main 上 CI 通過的 commit 打 `vX.Y.Z` tag，版號一定遞增。下一個版號 0.28.0（見下方 v0.28.0 段落）。前一版 0.27.0（pm，2026-12-29，tag 在 1b617f9c，見下方 v0.27.0 段落）。再前一版 0.26.0（pm，2026-12-27，tag 在 86a89fd9）。再前一版 0.24.0（pm，2026-12-26，lead `lead-release-0240.md`：v0.23.0 之後合併了 YouTube 播放視窗、觀看頁照網頁版、片中廣告接著播等使用者看得到的新功能，決定 220 第 3 點是 MINOR。0.23.1 沒有出）。2026-12-26 platform-merge 的出版請求（只有 #929 TD-SABR-REQ-LOG，只在 `OMNIPLAY_YT_ADS=1` 時多記 log）：不出，使用者看不到差別，等下一個使用者看得到的合併（例如 #930）一起出。
 **目標任務：** 停用（決定 203）。
 **排除：** —
+
+## v0.28.0：YouTube 首頁的 Shorts 區塊（pm，2026-12-29）
+
+- 版號：MINOR 0.28.0（決定 220 第 3 點）。Y-SHORTS-SHELF（#1193）是使用者看得到的新功能：YouTube 首頁顯示 Shorts 區塊。
+- 內容：v0.27.0 之後合併進 main 的 5 個任務（#1193、#1195、#1197、#1199、#1200），見 `docs/changelog.md` 的 v0.28.0 段落。
+- 要出版的程式：main 150b8e56。3b0f89ab（#1198）到 150b8e56 沒有改 `src/`、`Cargo.toml`、`Cargo.lock`，只多 `tools/issue.py`、`tools/test_issue.py` 與文件。
+- 出版條件：qa 在 150b8e56（或之後只多文件 commit 的 main）的 release build 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。不用帳號租約。
+  1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
+  2. Shorts 區塊：用 `docs/qa/Y-SHORTS-SHELF.md` 的 fixture 跑 `browse --fake`（`tools/headless.sh`，暫時的 HOME 與 XDG 目錄）。log 的 2 行 `[youtube] shorts shelf` 的 `row=` 都不是 0 而且不同。按 Shorts 卡片，log 有 `youtube open video=`，在展開卡播放，結束碼 0。
+- 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
+- 已知問題與未驗證的項目照 changelog。
 
 ## v0.27.0：全螢幕與最大化時拖動視窗（pm，2026-12-28）
 

@@ -2,6 +2,42 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.28.0
+
+YouTube 首頁顯示 Shorts 區塊。
+
+### YouTube
+
+- 首頁的 Shorts 區塊。以前：首頁略過 Shorts。現在（Y-SHORTS-SHELF #1193、DEF-YT-SHORTS-ROW #1197）：
+  - 每個 Shorts 區塊佔 1 整列，畫前 5 張卡片。卡片是 2:3 的縮圖、標題、觀看次數，有徽章時畫在縮圖上。
+  - 區塊照它在首頁回應中的位置，放在一般影片的列之間。
+  - 上下鍵在列之間移動，Shorts 區塊算 1 列。左右鍵在區塊的卡片之間移動。
+  - 按 Shorts 卡片，影片在展開卡播放，播完不接下一部。
+- 觀看頁的頻道名稱。以前：從 Shorts 卡片開的觀看頁沒有頻道名稱。現在（DEF-YT-WATCH-CHANNEL #1195）：卡片沒有頻道名稱時，用觀看頁回應的名稱，按名稱可以開頻道頁。
+
+### 內部與工具
+
+- `tools/issue.py merge` 遇到 base 不是 main 的 PR 時停下，`--force` 也不略過（TD-MERGE-BASE-MAIN #1200）。
+- Shorts 設計文件的位置說明改成照回應中的位置（DOC-SHORTS-DESIGN-ROW #1199）。
+
+### 已知問題
+
+- 未登入的 YouTube 首頁沒有影片，所以也沒有 Shorts 區塊。
+- Shorts 區塊只顯示前 5 張，不能橫向捲動。
+- Apple TV 的觀看狀態可能送不出去（`status=nouser`）。請重新執行 1 次 `omniplay login appletv`。結果仍是 `user=no` 時，觀看狀態不會送出（DEF-ATV-NOUSER）。
+- Apple TV 不顯示字幕。
+- `omniplay play` 的 Apple TV 網址只接受電影。影集從選片畫面播放。
+- Windows 版播到片尾後跳轉，播放中止（DEF-WIN-SEEK-END）。
+- Windows 版連續跳轉後影格停滯約 10 秒（#575）。
+
+### 未驗證的項目
+
+本版沒有實測這些項目，不擋出版：
+
+- 在使用者的桌面上，全螢幕與最大化時拖動，視窗真的移動（#1187 驗收 3）。
+- Windows 版的拖動與 Shorts 區塊，還沒有在 Windows 上實測。
+- Apple TV 的觀看狀態回報與從「繼續觀看」接著播（#1179、#1181），等重新登入的結果。
+
 ## v0.27.0
 
 播放中全螢幕或視窗最大化時，也可以按住影片畫面拖動視窗。

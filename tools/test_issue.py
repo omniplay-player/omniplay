@@ -383,6 +383,7 @@ class MergeCi(unittest.TestCase):
     """Decision 153: merge reads the linux check of the PR's current head before the test merge.
     A fake run stands in for gh and git; it stops at the first git fetch, so nothing is merged or pushed."""
     HEAD = "b" * 40
+    base = "main"
 
     class Fetched(Exception):
         pass
@@ -404,7 +405,8 @@ class MergeCi(unittest.TestCase):
             return "c" * 40   # rev-parse: the release line is cut, so the target check lets any branch pass
         self.assertEqual(cmd[0], "gh")
         if "headRefName,state,closingIssuesReferences" in s:
-            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": []})
+            return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": [],
+                               "baseRefName": self.base})
         if "comments,headRefOid" in s:
             body = f"**Review：** PASS\n**Head：** {self.HEAD}\n"
             return json.dumps({"headRefOid": self.HEAD, "comments": [{"body": body}]})
@@ -440,10 +442,21 @@ class MergeCi(unittest.TestCase):
         def held(cmd, cwd=None, check=True, inp=None):
             if cmd[0] == "gh" and "headRefName,state,closingIssuesReferences" in " ".join(cmd):
                 return json.dumps({"headRefName": "TASK-X", "state": "OPEN", "closingIssuesReferences": [],
-                                   "labels": [{"name": "merge:hold"}]})
+                                   "labels": [{"name": "merge:hold"}], "baseRefName": "main"})
             return old(cmd, cwd, check, inp)
         issue.run = held
         self.assert_refused(self.merge([self.check("linux", "COMPLETED", "SUCCESS")]), "merge:hold")
+
+    def test_base_not_main_is_refused(self):
+        self.base = "Y-SHORTS-SHELF"
+        for force in (False, True):
+            with self.subTest(force=force):
+                self.calls.clear()
+                result = self.merge([self.check("linux", "COMPLETED", "SUCCESS")], force=force)
+                self.assert_refused(result, "PR #8 base is Y-SHORTS-SHELF, not main; author runs gh pr edit 8 --base main")
+                self.assertEqual([c for c in self.calls if c[0] == "git"], [], "no git command (fetch, merge, push)")
+                self.assertEqual(len(self.calls), 1, "only the first gh pr view runs")
+                self.assertIn("baseRefName", " ".join(self.calls[0]))
 
     def test_pass_goes_on_to_test_merge(self):
         # A failing windows check does not count.

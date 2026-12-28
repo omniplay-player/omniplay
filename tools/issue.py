@@ -291,9 +291,12 @@ def linux_ci(pr, reviewed):
 
 
 def c_merge(a):
-    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences,labels"))
+    info = json.loads(gh("pr", "view", str(a.pr), "--json", "headRefName,state,closingIssuesReferences,labels,baseRefName"))
     if info["state"] != "OPEN":
         die(f"PR #{a.pr} is {info['state']}")
+    base = info["baseRefName"]
+    if base != "main":  # GitHub marks a PR merged only when its head is in its base (#1196). --force does not skip this.
+        die(f"PR #{a.pr} base is {base}, not main; author runs gh pr edit {a.pr} --base main")
     if any(l["name"] == "merge:hold" for l in info.get("labels") or []):
         die(f"PR #{a.pr} has the merge:hold label; lead removes it when the condition is met")
     branch = info["headRefName"]

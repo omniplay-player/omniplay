@@ -159,7 +159,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | 等 qa（不佔名額；merged f2df058e，PR #1190）：不設 `NF_HEADLESS` 的 `--stop` 回傳 1，帶名稱的停止正常，共用的 nftest 不受影響 | #1189 | — |
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | Done（42baa25e，PR #1192；pm 用驗收的 rg 指令核對） | #1191 | — |
 | 338 | Y-SHORTS-SHELF | design | `src/youtube_catalog.rs`、`src/browse_youtube.rs`、`docs/design/Y-SHORTS-SHELF.md`（新） | 等 triage（不佔名額；merged eeb9cd5c；qa `docs/qa/Y-SHORTS-SHELF.md`：驗收 2、3 通過，真的首頁 2 個區塊都是 `row=0` 放在最上面，不符 REQ-YT-201 (a)，qa 已交 triage）：triage 結論出來後判 Done 或 Redo | #1193 | — |
-| 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | 等 qa（不佔名額；merged c3bc75be，PR #1196）：驗收 3、4 由 qa 實測（platform-merge 已交） | #1195 | — |
+| 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | done（qa 驗收 3、4 通過，docs/qa/DEF-YT-WATCH-CHANNEL.md） | #1195 | — |
 | 340 | DEF-YT-SHORTS-ROW | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | in-progress（swe-583，w1A:p1J5，worktree `../wt/DEF-YT-SHORTS-ROW-swe-583/`，基底 origin/main 79b80d57；pm 暫代派工；不是高風險，cargo）：首頁的 Shorts 區塊照 `contents[]` 的位置放（ceil(N/2)），log 加 before、row_index | #1197 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
 | 185 | Y-ADS-SLOT-CONFIG | swe | `src/youtube_ads.rs`（`parse_ad` 讀 `playerVars`）、`src/youtube_play.rs`（拿掉廣告的 `player` 請求）、`src/youtube_media.rs`（每個串流各自的狀態）、`src/youtube_sabr.rs`（需要時） | Done（6f16d97a，PR #931；qa `docs/qa/Y-ADS-SLOT-CONFIG.md`）：驗收 4 PASS。驗收 3：20 次中 1 次有片頭廣告，廣告播放成功（`ad1` itag 140、160，210942 bytes，`ad stage over via=ended`），正片接著播，結束碼 0；`has no player_response` 0 次。另 2 項交 lead：(1) 其他 19 次 `forecast_only=1 real=0` 時 `ads stop: preroll is empty`，停在 `ADS_MSG`，結束碼 1；(2) `ad2` 仍是 no video id | #930 | — |
@@ -1237,3 +1237,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（triage DEF-YT-SHORTS-ROW）：新增第 340 列（pending，等 sa 改 REQ-YT-201 (b)）。triage 第 4 節的 qa 觀察不排（修正後的 `row_index=` log 就能確認）。第 338 列 #1193 等這列修好後一起判 Done。
 2026-12-29 pm（sa）：第 340 列 DEF-YT-SHORTS-ROW 開 #1197，ready。#1196 已在 origin/main（c3bc75be）。sa 的 REQ 與 triage 交接單還沒 push，請 platform-merge push 後建 worktree。
 2026-12-29 pm（暫代派工）：第 340 列 #1197 派給 swe-583（w1A:p1J5），in-progress。第 339 列 #1195 合併（c3bc75be），重新開啟、merged，等 qa。
+2026-12-29 pm（qa）：第 339 列 DEF-YT-WATCH-CHANNEL #1195 done（驗收 3、4 通過；驗收 4 用已登入的首頁）。

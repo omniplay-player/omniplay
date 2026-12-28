@@ -2,6 +2,17 @@
 **目標任務：** 停用（決定 203）。
 **排除：** —
 
+## v0.27.0：全螢幕與最大化時拖動視窗（pm，2026-12-28）
+
+- 版號：MINOR 0.27.0（決定 220 第 3 點，「有疑問時選 MINOR」）。UX-FULLSCREEN-DRAG（#1187）是使用者要求的新操作：全螢幕與最大化播放時可以拖動視窗。
+- 內容：v0.26.0 之後合併進 main 的 3 個任務（#1187、#1189、#1191），見 `docs/changelog.md` 的 v0.27.0 段落。
+- 要出版的程式：main 42baa25e。1918f13e（#1188）到 42baa25e 沒有改 `src/`、`Cargo.toml`、`Cargo.lock`，只多 `tools/headless.sh` 與文件。
+- 出版條件：qa 在 42baa25e（或之後只多文件 commit 的 main）的 release build 做下面 2 項，都 PASS 才出版。第 1 項 FAIL 時照決定 222 處理。不用帳號租約。
+  1. 決定 222 的播放檢查：`yt-play aqz-KE-bpKQ 20`，已登入與未登入各 1 次，結束碼 0，有畫面。
+  2. `test-play` 的最大化與全螢幕拖動：照 `docs/qa/UX-FULLSCREEN-DRAG.md` 的腳本跑 1 次。log 有 2 次 `window drag start`，全螢幕那次有 `fullscreen=false via=drag`，沒有 `skipped (maximized)`，dropped 0。
+- 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
+- 已知問題與未驗證的項目照 changelog。
+
 ## v0.26.0：Apple TV 播放、繼續觀看、Page 鍵列間對齊（pm，2026-12-27）
 
 - 版號：MINOR 0.26.0（決定 220 第 3 點）。v0.25.0 之後有使用者看得到的新功能：Apple TV 的影片可以播放（v0.25.0 播約 8 秒停住），Apple TV 頁的「繼續觀看」，Page 鍵直接捲到列間。

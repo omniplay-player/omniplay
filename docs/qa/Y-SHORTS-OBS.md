@@ -96,3 +96,29 @@
 - 接續頁的 Shorts 區塊。
 - 選單按鈕與徽章以外的互動（沒有點）。
 - 其他語言的介面文字。
+
+## 5. 接續頁（第 2 次觀察，2026-12-29）
+
+- 方法：同第 1 次，9337，看完關閉。另外開 `Network`，只解析 `/youtubei/v1/browse` 回應的 `onResponseReceivedActions[].appendContinuationItemsAction.continuationItems[]`。回應內容在程式內解析，只記種類、數量與 `rowIndex`。
+- 頁面每次往下捲 1 個視窗高，等 1.5 s，直到載入 4 到 6 個接續頁。
+- 沒有點，沒有播放。
+
+### 5.1 結果
+
+| 視窗 | 第 1 頁的 Shorts（項目編號、`rowIndex`） | 接續頁數 | 接續頁的 Shorts |
+|---|---|---|---|
+| 1920x1080 | 第 4 項 `rowIndex=2`，第 9 項 `rowIndex=4` | 4 | 0 |
+| 1280x720 | 第 3 項 `rowIndex=1`，第 7 項 `rowIndex=3` | 6 | 0 |
+
+- 接續頁的回應都是狀態碼 200。每頁 25 到 27 項，只有 `lockupViewModel`、`adSlotRenderer` 與最後 1 個 `continuationItemRenderer`。沒有 `richSectionRenderer`。
+- 1920x1080 的第 1 到 3 個接續頁有 `adsControlFlowOpportunityReceivedCommand`，第 4 個沒有。
+- 接續頁沒有 Shorts 區塊，所以 `rowIndex` 是接著算還是從 0 算，這次看不到。
+- 2 次都是第 1 頁有 2 個 Shorts 區塊，和第 1 次觀察相同。
+
+### 5.2 `rowIndex` 與項目位置
+
+- `rowIndex` 從 0 算，算的是區塊前面有幾列。Shorts 區塊本身也算 1 列。每列 3 張（`--ytd-rich-grid-items-per-row` 是 3）。
+- 1280x720：第 3 項前面有 3 張，是 1 列，`rowIndex=1`。第 7 項前面有 6 張與 1 個區塊，是 2 列加 1 列，`rowIndex=3`。
+- 1920x1080 對不上資料的項目數：第 4 項前面的資料只有 4 張（1 個廣告、3 部影片），`rowIndex` 卻是 2。DOM 在第 1 個區塊前面有 6 個 `ytd-rich-item-renderer`，在第 2 個區塊前面有 9 個。照 DOM 算，`rowIndex` 是 2 與 4，對得上。
+- DOM 多出來的 2 個項目是什麼，這次沒有查。
+- 所以只用資料的項目數，不一定能算出 `rowIndex`。

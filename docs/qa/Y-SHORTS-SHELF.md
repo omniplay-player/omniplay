@@ -106,3 +106,35 @@
 - 驗收 1（`cargo test`）看 PR 的 CI。
 - 接續頁的 Shorts：網頁版的接續頁沒有 Shorts 區塊（`docs/qa/Y-SHORTS-OBS.md` 第 5 節），程式這邊沒有看。
 - 直式影片在展開卡的畫法只看了 log，沒有看畫面。
+
+## 3. DEF-YT-SHORTS-ROW 修正後（#1197，PR #1198）
+
+- 版本：main 3b0f89ab 的 release build。
+- 驗收 3、4 要求未登入的真的首頁。未登入的首頁沒有影片也沒有 Shorts 區塊（第 2.1 節），所以改用已登入的真的帳號。用 `tools/headless.sh` 開 `browse`，設 `NFVIEW_UI_LAYOUT=1`。只看 log，真的畫面不截圖。
+- 視窗 1920x1080，`cols=2`。開 3 次。每次從第 1 列影片往下按 8 次 `Down`，用 log 的焦點確認每列是影片還是區塊。
+
+| 次 | 第 1 個區塊 | 第 2 個區塊 | 首頁卡片數 |
+|---|---|---|---|
+| 1 | `row=1 before=1 row_index=none` | `row=2 before=4 row_index=none` | 21 |
+| 2 | `row=1 before=1 row_index=none` | `row=2 before=4 row_index=none` | 21 |
+| 3 | `row=1 before=1 row_index=none` | `row=3 before=5 row_index=none` | 22 |
+
+- 3 次都是 `row_index=none`：程式收到的回應沒有 `rowIndex`。triage 的推論成立（`docs/triage/DEF-YT-SHORTS-ROW.md` 第 2 節）。
+- 2 個區塊的 `row=` 都不是 0，而且不同。
+- 每個區塊各 9 張。3 次的 `cards=9` 都相同。
+
+按 `Down` 的順序（第 1 次與第 2 次相同）：
+
+| 按鍵 | 焦點 | 列 |
+|---|---|---|
+| 開啟時 | `focus=0` | 第 1 列影片 |
+| `Down` | `shelf_focus=0,0` | 第 1 個區塊 |
+| `Down` | `focus=2` | 第 2 列影片 |
+| `Down` | `shelf_focus=1,0` | 第 2 個區塊 |
+| `Down` | `focus=4` | 第 3 列影片 |
+
+- 第 3 次：`focus=0`、第 1 個區塊、`focus=2`、`focus=4`、第 2 個區塊（`shelf_focus=1,0`）、`focus=6`。第 2 個區塊在第 3 列影片的下面，和 `row=3` 相同。
+- 3 次都是區塊的前後都有影片的列，2 個區塊沒有連在一起（REQ-YT-201 (a)）。
+- 3 次的結束碼都是 0。
+- 這 3 次沒有看會員專屬影片的設定。log 的 `row=` 和用鍵盤數出來的列相同。
+- 判定：驗收 3、4 通過。

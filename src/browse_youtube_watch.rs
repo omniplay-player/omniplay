@@ -713,10 +713,15 @@ impl Watch {
         rows
     }
 
+    /// The name of the channel: the card's, else the answer's (a Shorts card has none). Empty: none.
+    fn channel_name(&self) -> &str {
+        if self.card.channel.is_empty() { self.meta.channel.as_deref().unwrap_or_default() } else { &self.card.channel }
+    }
+
     /// The channel of the video: its id and name. None: the id is not known (yet).
     pub fn channel(&self) -> Option<(String, String)> {
         let id = self.card.channel_id.as_ref().or(self.meta.channel_id.as_ref())?;
-        (!self.card.channel.is_empty()).then(|| (id.clone(), self.card.channel.clone()))
+        (!self.channel_name().is_empty()).then(|| (id.clone(), self.channel_name().to_string()))
     }
 
     fn related_len(&self) -> usize {
@@ -1260,7 +1265,7 @@ impl Watch {
             job.wrap.break_anywhere = true;
             col.p.layout_job(job)
         };
-        let name = one_line(&self.card.channel, bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE);
+        let name = one_line(self.channel_name(), bold(&ctx, st::WATCH_CHANNEL_FONT), Color32::WHITE);
         let subs = one_line(self.meta.subscribers.as_deref().unwrap_or_default(), small, st::TEXT_DIM);
         let subs_h = if self.meta.subscribers.is_some() { subs.size().y + 1.0 } else { 0.0 };
         let top = y + (row_h - name.size().y - subs_h) / 2.0;
@@ -2144,6 +2149,7 @@ mod tests {
                     relative_date: some("22 小時前"),
                     tags: vec![tag("#JavaScript"), tag("#Bun")],
                     description: Vec::new(),
+                    channel: None,
                     channel_avatar: some("https://x.test/a.png"),
                     channel_id: None,
                     subscribers: some("105位訂閱者"),
@@ -2285,6 +2291,29 @@ mod tests {
         // No menu, no count: only the heading. The card has the views and the age.
         assert!(has(&t, "留言") && !has(&t, "熱門") && has(&t, "3 萬次觀看") && has(&t, "2 天前"));
         assert_eq!(web.calls(), ["watch:web"]);
+    }
+
+    #[test]
+    fn a_card_without_a_channel_name_takes_the_answers_name() {
+        // REQ-YT-066 (f); REQ-YT-200 (Shorts cards have no channel name).
+        let mut web = Web::new();
+        web.meta.channel = some("頻道乙");
+        web.meta.channel_id = some("UCb");
+        let web = Arc::new(web);
+        let mut w = Watch::open(web.clone(), Arc::new(|| {}), false, YtCard { channel: String::new(), length_secs: 160, ..card("web") });
+        w.poll();
+        let t = settle(&mut w);
+        assert!(has(&t, "頻道乙"), "{t:?}");
+        assert_eq!(w.channel(), Some(("UCb".into(), "頻道乙".into())), "the name is the link too");
+    }
+
+    #[test]
+    fn the_card_name_wins_over_the_answers() {
+        let mut web = Web::new();
+        web.meta.channel = some("頻道乙");
+        web.meta.channel_id = some("UCb");
+        let (w, _) = web.open();
+        assert_eq!(w.channel(), Some(("UCb".into(), "頻道甲".into())));
     }
 
     #[test]

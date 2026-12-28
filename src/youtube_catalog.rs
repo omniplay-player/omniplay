@@ -127,6 +127,9 @@ pub struct WatchMeta {
     pub tags: Vec<Tag>,
     /// `WatchInfo::description` in pieces.
     pub description: Vec<TextPart>,
+    /// The name of the channel (`videoOwnerRenderer.title`). None: the answer has none. A Shorts
+    /// card has no name, so the page takes it from here.
+    pub channel: Option<String>,
     pub channel_avatar: Option<String>,
     /// The id of the channel page (REQ-YT-170).
     pub channel_id: Option<String>,
@@ -1528,6 +1531,7 @@ fn meta_of(root: &Value, description: &str) -> WatchMeta {
         relative_date: text_at(primary, "/relativeDateText"),
         tags,
         description: text_parts(description),
+        channel: text_at(owner, "/title"),
         channel_avatar: thumbnail(owner),
         channel_id: channel_at(owner, "/navigationEndpoint").or_else(|| channel_of_runs(owner.get("title")?)),
         subscribers: text_at(owner, "/subscriberCountText"),
@@ -3049,6 +3053,7 @@ mod tests {
             relative_date: Some("3 天前".into()),
             tags: vec![tag("#TagA"), tag("#標籤")],
             description: vec![plain("開場 "), time("00:39", 39), plain("\n結尾 "), time("1:02:03", 3723)],
+            channel: None,
             channel_avatar: thumbnail(&json!({"thumbnail": thumbs(&[176])})),
             channel_id: None,
             subscribers: Some("105位訂閱者".into()),
@@ -3057,6 +3062,16 @@ mod tests {
             comment_sorts: vec![sort("熱門", "TOP", true), sort("最新", "NEW", false)],
         });
         assert!(w.meta.channel_avatar.is_some());
+    }
+
+    #[test]
+    fn channel_name_is_the_owner_title_text() {
+        // Shorts cards have no channel name (REQ-YT-200): the answer's name is the fallback.
+        let owner = json!({"videoSecondaryInfoRenderer": {"owner": {"videoOwnerRenderer": {"title": {"runs": [{"text": "頻道"}, {"text": "甲"}]}}}}});
+        assert_eq!(meta_of(&owner, "").channel.as_deref(), Some("頻道甲"));
+        let none = json!({"videoSecondaryInfoRenderer": {"owner": {"videoOwnerRenderer": {"title": {"runs": []}}}}});
+        assert_eq!(meta_of(&none, "").channel, None, "an empty name is no name");
+        assert_eq!(meta_of(&json!({}), "").channel, None);
     }
 
     #[test]

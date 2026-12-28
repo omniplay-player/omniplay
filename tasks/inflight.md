@@ -140,7 +140,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | （swe_run） | swe-p | DOC-FRAMESTEP-WORDING | #1148 | — | py，swe_run.py 第 1 個真的任務（#1138 驗收 4），worktree ../wt/DOC-FRAMESTEP-WORDING-swep，執行目錄 DOC-FRAMESTEP-WORDING-20261227-121620，第 1 次結果 PR #1159（79de8787，$0.01，50 秒），待 review；FAIL 時才 --resume（architect：PASS 不硬跑，等下 1 個真的 FAIL） | — |
 | 本機 | w1A:p1HX | designer-577 | #1186 UX-MOCKUP-OVERLAY（designer，只有文件，不佔 cargo；使用者送出 mockup-confirm 後開 PR） |
-| 本機 | w1A:p1J1 | swe-580 | DOC-USAGE-DRAG-ATV | #1191 | #1192 | review FAIL 1 項（展開卡的拖動規則），--resume 開回修正；worktree ../wt/DOC-USAGE-DRAG-ATV-swep | 6e925d4c-7eb0-4ccb-889a-51c9bda1f07c |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-27 03:55 watchdog 失敗：pane 名稱掉了且 cwd 不在專案 clone。04:1x 已在 C:\Users\HOME\Projects\omniplay 用 --resume 38339262 重開並命名 win-lead，patrol 恢復 OK | — |

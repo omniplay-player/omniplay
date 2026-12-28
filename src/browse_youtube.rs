@@ -210,11 +210,36 @@ pub struct Page {
     pub nudge: bool,
     /// The chips of the home (REQ-YT-130). Empty: no chip bar.
     pub chips: Vec<yc::Chip>,
+    /// The Shorts shelves of the home (REQ-YT-200). Empty: none.
+    pub shorts: Vec<YtShelf>,
+}
+
+/// One Shorts shelf of the home (`docs/design/Y-SHORTS-SHELF.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YtShelf {
+    /// The number of rows of videos before it (REQ-YT-201).
+    pub row: usize,
+    pub title: String,
+    pub cards: Vec<YtShort>,
+}
+
+/// One card of a Shorts shelf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YtShort {
+    pub card: YtCard,
+    /// Empty: no badge.
+    pub badge: String,
+}
+
+impl From<yc::ShortsShelf> for YtShelf {
+    fn from(s: yc::ShortsShelf) -> YtShelf {
+        YtShelf { row: s.row, title: s.title, cards: s.cards.into_iter().map(|c| YtShort { card: c.card.into(), badge: c.badge }).collect() }
+    }
 }
 
 impl From<yc::CardPage> for Page {
     fn from(p: yc::CardPage) -> Page {
-        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out, nudge: p.nudge, chips: p.chips }
+        Page { cards: p.cards.into_iter().map(YtCard::from).collect(), next: p.next, history_off: p.history_off, logged_out: p.logged_out, nudge: p.nudge, chips: p.chips, shorts: p.shorts.into_iter().map(YtShelf::from).collect() }
     }
 }
 
@@ -400,8 +425,8 @@ impl YtSource for RealYt {
     }
     fn more(&self, next: &Continuation) -> Res<Page> {
         let cat = self.catalog()?;
-        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false, nudge: false, chips: Vec::new() };
-        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() }))
+        let from = yc::CardPage { cards: Vec::new(), next: Some(next.clone()), history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() };
+        Ok(cat.next_page(&from)?.map(Page::from).unwrap_or(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() }))
     }
     fn chip(&self, token: &str) -> Res<Page> {
         self.catalog()?.chip(token).map(Page::from)
@@ -466,6 +491,9 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 /// `members_only` (true or false), and `views`, `published`, `summary` when the answer has them. A card without `id`, `title` or
 /// `thumbnail` is dropped; a file whose cards are all dropped is a changed protocol.
 ///
+/// `youtube-home.json` can also have `"shorts": [{"row", "title", "cards": [...]}, ...]`: the Shorts
+/// shelves. A card of a shelf has `id`, `title`, `thumbnail`, and `views`, `badge`, `members_only`.
+///
 /// `youtube-watch-<id>.json` (or `-default`) can also have the fields of `yc::WatchMeta`: `views`,
 /// `date`, `relative_date`, `tags` (texts with `#`), `avatar`, `subscribers`, `subscribed`,
 /// `comment_count`, `comment_sorts` (`[{"title", "token", "selected"}, ...]`), and `thumbnail` in a
@@ -525,7 +553,7 @@ impl FakeYt {
 
     fn page(&self, name: &str) -> Res<Page> {
         if self.gate()? {
-            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() });
+            return Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() });
         }
         let v = self.read(name)?;
         self.page_of(&v)
@@ -563,7 +591,15 @@ impl FakeYt {
             eprintln!("[browse] youtube fake dropped={dropped}");
         }
         let next = text(v, "next").map(|token| Continuation { kind: YcKind::Browse, token });
-        Ok(Page { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new() })
+        let short = |c: &serde_json::Value| {
+            let card = YtCard { video_id: text(c, "id")?, title: text(c, "title")?, channel: String::new(), channel_id: None, length_secs: 0, thumbnail: self.image(&text(c, "thumbnail")?), views: text(c, "views"), published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: c.get("members_only").and_then(|b| b.as_bool()).unwrap_or(false) };
+            Some(YtShort { card, badge: text(c, "badge").unwrap_or_default() })
+        };
+        let shorts = v.get("shorts").and_then(|s| s.as_array()).into_iter().flatten().filter_map(|s| {
+            let cards: Vec<YtShort> = s.get("cards")?.as_array()?.iter().filter_map(short).collect();
+            (!cards.is_empty()).then(|| YtShelf { row: s.get("row").and_then(|n| n.as_u64()).unwrap_or(0) as usize, title: text(s, "title").unwrap_or_default(), cards })
+        });
+        Ok(Page { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: shorts.collect() })
     }
 
     /// The playlists and the token of the file `name`.
@@ -612,7 +648,7 @@ impl YtSource for FakeYt {
     /// REQ-YT-095.
     fn home(&self) -> Res<Page> {
         match self.state.as_deref() {
-            Some("nudge") => Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: true, chips: Vec::new() }),
+            Some("nudge") => Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: true, chips: Vec::new(), shorts: Vec::new() }),
             Some("nudge-cards") => self.home_page().map(|p| Page { nudge: true, ..p }),
             _ => self.home_page(),
         }
@@ -860,6 +896,74 @@ struct SecState {
     chip_focus: usize,
     /// The chip with the focus comes into view at the next draw.
     chip_reveal: bool,
+    /// The Shorts shelves of the home (REQ-YT-200).
+    shelves: Vec<ShelfState>,
+    /// The focus is on card `.1` of shelf `.0`, not on a video (`focus` keeps the last one).
+    shelf_focus: Option<(usize, usize)>,
+}
+
+#[derive(Debug)]
+struct ShelfState {
+    shelf: YtShelf,
+    /// The videos that were shown before the page that brought the shelf: it does not go above
+    /// them.
+    after: usize,
+    /// The cards that are drawn: the first `shorts::COUNT` of the ones that are shown.
+    shown: Vec<YtShort>,
+}
+
+impl ShelfState {
+    fn new(shelf: YtShelf, after: usize, mode: MembersOnly) -> ShelfState {
+        let mut s = ShelfState { shelf, after, shown: Vec::new() };
+        s.show(mode);
+        s
+    }
+
+    fn show(&mut self, mode: MembersOnly) {
+        let on = self.shelf.cards.iter().filter(|c| mode == MembersOnly::Dim || !c.card.members_only);
+        self.shown = on.take(shorts::COUNT).cloned().collect();
+    }
+}
+
+/// One line of a page: a row of cards, or a Shorts shelf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Cards { start: usize, len: usize },
+    Shelf(usize),
+}
+
+/// The lines of `n` cards in `cols` columns with `shelves`. A shelf comes after its `row` rows of
+/// cards, or after the last row when there are fewer (REQ-YT-201 (b), (c)).
+fn lines(n: usize, cols: usize, shelves: &[ShelfState]) -> Vec<Line> {
+    let rows = n.div_ceil(cols);
+    let mut at: Vec<(usize, usize)> = shelves
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.shown.is_empty())
+        .map(|(k, s)| (s.shelf.row.max(s.after.div_ceil(cols)).min(rows), k))
+        .collect();
+    at.sort_unstable();
+    let mut at = at.into_iter().peekable();
+    let mut out = Vec::new();
+    for row in 0..=rows {
+        while let Some((_, k)) = at.next_if(|(r, _)| *r == row) {
+            out.push(Line::Shelf(k));
+        }
+        if row < rows {
+            out.push(Line::Cards { start: row * cols, len: cols.min(n - row * cols) });
+        }
+    }
+    out
+}
+
+/// The line with the focus, and the column in it.
+fn line_of(lines: &[Line], focus: usize, shelf: Option<(usize, usize)>) -> (usize, usize) {
+    let found = lines.iter().enumerate().find_map(|(i, l)| match (*l, shelf) {
+        (Line::Shelf(k), Some((on, col))) if k == on => Some((i, col)),
+        (Line::Cards { start, len }, None) if (start..start + len).contains(&focus) => Some((i, focus - start)),
+        _ => None,
+    });
+    found.unwrap_or((0, 0))
 }
 
 /// The panes of `SecState::scroll`.
@@ -868,7 +972,7 @@ const CHIPS: usize = 1;
 
 impl SecState {
     fn new(rev: u64) -> SecState {
-        SecState { load: Load::Loading, rev, all: Vec::new(), cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page", "chips"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false }
+        SecState { load: Load::Loading, rev, all: Vec::new(), cards: Vec::new(), lists: Vec::new(), next: None, answered: Vec::new(), history_off: false, nudge: false, more: false, more_failed: false, empty_pages: 0, focus: 0, scroll: Scroll::new(["page", "chips"]), reveal: false, page_keys: Vec::new(), skeleton_logged: false, chips: Vec::new(), chip: 0, chip_focus: 0, chip_reveal: false, shelves: Vec::new(), shelf_focus: None }
     }
 
     /// The cards go and the page loads again as `rev`: the chips, their selection and their
@@ -903,12 +1007,24 @@ impl SecState {
     fn show_members(&mut self, mode: MembersOnly) {
         let on = self.cards.get(self.focus).map(|c| c.video_id.clone());
         self.cards = shown_cards(&self.all, mode);
+        self.shelves.iter_mut().for_each(|s| s.show(mode));
+        self.shelf_focus = None;
         self.focus = self.cards.iter().position(|c| Some(&c.video_id) == on.as_ref()).unwrap_or(0);
     }
 
     /// The items: a page has cards or playlists, never both.
     fn len(&self) -> usize {
         self.cards.len() + self.lists.len()
+    }
+
+    /// A shelf has a card to show.
+    fn has_shelf(&self) -> bool {
+        self.shelves.iter().any(|s| !s.shown.is_empty())
+    }
+
+    /// Nothing to stand on and nothing to draw.
+    fn is_empty(&self) -> bool {
+        self.len() == 0 && !self.has_shelf()
     }
 }
 
@@ -1095,6 +1211,68 @@ pub mod home {
     }
 }
 
+/// The Shorts shelf of the home (`docs/design/Y-SHORTS-SHELF.md`). The text sizes and the colours
+/// are the ones of `theme::youtube`.
+pub mod shorts {
+    use super::*;
+
+    /// The cards of one shelf.
+    pub const COUNT: usize = 5;
+    pub const GAP: f32 = 16.0;
+    /// The title line of the shelf, and its text.
+    pub const HEAD_H: f32 = 40.0;
+    pub const FONT_HEAD: f32 = 20.0;
+    /// Under the picture: the space, 2 title lines, the space, the views line.
+    pub const TEXT_TOP: f32 = 8.0;
+    pub const META_TOP: f32 = 4.0;
+    pub const TEXT_H: f32 = TEXT_TOP + 2.0 * st::TITLE_LINE_H + META_TOP + st::META_LINE_H;
+
+    /// The geometry in a shelf `width` wide.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Shelf {
+        pub card_w: f32,
+        pub thumb_h: f32,
+        pub height: f32,
+    }
+
+    pub fn shelf(width: f32) -> Shelf {
+        let card_w = ((width - GAP * (COUNT - 1) as f32) / COUNT as f32).floor().max(40.0);
+        let thumb_h = (card_w * 1.5).round();
+        Shelf { card_w, thumb_h, height: HEAD_H + thumb_h + TEXT_H }
+    }
+
+    /// The part of a picture of `size` pixels that fills a box of 2:3: the middle of it.
+    pub fn crop(size: [usize; 2]) -> Rect {
+        let full = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+        let (w, h) = (size[0] as f32, size[1] as f32);
+        if w <= 0.0 || h <= 0.0 {
+            return full;
+        }
+        let k = (w / h) / (2.0 / 3.0);
+        let keep = if k > 1.0 { Vec2::new(1.0 / k, 1.0) } else { Vec2::new(1.0, k) };
+        Rect::from_center_size(full.center(), keep)
+    }
+
+    /// The picture box of a card: the middle of the texture, or a grey box while it loads.
+    pub fn picture(p: &egui::Painter, r: Rect, tex: Option<TextureId>) {
+        let Some(t) = tex else {
+            p.rect_filled(r, st::RADIUS, st::THUMB_BG);
+            return;
+        };
+        let size = p.ctx().tex_manager().read().meta(t).map_or([2, 3], |m| m.resolution);
+        p.add(egui::epaint::RectShape::filled(r, st::RADIUS, Color32::WHITE).with_texture(t, crop(size)));
+    }
+
+    /// The badge at the upper left of picture `thumb`.
+    pub fn badge(p: &egui::Painter, thumb: Rect, text: &str) {
+        let g = p.layout_no_wrap(text.to_string(), FontId::proportional(st::FONT_BADGE), Color32::WHITE);
+        let size = g.size() + Vec2::new(2.0 * st::BADGE_PAD_X, 2.0 * st::BADGE_PAD_Y);
+        let r = Rect::from_min_size(thumb.min + Vec2::splat(st::BADGE_EDGE), size);
+        p.rect_filled(r, st::BADGE_RADIUS, st::BADGE_BG);
+        p.galley(r.min + Vec2::new(st::BADGE_PAD_X, st::BADGE_PAD_Y), g, Color32::WHITE);
+    }
+}
+
 /// The height of a search row (the picture is 16:9).
 pub fn search_row_h() -> f32 {
     (st::SEARCH_THUMB_W * 9.0 / 16.0).round() + st::SEARCH_ROW_GAP
@@ -1151,6 +1329,8 @@ pub struct Yt {
     kept: Option<Watch>,
     /// The pictures of the cards of the last draw, by index: where the play overlay grows from.
     thumbs: Vec<(usize, Rect)>,
+    /// The same of the Shorts cards, by shelf and place in it.
+    short_thumbs: Vec<((usize, usize), Rect)>,
     /// The picture of the card that was played last (`take_from`).
     from: Option<Rect>,
     /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
@@ -1182,7 +1362,7 @@ impl Yt {
         let _ = yc::t_s();
         source.start_prewarm();
         let members_only = source.members_only();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), short_thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -1420,8 +1600,10 @@ impl Yt {
                     s.load = Load::Ready;
                     s.more = false;
                     let shown = shown_cards(&p.cards, self.members_only);
-                    let stop = s.take_next(shown.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
+                    let stop = s.take_next(shown.is_empty() && p.shorts.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
                     line = format!("youtube reply page={} more=true cards={} next={}{stop}", r.sec.name(), p.cards.len(), s.next.is_some());
+                    let after = s.cards.len();
+                    s.shelves.extend(p.shorts.into_iter().map(|x| ShelfState::new(x, after, self.members_only)));
                     s.cards.extend(shown);
                     s.all.extend(p.cards);
                 }
@@ -1435,6 +1617,8 @@ impl Yt {
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = shown_cards(&p.cards, self.members_only);
                     s.all = p.cards;
+                    s.shelves = p.shorts.into_iter().map(|x| ShelfState::new(x, 0, self.members_only)).collect();
+                    s.shelf_focus = None;
                     // The answer to a chip has no bar: the one of the home stays.
                     if r.ask == Ask::First {
                         s.chip = p.chips.iter().position(|c| c.selected).unwrap_or(0);
@@ -1665,7 +1849,7 @@ impl Yt {
     /// `MAX_EMPTY_PAGES` next pages.
     fn autoload(&mut self, sec: Sec) {
         let tab = self.layers.iter().find(|l| Sec::Channel(l.id) == sec).and_then(|l| l.channel.shown_tab()).map(|t| t.kind.path());
-        let Some(s) = self.secs.get_mut(&sec).filter(|s| s.load == Load::Ready && s.len() == 0 && s.next.is_some() && (tab.is_some() || !s.all.is_empty())) else { return };
+        let Some(s) = self.secs.get_mut(&sec).filter(|s| s.load == Load::Ready && s.is_empty() && s.next.is_some() && (tab.is_some() || !s.all.is_empty())) else { return };
         s.load = Load::Loading;
         // The first page is page 1.
         let page = s.empty_pages + 2;
@@ -1721,7 +1905,7 @@ impl Yt {
             (Key::Down, Head::Back) if tabs > 0 => self.zone = Zone::Head(Head::Tab(tab)),
             (Key::Down, Head::Tab(_)) => {
                 let cols = self.cols();
-                if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| s.load == Load::Ready && s.len() > 0) {
+                if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| s.load == Load::Ready && !s.is_empty()) {
                     if s.focus >= cols {
                         s.focus = 0;
                     }
@@ -2069,7 +2253,7 @@ impl Yt {
             return KeyOut::None;
         }
         if let Key::Page(p) = k {
-            if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| s.load == Load::Ready && s.len() > 0) {
+            if let Some(s) = self.secs.get_mut(&self.cur).filter(|s| s.load == Load::Ready && !s.is_empty()) {
                 s.page_keys.push(p);
                 self.zone = Zone::Grid;
             }
@@ -2084,7 +2268,7 @@ impl Yt {
                 Key::Down if self.has_chips() => self.focus_chip(0),
                 Key::Enter => self.pick_nav(i),
                 // Only onto a page that has an item to stand on.
-                Key::Right if self.secs.get(&self.cur).is_some_and(|s| s.load == Load::Ready && s.len() > 0) => self.zone = Zone::Grid,
+                Key::Right if self.secs.get(&self.cur).is_some_and(|s| s.load == Load::Ready && !s.is_empty()) => self.zone = Zone::Grid,
                 _ => {}
             },
             Zone::Chips if self.has_chips() => return self.chip_key(k),
@@ -2106,8 +2290,9 @@ impl Yt {
             Key::Up if at == 0 => self.zone = Zone::Nav(NAV.len() - 1),
             Key::Up => self.focus_chip(at - 1),
             Key::Down => self.focus_chip(at + 1),
-            Key::Right if s.load == Load::Ready && !s.cards.is_empty() => {
+            Key::Right if s.load == Load::Ready && !s.is_empty() => {
                 s.focus = 0;
+                s.shelf_focus = None;
                 s.reveal = true;
                 self.zone = Zone::Grid;
             }
@@ -2130,6 +2315,9 @@ impl Yt {
             }
             return KeyOut::None;
         };
+        if s.has_shelf() {
+            return self.shelf_key(k);
+        }
         let n = s.len();
         let at = s.focus.min(n.saturating_sub(1));
         match k {
@@ -2169,6 +2357,94 @@ impl Yt {
         KeyOut::None
     }
 
+    /// `grid_key` of a home with a Shorts shelf: the shelf is one line (REQ-YT-202 (h)).
+    fn shelf_key(&mut self, k: Key) -> KeyOut {
+        let cols = self.cols();
+        let main_w = self.view.x - self.nav_w();
+        let nav_i = self.nav_index().unwrap_or(0);
+        let Some(s) = self.secs.get_mut(&self.cur) else { return KeyOut::None };
+        let n = s.cards.len();
+        let lines = lines(n, cols, &s.shelves);
+        let (line, col) = line_of(&lines, s.focus, s.shelf_focus);
+        let Some(on) = lines.get(line).copied() else { return KeyOut::None };
+        let len = |l: Line| match l {
+            Line::Cards { len, .. } => len,
+            Line::Shelf(k) => s.shelves[k].shown.len(),
+        };
+        // The middle of the picture of column `col`, from the left edge of the cards.
+        let hm = home::cards(main_w);
+        let sh = shorts::shelf(main_w - 2.0 * hm.pad);
+        let middle = |l: Line, col: usize| match l {
+            Line::Cards { .. } => col as f32 * (hm.card_w + hm.col_gap) + hm.thumb.x / 2.0,
+            Line::Shelf(_) => col as f32 * (sh.card_w + shorts::GAP) + sh.card_w / 2.0,
+        };
+        let col = col.min(len(on) - 1);
+        let to = match k {
+            Key::Left if col == 0 => {
+                if !s.chips.is_empty() {
+                    let chip = s.chip;
+                    self.focus_chip(chip);
+                } else {
+                    self.zone = Zone::Nav(nav_i);
+                }
+                return KeyOut::None;
+            }
+            Key::Left => (line, col - 1),
+            Key::Right => (line, (col + 1).min(len(on) - 1)),
+            Key::Up if line == 0 => return KeyOut::Bar,
+            Key::Up | Key::Down => {
+                let next = if k == Key::Up { line - 1 } else { (line + 1).min(lines.len() - 1) };
+                let to = lines[next];
+                let col = match (on, to) {
+                    (Line::Cards { .. }, Line::Cards { .. }) | (Line::Shelf(_), Line::Shelf(_)) => col,
+                    _ => {
+                        let x = middle(on, col);
+                        (0..len(to)).min_by(|a, b| (middle(to, *a) - x).abs().total_cmp(&(middle(to, *b) - x).abs())).unwrap_or(0)
+                    }
+                };
+                (next, col.min(len(to) - 1))
+            }
+            Key::Enter => {
+                match on {
+                    Line::Cards { start, .. } => self.activate(start + col),
+                    Line::Shelf(k) => self.activate_short(k, col),
+                }
+                return KeyOut::None;
+            }
+            _ => return KeyOut::None,
+        };
+        match lines[to.0] {
+            Line::Cards { start, .. } => (s.focus, s.shelf_focus) = (start + to.1, None),
+            Line::Shelf(k) => s.shelf_focus = Some((k, to.1)),
+        }
+        s.reveal = true;
+        KeyOut::None
+    }
+
+    /// `Enter` or a click on card `i` of Shorts shelf `k`: it plays as a video does, and no Short
+    /// follows it (REQ-YT-203).
+    pub fn activate_short(&mut self, k: usize, i: usize) {
+        let card = self.secs.get(&self.cur).and_then(|s| s.shelves.get(k)?.shown.get(i)).map(|c| c.card.clone());
+        let Some(card) = card else { return };
+        if card.members_only {
+            return self.block(&card.video_id);
+        }
+        self.from = self.short_thumbs.iter().find(|(at, _)| *at == (k, i)).map(|(_, r)| *r);
+        self.play_card(card, None);
+    }
+
+    /// The card plays at once in the play overlay; this page stays (REQ-YT-150).
+    fn play_card(&mut self, card: YtCard, list: Option<String>) {
+        self.opened = Some(card.video_id.clone());
+        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
+        // The choice in use now: the source can have the one of the start.
+        w.set_members_only(self.members_only);
+        w.play_now();
+        self.halt();
+        self.kept = Some(w);
+        self.pump_watch();
+    }
+
     /// `Enter` or a click on item `i` of the main area.
     pub fn activate(&mut self, i: usize) {
         let cur = self.cur.clone();
@@ -2188,18 +2464,10 @@ impl Yt {
         if let Some(c) = self.channel().filter(|_| matches!(cur, Sec::Channel(_))) {
             (card.channel, card.channel_id) = (c.name().to_string(), Some(c.id.clone()));
         }
-        self.opened = Some(card.video_id.clone());
         self.from = self.thumbs.iter().find(|(k, _)| *k == i).map(|(_, r)| *r);
         // A video of a playlist page plays on in the list (REQ-YT-092).
         let list = if let Sec::Playlist(l) = cur { Some(l) } else { None };
-        // It plays at once in the play overlay; this page stays (REQ-YT-150).
-        let mut w = Watch::open_in(self.source.clone(), self.wake.clone(), self.threads, card, list, None, self.positions.clone());
-        // The choice in use now: the source can have the one of the start.
-        w.set_members_only(self.members_only);
-        w.play_now();
-        self.halt();
-        self.kept = Some(w);
-        self.pump_watch();
+        self.play_card(card, list);
     }
 
     /// Tests: the share of the progress bar of card `i` of the page shown.
@@ -2278,12 +2546,12 @@ impl Yt {
         match s.load {
             Load::Loading => Some((LOADING, "")),
             Load::Failed(f) => Some(f.text()),
-            Load::Ready if s.len() == 0 && self.cur == Sec::Search => Some((NO_RESULT, "")),
-            Load::Ready if s.len() == 0 && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
-            Load::Ready if s.len() == 0 && self.cur == Sec::Playlists => Some((EMPTY_LISTS, EMPTY_HINT)),
-            Load::Ready if s.len() == 0 && matches!(self.cur, Sec::Channel(_)) => Some((self.channel().map_or("", Channel::empty_text), "")),
-            Load::Ready if s.len() == 0 && !s.all.is_empty() && matches!(self.cur, Sec::Playlist(_)) => Some((ONLY_MEMBERS, "")),
-            Load::Ready if s.len() == 0 => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
+            Load::Ready if s.is_empty() && self.cur == Sec::Search => Some((NO_RESULT, "")),
+            Load::Ready if s.is_empty() && s.nudge && self.cur == Sec::Home => Some((NUDGE, "")),
+            Load::Ready if s.is_empty() && self.cur == Sec::Playlists => Some((EMPTY_LISTS, EMPTY_HINT)),
+            Load::Ready if s.is_empty() && matches!(self.cur, Sec::Channel(_)) => Some((self.channel().map_or("", Channel::empty_text), "")),
+            Load::Ready if s.is_empty() && !s.all.is_empty() && matches!(self.cur, Sec::Playlist(_)) => Some((ONLY_MEMBERS, "")),
+            Load::Ready if s.is_empty() => Some((if s.history_off { HISTORY_OFF } else { EMPTY_FEED }, EMPTY_HINT)),
             Load::Ready => None,
         }
     }
@@ -2462,6 +2730,10 @@ pub(crate) mod yscroll {
         /// Pane 0 has rows: their height, and the position with the last loaded row at the lower
         /// edge. None: it stops anywhere.
         rows: Option<(f32, f32)>,
+        /// The rows are not all as high (a Shorts shelf): where each one starts, and the other
+        /// height, `set_lines`. Empty: all are `rows.0` high.
+        stops: Vec<f32>,
+        other_h: f32,
         /// The last scroll input of pane 0, or the last frame of its movement. None: it rests
         /// between two rows, or is on the way (`aligning`, or a page key).
         touched: Option<Instant>,
@@ -2479,7 +2751,7 @@ pub(crate) mod yscroll {
 
     impl<const N: usize> Scroll<N> {
         pub fn new(names: [&'static str; N]) -> Self {
-            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), rows: None, touched: None, aligning: false, paged: None, flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
+            Scroll { panes: names.map(|name| Pane { name, anim: ScrollAnim::at(0.0), pos: 0.0, max: 0.0, rect: None }), rows: None, stops: Vec::new(), other_h: 0.0, touched: None, aligning: false, paged: None, flick: Flick::default(), on: 0, t0: None, logs: Vec::new() }
         }
 
         /// The position of pane `i` in this frame.
@@ -2533,14 +2805,43 @@ pub(crate) mod yscroll {
         /// lower edge it is at `end`. Before `place`. Another height (the window changed): the
         /// same row stays at the top.
         pub fn set_rows(&mut self, h: f32, end: f32, now: Instant) {
+            self.set_lines(h, 0.0, Vec::new(), end, now);
+        }
+
+        /// `set_rows` with a line of another height, `other`, between rows of `h`: `stops` is
+        /// where each line starts, in order.
+        pub fn set_lines(&mut self, h: f32, other: f32, stops: Vec<f32>, end: f32, now: Instant) {
             if let Some((old, _)) = self.rows
-                && old != h
+                && (old != h || (!self.stops.is_empty() && !stops.is_empty() && self.other_h != other))
             {
-                let p = &mut self.panes[0];
-                p.anim.jump(p.anim.pos(now) / old * h);
+                let at = self.panes[0].anim.pos(now);
+                // The same line stays at the top.
+                let i = self.stops.partition_point(|s| *s <= at).saturating_sub(1);
+                let to = match (self.stops.get(i..i + 2), stops.get(i..i + 2)) {
+                    (Some(a), Some(b)) if a[1] > a[0] => b[0] + (at - a[0]) / (a[1] - a[0]) * (b[1] - b[0]),
+                    _ => at / old * h,
+                };
+                self.panes[0].anim.jump(to);
                 (self.touched, self.aligning, self.paged) = (Some(now), false, None);
             }
             self.rows = Some((h, end.max(0.0)));
+            (self.stops, self.other_h) = (stops, other);
+        }
+
+        /// The first start of a line at `x` or under it. Infinite: none.
+        fn line_from(&self, x: f32, h: f32) -> f32 {
+            if self.stops.is_empty() {
+                return (x / h).ceil() * h;
+            }
+            self.stops.get(self.stops.partition_point(|s| *s < x)).copied().unwrap_or(f32::INFINITY)
+        }
+
+        /// The last start of a line at `x` or over it.
+        fn line_to(&self, x: f32, h: f32) -> f32 {
+            if self.stops.is_empty() {
+                return (x / h).floor() * h;
+            }
+            self.stops[..self.stops.partition_point(|s| *s <= x)].last().copied().unwrap_or(0.0)
         }
 
         /// Where pane 0 rests near `x`: the nearest place between two rows, or an end of the page;
@@ -2548,8 +2849,7 @@ pub(crate) mod yscroll {
         pub fn rest(&self, x: f32) -> f32 {
             let Some((h, end)) = self.rows else { return x };
             let max = self.panes[0].max;
-            let up = (x / h).floor() * h;
-            let mut stops = [up, up + h, end, max];
+            let mut stops = [self.line_to(x, h), self.line_from(x, h), end, max];
             stops.sort_by(f32::total_cmp);
             let near = |a: f32, b: f32| if (b - x).abs() < (a - x).abs() - 0.01 { b } else { a };
             stops.into_iter().filter(|s| *s <= max).reduce(near).unwrap_or(max)
@@ -2636,7 +2936,7 @@ pub(crate) mod yscroll {
                 if bottom > at + view {
                     // The first place between two rows with the item in view, not past its top.
                     let to = bottom - view;
-                    let stop = [(to / h).ceil() * h, end, self.panes[0].max].into_iter().filter(|s| *s >= to).fold(top, f32::min);
+                    let stop = [self.line_from(to, h), end, self.panes[0].max].into_iter().filter(|s| *s >= to).fold(top, f32::min);
                     self.key_to(i, stop, now);
                 }
             } else if bottom > at + view {
@@ -2659,15 +2959,14 @@ pub(crate) mod yscroll {
             let (max, to) = (self.panes[0].max, k.target(from, self.view(0), end));
             match k {
                 PageKey::PageUp => {
-                    let row = ((to - 0.01) / h).ceil();
-                    let next = ((from - 0.01) / h).floor();
-                    Some((row.min(next) * h).max(0.0))
+                    Some(self.line_from(to - 0.01, h).min(self.line_to(from - 0.01, h)).max(0.0))
                 }
                 PageKey::PageDown => {
-                    let row = ((to + 0.01) / h).floor();
-                    let next = ((from + 0.01) / h).floor() + 1.0;
+                    let row = self.line_to(to + 0.01, h);
+                    // Past `from`: the line after the one at it.
+                    let next = self.line_from(self.line_to(from + 0.01, h).max(from + 0.02), h);
                     let ends = [end, max].into_iter().filter(|e| *e <= to);
-                    Some(ends.fold(row.max(next) * h, f32::max).min(max))
+                    Some(ends.fold(row.max(next), f32::max).min(max))
                 }
                 PageKey::Home | PageKey::End => None,
             }
@@ -3135,51 +3434,124 @@ impl Yt {
         let lists = !s.lists.is_empty();
         let n = s.len();
         s.focus = s.focus.min(n.saturating_sub(1));
-        let rows = n.div_ceil(cols);
+        let shelf_w = main.width() - 2.0 * hm.pad;
+        let sh = shorts::shelf(shelf_w);
+        let lines = lines(n, cols, &s.shelves);
+        let shelves = lines.iter().filter(|l| matches!(l, Line::Shelf(_))).count();
+        // The top of each line, from the space over the first one.
+        let height = |l: &Line| if matches!(l, Line::Shelf(_)) { sh.height + gap } else { row_h };
+        let mut lines_h = 0.0;
+        let tops: Vec<f32> = lines
+            .iter()
+            .map(|l| {
+                let top = lines_h;
+                lines_h += height(l);
+                top
+            })
+            .collect();
+        // The focus stays on a card that is there; a page of shelves only has it on the first one.
+        s.shelf_focus = s.shelf_focus.and_then(|(k, i)| Some((k, i.min(s.shelves.get(k)?.shown.len().checked_sub(1)?))));
+        if n == 0 && s.shelf_focus.is_none() {
+            s.shelf_focus = lines.iter().find_map(|l| if let Line::Shelf(k) = l { Some((*k, 0)) } else { None });
+        }
         // The next page is on its way: one more row, of skeletons (REQ-YT-102).
         // An empty next page that is followed by another one keeps that row, so the page does not
         // jump up between the two (REQ-YT-112 (b)).
         let end_h = if s.ended() { END_H } else { 0.0 };
         // The end of the page is near: the next page (REQ-YT-062).
-        let ask = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && s.scroll.pos(PAGE) + view_h + st::MORE_ROWS * row_h >= above + rows as f32 * row_h + under;
+        // A shelf at the end keeps its lower line in view.
+        let under = if on_home && matches!(lines.last(), Some(Line::Shelf(_))) { 0.0 } else { under };
+        let ask = s.load == Load::Ready && s.next.is_some() && !s.more && !s.more_failed && s.scroll.pos(PAGE) + view_h + st::MORE_ROWS * row_h >= above + lines_h + under;
         let more_row = s.more || ask;
-        let content_h = above + (rows + usize::from(more_row)) as f32 * row_h + end_h + under;
+        let content_h = above + lines_h + if more_row { row_h } else { 0.0 } + end_h + under;
         // `End`: the last loaded row, not the row of skeletons under it.
         let end = content_h - if more_row { row_h } else { 0.0 } - view_h;
-        if on_home {
+        if on_home && shelves > 0 {
+            let mut stops = tops.clone();
+            stops.extend([lines_h, lines_h + row_h]);
+            s.scroll.set_lines(row_h, sh.height, stops, end, now);
+        } else if on_home {
             s.scroll.set_rows(row_h, end, now);
         }
         s.scroll.place(PAGE, body, content_h, now);
         for k in page_keys {
             let (old, at) = s.scroll.page_key(PAGE, k, end, now);
-            let items: Vec<(f32, f32)> = (0..rows).map(|r| (above + r as f32 * row_h, row_h - gap)).collect();
-            if let Some(r) = k.focus(&items, above + (s.focus / cols) as f32 * row_h - old, at, view_h) {
-                s.focus = (r * cols + s.focus % cols).min(n - 1);
+            let items: Vec<(f32, f32)> = lines.iter().zip(&tops).map(|(l, top)| (above + top, height(l) - gap)).collect();
+            let (line, col) = line_of(&lines, s.focus, s.shelf_focus);
+            if let Some(r) = k.focus(&items, above + tops.get(line).copied().unwrap_or(0.0) - old, at, view_h) {
+                match lines[r] {
+                    Line::Cards { start, len } => (s.focus, s.shelf_focus) = (start + col.min(len - 1), None),
+                    Line::Shelf(i) => s.shelf_focus = Some((i, col.min(s.shelves[i].shown.len() - 1))),
+                }
             }
         }
         if s.reveal {
             s.reveal = false;
-            let top = (s.focus / cols) as f32 * row_h;
-            // The last row comes into view with the line under it.
-            let bottom = above + top + row_h - gap + if s.focus / cols + 1 == rows { end_h } else { 0.0 };
-            s.scroll.reveal(PAGE, top, bottom, now);
+            let (line, _) = line_of(&lines, s.focus, s.shelf_focus);
+            if let Some(&top) = tops.get(line) {
+                // The last row comes into view with the line under it.
+                let bottom = above + top + height(&lines[line]) - gap + if line + 1 == lines.len() { end_h } else { 0.0 };
+                s.scroll.reveal(PAGE, top, bottom, now);
+            }
         }
         // The animated position: the cards, and the end of the page below (REQ-YT-112 (a)).
-        let (scroll, target, focus) = (s.scroll.pos(PAGE), s.scroll.target(PAGE), s.focus);
+        let (scroll, target, focus, on_shelf) = (s.scroll.pos(PAGE), s.scroll.target(PAGE), s.focus, s.shelf_focus);
         let no_click = s.scroll.no_click();
         s.scroll.end_pane(PAGE, ctx, now);
-        let first = ((scroll - above) / row_h).floor().max(0.0) as usize;
-        let last = (((scroll + view_h - above) / row_h).ceil() as usize).min(rows);
         let mut clicked = None;
+        let mut short_clicked = None;
         let mut to_channel = None;
         self.thumbs.clear();
-        for row in first..last {
-            for col in 0..cols {
-                let i = row * cols + col;
-                if i >= n {
-                    break;
+        self.short_thumbs.clear();
+        for (line, top) in lines.iter().zip(&tops) {
+            let y = body.top() - scroll + above + top;
+            // With the lines of a shelf, in the space over and under it.
+            if y + height(line) <= body.top() || y - gap >= body.bottom() {
+                continue;
+            }
+            let (start, len) = match *line {
+                Line::Cards { start, len } => (start, len),
+                Line::Shelf(k) => {
+                    let shelf = &s.shelves[k];
+                    let x0 = main.left() + hm.pad;
+                    for line_y in [y - gap / 2.0, y + sh.height + gap / 2.0] {
+                        bp.hline(x0..=x0 + shelf_w, line_y, Stroke::new(1.0, st::NAV_SELECTED));
+                    }
+                    bp.text(Pos2::new(x0, y + shorts::HEAD_H / 2.0), Align2::LEFT_CENTER, &shelf.shelf.title, home::bold(ctx, shorts::FONT_HEAD), Color32::WHITE);
+                    for (i, short) in shelf.shown.iter().enumerate() {
+                        let c = &short.card;
+                        let x = x0 + i as f32 * (sh.card_w + shorts::GAP);
+                        let thumb = Rect::from_min_size(Pos2::new(x, y + shorts::HEAD_H), Vec2::new(sh.card_w, sh.thumb_h));
+                        let hit = Rect::from_min_size(thumb.min, Vec2::new(sh.card_w, sh.thumb_h + shorts::TEXT_H));
+                        let (title, dim) = card_colors(c, st::TEXT_DIM);
+                        shorts::picture(&bp, thumb, tex(ctx, &format!("short:{}", c.video_id), &c.thumbnail));
+                        shade(&bp, c, thumb, st::RADIUS);
+                        if !short.badge.is_empty() {
+                            shorts::badge(&bp, thumb, &short.badge);
+                        }
+                        let ty = thumb.bottom() + shorts::TEXT_TOP;
+                        let h = paint_text(ui, &bp, Pos2::new(x, ty), &c.title, st::FONT_TITLE, title, sh.card_w, 2);
+                        stats_line(&bp, Pos2::new(x, ty + h.max(st::TITLE_LINE_H) + shorts::META_TOP), c, FontId::proportional(st::FONT_META), dim, sh.card_w);
+                        self.short_thumbs.push(((k, i), thumb));
+                        let vis = hit.intersect(body);
+                        if vis.is_positive() {
+                            let resp = ui.interact(vis, egui::Id::unique(("yt-short", k, i)), Sense::click());
+                            if resp.hovered() {
+                                bp.rect_stroke(thumb, st::RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
+                            }
+                            if resp.clicked() && !no_click {
+                                short_clicked = Some((k, i));
+                            }
+                        }
+                        if ring && on_shelf == Some((k, i)) {
+                            browse_home::focus_ring(&bp, thumb, st::RADIUS);
+                        }
+                    }
+                    continue;
                 }
-                let y = body.top() - scroll + above + row as f32 * row_h;
+            };
+            for col in 0..len {
+                let i = start + col;
                 let x = main.left() + if on_home { hm.pad + col as f32 * (hm.card_w + hm.col_gap) } else { st::PAD + col as f32 * (mt.card_w + st::GAP) };
                 let hit;
                 let thumb;
@@ -3291,14 +3663,14 @@ impl Yt {
                 {
                     to_channel = Some((i, id.clone(), c.clone()));
                 }
-                if ring && i == focus {
+                if ring && on_shelf.is_none() && i == focus {
                     browse_home::focus_ring(&bp, thumb, st::RADIUS);
                 }
             }
         }
         if more_row {
             let c = Self::skeleton_color(ctx);
-            let y = body.top() - scroll + above + rows as f32 * row_h;
+            let y = body.top() - scroll + above + lines_h;
             for col in 0..cols {
                 if search {
                     skel::row(&bp, main.left() + st::PAD, y, main.width(), c);
@@ -3310,7 +3682,7 @@ impl Yt {
             }
         }
         if end_h > 0.0 {
-            let y = body.top() - scroll + above + rows as f32 * row_h + under.min(0.0) + end_h / 2.0;
+            let y = body.top() - scroll + above + lines_h + under.min(0.0) + end_h / 2.0;
             bp.text(Pos2::new(body.center().x, y), Align2::CENTER_CENTER, END_OF_LIST, FontId::proportional(st::FONT_HINT), st::TEXT_DIM);
         }
         let pic = if search {
@@ -3321,6 +3693,14 @@ impl Yt {
             Vec2::new(mt.card_w, mt.thumb_h)
         };
         self.layout_line = Some(format!("[ui] layout youtube page={} items={} cols={} card={:.0}x{:.0} focus={} scroll={:.0}{}{}", cur.name(), n, cols, pic.x, pic.y, focus, target, if more_row { " skeleton_row=1" } else { "" }, if end_h > 0.0 { " end=1" } else { "" }));
+        if shelves > 0
+            && let Some(l) = self.layout_line.as_mut()
+        {
+            l.push_str(&format!(" shelves={shelves} short={:.0}x{:.0}", sh.card_w, sh.thumb_h));
+            if let Some((k, i)) = on_shelf {
+                l.push_str(&format!(" shelf_focus={k},{i}"));
+            }
+        }
         if ask {
             self.request(cur.clone(), true);
         }
@@ -3328,7 +3708,7 @@ impl Yt {
             self.keyed = false;
             self.zone = Zone::Grid;
             if let Some(s) = self.secs.get_mut(&cur) {
-                s.focus = i;
+                (s.focus, s.shelf_focus) = (i, None);
             }
             self.open_channel(id, name, "card");
         } else if let Some(i) = clicked {
@@ -3336,9 +3716,17 @@ impl Yt {
             self.editing = false;
             self.zone = Zone::Grid;
             if let Some(s) = self.secs.get_mut(&cur) {
-                s.focus = i;
+                (s.focus, s.shelf_focus) = (i, None);
             }
             self.activate(i);
+        } else if let Some((k, i)) = short_clicked {
+            self.keyed = false;
+            self.editing = false;
+            self.zone = Zone::Grid;
+            if let Some(s) = self.secs.get_mut(&cur) {
+                s.shelf_focus = Some((k, i));
+            }
+            self.activate_short(k, i);
         }
     }
 
@@ -3501,6 +3889,10 @@ mod tests {
             self.note(format!("comments:{token}"));
             self.inner.comments(token)
         }
+    }
+
+    fn fake_card(id: &str) -> YtCard {
+        YtCard { video_id: id.into(), title: id.into(), channel: String::new(), channel_id: None, length_secs: 0, thumbnail: String::new(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false }
     }
 
     fn yt(state: Option<&str>) -> (Yt, Arc<Spy>) {
@@ -4097,7 +4489,7 @@ mod tests {
     impl Pages {
         fn page(cards: usize, next: Option<&str>) -> Page {
             let card = FakeYt::load(&fixtures()).unwrap().home().unwrap().cards[0].clone();
-            Page { cards: vec![card; cards], next: next.map(|t| Continuation { kind: YcKind::Browse, token: t.into() }), history_off: false, logged_out: false, nudge: false, chips: Vec::new() }
+            Page { cards: vec![card; cards], next: next.map(|t| Continuation { kind: YcKind::Browse, token: t.into() }), history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() }
         }
     }
 
@@ -4467,7 +4859,7 @@ mod tests {
     impl YtSource for Nudge {
         fn home(&self) -> Res<Page> {
             if self.homes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: true, nudge: true, chips: Vec::new() })
+                Ok(Page { cards: Vec::new(), next: None, history_off: false, logged_out: true, nudge: true, chips: Vec::new(), shorts: Vec::new() })
             } else {
                 self.inner.home()
             }
@@ -5495,6 +5887,94 @@ mod tests {
         w.frame(16, vec![button(b.right() + 100.0, b.center().y, false)]);
         assert!(w.y.take_play().is_some());
         assert_eq!(w.y.from, Some(b));
+    }
+
+    /// `style(n)` with 2 Shorts shelves of 9 cards after 1 and 3 rows of videos; every second card
+    /// has a badge.
+    fn with_shorts(n: usize) -> Win {
+        let mut w = style(n);
+        let s = w.y.secs.get_mut(&Sec::Home).unwrap();
+        let of = |id: String| {
+            let card = YtCard { video_id: id.clone(), title: format!("短片 {id}"), channel: String::new(), channel_id: None, length_secs: 0, published: None, avatar: None, ..s.cards[0].clone() };
+            YtShort { card, badge: if id.ends_with(['0', '2']) { "New".into() } else { String::new() } }
+        };
+        let shelf = |k: usize, row| YtShelf { row, title: "Shorts".into(), cards: (0..9).map(|i| of(format!("s{k}-{i}"))).collect() };
+        s.shelves = [shelf(0, 1), shelf(1, 3)].map(|x| ShelfState::new(x, 0, MembersOnly::Hide)).into();
+        w.frame(16, vec![]);
+        w.frame(16, vec![]);
+        w
+    }
+
+    /// REQ-YT-201: a shelf comes after its rows of videos, or after the last one.
+    #[test]
+    fn shorts_shelf_lines() {
+        let one = |row| ShelfState::new(YtShelf { row, title: String::new(), cards: vec![YtShort { card: fake_card("s"), badge: String::new() }] }, 0, MembersOnly::Hide);
+        let cards = |start, len| Line::Cards { start, len };
+        assert_eq!(lines(8, 2, &[one(1), one(3)]), [cards(0, 2), Line::Shelf(0), cards(2, 2), cards(4, 2), Line::Shelf(1), cards(6, 2)]);
+        assert_eq!(lines(3, 2, &[one(1), one(3)]), [cards(0, 2), Line::Shelf(0), cards(2, 1), Line::Shelf(1)]);
+        // A shelf of a later page stays under the videos that were there.
+        let mut later = one(1);
+        later.after = 4;
+        assert_eq!(lines(6, 2, &[later]), [cards(0, 2), cards(2, 2), Line::Shelf(0), cards(4, 2)]);
+    }
+
+    /// REQ-YT-202: 5 cards of 2:3 with 16 between them, the badges, the title, no menu.
+    #[test]
+    fn shorts_shelf_drawing() {
+        let w = with_shorts(12);
+        let thumbs: Vec<Rect> = w.y.short_thumbs.iter().filter(|((k, _), _)| *k == 0).map(|(_, r)| *r).collect();
+        assert_eq!(thumbs.len(), 5);
+        for r in &thumbs {
+            assert!((r.height() - r.width() * 1.5).abs() <= 2.0, "{r}");
+        }
+        assert!(thumbs.windows(2).all(|p| (p[1].left() - p[0].right() - 16.0).abs() <= 2.0));
+        // Under the first row of videos, the whole width, and over the second row.
+        assert!(thumbs[0].top() > w.y.thumb(0).bottom() && thumbs[0].bottom() < w.y.thumb(2).top());
+        assert_eq!(thumbs[0].left(), w.y.thumb(0).left());
+        assert!(thumbs[4].right() <= 1920.0 - 48.0 && thumbs[4].right() > 1920.0 - 60.0, "{}", thumbs[4]);
+        let texts = w.texts();
+        assert!(texts.iter().any(|(t, ..)| t == "Shorts"));
+        assert!(texts.iter().any(|(t, ..)| t == "短片 s0-4") && !texts.iter().any(|(t, ..)| t == "短片 s0-5"));
+        // Cards 0 and 2 of the first shelf.
+        assert_eq!(texts.iter().filter(|(t, ..)| t == "New").count(), 2);
+        assert_eq!(shorts::crop([1080, 1920]).size(), Vec2::new(1.0, 0.84375));
+        assert_eq!(shorts::crop([400, 600]).size(), Vec2::splat(1.0));
+    }
+
+    /// REQ-YT-202 (h): `↑` and `↓` pass the shelf as one line; `←` and `→` move in it.
+    #[test]
+    fn shorts_shelf_keys() {
+        let mut w = with_shorts(12);
+        w.y.zone = Zone::Grid;
+        let at = |w: &Win| {
+            let s = &w.y.secs[&Sec::Home];
+            (s.focus, s.shelf_focus)
+        };
+        for (key, want) in [(Key::Down, (0, Some((0, 0)))), (Key::Right, (0, Some((0, 1)))), (Key::Right, (0, Some((0, 2)))), (Key::Right, (0, Some((0, 3)))), (Key::Right, (0, Some((0, 4)))), (Key::Right, (0, Some((0, 4)))), (Key::Down, (3, None)), (Key::Up, (3, Some((0, 3)))), (Key::Left, (3, Some((0, 2)))), (Key::Up, (1, None)), (Key::Down, (1, Some((0, 3))))] {
+            w.y.key(key);
+            assert_eq!(at(&w), want, "{key:?}");
+        }
+        // Each line comes into view whole, also at the end.
+        for _ in 0..10 {
+            w.y.key(Key::Down);
+            w.frame(16, vec![]);
+            w.run(PAGE, 600);
+        }
+        assert_eq!(at(&w).1, None);
+        assert_eq!(w.y.thumb(11).bottom(), 1080.0 - END_H);
+    }
+
+    /// REQ-YT-203: a Shorts card plays in the overlay from its picture, and nothing follows it.
+    #[test]
+    fn shorts_card_plays_from_its_picture() {
+        let mut w = with_shorts(12);
+        let r = w.y.short_thumbs.iter().find(|(at, _)| *at == (0, 1)).unwrap().1;
+        let c = r.center();
+        w.frame(16, vec![moved(c.x, c.y), button(c.x, c.y, true)]);
+        w.frame(16, vec![button(c.x, c.y, false)]);
+        assert_eq!(w.y.take_play().map(|p| p.0).as_deref(), Some("s0-1"));
+        assert_eq!(w.y.from, Some(r));
+        assert!(!w.y.can_autoplay() && !w.y.autoplay_next());
     }
 
     /// The sizes of the home in other windows (`docs/design/Y-HOME-STYLE.md` section 2).

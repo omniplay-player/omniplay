@@ -280,6 +280,9 @@ pub struct ChannelInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Browse,
+    /// `browse` of the home, its chips and their next pages: the only answers whose Shorts
+    /// shelves are shown (REQ-YT-200).
+    Home,
     /// `browse` of the videos of a channel: the cards have no channel name.
     Channel,
     /// `browse` of a playlist whose videos are all for members only (REQ-YT-190 (c)).
@@ -291,7 +294,7 @@ pub enum Kind {
 impl Kind {
     fn path(self) -> &'static str {
         match self {
-            Kind::Browse | Kind::Channel | Kind::Members => "/youtubei/v1/browse",
+            Kind::Browse | Kind::Home | Kind::Channel | Kind::Members => "/youtubei/v1/browse",
             Kind::Search => "/youtubei/v1/search",
             Kind::Next => "/youtubei/v1/next",
         }
@@ -329,6 +332,26 @@ pub struct CardPage {
     pub nudge: bool,
     /// The chips of the home, in the order of the service. Empty: no chip bar.
     pub chips: Vec<Chip>,
+    /// The Shorts shelves of the home (REQ-YT-200), in the order of the answer. Other pages: none.
+    pub shorts: Vec<ShortsShelf>,
+}
+
+/// One Shorts shelf of the home (REQ-YT-200).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortsShelf {
+    /// `rowIndex`: the number of rows of videos before the shelf (REQ-YT-201).
+    pub row: usize,
+    /// The text of the answer (`Shorts`).
+    pub title: String,
+    pub cards: Vec<Short>,
+}
+
+/// One card of a Shorts shelf. It has no channel, length or age.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Short {
+    pub card: Card,
+    /// The text of the badge (`New`). Empty: no badge.
+    pub badge: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -447,14 +470,14 @@ impl Catalog {
     /// card) the page has `nudge` set and no other request is sent: the service answers the
     /// trending page with 400 (Y-ANON qa).
     pub fn home(&self) -> Res<CardPage> {
-        let body = self.send_page(Some("home"), Kind::Browse, json!({ "browseId": BROWSE_HOME }))?;
+        let body = self.send_page(Some("home"), Kind::Home, json!({ "browseId": BROWSE_HOME }))?;
         let root = parse(&body)?;
-        let mut page = cards_page_of(&root, &body, Kind::Browse, false, &self.log)?;
+        let mut page = cards_page_of(&root, &body, Kind::Home, false, &self.log)?;
         page.chips = chips_of(&root);
         let selected = page.chips.iter().position(|c| c.selected).map_or("none".to_string(), |i| i.to_string());
         (self.log)(&format!("youtube chips n={} selected={selected}", page.chips.len()));
         self.load(Some("home"), "parsed");
-        if !page.cards.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
+        if !page.cards.is_empty() || !page.shorts.is_empty() || page.history_off || !(self.cfg.cookie.is_none() || page.logged_out) {
             return Ok(page);
         }
         (self.log)(&format!("youtube home fallback={}", if body.contains("feedNudgeRenderer") { "nudge" } else { "empty" }));
@@ -465,7 +488,7 @@ impl Catalog {
     /// The home cards of a chip (REQ-YT-130): `token` is its `Chip::token`. They replace the
     /// cards of the home. The answer has no chip bar.
     pub fn chip(&self, token: &str) -> Res<CardPage> {
-        let body = self.send(Kind::Browse, json!({ "continuation": token }))?;
+        let body = self.send(Kind::Home, json!({ "continuation": token }))?;
         chip_page(&body, &self.log)
     }
 
@@ -1194,7 +1217,7 @@ fn chip_page(body: &str, log: &Log) -> Res<CardPage> {
         .ok_or_else(|| protocol("reloadContinuationItemsCommand"))?;
     let token = items.as_array().and_then(|a| a.last()).and_then(|i| i.get("continuationItemRenderer")).and_then(last_token);
     log_shape(&root, token.is_some(), log);
-    let page = cards_of(items, Kind::Browse, false, log, token)?;
+    let page = cards_of(items, Kind::Home, false, log, token)?;
     Ok(with_state(page, &root, body, log))
 }
 
@@ -1256,6 +1279,59 @@ fn log_shape(root: &Value, next: bool, log: &Log) {
     log(&format!("[youtube] reply renderers=[{}] actions=[{}] loggedOut={lo} next_from={from}", names.join(","), actions.join(",")));
 }
 
+/// The 2:3 picture of a Shorts card, or else the one of another shape (9:16), which the page
+/// crops (REQ-YT-200 (c)). The width as for the videos (REQ-YT-041).
+fn short_picture(r: &Value) -> Option<String> {
+    let list = r.pointer("/thumbnailViewModel/thumbnailViewModel/image/sources")?;
+    let two_by_three = |s: &&Value| {
+        let side = |k: &str| s.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let (w, h) = (side("width"), side("height"));
+        w > 0 && (w * 3).abs_diff(h * 2) * 100 <= w * 3
+    };
+    let exact: Vec<Value> = list.as_array()?.iter().filter(two_by_three).cloned().collect();
+    best_image(&Value::Array(exact)).or_else(|| best_image(list))
+}
+
+/// One Shorts card. None: no video id or no title (REQ-YT-200 (e)).
+fn short(r: &Value) -> Option<Short> {
+    let of = |path: &str| r.pointer(path).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let members = members_only(r) || r.pointer("/badge/badgeViewModel/badgeStyle").and_then(Value::as_str) == Some("BADGE_MEMBERS_ONLY");
+    let card = Card {
+        video_id: of("/onTap/innertubeCommand/reelWatchEndpoint/videoId")?,
+        title: of("/overlayMetadata/primaryText/content")?,
+        channel: String::new(),
+        channel_id: None,
+        length_secs: 0,
+        thumbnail: short_picture(r).unwrap_or_default(),
+        views: of("/overlayMetadata/secondRow/metadataParts/0/text/content").unwrap_or_default(),
+        published: String::new(),
+        resume_secs: None,
+        progress_pct: None,
+        avatar: None,
+        members_only: members,
+    };
+    Some(Short { card, badge: of("/badge/badgeViewModel/badgeText").unwrap_or_default() })
+}
+
+/// The Shorts shelves under `root`, and the card renderers in them, with or without a card. An
+/// `adSlotRenderer` in a shelf is not read.
+fn shorts_shelves<'a>(root: &'a Value, log: &Log) -> (Vec<ShortsShelf>, Vec<&'a Value>) {
+    let (mut shelves, mut read) = (Vec::new(), Vec::new());
+    for shelf in all(root, "richShelfRenderer") {
+        let items = shelf.get("contents").and_then(Value::as_array).into_iter().flatten();
+        let lockups: Vec<&Value> = items.filter_map(|i| i.pointer("/richItemRenderer/content/shortsLockupViewModel")).collect();
+        let cards: Vec<Short> = lockups.iter().filter_map(|r| short(r)).collect();
+        read.extend(lockups);
+        if cards.is_empty() {
+            continue;
+        }
+        let row = shelf.get("rowIndex").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0) as usize;
+        log(&format!("[youtube] shorts shelf row={row} cards={}", cards.len()));
+        shelves.push(ShortsShelf { row, title: shelf.get("title").and_then(text).unwrap_or_default(), cards });
+    }
+    (shelves, read)
+}
+
 /// Cards under `root`. One card with a missing field is dropped and counted in the log. When
 /// there are video items and none can be read, the first failed field is the error (REQ-YT-065).
 fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option<String>) -> Res<CardPage> {
@@ -1268,7 +1344,9 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     collect(root, keys, &mut found);
     let mut in_members_shelf = Vec::new();
     all(root, "shelfRenderer").into_iter().filter(|s| members_shelf(s)).for_each(|s| collect(s, keys, &mut in_members_shelf));
-    let mut skipped = Skipped::default();
+    let (shorts, in_shelves) = if kind == Kind::Home { shorts_shelves(root, log) } else { Default::default() };
+    let members = shorts.iter().flat_map(|s| &s.cards).filter(|c| c.card.members_only).count() as u32;
+    let mut skipped = Skipped { members, ..Skipped::default() };
     let mut cards = Vec::new();
     let mut dropped = 0u32;
     let mut first_error: Option<Error> = None;
@@ -1278,6 +1356,9 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
     }
     let mut other_lockups: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     for (name, r) in found {
+        if in_shelves.iter().any(|s| std::ptr::eq(*s, r)) {
+            continue;
+        }
         let class = match name {
             "shortsLockupViewModel" => Class::Shorts,
             "lockupViewModel" => match lockup_kind(r) {
@@ -1318,7 +1399,7 @@ fn cards_of(root: &Value, kind: Kind, video_only: bool, log: &Log, token: Option
         log(&format!("[youtube] catalog skipped lockup kinds=[{}]", kinds.join(",")));
     }
     let next = token.map(|token| Continuation { kind, token });
-    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new() })
+    Ok(CardPage { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts })
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -1464,7 +1545,7 @@ fn watch_of(body: &str, log: &Log) -> Res<WatchInfo> {
     let secondary = root.get("contents").and_then(|c| c.get("twoColumnWatchNextResults")).and_then(|t| t.get("secondaryResults"));
     let related = match secondary {
         Some(s) => cards_of(s, Kind::Next, false, log, grid_token(s))?,
-        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new() },
+        None => CardPage { cards: Vec::new(), next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() },
     };
     let meta = meta_of(&root, &description);
     Ok(WatchInfo { meta, description, chapters, related, comments: comment_token_of(&root), playlist: playlist_of(&root), members_only: all(&root, "videoPrimaryInfoRenderer").into_iter().any(members_only) })
@@ -1943,6 +2024,68 @@ mod tests {
         assert_eq!(thumbnail(&v).unwrap(), "https://img.test/1280.jpg");
         v["thumbnail"] = thumbs(&[320, 720, 1280]);
         assert_eq!(thumbnail(&v).unwrap(), "https://img.test/720.jpg");
+    }
+
+    /// A Shorts card of the home; `n` names it.
+    fn lockup_short(n: usize, badge: bool) -> Value {
+        let source = |w: u64, h: u64| json!({"url": format!("https://img.test/{n}-{w}x{h}.jpg"), "width": w, "height": h});
+        let mut v = json!({
+            "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": format!("s{n}"), "params": "not-used"}}},
+            "overlayMetadata": {"primaryText": {"content": format!("title {n}")}, "secondRow": {"metadataParts": [{"text": {"content": format!("{n}K views")}}]}},
+            "thumbnailViewModel": {"thumbnailViewModel": {"image": {"sources": [source(405, 720), source(405, 608)]}}},
+        });
+        if badge {
+            v["badge"] = json!({"badgeViewModel": {"badgeText": "New", "badgeStyle": "BADGE_OVERLAY_WHITE"}});
+        }
+        v
+    }
+
+    fn shelf_of(row: usize, cards: Vec<Value>) -> Value {
+        let items: Vec<Value> = cards.into_iter().map(|c| json!({"richItemRenderer": {"content": {"shortsLockupViewModel": c}}})).collect();
+        json!({"richSectionRenderer": {"content": {"richShelfRenderer": {"title": {"runs": [{"text": "Shorts"}]}, "rowIndex": row, "contents": items}}}})
+    }
+
+    /// REQ-YT-200: the shelves of the home, the 5 fields of a card, and what is left out.
+    #[test]
+    fn shorts_shelves_of_the_home() {
+        let nine = |from: usize| (from..from + 9).map(|n| lockup_short(n, n % 2 == 0)).collect::<Vec<_>>();
+        let body = |shelves: Vec<Value>| json!({"contents": {"richGridRenderer": {"contents": shelves}}}).to_string();
+        let read = |body: &str, kind: Kind| {
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let out = lines.clone();
+            let log: Log = Arc::new(move |l: &str| out.lock().unwrap().push(l.to_string()));
+            (cards_page(body, kind, false, &log).unwrap(), lines.lock().unwrap().join("\n"))
+        };
+
+        let home = body(vec![shelf_of(1, nine(0)), shelf_of(3, nine(10))]);
+        let (page, log) = read(&home, Kind::Home);
+        assert_eq!(page.shorts.iter().map(|s| (s.row, s.title.as_str(), s.cards.len())).collect::<Vec<_>>(), [(1, "Shorts", 9), (3, "Shorts", 9)]);
+        let ids: Vec<&str> = page.shorts[0].cards.iter().map(|c| c.card.video_id.as_str()).collect();
+        assert_eq!(ids, ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]);
+        let c = &page.shorts[0].cards[0];
+        assert_eq!((c.card.title.as_str(), c.card.views.as_str(), c.card.thumbnail.as_str(), c.badge.as_str()), ("title 0", "0K views", "https://img.test/0-405x608.jpg", "New"));
+        assert_eq!(page.shorts[0].cards[1].badge, "");
+        assert!(page.cards.is_empty());
+        assert_eq!(log.matches("[youtube] shorts shelf row=").count(), 2);
+        assert!(log.contains("[youtube] shorts shelf row=3 cards=9"), "{log}");
+        assert!(!log.contains("catalog skipped"), "{log}");
+
+        // Only a 9:16 picture; no video id; an ad; a shelf with no card left.
+        let mut tall = lockup_short(1, false);
+        tall["thumbnailViewModel"]["thumbnailViewModel"]["image"]["sources"] = json!([{"url": "https://img.test/tall.jpg", "width": 405, "height": 720}]);
+        let mut no_id = lockup_short(2, false);
+        no_id["onTap"] = json!({});
+        let mut shelf = shelf_of(0, vec![tall, no_id.clone()]);
+        shelf["richSectionRenderer"]["content"]["richShelfRenderer"]["contents"].as_array_mut().unwrap().push(json!({"richItemRenderer": {"content": {"adSlotRenderer": {}}}}));
+        let (page, log) = read(&body(vec![shelf, shelf_of(1, vec![no_id; 9])]), Kind::Home);
+        assert_eq!(page.shorts.len(), 1);
+        assert_eq!(page.shorts[0].cards.iter().map(|c| c.card.thumbnail.as_str()).collect::<Vec<_>>(), ["https://img.test/tall.jpg"]);
+        assert!(!log.contains("catalog skipped"), "{log}");
+
+        // Not the home: the Shorts are left out and counted, as before (REQ-YT-041).
+        let (page, log) = read(&home, Kind::Browse);
+        assert!(page.shorts.is_empty() && page.cards.is_empty());
+        assert!(log.contains("[youtube] catalog skipped live=0 shorts=18 members=0"), "{log}");
     }
 
     #[cfg(unix)]

@@ -217,8 +217,8 @@ pub struct Page {
 /// One Shorts shelf of the home (`docs/design/Y-SHORTS-SHELF.md`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct YtShelf {
-    /// The number of rows of videos before it (REQ-YT-201).
-    pub row: usize,
+    /// The number of cards of its page before it, also the hidden ones (REQ-YT-201 (b)).
+    pub before: usize,
     pub title: String,
     pub cards: Vec<YtShort>,
 }
@@ -233,7 +233,7 @@ pub struct YtShort {
 
 impl From<yc::ShortsShelf> for YtShelf {
     fn from(s: yc::ShortsShelf) -> YtShelf {
-        YtShelf { row: s.row, title: s.title, cards: s.cards.into_iter().map(|c| YtShort { card: c.card.into(), badge: c.badge }).collect() }
+        YtShelf { before: s.before, title: s.title, cards: s.cards.into_iter().map(|c| YtShort { card: c.card.into(), badge: c.badge }).collect() }
     }
 }
 
@@ -492,7 +492,7 @@ pub const FAKE_HOME: &str = "youtube-home.json";
 /// `thumbnail` is dropped; a file whose cards are all dropped is a changed protocol.
 ///
 /// `youtube-home.json` can also have `"shorts": [{"row", "title", "cards": [...]}, ...]`: the Shorts
-/// shelves. A card of a shelf has `id`, `title`, `thumbnail`, and `views`, `badge`, `members_only`.
+/// shelves; `row` is the number of rows of 2 videos before it. A card of a shelf has `id`, `title`, `thumbnail`, and `views`, `badge`, `members_only`.
 ///
 /// `youtube-watch-<id>.json` (or `-default`) can also have the fields of `yc::WatchMeta`: `views`,
 /// `date`, `relative_date`, `tags` (texts with `#`), `avatar`, `subscribers`, `subscribed`,
@@ -597,7 +597,7 @@ impl FakeYt {
         };
         let shorts = v.get("shorts").and_then(|s| s.as_array()).into_iter().flatten().filter_map(|s| {
             let cards: Vec<YtShort> = s.get("cards")?.as_array()?.iter().filter_map(short).collect();
-            (!cards.is_empty()).then(|| YtShelf { row: s.get("row").and_then(|n| n.as_u64()).unwrap_or(0) as usize, title: text(s, "title").unwrap_or_default(), cards })
+            (!cards.is_empty()).then(|| YtShelf { before: s.get("row").and_then(|n| n.as_u64()).unwrap_or(0) as usize * 2, title: text(s, "title").unwrap_or_default(), cards })
         });
         Ok(Page { cards, next, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: shorts.collect() })
     }
@@ -906,21 +906,25 @@ struct SecState {
 #[derive(Debug)]
 struct ShelfState {
     shelf: YtShelf,
-    /// The videos that were shown before the page that brought the shelf: it does not go above
-    /// them.
-    after: usize,
+    /// The place of the shelf in `SecState::all`: the cards of the earlier pages, and the ones
+    /// before it in its page. So it does not go above the videos of the earlier pages.
+    at: usize,
+    /// The videos before it that are shown.
+    before: usize,
     /// The cards that are drawn: the first `shorts::COUNT` of the ones that are shown.
     shown: Vec<YtShort>,
 }
 
 impl ShelfState {
-    fn new(shelf: YtShelf, after: usize, mode: MembersOnly) -> ShelfState {
-        let mut s = ShelfState { shelf, after, shown: Vec::new() };
-        s.show(mode);
+    /// `all` has the cards of the page of the shelf, from `start`.
+    fn new(shelf: YtShelf, start: usize, all: &[YtCard], mode: MembersOnly) -> ShelfState {
+        let mut s = ShelfState { at: start + shelf.before, shelf, before: 0, shown: Vec::new() };
+        s.show(all, mode);
         s
     }
 
-    fn show(&mut self, mode: MembersOnly) {
+    fn show(&mut self, all: &[YtCard], mode: MembersOnly) {
+        self.before = all.iter().take(self.at).filter(|c| mode == MembersOnly::Dim || !c.members_only).count();
         let on = self.shelf.cards.iter().filter(|c| mode == MembersOnly::Dim || !c.card.members_only);
         self.shown = on.take(shorts::COUNT).cloned().collect();
     }
@@ -933,15 +937,15 @@ enum Line {
     Shelf(usize),
 }
 
-/// The lines of `n` cards in `cols` columns with `shelves`. A shelf comes after its `row` rows of
-/// cards, or after the last row when there are fewer (REQ-YT-201 (b), (c)).
+/// The lines of `n` cards in `cols` columns with `shelves`. A shelf comes after the row with
+/// the last video before it (REQ-YT-201 (b), (c)).
 fn lines(n: usize, cols: usize, shelves: &[ShelfState]) -> Vec<Line> {
     let rows = n.div_ceil(cols);
     let mut at: Vec<(usize, usize)> = shelves
         .iter()
         .enumerate()
         .filter(|(_, s)| !s.shown.is_empty())
-        .map(|(k, s)| (s.shelf.row.max(s.after.div_ceil(cols)).min(rows), k))
+        .map(|(k, s)| (s.before.div_ceil(cols).min(rows), k))
         .collect();
     at.sort_unstable();
     let mut at = at.into_iter().peekable();
@@ -1008,7 +1012,7 @@ impl SecState {
     fn show_members(&mut self, mode: MembersOnly) {
         let on = self.cards.get(self.focus).map(|c| c.video_id.clone());
         self.cards = shown_cards(&self.all, mode);
-        self.shelves.iter_mut().for_each(|s| s.show(mode));
+        self.shelves.iter_mut().for_each(|s| s.show(&self.all, mode));
         self.shelf_focus = None;
         self.focus = self.cards.iter().position(|c| Some(&c.video_id) == on.as_ref()).unwrap_or(0);
     }
@@ -1603,10 +1607,10 @@ impl Yt {
                     let shown = shown_cards(&p.cards, self.members_only);
                     let stop = s.take_next(shown.is_empty() && p.shorts.is_empty(), p.next.clone()).map(|why| format!(" stop={why}")).unwrap_or_default();
                     line = format!("youtube reply page={} more=true cards={} next={}{stop}", r.sec.name(), p.cards.len(), s.next.is_some());
-                    let after = s.cards.len();
-                    s.shelves.extend(p.shorts.into_iter().map(|x| ShelfState::new(x, after, self.members_only)));
+                    let start = s.all.len();
                     s.cards.extend(shown);
                     s.all.extend(p.cards);
+                    s.shelves.extend(p.shorts.into_iter().map(|x| ShelfState::new(x, start, &s.all, self.members_only)));
                 }
                 Ok(Data::Page(p)) => {
                     s.load = Load::Ready;
@@ -1618,7 +1622,7 @@ impl Yt {
                     line = format!("youtube reply page={} cards={} next={}", r.sec.name(), p.cards.len(), s.next.is_some());
                     s.cards = shown_cards(&p.cards, self.members_only);
                     s.all = p.cards;
-                    s.shelves = p.shorts.into_iter().map(|x| ShelfState::new(x, 0, self.members_only)).collect();
+                    s.shelves = p.shorts.into_iter().map(|x| ShelfState::new(x, 0, &s.all, self.members_only)).collect();
                     s.shelf_focus = None;
                     // The answer to a chip has no bar: the one of the home stays.
                     if r.ask == Ask::First {
@@ -5899,24 +5903,38 @@ mod tests {
             let card = YtCard { video_id: id.clone(), title: format!("短片 {id}"), channel: String::new(), channel_id: None, length_secs: 0, published: None, avatar: None, ..s.cards[0].clone() };
             YtShort { card, badge: if id.ends_with(['0', '2']) { "New".into() } else { String::new() } }
         };
-        let shelf = |k: usize, row| YtShelf { row, title: "Shorts".into(), cards: (0..9).map(|i| of(format!("s{k}-{i}"))).collect() };
-        s.shelves = [shelf(0, 1), shelf(1, 3)].map(|x| ShelfState::new(x, 0, MembersOnly::Hide)).into();
+        let shelf = |k: usize, before| YtShelf { before, title: "Shorts".into(), cards: (0..9).map(|i| of(format!("s{k}-{i}"))).collect() };
+        s.shelves = [shelf(0, 2), shelf(1, 6)].map(|x| ShelfState::new(x, 0, &s.cards, MembersOnly::Hide)).into();
         w.frame(16, vec![]);
         w.frame(16, vec![]);
         w
     }
 
-    /// REQ-YT-201: a shelf comes after its rows of videos, or after the last one.
+    /// REQ-YT-201 (b), (c), (e): a shelf comes under the row with the last video before it.
     #[test]
     fn shorts_shelf_lines() {
-        let one = |row| ShelfState::new(YtShelf { row, title: String::new(), cards: vec![YtShort { card: fake_card("s"), badge: String::new() }] }, 0, MembersOnly::Hide);
+        let videos = |n: usize| (0..n).map(|i| fake_card(&format!("v{i}"))).collect::<Vec<_>>();
+        let shelf = |before| YtShelf { before, title: String::new(), cards: vec![YtShort { card: fake_card("s"), badge: String::new() }] };
+        let one = |before, start, all: &[YtCard]| ShelfState::new(shelf(before), start, all, MembersOnly::Hide);
         let cards = |start, len| Line::Cards { start, len };
-        assert_eq!(lines(8, 2, &[one(1), one(3)]), [cards(0, 2), Line::Shelf(0), cards(2, 2), cards(4, 2), Line::Shelf(1), cards(6, 2)]);
-        assert_eq!(lines(3, 2, &[one(1), one(3)]), [cards(0, 2), Line::Shelf(0), cards(2, 1), Line::Shelf(1)]);
-        // A shelf of a later page stays under the videos that were there.
-        let mut later = one(1);
-        later.after = 4;
-        assert_eq!(lines(6, 2, &[later]), [cards(0, 2), cards(2, 2), Line::Shelf(0), cards(4, 2)]);
+        let all = videos(12);
+        // 4 and 10 videos before them: under rows 2 and 5.
+        assert_eq!(lines(12, 2, &[one(4, 0, &all), one(10, 0, &all)]), [cards(0, 2), cards(2, 2), Line::Shelf(0), cards(4, 2), cards(6, 2), cards(8, 2), Line::Shelf(1), cards(10, 2)]);
+        // 3 videos: under row 2, whose second card is the video after the shelf.
+        assert_eq!(lines(6, 2, &[one(3, 0, &all)]), [cards(0, 2), cards(2, 2), Line::Shelf(0), cards(4, 2)]);
+        assert_eq!(lines(4, 2, &[one(0, 0, &all)]), [Line::Shelf(0), cards(0, 2), cards(2, 2)]);
+        assert_eq!(lines(3, 2, &[one(3, 0, &all)]), [cards(0, 2), cards(2, 1), Line::Shelf(0)]);
+        // A shelf of a later page stays under the 4 videos that were there.
+        assert_eq!(lines(8, 2, &[one(0, 4, &all)]), [cards(0, 2), cards(2, 2), Line::Shelf(0), cards(4, 2), cards(6, 2)]);
+        assert_eq!(lines(8, 2, &[one(2, 4, &all)]), [cards(0, 2), cards(2, 2), cards(4, 2), Line::Shelf(0), cards(6, 2)]);
+        // The hidden videos do not count; they do when they are shown.
+        let mut all = videos(6);
+        all[0].members_only = true;
+        all[1].members_only = true;
+        let mut s = one(4, 0, &all);
+        assert_eq!(s.before, 2);
+        s.show(&all, MembersOnly::Dim);
+        assert_eq!(s.before, 4);
     }
 
     /// REQ-YT-202: 5 cards of 2:3 with 16 between them, the badges, the title, no menu.

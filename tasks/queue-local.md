@@ -1221,3 +1221,6 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-28 pm（coordinator）：第 337 列 #1191 PR #1192（只改 `docs/usage.md`，+10 −6），review。cargo、py 沒有可派的項目。
 2026-12-28 pm（qa）：第 335 列 #1187 驗收 2 通過。驗收 3 請使用者確認。
 2026-12-28 pm（patrol）：第 337 列 #1191 合併（42baa25e），pm 核對驗收 3 項，Done。
+2026-12-29 pm（出版期間的補單合併記 1 行）：cargo、py 都沒有可派的項目，名額空著。交 qa 做第 180 列 Y-SHORTS-OBS（`pm-shorts-obs.md`，使用者「繼續開發功能」）。
+2026-12-29 pm（lead `lead-interim-dispatch.md`）：coordinator 不在線時，由 pm 暫代派工（worktree、tab、`tasks/inflight.md`）。coordinator 回來時交還。
+2026-12-29 pm（platform-merge）：v0.27.0 出版完成（tag 1b617f9c），交 qa 出版驗收。

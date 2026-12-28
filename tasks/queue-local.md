@@ -162,7 +162,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 339 | DEF-YT-WATCH-CHANNEL | swe | `src/youtube_catalog.rs`、`src/browse_youtube_watch.rs` | done（qa 驗收 3、4 通過，docs/qa/DEF-YT-WATCH-CHANNEL.md） | #1195 | — |
 | 340 | DEF-YT-SHORTS-ROW | swe | `src/youtube_catalog.rs`、`src/browse_youtube.rs` | done（qa 驗收 3、4 通過，row_index=none 3 次，docs/qa/Y-SHORTS-SHELF.md 第 3 節） | #1197 | — |
 | 341 | DOC-SHORTS-DESIGN-ROW | py（swe tab） | `docs/design/Y-SHORTS-SHELF.md` | review（PR #1201 已開，swe-584 已關；不佔名額） | #1199 | — |
-| 342 | TD-MERGE-BASE-MAIN | py（swe tab） | `tools/issue.py`、`tools/test_issue.py` | review（PR #1202 已開，swe-585 已關；不佔名額）：審查用 review tab，重點是檢查在 git 操作之前 | #1200 | — |
+| 342 | TD-MERGE-BASE-MAIN | py（swe tab） | `tools/issue.py`、`tools/test_issue.py` | done（merged 50fc3970，PR #1202；驗收都是單元測試，看 CI；驗證指令 python3 -I tools/test_issue.py） | #1200 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
 | 185 | Y-ADS-SLOT-CONFIG | swe | `src/youtube_ads.rs`（`parse_ad` 讀 `playerVars`）、`src/youtube_play.rs`（拿掉廣告的 `player` 請求）、`src/youtube_media.rs`（每個串流各自的狀態）、`src/youtube_sabr.rs`（需要時） | Done（6f16d97a，PR #931；qa `docs/qa/Y-ADS-SLOT-CONFIG.md`）：驗收 4 PASS。驗收 3：20 次中 1 次有片頭廣告，廣告播放成功（`ad1` itag 140、160，210942 bytes，`ad stage over via=ended`），正片接著播，結束碼 0；`has no player_response` 0 次。另 2 項交 lead：(1) 其他 19 次 `forecast_only=1 real=0` 時 `ads stop: preroll is empty`，停在 `ADS_MSG`，結束碼 1；(2) `ad2` 仍是 no video id | #930 | — |
 | 179 | Y-ADS-RELOAD | swe | `src/youtube_play.rs`（`player` 請求與重取）、`src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_ads.rs`、失敗訊息那處 |Done（Redo 由第 185 列 Y-ADS-SLOT-CONFIG #930 處理，lead 決定 230）。Redo（qa 驗收 6 FAIL，`docs/qa/Y-ADS-RELOAD.md`，lead 決定 227：程式保留不 revert，Redo 內容等第 184 列 OBS10 的結果由 lead 寫，決定 229）：合併在 8bc85294（PR #927），只在 `OMNIPLAY_YT_ADS=1` 時生效，決定 222 檢查 PASS，不擋出版。100 次都重取 1 次（`playabilityStatus=OK`，換了網址），重取後第 1 個請求收到 `sabr.media_serving_enforcement_id_error` code 2，沒有再收到 part 46；廣告 0 bytes，正片沒有開始，`ADS_MSG`，結束碼 1。`ad2` 都是 not sent（項目沒有影片 id）。第 86 列 #869 照舊 hold| #925 | — |
@@ -1245,3 +1245,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（看門狗）：第 341 列 PR #1201、第 342 列 PR #1202 已開，swe-584、swe-585 已關，review。
 2026-12-29 pm（platform-merge）：第 340 列 #1197 合併（3b0f89ab，PR #1198），重新開啟、merged，等 qa。
 2026-12-29 pm（qa）：第 340 列 DEF-YT-SHORTS-ROW #1197 done（驗收 3、4 通過，用已登入的首頁）。第 338 列 Y-SHORTS-SHELF #1193 一起 done。
+2026-12-29 pm（platform-merge）：第 342 列 TD-MERGE-BASE-MAIN #1200 合併（50fc3970，PR #1202），驗收是單元測試，pm 判定 done。

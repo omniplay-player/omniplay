@@ -6704,6 +6704,8 @@ struct Settle {
     fullscreen: bool,
     /// The size out of fullscreen.
     size: Vec2,
+    /// That one is not known: `size` is the one in fullscreen.
+    unknown: bool,
     since: Instant,
 }
 
@@ -7295,7 +7297,7 @@ impl App {
         let leaving = self.over.settle.filter(|s| !s.fullscreen);
         if on && self.over.full.is_none() {
             let own = !self.window_flags().1 || leaving.is_some();
-            let size = leaving.map_or(self.ctx.content_rect().size(), |s| s.size);
+            let size = leaving.filter(|s| !s.unknown).map_or(self.ctx.content_rect().size(), |s| s.size);
             let mut saved = None;
             if own {
                 if self.x11 {
@@ -7319,7 +7321,40 @@ impl App {
             w.overlay_fullscreen(fullscreen, now);
         }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
-        self.over.settle = Some(Settle { fullscreen, size, since: now });
+        self.over.settle = Some(Settle { fullscreen, size, unknown: false, since: now });
+    }
+
+    /// A drag on the picture moves the window, out of fullscreen first (REQ-YT-151 (h)). The card
+    /// and 最大化 on a page in fullscreen: nothing, as on its top bar (REQ-UX-101 (h)).
+    fn overlay_drag(&mut self, now: Instant) {
+        let leaving = self.over.settle.is_some_and(|s| !s.fullscreen);
+        match self.over.full.as_ref().map(|f| f.own) {
+            None if self.window_flags().1 && !leaving => return self.say(now, "window drag skipped (browse fullscreen)"),
+            None => {}
+            Some(own) => {
+                self.overlay_full(false, now);
+                if !own {
+                    // The page's own fullscreen: its end is remembered (REQ-UX-096).
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    self.over.settle = Some(Settle { fullscreen: false, size: self.ctx.content_rect().size(), unknown: true, since: now });
+                }
+            }
+        }
+        // X11: the window goes where the mouse takes it, not back to its place.
+        self.restore = None;
+        self.say(now, "window drag start");
+        self.start_drag(self.ctx.input(|i| i.pointer.latest_pos()));
+    }
+
+    /// The window system moves the window with the mouse, which is at `held`.
+    fn start_drag(&mut self, held: Option<Pos2>) {
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        // The window system has the mouse now and keeps the release: without this one egui
+        // holds the button down after the move.
+        if let Some(pos) = held {
+            self.inject.push_back(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+            self.ctx.request_repaint();
+        }
     }
 
     /// The video and the whole overlay, once it does not grow.
@@ -7337,7 +7372,7 @@ impl App {
     fn overlay_size_log(&mut self, whole: Rect, now: Instant) {
         if let Some(s) = self.over.settle {
             let same = (self.ctx.content_rect().size() - s.size).length() < 2.0;
-            let done = self.window_flags().1 == s.fullscreen && same != s.fullscreen;
+            let done = self.window_flags().1 == s.fullscreen && same != (s.fullscreen || s.unknown);
             if !done && now.saturating_duration_since(s.since) < SETTLE_FOR {
                 self.ctx.request_repaint_after(Duration::from_millis(50));
                 return;
@@ -7491,6 +7526,7 @@ impl App {
             match ask {
                 Some(ui::OverlayAsk::Fullscreen(on)) => self.overlay_full(on, now),
                 Some(ui::OverlayAsk::Card) => self.over.max = false,
+                Some(ui::OverlayAsk::Drag) => self.overlay_drag(now),
                 None => {}
             }
         } else if let Some(via) = self.overlay_wait(&mut v, pic, now) {
@@ -10652,13 +10688,7 @@ impl App {
                 if self.layout_log {
                     eprintln!("[ui] window move start");
                 }
-                self.ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                // The window system has the mouse now and keeps the release: without this one
-                // egui holds the button down after the move.
-                if let Some(pos) = f.held {
-                    self.inject.push_back(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
-                    self.ctx.request_repaint();
-                }
+                self.start_drag(f.held);
             }
             Some(BarAct::ToggleMaximize) => {
                 if self.layout_log {
@@ -17580,6 +17610,8 @@ mod tests {
             events: Vec<Event>,
             asked: Vec<ViewportEvent>,
             clock: f64,
+            /// Moves of the window asked for.
+            moves: u32,
             /// The opener waits while it is set, then fails.
             hold: Arc<AtomicBool>,
         }
@@ -17609,7 +17641,7 @@ mod tests {
 
             fn of(app: App) -> Win {
                 OVERLAY_LOG.with_borrow_mut(Vec::clear);
-                let mut t = Win { app, size: BROWSE, fullscreen: false, maximized: false, closed: false, events: Vec::new(), asked: Vec::new(), clock: 0.0, hold: Arc::default() };
+                let mut t = Win { app, size: BROWSE, fullscreen: false, maximized: false, closed: false, events: Vec::new(), asked: Vec::new(), clock: 0.0, moves: 0, hold: Arc::default() };
                 t.frame();
                 t
             }
@@ -17631,6 +17663,10 @@ mod tests {
                         C::Maximized(on) => self.maximized = *on,
                         C::InnerSize(s) => self.size = *s,
                         C::Close => self.closed = true,
+                        C::StartDrag => {
+                            assert!(!self.fullscreen, "out of fullscreen first");
+                            self.moves += 1;
+                        }
                         _ => {}
                     }
                 }
@@ -17676,6 +17712,17 @@ mod tests {
             fn click(&mut self, pos: Pos2) {
                 for g in click_events(pos, egui::PointerButton::Primary) {
                     self.events = g;
+                    self.frame();
+                }
+                self.frames(2);
+            }
+
+            /// Press on the picture and move by `dx`: the window system keeps the release of a move.
+            fn drag(&mut self, dx: f32) {
+                std::thread::sleep(Duration::from_millis(200)); // the double-click time
+                let at = self.app.overlay_rects().0.center();
+                for e in [Event::PointerMoved(at), Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }, Event::PointerMoved(at + Vec2::new(dx, 0.0))] {
+                    self.events = vec![e];
                     self.frame();
                 }
                 self.frames(2);
@@ -17999,6 +18046,71 @@ mod tests {
             t.key(Key::F);
             t.key(Key::Q);
             assert!(!t.open() && t.fullscreen, "the window was in fullscreen before");
+        }
+
+        /// REQ-YT-151 (h), (9): a drag on the picture moves the window, out of the fullscreen of the
+        /// overlay first: the window and the overlay are as before it. The play goes on.
+        #[test]
+        fn a_drag_leaves_the_fullscreen_and_moves_the_window() {
+            let mut t = Win::new();
+            t.size = Vec2::new(1600.0, 900.0);
+            t.play(0);
+            let card = t.rect();
+            t.drag(20.0);
+            assert_eq!((t.moves, t.look(), t.rect()), (1, Look::Card, card));
+            assert!(!t.app.ctx.input(|i| i.pointer.primary_down()), "the release is made up");
+            t.key(Key::F);
+            t.app.over.full.as_mut().unwrap().saved = Some((Rect::ZERO, Pos2::ZERO));
+            t.drag(20.0);
+            assert_eq!((t.moves, t.look(), t.rect(), t.fullscreen), (2, Look::Card, card, false));
+            assert!(t.app.restore.is_none(), "X11: not moved back");
+            t.press(OverlayBtn::Maximize);
+            t.key(Key::F);
+            t.drag(20.0);
+            assert_eq!((t.moves, t.look(), t.fullscreen, t.maximized), (3, Look::Max, false, false));
+            let looks: Vec<String> = t.sizes().iter().map(|l| l.split(' ').next().unwrap().to_string()).collect();
+            assert_eq!(looks, ["size=card", "size=fullscreen", "size=card", "size=max", "size=fullscreen", "size=max"]);
+            assert!(t.plays() && !playing(&mut t.app).player.view.is_paused());
+        }
+
+        /// REQ-YT-151 (h), (9): the page was in fullscreen before the play. The card and 最大化 do not
+        /// move the window. The play in fullscreen does: the window leaves it, and that is remembered.
+        #[test]
+        fn a_drag_on_a_fullscreen_page() {
+            use crate::window_state::{Screen, Source, Startup, State, Tracker, WindowState};
+            let dir = std::env::temp_dir().join(format!("omniplay-overlay-drag-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut t = Win::new();
+            t.size = Vec2::new(1280.0, 720.0);
+            let start = Startup { state: WindowState { browse: Screen { w: 1280, h: 720, ..Default::default() }, player: None }, source: Source::Default, off: false };
+            t.app.winstate = Some(Tracker::new(&start, dir.join("settings.json")));
+            t.frames(2);
+            t.fullscreen = true;
+            t.frames(2);
+            let state = |t: &Win| t.app.winstate.as_ref().unwrap().state().browse.state;
+            assert_eq!(state(&t), State::Fullscreen);
+            t.play(0);
+            for look in [Look::Card, Look::Max] {
+                t.drag(7.0);
+                assert_eq!((t.moves, t.look(), t.fullscreen), (0, look, true));
+                let pos = t.app.ctx.input(|i| i.pointer.latest_pos()).unwrap();
+                t.events = vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }];
+                t.frame();
+                std::thread::sleep(Duration::from_millis(200));
+                t.frame();
+                assert!(!playing(&mut t.app).player.view.is_paused(), "no click");
+                if look == Look::Card {
+                    t.press(OverlayBtn::Maximize);
+                }
+            }
+            t.key(Key::F);
+            t.drag(20.0);
+            t.frames(2);
+            assert_eq!((t.moves, t.look(), t.fullscreen), (1, Look::Max, false));
+            assert_eq!(t.sizes().last().unwrap(), &size_line("max", overlay_area(Rect::from_min_size(Pos2::ZERO, t.size))));
+            assert!(t.plays() && !playing(&mut t.app).player.view.is_paused());
+            assert_eq!(state(&t), State::Normal);
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// The window system takes the window out of the fullscreen: the overlay leaves it too.

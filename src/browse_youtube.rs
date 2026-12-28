@@ -752,6 +752,7 @@ impl YtSource for FakeYt {
             relative_date: some("relative_date"),
             tags: list("tags").iter().filter_map(|t| t.as_str()).map(|t| yc::Tag { text: t.to_string(), query: t.to_string() }).collect(),
             description: yc::text_parts(&text("description")),
+            channel: None,
             channel_avatar: self.picture(&v, "avatar"),
             channel_id: some("channel_id"),
             subscribers: some("subscribers"),

@@ -217,7 +217,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 176 | Y-PLAYLISTS-OBS2 | qa | —（網頁版觀察，文件） | Done（qa，`docs/qa/Y-PLAYLISTS-OBS2.md`）：id 用 `contentId`（和 `watchEndpoint.playlistId` 相同；`YS` 是 `reelWatchEndpoint`，`contentId` 只有 2 個字元）；影片數在 `thumbnailBadgeViewModel.text`（`RD` 沒有）；`PLAYLIST` 18 個（`WL` 1、`LL` 1、`PL` 11、`RD` 3、`FL` 1、`YS` 1），課程 1 個。lead：`YS` 不列、`FL` 照列。9337 已歸還 | — | — |
 | 177 | TD-FLAKY-WATCH-FIRST-FRAME | swe | `src/browse_youtube_watch.rs`（只有 `mod tests`） | Done（ee1fe915，PR #923）：只有測試，review 與 CI 驗過 | #921 | — |
 | 178 | TD-FLAKY-YPLAY-TMP | swe | `src/youtube_play.rs`（只有 `mod tests` 的 `tmp`） | Done（836ae19b，PR #926）：只有測試，review 與 CI 驗過 | #924 | — |
-| 180 | Y-SHORTS-OBS | qa | —（網頁版觀察，文件） | 待 qa 觀察（低優先，排在 #925 的驗收之後）：Y-SHORTS-SHELF 開工前的網頁版觀察。向 lead 申請 9337，只看首頁的 Shorts 區塊：位置（第幾列）、卡片數與比例、標題列文字、`shortsLockupViewModel` 的子鍵與路徑。不點、不播放。結果寫 `docs/qa/Y-SHORTS-OBS.md`，之後交 sa 寫 REQ | — | — |
+| 180 | Y-SHORTS-OBS | qa | —（網頁版觀察，文件） | Done（qa `docs/qa/Y-SHORTS-OBS.md`，2026-12-29，9337 已關）：交 sa 寫 Y-SHORTS-SHELF 的 REQ（`pm-shorts-req.md`） | — | — |
 | 150 | TD-VERSION-RULE | py（文件） | `docs/workflow/release.md`、`AGENTS.md`（「出版」節 1 行） | Merged（d83634a6，PR #883）。只有文件，pm 判 Done | #873 | 決定 220 commit |
 | 107 | DSN-LOGIN-PROFILE | swe | — | Merged（9492d543） | #818 | — |
 | 105 | NF-LOGIN-BROWSER | swe | — | Merged（4fbeeb8d，PR #833）。Netflix 實測要租約（qa） | #817 | — |
@@ -1224,3 +1224,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（出版期間的補單合併記 1 行）：cargo、py 都沒有可派的項目，名額空著。交 qa 做第 180 列 Y-SHORTS-OBS（`pm-shorts-obs.md`，使用者「繼續開發功能」）。
 2026-12-29 pm（lead `lead-interim-dispatch.md`）：coordinator 不在線時，由 pm 暫代派工（worktree、tab、`tasks/inflight.md`）。coordinator 回來時交還。
 2026-12-29 pm（platform-merge）：v0.27.0 出版完成（tag 1b617f9c），交 qa 出版驗收。
+2026-12-29 pm（qa）：第 180 列 Y-SHORTS-OBS 完成，交 sa 寫 Y-SHORTS-SHELF 的 REQ（第 1 版範圍見 `pm-shorts-req.md`：用中性圖示、按卡片用展開卡播放、不做直式連播與卡片選單）。

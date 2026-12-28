@@ -155,7 +155,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 332 | DEF-ATV-NOUSER-OBS | qa | —（登入觀察，文件） | 擱置（lead 2026-12-27：使用者沒辦法在無頭瀏覽器登入；先做第 333 列，合併後使用者登入 1 次，結果 `user=no` 才恢復，lead 再寫登入方式與租約） | #1183 | 第 333 列合併後的登入結果是 user=no |
 | 333 | DEF-ATV-NOUSER | swe | `src/appletv_login.rs`（含 mod tests） | Merged（ed47efc1，PR #1185）。等使用者執行 1 次 `omniplay login appletv`（coordinator 安排，`pm-1184-login.md`），最後 1 行交 lead：`user=yes` 時第 258、331 列交 qa；`user=no` 時恢復第 332 列 | #1184 | — |
 | 334 | UX-MOCKUP-OVERLAY | designer（只有文件） | `docs/design/UX-MOCKUP-OVERLAY.html`、`.md` | in-progress（designer-577，worktree `../wt/UX-MOCKUP-OVERLAY-designer-577/`；不佔 cargo 名額，決定 198）：YouTube 展開卡播放畫面的 5 版示意稿，mockup-confirm 單選加各版備註 | #1186 | — |
-| 335 | UX-FULLSCREEN-DRAG | swe | `src/ui.rs`、`src/browse.rs`（含測試） | 等 qa（不佔名額；merged 1918f13e，PR #1188）：Linux 實測由 qa（`tools/headless.sh`、fake input），Wayland 實際移動由使用者確認 1 次；home 線恢復後排 Windows 實測（全螢幕與最大化各拖動 1 次） | #1187 | — |
+| 335 | UX-FULLSCREEN-DRAG | swe | `src/ui.rs`、`src/browse.rs`（含測試） | 等 qa（不佔名額；merged 1918f13e，PR #1188；API 額度不足，qa-p 不起，驗收 2 由 qa 自己實測）：Linux 實測由 qa（`tools/headless.sh`、fake input），Wayland 實際移動由使用者確認 1 次；Windows 實測排 queue-home 第 36 列 | #1187 | — |
 | 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | 等 qa（不佔名額；merged f2df058e，PR #1190）：不設 `NF_HEADLESS` 的 `--stop` 回傳 1，帶名稱的停止正常，共用的 nftest 不受影響 | #1189 | — |
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | in-progress（swe-580，swe tab：swe_run 因 API 額度不足 billing_error 失敗，coordinator 改派 swe tab；不是高風險）：全螢幕與最大化拖動的 4 處舊規則（#1188）、Apple TV 登入 log 的 `user=`（#1185） | #1191 | — |
 | 186 | Y-ADS-BREAKS | swe | `src/youtube_play.rs`、`src/youtube_ads.rs` | Done（97f2c83a；Redo 由第 189、190 列完成，重驗 3 PASS，main 9972c0d6，`docs/qa/Y-ADS-BREAKS.md`） | #932 | — |
@@ -1217,3 +1217,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-28 pm（patrol）：PR #1188（1918f13e）、#1190（f2df058e）合併，#1187、#1189 重新開啟、merged，第 335、336 列等 qa。新增第 337 列 DOC-USAGE-DRAG-ATV #1191（py，swe_run），ready。
 2026-12-28 pm（coordinator）：第 337 列 #1191 派給 swe-580（swe_run），in-progress。
 2026-12-28 pm（coordinator）：#1191 的 swe_run 因 API 額度不足（billing_error）失敗，改派 swe tab（swe-580）。額度補上前，py 任務一律標 swe tab。review_run、qa_run、draft_run 也用同一個 API key，可能一樣失敗。
+2026-12-28 pm（lead `lead-api-billing.md`）：API 額度補回前，review_run、swe_run、qa_run、draft_run 改用 tab 或各角色自己做。#1187 驗收 2 交 qa 自己實測。#1140 驗收 3 的 draft_run 試跑（report、structure、req）等額度補回。pm 的草稿自己寫。

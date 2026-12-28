@@ -162,12 +162,16 @@ hooks 只在 session 啟動時載入。改了 `.claude/settings.json` 或 hook �
 - 第一次使用時，腳本啟動一個巢狀 KWin：virtual backend、1920x1080、獨立的 D-Bus session。Wayland socket 是 `$XDG_RUNTIME_DIR/nftest`。之後的指令共用這個顯示。
 - 畫面仍由 NVIDIA GPU 繪製。
 - 巢狀 KWin 用私有的 D-Bus session。這個 session 不啟動 portal、secret service、kwallet。在沒有完整桌面的 session 裡，`xdg-desktop-portal-kde` 與 `ksecretd` 會一直崩潰。
-- 停止：`tools/headless.sh --stop`。
+- `nftest` 與 `nftest-x11` 是所有 agent 共用的顯示。一般不要停。
+- 要開自己的顯示時，用 `NF_HEADLESS=<自己的名稱> tools/headless.sh <指令>`。測完用同一個名稱停止：`NF_HEADLESS=<自己的名稱> tools/headless.sh --stop`。
+- 每個指令都要自己帶 `NF_HEADLESS`。Bash 工具的 `export` 不會帶到下一次呼叫。
+- `--stop` 沒有帶 `NF_HEADLESS` 時，腳本印 `HEADLESS FAIL --stop needs NF_HEADLESS`，回傳 1，不停任何顯示。
+- 一定要停共用的顯示時，先確認沒有測試在執行，再明確寫 `NF_HEADLESS=nftest tools/headless.sh --stop`。
 - 聲音送到不出聲的 null sink `nfnull`。串流名稱是 `nf-headless`。WirePlumber 依名稱記住音量與靜音。測試串流改名後，設定不會套到使用者執行的 `omniplay-rc`（它的串流名稱是 `PipeWire ALSA [omniplay]`）。
 - X11 模式：在指令前加 `NF_HEADLESS_X11=1`。
   - 腳本另外啟動一個有 Xwayland 的巢狀 KWin（Wayland socket `nftest-x11`）。
   - 程式以 X11 client 執行：`DISPLAY` 是這個 KWin 的 Xwayland，沒有 `WAYLAND_DISPLAY`。
-  - 停止：`NF_HEADLESS_X11=1 tools/headless.sh --stop`。
+  - 停止自己的 X11 顯示也要帶名稱：`NF_HEADLESS=<自己的名稱> tools/headless.sh --stop`。只帶 `NF_HEADLESS_X11=1` 時，腳本回傳 1。
   - 輸入一樣只用 `NFVIEW_UI_SCRIPT`。不要用 `xdotool`。
 - 效能數字和使用者桌面上量的不能直接比較。無頭顯示上 `omniplay test-video` 的 CPU 約高 10 個百分點。效能驗收一律在無頭顯示上量，前後比較時用同一種顯示。
 

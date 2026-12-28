@@ -97,7 +97,7 @@
 用法：
 
 - `tools/headless.sh <command...>`：在私有的無頭 KWin 顯示執行指令。例如 `tools/headless.sh ./target/release/omniplay test-video 60`。
-- `tools/headless.sh --stop`：停止無頭 compositor。
+- `NF_HEADLESS=<自己的名稱> tools/headless.sh --stop`：停止這個名稱的無頭 compositor。沒有帶 `NF_HEADLESS` 時回傳 1，不停任何顯示。`nftest`、`nftest-x11` 是共用的顯示，一般不要停。規則見 `docs/workflow/hooks.md` 的「無頭顯示」。
 - `NF_HEADLESS_X11=1 tools/headless.sh <command...>`：以 X11 client（XWayland）執行。
 
 說明：

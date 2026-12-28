@@ -12,6 +12,7 @@
   2. Shorts 區塊：用 `docs/qa/Y-SHORTS-SHELF.md` 的 fixture 跑 `browse --fake`（`tools/headless.sh`，暫時的 HOME 與 XDG 目錄）。log 的 2 行 `[youtube] shorts shelf` 的 `row=` 都不是 0 而且不同。按 Shorts 卡片，log 有 `youtube open video=`，在展開卡播放，結束碼 0。
 - 出版條件結果：PASS（qa `docs/qa/v0.28.0.md`，2026-12-29，main 150b8e56 的 release build）。決定 222 檢查：已登入 1155 格、未登入 1157 格，結束碼都是 0，丟幀 0。Shorts 區塊：`browse --fake` 按 Shorts 卡片在展開卡播放，dropped 0，結束碼 0。`browse --fake` 不印 `[youtube] shorts shelf` 的行，所以 `row=` 用已登入的真首頁確認：`row=1`、`row=3`，`row_index=none`。150b8e56 之後只有文件的 commit。pm 請 platform-merge 出 0.28.0。
 - 出版結果：2026-12-29 platform-merge 出版 v0.28.0，tag 在 1d21025d（release.py 的版號 commit，CI 的 base 是 bbd690a6），5 個檔（ubuntu tar.gz、arch tar.gz、windows exe、windows zip、SHA256SUMS），https://github.com/omniplay-player/omniplay/releases/tag/v0.28.0 。
+- 出版驗收：PASS（qa `docs/qa/v0.28.0.md` 下半，2026-12-29，759cf676）。Release 不是 Draft，`sha256sum -c` 4 個檔都 OK；Arch 版 install.sh 裝到暫時的 HOME，實播 YouTube 20 s 結束碼 0，dropped 0；Ubuntu 版 `ldd` 沒有 `not found`，`--version` 是 0.28.0，有 `omniplay-ytbg`。v0.28.0 的出版完成。
 - 已合併但未 Done 的任務：UX-FULLSCREEN-DRAG（#1187，等使用者確認驗收 3）、DEF-HEADLESS-STOP（#1189，等 qa 的合併後檢查）。
 - 已知問題與未驗證的項目照 changelog。
 

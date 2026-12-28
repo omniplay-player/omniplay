@@ -426,7 +426,9 @@ omniplay login appletv --check    檢查登入，不開視窗
 1. 執行 `omniplay login appletv`。程式開 1 個專用瀏覽器視窗，載入 `https://tv.apple.com/`。
 2. 在視窗內按網頁的登入按鈕。
 3. 輸入帳號、密碼與驗證碼。
-4. 等視窗自動關閉。程式在 stderr 印 `[appletv] login ok names=<數量>`，結束碼是 0。
+4. 等視窗自動關閉。程式在 stderr 印 `[appletv] login ok names=<數量> user=<yes 或 no> user_after_s=<秒數或 none>`，結束碼是 0。
+   - `user` 表示登入資料有沒有帳號的識別資料。`user_after_s` 是登入後第幾秒讀到，沒讀到時是 `none`。
+   - 登入後程式最多再讀 20 秒。這段時間不要關閉視窗。
 
 結果：
 
@@ -438,10 +440,10 @@ omniplay login appletv --check    檢查登入，不開視窗
 檢查登入：執行 `omniplay login appletv --check`。登入有效時，程式在 stdout 印 1 行，結束碼是 0：
 
 ```
-[appletv] login ok names=9 region=tw web token ok=1
+[appletv] login ok names=9 user=yes region=tw web token ok=1
 ```
 
-`region` 是帳號的地區。登入失效時，程式先在背景更新 1 次登入，最多 30 s。
+`user=no` 時觀看狀態不會送出。請重新執行 1 次 `omniplay login appletv`。`region` 是帳號的地區。登入失效時，程式先在背景更新 1 次登入，最多 30 s。
 
 下列訊息的結束碼都是 1：
 
@@ -2122,14 +2124,16 @@ OMNIPLAY_SUB_TWTERMS_LOG=1 omniplay play 80000000
 |---|---|
 | 點一下 | 播放或暫停。等 0.18 秒，確認不是雙擊後才切換。 |
 | 雙擊 | 全螢幕或視窗模式。第 2 下放開時切換。 |
-| 按住左鍵拖動 | 移動整個視窗。滑鼠離開按下的位置超過 6 個像素後開始。只在視窗模式有效。 |
+| 按住左鍵拖動 | 移動整個視窗。滑鼠離開按下的位置超過 6 個像素後開始。視窗最大化與全螢幕時也可以拖動，見下方。 |
 
 拖動的規則：
 
 - 拖動不算點一下，也不算雙擊的其中 1 下。播放狀態不變。
 - 在控制列、返回按鈕、面板上按下時，不拖動。這些項目照原本的方式操作。
 - 面板開啟時，不拖動。在面板外按 1 下，關閉面板。
-- 全螢幕時，不拖動。
+- 全螢幕時拖動，先離開全螢幕，主視窗回到進全螢幕前的狀態，再移動。進全螢幕前是最大化時，接著照最大化的規則。
+- 最大化時拖動，由視窗系統取消最大化，再跟著游標移動。取消後的大小由視窗系統決定。
+- 放開左鍵後，在雙擊時間內再按下，這次不拖動。移動超過 6 像素也不拖動。log 印 1 行 `[ui] t=<秒> window drag skipped (double-click window)`。
 - 視窗由視窗系統移動。log 印 1 行 `[ui] t=<秒> window drag start`。
 
 | 按鍵 | 動作 |
@@ -2231,6 +2235,13 @@ YouTube 的展開卡（REQ-YT-150 到 154）：在 `omniplay browse` 中按 YouT
 | `Q`、`Backspace` | 結束播放，關閉展開卡。最大化與全螢幕時也直接關閉。 |
 
 關閉展開卡後，選片畫面在原來的位置，omniplay 不結束。視窗標題列的 × 與 `Alt+F4` 結束 omniplay。
+
+展開卡的拖動（REQ-YT-151 (h)）：
+
+- 展開卡全螢幕時拖動，照上面「播放畫面」的拖動規則。
+- 主視窗本來就是全螢幕時：
+  - 展開卡是全螢幕：主視窗離開全螢幕，回到選片畫面進全螢幕前的狀態，再移動。
+  - 展開卡是卡片或最大化：不拖動，不離開全螢幕。log 印 1 行 `[ui] t=<秒> window drag skipped (browse fullscreen)`。
 
 log 有下列 4 種行：
 
@@ -2564,7 +2575,7 @@ NFVIEW_UI_SCRIPT='2:key=space;3:seek=11;6:shot=/tmp/a.png;7:key=c;9:shot=/tmp/b.
 | `drag=<x>,<y>,<dx>,<dy>` | 把滑鼠移到 `x,y`，按住左鍵，分 10 步移動 `dx,dy`，再放開。單位是 point。測試顯示沒有視窗管理員的指標，所以視窗不會真的移動。log 有 `window drag start`。 |
 | `wheel=<x>,<y>,<dy>` | 把滑鼠移到 `x,y`，再轉滾輪 `dy`。單位是 point。`dy` 負數，內容往上，顯示下面的部分 |
 | `close` | YouTube 的展開卡開著時，關閉它，和 × 相同。其他時候關閉視窗，和視窗系統的關閉相同。 |
-| `maximize=on`、`maximize=off` | 把視窗最大化或還原。視窗最大化時，`drag=` 不移動視窗，log 有 `window drag skipped (maximized)`，沒有 `window drag start`。 |
+| `maximize=on`、`maximize=off` | 把視窗最大化或還原。視窗最大化時，`drag=` 也送移動要求，log 有 `window drag start`。 |
 
 播放視窗的 `bad item <項目>` 只檢查秒數，和 `browse` 不同。`drag=`、`wheel=` 的值不對時，log 印 `script: bad drag <值>`、`script: bad wheel <值>`，不印 `bad item`。
 

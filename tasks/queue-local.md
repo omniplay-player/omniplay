@@ -154,7 +154,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 331 | DEF-ATV-RESUME-LEAD | swe | `src/appletv_progress.rs`、`src/appletv_play.rs`、`src/browse.rs`（Apple TV 從 bookmark 開始的 seek）與測試；lead 選 A 加 `src/playreport.rs`（只加 1 個欄位與方法）、`commands/browse.rs`、`commands/play.rs`（只加 `..`） | 等 qa（不佔名額；merged 73e57415，PR #1182，regress pass=16 diff=0；實測驗收 2 和第 258 列 #1179 的重做 (17) 用同 1 次 Apple TV 租約，等第 333 列 #1184 合併後使用者登入結果是 `user=yes`，pm 再交 qa）；lead `lead-1181-bookmark.md`：#1179 (17) 與 #1181 驗收 2 合併成 2 次 omniplay 播放，相隔 5 分鐘（第 1 次第 4 集約 90 s 做出 bookmark 兼 (17)，第 2 次從繼續觀看開始約 20 s），lead 預先同意這 2 次租約（條件：PR #1185 合併、登入結果 `user=yes`、合併後 main 的 release build 與 regress 和 main 相同；任 1 項不通過就停止並回報 lead） | #1181 | 第 333 列合併且使用者登入結果是 user=yes |
 | 332 | DEF-ATV-NOUSER-OBS | qa | —（登入觀察，文件） | 擱置（lead 2026-12-27：使用者沒辦法在無頭瀏覽器登入；先做第 333 列，合併後使用者登入 1 次，結果 `user=no` 才恢復，lead 再寫登入方式與租約） | #1183 | 第 333 列合併後的登入結果是 user=no |
 | 333 | DEF-ATV-NOUSER | swe | `src/appletv_login.rs`（含 mod tests） | Merged（ed47efc1，PR #1185）。等使用者執行 1 次 `omniplay login appletv`（coordinator 安排，`pm-1184-login.md`），最後 1 行交 lead：`user=yes` 時第 258、331 列交 qa；`user=no` 時恢復第 332 列 | #1184 | — |
-| 334 | UX-MOCKUP-OVERLAY | designer（只有文件） | `docs/design/UX-MOCKUP-OVERLAY.html`、`.md` | review（PR #1216，head 8e485b09，designer-577）：使用者確認 1 套「用這一套」（confirmations/UX-MOCKUP-OVERLAY-20261229-183459.json）。sa 寫 REQ 後 pm 開實作| #1186 | — |
+| 334 | UX-MOCKUP-OVERLAY | designer（只有文件） | `docs/design/UX-MOCKUP-OVERLAY.html`、`.md` | merged（PR #1216 合併 b72be72c，designer-577；使用者確認「用這一套」）。REQ-YT-230～234（bf6a85a6、76e5e675）；展開卡與進度條跳轉等使用者決定| #1186 | — |
 | 335 | UX-FULLSCREEN-DRAG | swe | `src/ui.rs`、`src/browse.rs`（含測試） | 等使用者確認（不佔名額；merged 1918f13e，PR #1188；驗收 2 qa 通過 `docs/qa/UX-FULLSCREEN-DRAG.md`）：驗收 3 由使用者在桌面確認 1 次（coordinator 轉，`pm-1187-user-check.md`），通過時判 Done；Windows 實測排 queue-home 第 36 列 | #1187 | — |
 | 336 | DEF-HEADLESS-STOP | py（swe tab：Scope 有 .sh） | `tools/headless.sh`、`docs/workflow/hooks.md`、`docs/workflow/measure.md` | done（qa 合併後的檢查 3 項通過，docs/qa/DEF-HEADLESS-STOP.md） | #1189 | — |
 | 337 | DOC-USAGE-DRAG-ATV | py（swe tab） | `docs/usage.md` | Done（42baa25e，PR #1192；pm 用驗收的 rg 指令核對） | #1191 | — |
@@ -1298,3 +1298,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 350 列 #1214 派給 design-592，in-progress。
 2026-12-29 pm：第 334 列 #1186 使用者確認「用這一套」（PR #1216）。sa 寫 REQ，pm 再開實作任務。
 2026-12-29 pm（coordinator）：第 350 列 #1214 PR #1219 開，review。
+2026-12-29 pm：第 334 列 PR #1216 已合併（b72be72c），改為 merged。

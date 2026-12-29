@@ -139,12 +139,13 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | design-416 | Y-PROGRESSIVE-LOAD-GRID | #860 | #865 | 已開 PR，待 platform 審查；縮圖延遲 3 s 沒有用假伺服器測（poster.rs 既有測試涵蓋）；REQ-YT-105 沒有新增測試；文件第 54 行 lint 2 項提醒未改 | 8cf4148a-12b4-4a4f-becf-18cf8e17a03e |
 | 本機 | （已關） | swe-419 | DEF-WATCHDOG-REBOOT | #868 | #870 | 已開 PR，待 platform 審查 | 69175463-d51a-4ef7-b28b-ef3ecc5115fb |
 | 本機 | （swe_run） | swe-p | DOC-FRAMESTEP-WORDING | #1148 | — | py，swe_run.py 第 1 個真的任務（#1138 驗收 4），worktree ../wt/DOC-FRAMESTEP-WORDING-swep，執行目錄 DOC-FRAMESTEP-WORDING-20261227-121620，第 1 次結果 PR #1159（79de8787，$0.01，50 秒），待 review；FAIL 時才 --resume（architect：PASS 不硬跑，等下 1 個真的 FAIL） | — |
-| 本機 | w1A:p1HX | designer-577 | #1186 UX-MOCKUP-OVERLAY（designer，只有文件，不佔 cargo；使用者送出 mockup-confirm 後開 PR） |
 | 本機 | （已關） | design-581 | Y-SHORTS-SHELF | #1193 | #1194 | Done（qa 通過） | — |
 | 本機 | （已關） | swe-582 | DEF-YT-WATCH-CHANNEL | #1195 | #1196 | Done（qa 通過） | — |
 | 本機 | （已關） | swe-583 | DEF-YT-SHORTS-ROW | #1197 | #1198 | Done（qa 通過） | — |
 | 本機 | （已關） | swe-584（`py`） | DOC-SHORTS-DESIGN-ROW | #1199 | #1201 | Done（合併 150b8e56） | — |
 | 本機 | （已關） | swe-585（`py`） | TD-MERGE-BASE-MAIN | #1200 | #1202 | Done（合併 50fc3970） | — |
+| 本機 | w1A:p1JQ | swe-591（`opus`） | DEF-NF-205064 | #1213 | — | 開發中（cargo，高風險，需 lead；基底 origin/main）；PR 開出後通知 lead 寫審查重點，review tab | 62fc0f8a-d823-455d-94fd-9b2783cc3000 |
+| 本機 | w1A:p1JR | design-592（`haiku`） | Y-SHORTS-PAGING | #1214 | — | 開發中（cargo，design；基底 origin/main） | 5a75d2bd-80cc-4215-86ab-a61c8336431b |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |
 | home | w3:pA | win-lead | 派工與實機驗收 | — | — | 決定 255 恢復（2026-12-27）：名額 4 個，照決定 195、217 與 queue-home.md；17:00～22:00 不開視窗。4 個舊分頁已確認合併並關閉。12-27 03:55 watchdog 失敗：pane 名稱掉了且 cwd 不在專案 clone。04:1x 已在 C:\Users\HOME\Projects\omniplay 用 --resume 38339262 重開並命名 win-lead，patrol 恢復 OK | — |

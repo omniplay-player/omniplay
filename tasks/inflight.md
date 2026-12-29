@@ -144,7 +144,6 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | 本機 | （已關） | swe-583 | DEF-YT-SHORTS-ROW | #1197 | #1198 | Done（qa 通過） | — |
 | 本機 | （已關） | swe-584（`py`） | DOC-SHORTS-DESIGN-ROW | #1199 | #1201 | Done（合併 150b8e56） | — |
 | 本機 | （已關） | swe-585（`py`） | TD-MERGE-BASE-MAIN | #1200 | #1202 | Done（合併 50fc3970） | — |
-| 本機 | w1A:p1JQ | swe-591（`opus`） | DEF-NF-205064 | #1213 | — | 開發中（cargo，高風險，需 lead；基底 origin/main）；PR 開出後通知 lead 寫審查重點，review tab | 62fc0f8a-d823-455d-94fd-9b2783cc3000 |
 | 本機 | w1A:p1JR | design-592（`haiku`） | Y-SHORTS-PAGING | #1214 | — | 開發中（cargo，design；基底 origin/main） | 5a75d2bd-80cc-4215-86ab-a61c8336431b |
 | x1 | w7:p1 | win-lead | （x1 線，決定 235 結束） | — | — | 決定 255：做完手上這 1 個任務就停，不再接新工作；回報 CP-REQ 後由 coordinator 關 tab | 1557a961-d47b-4001-83de-f229dfd9a732 |
 | x1 | w7:p2 | x1 swe-454 | X1-WIN-NF-SUBS-UI | #876 | #944 | 已合併（5f96b8bb）；驗收 3 照決定 236 順序（#945 合併→使用者 x1 登入→排練→lead 發票） | — |

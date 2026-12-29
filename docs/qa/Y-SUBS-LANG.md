@@ -59,7 +59,9 @@
 
 ## 6. 第 4 次（2026-12-29，已登入）
 
-- 版本：主 tree `6e49d32a`，`pc-6e49d32a`。畫面：`browse`，1920x1080，`NFVIEW_UI_LAYOUT=1`，不開 `tools/cred_browser.py`（omniplay 用自己的登入狀態，首頁 `cards=22`）。
+- 版本：主 tree `6e49d32a`，build `pc-6e49d32a`。
+- 畫面用 `browse`，視窗 1920x1080，設 `NFVIEW_UI_LAYOUT=1`。
+- 不開 `tools/cred_browser.py`。omniplay 用自己的登入狀態，首頁 `cards=22`。
 - YouTube 分頁的點選位置：`tap=643,40`（版面的 `youtube@608,18,71,44`）。
 - 展開卡：焦點移到第 2 張，按 `Enter`。log `[ui] player overlay open service=youtube`，`size=card rect=24,104,1152x793`。
 - 測試過的卡片（第 2、3、4、5 張）：字幕都是 `pick=off kind=- step=4`。第 2 張的字幕軌是 `en`，其他張的字幕選單只有 `en`、`zh-CN` 或沒有。沒有找到有 `zh-TW` 人工字幕的卡片。

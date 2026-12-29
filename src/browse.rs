@@ -5996,10 +5996,7 @@ fn start_work(
         let mut opened = opener(&key)?;
         let plan = opened.ads.take();
         let video_title = title.clone();
-        // YouTube has no details page: its opener names the video (`youtube_open`).
-        if key.service != ServiceId::YouTube {
-            opened.cfg.bar_title = bar;
-        }
+        opened.cfg.bar_title = bar;
         opened.cfg.episodes = episodes;
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
@@ -6594,6 +6591,9 @@ struct Flow {
     login_used: bool,
     /// The second that a YouTube watch page asked to start at (a chapter, `yt_take_play`).
     yt_start: Option<(TitleKey, u32)>,
+    /// The title of the YouTube video that was asked for last, from its card (`App::play_bar`). It
+    /// stays for a retry and for the later stages of the play.
+    yt_title: Option<(TitleKey, String)>,
     /// While a stage after a mid-roll break starts: where the video goes on, in seconds.
     yt_resume: Option<f64>,
     /// The YouTube video that is in an ad, or between two stages of its ads (`App::yt_set_ad`).
@@ -7925,7 +7925,7 @@ impl App {
         // Lead decision 166: no credits position (the GraphQL episode list has none): read it
         // while the episode plays (`App::prefetch_credits`).
         self.flow.late_credits = episodes.as_ref().filter(|e| e.credits_s.is_none()).map(|e| (req.id.clone(), e.late_credits.clone()));
-        let work = start_work(opener, req.id.clone(), title, self.model.bar_title(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.start_in_content(req), self.t0, req.log_id().to_string());
+        let work = start_work(opener, req.id.clone(), title, self.play_bar(req), episodes, carry, self.model.play_intro(req), self.model.play_recap(req), self.start_in_content(req), self.t0, req.log_id().to_string());
         let trailer = req.trailer;
         Some(move |c: &AtomicBool| {
             let r = work(c);
@@ -7934,6 +7934,15 @@ impl App {
             }
             r
         })
+    }
+
+    /// Control bar text of `req` (REQ-UX-020). YouTube has no details page: the title of the card.
+    fn play_bar(&self, req: &PlayReq) -> ui::BarTitle {
+        if req.id.service != ServiceId::YouTube {
+            return self.model.bar_title(req);
+        }
+        let title = self.flow.yt_title.as_ref().filter(|(k, t)| *k == req.id && !t.is_empty()).map(|(_, t)| t.as_str());
+        ui::BarTitle::movie(title.unwrap_or(crate::youtube_open::BAR_TITLE))
     }
 
     /// The start position of `req` is one in the main content: Apple TV's "continue watching"
@@ -8124,10 +8133,11 @@ impl App {
         drop(player);
         interrupt::set_stopper(None);
         let (t0, id) = (self.t0, req.log_id().to_string());
-        let Some(stage) = stage else {
+        let Some(mut stage) = stage else {
             finish_engine(engine, &report, &license, t0, &id, "error");
             return;
         };
+        stage.cfg.bar_title = self.play_bar(&req);
         self.flow.yt_resume = ads.resume_s;
         self.loading_show("play", now);
         self.starting.store(true, Ordering::SeqCst);
@@ -9945,6 +9955,7 @@ impl App {
         let key = TitleKey::new(ServiceId::YouTube, id);
         // A new play: the ads of the one before it are over.
         self.flow.yt_ad = None;
+        self.flow.yt_title = self.model.nav.yt.as_ref().and_then(|y| y.playing_card()).map(|c| (key.clone(), c.title.clone()));
         let from = self.model.nav.yt.as_mut().and_then(|y| y.take_from(&self.ctx)).filter(|_| picked);
         if self.overlay() {
             // The old play is over before the new one starts; the overlay stays (REQ-YT-153).
@@ -12000,8 +12011,9 @@ impl App {
                 self.overlay_close("play", now);
             }
             self.unattended = std::mem::take(&mut self.model.play_unattended);
+            let bar = self.play_bar(&req);
             if let Some(t) = self.flow.transit.as_mut() {
-                t.label = self.model.bar_title(&req).text();
+                t.label = bar.text();
                 t.req = Some(req.clone());
             }
             self.start_play(req, now);
@@ -17134,9 +17146,11 @@ mod tests {
         fn the_video_goes_on_after_the_ads_of_its_break() {
             for pre in [false, true] {
                 let mut p = play(pre);
+                p.app.flow.yt_title = Some((TitleKey::new(ServiceId::YouTube, "vid-090"), "標題甲".into()));
                 if pre {
                     assert_eq!(p.cur(), Some((1, 1)));
                     p.next();
+                    assert_eq!(playing(&mut p.app).player.bar_text, "標題甲");
                 }
                 let player = &mut playing(&mut p.app).player;
                 player.quality_pick = Some(136);
@@ -17146,6 +17160,7 @@ mod tests {
                     p.next();
                     assert_eq!((p.cur(), p.run.phase()), (Some((n, 2)), Phase::Ad));
                     assert_eq!(playing(&mut p.app).player.view.speed(), 1.0, "an ad plays at 1x");
+                    assert_eq!(playing(&mut p.app).player.bar_text, "標題甲");
                     assert!(!p.again.load(Ordering::SeqCst), "the ads play first");
                 }
                 p.next();
@@ -17153,6 +17168,7 @@ mod tests {
                 assert!(p.again.load(Ordering::SeqCst));
                 let player = &playing(&mut p.app).player;
                 assert_eq!((player.quality_pick, player.view.speed()), (Some(136), 1.5));
+                assert_eq!(player.bar_text, "標題甲", "REQ-UX-020: also after the ads");
                 assert_eq!((p.position(), p.ends.load(Ordering::SeqCst)), (7.0, 0), "the play is not over");
                 // Left before the video is back at its place: that place.
                 p.app.end_play("Q");
@@ -18535,6 +18551,27 @@ mod tests {
             assert!(t.yt().logs.iter().any(|l| l == "youtube play request start=33"), "{:?}", t.yt().logs);
         }
 
+        /// REQ-UX-020: the transition screen names a YouTube video as the control bar does.
+        #[test]
+        fn the_transition_label_is_the_bar_title() {
+            use crate::player_next::{NextPick, NextPlay};
+            for (title, want) in [(Some("標題甲"), "標題甲"), (None, "YouTube")] {
+                let mut t = Win::new();
+                let key = TitleKey::new(ServiceId::YouTube, "vid-001");
+                let req = PlayReq { id: key.clone(), title: key.clone(), trailer: false };
+                t.app.flow.yt_title = title.map(|s| (key, s.to_string()));
+                t.app.transit_start(NextPlay { pick: NextPick::Episode(1), unattended: 0, picked: false }, None, Instant::now());
+                t.app.flow.transit.as_mut().unwrap().failed = None;
+                t.app.model.play = Some(req.clone());
+                t.frame();
+                assert!(matches!(t.app.mode, Mode::Starting(_)), "the play starts");
+                assert_eq!(t.app.flow.transit.as_ref().unwrap().label, want);
+                assert_eq!(t.app.play_bar(&req).text(), want);
+                t.hold.store(false, Ordering::SeqCst);
+                t.app.cancel_pending_start();
+            }
+        }
+
         fn served(resume_secs: Option<u64>, progress_pct: Option<u8>, length_secs: u64) -> crate::youtube_resume::Served {
             crate::youtube_resume::Served { resume_secs, progress_pct, length_secs }
         }
@@ -19001,6 +19038,64 @@ mod tests {
         assert!(matches!(app.mode, Mode::Browse), "no start");
         assert_eq!(app.flow.yt_start, Some((TitleKey::new(ServiceId::YouTube, "vid-001"), 130)));
         assert_eq!(app.model.notice.clone().unwrap().0, NOT_WIRED);
+    }
+
+    /// The control bar text of the player that `app` starts now.
+    fn started_bar(app: &mut App) -> String {
+        let Mode::Starting(s) = &mut app.mode else { panic!("nothing starts") };
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(r) = s.poll() {
+                return r.unwrap_or_else(|e| panic!("{}", e.msg)).cfg.bar_title.text();
+            }
+            assert!(Instant::now() < end, "the play does not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Opens a video with the bar title of `youtube_open`.
+    fn yt_test_opener() -> Opener {
+        Arc::new(|_: &TitleKey| {
+            let PlanStage { source, mut cfg, link, .. } = no_segments_stage(None, None);
+            cfg.bar_title = ui::BarTitle::movie(crate::youtube_open::BAR_TITLE);
+            Ok(Opened { source: source().map_err(|e| anyhow!(e))?, cfg, link, audio_source: None, quality: None, ads: None })
+        })
+    }
+
+    /// REQ-UX-020: the control bar of a YouTube play shows the title of its card. No card, the card
+    /// of another video or no title: the name of the service.
+    #[test]
+    fn youtube_bar_shows_the_title_of_the_card() {
+        let yt_req = |id: &str| PlayReq { id: TitleKey::new(ServiceId::YouTube, id), title: TitleKey::new(ServiceId::YouTube, id), trailer: false };
+        for (title, want) in [("標題甲", "標題甲"), ("", "YouTube")] {
+            let mut app = yt_app();
+            app.flow.yt_opener = Some(yt_test_opener());
+            app.model.nav.yt.as_mut().unwrap().watch.as_mut().unwrap().card.title = title.into();
+            yt_press(&mut app, crate::browse_youtube_watch::Item::Player);
+            assert_eq!(started_bar(&mut app), want);
+            assert_eq!(app.play_bar(&yt_req("vid-001")).text(), want, "a retry");
+            assert_eq!(app.play_bar(&yt_req("vid-002")).text(), "YouTube");
+        }
+        let mut app = yt_app();
+        app.flow.yt_opener = Some(yt_test_opener());
+        app.start_play(yt_req("vid-001"), Instant::now());
+        assert_eq!(started_bar(&mut app), "YouTube", "no card");
+    }
+
+    /// REQ-UX-020: the control bar text of the other services is the one of the details page.
+    #[test]
+    fn netflix_bar_is_the_one_of_the_details_page() {
+        let mut app = yt_app();
+        let f = fake();
+        let (m, t) = ready_model(&f);
+        app.model = m;
+        let show = f.search("接力測試", 0).unwrap().items.remove(0);
+        app.model.open_details(ServiceId::Netflix, show, t);
+        settle(&mut app.model, &f, t);
+        let req = play_req("89000102", "89001");
+        app.flow.yt_title = Some((TitleKey::new(ServiceId::YouTube, "89000102"), "標題甲".into()));
+        assert_eq!(app.play_bar(&req), app.model.bar_title(&req));
+        assert_eq!(app.play_bar(&req).text(), "接力測試影集　第 1 季第 2 集　第 2 集：接力 1-2");
     }
 
     /// The play ended: the watch page gets the last position and marks its chapter; a

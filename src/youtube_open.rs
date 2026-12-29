@@ -27,7 +27,8 @@ use std::sync::{Arc, Mutex};
 /// The `ui::Config::subs_later` type.
 type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
 
-/// The bar title of every stage.
+/// The bar title when the title of the video is not known. The browse window sets the title of the
+/// card in its place (`browse::App::play_bar`).
 pub const BAR_TITLE: &str = "YouTube";
 
 /// The resume second of the video the browse window starts next (`browse::start_work` sets it

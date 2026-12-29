@@ -6004,14 +6004,15 @@ fn start_work(
             opened.cfg.bar_title = bar;
         }
         opened.cfg.episodes = episodes;
-        // A playlist video after one with a subtitle track: the same language is wanted first, with
+        // A playlist video after one with a subtitle track, or with none for the wanted code
+        // (REQ-YT-212 (c2)): the same language is wanted first, with
         // the rule of REQ-PLAY-125 (c), not the setting (REQ-YT-212 (b)). After a pre-roll ad the
         // video stage gets it (`video_carry`), not the ad.
         if key.service == ServiceId::YouTube
             && plan.as_ref().is_none_or(|p| p.first.is_none())
-            && let Some(crate::player_next::SubPick::On { lang, .. }) = carry.as_ref().map(|c| &c.subs)
+            && let Some(want) = carry.as_ref().and_then(|c| c.subs.want())
         {
-            opened.cfg.sub_lang = lang.clone();
+            opened.cfg.sub_lang = want.to_string();
         }
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
@@ -6119,8 +6120,8 @@ fn video_carry(carry: &mut Option<crate::player_next::NextTracks>, ad: Option<(u
         return None;
     }
     let t = carry.take()?;
-    if let crate::player_next::SubPick::On { lang, .. } = &t.subs {
-        *sub_lang = lang.clone();
+    if let Some(want) = t.subs.want() {
+        *sub_lang = want.to_string();
     }
     Some(t)
 }
@@ -8583,7 +8584,7 @@ impl App {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
             self.say(now, format!("next carry audio={} subs={}", carry.audio.as_ref().map_or("-", |a| a.lang.as_str()), match &carry.subs {
-                crate::player_next::SubPick::Off => "off",
+                crate::player_next::SubPick::Off | crate::player_next::SubPick::Missing { .. } => "off",
                 crate::player_next::SubPick::On { lang, .. } => lang.as_str(),
             }));
             self.transit_start(n, Some(carry), now);
@@ -17283,6 +17284,15 @@ pub(crate) mod tests {
         #[test]
         fn carried_off_stays_off_after_a_pre_roll_ad() {
             assert_eq!(second_video_after_an_ad(SubPick::Off), SubPick::Off);
+        }
+
+        /// REQ-YT-212 (c2): off by the default rule in the 1st video: the 2nd looks for the same code
+        /// after its pre-roll ad, `zh-TW` for `zh-Hant`; `ja` is not there.
+        #[test]
+        fn a_missing_track_is_looked_for_again_after_a_pre_roll_ad() {
+            let missing = |want: &str| SubPick::Missing { want: want.into() };
+            assert_eq!(second_video_after_an_ad(missing("zh-Hant")), SubPick::On { lang: "zh-TW".into(), kind: SubKind::Regular });
+            assert_eq!(second_video_after_an_ad(missing("ja")), missing("ja"));
         }
 
         /// A video of 120 s that notes where its jobs start and gives no fragment.

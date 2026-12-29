@@ -394,13 +394,16 @@ pub struct Player {
     /// The `subs_later` list, until it arrives.
     pub(crate) list_rx: Option<Receiver<Vec<SubSource>>>,
     /// Default subtitle language (applied again when `subs_later` arrives).
-    sub_lang: String,
+    pub(crate) sub_lang: String,
     /// `Config::sub_bg_opacity`.
     sub_bg_opacity: u8,
     /// `Config::test_content`.
     test_content: bool,
     /// The user chose a subtitle setting; a late default does not change it.
     sub_chosen: bool,
+    /// The user turned the subtitles off, here or in the video before (REQ-YT-212 (c1)). Means
+    /// something only while `sel` is None; a track that fails to load goes back to it.
+    pub(crate) sub_off: bool,
     /// Selected regular track (None = off). The shown track follows when it is loaded.
     pub(crate) sel: Option<usize>,
     /// Shown regular track.
@@ -609,6 +612,7 @@ impl Player {
             sub_bg_opacity: cfg.sub_bg_opacity,
             test_content: cfg.test_content,
             sub_chosen: false,
+            sub_off: false,
             notice: None,
             loading_notice: None,
             sel: None,
@@ -1033,9 +1037,7 @@ impl Player {
             if self.list_rx.is_some() && step != 1 {
                 eprintln!("[ui] subtitles: default want={} waiting for the track list", self.sub_lang);
             } else {
-                let kind = pick.map_or("-", |i| self.track_kind(i));
-                let lang = pick.map_or("off", |i| self.subs[i].lang.as_str());
-                eprintln!("[ui] subtitles: default want={} pick={lang} kind={kind} step={step}", self.sub_lang);
+                self.log_default(pick, step);
                 self.sub_default = pick;
                 if pick.is_some() {
                     self.select_sub(pick, "default");
@@ -1061,6 +1063,13 @@ impl Player {
         (pick.map(|p| regular[p]), step)
     }
 
+    /// The result of `default_pick` (REQ-PLAY-125 (f)).
+    fn log_default(&self, pick: Option<usize>, step: u8) {
+        let kind = pick.map_or("-", |i| self.track_kind(i));
+        let lang = pick.map_or("off", |i| self.subs[i].lang.as_str());
+        eprintln!("[ui] subtitles: default want={} pick={lang} kind={kind} step={step}", self.sub_lang);
+    }
+
     /// The kind of track `i` for the log (`SubKind::name`).
     fn track_kind(&self, i: usize) -> &'static str {
         self.subs[i].kind.name()
@@ -1083,9 +1092,17 @@ impl Player {
             self.carry = None;
             return;
         }
+        // Off by the default rule before: the same code is wanted again (REQ-YT-212 (c2)).
+        let missing = if let crate::player_next::SubPick::Missing { want } = &t.subs {
+            self.sub_lang = want.clone();
+            true
+        } else {
+            false
+        };
         let regular: Vec<usize> = self.order.iter().copied().filter(|&i| !self.subs[i].forced).collect();
         let tracks: Vec<(String, crate::player_next::SubKind)> = regular.iter().map(|&i| (self.subs[i].lang.clone(), self.subs[i].kind)).collect();
-        let default = self.default_pick().0.and_then(|d| regular.iter().position(|&i| i == d));
+        let (default, step) = self.default_pick();
+        let default = default.and_then(|d| regular.iter().position(|&i| i == d));
         let (pick, matched) = crate::player_next::pick_sub(&t.subs, &tracks, default);
         if !matched && self.list_rx.is_some() {
             eprintln!("[ui] subtitles: carried track not in the list yet; waiting for the track list");
@@ -1093,6 +1110,10 @@ impl Player {
         }
         self.carry = None;
         let pick = pick.map(|p| regular[p]);
+        if missing {
+            self.log_default(pick, step);
+        }
+        self.sub_off = t.subs == crate::player_next::SubPick::Off;
         self.sub_default = pick;
         if pick != self.sel {
             self.select_sub(pick, "next");
@@ -1411,6 +1432,9 @@ impl Player {
         self.sel = i;
         if via != "default" {
             self.sub_chosen = true;
+        }
+        if i.is_none() && via != "default" && via != "next" {
+            self.sub_off = true;
         }
         let name = i.map_or("關閉", |i| self.subs[i].lang.as_str()).to_string();
         eprintln!("[ui] t={:.3} subtitles={name} via={via}", self.secs(now));
@@ -5112,6 +5136,11 @@ pub(crate) mod tests {
         SubPick::On { lang: lang.into(), kind: SubKind::Regular }
     }
 
+    /// An ad has no subtitles: off, not by the user.
+    fn no_track() -> SubPick {
+        SubPick::Missing { want: "zh-Hant".into() }
+    }
+
     /// REQ-YT-210 (c), (d), the video in its own window: the video, an ad, the video. The subtitle
     /// choice before the ad is there after it, a track and "off"; not the default `zh-TW`.
     #[test]
@@ -5121,7 +5150,7 @@ pub(crate) mod tests {
             assert_eq!(w.state(), (false, regular("zh-TW")), "the default");
             w.player().select_sub(pick, "menu");
             w.next();
-            assert_eq!(w.state(), (true, SubPick::Off));
+            assert_eq!(w.state(), (true, no_track()));
             w.next();
             assert_eq!(w.state(), (false, want));
             w.end();
@@ -5132,7 +5161,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pre_roll_ad_leaves_the_default_subtitle_of_the_video() {
         let mut w = StageWin::new(&[Some((1, 1)), None]);
-        assert_eq!(w.state(), (true, SubPick::Off));
+        assert_eq!(w.state(), (true, no_track()));
         w.next();
         assert_eq!(w.state(), (false, regular("zh-TW")));
         w.end();

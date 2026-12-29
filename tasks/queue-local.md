@@ -1250,9 +1250,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（qa）：第 336 列 DEF-HEADLESS-STOP #1189 done（合併後的檢查 3 項通過）。
 
 | 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | review（PR #1204，head 1167a48c，swe-586 已關，不佔名額；補測試後再送審）：審查重點由 lead 寫，「結構」由 architect 寫；合併後 qa 做 REQ-YT-210 (4)(5)、REQ-YT-211 (4)、REQ-YT-212 (6） | #1203 | — |
-| 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | review（PR #1211，head d76d0dc8，base main，swe-589 已關）：字幕沿用，只有使用者選的關閉才沿用（REQ-YT-212 (c1)、(c2)）。#1205 的 swe-590 基底是本 PR 的分支，PR 加 merge:hold | #1210 | — |
+| 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | merged（PR #1211 合併 cc2510db，驗收 5 已交 qa） | #1210 | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
-| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | review（PR #1212，head af63ad21，base main，merge:hold，swe-590 已關）：字幕記住選過的語言（REQ-PLAY-125 (g)）。PR diff 含 #1211 的 player_next.rs（stacked 的 commit），#1211 合併後剩 14 個檔 | #1205 | — |
+| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | review（PR #1212，head af63ad21，base main；依賴 PR #1211 已滿足，merge:hold 已拿掉）| #1205 | — |
 | 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | review（PR #1208，head b468c8f8，swe-587 已關，不佔名額）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
 | 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head 1fe198bd，base main，merge:hold，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 合併後拿掉 hold | #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
@@ -1282,3 +1282,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。
 2026-12-29 pm：第 349 列 #1213 改回 ready。lead 最新版：握手 205064 顯示 NO_CONNECTION，訊息不改，browse.rs 第 395 行唯一呼叫端，Scope 不變。
+2026-12-29 pm：第 344 列 PR #1211 已合併（cc2510db），改為 merged。第 346 列 #1212 的依賴已滿足，merge:hold 已不在 PR（coordinator 拿掉）。

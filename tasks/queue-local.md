@@ -1278,6 +1278,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 346 列 #1205 PR #1212（af63ad21，base main，merge:hold），swe-590 已關，review。PR 有 15 個檔，多的 src/player_next.rs 來自 #1211 的 stacked commit，#1211 合併後會剩 14 個檔。
 2026-12-29 pm（coordinator 更正）：PR #1212 對 main 是 15 個檔（src/player_next.rs 來自 #1211 的 d76d0dc8）。PR #1209（#1207）對 main 也含 #1208 的改動，#1208 合併後才剩自己的檔。以合併後的 diff 為準。
 | 349 | DEF-NF-205064 | swe（高風險，需 lead） | `src/msl.rs`、`src/netflix.rs`（只加測試） | ready（cargo；lead 技術段落 `wt/lead-build/r-nf-205064.md` 最新版，內文 `wt/lead-build/pm-nf-205064-issue.md`，#1213 內文已換）：errorcode 7 且 internalcode 不是 205000 時不算重新登入（4.1 分類）。握手 205064 顯示 NO_CONNECTION，訊息不改 | #1213 | — |
+| 350 | Y-SHORTS-PAGING | design | `docs/design/Y-SHORTS-PAGING.md`（新）、`src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/browse.rs`（只改 Shorts 的左右鍵） | ready（REQ-YT-202 (a)(h) sa d6e27033，pm 確認範圍） | #1214 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。
@@ -1285,3 +1286,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：第 344 列 PR #1211 已合併（cc2510db），改為 merged。第 346 列 #1212 的依賴已滿足，merge:hold 已不在 PR（coordinator 拿掉）。
 2026-12-29 pm：第 347 列 PR #1208 已合併（daa3bdc6），改為 merged。第 348 列 PR #1209 的 merge:hold 已拿掉。
 2026-12-29 pm：第 346 列 PR #1212 已合併（21442d92），改為 merged。
+2026-12-29 pm：新增第 350 列 Y-SHORTS-PAGING #1214（design，cargo），ready。sa REQ d6e27033（分頁箭頭，不橫向捲動；左右鍵停住不循環），pm 確認範圍。空的 cargo 名額給這一項。

@@ -4529,3 +4529,26 @@ architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `
 2. 改判用 `tools/issue.py review <PR> PASS`，內文第 1 段寫「platform 複核同一個 head 的 review FAIL，改判 PASS」。
 3. 改判後通知 lead 1 句：PR 編號與改判的理由。lead 有異議時，照 FAIL 處理。
 4. 條件不全時，照原本的流程：退回作者，或用 `--resume` 請 review 重審並附上證據。
+
+### 決定 266（2026-12-29，互動 tab 的模型分配）
+
+起因：使用者決定「只有重要 tabs 用 opus，其他用 haiku」（唯讀 agent 查詢機制轉達）。範圍是本專案的互動 tab。`claude -p`（review_run、qa_run、swe_run、draft_run）照舊用 haiku，不變。
+
+1. 用 opus 的 tab：
+   - lead、architect。
+   - triage：要找根因，錯的根因會變成錯的任務。
+   - qa：唯一用租約、登入的測試瀏覽器與帳號的角色。
+   - 高風險 8 項（決定 259）的 swe 與 design。
+   - review tab（決定 257 補充 5 的類別，與 API 額度不足時的代用）。
+2. 用 haiku 的 tab：pm、sa、platform、platform-merge、一般的 swe、design 與 designer（示意稿）。
+3. coordinator 是使用者對話的 session，模型由使用者決定，不在本決定的範圍。
+4. 開 tab 的方式：派工的角色在 `tools/agent_tab.py` 的 `--` 後面加 `--model opus` 或 `--model haiku`。不改 `agent_tab.py`。沒有加時，用 Claude Code 的預設模型。
+5. 升級：haiku 的 tab 有下面任 1 種情況時，派工的角色用 `--resume` 加 `--model opus` 重開，並在 issue 留 1 句原因：
+   - 同一個 PR 被 review 判 FAIL 2 次，而且理由是作者的錯，不是需求不清楚。
+   - 作者寫的根因或做法和 issue 的 Steps 不符，而且 2 次以上。
+   - 常駐角色：lead 或 architect 發現同 1 種錯 2 次（例如引用錯的檔案或行號、漏掉硬界線）。lead 決定改回 opus。
+6. 已在跑的 tab：
+   - swe、design 照目前的模型做完，下 1 個任務照本決定開。
+   - 常駐角色：在沒有工作時切換（`/model haiku`），由 coordinator 做。coordinator 不在線時，由暫代派工的 pm 做（`wt/lead-build/lead-interim-dispatch.md`）。pm 自己也照這點切換。
+7. 觀察：第 1 週（到 2027-01-05）由 architect 記錄 haiku tab 的 FAIL 次數與原因，結束時交 lead 決定要不要調整。
+8. AGENTS.md 的角色表加 1 欄「模型」，由 coordinator 更新。

@@ -2426,6 +2426,9 @@ impl Yt {
             return KeyOut::None;
         }
         let to = match k {
+            // The first card of a Shorts shelf does not move; a video row still goes to the chips
+            // or the nav (REQ-YT-202 (h)).
+            Key::Left if matches!(on, Line::Shelf(_)) && col == 0 => return KeyOut::None,
             Key::Left if col == 0 => {
                 if !s.chips.is_empty() {
                     let chip = s.chip;
@@ -5880,13 +5883,17 @@ mod tests {
 
     /// The home with `n` cards in a window of 1920 x 1080, and no next page.
     fn style(n: usize) -> Win {
-        let (mut y, _) = yt(None);
+        style_spy(n).0
+    }
+
+    fn style_spy(n: usize) -> (Win, Arc<Spy>) {
+        let (mut y, spy) = yt(None);
         let s = y.secs.get_mut(&Sec::Home).unwrap();
         let (cards, chip) = (s.cards.clone(), yc::Chip { text: "第 21 個".into(), token: Some("chip19".into()), selected: false });
         s.cards = cards.iter().cycle().take(n).cloned().collect();
         s.next = None;
         s.chips.push(chip);
-        Win::sized(y, 1920.0, 1080.0)
+        (Win::sized(y, 1920.0, 1080.0), spy)
     }
 
     impl Win {
@@ -5964,7 +5971,12 @@ mod tests {
     /// `style(n)` with 2 Shorts shelves of 9 cards after 1 and 3 rows of videos; every second card
     /// has a badge.
     fn with_shorts(n: usize) -> Win {
-        let mut w = style(n);
+        shorts_win(n).0
+    }
+
+    /// `with_shorts` with the spy of the source, to count the requests.
+    fn shorts_win(n: usize) -> (Win, Arc<Spy>) {
+        let (mut w, spy) = style_spy(n);
         let s = w.y.secs.get_mut(&Sec::Home).unwrap();
         let of = |id: String| {
             let card = YtCard { video_id: id.clone(), title: format!("短片 {id}"), channel: String::new(), channel_id: None, length_secs: 0, published: None, avatar: None, ..s.cards[0].clone() };
@@ -5974,7 +5986,7 @@ mod tests {
         s.shelves = [shelf(0, 2), shelf(1, 6)].map(|x| ShelfState::new(x, 0, &s.cards, MembersOnly::Hide)).into();
         w.frame(16, vec![]);
         w.frame(16, vec![]);
-        w
+        (w, spy)
     }
 
     /// REQ-YT-201 (b), (c), (e): a shelf comes under the row with the last video before it.
@@ -6055,32 +6067,60 @@ mod tests {
     /// turn it with no request, and `←` on the 1st card of the 2nd page goes back to the 5th.
     #[test]
     fn shorts_shelf_pages() {
-        let mut w = with_shorts(12);
+        let (mut w, spy) = shorts_win(12);
+        let before = spy.calls();
+        let page = |w: &Win| w.y.secs[&Sec::Home].shelves[0].page;
+        let arrows = |w: &Win| w.y.shelf_arrows.iter().map(|(a, _)| *a).collect::<Vec<_>>();
+        let click = |w: &mut Win, r: Rect| {
+            let c = r.center();
+            w.frame(16, vec![moved(c.x, c.y), button(c.x, c.y, true)]);
+            w.frame(16, vec![button(c.x, c.y, false)]);
+        };
         w.y.zone = Zone::Grid;
         w.y.key(Key::Down);
-        let arrows = |w: &Win| w.y.shelf_arrows.iter().map(|(a, _)| *a).collect::<Vec<_>>();
         w.frame(16, vec![]);
-        assert_eq!(arrows(&w), [(0, true)]);
-        for _ in 0..5 {
-            w.y.key(Key::Right);
-        }
-        assert_eq!(w.y.secs[&Sec::Home].shelves[0].page, 1);
+        assert_eq!(arrows(&w), [(0, true)], "the first page: only the next arrow");
+        // The next arrow with the mouse: the 6th to the 9th card, and the previous arrow is there.
+        let next = w.y.shelf_arrows[0].1;
+        click(&mut w, next);
+        assert_eq!(page(&w), 1);
         w.frame(16, vec![]);
         let texts = w.texts();
         assert!(texts.iter().any(|(t, ..)| t == "短片 s0-5") && texts.iter().any(|(t, ..)| t == "短片 s0-8"));
         assert!(!texts.iter().any(|(t, ..)| t == "短片 s0-4"));
         assert_eq!(arrows(&w), [(0, false)], "the last page: only the previous arrow");
+        // `←` on the first card of the 2nd page goes back to the 5th card of the 1st.
         w.y.key(Key::Left);
-        assert_eq!((w.y.secs[&Sec::Home].shelves[0].page, w.y.secs[&Sec::Home].shelf_focus), (0, Some((0, 4))));
-        // The previous arrow with the mouse: back to the first page.
+        assert_eq!((page(&w), w.y.secs[&Sec::Home].shelf_focus), (0, Some((0, 4))));
+        // `→` turns the page, and the previous arrow goes back with the mouse.
         w.y.key(Key::Right);
+        assert_eq!(page(&w), 1);
         w.frame(16, vec![]);
-        let c = w.y.shelf_arrows[0].1.center();
-        w.frame(16, vec![moved(c.x, c.y), button(c.x, c.y, true)]);
-        w.frame(16, vec![button(c.x, c.y, false)]);
-        assert_eq!(w.y.secs[&Sec::Home].shelves[0].page, 0);
+        let prev = w.y.shelf_arrows[0].1;
+        click(&mut w, prev);
+        assert_eq!(page(&w), 0);
         w.frame(16, vec![]);
         assert_eq!(arrows(&w), [(0, true)]);
+        // The first card of the first page does not move: no chip, no nav, the focus stays.
+        w.y.key(Key::Left);
+        w.y.key(Key::Left);
+        assert_eq!((w.y.zone, w.y.secs[&Sec::Home].shelf_focus), (Zone::Grid, Some((0, 0))));
+        // No request for any of the turns (REQ-YT-202 (a), (8)).
+        assert_eq!(spy.calls(), before);
+    }
+
+    /// REQ-YT-202 (a), (5): a shelf of 3 cards draws 3 cards on the left, and no arrows.
+    #[test]
+    fn shorts_shelf_of_three_has_no_arrows() {
+        let mut w = with_shorts(12);
+        let s = w.y.secs.get_mut(&Sec::Home).unwrap();
+        let cards = s.cards.clone();
+        let shelf = YtShelf { before: 2, title: "Shorts".into(), cards: cards.iter().take(3).map(|c| YtShort { card: c.clone(), badge: String::new() }).collect() };
+        s.shelves = vec![ShelfState::new(shelf, 0, &cards, MembersOnly::Hide)];
+        w.frame(16, vec![]);
+        assert!(w.y.shelf_arrows.is_empty());
+        assert_eq!(w.y.short_thumbs.iter().filter(|((k, _), _)| *k == 0).count(), 3);
+        assert!(!w.texts().iter().any(|(t, ..)| t == "<" || t == ">"));
     }
 
     /// REQ-YT-203: a Shorts card plays in the overlay from its picture, and nothing follows it.

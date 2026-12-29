@@ -102,10 +102,49 @@ impl std::fmt::Debug for SubText {
 /// Subtitle language when no `--sub-lang` and no `OMNIPLAY_SUB_LANG` is set (REQ-PLAY-052).
 pub const DEFAULT_SUB_LANG: &str = "zh-Hant";
 
-/// The subtitle language at start (REQ-PLAY-125 (a)): `OMNIPLAY_SUB_LANG`, else `DEFAULT_SUB_LANG`.
-/// Not the system locale. The Netflix, Disney+, test and YouTube screens all take it from here.
+/// The subtitle language at start (REQ-PLAY-125 (a)), first one that is set: `--sub-lang` (`arg`),
+/// the choice of the user (`remembered`, `SubMemory`), `OMNIPLAY_SUB_LANG` (`env`), else
+/// `DEFAULT_SUB_LANG`. Not the system locale.
+fn start_sub_lang(arg: Option<String>, remembered: Option<String>, env: Option<String>) -> String {
+    arg.or(remembered).or(env).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
+}
+
+/// `start_sub_lang` of a play without `--sub-lang` that remembers no choice. `Config::remembering`
+/// adds the choice of the user.
 pub fn sub_lang() -> String {
-    crate::userenv::var(crate::userenv::SUB_LANG).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
+    start_sub_lang(None, None, crate::userenv::var(crate::userenv::SUB_LANG))
+}
+
+/// Where the subtitle choice of the user is kept (REQ-PLAY-125 (g)): the field of `service` in the
+/// settings file `file`.
+#[derive(Clone, Debug)]
+pub struct SubMemory {
+    pub service: crate::service::ServiceId,
+    pub file: std::path::PathBuf,
+}
+
+impl SubMemory {
+    /// The saved choice, a language code or `off`, and the warning when it cannot be used (no
+    /// file content). No choice yet: no warning.
+    fn load(&self) -> (Option<String>, Option<String>) {
+        let r = crate::settings::Settings::load(&self.file).map_err(|e| e.to_string());
+        match r.and_then(|s| s.sub_pref(self.service).map(|v| v.map(str::to_string))) {
+            Ok(v) => (v, None),
+            Err(e) => (None, Some(e)),
+        }
+    }
+
+    /// Save the choice `want` for the next plays. An error is logged; the play goes on.
+    fn save(&self, want: &str) {
+        let r = crate::settings::Settings::load(&self.file).map_err(|e| e.to_string()).and_then(|mut s| {
+            s.set_sub_pref(self.service, want)?;
+            s.save(&self.file).map_err(|e| e.to_string())
+        });
+        match r {
+            Ok(()) => eprintln!("[ui] subtitles: saved service={} want={want}", self.service.name()),
+            Err(e) => eprintln!("[ui] warning: cannot save the subtitle choice: {e}"),
+        }
+    }
 }
 
 /// One subtitle track in the subtitle menu.
@@ -137,6 +176,9 @@ pub struct Config {
     pub subs_later: Option<Box<dyn FnOnce() -> Vec<SubSource> + Send>>,
     /// Language shown at start. When no regular track has it, subtitles start off (REQ-PLAY-052).
     pub sub_lang: String,
+    /// Where a choice in the subtitle menu is saved (`remembering`). None: not saved (test
+    /// commands, trailers, ads).
+    pub sub_memory: Option<SubMemory>,
     /// Audio track names, used only when the engine lists none (`View::audio_tracks`).
     pub audio: Vec<String>,
     /// Subtitle row box opacity in percent, 0 to 100 (`subs_render::bg_opacity`, REQ-PLAY-056).
@@ -158,6 +200,28 @@ pub struct Config {
     /// The recap `(start, end)` in seconds (Netflix: the manifest's `recap`, UX-SKIP-RECAP-NF).
     /// None: none known. `Player::set_skips` takes it with `intro`.
     pub recap: Option<(u32, u32)>,
+}
+
+impl Config {
+    /// A play of `service` that starts with the subtitle choice of the user and saves a new one
+    /// (REQ-PLAY-125 (g)), in the settings file. It is read now, so call this at each start.
+    pub fn remembering(self, service: crate::service::ServiceId) -> Config {
+        self.with_memory(SubMemory { service, file: crate::settings::file() })
+    }
+
+    /// `remembering` with the settings file of `m`.
+    pub(crate) fn with_memory(mut self, m: SubMemory) -> Config {
+        let (want, warning) = m.load();
+        if let Some(w) = warning {
+            eprintln!("[ui] warning: saved subtitle choice not used ({w}); default used");
+        }
+        if let Some(w) = &want {
+            eprintln!("[ui] subtitles: remembered service={} want={w}", m.service.name());
+        }
+        self.sub_lang = start_sub_lang(None, want, crate::userenv::var(crate::userenv::SUB_LANG));
+        self.sub_memory = Some(m);
+        self
+    }
 }
 
 /// `Config::exit_on_error`: the error message stays this long, then the window closes.
@@ -395,6 +459,8 @@ pub struct Player {
     pub(crate) list_rx: Option<Receiver<Vec<SubSource>>>,
     /// Default subtitle language (applied again when `subs_later` arrives).
     pub(crate) sub_lang: String,
+    /// `Config::sub_memory`.
+    sub_memory: Option<SubMemory>,
     /// `Config::sub_bg_opacity`.
     sub_bg_opacity: u8,
     /// `Config::test_content`.
@@ -608,11 +674,13 @@ impl Player {
             order: (0..cfg.subs.len()).collect(),
             subs: cfg.subs,
             list_rx: None,
+            // A remembered "關閉" is the user's choice: it carries on as one (REQ-YT-212 (c1)).
+            sub_off: cfg.sub_lang == crate::settings::SUB_OFF,
             sub_lang: cfg.sub_lang,
+            sub_memory: cfg.sub_memory,
             sub_bg_opacity: cfg.sub_bg_opacity,
             test_content: cfg.test_content,
             sub_chosen: false,
-            sub_off: false,
             notice: None,
             loading_notice: None,
             sel: None,
@@ -713,6 +781,17 @@ impl Player {
     #[cfg(windows)]
     pub(crate) fn set_test_script(&mut self, script: &str) {
         self.script = parse_script(script);
+    }
+
+    /// The user picked track `i` in the subtitle menu (None: "關閉"): the next plays of the service
+    /// want it too (REQ-PLAY-125 (g)). Not when the menu has no regular track: "關閉" is then the
+    /// only item, no choice.
+    pub(crate) fn remember_sub(&self, i: Option<usize>) {
+        if let Some(m) = &self.sub_memory
+            && self.subs.iter().any(|s| !s.forced)
+        {
+            m.save(i.map_or(crate::settings::SUB_OFF, |i| &self.subs[i].lang));
+        }
     }
 
     /// The subtitle setting the user chose, as a `Config::sub_lang` (`off`: none), for a player
@@ -3496,6 +3575,7 @@ pub(crate) mod tests {
             subs,
             subs_later: None,
             sub_lang: want.into(),
+            sub_memory: None,
             audio: Vec::new(),
             sub_bg_opacity: 0,
             test_content: false,
@@ -3503,6 +3583,193 @@ pub(crate) mod tests {
             episodes: None,
             intro: None,
             recap: None,
+        }
+    }
+
+    /// The remembered subtitle choice (REQ-PLAY-125 (a), (g)), in a settings file of the test.
+    mod sub_memory {
+        use super::*;
+        use crate::player_next::NextTracks;
+        use crate::service::ServiceId;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct Dir(std::path::PathBuf);
+
+        impl Dir {
+            fn new() -> Dir {
+                static SEQ: AtomicU32 = AtomicU32::new(0);
+                let d = std::env::temp_dir().join(format!("sub-memory-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).unwrap();
+                Dir(d)
+            }
+            fn file(&self) -> std::path::PathBuf {
+                self.0.join("settings.json")
+            }
+            fn write(&self, text: &str) {
+                std::fs::write(self.file(), text).unwrap();
+            }
+            /// None: no file.
+            fn text(&self) -> Option<String> {
+                std::fs::read_to_string(self.file()).ok()
+            }
+            fn memory(&self, service: ServiceId) -> SubMemory {
+                SubMemory { service, file: self.file() }
+            }
+            /// A new player of a Netflix video with the regular tracks `langs`.
+            fn play(&self, langs: &[&str]) -> Player {
+                self.play_of(ServiceId::Netflix, langs.iter().map(|l| text_track(l, SubKind::Regular)).collect())
+            }
+            fn play_of(&self, service: ServiceId, subs: Vec<SubSource>) -> Player {
+                open(config(subs, "zh-Hant").with_memory(self.memory(service)))
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn open(cfg: Config) -> Player {
+            Player::over(Box::new(FakeMedia::default()), cfg, egui::Context::default())
+        }
+
+        fn on(p: &Player) -> Option<&str> {
+            p.sel.map(|i| p.subs[i].lang.as_str())
+        }
+
+        /// Pick `lang` in the subtitle menu (`off`: "關閉").
+        fn pick(p: &mut Player, lang: &str) {
+            let item = if lang == "off" { 0 } else { p.order.iter().position(|&i| p.subs[i].lang == lang).unwrap() + 1 };
+            p.menu_pick(MenuKind::Subs, item, "menu-key");
+        }
+
+        #[test]
+        fn a_picked_language_is_on_after_a_restart() {
+            let d = Dir::new();
+            let mut p = d.play(&["en", "zh-Hant"]);
+            assert_eq!(on(&p), Some("zh-Hant"));
+            pick(&mut p, "en");
+            drop(p);
+            assert_eq!(on(&d.play(&["en", "zh-Hant"])), Some("en"));
+        }
+
+        /// "關閉" stays, downloads nothing, and carries to the next video as the user's choice.
+        #[test]
+        fn off_is_off_after_a_restart() {
+            let d = Dir::new();
+            pick(&mut d.play(&["en", "zh-Hant"]), "off");
+            let asked: Arc<AtomicU32> = Arc::default();
+            let n = asked.clone();
+            let text = move || {
+                n.fetch_add(1, Ordering::SeqCst);
+                Ok("WEBVTT\n".to_string())
+            };
+            let track = SubSource { src: SubSrc::Text(SubText::new(text)), ..text_track("zh-Hant", SubKind::Regular) };
+            let mut p = d.play_of(ServiceId::Netflix, vec![track]);
+            let end = Instant::now() + Duration::from_millis(200);
+            pass_until(&mut p, |_| Instant::now() > end);
+            assert_eq!((on(&p), asked.load(Ordering::SeqCst)), (None, 0));
+            assert_eq!(p.carry(&[]).subs, SubPick::Off);
+        }
+
+        #[test]
+        fn services_do_not_share_the_choice() {
+            let d = Dir::new();
+            d.write(r#"{"volume":40,"other":[1],"sub_pref_youtube":"en","sub_pref_disney":"off"}"#);
+            let mut p = d.play(&["en", "ja", "zh-Hant"]);
+            assert_eq!(on(&p), Some("zh-Hant"));
+            pick(&mut p, "ja");
+            let got: serde_json::Value = serde_json::from_str(&d.text().unwrap()).unwrap();
+            assert_eq!(got, serde_json::json!({"volume": 40, "other": [1], "sub_pref_youtube": "en", "sub_pref_disney": "off", "sub_pref_netflix": "ja"}));
+            let of = |s| d.play_of(s, ["en", "ja", "zh-Hant"].map(|l| text_track(l, SubKind::Regular)).into());
+            assert_eq!(on(&of(ServiceId::YouTube)), Some("en"));
+            assert_eq!(on(&of(ServiceId::Disney)), None);
+        }
+
+        #[test]
+        fn sources_in_order() {
+            let s = |v: &str| Some(v.to_string());
+            assert_eq!(start_sub_lang(s("en"), s("ja"), s("ko")), "en");
+            assert_eq!(start_sub_lang(None, s("ja"), s("ko")), "ja");
+            assert_eq!(start_sub_lang(None, None, s("ko")), "ko");
+            assert_eq!(start_sub_lang(None, None, None), "zh-Hant");
+        }
+
+        /// (g5): no file, no field: no value and no warning.
+        #[test]
+        fn no_choice_is_no_warning() {
+            let d = Dir::new();
+            assert_eq!(d.memory(ServiceId::Netflix).load(), (None, None));
+            d.write(r#"{"volume":40,"sub_pref_youtube":"en"}"#);
+            assert_eq!(d.memory(ServiceId::Netflix).load(), (None, None));
+            assert_eq!(on(&d.play(&["en", "zh-Hant"])), Some("zh-Hant"));
+        }
+
+        /// (g5): a bad value or file: a warning without the value, the default, the file stays.
+        #[test]
+        fn a_bad_value_is_no_choice() {
+            let d = Dir::new();
+            let long = format!(r#"{{"sub_pref_netflix":"{}"}}"#, "a".repeat(36));
+            for text in [r#"{"sub_pref_netflix":"xx xx"}"#, r#"{"sub_pref_netflix":""}"#, &long, r#"{"sub_pref_netflix":7}"#, "{xx xx"] {
+                d.write(text);
+                let (v, warning) = d.memory(ServiceId::Netflix).load();
+                let warning = warning.expect(text);
+                assert!(v.is_none() && !warning.contains("xx") && !warning.contains('\n'), "{warning}");
+                assert_eq!(on(&d.play(&["en", "zh-Hant"])), Some("zh-Hant"), "{text}");
+                assert_eq!(d.text().as_deref(), Some(text));
+            }
+        }
+
+        /// (g1): the default rule, a carried choice (next episode, after an ad) and `C` save nothing.
+        #[test]
+        fn only_the_menu_saves() {
+            let d = Dir::new();
+            assert_eq!(on(&d.play(&["zh-Hant"])), Some("zh-Hant"));
+            assert_eq!(on(&d.play(&["en"])), None);
+            for subs in [SubPick::On { lang: "en".into(), kind: SubKind::Regular }, SubPick::Off, SubPick::Missing { want: "ja".into() }] {
+                let mut p = d.play(&["en", "zh-Hant"]);
+                p.carry_tracks(NextTracks { audio: "-".into(), audio_match: true, subs });
+                assert_ne!(on(&p), Some("zh-Hant"));
+            }
+            let mut p = d.play(&["en", "zh-Hant"]);
+            p.toggle_subs("key");
+            assert_eq!(on(&p), None);
+            assert_eq!(d.text(), None);
+            assert_eq!(on(&d.play(&["en", "zh-Hant"])), Some("zh-Hant"));
+        }
+
+        #[test]
+        fn a_video_without_the_language_keeps_the_choice() {
+            let d = Dir::new();
+            pick(&mut d.play(&["zh-TW"]), "zh-TW");
+            let saved = d.text();
+            assert!(saved.is_some());
+            assert_eq!(on(&d.play(&["en"])), None);
+            assert_eq!(d.text(), saved);
+            assert_eq!(on(&d.play(&["en", "zh-TW"])), Some("zh-TW"));
+        }
+
+        /// "關閉" as the only item, and a player that remembers nothing (an ad): nothing is saved.
+        #[test]
+        fn off_without_tracks_is_no_choice() {
+            let d = Dir::new();
+            pick(&mut d.play(&[]), "off");
+            let forced = SubSource { forced: true, ..text_track("en", SubKind::Regular) };
+            pick(&mut d.play_of(ServiceId::Netflix, vec![forced]), "off");
+            let mut ad = open(config(vec![text_track("en", SubKind::Regular)], "zh-Hant"));
+            pick(&mut ad, "off");
+            assert_eq!(d.text(), None);
+        }
+
+        /// A language code that cannot be saved: the pick works in this play.
+        #[test]
+        fn a_code_of_another_format_is_not_saved() {
+            let d = Dir::new();
+            let mut p = d.play(&["a_b"]);
+            pick(&mut p, "a_b");
+            assert_eq!((on(&p), d.text()), (Some("a_b"), None));
         }
     }
 
@@ -3661,6 +3928,7 @@ pub(crate) mod tests {
                 subs: Vec::new(),
                 subs_later: None,
                 sub_lang: String::new(),
+                sub_memory: None,
                 audio: Vec::new(),
                 sub_bg_opacity: 0,
                 test_content: false,

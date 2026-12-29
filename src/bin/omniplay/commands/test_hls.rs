@@ -106,6 +106,7 @@ pub fn run(args: &[String]) -> Result<()> {
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: sub_lang.unwrap_or_default(),
+        sub_memory: None,
         audio: langs,
         sub_bg_opacity: omniplay::subs_render::bg_opacity(None),
         test_content: true,

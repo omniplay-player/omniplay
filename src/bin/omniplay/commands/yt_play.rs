@@ -13,6 +13,7 @@
 use anyhow::{Result, bail};
 use omniplay::engine::{Engine, Options};
 use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::service::ServiceId;
 use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
 use omniplay::youtube_subs;
@@ -145,6 +146,7 @@ fn stage_config(subs_later: Option<SubsLater>) -> ui::Config {
         subs: Vec::new(),
         subs_later,
         sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio: Vec::new(),
         sub_bg_opacity: omniplay::subs_render::bg_opacity(None),
         test_content: false,
@@ -308,8 +310,8 @@ impl StageCtx {
             });
         }
         let report = PlayReport::new(link, Title::default());
-        let subs_later = if ad_stage.is_none() { self.video_subs() } else { None };
-        Ok(Session { engine, view, cfg: stage_config(subs_later), report: Some(report), ad_stage, ad_run, stage_over, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
+        let cfg = if ad_stage.is_none() { stage_config(self.video_subs()).remembering(ServiceId::YouTube) } else { stage_config(None) };
+        Ok(Session { engine, view, cfg, report: Some(report), ad_stage, ad_run, stage_over, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is

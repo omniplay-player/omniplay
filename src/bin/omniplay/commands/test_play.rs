@@ -96,6 +96,7 @@ pub fn run(args: &[String]) -> Result<()> {
         subs: external,
         subs_later: if sintel { Some(Box::new(manifest_subs)) } else { None },
         sub_lang: sub_lang.unwrap_or_else(omniplay::ui::sub_lang),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content: true,

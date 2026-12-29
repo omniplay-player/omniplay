@@ -14,6 +14,7 @@
 use crate::browse::{AdPlan, AtBreak, Break, Opened, Opener, PlanStage, PlayEnd, StageSource};
 use crate::nfsource::{LicenseProvider, Source};
 use crate::playreport::{Link, Snapshot};
+use crate::service::ServiceId;
 use crate::ui;
 use crate::youtube_ads::AdRun;
 use crate::youtube_media::SabrMedia;
@@ -21,6 +22,7 @@ use crate::youtube_play::{self, AdStage, Config, Http, Midroll, Midrolls, Select
 use crate::youtube_subs::Captions;
 use anyhow::anyhow;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -67,6 +69,7 @@ pub fn opener() -> Opener {
             media: opened.media,
             qualities: opened.qualities,
             captions: opened.captions,
+            settings: crate::settings::file(),
             http,
             runs: Mutex::default(),
         });
@@ -99,6 +102,8 @@ struct Video {
     media: Arc<SabrMedia>,
     qualities: Vec<Selected>,
     captions: Captions,
+    /// The settings file with the user's subtitle choice (`ui::SubMemory`).
+    settings: PathBuf,
     http: Arc<dyn Http + Send + Sync>,
     /// The ads that played or play, before the video and at its breaks.
     runs: Mutex<Vec<Arc<AdRun>>>,
@@ -154,7 +159,7 @@ impl Video {
             source: Box::new(source),
             ad: None,
             start_us,
-            cfg: config(Some(subs)),
+            cfg: config(Some(subs)).with_memory(ui::SubMemory { service: ServiceId::YouTube, file: self.settings.clone() }),
             link: Link::observer(Arc::new(move |s| {
                 // After an error the player still has its keys: nothing is played, nothing is sent.
                 if !stopped.load(Ordering::SeqCst) {
@@ -264,6 +269,7 @@ fn config(subs_later: Option<SubsLater>) -> ui::Config {
         subs: Vec::new(),
         subs_later,
         sub_lang: crate::ui::sub_lang(),
+        sub_memory: None,
         audio: Vec::new(),
         sub_bg_opacity: crate::subs_render::bg_opacity(None),
         test_content: false,
@@ -402,6 +408,8 @@ mod tests {
             media: Arc::new(SabrMedia::start(cfg).unwrap()),
             qualities: vec![sel(137, 1080), sel(136, 720)],
             captions: Captions { tracks: Vec::new(), po_token: String::new(), client: client() },
+            // Not there: no saved subtitle choice.
+            settings: std::env::temp_dir().join(format!("youtube-open-none-{}/settings.json", std::process::id())),
             http: http.clone(),
             runs: Mutex::default(),
         })
@@ -424,6 +432,28 @@ mod tests {
             Some((n, m)) => format!("{n}/{m} {s}"),
             None => format!("{s} {:?}", p.start_us),
         }
+    }
+
+    /// REQ-PLAY-125 (g): the video starts with the saved choice and saves a new one, the ads do not.
+    #[test]
+    fn the_video_remembers_the_subtitle_choice_and_its_ads_do_not() {
+        let dir = std::env::temp_dir().join(format!("youtube-open-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, r#"{"sub_pref_youtube":"ko","sub_pref_netflix":"en"}"#).unwrap();
+        let http = Arc::new(Urls::default());
+        let mut v = video(Arc::new(FakeBreaks::default()), &http);
+        Arc::get_mut(&mut v).unwrap().settings = file.clone();
+        let (stages, run) = ads(&["pre"], &http);
+        let mut o = v.open(source("video"), stages, Some(run)).unwrap();
+        assert!(o.cfg.sub_memory.is_none());
+        let mut plan = o.ads.take().unwrap();
+        let cfg = plan.rest.pop_front().unwrap().cfg;
+        assert_eq!(cfg.sub_lang, "ko");
+        let m = cfg.sub_memory.unwrap();
+        assert_eq!((m.service, m.file), (ServiceId::YouTube, file));
+        end_and_wait(plan);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// REQ-YT-083: with and without a pre-roll ad, the ads of the break are next, then the video from

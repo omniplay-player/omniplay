@@ -321,6 +321,7 @@ impl Player {
                         None => return,
                     },
                 };
+                self.remember_sub(i);
                 self.select_sub(i, via);
             }
             MenuKind::Audio => self.select_audio(item, if via == "script" { "script" } else { "menu" }),

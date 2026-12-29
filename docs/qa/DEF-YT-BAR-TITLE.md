@@ -3,7 +3,9 @@
 - issue：#1207。PR #1209，合併 commit `7c82af21`。
 - 測試的版本：主 tree `7c82af21` 的 build，`/var/tmp/omniplay-build/qa/pc-7c82af21/bin`（決定 264）。`--version` 印 `0.28.0 (unknown)`，這是 git archive 建置的正常輸出。
 - 日期：2026-12-29。
-- 環境：`tools/headless.sh`，`browse --fake tests/fixtures/browse`，1920x1080，`NFVIEW_UI_LAYOUT=1`，暫時的 HOME 與 XDG 目錄。假資料，不連 YouTube。
+- 環境：用 `tools/headless.sh` 執行 `browse --fake tests/fixtures/browse`。
+- 視窗 1920x1080，設 `NFVIEW_UI_LAYOUT=1`，HOME 與 XDG 目錄都是暫時的。
+- 假資料，不連 YouTube。
 - 截圖只存在 scratchpad，不進 repo。
 - 沒有使用帳號、租約與 cookie。
 

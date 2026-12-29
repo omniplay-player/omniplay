@@ -4552,3 +4552,11 @@ architect 實測：`bwrap` 只用 `--share-net` 時，沙箱連得到主機的 `
    - 常駐角色：在沒有工作時切換（`/model haiku`），由 coordinator 做。coordinator 不在線時，由暫代派工的 pm 做（`wt/lead-build/lead-interim-dispatch.md`）。pm 自己也照這點切換。
 7. 觀察：第 1 週（到 2027-01-05）由 architect 記錄 haiku tab 的 FAIL 次數與原因，結束時交 lead 決定要不要調整。
 8. AGENTS.md 的角色表加 1 欄「模型」，由 coordinator 更新。
+
+### 決定 266 補充 1（2026-12-29，--resume 也要寫模型）
+
+依據：architect `wt/lead-build/arch-haiku-tabs-obs.md`「給 lead」。
+
+1. 用 `--resume` 開回 tab 時，派工的角色在 `--` 後面一律加 `--model`。`agent_tab.py` 不會自己補上。接續的 session 會不會沿用原本的模型，沒有確認過，所以不依賴它。
+2. 模型照決定 266：沒有升級時寫原本的模型，升級時寫 `--model opus`。
+3. 結算：lead 在 2027-01-05 prompt architect 結算第 7 點的觀察。lead 的 session 重開過時，照這一行做。

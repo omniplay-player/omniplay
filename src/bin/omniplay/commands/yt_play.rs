@@ -13,8 +13,10 @@
 use anyhow::{Result, bail};
 use omniplay::engine::{Engine, Options};
 use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::service::ServiceId;
 use omniplay::ui::{self, Retry, Session};
 use omniplay::youtube_login;
+use omniplay::youtube_subs;
 use omniplay::nfsource::Source;
 use omniplay::youtube_ads::{AdRun, Phase, AD_FAILED_MSG};
 use omniplay::youtube_play::{self, AdStage, Config, Midroll, Midrolls, UreqHttp};
@@ -81,6 +83,9 @@ fn stage_failure(is_ad: bool, fatal: Option<String>, net: Option<String>) -> Opt
     fatal.or(net.filter(|_| is_ad))
 }
 
+/// The `ui::Config::subs_later` of a video stage.
+type SubsLater = Box<dyn FnOnce() -> Vec<ui::SubSource> + Send>;
+
 /// One stage of the playback.
 enum Stage {
     /// An ad, with the ad break it belongs to.
@@ -129,15 +134,19 @@ struct StageCtx {
     in_ad: AtomicBool,
     /// When the last stage's engine was finished (for the gap between 2 stages, in the log).
     t_end: Mutex<Option<Instant>>,
+    /// The subtitle tracks of the video and the `Http` they are downloaded with (REQ-YT-210 (d)):
+    /// each video stage gets its own list, the ads none.
+    captions: Mutex<Option<(youtube_subs::Captions, Arc<dyn youtube_play::Http + Send + Sync>)>>,
 }
 
-fn stage_config() -> ui::Config {
+fn stage_config(subs_later: Option<SubsLater>) -> ui::Config {
     ui::Config {
         title: "omniplay yt-play".into(),
         bar_title: ui::BarTitle::movie("YouTube"),
         subs: Vec::new(),
-        subs_later: None,
-        sub_lang: String::new(),
+        subs_later,
+        sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio: Vec::new(),
         sub_bg_opacity: omniplay::subs_render::bg_opacity(None),
         test_content: false,
@@ -162,7 +171,15 @@ impl StageCtx {
             ad_failed: Arc::default(),
             in_ad: AtomicBool::new(false),
             t_end: Mutex::default(),
+            captions: Mutex::default(),
         }
+    }
+
+    /// The subtitle list of a video stage (REQ-YT-210 (d)): the tracks of the video, as the browse
+    /// window gives them. None: no captions (no PO token), or an ad stage.
+    fn video_subs(&self) -> Option<SubsLater> {
+        let c = self.captions.lock().unwrap_or_else(|e| e.into_inner());
+        c.as_ref().map(|(c, http)| youtube_subs::subs_later(Some(c.clone()), http.clone()))
     }
 
     /// The ads of one break, then `video`.
@@ -293,7 +310,8 @@ impl StageCtx {
             });
         }
         let report = PlayReport::new(link, Title::default());
-        Ok(Session { engine, view, cfg: stage_config(), report: Some(report), ad_stage, ad_run, stage_over, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
+        let cfg = if ad_stage.is_none() { stage_config(self.video_subs()).remembering(ServiceId::YouTube) } else { stage_config(None) };
+        Ok(Session { engine, view, cfg, report: Some(report), ad_stage, ad_run, stage_over, speeds: &omniplay::atempo::SPEEDS_YOUTUBE })
     }
 
     /// An engine was finished. `via` is `stage` after an ad that played to its end; `error` is
@@ -400,6 +418,7 @@ pub fn run(args: &[String]) -> Result<()> {
         m.enable();
     }
     let stages = Arc::new(StageCtx::new(reporter.clone(), opened.midrolls.clone().map(|m| m as Arc<dyn Breaks>), a.secs));
+    *stages.captions.lock().unwrap_or_else(|e| e.into_inner()) = Some((opened.captions.clone(), http.clone() as Arc<dyn youtube_play::Http + Send + Sync>));
     stages.enqueue(opened.stages, opened.run, Stage::Video(opened.source));
     let first = match stages.start_next() {
         Ok(s) => s,

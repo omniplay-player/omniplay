@@ -4,7 +4,7 @@
 //! `open_test`: the public Axinom cbcs HLS test content (as `test-hls cbcs`) in place of a
 //! Disney+ title, for `browse --fake` (no Disney+ request).
 
-use super::play::{env_sub_lang, user_error};
+use super::play::user_error;
 use anyhow::{anyhow, bail, Result};
 use omniplay::browse::Opened;
 use omniplay::disney_auth::DisneyError;
@@ -137,7 +137,7 @@ pub fn config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, o
         let mut out = Vec::new();
         for (lang, forced, url) in subs {
             match hls::subtitle_segments(&agent, &url) {
-                Ok(segs) => out.push(SubSource { lang, forced, src: SubSrc::Segments(segs) }),
+                Ok(segs) => out.push(SubSource { name: lang.clone(), lang, forced, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::Segments(segs) }),
                 Err(e) => eprintln!("[play] warning: subtitle playlist {lang} not read ({})", omniplay::seek_index::redact_queries(&format!("{e:#}"))),
             }
         }
@@ -148,7 +148,8 @@ pub fn config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, o
         bar_title: ui::BarTitle::default(),
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
-        sub_lang: env_sub_lang(),
+        sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content: false,

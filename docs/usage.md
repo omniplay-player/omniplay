@@ -869,8 +869,8 @@ usage: omniplay catalog home [rows] [per_row] | details <id> | seasons <show_id>
 - 適用的換集方式：倒數結束、「下一集」按鈕、`N`、選集面板、「還在觀看嗎」的「繼續播放」。
 - 從詳細頁開始播放時不沿用。音軌與字幕照預設規則選。
 - 音軌：程式用語言代碼比對，不用清單的順序。下一集沒有這個語言時，照預設規則選音軌。
-- 字幕：目前字幕關閉時，下一集也關閉。強制字幕照常顯示。目前開著字幕時，下一集選同一種語言。下一集沒有這個語言時，照預設規則選字幕（`--sub-lang`）。
-- 沿用的字幕語言優先於 `--sub-lang` 與 `OMNIPLAY_SUB_LANG`。
+- 字幕：目前字幕關閉時，下一集也關閉。強制字幕照常顯示。目前開著字幕時，下一集選同一種語言。下一集沒有這個語言時，照預設規則選字幕（第 5 節）。
+- 沿用的字幕語言優先於 `--sub-lang`、記住的選擇與 `OMNIPLAY_SUB_LANG`。
 - 每次換集，log 有 1 行 `next tracks audio=<語言> audio_match=<yes 或 no> subs=<語言 或 off> subs_match=<yes 或 no>`。
 
 `--fake tests/fixtures/browse` 有一部測試影集「接力測試影集」（`titles-ux-next.json`）：2 季，每季 4 集，片尾位置都在第 20 秒。在搜尋頁輸入「接力」可以找到。
@@ -1992,14 +1992,37 @@ tools/headless.sh ./target/release/omniplay browse --fake tests/fixtures/browse 
 
 ## 5. 字幕
 
-播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。
+播放開始時，程式照這個順序決定字幕語言，用第 1 個有設定的值：
+
+1. 參數 `--sub-lang <lang>`。只有 `omniplay test-play` 與 `omniplay test-hls` 有這個參數。它不改記住的選擇。
+2. 記住的選擇。這是你上次在字幕選單選的語言或「關閉」。
+3. 環境變數 `OMNIPLAY_SUB_LANG`。
+4. `zh-Hant`（繁體中文）。`omniplay test-hls` 沒有這一項，預設關閉字幕。
 
 ```
 OMNIPLAY_SUB_LANG=en omniplay play 80000000
 ```
 
-- `omniplay play` 與 `omniplay browse` 只讀 `OMNIPLAY_SUB_LANG`。這 2 個指令沒有 `--sub-lang` 參數。
-- `--sub-lang <lang>` 只有 `omniplay test-play` 有。它的優先順序比 `OMNIPLAY_SUB_LANG` 高。
+記住的選擇：
+
+- Netflix、Disney+、YouTube 各記 1 個值，互不影響。
+- 只有在字幕選單選的才記。按 `C` 開關字幕不記。
+- 影片沒有記住的語言時，字幕關閉。記住的值不變。
+- 記住的選擇比 `OMNIPLAY_SUB_LANG` 優先。在選單選過以後，`OMNIPLAY_SUB_LANG` 對這個服務沒有作用。
+- `omniplay test-play`、`omniplay test-hls`、預告片與廣告不讀也不寫記住的選擇。
+- 值存在 `~/.config/omniplay/settings.json`（`$XDG_CONFIG_HOME/omniplay/settings.json`）。欄位是 `sub_pref_netflix`、`sub_pref_disney`、`sub_pref_youtube`。值是語言代碼或 `off`。`--fake` 改用 `$XDG_CONFIG_HOME/omniplay/fake/settings.json`。
+- 值的格式不對時，程式在 stderr 印 1 行警告，改用下一個來源。
+- 播放開始時，log 印 `[ui] subtitles: remembered service=<名稱> want=<代碼 或 off>`。沒有記住的值時不印。
+
+清除記住的選擇：
+
+1. 關閉 omniplay。
+2. 用文字編輯器開啟 `settings.json`。
+3. 刪除該服務的 `sub_pref_` 欄位。
+4. 存檔。
+
+其他規則：
+
 - `omniplay play --fake` 與 `omniplay browse --fake` 載入測試內容 Sintel 的字幕清單。Sintel 沒有 `zh-Hant`，所以預設不顯示字幕。要顯示時，設 `OMNIPLAY_SUB_LANG=en`。
 - 播放中按 `C` 開啟或關閉字幕。按控制列的「音軌與字幕」按鈕或 `A`，在面板右欄選語言。見 6.1 節。
 - 控制列顯示時，字幕整段往上移到控制列上方。控制列隱藏時，字幕回到原位。

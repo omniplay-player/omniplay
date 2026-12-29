@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> Result<()> {
     #[cfg(windows)]
     let style = {
         use omniplay::platform::windows::mfbrowse;
-        mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity }
+        mfbrowse::Style { sub_bg_opacity: opacity }
     };
     #[cfg(windows)]
     if fake.is_some() {
@@ -157,7 +157,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 eprintln!("[browse] fake catalog service=youtube");
                 youtube = Some(Arc::new(y.with_members_only(omniplay::browse_youtube::saved_members_only())));
                 // Y-WINDOWED-PLAY: every fake video plays Sintel, no YouTube request.
-                youtube_opener = Some(Arc::new(move |key: &TitleKey| fake_open(key, false, opacity)));
+                youtube_opener = Some(remember_subs(ServiceId::YouTube, Arc::new(move |key: &TitleKey| fake_open(key, false, opacity))));
             }
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {
@@ -255,7 +255,7 @@ pub fn run(args: &[String]) -> Result<()> {
     for (id, svc) in services.iter_mut() {
         // NFVIEW_INJECT_NET_ERR `catalog.<service id>` (M2), then the delay of NFVIEW_INJECT_NET_DELAY.
         svc.source = netdelay::wrap(*id, browse::inject(*id, svc.source.clone()), delay.as_ref(), t0);
-        svc.opener = svc.opener.take().map(wait_then_open);
+        svc.opener = svc.opener.take().map(|o| wait_then_open(remember_subs(*id, o)));
         svc.trailer = svc.trailer.take().map(|t| -> TrailerOpener {
             Arc::new(move |key: &TitleKey, title: &TitleKey| {
                 disney_play::wait_sent();
@@ -290,6 +290,16 @@ fn wait_then_open(opener: Opener) -> Opener {
         events::wait_sent();
         youtube_play::wait_sent();
         opener(key)
+    })
+}
+
+/// `opener` whose plays start with the user's subtitle choice for `service` and save a new one
+/// (REQ-PLAY-125 (g)). The settings file is read at each start. The real YouTube opener does this
+/// itself: its ads have no subtitles (`youtube_open`).
+fn remember_subs(service: ServiceId, opener: Opener) -> Opener {
+    Arc::new(move |key: &TitleKey| {
+        let o = opener(key)?;
+        Ok(Opened { cfg: o.cfg.remembering(service), ..o })
     })
 }
 

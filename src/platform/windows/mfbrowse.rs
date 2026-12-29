@@ -28,6 +28,7 @@ use super::nfprobe::safe_error;
 use super::nfsession::{self, Outcome, SleepWatch};
 use crate::browse_external::{self as ext, Command, Event};
 use crate::playreport::Snapshot;
+use crate::service::ServiceId;
 use crate::ui::{self, PlayerState, SubSource, SubSrc};
 use anyhow::{anyhow, bail, Context, Result};
 use eframe::egui::{self, Key, Modifiers};
@@ -100,10 +101,9 @@ impl Drop for Handle {
     }
 }
 
-/// The subtitle settings of the `browse` command.
+/// The subtitle settings of the `browse` command. The language is read at each start (`screen`).
 #[derive(Clone, Debug)]
 pub struct Style {
-    pub sub_lang: String,
     pub sub_bg_opacity: u8,
 }
 
@@ -210,7 +210,7 @@ impl FakeSubs {
             let path = dir.join(format!("{lang}.vtt"));
             std::fs::write(&path, mfmedia::fake_vtt(text, duration)).context("test subtitle file")?;
             files.0.push(path.clone());
-            subs.push(SubSource { lang: lang.to_string(), forced: false, src: SubSrc::File(path) });
+            subs.push(SubSource { lang: lang.to_string(), name: lang.to_string(), forced: false, kind: crate::player_next::SubKind::Regular, src: SubSrc::File(path) });
         }
         Ok((files, subs))
     }
@@ -392,12 +392,13 @@ fn screen(fakes: Fakes, subs: Vec<SubSource>, req: &ext::Start, style: &Style, p
     let overlay = Overlay::new(player)?;
     let (files, subs) = sub_entries(subs, fakes, duration)?;
     eprintln!("[mfplay] tracks audio={audio_count} subs={}", subs.len());
-    let cfg = ui::Config {
+    let mut cfg = ui::Config {
         title: req.title.clone(),
         bar_title: ui::BarTitle::movie(req.title.clone()),
         subs,
         subs_later: None,
-        sub_lang: keep.sub.clone().unwrap_or_else(|| style.sub_lang.clone()),
+        sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio: Vec::new(),
         sub_bg_opacity: style.sub_bg_opacity,
         // No screenshot: the picture is protected.
@@ -406,7 +407,12 @@ fn screen(fakes: Fakes, subs: Vec<SubSource>, req: &ext::Start, style: &Style, p
         episodes: None,
         intro: None,
         recap: None,
-    };
+    }
+    .remembering(ServiceId::Netflix);
+    // A new key session of the same play: the choice made in it.
+    if let Some(want) = &keep.sub {
+        cfg.sub_lang = want.clone();
+    }
     let mut screen = ui::Player::over(Box::new(Remote(shared.clone())), cfg, overlay.ctx());
     screen.set_loading();
     screen.set_test_script(&std::env::var("NFVIEW_WIN_PLAYER_SCRIPT").unwrap_or_default());

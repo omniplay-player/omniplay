@@ -245,7 +245,7 @@ fn audio_order(t: &NfTitle) -> Vec<usize> {
 
 /// The subtitle sources of a title, as `ui_config` of the `play` command makes them.
 pub(super) fn sub_sources(t: &NfTitle) -> Vec<SubSource> {
-    t.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect()
+    t.texts.iter().map(|t| SubSource { name: t.lang.clone(), lang: t.lang.clone(), forced: t.forced, kind: crate::player_next::SubKind::Regular, src: SubSrc::Url(t.url.clone()) }).collect()
 }
 
 /// Parsed and listed tracks, numbers only: tells "not sent" from "not taken".

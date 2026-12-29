@@ -37,6 +37,7 @@ use anyhow::{anyhow, bail, Result};
 use omniplay::engine::{Engine, Options, Stopper};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::playreport::{Link, PlayReport, Title};
+use omniplay::service::ServiceId;
 use super::disney_open;
 use omniplay::ui::{self, Restart, Retry, Session, SubSource, SubSrc};
 use omniplay::{appletv_auth, appletv_play, disney_play, events, netflix, nfsource, testcontent};
@@ -44,8 +45,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Subtitle language at start when OMNIPLAY_SUB_LANG is not set.
-const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
 const USAGE: &str = "usage: omniplay play <url|id> | omniplay play --fake; option: --sub-bg-opacity <0-100>";
@@ -208,7 +207,8 @@ fn run_disney(t: disney_play::TitleRef, opacity: u8) -> Result<()> {
     // The same steps again after a retry: a new playback session id and progress reports.
     let open = Arc::new(move |account: &Arc<disney_play::Account>| -> Result<(nfsource::Source, ui::Config, PlayReport)> {
         let o = disney_open::open(account, &t, opacity, &playlists)?;
-        Ok(disney_parts(o, |line| eprintln!("{line}")))
+        let (source, cfg, report) = disney_parts(o, |line| eprintln!("{line}"));
+        Ok((source, cfg.remembering(ServiceId::Disney), report))
     });
     let (source, cfg, report) = open(&account)?;
     exit_if_interrupted();
@@ -265,7 +265,7 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
     let since = Instant::now();
     let (source, title, ids, intro, recap) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
     exit_if_interrupted();
-    let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) };
+    let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) }.remembering(ServiceId::Netflix);
     // No catalog here: no bookmark (start at 0), no track id or request id (B4-WIRE).
     let new_report = move |msl: Arc<Msl>, ids| PlayReport::new(Link::netflix(msl, ids, ui_version.clone()), Title { video_id: id, ..Title::default() });
     let report = new_report(msl.clone(), ids);
@@ -279,7 +279,7 @@ fn run_netflix(id: u64, opacity: u8) -> Result<()> {
         if cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) };
+        let cfg = ui::Config { intro, recap, ..ui_config(&title, audio_names(&source), opacity) }.remembering(ServiceId::Netflix);
         start(source, cfg, new_report(msl.clone(), ids), &cur).map_err(|e| e.to_string())
     });
     play(title.movie_id, source, cfg, report, since, restart, current)
@@ -291,7 +291,7 @@ fn run_fake(opacity: u8) -> Result<()> {
     let open = move || {
         let source = testcontent::sintel().source();
         let audio = audio_names(&source);
-        (source, fake_config("omniplay play --fake".into(), audio, opacity))
+        (source, fake_config("omniplay play --fake".into(), audio, opacity).remembering(ServiceId::Netflix))
     };
     let since = Instant::now();
     let (source, cfg) = open();
@@ -395,22 +395,18 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
     Ok(())
 }
 
-/// Subtitle language at start: OMNIPLAY_SUB_LANG, else `DEFAULT_SUB_LANG`.
-pub fn env_sub_lang() -> String {
-    omniplay::userenv::var(omniplay::userenv::SUB_LANG).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
-}
-
 /// Playback screen settings of a Netflix title (`omniplay play`, `omniplay browse`).
 /// `audio`: the audio track names of the engine source. `opacity`: subtitle box opacity.
 /// No bar title: the manifest has no name (`browse` sets it from the catalog).
 pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> ui::Config {
-    let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
+    let subs = title.texts.iter().map(|t| SubSource { name: t.lang.clone(), kind: omniplay::player_next::SubKind::Regular, lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
     ui::Config {
         title: format!("omniplay play {}", title.movie_id),
         bar_title: ui::BarTitle::default(),
         subs,
         subs_later: None,
-        sub_lang: env_sub_lang(),
+        sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content: false,
@@ -426,13 +422,13 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
 /// `Sintel` (`browse` sets the fake catalog's names instead).
 pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config {
     let list = || match testcontent::text_tracks() {
-        Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
+        Ok(t) => t.into_iter().map(|t| SubSource { name: t.lang.clone(), lang: t.lang, forced: t.forced, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::Url(t.url) }).collect(),
         Err(e) => {
             eprintln!("[play] warning: cannot read the Sintel manifest ({e:#}); no subtitles");
             Vec::new()
         }
     };
-    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: ui::sub_lang(), sub_memory: None, audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
 }
 
 /// Log the detail, return the Chinese message for the user.
@@ -533,6 +529,31 @@ mod tests {
         // A value of no known service: every play refused.
         assert_eq!(guard(Some("x"), &nf).unwrap_err().log_line(), "[play] refused service=netflix only=x");
         assert_eq!(guard(Some("x"), &dis).unwrap_err().log_line(), "[play] refused service=disney only=x");
+    }
+
+    /// REQ-PLAY-125 (6): a Netflix title wants `zh-Hant` when nothing is set, and its menu shows the
+    /// codes, as before tracks had a name.
+    #[test]
+    fn netflix_subtitles_default_to_zh_hant_and_show_their_codes() {
+        let text = |lang: &str, forced| nfsource::NfText { lang: lang.into(), name: format!("name of {lang}"), url: String::new(), forced };
+        let stream = nfsource::NfStream { url: String::new(), profile: String::new(), bitrate_kbps: 0, sidx: None };
+        let title = nfsource::NfTitle {
+            movie_id: 1,
+            duration_ms: 1000,
+            video: nfsource::NfVideo { stream, width: 1280, height: 720, fps: (24, 1) },
+            video_alternates: Vec::new(),
+            video_heights: Vec::new(),
+            audio: Vec::new(),
+            default_audio: 0,
+            default_audio_at: (0, false),
+            texts: vec![text("en", false), text("zh-Hant", true), text("zh-Hant", false)],
+        };
+        let cfg = ui_config(&title, Vec::new(), 0);
+        let menu: Vec<(&str, bool)> = cfg.subs.iter().map(|s| (s.name.as_str(), s.forced)).collect();
+        assert_eq!(menu, [("en", false), ("zh-Hant", true), ("zh-Hant", false)]);
+        assert_eq!(cfg.sub_lang, "zh-Hant");
+        let regular: Vec<_> = cfg.subs.iter().filter(|s| !s.forced).map(|s| (s.lang.clone(), s.kind)).collect();
+        assert_eq!(omniplay::player_next::pick_default(&cfg.sub_lang, &regular), (Some(1), 1));
     }
 
     #[test]

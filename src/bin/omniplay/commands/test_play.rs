@@ -24,8 +24,6 @@ use omniplay::ui::{self, SubSource, SubSrc};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const DEFAULT_SUB_LANG: &str = "zh-Hant";
-
 pub fn run(args: &[String]) -> Result<()> {
     omniplay::netinject::init();
     let mut secs = 60.0;
@@ -49,7 +47,7 @@ pub fn run(args: &[String]) -> Result<()> {
     for f in &files {
         ui::check_sub_file(f).context("--subs")?;
         let lang = f.file_stem().and_then(|s| s.to_str()).ok_or_else(|| anyhow!("--subs: no file name: {}", f.display()))?;
-        external.push(SubSource { lang: lang.to_string(), forced: false, src: SubSrc::File(f.clone()) });
+        external.push(SubSource { lang: lang.to_string(), name: lang.to_string(), forced: false, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::File(f.clone()) });
     }
 
     let inject = match std::env::var("NFVIEW_INJECT_DECODE_ERR") {
@@ -85,7 +83,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let r = testcontent::text_tracks();
         eprintln!("[test-play] subtitle list read in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
         match r {
-            Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
+            Ok(t) => t.into_iter().map(|t| SubSource { name: t.lang.clone(), lang: t.lang, forced: t.forced, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::Url(t.url) }).collect(),
             Err(e) => {
                 eprintln!("[test-play] warning: cannot read the Sintel manifest ({e:#}); only --subs files are listed");
                 Vec::new()
@@ -97,7 +95,8 @@ pub fn run(args: &[String]) -> Result<()> {
         bar_title: ui::BarTitle::movie(if sintel { "Sintel" } else { "Angel One" }),
         subs: external,
         subs_later: if sintel { Some(Box::new(manifest_subs)) } else { None },
-        sub_lang: sub_lang.unwrap_or_else(|| DEFAULT_SUB_LANG.into()),
+        sub_lang: sub_lang.unwrap_or_else(omniplay::ui::sub_lang),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content: true,

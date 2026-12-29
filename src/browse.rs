@@ -5719,6 +5719,9 @@ struct AdState {
     alive: Arc<AtomicBool>,
     /// The title of the video stage after the pre-roll ads (its start position).
     title: Option<playreport::Title>,
+    /// The choice carried from the playlist's video before, for the video stage after the pre-roll
+    /// ads (`video_carry`, REQ-YT-212 (a)). The ads do not take it.
+    carry: Option<crate::player_next::NextTracks>,
     /// The video stage that plays: its mid-roll break.
     at_break: Option<AtBreak>,
     /// Where the video goes on after the last mid-roll break, in seconds.
@@ -5998,6 +6001,16 @@ fn start_work(
         let video_title = title.clone();
         opened.cfg.bar_title = bar;
         opened.cfg.episodes = episodes;
+        // A playlist video after one with a subtitle track, or with none for the wanted code
+        // (REQ-YT-212 (c2)): the same language is wanted first, with
+        // the rule of REQ-PLAY-125 (c), not the setting (REQ-YT-212 (b)). After a pre-roll ad the
+        // video stage gets it (`video_carry`), not the ad.
+        if key.service == ServiceId::YouTube
+            && plan.as_ref().is_none_or(|p| p.first.is_none())
+            && let Some(want) = carry.as_ref().and_then(|c| c.subs.want())
+        {
+            opened.cfg.sub_lang = want.to_string();
+        }
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
         let recap = recap.or(opened.cfg.recap);
@@ -6011,7 +6024,7 @@ fn start_work(
         let license = LicenseLog::default();
         let mut content = opened.source;
         content.license = license.track(content.license, t0, id);
-        let tracks = carry.map(|c| carry_audio(&mut content.audio, c));
+        let mut tracks = carry.map(|c| carry_audio(&mut content.audio, c));
         if let Some(line) = opened.audio_source.map(|s| crate::disney_play::audio_default_line(s, tracks.as_ref(), &content.audio)) {
             eprintln!("{line}");
         }
@@ -6026,7 +6039,8 @@ fn start_work(
         // When the first stage is an ad, the start position belongs to the video stage.
         let ads = plan.map(|p| {
             let title = p.first.is_some().then_some(video_title);
-            let st = AdState { run: p.run, cur: p.first, rest: p.rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title, at_break: p.at_break, resume_s: None, kept: None, paused: false, _end: p.end };
+            let carry = p.first.is_some().then(|| tracks.take()).flatten();
+            let st = AdState { run: p.run, cur: p.first, rest: p.rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title, carry, at_break: p.at_break, resume_s: None, kept: None, paused: false, _end: p.end };
             if st.cur.is_some() {
                 watch_ad(engine.stopper(), st.failed.clone(), st.alive.clone());
             }
@@ -6051,8 +6065,9 @@ fn start_work(
 fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static str>>, t0: Instant, log_id: String) -> impl FnOnce(&AtomicBool) -> StartResult<Started, StartError> + Send + 'static {
     move |cancelled| {
         let id = &log_id;
-        let PlanStage { source, ad, start_us, cfg, link, quality, at_break } = stage;
+        let PlanStage { source, ad, start_us, mut cfg, link, quality, at_break } = stage;
         let title = if ad.is_none() { ads.title.take().unwrap_or_default() } else { playreport::Title::default() };
+        let tracks = video_carry(&mut ads.carry, ad, &mut cfg.sub_lang);
         let start_s = title.start_s;
         let report = PlayReport::new(link, title);
         if let Some(msg) = broken.get() {
@@ -6090,8 +6105,22 @@ fn stage_work(stage: PlanStage, mut ads: AdState, broken: Arc<OnceLock<&'static 
             ads.alive = Arc::new(AtomicBool::new(true));
             watch_ad(engine.stopper(), ads.failed.clone(), ads.alive.clone());
         }
-        Ok(Started { engine, view, cfg, report, license, audio_langs, tracks: None, intro: None, recap: None, quality, ads: Some(ads) })
+        Ok(Started { engine, view, cfg, report, license, audio_langs, tracks, intro: None, recap: None, quality, ads: Some(ads) })
     }
+}
+
+/// The carried choice of a playlist after pre-roll ads (REQ-YT-212 (a), `AdState::carry`) goes to
+/// the video stage (`ad` None), not to an ad. The video plays its carried subtitle language
+/// (`sub_lang`, the start of the player's default rule). Taken once.
+fn video_carry(carry: &mut Option<crate::player_next::NextTracks>, ad: Option<(usize, usize)>, sub_lang: &mut String) -> Option<crate::player_next::NextTracks> {
+    if ad.is_some() {
+        return None;
+    }
+    let t = carry.take()?;
+    if let Some(want) = t.subs.want() {
+        *sub_lang = want.to_string();
+    }
+    Some(t)
 }
 
 /// The audio track of the carried choice (`player_next::pick_audio`) goes first in `audio`: the
@@ -6603,6 +6632,10 @@ struct Flow {
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
     /// a retry after E123 starts with it again.
     carry: Option<(TitleKey, crate::player_next::Carry)>,
+    /// The subtitle choice of a YouTube video that played to its end, for the playlist's next video
+    /// (REQ-YT-212): set by `App::end_play` for the video that `App::yt_take_play` starts, bound to
+    /// its `TitleKey`; `App::next_start` takes it for that video only.
+    yt_carry: Option<(TitleKey, crate::player_next::Carry)>,
 }
 
 /// The postplay read of one play: `play` names the play (a newer play drops an older answer),
@@ -7962,6 +7995,12 @@ impl App {
             self.flow.player_pos = None;
         }
         self.flow.carry = None;
+        // Taken for any video: a choice for another video is dropped (REQ-YT-212).
+        if req.id.service == ServiceId::YouTube
+            && let Some((k, c)) = self.flow.yt_carry.take().filter(|(k, _)| *k == req.id)
+        {
+            self.flow.carry = Some((k, c));
+        }
         let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
             return;
@@ -8468,6 +8507,8 @@ impl App {
         // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
         // subtitle choice of this one (REQ-PLAY-063).
         let next = player.take_next().map(|n| (n, player.carry(&audio_langs)));
+        // A YouTube video that plays on in its playlist keeps the subtitle choice (REQ-YT-212).
+        let yt_subs = (req.id.service == ServiceId::YouTube).then(|| player.carry(&audio_langs).subs);
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
@@ -8538,20 +8579,22 @@ impl App {
             && self.model.nav.yt.as_mut().is_some_and(|y| y.step_video(next))
         {
             self.yt_logs(now);
-            self.yt_take_play(now, false);
+            self.yt_take_play(now, false, None);
         }
         // A YouTube video of a playlist that played to its end: the next one starts at once
         // (REQ-YT-092). No count down. Esc and errors do not go on.
         if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
             self.say(now, "youtube playlist autoplay");
+            // Only the subtitle choice goes on; the audio track is the default one (REQ-YT-212).
+            let carry = yt_subs.map(|subs| crate::player_next::Carry { audio: None, subs });
             self.yt_logs(now);
-            self.yt_take_play(now, false);
+            self.yt_take_play(now, false, carry);
         }
         if let Some((n, carry)) = next {
             // `license released` is in the `play end` line above; the next start comes after it.
             self.say(now, format!("play next from id={} pick={:?} unattended={}", req.id.id, n.pick, n.unattended));
             self.say(now, format!("next carry audio={} subs={}", carry.audio.as_ref().map_or("-", |a| a.lang.as_str()), match &carry.subs {
-                crate::player_next::SubPick::Off => "off",
+                crate::player_next::SubPick::Off | crate::player_next::SubPick::Missing { .. } => "off",
                 crate::player_next::SubPick::On { lang, .. } => lang.as_str(),
             }));
             self.transit_start(n, Some(carry), now);
@@ -9949,10 +9992,13 @@ impl App {
     /// YouTube video. Without an opener of YouTube (`Services`) the window says it is not
     /// supported and the page stays (`start_play`, `not_wired`).
     /// `picked`: the user asked for it on the page, the overlay goes there.
-    fn yt_take_play(&mut self, mut now: Instant, picked: bool) {
+    /// `carry`: the subtitle choice of an autoplay, for the video this starts (REQ-YT-212).
+    fn yt_take_play(&mut self, mut now: Instant, picked: bool, carry: Option<crate::player_next::Carry>) {
         self.yt_jump(now);
+        self.flow.yt_carry = None;
         let Some((id, mut start)) = self.model.nav.yt.as_mut().and_then(|y| y.take_play()) else { return };
         let key = TitleKey::new(ServiceId::YouTube, id);
+        self.flow.yt_carry = carry.map(|c| (key.clone(), c));
         // A new play: the ads of the one before it are over.
         self.flow.yt_ad = None;
         self.flow.yt_title = self.model.nav.yt.as_ref().and_then(|y| y.playing_card()).map(|c| (key.clone(), c.title.clone()));
@@ -10072,7 +10118,7 @@ impl App {
         }
         self.yt_logs(now);
         self.yt_set_ad();
-        self.yt_take_play(now, true);
+        self.yt_take_play(now, true, None);
     }
 
     /// The YouTube pages take the keys: they are shown, and no screen over them takes them.
@@ -12278,7 +12324,7 @@ fn parse_script(s: &str) -> VecDeque<(Duration, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// DEF-PAUSE-EXPIRE 6.1 (d): the reopen finishes the old engine first (its license released
@@ -16717,7 +16763,7 @@ mod tests {
 
     fn yt_press(app: &mut App, it: crate::browse_youtube_watch::Item) {
         app.model.nav.yt.as_mut().and_then(|y| y.watch.as_mut()).expect("watch page").activate(it);
-        app.yt_take_play(Instant::now(), true);
+        app.yt_take_play(Instant::now(), true, None);
     }
 
     // ---- DEF-YT-AD-FAIL-SKIP (REQ-YT-084, lead decision 240) ----
@@ -16767,7 +16813,7 @@ mod tests {
         }
     }
 
-    fn no_segments_stage(ad: Option<(usize, usize)>, player: Option<std::sync::Weak<()>>) -> PlanStage {
+    pub(crate) fn no_segments_stage(ad: Option<(usize, usize)>, player: Option<std::sync::Weak<()>>) -> PlanStage {
         let track = || nfsource::Track { url: nfsource::register_provider(Arc::new(NoSegments { player: player.clone() })), sidx: None };
         let source = nfsource::Source {
             name: "test-ad".into(),
@@ -16783,6 +16829,7 @@ mod tests {
             subs: Vec::new(),
             subs_later: None,
             sub_lang: String::new(),
+            sub_memory: None,
             audio: Vec::new(),
             sub_bg_opacity: 0,
             test_content: false,
@@ -16831,7 +16878,7 @@ mod tests {
     }
 
     fn ad_state(run: Option<Arc<crate::youtube_ads::AdRun>>, cur: Option<(usize, usize)>, rest: VecDeque<PlanStage>) -> AdState {
-        AdState { run, cur, rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None, at_break: None, resume_s: None, kept: None, paused: false, _end: PlayEnd::new(|| {}) }
+        AdState { run, cur, rest, failed: Arc::default(), alive: Arc::new(AtomicBool::new(true)), title: None, carry: None, at_break: None, resume_s: None, kept: None, paused: false, _end: PlayEnd::new(|| {}) }
     }
 
     /// The first video of a playlist of 3 plays ad 1 of 1, past its skip time. `media`: what the
@@ -17033,6 +17080,8 @@ mod tests {
         /// The break of the video, at 40 s.
         const AT: f64 = 40.0;
 
+        use crate::player_next::{SubKind, SubPick};
+
         /// A play with a break of 2 ads.
         struct Play {
             app: App,
@@ -17047,6 +17096,11 @@ mod tests {
             ends: Arc<std::sync::atomic::AtomicU32>,
         }
 
+        /// The subtitles of the video: `ko` made by a person, `ko` automatic, and the default `zh-Hant`.
+        fn ko_and_zh() -> Vec<ui::SubSource> {
+            [("ko", SubKind::Regular), ("ko", SubKind::Auto), ("zh-Hant", SubKind::Regular)].map(|(l, k)| ui::tests::text_track(l, k)).into()
+        }
+
         /// The video at 0 s; it is at its break on the 3rd pass. `pre`: a pre-roll ad plays, the video is next.
         fn play(pre: bool) -> Play {
             let (mut app, _) = app_in_an_ad(Some(Default::default()));
@@ -17058,6 +17112,7 @@ mod tests {
             let stage = |ad, i: usize| no_segments_stage(ad, Some(Arc::downgrade(&media[i].alive)));
             let again: Arc<AtomicBool> = Arc::default();
             let mut last = stage(None, 2);
+            last.cfg = ui::tests::config(ko_and_zh(), "zh-Hant");
             let (source, a) = (last.source, again.clone());
             last.source = Box::new(move || {
                 a.store(true, Ordering::SeqCst);
@@ -17070,6 +17125,7 @@ mod tests {
             let first = ui::tests::FakeMedia::default();
             let at_break = AtBreak::default();
             let mut video = no_segments_stage(None, Some(Arc::downgrade(&first.alive)));
+            video.cfg = ui::tests::config(ko_and_zh(), "zh-Hant");
             let (at, b, n) = (at_break.clone(), Mutex::new(Some(b)), AtomicU8::new(0));
             video.link = playreport::Link::observer(Arc::new(move |_| {
                 if n.fetch_add(1, Ordering::SeqCst) == 2 {
@@ -17124,11 +17180,19 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 };
                 let req = s.req.clone();
+                self.open(st, req);
+            }
+
+            /// The player of `st` over the next media, as `poll_start_inner` sets it up.
+            fn open(&mut self, st: Started, req: PlayReq) {
                 drop(st.view);
                 let mut ads = st.ads.unwrap();
                 let mut player = ui::Player::over(Box::new(self.media.pop_front().unwrap()), st.cfg, self.app.ctx.clone());
                 ads.set_player(&mut player);
                 player.set_report(st.report.clone());
+                if let Some(t) = st.tracks {
+                    player.carry_tracks(t);
+                }
                 self.app.mode = Mode::Playing(Box::new(Playing { player, engine: st.engine, req, report: st.report, license: st.license, audio_langs: st.audio_langs, ads: Some(ads) }));
             }
 
@@ -17174,6 +17238,108 @@ mod tests {
                 p.app.end_play("Q");
                 assert_eq!((p.position(), p.ends.load(Ordering::SeqCst)), (AT, 1));
             }
+        }
+
+        /// REQ-PLAY-125 (5): an automatic track and "off" stay over the ads of a mid-roll break: not
+        /// the regular track of the same code, not the default `zh-Hant`.
+        #[test]
+        fn the_subtitle_choice_stays_over_the_ads_of_a_break() {
+            let auto = SubPick::On { lang: "ko".into(), kind: SubKind::Auto };
+            for (pick, want) in [(Some(1), auto), (None, SubPick::Off)] {
+                let mut p = play(false);
+                playing(&mut p.app).player.select_sub(pick, "menu");
+                p.play_to_break();
+                p.next();
+                p.next();
+                assert_eq!(p.cur(), Some((2, 2)));
+                p.next();
+                assert_eq!(p.cur(), None);
+                assert_eq!(playing(&mut p.app).player.carry(&[]).subs, want);
+                p.app.end_play("Q");
+            }
+        }
+
+        /// The subtitle of a playlist's 2nd video (`en`, `zh-TW`, automatic `en`) after its pre-roll ad, when the 1st
+        /// one had `subs`: the start (`start_work`), the ad, then the next stage (`stage_work`).
+        fn second_video_after_an_ad(subs: SubPick) -> SubPick {
+            let mut p = play(true);
+            p.app.end_play("Esc");
+            p.media = (0..2).map(|_| Default::default()).collect();
+            let stage = |ad, i: usize| no_segments_stage(ad, Some(Arc::downgrade(&p.media[i].alive)));
+            let mut video = stage(None, 1);
+            video.cfg = ui::tests::config([("en", SubKind::Regular), ("zh-TW", SubKind::Regular), ("en", SubKind::Auto)].map(|(l, k)| ui::tests::text_track(l, k)).into(), "zh-Hant");
+            let PlanStage { source, ad, cfg, link, .. } = stage(Some((1, 1)), 0);
+            // The state of `ad_state`, made by `start_work` from this plan.
+            let plan = AdPlan { run: Some(ad_run()), first: ad, at_break: None, rest: VecDeque::from([video]), end: PlayEnd::new(|| {}) };
+            let opened = Mutex::new(Some(Opened { source: source().unwrap(), cfg, link, audio_source: None, quality: None, ads: Some(plan) }));
+            let opener: Opener = Arc::new(move |_| Ok(opened.lock().unwrap().take().expect("opened once")));
+            let key = TitleKey::new(ServiceId::YouTube, "vid-091");
+            let carry = crate::player_next::Carry { audio: None, subs };
+            let work = start_work(opener, key.clone(), playreport::Title::default(), ui::BarTitle::default(), None, Some(carry), None, None, false, Instant::now(), "vid-091".into());
+            let st = work(&AtomicBool::new(false)).unwrap_or_else(|e| panic!("{}", e.msg));
+            assert!(st.tracks.is_none(), "the ad takes no choice");
+            p.open(st, PlayReq { id: key.clone(), title: key, trailer: false });
+            assert_eq!(p.cur(), Some((1, 1)));
+            p.next();
+            assert_eq!(p.cur(), None);
+            let got = playing(&mut p.app).player.carry(&[]).subs;
+            p.app.end_play("Q");
+            got
+        }
+
+        /// REQ-PLAY-125 (g1), REQ-YT-212 (d): `en` picked in the menu of a play is on in the next play
+        /// from the browse pages, which carries nothing.
+        #[test]
+        fn a_picked_subtitle_is_on_in_the_next_play() {
+            let dir = std::env::temp_dir().join(format!("browse-sub-memory-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let memory = ui::SubMemory { service: ServiceId::YouTube, file: dir.join("settings.json") };
+            let mut p = play(false);
+            p.app.end_play("Esc");
+            p.media = (0..2).map(|_| Default::default()).collect();
+            let alive = Mutex::new(p.media.iter().map(|m| Arc::downgrade(&m.alive)).collect::<VecDeque<_>>());
+            let opener: Opener = Arc::new(move |_| {
+                let PlanStage { source, link, .. } = no_segments_stage(None, alive.lock().unwrap().pop_front());
+                let subs = ["en", "zh-TW"].map(|l| ui::tests::text_track(l, SubKind::Regular)).into();
+                let plan = AdPlan { run: None, first: None, at_break: None, rest: VecDeque::new(), end: PlayEnd::new(|| {}) };
+                Ok(Opened { source: source().unwrap(), cfg: ui::tests::config(subs, "zh-Hant").with_memory(memory.clone()), link, audio_source: None, quality: None, ads: Some(plan) })
+            });
+            for want in ["zh-TW", "en"] {
+                let key = TitleKey::new(ServiceId::YouTube, "vid-091");
+                let work = start_work(opener.clone(), key.clone(), playreport::Title::default(), ui::BarTitle::default(), None, None, None, None, false, Instant::now(), "vid-091".into());
+                let st = work(&AtomicBool::new(false)).unwrap_or_else(|e| panic!("{}", e.msg));
+                p.open(st, PlayReq { id: key.clone(), title: key, trailer: false });
+                let player = &mut playing(&mut p.app).player;
+                assert_eq!(player.carry(&[]).subs, SubPick::On { lang: want.into(), kind: SubKind::Regular });
+                player.menu_pick(crate::player_menu::MenuKind::Subs, 1, "menu-key");
+                p.app.end_play("Q");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// REQ-YT-212 (a), review 8.1: `en` of the 1st video, of the same kind, is on in the 2nd after
+        /// its pre-roll ad.
+        #[test]
+        fn a_carried_track_is_on_after_a_pre_roll_ad() {
+            for kind in [SubKind::Regular, SubKind::Auto] {
+                let en = SubPick::On { lang: "en".into(), kind };
+                assert_eq!(second_video_after_an_ad(en.clone()), en);
+            }
+        }
+
+        /// REQ-YT-212 (c), review 8.1: "off" of the 1st video stays off after the pre-roll ad.
+        #[test]
+        fn carried_off_stays_off_after_a_pre_roll_ad() {
+            assert_eq!(second_video_after_an_ad(SubPick::Off), SubPick::Off);
+        }
+
+        /// REQ-YT-212 (c2): off by the default rule in the 1st video: the 2nd looks for the same code
+        /// after its pre-roll ad, `zh-TW` for `zh-Hant`; `ja` is not there.
+        #[test]
+        fn a_missing_track_is_looked_for_again_after_a_pre_roll_ad() {
+            let missing = |want: &str| SubPick::Missing { want: want.into() };
+            assert_eq!(second_video_after_an_ad(missing("zh-Hant")), SubPick::On { lang: "zh-TW".into(), kind: SubKind::Regular });
+            assert_eq!(second_video_after_an_ad(missing("ja")), missing("ja"));
         }
 
         /// A video of 120 s that notes where its jobs start and gives no fragment.
@@ -17584,6 +17750,24 @@ mod tests {
             app.yt_input(Instant::now());
             assert!(app.ctx.input(|i| i.key_pressed(k)), "{k:?}: left for the text field");
         }
+    }
+
+    /// REQ-YT-212, review 8.2: a choice of a video goes only to the video the playlist starts with
+    /// it; another video takes none and gets the default rule.
+    #[test]
+    fn playlist_carry_is_bound_to_its_video() {
+        use crate::player_next::{Carry, SubPick};
+        let mut app = yt_app();
+        let (a, b) = (TitleKey::new(ServiceId::YouTube, "vid-a"), TitleKey::new(ServiceId::YouTube, "vid-b"));
+        let req = |k: &TitleKey| PlayReq { id: k.clone(), title: k.clone(), trailer: false };
+        let carry = Carry { audio: None, subs: SubPick::Off };
+        app.flow.yt_carry = Some((a.clone(), carry.clone()));
+        app.next_start(&req(&b), Instant::now());
+        assert!(app.flow.carry.is_none(), "another video takes no choice");
+        assert!(app.flow.yt_carry.is_none(), "and the choice is gone");
+        app.flow.yt_carry = Some((a.clone(), carry.clone()));
+        app.next_start(&req(&a), Instant::now());
+        assert_eq!(app.flow.carry, Some((a, carry)));
     }
 
     #[test]
@@ -19016,7 +19200,7 @@ mod tests {
     impl App {
         /// The play that the watch page asked for starts (`yt_poll` does it on each frame).
         fn start_test_play(&mut self) {
-            self.yt_take_play(Instant::now(), true);
+            self.yt_take_play(Instant::now(), true, None);
         }
 
         /// End the start that runs without a change of the page: the test puts its player there.

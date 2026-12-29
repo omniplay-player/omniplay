@@ -1252,6 +1252,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | review（PR #1204，head 1167a48c，swe-586 已關，不佔名額；補測試後再送審）：審查重點由 lead 寫，「結構」由 architect 寫；合併後 qa 做 REQ-YT-210 (4)(5)、REQ-YT-211 (4)、REQ-YT-212 (6） | #1203 | — |
 | 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | 待 #1204 合併（等 platform-merge 的 push main；與 343 同檔，不同時派；內文 `wt/lead-build/pm-212c-task-body.md`）：REQ-YT-212 (c1)、(c2) | — | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
+| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | 等 PR #1204 合併（不佔名額；與 344 的 `src/ui.rs`、`src/browse.rs`、`src/youtube_open.rs` 重疊，不同時派；內文 `wt/lead-build/pm-subs-remember-issue.md`）：字幕記住選過的語言（REQ-PLAY-125 (g)） | #1205 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
 2026-12-29 pm（sa 2eb93bc7）：新增第 344 列 Y-SUBS-CARRY-OFF（REQ-YT-212 (c)，PR #1204 規格問題的後續任務）。等 #1204 合併後派，不佔名額。
 2026-12-29 pm（coordinator）：第 343 列 Y-SUBS-LANG #1203 的 PR #1204 更新到 1167a48c（補測試，+196 −17），swe-586 已關。改 review，cargo 名額空出。
@@ -1260,3 +1261,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 343 列 #1203 的 PR #1204 head 更新為 b78b4917（main 合併，無衝突，MERGEABLE）。等 platform 重審，尚未合併。
 2026-12-29 pm（triage)：新增第 345 列 DEF-NF-PROFILE-500，根因未定，等使用者重現。不派工。
 2026-12-29 pm（triage bc5236b8 補充）：第 345 列 DEF-NF-PROFILE-500 更新：所有真的切換請求都回 500，#1 是目前設定檔（沒送請求）。假設 C 的可能性降低。#3～#5 的 log 還沒有，仍等使用者重現。不派工。
+2026-12-29 pm：新增第 346 列 Y-SUBS-REMEMBER #1205（pending），等 PR #1204 合併後派。

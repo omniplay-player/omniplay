@@ -165,8 +165,23 @@ pub struct AudioPick {
 /// The subtitle setting: off, or one regular (not forced) track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubPick {
+    /// The user turned the subtitles off (REQ-YT-212 (c1)).
     Off,
     On { lang: String, kind: SubKind },
+    /// Off, but not by the user: no track for the wanted code `want` (REQ-YT-212 (c2)). The next
+    /// video looks for `want` again.
+    Missing { want: String },
+}
+
+impl SubPick {
+    /// The language code the next video looks for with the default rule. None: off by the user.
+    pub fn want(&self) -> Option<&str> {
+        match self {
+            SubPick::Off => None,
+            SubPick::On { lang, .. } => Some(lang),
+            SubPick::Missing { want } => Some(want),
+        }
+    }
 }
 
 /// What the episode before carries to the next one.
@@ -208,7 +223,7 @@ pub fn pick_audio(prev: Option<&AudioPick>, tracks: &[AudioPick], default: usize
 }
 
 /// The subtitle track of the next episode among the regular tracks `tracks` (forced tracks
-/// are not in it; REQ-PLAY-051 shows them while subtitles are off): off stays off; the
+/// are not in it; REQ-PLAY-051 shows them while subtitles are off): off by the user stays off; the
 /// track with the language and kind of `prev`; else `default`, the result of the default rule
 /// (REQ-PLAY-052; None: off). The carried choice wins over `--sub-lang`. Returns the index and
 /// whether it matched `prev`.
@@ -219,6 +234,7 @@ pub fn pick_sub(prev: &SubPick, tracks: &[(String, SubKind)], default: Option<us
             Some(i) => (Some(i), true),
             None => (default, false),
         },
+        SubPick::Missing { .. } => (default, false),
     }
 }
 
@@ -348,7 +364,8 @@ impl Player {
         let audio = langs.get(self.view.audio_track()).map(|l| AudioPick { lang: l.clone(), kind: AudioKind::Regular });
         let subs = match self.sel {
             Some(i) => SubPick::On { lang: self.subs[i].lang.clone(), kind: self.subs[i].kind },
-            None => SubPick::Off,
+            None if self.sub_off => SubPick::Off,
+            None => SubPick::Missing { want: self.sub_lang.clone() },
         };
         Carry { audio, subs }
     }
@@ -990,6 +1007,83 @@ mod tests {
     #[test]
     fn playlist_carry_off_stays_off() {
         assert_eq!(next_pick(&SubPick::Off, &[("zh-Hant", SubKind::Regular), ("en", SubKind::Regular)]), (None, true));
+    }
+
+    /// A player of a video whose track list `list` arrives after the start, as on YouTube. `prev`:
+    /// the choice of the video before (`browse` gives its code as the wanted one).
+    fn video(list: &[(&str, SubKind)], prev: Option<SubPick>) -> Player {
+        use crate::ui::tests::{config, pass_until, text_track, FakeMedia};
+        let list: Vec<_> = list.iter().map(|(l, k)| text_track(l, *k)).collect();
+        let mut cfg = config(Vec::new(), prev.as_ref().and_then(|p| p.want()).unwrap_or("zh-Hant"));
+        cfg.subs_later = Some(Box::new(move || list));
+        let mut p = Player::over(Box::new(FakeMedia::default()), cfg, egui::Context::default());
+        if let Some(subs) = prev {
+            p.carry_tracks(NextTracks { audio: "-".into(), audio_match: false, subs });
+        }
+        pass_until(&mut p, |p| p.list_rx.is_none());
+        p
+    }
+
+    fn subs_of(p: &Player) -> SubPick {
+        p.carry(&[]).subs
+    }
+
+    fn missing(want: &str) -> SubPick {
+        SubPick::Missing { want: want.into() }
+    }
+
+    /// REQ-YT-212 (c1): the user turned the subtitles off: off in the next videos, which have the
+    /// wanted track.
+    #[test]
+    fn playlist_off_by_the_user_stays_off() {
+        let mut p = video(&[("en", SubKind::Regular), ("zh-TW", SubKind::Regular)], None);
+        assert_eq!(subs_of(&p), on("zh-TW"));
+        p.select_sub(None, "menu");
+        for _ in 0..2 {
+            p = video(&[("en", SubKind::Regular), ("zh-Hant", SubKind::Regular)], Some(subs_of(&p)));
+            assert_eq!(subs_of(&p), SubPick::Off);
+        }
+        // Also when the first video had no track that is wanted.
+        let mut p = video(&[("en", SubKind::Regular)], None);
+        p.select_sub(None, "menu");
+        assert_eq!(subs_of(&video(&[("zh-Hant", SubKind::Regular)], Some(subs_of(&p)))), SubPick::Off);
+    }
+
+    /// REQ-YT-212 (c2): no `zh-Hant` in the first video, `zh-TW` in the second: `zh-TW` (step 2).
+    #[test]
+    fn playlist_off_by_the_default_rule_looks_again() {
+        let p = video(&[("en", SubKind::Regular)], None);
+        assert_eq!(subs_of(&p), missing("zh-Hant"));
+        let next = [("en", SubKind::Regular), ("zh-TW", SubKind::Regular)];
+        assert_eq!(subs_of(&video(&next, Some(subs_of(&p)))), on("zh-TW"));
+        assert_eq!(pick_default("zh-Hant", &kinds(&next)), (Some(1), 2));
+    }
+
+    /// REQ-YT-212 (c2): the second video has no `zh-Hant` or `zh-TW` either: off, and the third
+    /// video still looks for it.
+    #[test]
+    fn playlist_off_by_the_default_rule_twice() {
+        let p = video(&[("en", SubKind::Regular)], None);
+        let p = video(&[("en", SubKind::Regular), ("zh-CN", SubKind::Regular)], Some(subs_of(&p)));
+        assert_eq!(subs_of(&p), missing("zh-Hant"));
+        assert_eq!(subs_of(&video(&[("zh-Hant", SubKind::Regular)], Some(subs_of(&p)))), on("zh-Hant"));
+    }
+
+    /// REQ-YT-212 (c2) after a choice of the user: `ko` is not in the second video: off there, and
+    /// on again in the third one. The setting `zh-Hant` does not come back.
+    #[test]
+    fn playlist_chosen_language_comes_back() {
+        let mut p = video(&[("ko", SubKind::Regular), ("zh-Hant", SubKind::Regular)], None);
+        let ko = p.subs.iter().position(|s| s.lang == "ko");
+        p.select_sub(ko, "menu");
+        let p = video(&[("zh-Hant", SubKind::Regular)], Some(subs_of(&p)));
+        assert_eq!(subs_of(&p), missing("ko"));
+        // The same video in a new player with the setting `zh-Hant` (after a mid-roll ad): still off.
+        use crate::ui::tests::{config, text_track, FakeMedia};
+        let mut again = Player::over(Box::new(FakeMedia::default()), config(vec![text_track("zh-Hant", SubKind::Regular)], "zh-Hant"), egui::Context::default());
+        again.carry_tracks(NextTracks { audio: "-".into(), audio_match: true, subs: subs_of(&p) });
+        assert_eq!(subs_of(&again), missing("ko"));
+        assert_eq!(subs_of(&video(&[("zh-Hant", SubKind::Regular), ("ko", SubKind::Regular)], Some(subs_of(&p)))), on("ko"));
     }
 
     /// REQ-YT-212 (a) with the kind: an automatic track carries as automatic.

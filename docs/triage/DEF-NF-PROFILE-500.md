@@ -31,7 +31,7 @@
 
 - **A（最可能）：切換請求的 cookie 與 guid、authURL 不是同一次登入的。** 啟動時的 site 更新（`set-cookie req=site`，名稱含 `profilesNewSession`）可能改了 `profile_guid` 或 `authURL`，但 `Cookie` 用的是記憶體中另一組值。與 #1066 有關，因為 #1066 也改了 `NetflixId`、`SecureNetflixId` 的記憶體值。
 - **B：服務端的設定檔狀態。** `profilesNewSession` 可能表示服務端正在開新的設定檔工作階段，服務端因此拒絕切換。Netflix 播放正常與這點不衝突，播放用 `NETFLIXID`。
-- **C：#2 本身。** 例如 #2 被停用，或需要 PIN 而沒有帶 PIN。`WrongPin` 的回應是 401，不是 500，所以 C 單獨不能解釋 500。
+- **C：#2 本身。** 例如 #2 已停用，或需要 PIN 而沒有帶 PIN。`WrongPin` 的回應是 401，不是 500，所以 C 單獨不能解釋 500。
 
 判斷：A 與 #1066 有關，但目前只是推論。B 不排除。
 

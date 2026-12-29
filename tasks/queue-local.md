@@ -1278,7 +1278,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 346 列 #1205 PR #1212（af63ad21，base main，merge:hold），swe-590 已關，review。PR 有 15 個檔，多的 src/player_next.rs 來自 #1211 的 stacked commit，#1211 合併後會剩 14 個檔。
 2026-12-29 pm（coordinator 更正）：PR #1212 對 main 是 15 個檔（src/player_next.rs 來自 #1211 的 d76d0dc8）。PR #1209（#1207）對 main 也含 #1208 的改動，#1208 合併後才剩自己的檔。以合併後的 diff 為準。
 | 349 | DEF-NF-205064 | swe（高風險，需 lead） | `src/msl.rs`、`src/netflix.rs`（只加測試） | merged（PR #1218 合併 306d098a，swe-591）：205064 不再觸發背景更新登入。4.2（205064 根因）等證據，見 triage DEF-NF-205064| #1213 | — |
-| 350 | Y-SHORTS-PAGING | design | `docs/design/Y-SHORTS-PAGING.md`（新）、`src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/browse.rs`（只改 Shorts 的左右鍵） | review（PR #1219，design-592，本機線 cargo）：docs/design/Y-SHORTS-PAGING.md（新）、browse_youtube.rs、youtube_catalog.rs；改 shorts_shelf_keys 預期（翻頁，REQ-YT-202 (h)）。src/browse.rs 沒改| #1214 | — |
+| 350 | Y-SHORTS-PAGING | design | `docs/design/Y-SHORTS-PAGING.md`（新）、`src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/browse.rs`（只改 Shorts 的左右鍵） | review（PR #1219，head f68e08c6，審查 FAIL 後修正：修法甲、補測試。1280×720 不是 cargo test 項目，是 qa 目視）| #1214 | — |
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
 | 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
 
@@ -1300,3 +1300,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 350 列 #1214 PR #1219 開，review。
 2026-12-29 pm：第 334 列 PR #1216 已合併（b72be72c），改為 merged。
 2026-12-29 pm：第 349 列 #1213 PR #1218 已合併（306d098a），改為 merged。4.2 仍待證據。
+2026-12-30 pm：第 350 列 PR #1219 head f68e08c6。第 3 項（1280×720）判為 qa 目視，不加 cargo test。

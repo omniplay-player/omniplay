@@ -202,6 +202,73 @@ mod tests {
         assert_eq!((list[1].lang.as_str(), list[1].name.as_str()), ("ja", "日本語（自動產生）"));
     }
 
+    /// Captions of `tracks` (`(code, name, asr)`) with the PO token `TOK`.
+    fn captions_of(tracks: &[(&str, &str, bool)]) -> Captions {
+        let list: Vec<serde_json::Value> = tracks
+            .iter()
+            .map(|(code, name, asr)| {
+                let mut t = json!({"baseUrl": format!("https://www.youtube.com/api/timedtext?v=x&lang={code}"), "languageCode": code, "name": {"simpleText": name}});
+                if *asr {
+                    t["kind"] = json!("asr");
+                }
+                t
+            })
+            .collect();
+        let body = json!({"captions": {"playerCaptionsTracklistRenderer": {"captionTracks": list}}}).to_string();
+        let ctx = json!({"client": {"clientName": "WEB"}});
+        Captions { tracks: parse_tracks(&body), po_token: "TOK".into(), client: Client::new("UA", &[], &ctx).unwrap() }
+    }
+
+    /// The default track of `list` for `want`, by the rule the player uses (`pick_default`).
+    fn default_of(list: &[SubSource], want: &str) -> (Option<usize>, u8) {
+        let tracks: Vec<(String, SubKind)> = list.iter().map(|s| (s.lang.clone(), s.kind)).collect();
+        crate::player_next::pick_default(want, &tracks)
+    }
+
+    /// REQ-YT-210 (1): the Taiwan code is the default for `zh-Hant` (step 2); the list costs no
+    /// request, the pick of one track costs one.
+    #[test]
+    fn zh_tw_track_is_the_default_for_zh_hant() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-TW", "中文（台灣）", false)])), http.clone())();
+        assert_eq!(default_of(&list, "zh-Hant"), (Some(1), 2));
+        assert!(http.calls.lock().unwrap().is_empty(), "no request before the pick");
+        assert!(get(&list[1]).is_ok());
+        let calls = http.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("lang=zh-TW"), "{}", calls[0]);
+    }
+
+    /// REQ-YT-210 (2): a regular track of the code beats the automatic one, in either order.
+    #[test]
+    fn regular_track_beats_auto_of_the_same_code_in_either_order() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let auto_first = subs_later(Some(captions_of(&[("ko", "Korean", true), ("ko", "Korean", false)])), http.clone())();
+        assert_eq!(default_of(&auto_first, "ko"), (Some(1), 1));
+        let regular_first = subs_later(Some(captions_of(&[("ko", "Korean", false), ("ko", "Korean", true)])), http.clone())();
+        assert_eq!(default_of(&regular_first, "ko"), (Some(0), 1));
+        assert!(http.calls.lock().unwrap().is_empty(), "no request for the default rule");
+    }
+
+    /// REQ-YT-210 (3): only an automatic zh-Hant track: step 3, its name says 自動產生 once.
+    #[test]
+    fn only_auto_zh_hant_track_is_step_3() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-Hant", "中文", true)])), http)();
+        assert_eq!(default_of(&list, "zh-Hant"), (Some(1), 3));
+        assert_eq!(list[1].name, "中文（自動產生）");
+    }
+
+    /// REQ-YT-210 (4): no track of the wanted language and no Traditional code: off (step 4), and
+    /// no request.
+    #[test]
+    fn no_wanted_track_is_off_without_a_request() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-CN", "中文（简体）", false)])), http.clone())();
+        assert_eq!(default_of(&list, "zh-Hant"), (None, 4));
+        assert!(http.calls.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn no_po_token_gives_empty_list_and_no_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });

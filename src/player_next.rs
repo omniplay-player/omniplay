@@ -972,6 +972,47 @@ mod tests {
         assert_eq!(pick_sub(&SubPick::On { lang: "ko".into(), kind: SubKind::Regular }, &t[..1], None), (Some(0), true));
     }
 
+    /// The subtitle of the next video of a playlist (REQ-YT-212): `pick_sub` with the default rule
+    /// of that video for `zh-Hant` as the fallback.
+    fn next_pick(prev: &SubPick, next: &[(&str, SubKind)]) -> (Option<usize>, bool) {
+        let t = kinds(next);
+        let default = pick_default("zh-Hant", &t).0;
+        pick_sub(prev, &t, default)
+    }
+
+    /// REQ-YT-212 (a): the same language of the track carries on.
+    #[test]
+    fn playlist_carry_same_track_on_the_next_video() {
+        assert_eq!(next_pick(&on("en"), &[("ja", SubKind::Regular), ("en", SubKind::Regular)]), (Some(1), true));
+    }
+
+    /// REQ-YT-212 (c): a choice of "off" by the user stays off.
+    #[test]
+    fn playlist_carry_off_stays_off() {
+        assert_eq!(next_pick(&SubPick::Off, &[("zh-Hant", SubKind::Regular), ("en", SubKind::Regular)]), (None, true));
+    }
+
+    /// REQ-YT-212 (a) with the kind: an automatic track carries as automatic.
+    #[test]
+    fn playlist_carry_auto_kind_stays_auto() {
+        let prev = SubPick::On { lang: "ko".into(), kind: SubKind::Auto };
+        assert_eq!(next_pick(&prev, &[("ko", SubKind::Regular), ("ko", SubKind::Auto)]), (Some(1), true));
+    }
+
+    /// REQ-YT-212 (b): the carried track is not in the next video; the default rule answers
+    /// (`matched` false).
+    #[test]
+    fn playlist_carry_without_the_track_takes_the_default_rule() {
+        assert_eq!(next_pick(&on("zh-TW"), &[("zh-Hant", SubKind::Regular)]), (Some(0), false));
+    }
+
+    /// REQ-YT-212 (d): no carried choice (the video before was not a playlist step): the default
+    /// rule alone, automatic track as step 3.
+    #[test]
+    fn playlist_without_carry_is_the_default_rule() {
+        assert_eq!(pick_default("zh-Hant", &kinds(&[("en", SubKind::Regular), ("zh-Hant", SubKind::Auto)])), (Some(1), 3));
+    }
+
     #[test]
     fn next_tracks_line() {
         let t = NextTracks { audio: "ko".into(), audio_match: true, subs: on("en") };

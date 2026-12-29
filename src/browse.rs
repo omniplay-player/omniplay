@@ -7619,12 +7619,15 @@ impl App {
             (mid, r)
         };
         line(0.0, left, &card.title, Color32::WHITE);
-        let name = line(1.0, left, &card.channel, th::CARD_TEXT).1;
+        // A Shorts card has no channel name: the one of the watch answer (REQ-YT-150 (4)).
+        let link = yt.and_then(|y| y.playing_channel());
+        let channel = link.as_ref().map_or(card.channel.as_str(), |(_, name)| name);
+        let name = line(1.0, left, channel, th::CARD_TEXT).1;
         // The channel name opens the channel page (REQ-YT-170 (a)).
-        if yt.is_some_and(|y| y.playing_channel().is_some()) {
+        if link.is_some() {
             let resp = ui.interact(name, egui::Id::unique(("player-overlay-btn", OverlayBtn::Channel)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.hovered() {
-                line(1.0, left, &card.channel, Color32::WHITE);
+                line(1.0, left, channel, Color32::WHITE);
                 p.hline(name.x_range(), name.bottom() - 1.0, Stroke::new(1.0, Color32::WHITE));
             }
             if resp.clicked() {
@@ -17767,6 +17770,8 @@ pub(crate) mod tests {
             moves: u32,
             /// The opener waits while it is set, then fails.
             hold: Arc<AtomicBool>,
+            /// The texts of the last pass with their places.
+            texts: Vec<(Rect, String)>,
         }
 
         impl Win {
@@ -17794,7 +17799,7 @@ pub(crate) mod tests {
 
             fn of(app: App) -> Win {
                 OVERLAY_LOG.with_borrow_mut(Vec::clear);
-                let mut t = Win { app, size: BROWSE, fullscreen: false, maximized: false, closed: false, events: Vec::new(), asked: Vec::new(), clock: 0.0, moves: 0, hold: Arc::default() };
+                let mut t = Win { app, size: BROWSE, fullscreen: false, maximized: false, closed: false, events: Vec::new(), asked: Vec::new(), clock: 0.0, moves: 0, hold: Arc::default(), texts: Vec::new() };
                 t.frame();
                 t
             }
@@ -17809,6 +17814,7 @@ pub(crate) mod tests {
                 let mut frame = eframe::Frame::_new_kittest();
                 let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut self.app, ui, &mut frame));
                 out.textures_delta.clear();
+                self.texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.rect.translate(t.pos.to_vec2()), t.galley.text().to_string())) } else { None }).collect();
                 assert_eq!(out.viewport_output.len(), 1, "one window (REQ-YT-150 (1))");
                 for c in &out.viewport_output[&ViewportId::ROOT].commands {
                     match c {
@@ -18087,6 +18093,80 @@ pub(crate) mod tests {
             t.until_over();
             t.key(Key::Escape);
             assert_eq!(t.yt().cur, Sec::Home);
+        }
+
+        /// A home of 1 card with the channel name `card`; the watch answer has the name `answer`.
+        struct Names {
+            card: &'static str,
+            answer: Option<&'static str>,
+        }
+
+        impl crate::browse_youtube::YtSource for Names {
+            fn home(&self) -> crate::youtube_catalog::Res<crate::browse_youtube::Page> {
+                let card = crate::browse_youtube::YtCard { video_id: "short-1".into(), title: "直式短片".into(), channel: self.card.into(), channel_id: None, length_secs: 60, thumbnail: "x.png".into(), views: None, published: None, summary: None, resume_secs: None, progress_pct: None, avatar: None, members_only: false };
+                Ok(crate::browse_youtube::Page { cards: vec![card], next: None, history_off: false, logged_out: false, nudge: false, chips: Vec::new(), shorts: Vec::new() })
+            }
+            fn subscriptions(&self) -> crate::youtube_catalog::Res<crate::browse_youtube::Page> {
+                self.home()
+            }
+            fn playlists(&self) -> crate::youtube_catalog::Res<Vec<crate::browse_youtube::YtPlaylist>> {
+                Ok(Vec::new())
+            }
+            fn playlist(&self, _: &str) -> crate::youtube_catalog::Res<crate::browse_youtube::Page> {
+                self.home()
+            }
+            fn search(&self, _: &str) -> crate::youtube_catalog::Res<crate::browse_youtube::Page> {
+                self.home()
+            }
+            fn more(&self, _: &crate::youtube_catalog::Continuation) -> crate::youtube_catalog::Res<crate::browse_youtube::Page> {
+                self.home()
+            }
+            fn watch_full(&self, _: &str, _: Option<&str>) -> crate::youtube_catalog::Res<(crate::browse_youtube_watch::WatchData, crate::youtube_catalog::WatchMeta)> {
+                let data = crate::browse_youtube_watch::WatchData { description: String::new(), chapters: Vec::new(), related: Vec::new(), comments: None, playlist: None };
+                Ok((data, crate::youtube_catalog::WatchMeta { channel: self.answer.map(Into::into), channel_id: Some("UCanswer".into()), ..Default::default() }))
+            }
+        }
+
+        /// The card of `Names` plays: the window, and the text of the channel line of the overlay.
+        fn plays_named(card: &'static str, answer: Option<&'static str>) -> (Win, Vec<String>) {
+            use crate::theme::home as th;
+            let mut t = Win::new();
+            let mut y = crate::browse_youtube::Yt::new(Arc::new(Names { card, answer }), Arc::new(|| {})).sync();
+            y.enter();
+            y.poll();
+            t.app.model.nav.yt = Some(y);
+            t.frames(2);
+            t.play(0);
+            t.yt().poll();
+            t.frames(2);
+            let (pic, whole) = t.app.overlay_rects();
+            let mid = pic.bottom() + th::CARD_PAD + th::CARD_BTN + th::CARD_TEXT_GAP + 1.5 * th::CARD_LINE_H;
+            let at = Pos2::new(whole.left() + th::CARD_PAD, mid);
+            let line = t.texts.iter().filter(|(r, s)| !s.is_empty() && (r.left() - at.x).abs() < 1.0 && (r.center().y - at.y).abs() < 2.0).map(|(_, s)| s.clone()).collect();
+            (t, line)
+        }
+
+        /// REQ-YT-150 (4), REQ-YT-170 (a): a card without a channel name (Shorts) shows the name of
+        /// the watch answer, and it opens the channel.
+        #[test]
+        fn a_card_without_a_channel_name_shows_the_answers_in_the_overlay() {
+            let (mut t, line) = plays_named("", Some("頻道乙"));
+            assert_eq!(line, ["頻道乙"]);
+            t.press(OverlayBtn::Channel);
+            assert!(t.yt().shows_channel() && t.plays());
+            assert_eq!(t.yt().channel().unwrap().id, "UCanswer");
+        }
+
+        #[test]
+        fn the_card_name_wins_in_the_overlay() {
+            assert_eq!(plays_named("頻道甲", Some("頻道乙")).1, ["頻道甲"]);
+        }
+
+        #[test]
+        fn no_channel_name_leaves_the_overlay_line_empty() {
+            let (t, line) = plays_named("", None);
+            assert!(line.is_empty(), "{line:?}");
+            assert!(!t.has_button(OverlayBtn::Channel) && t.has_button(OverlayBtn::Close));
         }
 
         /// The card grows from the picture in 200 ms, and does not take a press before it is there.

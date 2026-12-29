@@ -1253,7 +1253,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | 待 #1204 合併（等 platform-merge 的 push main；與 343 同檔，不同時派；內文 `wt/lead-build/pm-212c-task-body.md`）：REQ-YT-212 (c1)、(c2) | — | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
 | 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | 等 PR #1204 合併（不佔名額；與 344 的 `src/ui.rs`、`src/browse.rs`、`src/youtube_open.rs` 重疊，不同時派；內文 `wt/lead-build/pm-subs-remember-issue.md`）：字幕記住選過的語言（REQ-PLAY-125 (g)） | #1205 | — |
-| 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | ready（cargo；triage 2ac6be2b，內文 `wt/lead-build/pm-expand-channel-issue.md`）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
+| 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | in-progress（swe-587，worktree `../wt/DEF-YT-EXPAND-CHANNEL-swe-587/`，基底 origin/main；coordinator 派工）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
 | 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | ready（cargo；triage 4b74f009，內文 `wt/lead-build/pm-bar-title-issue.md`）：YouTube 控制列顯示影片標題（REQ-UX-020） | #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
 2026-12-29 pm（sa 2eb93bc7）：新增第 344 列 Y-SUBS-CARRY-OFF（REQ-YT-212 (c)，PR #1204 規格問題的後續任務）。等 #1204 合併後派，不佔名額。
@@ -1266,3 +1266,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：新增第 346 列 Y-SUBS-REMEMBER #1205（pending），等 PR #1204 合併後派。
 2026-12-29 pm：新增第 347 列 DEF-YT-EXPAND-CHANNEL #1206（ready，cargo）。19.png 的 1、2、4 項交 #1186；第 3 項「YouTube」字樣等 sa 確認 REQ-UX-020。
 2026-12-29 pm：新增第 348 列 DEF-YT-BAR-TITLE #1207（ready，cargo）。
+2026-12-29 pm（coordinator）：第 347 列 #1206 派給 swe-587，in-progress。第 348 列 #1207 等 #1206 有 PR 後派（同檔 browse.rs）。

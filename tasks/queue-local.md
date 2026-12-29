@@ -1253,8 +1253,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | merged（PR #1211 合併 cc2510db，驗收 5 已交 qa） | #1210 | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
 | 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | review（PR #1212，head af63ad21，base main；依賴 PR #1211 已滿足，merge:hold 已拿掉）| #1205 | — |
-| 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | review（PR #1208，head b468c8f8，swe-587 已關，不佔名額）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
-| 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head 1fe198bd，base main，merge:hold，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 合併後拿掉 hold | #1207 | — |
+| 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | merged（PR #1208 合併 daa3bdc6，swe-587 已關）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
+| 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head 1fe198bd，base main，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 已合併，merge:hold 已拿掉（coordinator） | #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
 2026-12-29 pm（sa 2eb93bc7）：新增第 344 列 Y-SUBS-CARRY-OFF（REQ-YT-212 (c)，PR #1204 規格問題的後續任務）。等 #1204 合併後派，不佔名額。
 2026-12-29 pm（coordinator）：第 343 列 Y-SUBS-LANG #1203 的 PR #1204 更新到 1167a48c（補測試，+196 −17），swe-586 已關。改 review，cargo 名額空出。
@@ -1283,3 +1283,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。
 2026-12-29 pm：第 349 列 #1213 改回 ready。lead 最新版：握手 205064 顯示 NO_CONNECTION，訊息不改，browse.rs 第 395 行唯一呼叫端，Scope 不變。
 2026-12-29 pm：第 344 列 PR #1211 已合併（cc2510db），改為 merged。第 346 列 #1212 的依賴已滿足，merge:hold 已不在 PR（coordinator 拿掉）。
+2026-12-29 pm：第 347 列 PR #1208 已合併（daa3bdc6），改為 merged。第 348 列 PR #1209 的 merge:hold 已拿掉。

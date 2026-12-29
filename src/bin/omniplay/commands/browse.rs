@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> Result<()> {
     #[cfg(windows)]
     let style = {
         use omniplay::platform::windows::mfbrowse;
-        mfbrowse::Style { sub_lang: super::play::env_sub_lang(), sub_bg_opacity: opacity }
+        mfbrowse::Style { sub_lang: omniplay::ui::sub_lang(), sub_bg_opacity: opacity }
     };
     #[cfg(windows)]
     if fake.is_some() {

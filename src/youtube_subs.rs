@@ -8,6 +8,7 @@
 //! Without a PO token, or without tracks, the list is empty and no request is sent. A failed
 //! download only fails that track. Nothing goes to the log but the language code and the
 //! result: no URL, token or cookie. No translation (`tlang`).
+use crate::player_next::SubKind;
 use crate::ui::{SubSource, SubSrc, SubText};
 use crate::youtube_play::{Client, Http, WEB_CLIENT_NAME};
 use serde_json::Value;
@@ -61,9 +62,11 @@ pub fn parse_tracks(resp: &str) -> Vec<Track> {
         .collect()
 }
 
-/// The menu name of a track.
+/// The menu name of a track (REQ-YT-211 (a), (b)): the name of the response, and 「（自動產生）」 after
+/// an automatic track, unless the name says so already (`auto-generated` or 自動產生, any case).
 pub fn label(t: &Track) -> String {
-    if t.asr { format!("{}（自動產生）", t.name) } else { t.name.clone() }
+    let said = t.name.to_lowercase().contains("auto-generated") || t.name.contains("自動產生");
+    if t.asr && !said { format!("{}（自動產生）", t.name) } else { t.name.clone() }
 }
 
 /// `baseUrl` with `fmt=vtt`, `pot=<token>`, `potc=1` and `c=WEB`, as the web player sends them.
@@ -103,16 +106,17 @@ pub fn subs_later(c: Option<Captions>, http: Arc<dyn Http + Send + Sync>) -> Box
             .map(|t| {
                 let (http, token, client) = (http.clone(), token.clone(), client.clone());
                 let name = label(&t);
-                let lang = t.lang.clone();
+                let (lang, kind) = (t.lang.clone(), if t.asr { SubKind::Auto } else { SubKind::Regular });
+                let code = lang.clone();
                 let get = move || {
                     let r = fetch(&*http, &client, &t, &token);
                     match &r {
-                        Ok(_) => eprintln!("[youtube_subs] {lang}: ok"),
-                        Err(e) => eprintln!("[youtube_subs] {lang}: failed: {e}"),
+                        Ok(_) => eprintln!("[youtube_subs] {code}: ok"),
+                        Err(e) => eprintln!("[youtube_subs] {code}: failed: {e}"),
                     }
                     r
                 };
-                SubSource { lang: name, forced: false, src: SubSrc::Text(SubText::new(get)) }
+                SubSource { lang, name, forced: false, kind, src: SubSrc::Text(SubText::new(get)) }
             })
             .collect()
     })
@@ -165,8 +169,11 @@ mod tests {
     fn list_and_pick_send_one_vtt_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
         let list = subs_later(Some(captions("TOK")), http.clone())();
-        let names: Vec<&str> = list.iter().map(|s| s.lang.as_str()).collect();
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["English", "日本語（自動產生）"]);
+        let codes: Vec<&str> = list.iter().map(|s| s.lang.as_str()).collect();
+        assert_eq!(codes, ["en", "ja"]);
+        assert_eq!(list.iter().map(|s| s.kind).collect::<Vec<_>>(), [SubKind::Regular, SubKind::Auto]);
         assert!(http.calls.lock().unwrap().is_empty(), "no request before the pick");
         let text = get(&list[1]).unwrap();
         assert!(crate::subs::parse(&text).is_ok());
@@ -174,6 +181,25 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert!(calls[0].contains("fmt=vtt") && calls[0].contains("pot=TOK"), "{}", calls[0]);
         assert_eq!(calls[0].matches("fmt=").count(), 1);
+    }
+
+    /// REQ-YT-211 (2): the suffix once; a name that says `auto-generated` (any case) or 自動產生 gets none.
+    #[test]
+    fn auto_track_label_says_it_once() {
+        let t = |name: &str, asr: bool| Track { base_url: String::new(), lang: "ko".into(), name: name.into(), asr };
+        assert_eq!(label(&t("Korean", true)), "Korean（自動產生）");
+        assert_eq!(label(&t("Korean (auto-generated)", true)), "Korean (auto-generated)");
+        assert_eq!(label(&t("Korean (AUTO-GENERATED)", true)), "Korean (AUTO-GENERATED)");
+        assert_eq!(label(&t("韓文（自動產生）", true)), "韓文（自動產生）");
+        assert_eq!(label(&t("Korean", false)), "Korean");
+    }
+
+    /// REQ-YT-211 (c): the code of the track (`languageCode`) is the lang, the name the menu's.
+    #[test]
+    fn code_and_name_of_a_track_are_apart() {
+        let list = subs_later(Some(captions("TOK")), Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false }))();
+        assert_eq!((list[0].lang.as_str(), list[0].name.as_str()), ("en", "English"));
+        assert_eq!((list[1].lang.as_str(), list[1].name.as_str()), ("ja", "日本語（自動產生）"));
     }
 
     #[test]

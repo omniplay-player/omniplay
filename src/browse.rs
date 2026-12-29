@@ -6001,6 +6001,13 @@ fn start_work(
             opened.cfg.bar_title = bar;
         }
         opened.cfg.episodes = episodes;
+        // A playlist video after one with a subtitle track: the same language is wanted first, with
+        // the rule of REQ-PLAY-125 (c), not the setting (REQ-YT-212 (b)).
+        if key.service == ServiceId::YouTube
+            && let Some(crate::player_next::SubPick::On { lang, .. }) = carry.as_ref().map(|c| &c.subs)
+        {
+            opened.cfg.sub_lang = lang.clone();
+        }
         // The catalog's intro wins; else the one the service gave (Netflix manifest, UX-SKIP-NF).
         let intro = intro.or(opened.cfg.intro);
         let recap = recap.or(opened.cfg.recap);
@@ -6603,6 +6610,9 @@ struct Flow {
     /// The choice carried to the last next-episode request (`App::next_start`, REQ-PLAY-063):
     /// a retry after E123 starts with it again.
     carry: Option<(TitleKey, crate::player_next::Carry)>,
+    /// The subtitle choice of a YouTube video that played to its end, for the playlist's next video
+    /// (REQ-YT-212): set by `App::end_play`, taken by `App::next_start`.
+    yt_carry: Option<crate::player_next::Carry>,
 }
 
 /// The postplay read of one play: `play` names the play (a newer play drops an older answer),
@@ -7950,6 +7960,11 @@ impl App {
             self.flow.player_pos = None;
         }
         self.flow.carry = None;
+        if req.id.service == ServiceId::YouTube
+            && let Some(c) = self.flow.yt_carry.take()
+        {
+            self.flow.carry = Some((req.id.clone(), c));
+        }
         let Some((next, carry)) = self.flow.transit.as_ref().map(|t| (!t.picked, t.carry.clone())) else { return };
         if req.id == req.title {
             return;
@@ -8455,6 +8470,8 @@ impl App {
         // The episode to play next (UX-NEXT), after this engine is finished, with the audio and
         // subtitle choice of this one (REQ-PLAY-063).
         let next = player.take_next().map(|n| (n, player.carry(&audio_langs)));
+        // A YouTube video that plays on in its playlist keeps the subtitle choice (REQ-YT-212).
+        let yt_subs = (req.id.service == ServiceId::YouTube).then(|| player.carry(&audio_langs).subs);
         drop(player);
         // The stopper ends the play like the end of the title: name the cause (review N4).
         let via = if via == "ended" && interrupt::interrupted() { "Ctrl-C" } else { via };
@@ -8531,6 +8548,8 @@ impl App {
         // (REQ-YT-092). No count down. Esc and errors do not go on.
         if via == "ended" && !failed && req.id.service == ServiceId::YouTube && self.model.nav.yt.as_mut().is_some_and(|y| y.autoplay_next()) {
             self.say(now, "youtube playlist autoplay");
+            // Only the subtitle choice goes on; the audio track is the default one (REQ-YT-212).
+            self.flow.yt_carry = yt_subs.map(|subs| crate::player_next::Carry { audio: None, subs });
             self.yt_logs(now);
             self.yt_take_play(now, false);
         }

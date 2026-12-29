@@ -423,7 +423,7 @@ impl Player {
         let subs: Vec<(String, bool)> = std::iter::once(("關閉".to_string(), self.sel.is_none()))
             .chain(self.order.iter().map(|&i| {
                 let s = &self.subs[i];
-                let name = if s.forced { format!("{}（強制）", s.lang) } else { s.lang.clone() };
+                let name = if s.forced { format!("{}（強制）", s.name) } else { s.name.clone() };
                 (name, self.sel == Some(i))
             }))
             .collect();

@@ -44,8 +44,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Subtitle language at start when OMNIPLAY_SUB_LANG is not set.
-const DEFAULT_SUB_LANG: &str = "zh-Hant";
 /// Exit code after Ctrl-C / SIGTERM (128 + SIGINT), as nfplay.
 const INTERRUPTED_EXIT: i32 = 130;
 const USAGE: &str = "usage: omniplay play <url|id> | omniplay play --fake; option: --sub-bg-opacity <0-100>";
@@ -395,22 +393,17 @@ fn play(movie_id: u64, source: nfsource::Source, cfg: ui::Config, report: PlayRe
     Ok(())
 }
 
-/// Subtitle language at start: OMNIPLAY_SUB_LANG, else `DEFAULT_SUB_LANG`.
-pub fn env_sub_lang() -> String {
-    omniplay::userenv::var(omniplay::userenv::SUB_LANG).unwrap_or_else(|| DEFAULT_SUB_LANG.into())
-}
-
 /// Playback screen settings of a Netflix title (`omniplay play`, `omniplay browse`).
 /// `audio`: the audio track names of the engine source. `opacity`: subtitle box opacity.
 /// No bar title: the manifest has no name (`browse` sets it from the catalog).
 pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> ui::Config {
-    let subs = title.texts.iter().map(|t| SubSource { lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
+    let subs = title.texts.iter().map(|t| SubSource { name: t.lang.clone(), kind: omniplay::player_next::SubKind::Regular, lang: t.lang.clone(), forced: t.forced, src: SubSrc::Url(t.url.clone()) }).collect();
     ui::Config {
         title: format!("omniplay play {}", title.movie_id),
         bar_title: ui::BarTitle::default(),
         subs,
         subs_later: None,
-        sub_lang: env_sub_lang(),
+        sub_lang: ui::sub_lang(),
         audio,
         sub_bg_opacity: opacity,
         test_content: false,
@@ -426,13 +419,13 @@ pub fn ui_config(title: &nfsource::NfTitle, audio: Vec<String>, opacity: u8) -> 
 /// `Sintel` (`browse` sets the fake catalog's names instead).
 pub fn fake_config(title: String, audio: Vec<String>, opacity: u8) -> ui::Config {
     let list = || match testcontent::text_tracks() {
-        Ok(t) => t.into_iter().map(|t| SubSource { lang: t.lang, forced: t.forced, src: SubSrc::Url(t.url) }).collect(),
+        Ok(t) => t.into_iter().map(|t| SubSource { name: t.lang.clone(), lang: t.lang, forced: t.forced, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::Url(t.url) }).collect(),
         Err(e) => {
             eprintln!("[play] warning: cannot read the Sintel manifest ({e:#}); no subtitles");
             Vec::new()
         }
     };
-    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: env_sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
+    ui::Config { title, bar_title: ui::BarTitle::movie("Sintel"), subs: Vec::new(), subs_later: Some(Box::new(list)), sub_lang: ui::sub_lang(), audio, sub_bg_opacity: opacity, test_content: true, exit_on_error: false, episodes: None, intro: None, recap: None }
 }
 
 /// Log the detail, return the Chinese message for the user.

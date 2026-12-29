@@ -263,7 +263,7 @@ fn config(subs_later: Option<SubsLater>) -> ui::Config {
         bar_title: ui::BarTitle::movie(BAR_TITLE),
         subs: Vec::new(),
         subs_later,
-        sub_lang: String::new(),
+        sub_lang: crate::ui::sub_lang(),
         audio: Vec::new(),
         sub_bg_opacity: crate::subs_render::bg_opacity(None),
         test_content: false,

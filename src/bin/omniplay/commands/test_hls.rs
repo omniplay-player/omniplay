@@ -93,7 +93,7 @@ pub fn run(args: &[String]) -> Result<()> {
             match hls::subtitle_segments(&agent, &url) {
                 Ok(segs) => {
                     eprintln!("[test-hls] subtitle {lang}: {} segments", segs.len());
-                    out.push(SubSource { lang, forced, src: SubSrc::Segments(segs) });
+                    out.push(SubSource { name: lang.clone(), lang, forced, kind: omniplay::player_next::SubKind::Regular, src: SubSrc::Segments(segs) });
                 }
                 Err(e) => eprintln!("[test-hls] warning: subtitle playlist {lang} not read ({e:#})"),
             }

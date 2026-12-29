@@ -423,7 +423,7 @@ impl Player {
         let subs: Vec<(String, bool)> = std::iter::once(("關閉".to_string(), self.sel.is_none()))
             .chain(self.order.iter().map(|&i| {
                 let s = &self.subs[i];
-                let name = if s.forced { format!("{}（強制）", s.lang) } else { s.lang.clone() };
+                let name = if s.forced { format!("{}（強制）", s.name) } else { s.name.clone() };
                 (name, self.sel == Some(i))
             }))
             .collect();
@@ -570,6 +570,33 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-YT-211 (3): the "台灣用語" switch works on a YouTube track `zh-TW`, and 軟件 shows as 軟體
+    /// while it is on (`Track::at_alt`, as the subtitle painter reads it). Not on `en`.
+    #[test]
+    fn taiwan_terms_switch_works_on_a_youtube_track() {
+        use crate::ui::tests::{config, pass_until, FakeMedia};
+        use crate::youtube_play::{Client, Error, Http};
+        struct Vtt;
+        impl Http for Vtt {
+            fn request(&self, _: &str, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<String, Error> {
+                Ok("WEBVTT\n\n00:00:50.000 --> 00:00:51.000\n軟件\n".into())
+            }
+        }
+        let track = |code: &str| serde_json::json!({"baseUrl": format!("https://www.youtube.com/api/timedtext?lang={code}"), "languageCode": code, "name": {"simpleText": code}});
+        let resp = serde_json::json!({"captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [track("en"), track("zh-TW")]}}});
+        let client = Client::new("UA", &[], &serde_json::json!({"client": {"clientName": "WEB"}})).unwrap();
+        let c = crate::youtube_subs::Captions { tracks: crate::youtube_subs::parse_tracks(&resp.to_string()), po_token: "TOK".into(), client };
+        let later = crate::youtube_subs::subs_later(Some(c), std::sync::Arc::new(Vtt));
+        let mut p = Player::over(Box::new(FakeMedia::default()), crate::ui::Config { subs_later: Some(later), ..config(Vec::new(), "zh-Hant") }, Default::default());
+        pass_until(&mut p, |p| p.screen_sub().is_some_and(|(_, t)| t.is_some()));
+        assert_eq!((p.twterms_usable(), p.twterms_state()), (true, "on"));
+        let t = p.screen_sub().unwrap().1.unwrap();
+        let shown = |on: bool| t.at_alt(50.5, on)[0].lines[0][0].text.clone();
+        assert_eq!((shown(true), shown(false)), ("軟體".to_string(), "軟件".to_string()));
+        p.select_sub(Some(0), "menu");
+        assert_eq!((p.twterms_usable(), p.twterms_state()), (false, "disabled"));
+    }
 
     /// Items 28 high, 4 apart (egui's default spacing).
     const PITCH: f32 = 32.0;

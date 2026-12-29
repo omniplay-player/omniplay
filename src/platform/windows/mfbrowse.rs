@@ -210,7 +210,7 @@ impl FakeSubs {
             let path = dir.join(format!("{lang}.vtt"));
             std::fs::write(&path, mfmedia::fake_vtt(text, duration)).context("test subtitle file")?;
             files.0.push(path.clone());
-            subs.push(SubSource { lang: lang.to_string(), forced: false, src: SubSrc::File(path) });
+            subs.push(SubSource { lang: lang.to_string(), name: lang.to_string(), forced: false, kind: crate::player_next::SubKind::Regular, src: SubSrc::File(path) });
         }
         Ok((files, subs))
     }

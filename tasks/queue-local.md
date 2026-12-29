@@ -1249,7 +1249,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（patrol）：第 341 列 DOC-SHORTS-DESIGN-ROW #1199 合併（150b8e56，PR #1201），pm 核對文件後 done。v0.28.0 出版條件交 qa。
 2026-12-29 pm（qa）：第 336 列 DEF-HEADLESS-STOP #1189 done（合併後的檢查 3 項通過）。
 
-| 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | in-progress（swe-586，w1A:p1J9，worktree `../wt/Y-SUBS-LANG-swe-586/`，基底 origin/main 7c9e15eb；opus，決定 266 第 1 點，需 lead，技術段落 architect `arch-yt-subs-lang.md`）：字幕預設開啟使用者語言，3 個服務共用選軌規則（REQ-PLAY-125、REQ-YT-210～212） | #1203 | — |
+| 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | review（PR #1204，head 1167a48c，swe-586 已關，不佔名額；補測試後再送審）：審查重點由 lead 寫，「結構」由 architect 寫；合併後 qa 做 REQ-YT-210 (4)(5)、REQ-YT-211 (4)、REQ-YT-212 (6） | #1203 | — |
 | 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | 待 #1204 合併（等 platform-merge 的 push main；與 343 同檔，不同時派；內文 `wt/lead-build/pm-212c-task-body.md`）：REQ-YT-212 (c1)、(c2) | — | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
 2026-12-29 pm（sa 2eb93bc7）：新增第 344 列 Y-SUBS-CARRY-OFF（REQ-YT-212 (c)，PR #1204 規格問題的後續任務）。等 #1204 合併後派，不佔名額。
+2026-12-29 pm（coordinator）：第 343 列 Y-SUBS-LANG #1203 的 PR #1204 更新到 1167a48c（補測試，+196 −17），swe-586 已關。改 review，cargo 名額空出。

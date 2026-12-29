@@ -528,6 +528,31 @@ mod tests {
         assert_eq!(guard(Some("x"), &dis).unwrap_err().log_line(), "[play] refused service=disney only=x");
     }
 
+    /// REQ-PLAY-125 (6): a Netflix title wants `zh-Hant` when nothing is set, and its menu shows the
+    /// codes, as before tracks had a name.
+    #[test]
+    fn netflix_subtitles_default_to_zh_hant_and_show_their_codes() {
+        let text = |lang: &str, forced| nfsource::NfText { lang: lang.into(), name: format!("name of {lang}"), url: String::new(), forced };
+        let stream = nfsource::NfStream { url: String::new(), profile: String::new(), bitrate_kbps: 0, sidx: None };
+        let title = nfsource::NfTitle {
+            movie_id: 1,
+            duration_ms: 1000,
+            video: nfsource::NfVideo { stream, width: 1280, height: 720, fps: (24, 1) },
+            video_alternates: Vec::new(),
+            video_heights: Vec::new(),
+            audio: Vec::new(),
+            default_audio: 0,
+            default_audio_at: (0, false),
+            texts: vec![text("en", false), text("zh-Hant", true), text("zh-Hant", false)],
+        };
+        let cfg = ui_config(&title, Vec::new(), 0);
+        let menu: Vec<(&str, bool)> = cfg.subs.iter().map(|s| (s.name.as_str(), s.forced)).collect();
+        assert_eq!(menu, [("en", false), ("zh-Hant", true), ("zh-Hant", false)]);
+        assert_eq!(cfg.sub_lang, "zh-Hant");
+        let regular: Vec<_> = cfg.subs.iter().filter(|s| !s.forced).map(|s| (s.lang.clone(), s.kind)).collect();
+        assert_eq!(omniplay::player_next::pick_default(&cfg.sub_lang, &regular), (Some(1), 1));
+    }
+
     #[test]
     fn netflix_targets() {
         for arg in ["https://www.netflix.com/watch/123", "https://www.netflix.com/title/123", "123"] {

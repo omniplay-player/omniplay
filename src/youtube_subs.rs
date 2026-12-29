@@ -225,21 +225,29 @@ mod tests {
         crate::player_next::pick_default(want, &tracks)
     }
 
-    /// REQ-YT-210 (1): the Taiwan code is the default for `zh-Hant` (step 2); the list costs no
-    /// request, the pick of one track costs one.
-    #[test]
-    fn zh_tw_track_is_the_default_for_zh_hant() {
-        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
-        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-TW", "中文（台灣）", false)])), http.clone())();
-        assert_eq!(default_of(&list, "zh-Hant"), (Some(1), 2));
-        assert!(http.calls.lock().unwrap().is_empty(), "no request before the pick");
-        assert!(get(&list[1]).is_ok());
-        let calls = http.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].contains("lang=zh-TW"), "{}", calls[0]);
+    /// A player of a video with the subtitles `tracks`, after the track list came.
+    fn player(http: Arc<Fake>, tracks: &[(&str, &str, bool)]) -> crate::ui::Player {
+        use crate::ui::tests::{config, pass_until, FakeMedia};
+        let later = subs_later(Some(captions_of(tracks)), http);
+        let cfg = crate::ui::Config { subs_later: Some(later), ..config(Vec::new(), "zh-Hant") };
+        let mut p = crate::ui::Player::over(Box::new(FakeMedia::default()), cfg, Default::default());
+        pass_until(&mut p, |p| p.subs.len() == tracks.len());
+        p
     }
 
-    /// REQ-YT-210 (2): a regular track of the code beats the automatic one, in either order.
+    /// REQ-YT-210 (1): the player turns `zh-TW` on for `zh-Hant` (step 2) and downloads only it.
+    #[test]
+    fn the_player_opens_zh_tw_with_one_request() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let mut p = player(http.clone(), &[("en", "English", false), ("zh-TW", "中文（台灣）", false), ("ja", "日本語", false)]);
+        crate::ui::tests::pass_until(&mut p, |p| p.screen_sub().is_some_and(|(_, t)| t.is_some()));
+        assert_eq!(p.screen_sub().map(|(i, _)| i), Some(1));
+        let calls = http.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(values(&calls[0], "lang"), ["zh-TW"]);
+    }
+
+    /// REQ-PLAY-125 (2): a regular track of the code beats the automatic one, in either order.
     #[test]
     fn regular_track_beats_auto_of_the_same_code_in_either_order() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
@@ -250,7 +258,7 @@ mod tests {
         assert!(http.calls.lock().unwrap().is_empty(), "no request for the default rule");
     }
 
-    /// REQ-YT-210 (3): only an automatic zh-Hant track: step 3, its name says 自動產生 once.
+    /// REQ-PLAY-125 (3): only an automatic zh-Hant track: step 3, its name says 自動產生 once.
     #[test]
     fn only_auto_zh_hant_track_is_step_3() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
@@ -259,16 +267,18 @@ mod tests {
         assert_eq!(list[1].name, "中文（自動產生）");
     }
 
-    /// REQ-YT-210 (4): no track of the wanted language and no Traditional code: off (step 4), and
-    /// no request.
+    /// REQ-YT-210 (2), REQ-PLAY-125 (4): only `en` and `zh-CN`: off, the tracks are in the menu, and
+    /// there is no request.
     #[test]
     fn no_wanted_track_is_off_without_a_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
-        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-CN", "中文（简体）", false)])), http.clone())();
-        assert_eq!(default_of(&list, "zh-Hant"), (None, 4));
+        let p = player(http.clone(), &[("en", "English", false), ("zh-CN", "中文（简体）", false)]);
+        assert!(p.screen_sub().is_none());
+        assert_eq!(p.subs.len(), 2);
         assert!(http.calls.lock().unwrap().is_empty());
     }
 
+    /// REQ-YT-210 (3).
     #[test]
     fn no_po_token_gives_empty_list_and_no_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });

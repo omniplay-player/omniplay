@@ -5,6 +5,7 @@
 //! know are kept on read and write. Written like `svcconfig`: directory 0700, a 0600 temporary
 //! file next to it, then `rename`. Errors never contain the file content.
 
+use crate::service::ServiceId;
 use serde_json::{Map, Value};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -171,6 +172,44 @@ impl Settings {
     }
 }
 
+/// The value of a saved subtitle choice that is "關閉" (REQ-PLAY-125 (g2)).
+pub const SUB_OFF: &str = "off";
+
+/// The field of the subtitle choice of `service` (REQ-PLAY-125 (g2)). None: the service has no
+/// subtitles, nothing is saved.
+fn sub_pref_key(service: ServiceId) -> Option<&'static str> {
+    match service {
+        ServiceId::Netflix => Some("sub_pref_netflix"),
+        ServiceId::Disney => Some("sub_pref_disney"),
+        ServiceId::YouTube => Some("sub_pref_youtube"),
+        ServiceId::AppleTv => None,
+    }
+}
+
+/// A language code or `off`: 1 to 35 letters, digits and `-`.
+fn sub_pref_valid(v: &str) -> bool {
+    (1..=35).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+impl Settings {
+    /// The subtitle choice of the user for `service`: a language code or `SUB_OFF`. Not saved:
+    /// Ok(None). Another type or format: Err (the error has no value).
+    pub fn sub_pref(&self, service: ServiceId) -> Result<Option<&str>, String> {
+        let Some((key, v)) = sub_pref_key(service).and_then(|k| Some((k, self.root.get(k)?))) else { return Ok(None) };
+        v.as_str().filter(|v| sub_pref_valid(v)).map(Some).ok_or_else(|| format!("{key}: not a language code"))
+    }
+
+    /// Set the subtitle choice of `service`. A value of another format is not set: Err.
+    pub fn set_sub_pref(&mut self, service: ServiceId, v: &str) -> Result<(), String> {
+        let key = sub_pref_key(service).ok_or_else(|| format!("no subtitle choice for {}", service.name()))?;
+        if !sub_pref_valid(v) {
+            return Err(format!("{key}: not a language code"));
+        }
+        self.set_str(key, v);
+        Ok(())
+    }
+}
+
 /// Create `tmp` (0600, must not exist), write `v`, flush to disk.
 fn write_new(tmp: &Path, v: &Value) -> io::Result<()> {
     let mut f = crate::fsperm::open(std::fs::OpenOptions::new().write(true).create_new(true), 0o600).open(tmp)?;
@@ -282,6 +321,43 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&p).unwrap(), bad, "not written again");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// REQ-PLAY-125 (g2), (g3): a value for each service, the other fields stay.
+    #[test]
+    fn settings_sub_pref_per_service() {
+        let d = tmpdir("subpref");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        std::fs::write(&p, r#"{"volume":40,"other":{"a":1},"sub_pref_youtube":"en","sub_pref_disney":"off"}"#).unwrap();
+        let mut s = Settings::load(&p).unwrap();
+        assert_eq!(s.sub_pref(ServiceId::Netflix), Ok(None));
+        s.set_sub_pref(ServiceId::Netflix, "zh-Hant").unwrap();
+        s.save(&p).unwrap();
+        let back = Settings::load(&p).unwrap();
+        assert_eq!(back.sub_pref(ServiceId::Netflix), Ok(Some("zh-Hant")));
+        assert_eq!(back.sub_pref(ServiceId::YouTube), Ok(Some("en")));
+        assert_eq!(back.sub_pref(ServiceId::Disney), Ok(Some(SUB_OFF)));
+        assert_eq!((back.int("volume"), &back.root["other"]["a"]), (Ok(Some(40)), &Value::from(1)));
+        assert_eq!(back.root.len(), 5);
+        assert_eq!(back.sub_pref(ServiceId::AppleTv), Ok(None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn settings_sub_pref_format() {
+        let long = "a".repeat(36);
+        for bad in ["xx xx", "", long.as_str(), "zh_TW", "中文"] {
+            let mut s = Settings::default();
+            assert!(s.set_sub_pref(ServiceId::Netflix, bad).is_err(), "{bad}");
+            assert_eq!(s, Settings::default());
+            s.set_str("sub_pref_netflix", bad);
+            let e = s.sub_pref(ServiceId::Netflix).unwrap_err();
+            assert!(bad.is_empty() || !e.contains(bad), "{e}");
+        }
+        let mut s = Settings::default();
+        assert!(s.set_sub_pref(ServiceId::Netflix, &long[..35]).is_ok());
+        assert!(s.set_sub_pref(ServiceId::AppleTv, "en").is_err());
     }
 
     #[test]

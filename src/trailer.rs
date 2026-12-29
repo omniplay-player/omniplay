@@ -490,6 +490,7 @@ pub fn config(audio: Vec<String>, opacity: u8, test_content: bool) -> ui::Config
         subs: Vec::new(),
         subs_later: None,
         sub_lang: String::new(),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content,

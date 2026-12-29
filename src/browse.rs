@@ -16814,6 +16814,7 @@ pub(crate) mod tests {
             subs: Vec::new(),
             subs_later: None,
             sub_lang: String::new(),
+            sub_memory: None,
             audio: Vec::new(),
             sub_bg_opacity: 0,
             test_content: false,
@@ -17265,6 +17266,36 @@ pub(crate) mod tests {
             let got = playing(&mut p.app).player.carry(&[]).subs;
             p.app.end_play("Q");
             got
+        }
+
+        /// REQ-PLAY-125 (g1), REQ-YT-212 (d): `en` picked in the menu of a play is on in the next play
+        /// from the browse pages, which carries nothing.
+        #[test]
+        fn a_picked_subtitle_is_on_in_the_next_play() {
+            let dir = std::env::temp_dir().join(format!("browse-sub-memory-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let memory = ui::SubMemory { service: ServiceId::YouTube, file: dir.join("settings.json") };
+            let mut p = play(false);
+            p.app.end_play("Esc");
+            p.media = (0..2).map(|_| Default::default()).collect();
+            let alive = Mutex::new(p.media.iter().map(|m| Arc::downgrade(&m.alive)).collect::<VecDeque<_>>());
+            let opener: Opener = Arc::new(move |_| {
+                let PlanStage { source, link, .. } = no_segments_stage(None, alive.lock().unwrap().pop_front());
+                let subs = ["en", "zh-TW"].map(|l| ui::tests::text_track(l, SubKind::Regular)).into();
+                let plan = AdPlan { run: None, first: None, at_break: None, rest: VecDeque::new(), end: PlayEnd::new(|| {}) };
+                Ok(Opened { source: source().unwrap(), cfg: ui::tests::config(subs, "zh-Hant").with_memory(memory.clone()), link, audio_source: None, quality: None, ads: Some(plan) })
+            });
+            for want in ["zh-TW", "en"] {
+                let key = TitleKey::new(ServiceId::YouTube, "vid-091");
+                let work = start_work(opener.clone(), key.clone(), playreport::Title::default(), ui::BarTitle::default(), None, None, None, None, false, Instant::now(), "vid-091".into());
+                let st = work(&AtomicBool::new(false)).unwrap_or_else(|e| panic!("{}", e.msg));
+                p.open(st, PlayReq { id: key.clone(), title: key, trailer: false });
+                let player = &mut playing(&mut p.app).player;
+                assert_eq!(player.carry(&[]).subs, SubPick::On { lang: want.into(), kind: SubKind::Regular });
+                player.menu_pick(crate::player_menu::MenuKind::Subs, 1, "menu-key");
+                p.app.end_play("Q");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// REQ-YT-212 (a), review 8.1: `en` of the 1st video, of the same kind, is on in the 2nd after

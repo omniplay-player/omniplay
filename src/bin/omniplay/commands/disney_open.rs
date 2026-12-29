@@ -149,6 +149,7 @@ pub fn config(id: &str, subs: Vec<(String, bool, String)>, audio: Vec<String>, o
         subs: Vec::new(),
         subs_later: Some(Box::new(list)),
         sub_lang: ui::sub_lang(),
+        sub_memory: None,
         audio,
         sub_bg_opacity: opacity,
         test_content: false,

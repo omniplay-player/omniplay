@@ -1276,3 +1276,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 344 列 #1210 PR #1211（d76d0dc8，base main，改 player_next、ui、browse，+148 −15），swe-589 已關，review。#1211 合併後拿掉 #1205 的 merge:hold。
 2026-12-29 pm（platform-merge）：PR #1204（#1203 Y-SUBS-LANG）合併 6e49d32a，不跑 regress。PR #1208（#1206）head 更新 763fbf01（main 合併，cargo check 通過），等 platform 重審。#1209（#1207）依賴 #1208，#1208 合併後 lead 移 hold。
 2026-12-29 pm（coordinator）：第 346 列 #1205 PR #1212（af63ad21，base main，merge:hold），swe-590 已關，review。PR 有 15 個檔，多的 src/player_next.rs 來自 #1211 的 stacked commit，#1211 合併後會剩 14 個檔。
+2026-12-29 pm（coordinator 更正）：PR #1212 對 main 是 15 個檔（src/player_next.rs 來自 #1211 的 d76d0dc8）。PR #1209（#1207）對 main 也含 #1208 的改動，#1208 合併後才剩自己的檔。以合併後的 diff 為準。

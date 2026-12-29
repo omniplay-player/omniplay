@@ -630,7 +630,8 @@ fn concat_json(body: &str) -> Result<Vec<Value>> {
 /// `errordata` of an MSL reply. Both kinds keep only the `errormsg` of the reply.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MslError {
-    /// The user must log in again (`errorcode` 7, `internalcode` 205000; DEF-NF-205000).
+    /// The user must log in again: `internalcode` 205000, or `errorcode` 7 without an
+    /// `internalcode` (DEF-NF-205000). `errorcode` 7 with another one is `Other` (DEF-NF-205064).
     Reauth { internal: Option<u64>, msg: String },
     Other(String),
 }
@@ -662,8 +663,14 @@ fn msl_error(errordata: &str) -> (MslError, String) {
     let msg = v["errormsg"].as_str().unwrap_or("no errormsg").to_string();
     let n = |c: Option<u64>| c.map_or("none".to_string(), |c| c.to_string());
     let line = format!("[msl] error errorcode={} internalcode={}", n(code), n(internal));
-    let e = if code == Some(ERRORCODE_REAUTH) || internal == Some(INTERNALCODE_REAUTH) { MslError::Reauth { internal, msg } } else { MslError::Other(msg) };
+    let e = if internal == Some(INTERNALCODE_REAUTH) || (code == Some(ERRORCODE_REAUTH) && internal.is_none()) { MslError::Reauth { internal, msg } } else { MslError::Other(msg) };
     (e, line)
+}
+
+/// The error of a reply with these `errordata`, for the tests of other modules.
+#[cfg(test)]
+pub(crate) fn test_error(errordata: Value) -> anyhow::Error {
+    msl_error(&B64.encode(errordata.to_string())).0.into()
 }
 
 /// The error of the first object of a reply when it has `errordata`; the codes go to the log.
@@ -1525,8 +1532,8 @@ mod tests {
         format!("{e:#}")
     }
 
-    /// DEF-NF-205000: `errordata` with `errorcode` 7 or `internalcode` 205000 is `Reauth`, also
-    /// under a context; the message and the log line have nothing else of the reply.
+    /// DEF-NF-205000: `errordata` with only `errorcode` 7, or `internalcode` 205000, is `Reauth`,
+    /// also under a context; the message and the log line have nothing else of the reply.
     #[test]
     fn errordata_is_classified() {
         let html = fake_browse(json!({"esnAccessor": {"data": {"esn": "E"}}}));
@@ -1552,6 +1559,18 @@ mod tests {
         assert_eq!(line(json!({"errorcode": 7, "internalcode": 205000, "errormsg": "m"})), "[msl] error errorcode=7 internalcode=205000");
         assert_eq!(line(json!({})), "[msl] error errorcode=none internalcode=none");
         assert_eq!(msl_error("%%").0, MslError::Other("no errormsg".into()));
+    }
+
+    /// DEF-NF-205064: `errorcode` 7 with an `internalcode` other than 205000 is not a re-login.
+    #[test]
+    fn errorcode_7_with_another_internalcode_is_not_reauth() {
+        let data = json!({"errorcode": 7, "internalcode": 205064, "errormsg": "x"});
+        let e = test_error(data.clone());
+        assert_eq!(e.downcast_ref::<MslError>(), Some(&MslError::Other("x".into())));
+        assert!(!is_reauth(&e));
+        assert_eq!(msl_error(&B64.encode(data.to_string())).1, "[msl] error errorcode=7 internalcode=205064");
+        // 205000 is a re-login with any `errorcode`.
+        assert!(is_reauth(&test_error(json!({"errorcode": 5, "internalcode": 205000}))));
     }
 
     /// DEF-NF-205000: names only, sorted; one line per kind of request and set of names.

@@ -1187,6 +1187,20 @@ mod tests {
         assert!(!is_login_expired_message(&license_error(other()).to_string()) && !is_login_expired_message(E123_MESSAGE));
     }
 
+    /// DEF-NF-205064: `errorcode` 7 with `internalcode` 205064 is not an expired login for the
+    /// manifest, the license and the handshake; 205000 still is.
+    #[test]
+    fn internalcode_205064_is_not_an_expired_login() {
+        let error = |internal: u64, what: &'static str| msl::test_error(serde_json::json!({"errorcode": 7, "internalcode": internal, "errormsg": "m"})).context(what);
+        let e = manifest_error(error(205064, "manifest request"));
+        assert!(!e.expired && e.message.starts_with("無法取得影片資訊。"), "{}", e.message);
+        assert!(!is_login_expired_message(&license_error(error(205064, "license request")).to_string()));
+        assert!(!is_login_refused(&error(205064, "MSL handshake")));
+        assert!(manifest_error(error(205000, "manifest request")).expired);
+        assert!(is_login_expired_message(&license_error(error(205000, "license request")).to_string()));
+        assert!(is_login_refused(&error(205000, "MSL handshake")));
+    }
+
     /// DEF-NF-MIDPLAY-RELOGIN (lead): only a refused login, by the errors `Site::fetch_from` gives
     /// for a local server, and the handshake text.
     #[test]

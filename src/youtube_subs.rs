@@ -8,6 +8,7 @@
 //! Without a PO token, or without tracks, the list is empty and no request is sent. A failed
 //! download only fails that track. Nothing goes to the log but the language code and the
 //! result: no URL, token or cookie. No translation (`tlang`).
+use crate::player_next::SubKind;
 use crate::ui::{SubSource, SubSrc, SubText};
 use crate::youtube_play::{Client, Http, WEB_CLIENT_NAME};
 use serde_json::Value;
@@ -61,9 +62,11 @@ pub fn parse_tracks(resp: &str) -> Vec<Track> {
         .collect()
 }
 
-/// The menu name of a track.
+/// The menu name of a track (REQ-YT-211 (a), (b)): the name of the response, and 「（自動產生）」 after
+/// an automatic track, unless the name says so already (`auto-generated` or 自動產生, any case).
 pub fn label(t: &Track) -> String {
-    if t.asr { format!("{}（自動產生）", t.name) } else { t.name.clone() }
+    let said = t.name.to_lowercase().contains("auto-generated") || t.name.contains("自動產生");
+    if t.asr && !said { format!("{}（自動產生）", t.name) } else { t.name.clone() }
 }
 
 /// `baseUrl` with `fmt=vtt`, `pot=<token>`, `potc=1` and `c=WEB`, as the web player sends them.
@@ -103,16 +106,17 @@ pub fn subs_later(c: Option<Captions>, http: Arc<dyn Http + Send + Sync>) -> Box
             .map(|t| {
                 let (http, token, client) = (http.clone(), token.clone(), client.clone());
                 let name = label(&t);
-                let lang = t.lang.clone();
+                let (lang, kind) = (t.lang.clone(), if t.asr { SubKind::Auto } else { SubKind::Regular });
+                let code = lang.clone();
                 let get = move || {
                     let r = fetch(&*http, &client, &t, &token);
                     match &r {
-                        Ok(_) => eprintln!("[youtube_subs] {lang}: ok"),
-                        Err(e) => eprintln!("[youtube_subs] {lang}: failed: {e}"),
+                        Ok(_) => eprintln!("[youtube_subs] {code}: ok"),
+                        Err(e) => eprintln!("[youtube_subs] {code}: failed: {e}"),
                     }
                     r
                 };
-                SubSource { lang: name, forced: false, src: SubSrc::Text(SubText::new(get)) }
+                SubSource { lang, name, forced: false, kind, src: SubSrc::Text(SubText::new(get)) }
             })
             .collect()
     })
@@ -165,8 +169,11 @@ mod tests {
     fn list_and_pick_send_one_vtt_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
         let list = subs_later(Some(captions("TOK")), http.clone())();
-        let names: Vec<&str> = list.iter().map(|s| s.lang.as_str()).collect();
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["English", "日本語（自動產生）"]);
+        let codes: Vec<&str> = list.iter().map(|s| s.lang.as_str()).collect();
+        assert_eq!(codes, ["en", "ja"]);
+        assert_eq!(list.iter().map(|s| s.kind).collect::<Vec<_>>(), [SubKind::Regular, SubKind::Auto]);
         assert!(http.calls.lock().unwrap().is_empty(), "no request before the pick");
         let text = get(&list[1]).unwrap();
         assert!(crate::subs::parse(&text).is_ok());
@@ -176,6 +183,102 @@ mod tests {
         assert_eq!(calls[0].matches("fmt=").count(), 1);
     }
 
+    /// REQ-YT-211 (2): the suffix once; a name that says `auto-generated` (any case) or 自動產生 gets none.
+    #[test]
+    fn auto_track_label_says_it_once() {
+        let t = |name: &str, asr: bool| Track { base_url: String::new(), lang: "ko".into(), name: name.into(), asr };
+        assert_eq!(label(&t("Korean", true)), "Korean（自動產生）");
+        assert_eq!(label(&t("Korean (auto-generated)", true)), "Korean (auto-generated)");
+        assert_eq!(label(&t("Korean (AUTO-GENERATED)", true)), "Korean (AUTO-GENERATED)");
+        assert_eq!(label(&t("韓文（自動產生）", true)), "韓文（自動產生）");
+        assert_eq!(label(&t("Korean", false)), "Korean");
+    }
+
+    /// REQ-YT-211 (c): the code of the track (`languageCode`) is the lang, the name the menu's.
+    #[test]
+    fn code_and_name_of_a_track_are_apart() {
+        let list = subs_later(Some(captions("TOK")), Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false }))();
+        assert_eq!((list[0].lang.as_str(), list[0].name.as_str()), ("en", "English"));
+        assert_eq!((list[1].lang.as_str(), list[1].name.as_str()), ("ja", "日本語（自動產生）"));
+    }
+
+    /// Captions of `tracks` (`(code, name, asr)`) with the PO token `TOK`.
+    fn captions_of(tracks: &[(&str, &str, bool)]) -> Captions {
+        let list: Vec<serde_json::Value> = tracks
+            .iter()
+            .map(|(code, name, asr)| {
+                let mut t = json!({"baseUrl": format!("https://www.youtube.com/api/timedtext?v=x&lang={code}"), "languageCode": code, "name": {"simpleText": name}});
+                if *asr {
+                    t["kind"] = json!("asr");
+                }
+                t
+            })
+            .collect();
+        let body = json!({"captions": {"playerCaptionsTracklistRenderer": {"captionTracks": list}}}).to_string();
+        let ctx = json!({"client": {"clientName": "WEB"}});
+        Captions { tracks: parse_tracks(&body), po_token: "TOK".into(), client: Client::new("UA", &[], &ctx).unwrap() }
+    }
+
+    /// The default track of `list` for `want`, by the rule the player uses (`pick_default`).
+    fn default_of(list: &[SubSource], want: &str) -> (Option<usize>, u8) {
+        let tracks: Vec<(String, SubKind)> = list.iter().map(|s| (s.lang.clone(), s.kind)).collect();
+        crate::player_next::pick_default(want, &tracks)
+    }
+
+    /// A player of a video with the subtitles `tracks`, after the track list came.
+    fn player(http: Arc<Fake>, tracks: &[(&str, &str, bool)]) -> crate::ui::Player {
+        use crate::ui::tests::{config, pass_until, FakeMedia};
+        let later = subs_later(Some(captions_of(tracks)), http);
+        let cfg = crate::ui::Config { subs_later: Some(later), ..config(Vec::new(), "zh-Hant") };
+        let mut p = crate::ui::Player::over(Box::new(FakeMedia::default()), cfg, Default::default());
+        pass_until(&mut p, |p| p.subs.len() == tracks.len());
+        p
+    }
+
+    /// REQ-YT-210 (1): the player turns `zh-TW` on for `zh-Hant` (step 2) and downloads only it.
+    #[test]
+    fn the_player_opens_zh_tw_with_one_request() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let mut p = player(http.clone(), &[("en", "English", false), ("zh-TW", "中文（台灣）", false), ("ja", "日本語", false)]);
+        crate::ui::tests::pass_until(&mut p, |p| p.screen_sub().is_some_and(|(_, t)| t.is_some()));
+        assert_eq!(p.screen_sub().map(|(i, _)| i), Some(1));
+        let calls = http.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(values(&calls[0], "lang"), ["zh-TW"]);
+    }
+
+    /// REQ-PLAY-125 (2): a regular track of the code beats the automatic one, in either order.
+    #[test]
+    fn regular_track_beats_auto_of_the_same_code_in_either_order() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let auto_first = subs_later(Some(captions_of(&[("ko", "Korean", true), ("ko", "Korean", false)])), http.clone())();
+        assert_eq!(default_of(&auto_first, "ko"), (Some(1), 1));
+        let regular_first = subs_later(Some(captions_of(&[("ko", "Korean", false), ("ko", "Korean", true)])), http.clone())();
+        assert_eq!(default_of(&regular_first, "ko"), (Some(0), 1));
+        assert!(http.calls.lock().unwrap().is_empty(), "no request for the default rule");
+    }
+
+    /// REQ-PLAY-125 (3): only an automatic zh-Hant track: step 3, its name says 自動產生 once.
+    #[test]
+    fn only_auto_zh_hant_track_is_step_3() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let list = subs_later(Some(captions_of(&[("en", "English", false), ("zh-Hant", "中文", true)])), http)();
+        assert_eq!(default_of(&list, "zh-Hant"), (Some(1), 3));
+        assert_eq!(list[1].name, "中文（自動產生）");
+    }
+
+    /// REQ-YT-210 (2), REQ-PLAY-125 (4): only `en` and `zh-CN`: off, the tracks are in the menu, and
+    /// there is no request.
+    #[test]
+    fn no_wanted_track_is_off_without_a_request() {
+        let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });
+        let p = player(http.clone(), &[("en", "English", false), ("zh-CN", "中文（简体）", false)]);
+        assert!(p.screen_sub().is_none());
+        assert_eq!(p.subs.len(), 2);
+        assert!(http.calls.lock().unwrap().is_empty());
+    }
+
+    /// REQ-YT-210 (3).
     #[test]
     fn no_po_token_gives_empty_list_and_no_request() {
         let http = Arc::new(Fake { calls: Mutex::new(Vec::new()), status_500: false });

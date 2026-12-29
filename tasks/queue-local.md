@@ -1254,7 +1254,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
 | 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | merged（PR #1212 合併 21442d92，swe-590 已關）：字幕選單選過的語言或「關閉」記住。驗收 4、14 已交 qa| #1205 | — |
 | 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | merged（PR #1208 合併 daa3bdc6，swe-587 已關）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
-| 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head 1fe198bd，base main，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 已合併，merge:hold 已拿掉（coordinator） | #1207 | — |
+| 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head c65ae153，base main，main 合併後無衝突，等 platform 重審，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 已合併，merge:hold 已拿掉| #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
 2026-12-29 pm（sa 2eb93bc7）：新增第 344 列 Y-SUBS-CARRY-OFF（REQ-YT-212 (c)，PR #1204 規格問題的後續任務）。等 #1204 合併後派，不佔名額。
 2026-12-29 pm（coordinator）：第 343 列 Y-SUBS-LANG #1203 的 PR #1204 更新到 1167a48c（補測試，+196 −17），swe-586 已關。改 review，cargo 名額空出。

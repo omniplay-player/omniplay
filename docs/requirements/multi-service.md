@@ -517,6 +517,33 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-YT-202 | Shorts 區塊的畫法（觀察紀錄第 2、3 節）。(a) 1 列畫 5 張卡片，是 `contents[]` 的前 5 張。第 6～9 張第 1 版不顯示，也不能橫向捲動，和網頁版相同（`isTruncated=true`，沒有「顯示更多」）。卡片不到 5 張時，照實際的張數畫，靠左。(b) 卡片由上到下：縮圖 2:3，標題，觀看次數。沒有頻道名稱、長度、上傳時間、頭像、進度條。(c) 卡片的寬度是區塊寬度減 4 個間距後的 1/5，間距 16 個邏輯像素，和網頁版相同。(d) 徽章畫在縮圖上，有文字才畫。(e) 標題列：左邊是區塊的標題文字（觀察到 `Shorts`），這是服務的介面文字，用純文字。不用服務的 Shorts 圖示。放不放中性的圖示由 design 定。右邊沒有選單按鈕。(f) 區塊的上下有分隔線，和網頁版相同（`isTopDividerHidden=false`、`isBottomDividerHidden=false`）。(g) 字的大小、標題的行數、徽章的樣式由 design 寫在設計文件，參考觀察紀錄第 2、3 節的尺寸。(h) 鍵盤：上下鍵在列之間移動，Shorts 區塊算 1 列。左右鍵在區塊的卡片之間移動 [sa 預設，待 pm 確認範圍]。 | `cargo test` 用 REQ-YT-200 的假首頁，1920×1080：(1) 每個區塊畫 5 張，是 `indexInCollection` 0～4。(2) 縮圖的寬高比是 2:3，誤差 2 px 以內。卡片間距 16，誤差 2 px 以內。(3) 有徽章的卡片畫了徽章，沒有的沒畫。(4) 標題列的文字是 `Shorts`，沒有選單按鈕。(5) 區塊只有 3 張時，畫 3 張，靠左。qa 用 `browse --fake` 與 `tools/headless.sh` 看 1920×1080 與 1280×720，對照觀察紀錄第 2 節：5 張，2:3，1 整列。review 檢查：沒有用 `YOUTUBE_SHORTS_BRAND_24` 或服務的圖示與品牌配色。 | Y-SHORTS-SHELF |
 | REQ-YT-203 | 按 Shorts 卡片。(a) 用影片 id 照 REQ-YT-150 在展開卡播放，展開卡從這張卡的縮圖放大。不開服務的 Shorts 播放頁，不送 `reelWatchEndpoint` 的其他參數（`sequenceParams`、`params`）。(b) 播完照一般影片，不自動接下一部 Shorts（REQ-YT-092 的自動接續只在播放清單）。(c) 直式影片在 16:9 的播放畫面怎麼放（上下黑邊，或展開卡改成直式）由 design 決定，寫在設計文件 [待 design 決定]。決定前照現有的展開卡，畫面照比例縮放，左右留黑邊。(d) 廣告照決定 71 與 REQ-YT-022 原樣播放。(e) 播放位置與卡片的進度照 REQ-YT-160（決定 252）。Shorts 卡片不畫進度條（REQ-YT-202 (b)）。 | `cargo test`：(1) 按 Shorts 卡片：展開卡開始播放，播放請求的影片 id 是這張的 `reelWatchEndpoint.videoId`，起點是這張卡的縮圖矩形。(2) 播完：沒有開始下一部。qa 用 `browse --fake` 與 `tools/headless.sh`，設 `NFVIEW_UI_LAYOUT=1`，按 1 張 Shorts 卡片：log 有 `[ui] player overlay size=card`（REQ-YT-151 (g)）。 | Y-SHORTS-SHELF |
 
+### 12.20 YouTube 字幕的預設語言（Y-SUBS-LANG）
+
+來源是使用者的功能需求：YouTube 的字幕要預設開啟，語言是使用者的語言，選單可以選語言。pm 定第 1 版的範圍（`wt/lead-build/pm-yt-subs-lang.md`）。做法與 Scope 照 architect `wt/lead-build/arch-yt-subs-lang.md`。
+
+現況（main 讀程式與 qa `docs/qa/DEF-YT-SUBS-VTT.md`）：
+
+- 已有：選單列出影片的字幕軌，含自動產生的字幕，可以切換與關閉（REQ-YT-023）。選單和 Netflix、Disney+ 共用同 1 個字幕欄。`C` 開關字幕。
+- 已有：未登入也有 PO token。YouTube 播放一定要 PO token，沒有時不能播。qa 未登入時選字幕，2 部影片都顯示字幕。所以未登入與已登入的字幕規則相同。
+- 已有：展開卡、觀看頁、全螢幕、另開的播放視窗都用同 1 個播放器畫面（`ui::Player`），字幕畫在影片的區域裡。這是讀程式的結果。4 個地方的字幕畫面 **[待觀察]**，由 qa 實測（REQ-YT-210 驗收 (4)）。實測時沒畫出字幕的地方算本任務的缺口。
+- 缺口：預設一定是「關閉」，因為 YouTube 沒有接上預設語言。
+- 缺口：字幕軌的語言欄放的是顯示名稱，不是語言代碼。所以選不到預設軌，正體中文的字幕也不轉台灣用語。
+- 缺口：選軌要求代碼完全相同，`zh-Hant` 選不到 `zh-TW`。人工與自動產生的代碼相同時，可能選到自動產生的。
+- 缺口：自動產生的軌名稱重複標示。例如 `Korean (auto-generated)（自動產生）`（qa 紀錄的結果表）。
+- 缺口：`omniplay yt-play` 沒有接字幕清單。
+
+第 1 版不做：
+
+- 自動翻譯。另登錄 Y-SUBS-TRANSLATE，只加 1 個「翻譯成使用者語言」的項目。所以只有英文字幕的影片，第 1 版預設關閉，選單仍可以選英文。這點寫進 changelog 的已知問題（pm 確認）。
+- 記住上次的選擇。不寫進 `settings.json`。每次從選片畫面開始播放，都照預設規則（pm 確認）。
+- 用 YouTube 帳號的語言設定，或作業系統的 locale。這台主機是 `en_US`，和使用者要的相反（pm 確認）。
+
+| REQ-ID | 需求 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-210 | YouTube 播放開始時，照 REQ-PLAY-125 自動開啟預設語言的字幕。(a) 預設語言照 REQ-PLAY-125 (a)，不設定時是 `zh-Hant`。(b) 範圍：展開卡、觀看頁、全螢幕、另開的播放視窗。在這 4 個地方之間切換時，字幕不變。(c) 片頭與片中廣告不顯示字幕。廣告後回到正片，字幕和廣告前相同（REQ-PLAY-125 (d)）。(d) `omniplay yt-play` 也接字幕清單，規則相同。(e) 沒有 PO token 時，選單只有「關閉」，不送字幕請求（REQ-YT-023 不變）。(f) 預設選到的軌開始播放後才下載，只下載這 1 條（REQ-PLAY-125 (e)）。 | `cargo test` 用假的 `player` 回應：(1) 字幕軌有 `en` 與 `zh-TW`：播放開始時選 `zh-TW`，字幕請求 1 個。(2) 只有 `en`：字幕關閉，沒有字幕請求，選單有 `en` 可以選。(3) 沒有 PO token：選單只有「關閉」，沒有字幕請求。qa 用有 `zh-TW` 人工字幕的公開影片（例如 `TvNYRR_Q-ow`），未登入與已登入各 1 次：(4) 在展開卡、觀看頁、全螢幕、另開的播放視窗各播 30 s。每個地方都不按任何鍵就有字幕，log 有 `pick=zh-TW`，`NFVIEW_UI_LAYOUT=1` 的版面有字幕框。(5) 用 `tools/headless.sh` 執行 `omniplay yt-play` 同一部影片：log 有 `pick=zh-TW`，結束碼 0。 | Y-SUBS-LANG |
+| REQ-YT-211 | YouTube 字幕選單的項目。(a) 每條字幕軌 1 個項目，順序照 `captionTracks[]`。名稱用回應的 `name`。(b) 自動產生的軌（`kind` 是 `asr`）名稱後面加「（自動產生）」。名稱裡已經有 `auto-generated` 或「自動產生」時不再加（大小寫不分）[sa 預設，待 pm 確認範圍]。(c) 比對與台灣用語用 `languageCode`。`zh-TW`、`zh-Hant` 等正體中文的軌照 REQ-PLAY-057 轉台灣用語，「台灣用語」項目可以切換。(d) 名稱的語言照 `player` 回應，第 1 版不改請求的參數。qa 紀錄的名稱是英文（`Chinese (Taiwan)`）。 | `cargo test` 用假的 `player` 回應：(1) 選單項目的名稱與順序和 `captionTracks[]` 相同。(2) `kind=asr`、名稱 `Korean` 的軌：項目是 `Korean（自動產生）`。名稱 `Korean (auto-generated)` 的軌：項目是 `Korean (auto-generated)`，沒有重複標示。(3) `zh-TW` 的軌：「台灣用語」項目可以切換，假字幕的「軟件」顯示成「軟體」。qa：(4) REQ-YT-210 驗收 (4) 的影片，「台灣用語」項目不是灰色。 | Y-SUBS-LANG |
+| REQ-YT-212 | 播放清單接著播下一部時（REQ-YT-092），沿用目前的字幕選擇，含「關閉」（pm 確認）。(a) 比對語言代碼與種類（REQ-PLAY-125 (d)）。下一部有同代碼、同種類的軌時選它。(b) 下一部沒有時，照 REQ-PLAY-125 (c) 用目前的代碼找。都沒有時關閉。(c) 目前是「關閉」時，下一部也關閉。(d) 沿用只在同一次播放裡。關閉播放器後再從選片畫面開始播放，照 REQ-YT-210 的預設規則。(e) 每次換到下一部，log 印 1 行 `next tracks`，格式照 REQ-PLAY-063 的 `subs=` 與 `subs_match=`。 | `cargo test` 用假的播放清單，2 部影片：(1) 第 1 部選 `en`，第 2 部有 `en`：第 2 部是 `en`，`subs_match=yes`。(2) 第 1 部選「關閉」：第 2 部關閉。(3) 第 1 部選自動產生的 `ko`，第 2 部有一般與自動產生的 `ko`：選自動產生的。(4) 第 1 部選 `zh-TW`，第 2 部只有 `zh-Hant`：選 `zh-Hant`。(5) 結束播放後再開第 3 部：照預設規則。qa（已登入）：(6) 有 2 部以上有字幕影片的公開播放清單。第 1 部用選單改成英文，等它接到第 2 部：第 2 部的 log 有 `subs=en`。 | Y-SUBS-LANG |
+
 ## 13. 整合介面（合併／拆開模式）
 
 來源是 lead 決定 188（使用者勾選示意稿 UX-MOCKUP-MERGED，勾選紀錄 `UX-MOCKUP-MERGED-20261224-134837.json`）。示意稿與資料來源見 `docs/design/UX-MOCKUP-MERGED.md`（PR #609）。排序資料的查證見 `docs/triage/UX-MERGED-DATA.md`。

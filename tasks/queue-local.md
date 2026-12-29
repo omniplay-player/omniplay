@@ -1259,3 +1259,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（lead）：第 343 列 #1203 PR #1204 第 2 次 FAIL 的理由是作者的錯（5 項，不交 sa）。platform 照 autoflow 4.1 比對重審，作者 swe-586（opus）補覆蓋表後再送審。第 3 次 FAIL 時 lead 與 architect 決定是否拆 PR。
 2026-12-29 pm（coordinator）：第 343 列 #1203 的 PR #1204 head 更新為 b78b4917（main 合併，無衝突，MERGEABLE）。等 platform 重審，尚未合併。
 2026-12-29 pm（triage)：新增第 345 列 DEF-NF-PROFILE-500，根因未定，等使用者重現。不派工。
+2026-12-29 pm（triage bc5236b8 補充）：第 345 列 DEF-NF-PROFILE-500 更新：所有真的切換請求都回 500，#1 是目前設定檔（沒送請求）。假設 C 的可能性降低。#3～#5 的 log 還沒有，仍等使用者重現。不派工。

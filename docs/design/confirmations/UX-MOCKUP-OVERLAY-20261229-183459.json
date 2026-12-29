@@ -1,0 +1,74 @@
+{
+  "project": "ux-mockup-overlay",
+  "mockup": "UX-MOCKUP-OVERLAY",
+  "from": "designer",
+  "page": "/p/ux-mockup-overlay/UX-MOCKUP-OVERLAY.html",
+  "title": "UX-MOCKUP-OVERLAY 清單與播放畫面示意稿（網頁版式，1 套）",
+  "items": [
+    {
+      "key": "verdict",
+      "label": "1. 這一套要不要用（必填）",
+      "type": "single",
+      "selected": [
+        {
+          "value": "yes",
+          "label": "用這一套"
+        }
+      ],
+      "note": ""
+    },
+    {
+      "key": "list",
+      "label": "2. 清單頁（3 欄、縮圖、卡片的資訊）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "preview",
+      "label": "3. 滑過預覽（在縮圖內播放）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "watch",
+      "label": "4. 詳細頁（播放器、說明、推薦）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "controls",
+      "label": "5. 播放器控制列（1 列、1 條進度條、剩餘時間）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "shorts_ads",
+      "label": "6. 直式影片與廣告（左上角標示）",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    },
+    {
+      "key": "other",
+      "label": "7. 其他意見",
+      "type": "note",
+      "selected": [],
+      "note": ""
+    }
+  ],
+  "submittedAt": "2026-12-29T10:34:59.236Z",
+  "notified": [
+    {
+      "name": "designer",
+      "ok": true
+    },
+    {
+      "name": "lead",
+      "ok": true
+    }
+  ]
+}

@@ -1280,6 +1280,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 349 | DEF-NF-205064 | swe（高風險，需 lead） | `src/msl.rs`、`src/netflix.rs`（只加測試） | ready（cargo；lead 技術段落 `wt/lead-build/r-nf-205064.md` 最新版，內文 `wt/lead-build/pm-nf-205064-issue.md`，#1213 內文已換）：errorcode 7 且 internalcode 不是 205000 時不算重新登入（4.1 分類）。握手 205064 顯示 NO_CONNECTION，訊息不改 | #1213 | — |
 | 350 | Y-SHORTS-PAGING | design | `docs/design/Y-SHORTS-PAGING.md`（新）、`src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/browse.rs`（只改 Shorts 的左右鍵） | ready（REQ-YT-202 (a)(h) sa d6e27033，pm 確認範圍） | #1214 | — |
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
+| 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。
@@ -1290,3 +1291,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：新增第 350 列 Y-SHORTS-PAGING #1214（design，cargo），ready。sa REQ d6e27033（分頁箭頭，不橫向捲動；左右鍵停住不循環），pm 確認範圍。空的 cargo 名額給這一項。
 2026-12-29 pm（唯讀分頁轉達，使用者需求）：新增第 351 列 Y-HOME-GRID-MOCK #1215（designer，只有文件），ready。列表 3 欄格狀取代 REQ-YT-180，獨立於 #1186（pm 判斷）。預覽與展開卡位置要和 #1186 一致或寫出理由。
 2026-12-29 pm：第 351 列 #1215 併入第 334 列 #1186（使用者回饋：5 版作廢，改 1 套 YouTube 式示意稿）。#1215 關閉。
+2026-12-29 pm（architect `arch-yt-live.md`）：新增第 352 列 Y-LIVE-OBS #1217（qa，只有文件），ready。Y-LIVE-ENGINE、SABR、UI 等觀察結果後再開。

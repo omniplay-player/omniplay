@@ -151,3 +151,4 @@ coordinator 維護。lead 建立初版（2026-12-24 11:55）。最後更新：20
 | home | w3:p2W | swe-339 | TD-CI-WIN-CLIPPY | #673 | — | 開發中 | — |
 | home | （已關） | swe-328 | UX-CARD-ART 合併 main | #552 | #556 | 已修，CI 通過（head 6ab4253a），等 platform 審查或合併 | — |
 | home | （已關） | — | 等 platform 的 PR | — | #630、#631、#643、#681、#683、#685、#694、#697 | 待審（#694 原擋 0.20.0）；#675、#679 CONFLICTING，等基底 #648 解完再派 home 合併 | — |
+| 本機 | w1A:p1J9 | swe-586（`opus`） | Y-SUBS-LANG | #1203 | — | 開發中（pm 暫代派工；基底 origin/main 7c9e15eb） | — |

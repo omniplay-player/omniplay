@@ -56,3 +56,15 @@
 - 登入狀態：`tools/headless.sh <build>/omniplay browse` 不帶登入資料，首頁回應 `loggedOut` 不是 true，`youtube reply page=home cards=21`，有 Shorts 區塊。omniplay 用自己的登入狀態，不需要開 `tools/cred_browser.py`。
 - 還沒完成：`browse` 裡打開這個清單的操作路徑（搜尋或清單入口，再進入第 1 部）還沒對應到版面。沒有截圖真的服務畫面，只用 `NFVIEW_UI_LAYOUT=1` 的版面 log 來找點選位置。
 - 下一步：用版面 log 找到清單入口，再跑第 1 部播放，把字幕改成 `en`，等它接到第 2 部。
+
+## 6. 第 4 次（2026-12-29，已登入）
+
+- 版本：主 tree `6e49d32a`，`pc-6e49d32a`。畫面：`browse`，1920x1080，`NFVIEW_UI_LAYOUT=1`，不開 `tools/cred_browser.py`（omniplay 用自己的登入狀態，首頁 `cards=22`）。
+- YouTube 分頁的點選位置：`tap=643,40`（版面的 `youtube@608,18,71,44`）。
+- 展開卡：焦點移到第 2 張，按 `Enter`。log `[ui] player overlay open service=youtube`，`size=card rect=24,104,1152x793`。
+- 測試過的卡片（第 2、3、4、5 張）：字幕都是 `pick=off kind=- step=4`。第 2 張的字幕軌是 `en`，其他張的字幕選單只有 `en`、`zh-CN` 或沒有。沒有找到有 `zh-TW` 人工字幕的卡片。
+- 結論：REQ-YT-210 (4) 未完成。需要 `zh-TW` 影片（例如 `TvNYRR_Q-ow`）進入展開卡，目前的首頁卡片沒有。
+- REQ-YT-211 (4)：未確認（需要畫面，看「台灣用語」項目是否灰色）。
+- REQ-YT-212 (6)：未完成（播放清單入口尚未對應到版面）。
+- 「另開的播放視窗」：目前的設計只有 1 個視窗（REQ-YT-150），所以這一項解讀為 `yt-play` 的獨立視窗，已在第 1 節（test 5）實測。
+- Netflix：`pick=zh-Hant` 已記錄在 `nf-new.log` 第 39 行，但播放在 MSL 205064（renewal 裝置狀態）失敗，`shown=0`，沒有 `license released`。依交接，之後不再試。

@@ -99,6 +99,8 @@ form.decide textarea{background:#fff;border:1px solid var(--rule);border-radius:
 .noseek .seg{cursor:default}.noseek .seg:hover::before{height:5px}.noseek .seg::after{display:none}
 .ad{display:flex;gap:12px;align-items:center;font-size:16px;color:#d0d0d0;white-space:nowrap;margin-left:14px}
 .ad b{background:#373737;color:#fff;border-radius:4px;padding:2px 8px}
+.adtop{position:absolute;left:14px;top:14px;z-index:3;font-size:15px;color:#fff;white-space:nowrap;background:rgba(0,0,0,.6);border-radius:4px;padding:3px 10px}
+.adtop b{background:#ffd166;color:#111;border-radius:3px;padding:0 6px;margin-right:6px;font-weight:700}
 .skip{position:absolute;right:24px;width:180px;height:40px;border-radius:4px;background:#373737;font-size:17px;display:grid;place-items:center;color:#b3b3b3}
 .skip.go{color:#fff;box-shadow:inset 0 0 0 2px #e1e1e1;cursor:pointer}.skip.go:hover{background:#505050}
 .ti{font-size:22px;line-height:31px;font-weight:700;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:0}
@@ -314,13 +316,15 @@ function prog(x,y,w,S,tip){
  return s+'<span class="knob" style="left:'+POS/LEN*100+'%"></span></div>'}
 function left(S){return b('pause','暫停')+b('b10','倒退 10 秒',{off:S.ad})+b('f10','快轉 10 秒',{off:S.ad})+b('vol','靜音')+'<i class="vol"></i>'+time(S)}
 function time(S){return '<span class="time">'+(S.ad?(S.go?'0:12':'0:17'):fmt(POS)+' <i>/ '+DUR+'</i>')+'</span>'}
-function adl(S,short){return '<span class="ad"><b>廣告</b>第 1 則，共 2 則'+(S.go||short?'':'<span>剩餘 17 秒</span>')+'</span>'}
+function adl(S,short){return ''}
+/* 廣告標示放影片左上角，不占按鍵列，播放鍵位置與一般播放相同 */
+function adtag(S){return S.ad?'<span class="adtop"><b>廣告</b>第 1 則，共 2 則'+(S.go?'':'　剩餘 17 秒')+'</span>':''}
 function opts(S){return b('cc','音軌與字幕',{off:S.ad})+b('hd','畫質',{off:S.ad})+b('spd','播放速度',{off:S.ad})}
 function win(S,c){return b(S.max?'res':'max',S.max?'還原':'最大化',{a:'max',c:c})+b('x','關閉',{c:(c||'')+' last'})}
 function watch(){return '<button type="button" class="tb">觀看頁</button>'}
 function chBtn(){return '<button type="button" class="tb" data-a="menu" style="margin-left:14px">'+ic('list')+CH[NOW][1]+'</button>'}
 function skip(S,bot){return S.ad?'<div class="skip'+(S.go?' go':'')+'" style="bottom:'+bot+'px">'+(S.go?'略過廣告（Enter）':'2 秒後可略過')+'</div>':''}
-function pic(S,w,h){var W=Math.min(w,h*16/9);return sc(S.ad?5:SCN,W,W*9/16)}
+function pic(S,w,h){var W=Math.min(w,h*16/9);return sc(S.ad?5:SCN,W,W*9/16)+adtag(S)}
 function cap(S,bot){return S.ad?'':'<div class="cap" style="bottom:'+bot+'px">'+CAP+'</div>'}
 function list(S,h){return '<div class="'+(S.ad?'dim':'')+'">'+CH.map(function(c,k){return '<div class="li'+(k===NOW&&!S.ad?' on':'')+'" style="min-height:'+(h||46)+'px"><time>'+c[0]+'</time>'+c[1]+'</div>'}).join('')+'</div>'}
 function menu(S,l,bot){return S.menu?'<div class="menu" style="left:'+l+'px;bottom:'+bot+'px">'+list(S)+'</div>':''}

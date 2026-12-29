@@ -1252,7 +1252,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | review（PR #1204，head 1167a48c，swe-586 已關，不佔名額；補測試後再送審）：審查重點由 lead 寫，「結構」由 architect 寫；合併後 qa 做 REQ-YT-210 (4)(5)、REQ-YT-211 (4)、REQ-YT-212 (6） | #1203 | — |
 | 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | merged（PR #1211 合併 cc2510db，驗收 5 已交 qa） | #1210 | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
-| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | review（PR #1212，head af63ad21，base main；依賴 PR #1211 已滿足，merge:hold 已拿掉）| #1205 | — |
+| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | merged（PR #1212 合併 21442d92，swe-590 已關）：字幕選單選過的語言或「關閉」記住。驗收 4、14 已交 qa| #1205 | — |
 | 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | merged（PR #1208 合併 daa3bdc6，swe-587 已關）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
 | 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | review（PR #1209，head 1fe198bd，base main，swe-588 已關）：YouTube 控制列顯示影片標題（REQ-UX-020）。#1208 已合併，merge:hold 已拿掉（coordinator） | #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
@@ -1284,3 +1284,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm：第 349 列 #1213 改回 ready。lead 最新版：握手 205064 顯示 NO_CONNECTION，訊息不改，browse.rs 第 395 行唯一呼叫端，Scope 不變。
 2026-12-29 pm：第 344 列 PR #1211 已合併（cc2510db），改為 merged。第 346 列 #1212 的依賴已滿足，merge:hold 已不在 PR（coordinator 拿掉）。
 2026-12-29 pm：第 347 列 PR #1208 已合併（daa3bdc6），改為 merged。第 348 列 PR #1209 的 merge:hold 已拿掉。
+2026-12-29 pm：第 346 列 PR #1212 已合併（21442d92），改為 merged。

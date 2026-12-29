@@ -49,3 +49,10 @@
 - 已登入：測試瀏覽器沒有開著（`tools/cred_browser.py status`）。登入要使用者在可見的瀏覽器裡輸入。qa 不輸入、不讀登入資料。
 - 4 個地方的操作（點選座標與按鍵）還沒對應到目前的版面，需要先做 1 次試跑。
 - 等待：使用者的登入（已登入的測試）、lead 提供的播放清單 id（REQ-YT-212 (6)）。
+
+## 5. REQ-YT-212 (6) 的狀態（2026-12-29，第 3 次）
+
+- 播放清單：lead 提供 `PLJicmE8fK0EjW2AVwcSc4NvGyJJaw7bzh`（公開清單）。前 3 部的人工字幕見 lead 交接單 `wt/lead-build/qa-1203-playlist.md`。
+- 登入狀態：`tools/headless.sh <build>/omniplay browse` 不帶登入資料，首頁回應 `loggedOut` 不是 true，`youtube reply page=home cards=21`，有 Shorts 區塊。omniplay 用自己的登入狀態，不需要開 `tools/cred_browser.py`。
+- 還沒完成：`browse` 裡打開這個清單的操作路徑（搜尋或清單入口，再進入第 1 部）還沒對應到版面。沒有截圖真的服務畫面，只用 `NFVIEW_UI_LAYOUT=1` 的版面 log 來找點選位置。
+- 下一步：用版面 log 找到清單入口，再跑第 1 部播放，把字幕改成 `en`，等它接到第 2 部。

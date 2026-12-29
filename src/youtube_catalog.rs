@@ -351,6 +351,20 @@ pub struct ShortsShelf {
     pub cards: Vec<Short>,
 }
 
+/// The cards of one page of a Shorts shelf (REQ-YT-202 (a)).
+pub const SHORTS_PAGE: usize = 5;
+
+/// The pages of a Shorts shelf of `n` cards shown. 0 cards: 0 pages.
+pub fn shorts_pages(n: usize) -> usize {
+    n.div_ceil(SHORTS_PAGE)
+}
+
+/// The cards of page `page` (from 0) of `n` cards: 5 each, the last page may have fewer.
+pub fn shorts_range(n: usize, page: usize) -> std::ops::Range<usize> {
+    let start = (page * SHORTS_PAGE).min(n);
+    start..(start + SHORTS_PAGE).min(n)
+}
+
 /// One card of a Shorts shelf. It has no channel, length or age.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Short {
@@ -2149,6 +2163,16 @@ mod tests {
             in_order(&page, 6);
             assert!(log.contains(&format!("[youtube] shorts shelf row=2 before=3 row_index={name} cards=1")), "{log}");
         }
+    }
+
+    /// REQ-YT-202 (a): 5 cards a page; the last page has the rest.
+    #[test]
+    fn shorts_pages_of_five() {
+        assert_eq!([0, 1, 5, 6, 9, 10].map(shorts_pages), [0, 1, 1, 2, 2, 2]);
+        assert_eq!(shorts_range(9, 0), 0..5);
+        assert_eq!(shorts_range(9, 1), 5..9);
+        assert_eq!(shorts_range(9, 2), 9..9);
+        assert_eq!(shorts_range(3, 0), 0..3);
     }
 
     #[cfg(unix)]

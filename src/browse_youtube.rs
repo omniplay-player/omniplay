@@ -911,22 +911,37 @@ struct ShelfState {
     at: usize,
     /// The videos before it that are shown.
     before: usize,
-    /// The cards that are drawn: the first `shorts::COUNT` of the ones that are shown.
+    /// The page that is drawn, from 0 (REQ-YT-202 (a)).
+    page: usize,
+    /// The cards that are shown (the members-only mode may hide some).
+    visible: Vec<YtShort>,
+    /// The cards that are drawn: the page `page` of `visible`.
     shown: Vec<YtShort>,
 }
 
 impl ShelfState {
     /// `all` has the cards of the page of the shelf, from `start`.
     fn new(shelf: YtShelf, start: usize, all: &[YtCard], mode: MembersOnly) -> ShelfState {
-        let mut s = ShelfState { at: start + shelf.before, shelf, before: 0, shown: Vec::new() };
+        let mut s = ShelfState { at: start + shelf.before, shelf, before: 0, page: 0, visible: Vec::new(), shown: Vec::new() };
         s.show(all, mode);
         s
     }
 
     fn show(&mut self, all: &[YtCard], mode: MembersOnly) {
         self.before = all.iter().take(self.at).filter(|c| mode == MembersOnly::Dim || !c.members_only).count();
-        let on = self.shelf.cards.iter().filter(|c| mode == MembersOnly::Dim || !c.card.members_only);
-        self.shown = on.take(shorts::COUNT).cloned().collect();
+        self.visible = self.shelf.cards.iter().filter(|c| mode == MembersOnly::Dim || !c.card.members_only).cloned().collect();
+        self.turn(self.page);
+    }
+
+    /// The pages of the cards that are shown.
+    fn pages(&self) -> usize {
+        yc::shorts_pages(self.visible.len())
+    }
+
+    /// Draw page `page`, or the last one when there are fewer (REQ-YT-202 (a)). No request.
+    fn turn(&mut self, page: usize) {
+        self.page = page.min(self.pages().saturating_sub(1));
+        self.shown = self.visible[yc::shorts_range(self.visible.len(), self.page)].to_vec();
     }
 }
 
@@ -1221,12 +1236,15 @@ pub mod home {
 pub mod shorts {
     use super::*;
 
-    /// The cards of one shelf.
-    pub const COUNT: usize = 5;
+    /// The cards of one page of a shelf (REQ-YT-202 (a)).
+    pub const COUNT: usize = yc::SHORTS_PAGE;
     pub const GAP: f32 = 16.0;
     /// The title line of the shelf, and its text.
     pub const HEAD_H: f32 = 40.0;
     pub const FONT_HEAD: f32 = 20.0;
+    /// The page arrows at the right of the title line: size, and the space between them.
+    pub const ARROW: f32 = 32.0;
+    pub const ARROW_GAP: f32 = 8.0;
     /// Under the picture: the space, 2 title lines, the space, the views line.
     pub const TEXT_TOP: f32 = 8.0;
     pub const META_TOP: f32 = 4.0;
@@ -1244,6 +1262,15 @@ pub mod shorts {
         let card_w = ((width - GAP * (COUNT - 1) as f32) / COUNT as f32).floor().max(40.0);
         let thumb_h = (card_w * 1.5).round();
         Shelf { card_w, thumb_h, height: HEAD_H + thumb_h + TEXT_H }
+    }
+
+    /// The previous and the next arrow of a shelf whose right edge is `right` and whose title
+    /// line starts at `top` (REQ-YT-202 (a)).
+    pub fn arrows(right: f32, top: f32) -> [Rect; 2] {
+        let y = top + (HEAD_H - ARROW) / 2.0;
+        let next = Rect::from_min_size(Pos2::new(right - ARROW, y), Vec2::splat(ARROW));
+        let prev = next.translate(Vec2::new(-ARROW - ARROW_GAP, 0.0));
+        [prev, next]
     }
 
     /// The part of a picture of `size` pixels that fills a box of 2:3: the middle of it.
@@ -1336,6 +1363,8 @@ pub struct Yt {
     thumbs: Vec<(usize, Rect)>,
     /// The same of the Shorts cards, by shelf and place in it.
     short_thumbs: Vec<((usize, usize), Rect)>,
+    /// The page arrows of the Shorts shelves of the last draw: by shelf and `true` for the next one.
+    shelf_arrows: Vec<((usize, bool), Rect)>,
     /// The picture of the card that was played last (`take_from`).
     from: Option<Rect>,
     /// The log line of the last draw (`NFVIEW_UI_LAYOUT`).
@@ -1367,7 +1396,7 @@ impl Yt {
         let _ = yc::t_s();
         source.start_prewarm();
         let members_only = source.members_only();
-        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), short_thumbs: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
+        Yt { source, wake, tx, rx, cur: Sec::Home, secs: HashMap::new(), back: Vec::new(), zone: Zone::Nav(0), rev: 0, editing: false, query: String::new(), view: Vec2::new(1000.0, 600.0), logs: Vec::new(), opened: None, watch: None, layers: Vec::new(), playing: None, positions: Positions::default(), members_only, blocked: false, kept: None, thumbs: Vec::new(), short_thumbs: Vec::new(), shelf_arrows: Vec::new(), from: None, layout_line: None, bar_focus: false, keyed: false, threads: true, login_file, login_watch: None, refresh_started: false, login_notice: false, first_card_page: None, rtx, rrx }
     }
 
 
@@ -2384,6 +2413,18 @@ impl Yt {
             Line::Shelf(_) => col as f32 * (sh.card_w + shorts::GAP) + sh.card_w / 2.0,
         };
         let col = col.min(len(on) - 1);
+        // `→` on the last card of a page, or `←` on the first one, turns the page (REQ-YT-202 (h)).
+        let turn = match (k, on) {
+            (Key::Right, Line::Shelf(i)) if col + 1 == len(on) && s.shelves[i].page + 1 < s.shelves[i].pages() => Some((i, s.shelves[i].page + 1, 0)),
+            (Key::Left, Line::Shelf(i)) if col == 0 && s.shelves[i].page > 0 => Some((i, s.shelves[i].page - 1, yc::SHORTS_PAGE - 1)),
+            _ => None,
+        };
+        if let Some((i, page, at)) = turn {
+            s.shelves[i].turn(page);
+            s.shelf_focus = Some((i, at.min(s.shelves[i].shown.len() - 1)));
+            s.reveal = true;
+            return KeyOut::None;
+        }
         let to = match k {
             Key::Left if col == 0 => {
                 if !s.chips.is_empty() {
@@ -3505,9 +3546,11 @@ impl Yt {
         s.scroll.end_pane(PAGE, ctx, now);
         let mut clicked = None;
         let mut short_clicked = None;
+        let mut shelf_turn = None;
         let mut to_channel = None;
         self.thumbs.clear();
         self.short_thumbs.clear();
+        self.shelf_arrows.clear();
         for (line, top) in lines.iter().zip(&tops) {
             let y = body.top() - scroll + above + top;
             // With the lines of a shelf, in the space over and under it.
@@ -3523,6 +3566,25 @@ impl Yt {
                         bp.hline(x0..=x0 + shelf_w, line_y, Stroke::new(1.0, st::NAV_SELECTED));
                     }
                     bp.text(Pos2::new(x0, y + shorts::HEAD_H / 2.0), Align2::LEFT_CENTER, &shelf.shelf.title, home::bold(ctx, shorts::FONT_HEAD), Color32::WHITE);
+                    // The page arrows, only when there is more than one page (REQ-YT-202 (a)).
+                    if shelf.pages() > 1 {
+                        for (next, r) in [false, true].into_iter().zip(shorts::arrows(x0 + shelf_w, y)) {
+                            let to = if next { shelf.page + 1 } else { shelf.page.wrapping_sub(1) };
+                            let enabled = to < shelf.pages();
+                            let color = if enabled { Color32::WHITE } else { st::TEXT_DIM };
+                            bp.text(r.center(), Align2::CENTER_CENTER, if next { ">" } else { "<" }, home::bold(ctx, shorts::FONT_HEAD), color);
+                            if enabled {
+                                self.shelf_arrows.push(((k, next), r));
+                                let resp = ui.interact(r.intersect(body), egui::Id::unique(("yt-shelf-page", k, next)), Sense::click());
+                                if resp.hovered() {
+                                    bp.rect_stroke(r, st::RADIUS, Stroke::new(1.0, st::TEXT_DIM), StrokeKind::Inside);
+                                }
+                                if resp.clicked() && !no_click {
+                                    shelf_turn = Some((k, to));
+                                }
+                            }
+                        }
+                    }
                     for (i, short) in shelf.shown.iter().enumerate() {
                         let c = &short.card;
                         let x = x0 + i as f32 * (sh.card_w + shorts::GAP);
@@ -3705,6 +3767,11 @@ impl Yt {
             if let Some((k, i)) = on_shelf {
                 l.push_str(&format!(" shelf_focus={k},{i}"));
             }
+        }
+        if let Some((k, page)) = shelf_turn
+            && let Some(s) = self.secs.get_mut(&cur)
+        {
+            s.shelves[k].turn(page);
         }
         if ask {
             self.request(cur.clone(), true);
@@ -5969,7 +6036,8 @@ mod tests {
             let s = &w.y.secs[&Sec::Home];
             (s.focus, s.shelf_focus)
         };
-        for (key, want) in [(Key::Down, (0, Some((0, 0)))), (Key::Right, (0, Some((0, 1)))), (Key::Right, (0, Some((0, 2)))), (Key::Right, (0, Some((0, 3)))), (Key::Right, (0, Some((0, 4)))), (Key::Right, (0, Some((0, 4)))), (Key::Down, (3, None)), (Key::Up, (3, Some((0, 3)))), (Key::Left, (3, Some((0, 2)))), (Key::Up, (1, None)), (Key::Down, (1, Some((0, 3))))] {
+        // The 5th card, then `→` turns to the 2nd page (4 of the 9 cards) and its first card.
+        for (key, want) in [(Key::Down, (0, Some((0, 0)))), (Key::Right, (0, Some((0, 1)))), (Key::Right, (0, Some((0, 2)))), (Key::Right, (0, Some((0, 3)))), (Key::Right, (0, Some((0, 4)))), (Key::Right, (0, Some((0, 0)))), (Key::Right, (0, Some((0, 1)))), (Key::Right, (0, Some((0, 2)))), (Key::Right, (0, Some((0, 3)))), (Key::Right, (0, Some((0, 3)))), (Key::Down, (3, None)), (Key::Up, (3, Some((0, 3)))), (Key::Left, (3, Some((0, 2)))), (Key::Up, (1, None)), (Key::Down, (1, Some((0, 3))))] {
             w.y.key(key);
             assert_eq!(at(&w), want, "{key:?}");
         }
@@ -5981,6 +6049,38 @@ mod tests {
         }
         assert_eq!(at(&w).1, None);
         assert_eq!(w.y.thumb(11).bottom(), 1080.0 - END_H);
+    }
+
+    /// REQ-YT-202 (a), (h): the 2nd page of a 9-card shelf is the 6th to 9th card, the arrows
+    /// turn it with no request, and `←` on the 1st card of the 2nd page goes back to the 5th.
+    #[test]
+    fn shorts_shelf_pages() {
+        let mut w = with_shorts(12);
+        w.y.zone = Zone::Grid;
+        w.y.key(Key::Down);
+        let arrows = |w: &Win| w.y.shelf_arrows.iter().map(|(a, _)| *a).collect::<Vec<_>>();
+        w.frame(16, vec![]);
+        assert_eq!(arrows(&w), [(0, true)]);
+        for _ in 0..5 {
+            w.y.key(Key::Right);
+        }
+        assert_eq!(w.y.secs[&Sec::Home].shelves[0].page, 1);
+        w.frame(16, vec![]);
+        let texts = w.texts();
+        assert!(texts.iter().any(|(t, ..)| t == "短片 s0-5") && texts.iter().any(|(t, ..)| t == "短片 s0-8"));
+        assert!(!texts.iter().any(|(t, ..)| t == "短片 s0-4"));
+        assert_eq!(arrows(&w), [(0, false)], "the last page: only the previous arrow");
+        w.y.key(Key::Left);
+        assert_eq!((w.y.secs[&Sec::Home].shelves[0].page, w.y.secs[&Sec::Home].shelf_focus), (0, Some((0, 4))));
+        // The previous arrow with the mouse: back to the first page.
+        w.y.key(Key::Right);
+        w.frame(16, vec![]);
+        let c = w.y.shelf_arrows[0].1.center();
+        w.frame(16, vec![moved(c.x, c.y), button(c.x, c.y, true)]);
+        w.frame(16, vec![button(c.x, c.y, false)]);
+        assert_eq!(w.y.secs[&Sec::Home].shelves[0].page, 0);
+        w.frame(16, vec![]);
+        assert_eq!(arrows(&w), [(0, true)]);
     }
 
     /// REQ-YT-203: a Shorts card plays in the overlay from its picture, and nothing follows it.

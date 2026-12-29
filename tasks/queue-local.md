@@ -1250,9 +1250,9 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（qa）：第 336 列 DEF-HEADLESS-STOP #1189 done（合併後的檢查 3 項通過）。
 
 | 343 | Y-SUBS-LANG | swe | `src/ui.rs`、`src/player_menu.rs`、`src/player_next.rs`、`src/youtube_subs.rs`、`src/youtube_open.rs`、`src/browse.rs`、`src/bin/omniplay/commands/yt_play.rs`、`src/bin/omniplay/commands/play.rs` 等 14 個 | review（PR #1204，head 1167a48c，swe-586 已關，不佔名額；補測試後再送審）：審查重點由 lead 寫，「結構」由 architect 寫；合併後 qa 做 REQ-YT-210 (4)(5)、REQ-YT-211 (4)、REQ-YT-212 (6） | #1203 | — |
-| 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | 待 #1204 合併（等 platform-merge 的 push main；與 343 同檔，不同時派；內文 `wt/lead-build/pm-212c-task-body.md`）：REQ-YT-212 (c1)、(c2) | — | — |
+| 344 | Y-SUBS-CARRY-OFF | swe | `src/player_next.rs`、`src/browse.rs`、`src/ui.rs`、`src/youtube_open.rs`（只補 carry 的參數） | ready（cargo；PR #1204 已合併 6e49d32a，pm 2026-12-29 補記；內文 `wt/lead-build/pm-212c-task-body.md`）：REQ-YT-212 (c1)、(c2) | — | — |
 | 345 | DEF-NF-PROFILE-500 | swe | `src/catalog.rs`（診斷時只加 log） | 等使用者重現（不佔名額；內容照 triage `docs/triage/DEF-NF-PROFILE-500.md` 第 4 節，重現前不改程式）：Netflix 切換設定檔回 500 | — | — |
-| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | 等 PR #1204 合併（不佔名額；與 344 的 `src/ui.rs`、`src/browse.rs`、`src/youtube_open.rs` 重疊，不同時派；內文 `wt/lead-build/pm-subs-remember-issue.md`）：字幕記住選過的語言（REQ-PLAY-125 (g)） | #1205 | — |
+| 346 | Y-SUBS-REMEMBER | swe（swe tab） | `src/settings.rs`、`src/ui.rs`、`src/player_menu.rs`、`src/youtube_open.rs` 等 14 個（architect 4.1） | ready（cargo；PR #1204 已合併 6e49d32a，pm 2026-12-29 補記；issue #1205）：字幕記住選過的語言（REQ-PLAY-125 (g)） | #1205 | — |
 | 347 | DEF-YT-EXPAND-CHANNEL | swe | `src/browse.rs`、`src/browse_youtube_watch.rs` | review（PR #1208，head b468c8f8，swe-587 已關，不佔名額）：展開卡的資訊列用回應的頻道名稱（REQ-YT-150 (c)、(4)） | #1206 | — |
 | 348 | DEF-YT-BAR-TITLE | swe | `src/browse.rs`、`src/youtube_open.rs`（只改註解） | in-progress（swe-588，worktree `../wt/DEF-YT-BAR-TITLE-swe-588/`，基底 origin/DEF-YT-EXPAND-CHANNEL b468c8f8，決定 186；PR 的 base 維持 main）：YouTube 控制列顯示影片標題（REQ-UX-020） | #1207 | — |
 2026-12-29 pm（暫代派工）：第 343 列 Y-SUBS-LANG #1203 派給 swe-586（w1A:p1J9，opus）。
@@ -1269,3 +1269,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-29 pm（coordinator）：第 347 列 #1206 派給 swe-587，in-progress。第 348 列 #1207 等 #1206 有 PR 後派（同檔 browse.rs）。
 2026-12-29 pm（coordinator）：第 348 列 #1207 派給 swe-588，從 #1206 的分支（b468c8f8）開工，in-progress。PR 的 base 維持 main。
 2026-12-29 pm（coordinator）：第 347 列 #1206 PR #1208（b468c8f8，只改 browse.rs，+84 −4），swe-587 已關，review。第 348 列 #1207 的 swe-588 基底是 b468c8f8，#1208 合併後拿掉 merge:hold。
+2026-12-29 pm：PR #1204（#1203 Y-SUBS-LANG）已合併 6e49d32a。第 344 列 Y-SUBS-CARRY-OFF 與第 346 列 Y-SUBS-REMEMBER 改成 ready（cargo）。兩者都改 player_next、ui、browse，要分開派（同檔）。

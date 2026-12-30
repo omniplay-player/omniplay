@@ -1282,6 +1282,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
 | 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | `docs/qa/Y-COPY-LINK-OBS.md`（新） | ready（網頁版複製連結的輸出格式，只觀察，不佔 cargo 名額）：REQ-YT-240 (b) 的 [待觀察] | #1220 | — |
+| 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | `docs/design/Y-MOCK-OVERLAY-HOVER.html`、`.md`（新） | ready（放大預覽的尺寸示意稿，不佔 cargo 名額，決定 198）：REQ-YT-231 (b) 的尺寸與樣式，使用者確認 | #1221 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。
@@ -1306,3 +1307,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-30 pm：第 343 列 PR #1204 已合併（6e49d32a），狀態從 review 改為 merged。#1203 仍 OPEN，等 qa 部分的驗收。
 2026-12-30 pm：第 350 列 #1214 實測 PASS（驗收 2～7，c83896b6）。驗收 1 由 cargo test 涵蓋（3 張，無箭頭），改為 done。
 2026-12-30 pm：新增第 353 列 Y-COPY-LINK-OBS #1220（qa，只有文件），ready。REQ-YT-240～243 已定稿（705e4175），240 (b) 等觀察。241 卡片標題與 242 鍵盤是 sa 判斷，pm 接受。
+2026-12-30 pm：新增第 354 列 Y-MOCK-OVERLAY-HOVER #1221（designer，只有文件），ready。REQ-YT-231 (b) 放大預覽改 Netflix 式（28f49879），尺寸待示意稿與使用者確認。

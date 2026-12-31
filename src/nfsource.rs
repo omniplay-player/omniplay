@@ -468,6 +468,45 @@ pub trait SegmentProvider: Send + Sync {
     fn segment(&self, i: usize) -> Result<Option<std::sync::Arc<[u8]>>>;
     /// The engine has finished with the stream: end the connection and its thread.
     fn close(&self);
+    /// A live stream: no index, no length. `load` gives the init segment and an empty index;
+    /// the engine asks for the segments with `next_live`, not `segment`. Only for a stream
+    /// without encryption: the engine stops at any encryption signal.
+    fn live(&self) -> bool {
+        false
+    }
+    /// The segment after `after` (None: the newest one). Blocks until it has arrived; `begin`
+    /// and `close` end the wait (`Superseded`). `begin(None)` of a live stream: from the newest
+    /// segment on. Errors as `segment`.
+    fn next_live(&self, after: Option<u64>) -> Result<LiveStep> {
+        let _ = after;
+        bail!("not a live stream")
+    }
+}
+
+/// What `SegmentProvider::next_live` gives.
+pub enum LiveStep {
+    Segment(LiveSegment),
+    /// The stream has ended.
+    End,
+    /// The server does not have the segment asked for any more.
+    Gap,
+    /// `begin` or `close` came first.
+    Superseded,
+}
+
+/// One segment of a live stream.
+pub struct LiveSegment {
+    pub seq: u64,
+    /// The init segment, only when it differs from the last one. The first segment after
+    /// `begin` compares with the one of `load`: a result of an older request may be lost.
+    pub init: Option<std::sync::Arc<[u8]>>,
+    /// moof + mdat (one or more), no init boxes.
+    pub data: std::sync::Arc<[u8]>,
+    /// Start and duration in µs on the player's time line.
+    pub start_us: i64,
+    pub dur_us: i64,
+    /// µs added to the presentation time of the samples (`engine` `Frag::shift`).
+    pub shift_us: i64,
 }
 
 /// An error that stops playback at once, without the network retries. The text is shown to

@@ -122,6 +122,10 @@ const EXPIRY_MARGIN_S: f64 = 60.0;
 /// The reopen after an expired license failed, or found the license expired again
 /// (DEF-PAUSE-EXPIRE 3.3).
 pub const EXPIRED_MESSAGE: &str = "播放授權已過期，重新取得失敗。請關閉視窗後重新播放。";
+/// A live stream with an encryption signal at the start (REQ-YT-221 (e4)).
+const LIVE_ENCRYPTED_START: &str = "這部直播有加密，播放器還不支援加密的直播";
+/// An encryption signal in the middle of a play without a license.
+const ENCRYPTED_PART: &str = "這段影片有加密的部分，已停止播放。";
 const UNSET: i64 = nfsource::CLOCK_UNSET;
 /// Repaint wait returned by `View::tick` while paused or ended: nothing changes until input.
 const PAUSED_WAIT: Duration = Duration::from_secs(3600);
@@ -358,7 +362,14 @@ struct Shared {
     req: Mutex<Req>,
     /// Wakes download threads waiting for a new request (and `stop`).
     req_cv: Condvar,
-    audio_origin_us: AtomicI64,
+    /// (audio generation, media time in µs of its first sample), from a generation that
+    /// starts without a target: the start of playback, and each `View::go_live`.
+    audio_origin: Mutex<(u64, i64)>,
+    /// A live stream (`SegmentProvider::live`).
+    live: bool,
+    /// Per stream: the generation in which the server no longer had the next live segment
+    /// (u64::MAX: none).
+    live_gap: [AtomicU64; 2],
     /// Audio generation whose last PCM has been pushed (u64::MAX: none).
     audio_end_gen: AtomicU64,
     /// Movie duration in µs (mvhd, or mehd for fragmented files; else the sidx sum).
@@ -552,7 +563,9 @@ impl Shared {
             net_error: Mutex::new(None),
             req: Mutex::new(Req { g: [0, 0], target: [UNSET, UNSET], track: 0, seek_at: None, main_only_g: 0, reload_g: 0 }),
             req_cv: Condvar::new(),
-            audio_origin_us: AtomicI64::new(UNSET),
+            audio_origin: Mutex::new((0, UNSET)),
+            live: false,
+            live_gap: [AtomicU64::new(u64::MAX), AtomicU64::new(u64::MAX)],
             audio_end_gen: AtomicU64::new(u64::MAX),
             duration_us: AtomicI64::new(duration_us),
             frames_q: AtomicI64::new(0),
@@ -653,6 +666,19 @@ impl Shared {
     }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+    /// Audio generation `g` starts at `pts` µs. The first one of a generation wins; a late
+    /// one of an older generation never replaces a newer one.
+    fn note_audio_origin(&self, g: u64, pts: i64) {
+        let mut o = self.audio_origin.lock().unwrap();
+        if o.1 == UNSET || o.0 < g {
+            *o = (g, pts);
+        }
+    }
+    /// The audio origin when it is of generation `min_g` or later, else UNSET.
+    fn audio_origin(&self, min_g: u64) -> i64 {
+        let (g, us) = *self.audio_origin.lock().unwrap();
+        if g >= min_g { us } else { UNSET }
     }
     /// (generation, target µs) of stream `i`, and the audio track.
     fn request(&self, i: usize) -> (u64, i64, usize) {
@@ -825,6 +851,10 @@ fn load_index(t: &Track) -> Result<Indexed> {
     netinject::check(Scope::Media)?;
     if let Some(p) = nfsource::provider_of(url) {
         let (init, index) = p.load()?;
+        // The whole live init segment: `moov_of` drops a `pssh` beside the moov box.
+        if p.live() && crate::trailer::init_signals(&init).init() {
+            return Err(nfsource::Fatal(LIVE_ENCRYPTED_START.into()).into());
+        }
         return Ok(Arc::new((moov_of(&init, "the provider's init segment")?, index, None)));
     }
     if is_hls(url) {
@@ -1137,6 +1167,7 @@ impl Engine {
         let content = opts.content;
         // Closes the providers of tracks that no download thread owns when start ends or fails.
         let mut guard = ProviderGuard::new(&content);
+        let live = [&content.video, &content.audio[0].track].iter().any(|t| nfsource::provider_of(&t.url).is_some_and(|p| p.live()));
         // Plan A: the alternate video file nearest 480p (its height is checked below).
         let heights: Vec<u32> = content.video_alternates.iter().map(|a| a.0).collect();
         let alt = pick_lowres(u32::MAX, &heights).map(|i| content.video_alternates[i].1.clone());
@@ -1150,6 +1181,10 @@ impl Engine {
         });
         let (vidx, aidx) = (vidx?, aidx?);
         let clear = clear_path(&content, &vidx.0, &aidx.0);
+        // A live stream plays only without encryption: no CDM and no license (REQ-YT-024).
+        if live && !clear {
+            return Err(nfsource::Fatal(LIVE_ENCRYPTED_START.into()).into());
+        }
         let low = lowres_start(&vidx.0, alt.zip(lidx));
         // Display size (DEF-SEEK-SHRINK): the main file's size, so a low-resolution picture
         // after a seek is drawn in the same rectangle. Only with plan A: without an alternate
@@ -1158,16 +1193,22 @@ impl Engine {
         let display = low.as_ref().ok().and_then(|_| mp4::video_info(&vidx.0).ok()).map(|v| (v.width, v.height));
         // HLS: the playlist's length (the first part's mvhd may be an intro, DEF-DSN-MULTIMAP).
         let index_us = (vidx.1.duration_secs() * 1e6) as i64;
-        let duration = if vidx.2.is_some() { index_us } else { movie_duration_us(&vidx.0).unwrap_or(index_us) };
-        eprintln!(
-            "[engine] {}: video {} fragments, audio {} tracks ({}), duration {:.3}s",
-            content.name,
-            vidx.1.fragments.len(),
-            content.audio.len(),
-            content.audio.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(","),
-            duration as f64 / 1e6
-        );
+        // UNSET: no length (`View::duration` is None).
+        let duration = if live { UNSET } else if vidx.2.is_some() { index_us } else { movie_duration_us(&vidx.0).unwrap_or(index_us) };
+        let tracks = content.audio.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(",");
+        if live {
+            eprintln!("[engine] {}: live, audio {} tracks ({tracks})", content.name, content.audio.len());
+        } else {
+            eprintln!(
+                "[engine] {}: video {} fragments, audio {} tracks ({tracks}), duration {:.3}s",
+                content.name,
+                vidx.1.fragments.len(),
+                content.audio.len(),
+                duration as f64 / 1e6
+            );
+        }
         let mut shared = Shared::new(duration);
+        shared.live = live;
         shared.trace = SeekTrace::from_env();
         if let Err(r) = low {
             *shared.lowres.get_mut().unwrap() = Lowres::Off(r);
@@ -1578,6 +1619,11 @@ pub struct View {
     clear: bool,
     /// The license or the stream URLs expired (`expired`): the reason and the position then.
     expired: Option<(&'static str, f64)>,
+    /// Audio generation of the last `go_live` (0: none): an older audio origin is not used.
+    origin_g: u64,
+    /// The operations ignored on a live stream.
+    #[cfg(test)]
+    ignored: Vec<&'static str>,
 }
 
 impl View {
@@ -1616,7 +1662,66 @@ impl View {
             display: None,
             clear: false,
             expired: None,
+            origin_g: 0,
+            #[cfg(test)]
+            ignored: Vec::new(),
         }
+    }
+
+    /// A live stream: no length, no seek.
+    pub fn is_live(&self) -> bool {
+        self.sh.live
+    }
+
+    /// True on a live stream, with the log line: the operation `op` does nothing.
+    fn live_ignored(&mut self, op: &'static str) -> bool {
+        if self.sh.live {
+            eprintln!("live: {op} ignored");
+            #[cfg(test)]
+            self.ignored.push(op);
+        }
+        self.sh.live
+    }
+
+    /// Live only: drop what is buffered and go to the newest segment, in a new generation.
+    /// The shown picture stays until the first new frame; the clock starts again at the first
+    /// new audio sample.
+    pub fn go_live(&mut self) {
+        self.go_live_at(Instant::now());
+    }
+
+    fn go_live_at(&mut self, now: Instant) {
+        if !self.sh.live || self.expired.is_some() {
+            return;
+        }
+        self.play_stop(now);
+        self.g[VIDEO] += 1;
+        self.g[AUDIO] += 1;
+        self.origin_g = self.g[AUDIO];
+        // No position until the clock starts again (also for `SegmentProvider::position`).
+        self.sh.play_us.store(UNSET, Ordering::Relaxed);
+        {
+            let mut r = self.sh.req.lock().unwrap();
+            r.g = self.g;
+            r.target = [UNSET, UNSET];
+            r.seek_at = Some(now);
+            self.sh.req_cv.notify_all();
+        }
+        self.sh.net_error.lock().unwrap().take();
+        if let Some(p) = &self.pcm {
+            p.paused.store(true, Ordering::SeqCst);
+            p.reset(self.g[AUDIO], 0.0);
+        }
+        self.take_next();
+        self.vend = false;
+        self.ended = false;
+        self.mono = None;
+        self.stall = None;
+        self.last_shown = None;
+        self.last_clock = None;
+        self.cb_seen.1 = now;
+        self.phase = Phase::Buffering { since: None, first_ts: None, first_shown: false, initial: true, target: UNSET };
+        eprintln!("[engine] live: to the newest segment (generation {})", self.g[VIDEO]);
     }
 
     /// The title decodes with libav, without a license (no encryption signal, `clear_path`).
@@ -1683,7 +1788,10 @@ impl View {
         } else {
             self.cb_seen.1 = now;
             self.step = None;
-            if self.sh.net_error.lock().unwrap().is_some() {
+            if self.sh.live && self.sh.net_error.lock().unwrap().is_some() {
+                eprintln!("[engine] resume after the network error");
+                self.go_live_at(now);
+            } else if self.sh.net_error.lock().unwrap().is_some() {
                 let pos = self.position().unwrap_or(0.0);
                 eprintln!("[engine] resume after the network error: reconnecting at {pos:.3}s");
                 self.seek_at(pos, now);
@@ -1791,6 +1899,10 @@ impl View {
         if !speed.is_finite() || speed <= 0.0 || speed == self.speed {
             return;
         }
+        // Faster than the stream arrives.
+        if speed > 1.0 && self.live_ignored("set_speed") {
+            return;
+        }
         self.speed = speed;
         self.play_add(now);
         if let Some(p) = &self.pcm {
@@ -1867,6 +1979,9 @@ impl View {
 
     /// `seek_at`; `main_only`: the video comes from the main file only, no plan A.
     fn seek_from(&mut self, t_secs: f64, main_only: bool, now: Instant) {
+        if self.live_ignored("seek") {
+            return;
+        }
         self.play_stop(now);
         let max = self.duration().map_or(f64::MAX, |d| (d - END_MARGIN_S).max(0.0));
         let clamped = if t_secs.is_nan() { 0.0 } else { t_secs.clamp(0.0, max) };
@@ -1918,6 +2033,9 @@ impl View {
     }
 
     fn step_frame_at(&mut self, next: bool, now: Instant) -> Result<(), &'static str> {
+        if self.live_ignored("step_frame") {
+            return Err("live");
+        }
         if !self.paused || self.ended {
             return Err("playing");
         }
@@ -2027,6 +2145,9 @@ impl View {
     }
 
     fn reload_video_at(&mut self, now: Instant) {
+        if self.live_ignored("reload_video") {
+            return;
+        }
         let Some(pos) = self.last_clock.filter(|c| *c != UNSET) else { return };
         let max = self.duration().map_or(i64::MAX, |d| ((d - END_MARGIN_S).max(0.0) * 1e6) as i64);
         let target = pos.saturating_add(SWITCH_LEAD_US).min(max).max(pos);
@@ -2058,6 +2179,9 @@ impl View {
     }
 
     fn set_audio_track_at(&mut self, i: usize, now: Instant) {
+        if self.live_ignored("set_audio_track") {
+            return;
+        }
         let Some(p) = self.pcm.clone() else { return };
         if i >= self.langs.len() {
             return;
@@ -2222,6 +2346,12 @@ impl View {
         if self.expired.is_some() {
             return Tick { frame: None, wait: Some(PAUSED_WAIT) };
         }
+        // A live segment is gone: the ones after it would leave the picture standing until
+        // the clock reached them.
+        if (0..2).any(|i| self.sh.live_gap[i].load(Ordering::SeqCst) == self.g[i]) {
+            eprintln!("[engine] live: the next segment is gone");
+            self.go_live_at(now);
+        }
         if !self.paused && let Some(msg) = self.net_error() {
             eprintln!("[engine] paused: {msg}");
             self.pause_at(true, now);
@@ -2298,7 +2428,7 @@ impl View {
         // Start the clock. Play time 0 is the first audio sample (decision 3); the first
         // frame without audio. After a seek: the target (the PCM clock is already there).
         let c0 = if initial {
-            let origin = self.sh.audio_origin_us.load(Ordering::SeqCst);
+            let origin = self.sh.audio_origin(self.origin_g);
             match (&self.pcm, origin) {
                 (Some(_), o) if o != UNSET => o,
                 _ => first_ts.unwrap_or(0),
@@ -2622,7 +2752,11 @@ fn download_loop(urls: &[Track], mut cache: HashMap<String, Indexed>, tx: &SyncS
         // Video: urls[0] is the main file, urls[1] the plan A low-resolution one.
         let ti = if idx == AUDIO { track.min(urls.len() - 1) } else { V_MAIN };
         let low = if idx == VIDEO { urls.get(V_LOW) } else { None };
-        match download_job(&agent, &urls[ti], ti, low, &mut cache, tx, sh, idx, g, target) {
+        let job = match nfsource::provider_of(&urls[ti].url).filter(|p| p.live()) {
+            Some(p) => download_live(p, &urls[ti], ti, &mut cache, tx, sh, idx, g),
+            None => download_job(&agent, &urls[ti], ti, low, &mut cache, tx, sh, idx, g, target),
+        };
+        match job {
             Ok(JobEnd::Done) => {
                 if !send(tx, sh, idx, Msg::End(g)) {
                     return;
@@ -2978,6 +3112,113 @@ fn download_job(
         next += 1;
     }
     Ok(JobEnd::Done)
+}
+
+/// `download_job` of a live stream (`SegmentProvider::live`): no index and no target, the
+/// segments from the newest one on, in order. An init segment with an encryption signal stops
+/// playback before anything of its segment is sent (decision 54); nothing here asks for a
+/// license.
+#[allow(clippy::too_many_arguments)]
+fn download_live(
+    p: Arc<dyn nfsource::SegmentProvider>,
+    t: &Track,
+    track: usize,
+    cache: &mut HashMap<String, Indexed>,
+    tx: &SyncSender<Msg>,
+    sh: &Shared,
+    idx: usize,
+    g: u64,
+) -> Result<JobEnd> {
+    let mut retries = Retries::new(&RETRY_WAITS);
+    let url = t.url.as_str();
+    let mut ix = match cache.get(url) {
+        Some(ix) => ix.clone(),
+        None => match retrying(sh, idx, g, &mut retries, || load_index(t))? {
+            Some(ix) => ix,
+            None => return Ok(JobEnd::Superseded),
+        },
+    };
+    cache.insert(url.to_string(), ix.clone());
+    p.set_clock(sh.play_us.clone());
+    p.begin(None);
+    // Segment asked after, number of the next one for the log, and whether this job has
+    // sent its init segment.
+    let (mut after, mut seq, mut sent) = (None, 1u32, false);
+    loop {
+        if sh.current_gen(idx) != g || sh.stopped() {
+            return Ok(JobEnd::Superseded);
+        }
+        // The other stream stopped playback: no more requests.
+        if sh.failed() {
+            sh.wait_change(idx, g, None);
+            return Ok(JobEnd::Superseded);
+        }
+        let clock = sh.play_us.load(Ordering::Relaxed);
+        if clock != UNSET {
+            p.position(clock);
+        }
+        let step = retrying(sh, idx, g, &mut retries, || {
+            netinject::check(Scope::Media)?;
+            inject_403(sh, idx)?;
+            let p = p.clone();
+            open_interruptible(sh, idx, g, move || p.next_live(after))
+        })?;
+        let Some(Some(step)) = step else { return Ok(JobEnd::Superseded) };
+        let s = match step {
+            nfsource::LiveStep::Segment(s) => s,
+            nfsource::LiveStep::End => return Ok(JobEnd::Done),
+            nfsource::LiveStep::Gap => {
+                // `View::tick` starts a new generation at the newest segment.
+                sh.live_gap[idx].store(g, Ordering::SeqCst);
+                sh.wake();
+                sh.wait_change(idx, g, None);
+                return Ok(JobEnd::Superseded);
+            }
+            nfsource::LiveStep::Superseded => {
+                // Not by this generation: ask again, not in a busy loop.
+                sh.wait_change(idx, g, Some(Duration::from_millis(100)));
+                continue;
+            }
+        };
+        // `data` has no init boxes; checked too, so that a signal in it is not missed.
+        if [s.init.as_deref(), Some(&s.data[..])].into_iter().flatten().any(|b| crate::trailer::init_signals(b).init()) {
+            return Err(nfsource::Fatal(ENCRYPTED_PART.into()).into());
+        }
+        if let Some(init) = &s.init {
+            // Not into `cache`: a new generation starts from the one of `load`.
+            ix = Arc::new((moov_of(init, "the provider's init segment")?, SegIndex { timescale: ix.1.timescale, fragments: Vec::new() }, None));
+            sent = false;
+        }
+        if !sent {
+            if !send(tx, sh, idx, Msg::Init(g, ix.0.clone(), track, seq, None)) {
+                return Ok(JobEnd::Closed);
+            }
+            sent = true;
+        }
+        let total = s.data.len();
+        if total > MAX_FRAG_BYTES {
+            sh.fail(format!("影片資料損壞，已停止播放（{} fragment {seq} 大小 {total} bytes，超過上限 {MAX_FRAG_BYTES}）。請關閉視窗後重新播放。", STREAM[idx]));
+            return Ok(JobEnd::Failed);
+        }
+        let mut rx = FragRx::new(seq, total, true);
+        let open = |pos: u64| -> Result<Option<std::io::Cursor<Arc<[u8]>>>> {
+            let mut c = std::io::Cursor::new(s.data.clone());
+            c.set_position(pos);
+            Ok(Some(c))
+        };
+        let deliver = |mut frag: Frag| {
+            frag.shift = s.shift_us;
+            send(tx, sh, idx, Msg::Frag(g, frag))
+        };
+        match fetch_fragment(sh, idx, g, &mut retries, &mut rx, open, deliver)? {
+            None => return Ok(JobEnd::Superseded),
+            Some(Some(end)) => return Ok(end),
+            Some(None) => {}
+        }
+        sh.set_buffered(idx, g, s.start_us.saturating_add(s.dur_us));
+        after = Some(s.seq);
+        seq = seq.wrapping_add(1);
+    }
 }
 
 /// Time shift in µs of HLS segment `i` (`Frag::shift`, DEF-DSN-MULTIMAP). One per
@@ -4214,9 +4455,9 @@ impl AudioTrack {
             let Some(data) = cur.frag.buf.get(s.off, s.size) else { return Ok(false) };
             cur.next += 1;
             let pts = presentation_us(s.dts, s.cto, self.timescale, self.origin - cur.frag.shift);
-            if self.target == UNSET && sh.audio_origin_us.load(Ordering::SeqCst) == UNSET {
+            if self.target == UNSET {
                 // The priming before 0 is cut (`cut_frames`): the first sample heard is at 0.
-                sh.audio_origin_us.store(pts.max(0), Ordering::SeqCst);
+                sh.note_audio_origin(self.g, pts.max(0));
             }
             let au = match (&self.crypto, s.encrypted) {
                 (Some(tc), true) => {
@@ -4243,7 +4484,7 @@ impl AudioTrack {
                 // The libav path: an encrypted track stops the play (no other path, decision 54).
                 if ai.crypto.is_some() && c.path() == "libav" {
                     eprintln!("[engine] audio init segment from fragment {seq} is encrypted on the libav path: stopped");
-                    sh.fail("這段影片有加密的部分，已停止播放。".into());
+                    sh.fail(ENCRYPTED_PART.into());
                     self.done = true;
                     return Ok(false);
                 }
@@ -6961,5 +7202,421 @@ mod tests {
         assert!(report.sync_p95 < 50.0, "sync p95 {}", report.sync_p95);
         assert_eq!(groups.len(), 3);
         assert_eq!(report.shown as usize, total, "every frame shown, the 3 groups included");
+    }
+
+    /// Y-LIVE-ENGINE: live streams from a fake provider. No CDM, no network, no audio device.
+    mod live {
+        use super::*;
+        use nfsource::{LiveSegment, LiveStep, SegmentProvider};
+
+        /// A live provider: `next_live` gives `steps` in order, then blocks until `begin` or
+        /// `close`.
+        #[derive(Default)]
+        struct Fake {
+            init: Vec<u8>,
+            steps: Mutex<VecDeque<Result<LiveStep>>>,
+            /// (`begin` calls, closed)
+            state: Mutex<(u64, bool)>,
+            cv: Condvar,
+            calls: AtomicUsize,
+            waiting: AtomicUsize,
+        }
+
+        impl SegmentProvider for Fake {
+            fn service(&self) -> &'static str {
+                "test"
+            }
+            fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+                Ok((self.init.clone(), SegIndex { timescale: 1000, fragments: Vec::new() }))
+            }
+            fn begin(&self, _: Option<i64>) {
+                self.state.lock().unwrap().0 += 1;
+                self.cv.notify_all();
+            }
+            fn position(&self, _: i64) {}
+            fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
+                bail!("segment of a live stream")
+            }
+            fn close(&self) {
+                self.state.lock().unwrap().1 = true;
+                self.cv.notify_all();
+            }
+            fn live(&self) -> bool {
+                true
+            }
+            fn next_live(&self, _: Option<u64>) -> Result<LiveStep> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(s) = self.steps.lock().unwrap().pop_front() {
+                    return s;
+                }
+                self.waiting.fetch_add(1, Ordering::SeqCst);
+                let mut st = self.state.lock().unwrap();
+                let begun = st.0;
+                while st.0 == begun && !st.1 {
+                    st = self.cv.wait(st).unwrap();
+                }
+                self.waiting.fetch_sub(1, Ordering::SeqCst);
+                Ok(LiveStep::Superseded)
+            }
+        }
+
+        fn fake(init: Vec<u8>, steps: Vec<Result<LiveStep>>) -> Arc<Fake> {
+            Arc::new(Fake { init, steps: Mutex::new(steps.into()), ..Default::default() })
+        }
+
+        /// moov of a clear H.264 or AAC track, timescale 1000.
+        fn clear_moov(idx: usize) -> Vec<u8> {
+            let (kind, head, codec) = if idx == VIDEO {
+                (b"avc1", 78, bx(b"avcC", &[1, 100, 0, 31, 0xff, 0xe0, 0]))
+            } else {
+                (b"mp4a", 28, bx(b"esds", &[0, 0, 0, 0, 5, 2, 0x12, 0x10]))
+            };
+            let entry = bx(kind, &[vec![0; head], codec].concat());
+            let stbl = bx(b"stbl", &bx(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &entry].concat()));
+            let mdhd = bx(b"mdhd", &[&[0; 12][..], &1000u32.to_be_bytes(), &[0; 8]].concat());
+            let trak = bx(b"trak", &bx(b"mdia", &[mdhd, bx(b"minf", &stbl)].concat()));
+            bx(b"moov", &[mvhd_v0(1000, 0), trak].concat())
+        }
+
+        /// One moof with one 8-byte sample (a NAL with its length) at `tfdt` ms, and its mdat.
+        fn group(tfdt: u32) -> Vec<u8> {
+            let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+            let moof = |off: u32| {
+                let traf = [bx(b"tfhd", &be(&[0x2_0018, 1, 100, 8])), bx(b"tfdt", &be(&[0, tfdt])), bx(b"trun", &be(&[1, 1, off]))];
+                bx(b"moof", &bx(b"traf", &traf.concat()))
+            };
+            let n = moof(0).len() as u32;
+            [moof(n + 8), bx(b"mdat", &[0, 0, 0, 4, 0x41, 1, 2, 3])].concat()
+        }
+
+        /// Segment `seq` with `data`, 100 ms long, at media time = player time.
+        fn segment(seq: u64, data: Vec<u8>, init: Option<Vec<u8>>) -> Result<LiveStep> {
+            Ok(LiveStep::Segment(LiveSegment { seq, init: init.map(Into::into), data: data.into(), start_us: seq as i64 * 100_000, dur_us: 100_000, shift_us: 0 }))
+        }
+
+        fn seg(seq: u64) -> Result<LiveStep> {
+            segment(seq, group(seq as u32 * 100), None)
+        }
+
+        fn live_shared() -> Arc<Shared> {
+            let mut sh = Shared::new(UNSET);
+            sh.live = true;
+            Arc::new(sh)
+        }
+
+        fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < end, "timeout: {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn describe(m: &Msg) -> String {
+            match m {
+                Msg::Init(..) => "Init".into(),
+                Msg::Frag(_, f) => format!("Frag({}, shift {})", f.seq, f.shift),
+                Msg::End(_) => "End".into(),
+            }
+        }
+
+        /// The download thread of the video stream over `p`, until `End`, a fatal error, or
+        /// `quiet` with `p` waiting: its messages, and the error.
+        fn download(p: Arc<dyn SegmentProvider>, quiet: impl Fn() -> bool) -> (Vec<String>, Option<String>) {
+            let sh = live_shared();
+            let track = Track { url: nfsource::register_provider(p), sidx: None };
+            let (tx, rx) = mpsc::sync_channel(64);
+            let (s, t) = (sh.clone(), track.clone());
+            let h = std::thread::spawn(move || download_main(&[t], HashMap::new(), &tx, &s, VIDEO));
+            let mut msgs: Vec<String> = Vec::new();
+            wait_for("download", || {
+                msgs.extend(rx.try_iter().map(|m| describe(&m)));
+                msgs.last().is_some_and(|m| m == "End") || sh.failed() || quiet()
+            });
+            sh.stop.store(true, Ordering::SeqCst);
+            h.join().unwrap();
+            msgs.extend(rx.try_iter().map(|m| describe(&m)));
+            let error = sh.error.lock().unwrap().clone();
+            (msgs, error)
+        }
+
+        /// Returns a frame for every sample.
+        struct Shows;
+
+        impl Dec for Shows {
+            fn path(&self) -> &'static str {
+                "fake"
+            }
+            fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+                Vec::new()
+            }
+            fn init_video(&mut self, _: &mp4::VideoInfo) -> Result<()> {
+                Ok(())
+            }
+            fn deinit_video(&mut self) {}
+            fn reset_video(&mut self) {}
+            fn decode(&mut self, s: Option<&cdm::Sample>, ts: i64) -> Result<Option<cdm::VideoFrame>> {
+                Ok(s.map(|_| cdm::VideoFrame { ts, width: 2, height: 2, data: Vec::new() }))
+            }
+            fn decrypt(&mut self, _: &cdm::Sample, _: i64, _: &mut Vec<u8>) -> Result<()> {
+                bail!("no decrypt on a live stream")
+            }
+        }
+
+        /// Video only: download thread, decode loop and View over `p`, ticked until `done`.
+        /// Returns the pts of the frames shown.
+        fn play(p: Arc<Fake>, done: impl Fn(&View) -> bool) -> (Vec<i64>, [u64; 2]) {
+            let sh = live_shared();
+            let track = Track { url: nfsource::register_provider(p), sidx: None };
+            let (tx, vrx) = mpsc::sync_channel(FRAG_CHAN);
+            let (ftx, frx) = mpsc::sync_channel(FRAME_CHAN);
+            let s = sh.clone();
+            let download = std::thread::spawn(move || download_main(&[track], HashMap::new(), &tx, &s, VIDEO));
+            let s = sh.clone();
+            let decode = std::thread::spawn(move || cdm_loop(&mut Shows, &s, &mut new_video_track(vrx, ftx, Vec::new()), &mut None, None).unwrap());
+            let mut view = View::new(sh.clone(), frx, None, f64::INFINITY, vec!["en".into()]);
+            let mut shown = Vec::new();
+            wait_for("play", || {
+                shown.extend(view.tick().frame.map(|f| f.ts));
+                done(&view)
+            });
+            sh.stop.store(true, Ordering::SeqCst);
+            decode.join().unwrap();
+            download.join().unwrap();
+            (shown, view.g)
+        }
+
+        /// Acceptance 1.
+        #[test]
+        fn three_segments_then_end() {
+            let init = clear_moov(VIDEO);
+            let (msgs, error) = download(fake(init.clone(), vec![seg(0), seg(1), seg(2), Ok(LiveStep::End)]), || false);
+            assert_eq!(msgs, ["Init", "Frag(1, shift 0)", "Frag(2, shift 0)", "Frag(3, shift 0)", "End"]);
+            assert_eq!(error, None);
+            let (shown, g) = play(fake(init, vec![seg(0), seg(1), seg(2), Ok(LiveStep::End)]), View::ended);
+            assert_eq!(shown.last(), Some(&200_000));
+            assert_eq!(g, [0, 0]);
+        }
+
+        /// Acceptance 2: media times from 1,000,000 s, moved by the shift of the segment.
+        #[test]
+        fn shift_moves_the_first_frame_to_the_start() {
+            let step = Ok(LiveStep::Segment(LiveSegment { seq: 7, init: None, data: group(1_000_000_000).into(), start_us: 0, dur_us: 100_000, shift_us: -1_000_000_000_000 }));
+            let (shown, _) = play(fake(clear_moov(VIDEO), vec![step, Ok(LiveStep::End)]), View::ended);
+            assert!((0..=1_000_000).contains(&shown[0]), "{shown:?}");
+        }
+
+        struct NoLicense(Arc<AtomicUsize>, bool);
+
+        impl LicenseProvider for NoLicense {
+            fn license(&mut self, _: &mut cdm::Cdm, _: &[u8]) -> Result<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                bail!("license of a live stream")
+            }
+            fn release(&mut self) -> bool {
+                true
+            }
+            fn clear_manifest(&self) -> bool {
+                self.1
+            }
+        }
+
+        fn start(p: Arc<Fake>, clear_manifest: bool, licenses: Arc<AtomicUsize>) -> Result<(Engine, View)> {
+            let track = |p: Arc<Fake>| Track { url: nfsource::register_provider(p), sidx: None };
+            // Its own provider: without audio output the engine closes it at once.
+            let audio = track(fake(clear_moov(AUDIO), Vec::new()));
+            let content = Source {
+                name: "live".into(),
+                video: track(p),
+                video_alternates: Vec::new(),
+                audio: vec![crate::nfsource::AudioSource { name: "en".into(), lang: "en".into(), track: audio }],
+                pssh: Vec::new(),
+                license: Box::new(NoLicense(licenses, clear_manifest)),
+            };
+            Engine::start(Options { limit_secs: f64::INFINITY, no_audio: true, inject_decode_err: Vec::new(), content })
+        }
+
+        /// Acceptance 3.
+        #[test]
+        fn no_duration_and_the_operations_are_ignored() {
+            let licenses = Arc::new(AtomicUsize::new(0));
+            let (engine, mut v) = start(fake(clear_moov(VIDEO), Vec::new()), true, licenses.clone()).unwrap();
+            assert!(v.is_live() && v.clear());
+            assert_eq!(v.duration(), None);
+            v.pause(true);
+            v.seek(10.0);
+            assert_eq!(v.step_frame(true), Err("live"));
+            v.reload_video();
+            v.set_audio_track(0);
+            v.set_speed(1.5);
+            assert_eq!(v.ignored, ["seek", "step_frame", "reload_video", "set_audio_track", "set_speed"]);
+            assert_eq!((v.g, v.sh.req.lock().unwrap().g, v.speed(), v.position()), ([0, 0], [0, 0], 1.0, None));
+            drop(engine.finish());
+            assert_eq!(licenses.load(Ordering::SeqCst), 0);
+        }
+
+        /// Acceptance 4: close while `next_live` waits.
+        #[test]
+        fn close_while_waiting() {
+            let p = fake(clear_moov(VIDEO), Vec::new());
+            let (engine, _v) = start(p.clone(), true, Arc::default()).unwrap();
+            wait_for("next_live", || p.waiting.load(Ordering::SeqCst) == 1);
+            let t = Instant::now();
+            drop(engine.finish()); // joins the download thread
+            assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+            wait_for("request thread", || p.waiting.load(Ordering::SeqCst) == 0);
+        }
+
+        /// Acceptance 5: the clock does not wait for the time of a segment after a gap.
+        #[test]
+        fn gap_goes_to_the_newest_segment() {
+            let p = fake(clear_moov(VIDEO), vec![seg(0), Ok(LiveStep::Gap), seg(600), Ok(LiveStep::End)]);
+            let (shown, g) = play(p, View::ended);
+            assert_eq!(shown.last(), Some(&60_000_000), "{shown:?}");
+            assert_eq!(g, [1, 1]);
+        }
+
+        /// A new generation starts from the init segment of `load`, not from the last one of the
+        /// generation before (the contract of `LiveSegment::init`).
+        #[test]
+        fn new_generation_starts_from_the_init_of_load() {
+            // The same track with timescale 2000: its times would read as half.
+            let mut other = clear_moov(VIDEO);
+            let p = other.windows(4).position(|w| w == b"mdhd").unwrap() + 16;
+            other[p..p + 4].copy_from_slice(&2000u32.to_be_bytes());
+            let steps = vec![seg(0), segment(1, group(200), Some(other)), Ok(LiveStep::Gap), seg(600), Ok(LiveStep::End)];
+            let (shown, g) = play(fake(clear_moov(VIDEO), steps), View::ended);
+            assert_eq!(shown.last(), Some(&60_000_000), "{shown:?}");
+            assert_eq!(g, [1, 1]);
+        }
+
+        /// Acceptance 6 and 10.
+        #[test]
+        fn new_init_before_its_segment_and_every_moof() {
+            let mut other = clear_moov(VIDEO);
+            other.extend(bx(b"free", &[1; 4]));
+            let steps = vec![seg(0), seg(1), segment(2, group(200), Some(other)), Ok(LiveStep::End)];
+            let (msgs, _) = download(fake(clear_moov(VIDEO), steps), || false);
+            assert_eq!(msgs, ["Init", "Frag(1, shift 0)", "Frag(2, shift 0)", "Init", "Frag(3, shift 0)", "End"]);
+            let three = [group(0), group(10), group(20)].concat();
+            let (msgs, _) = download(fake(clear_moov(VIDEO), vec![segment(0, three, None), Ok(LiveStep::End)]), || false);
+            assert_eq!(msgs, ["Init", "Frag(1, shift 0)", "Frag(1, shift 0)", "Frag(1, shift 0)", "End"]);
+        }
+
+        /// Acceptance 7.
+        #[test]
+        fn fatal_error_is_not_retried() {
+            let p = fake(clear_moov(VIDEO), vec![Err(nfsource::Fatal("直播停止了。".into()).into())]);
+            let (msgs, error) = download(p.clone(), || false);
+            assert_eq!((msgs.len(), error.as_deref()), (0, Some("直播停止了。")));
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+        }
+
+        /// Acceptance 8.
+        #[test]
+        fn resume_after_a_network_error_goes_live() {
+            let sh = live_shared();
+            let (_tx, rx) = mpsc::sync_channel(FRAME_CHAN);
+            let mut v = View::new(sh.clone(), rx, None, f64::INFINITY, vec!["en".into()]);
+            v.pause(true);
+            *sh.net_error.lock().unwrap() = Some("x".into());
+            v.pause(false);
+            assert_eq!((v.g, v.net_error(), v.is_paused()), ([1, 1], None, false));
+            assert!(v.ignored.is_empty(), "seek_at was called: {:?}", v.ignored);
+        }
+
+        /// Acceptance 9: audio of the old generation handled after `go_live`.
+        #[test]
+        fn old_audio_does_not_set_the_clock_origin() {
+            let sh = live_shared();
+            let pcm = Arc::new(Pcm::new(OUT_RATE as usize * 3, false));
+            let (ftx, frx) = mpsc::sync_channel(FRAME_CHAN);
+            let mut v = View::new(sh.clone(), frx, Some(pcm.clone()), f64::INFINITY, vec!["en".into()]);
+            let (tx, rx) = mpsc::sync_channel(8);
+            let (autx, _aurx) = mpsc::sync_channel(8);
+            let mut a = new_audio_track(Some(rx), Some(autx), vec!["en".into()]).unwrap();
+            let mut dec = FakeDec::default();
+            let mut feed = |a: &mut AudioTrack, g: u64, tfdt: u32| {
+                let mut r = FragRx::new(1, group(tfdt).len(), true);
+                let frag = r.feed(&group(tfdt)).unwrap().remove(0);
+                send(&tx, &sh, AUDIO, Msg::Init(g, clear_moov(AUDIO), 0, 1, None));
+                send(&tx, &sh, AUDIO, Msg::Frag(g, frag));
+                while a.step(&mut dec, &sh).unwrap() {}
+            };
+            v.go_live();
+            feed(&mut a, 0, 5_000);
+            assert_eq!((sh.audio_origin(0), sh.audio_origin(v.origin_g)), (5_000_000, UNSET));
+            a.restart(1, UNSET);
+            feed(&mut a, 1, 9_000);
+            assert!(pcm.push_at(1, Some(9_000_000), &vec![0.0; AUDIO_LOW_FRAMES * crate::audio::OUT_CH], None));
+            ftx.send(VOut::Frame(1, cdm::VideoFrame { ts: 9_100_000, width: 2, height: 2, data: Vec::new() })).unwrap();
+            let t0 = Instant::now();
+            v.tick_at(t0);
+            v.tick_at(t0 + PREBUFFER);
+            assert_eq!(v.position(), Some(9.0));
+        }
+
+        /// Acceptance 11: `live()` not overridden: `download_job` (index and `segment`).
+        #[test]
+        fn other_providers_use_the_index() {
+            struct Vod;
+            impl SegmentProvider for Vod {
+                fn service(&self) -> &'static str {
+                    "test"
+                }
+                fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+                    let f = |i: i64| Fragment { start: i * 100, dur: 100, offset: 0, size: group(0).len() as u32 };
+                    Ok((clear_moov(VIDEO), SegIndex { timescale: 1000, fragments: vec![f(0), f(1)] }))
+                }
+                fn begin(&self, _: Option<i64>) {}
+                fn position(&self, _: i64) {}
+                fn segment(&self, i: usize) -> Result<Option<Arc<[u8]>>> {
+                    Ok(Some(group(i as u32 * 100).into()))
+                }
+                fn close(&self) {}
+            }
+            let (msgs, _) = download(Arc::new(Vod), || false);
+            assert_eq!(msgs, ["Init", "Frag(1, shift 0)", "Frag(2, shift 0)", "End"]);
+        }
+
+        /// Each encryption signal alone, after a clear moov (`pssh` beside the moov box).
+        fn signals() -> [(&'static str, Vec<u8>); 4] {
+            let with = |b: Vec<u8>| [clear_moov(VIDEO), b].concat();
+            [
+                ("tenc", with(bx(b"tenc", &[0; 24]))),
+                ("pssh", with(bx(b"pssh", &[0; 24]))),
+                ("encv", with(bx(b"encv", &[0; 78]))),
+                ("enca", with(bx(b"enca", &[0; 28]))),
+            ]
+        }
+
+        /// Acceptance 12.
+        #[test]
+        fn encryption_in_the_middle_stops() {
+            let mut cases: Vec<(&str, Result<LiveStep>)> = signals().map(|(n, init)| (n, segment(1, group(100), Some(init)))).into();
+            cases.push(("pssh in the data", segment(1, [bx(b"pssh", &[0; 24]), group(100)].concat(), None)));
+            for (name, second) in cases {
+                let p = fake(clear_moov(VIDEO), vec![seg(0), second, seg(2)]);
+                let (msgs, error) = download(p.clone(), || false);
+                assert_eq!(msgs, ["Init", "Frag(1, shift 0)"], "{name}");
+                assert_eq!(error.as_deref(), Some(ENCRYPTED_PART), "{name}");
+                assert_eq!(p.calls.load(Ordering::SeqCst), 2, "{name}");
+            }
+        }
+
+        /// Acceptance 13.
+        #[test]
+        fn encrypted_start_is_refused_without_a_license() {
+            let licenses = Arc::new(AtomicUsize::new(0));
+            let mut cases: Vec<(&str, Vec<u8>, bool)> = signals().map(|(n, init)| (n, init, true)).into();
+            cases.push(("manifest", clear_moov(VIDEO), false));
+            for (name, init, clear_manifest) in cases {
+                let p = fake(init, Vec::new());
+                let e = start(p.clone(), clear_manifest, licenses.clone()).err().expect(name);
+                assert_eq!(start_error_text(&e, "網路"), "這部直播有加密，播放器還不支援加密的直播", "{name}");
+                assert_eq!(p.calls.load(Ordering::SeqCst), 0, "{name}");
+            }
+            assert_eq!(licenses.load(Ordering::SeqCst), 0);
+        }
     }
 }

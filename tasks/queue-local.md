@@ -1284,7 +1284,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | partial | partial（#1220 留言，docs/qa/Y-COPY-LINK-OBS.md；youtu.be 格式，轉 sa；65 s 未完成） | #1220 | — |
 | 356 | Y-LIVE-OBS2 | qa（只有文件） | `docs/qa/Y-LIVE-OBS2.md`（新） | ready（前置，lead 2026-12-31） | #1224 | — |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
-| 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress| review（PR #1223，swe-593，3 個檔都在 Scope；審查 review_run + brief，lead 段落 r-gh-ratelimit.md；triage docs/triage/DEF-GH-RATELIMIT.md 不在 main，待補）| #1222 | — |
+| 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress | merged（PR #1223，85494c89，2026-12-31；待 lead 驗收：timer daemon-reload、24 h 失敗次數） | #1222 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。

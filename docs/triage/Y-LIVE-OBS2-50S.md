@@ -72,3 +72,33 @@
 
 - 結論交 pm。issue #1224 留言。
 - 本文件不含片名、帳號、token、cookie、設定檔 id 與網址。
+
+## 增補：omniplay yt-play 未登入播 120 秒（2027-01-01）
+
+依據：`wt/lead-build/lead-obs2-50s.md` 第 4 節第 4 點。
+
+### 做法
+
+- 版本：main 的 `e1bd3ed3`，用 `git archive` 展開到 `/var/tmp/omniplay-build/triage/src`，release 建置到 `/var/tmp/omniplay-build/triage/target`。main tree 的舊執行檔（12-28 建置）沒有用。
+- 指令：`tools/headless.sh <建置的 omniplay> yt-play aqz-KE-bpKQ 120`。
+- 環境：HOME、XDG_CONFIG_HOME、XDG_DATA_HOME 指向暫時目錄，沒有讀取 `~/.config/omniplay/`。cookie 數量 0，模式 `anon`。
+- 第 1 次執行結束碼 1，原因是 `omniplay-ytbg` 沒有建置（`YouTube 元件沒有安裝`）。補上 `--features ytbg` 建置後重跑，結果如下。
+
+### 結果
+
+- 結束碼 0。`[yt-play] 120 s deadline: stop`，`[yt-play] engine finished via=exit`。
+- 約 50 秒（log 的 `sync t=50.0s` 與 `t=55.0s`）沒有錯誤。`[youtube_play] service=youtube logged_out=1 status=OK`。
+- 播放統計：`frames: shown=7155 dropped=1 (0.01%) span=119.80s avg_fps=59.72`。`cdm: nonmono=0 decode_errors=0`。
+- `[youtube_media]` 的 SABR 回應有 `media` 與 `media_end` 部分，沒有錯誤碼。
+- 廣告：log 沒有 `ad stage error`，也沒有 `ad_break` 的行。
+
+### 注意
+
+- log 中 SABR 回應都標示 `live true`。omniplay 把這部影片當作直播處理，不是一般 VOD。lead 指定「一般公開影片」，但 `aqz-KE-bpKQ` 是 qa 用的 yt-play 測試影片，這點需要 lead 確認。
+- 在 `live` 的串流上，未登入 120 秒沒有失敗。這和 anon Chrome 在約 50 秒失敗的結果不一致。兩者的差異可能來自 Chrome 瀏覽器（headless、暫時設定檔、CDP），也可能來自影片本身，這次紀錄無法分開。
+- 按 lead 的規則，第 4 點沒有在約 50 秒失敗，所以不另開交接單。
+
+### 結論
+
+- omniplay 未登入、headless 的 yt-play 在 120 秒內正常播放，沒有約 50 秒的失敗。
+- 這次不能判定 Y-LIVE-OBS2 的 anon 失敗是否也會在 omniplay 的其他串流上出現。如果要判定，lead 需要指定一部一般 VOD（非 `live true`）與一部 Y-LIVE-OBS2 的直播，各播 120 秒以上。

@@ -90,13 +90,40 @@
 - 沒有廣告枠的 8 部：`rOhRqSSqL8E`、`8vaOW_2EpLc`、`AmIwjHLfxJM`、`g-VhekwNE9I`、`Nw4Kjhe3bCY`、`ocw4t_lvDcU`、`jeXQd98CAYk`、`UwAHK2klkLU`。
 - 這些「無枠」只表示頁面載入時 `adPlacements` 為空。還沒有播放，不能判定這些直播播放時完全沒有廣告。
 
-## 未做的項目（第 2 輪）
+## 第 2 輪第 3 步（無廣告枠的 2 部）
 
-- 第 3 步（10 分鐘播放、CDP `Network` 記錄、heartbeat 時間、CUEPOINT 逐列、SABR 解碼、格式 5 項）：未做。
-- 延長規則（0 筆 CUEPOINT 或 0 次廣告時延長 1 次，每部 30 分鐘）：未用到，因為第 3 步未做。
-- 前次 `docs/qa/Y-LIVE-OBS.md` 的 log 中，`BklbwvfmsvI` 等頻道 B 的 6 部是已結束的影片，不列入。
+- 依 #1224 最新留言（pm，依 lead 的指示）：改用 `g-VhekwNE9I`（政府）與 `8vaOW_2EpLc`（學校）。
+- 開啟：`cred_browser.py open anon --task Y-LIVE-OBS2 --play --minutes 60`，連接埠 9338。播放只用頁面的 `video` 元素，靜音。
+- 觀察程式只記請求的主機與路徑（不含查詢字串）、請求數、狀態碼與播放器狀態的變化。紀錄檔只放在 scratchpad，不進 repo。
+- 讀取的項目：`ad-showing` 的 class、錯誤元素的有無、`video` 的 `paused`、`readyState`、`currentTime`。
+- `Network` 記錄只包括 `Network.enable` 之後的請求。
+
+### 結果
+
+| 影片 id | 種類 | 計畫時間 | 實際播放 | 播放器狀態 |
+|---|---|---|---|---|
+| `g-VhekwNE9I` | 政府 | 600 秒 | 約 50 秒 | 約 50.4 秒出現錯誤，`paused` true，`readyState` 0，`currentTime` 0 |
+| `8vaOW_2EpLc` | 學校 | 100 秒 | 約 51 秒 | 約 51.4 秒出現錯誤，`paused` true，`readyState` 0，`currentTime` 0 |
+
+- 兩部都在約 50 秒時出現播放錯誤（與前次 Y-LIVE-OBS 的現象相同）。兩部的播放都沒有到 10 分鐘。依 #1224 的規則，不硬播。
+- 兩部都在出現錯誤前沒有 `ad-showing`。
+- 第 1 次計畫 600 秒的紀錄（`g-VhekwNE9I`）：請求計數為 `videoplayback` 20、heartbeat 5、其他廣告或統計 24、其他 273。`player/heartbeat` 在約 3.6、18.7、33.7、48.8 秒有 POST，狀態碼都是 200。
+- 第 2 次 100 秒紀錄（`8vaOW_2EpLc`）：heartbeat 的 POST 有 5 次，狀態碼 200。
+- 只有 `ad_or_stats` 的請求（`pagead`、`api/stats`、`ptracking`），沒有 `player/ad_break` 的請求。
+- 沒有出現 `CUEPOINT_LIST`。這裡只記錄到錯誤發生前的約 50 秒，沒有 CUEPOINT 的紀錄。
+- `currentTime` 在約 8 秒時是 46805 或 46796，這是直播的 DVR 位置，不是影片秒數。
+
+### 未做
+
+- 10 分鐘播放（兩部都在約 50 秒失敗）。
+- CDP 的 `videoplayback` POST 內文與 SABR 解碼（需要 `src/youtube_sabr.rs` 的工具，本輪未執行）。
+- 每筆 CUEPOINT 的逐列紀錄、格式 5 項，因為沒有播到 CUEPOINT。
+- 延長規則（0 筆 CUEPOINT 或 0 次廣告時延長 1 次，每部 30 分鐘）：因為播放在約 50 秒失敗，無法判定 0 筆是否為真。依 pm 的指示，不寫結論。
+- 錯誤的原因未找到。Chrome 的錯誤細節沒有記錄，只記了 `.ytp-error` 元素的有無。
 
 ## 限制
 
+- 第 3 步的 2 部都沒有播到 10 分鐘，因此 `#1224` 的甲（無廣告枠的直播，3 分鐘內沒有 CUEPOINT）無法依本紀錄判定。紀錄照實寫，結論交 lead。
+- 前次 `docs/qa/Y-LIVE-OBS.md` 的頻道 B 6 部是已結束的影片，不列入。
 - 瀏覽器是 Chrome（CDP）。omniplay 是 WebKitGTK，身分與廣告可能不同。
-- 前次在這個瀏覽器播放時，約 30 至 50 秒後出現 「Something went wrong」。第 3 步的 10 分鐘播放需先排除這個問題。
+- 本輪在這個瀏覽器兩次播放都在約 50 秒失敗。在排除這個問題之前，10 分鐘播放無法完成。

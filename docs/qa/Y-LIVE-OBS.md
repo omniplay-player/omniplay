@@ -6,11 +6,19 @@
 - 不用租約（YouTube 不在播放租約內）。
 - 只記名稱、數量、狀態與影片 id。不記網址、token、cookie、`visitorData`。
 
+## 0. 更正（2026-12-31，lead 指示）
+
+- 頻道 B（`@247_LiveStream`）的 6 部**不是直播**。重新核對（唯讀，只看欄位名稱與值）：`videoDetails` 沒有 `isLive` 欄位，`microformat.liveBroadcastDetails.isLiveNow` 是 `false`，而且有 `endTimestamp`。這 6 部是已結束的影片。
+- 原文寫頻道 B 是「沒有廣告的直播」，這是錯的。第 1、2、3 節中，頻道 B 的紀錄改為「已結束的影片、沒有廣告」。
+- 實播的 `BklbwvfmsvI` 在 log 中是 `video 620 fragments`、`duration 3722.600s`（約 1 小時 2 分），與已結束影片相符。`yt-play` log 的 `live true` 是 `read_response` 的變數，表示回應沒有因跳轉而作廢，不代表直播中。
+- 因此，本文件中所有依 `live true` 或「沒有廣告的直播」推論的結論，都不成立。實際確認的直播只有頻道 A 的 5 部（`isLive` 為 `true`、`isLiveNow` 為 `true`、有廣告）。
+- 停止條件的結論不變：這 5 部直播都停在廣告檢查（`ads stop: break has no index`）。直播可以播的樣本，這一輪沒有找到。
+
 ## 結論：部分完成，停止條件成立
 
 - 6 部直播：2 個頻道，每個頻道取前幾部。
   - 頻道 A（`@Live247io`）：5 部，全部有廣告（`adPlacements` 1 或 2 個）。
-  - 頻道 B（`@247_LiveStream`）：6 部，全部沒有廣告（`adPlacements` 0）。取其中 1 部 `BklbwvfmsvI` 用 `yt-play` 實播。
+  - 頻道 B（`@247_LiveStream`）：6 部，**已結束的影片，不是直播**（見第 0 節），全部沒有廣告（`adPlacements` 0）。取其中 1 部 `BklbwvfmsvI` 用 `yt-play` 實播，它是 620 段、3722.6 s 的已結束影片。
 - 停止條件：一般公開直播有廣告，而 omniplay 目前不能播（見第 3 節）。依 issue，回報 lead，不開 Y-LIVE-ENGINE。
 - (c) 快要結束的直播：這一輪沒有找到。直播的 `liveBroadcastDetails` 只有 `isLiveNow` 與 `startTimestamp`，沒有結束時間，無法判斷快要結束。
 - 10 項觀察中，完成 4 項，部分完成 3 項，未做 3 項（第 5 節）。
@@ -19,7 +27,7 @@
 
 | 分類 | 影片 id | 來源 | 結果 |
 |---|---|---|---|
-| (a) 沒有廣告 | `BklbwvfmsvI`、`vhI9E1rOWvE`、`3_dKwH92vYc`、`43gabj9ch_c`、`gfW7kt5jeyQ`、`KmGJ6hkghs8` | `ytInitialPlayerResponse`，`adPlacements` 0 | 用 `yt-play` 實播 20 s：結束碼 0，shown=580，dropped=0 |
+| (a') 已結束的影片，沒有廣告（非直播，見第 0 節） | `BklbwvfmsvI`、`vhI9E1rOWvE`、`3_dKwH92vYc`、`43gabj9ch_c`、`gfW7kt5jeyQ`、`KmGJ6hkghs8` | `ytInitialPlayerResponse`，`adPlacements` 0 | 用 `yt-play` 實播 20 s：結束碼 0，shown=580，dropped=0 |
 | (b) 有廣告 | `EpMxRikak6c`、`95gWo9Ef8x4`、`eR35E3Lyx4s`、`8PnUycrXsV0`、`fJcdQ9uYoas` | 同上，`adPlacements` 1 或 2 | `yt-play`：結束碼 1，`ads stop: break has no index` |
 | (c) 快要結束 | 無 | 直播沒有結束時間 | 未找到 |
 
@@ -75,7 +83,7 @@
 ## 3. 停止條件
 
 - (b) 的 5 部在 omniplay 停止：`ads stop: break has no index`，結束碼 1。
-- (a) 的 6 部沒有廣告，omniplay 可以播放（實播 1 部）。
+- 頻道 B 的 6 部是已結束的影片，沒有廣告，omniplay 可以播放（實播 1 部）。這不是直播的結果。
 - 依 issue 的停止條件，「一般公開直播都有我們不能播的廣告」成立。這個結論只根據 5 部 (b) 的實播結果。需要 lead 判斷。
 - 不開 Y-LIVE-ENGINE（issue 的停止條件）。
 

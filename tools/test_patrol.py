@@ -1171,6 +1171,109 @@ class CredBrowser(unittest.TestCase):
         self.assertEqual(len(patrol.cred_browser.entries()[1]), 1)
 
 
+class GhLimit(unittest.TestCase):
+    """DEF-GH-RATELIMIT: the release check is cached, and a GitHub rate limit warns once before it is an error."""
+    LIMIT = "gh api repos/x exit 1: gh: API rate limit exceeded for user (HTTP 403)"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.sha, self.run_status, self.calls = "aaa", "completed", []
+
+    def act(self, fail=None, now=NOW):
+        """One patrol. fail: {source: error text}, source one of ready, list, main, prs, issues, compare."""
+        fail, self.calls = fail or {}, []
+
+        def fake(cmd, timeout=60):
+            what = None
+            if cmd[0] == "git":
+                return "v1.0.0\n"
+            if cmd[:2] == ["gh", "api"]:
+                what = "compare" if "/compare/" in cmd[2] else "runs" if cmd[2].endswith("check-runs") else "main"
+            elif cmd[:2] == ["gh", "pr"]:
+                what = "prs"
+            elif cmd[:2] == ["gh", "issue"]:
+                what = "issues"
+            elif "ready-to-merge" in cmd:
+                what = "ready"
+            elif cmd[-1] == "list":
+                what = "list"
+            self.calls.append(what)
+            if what in fail:
+                raise RuntimeError(fail[what])
+            if what == "main":
+                return json.dumps({"sha": self.sha, "commit": {"committer": {"date": "1970-01-01T00:00:00Z"}}})
+            if what == "compare":
+                return json.dumps({"ahead_by": 2})
+            if what == "runs":
+                return json.dumps({"check_runs": [{"status": self.run_status, "conclusion": "success"}]})
+            return "[]" if cmd[0] == "gh" else ""
+
+        with mock.patch.object(patrol, "sh", fake), mock.patch.object(patrol, "STATE_DIR", self.d), \
+                mock.patch.object(patrol, "REMOTE_LINES", []), mock.patch.object(patrol, "read_btime", lambda: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = patrol.run_act(ROLES2, [], [], now=now)
+        return code, err.getvalue()
+
+    def state(self):
+        return json.loads((self.d / "state.json").read_text(encoding="utf-8"))
+
+    def release_calls(self):
+        return (self.calls.count("compare"), self.calls.count("runs"))
+
+    def test_same_sha_and_tag_are_not_asked_again(self):
+        self.act()
+        self.assertEqual(self.release_calls(), (1, 1))
+        self.act(now=NOW + 300)
+        self.assertEqual(self.release_calls(), (0, 0))
+        self.assertEqual(self.state()["release"], {"sha": "aaa", "tag": "v1.0.0", "due": True})
+        self.sha = "bbb"
+        self.act(now=NOW + 600)
+        self.assertEqual(self.release_calls(), (1, 1))
+
+    def test_running_ci_or_failed_call_is_not_cached(self):
+        self.run_status = "in_progress"
+        self.act()
+        self.assertEqual(self.state()["release"], {})
+        self.act(now=NOW + 300)
+        self.assertEqual(self.release_calls(), (1, 1))
+        self.run_status = "completed"
+        self.act(now=NOW + 600)
+        saved, self.sha = self.state()["release"], "bbb"
+        self.act({"compare": self.LIMIT}, now=NOW + 900)
+        self.assertEqual(self.state()["release"], saved)
+
+    def test_second_rate_limit_in_a_row_is_an_error(self):
+        code, err = self.act({"main": self.LIMIT})
+        self.assertEqual(code, 0)
+        self.assertIn("warning: main: ", err)
+        self.assertIn("(rate limit, 1/2)", err)
+        code, err = self.act({"main": "gh: HTTP 429"}, now=NOW + 300)
+        self.assertEqual(code, 1)
+        self.assertIn("(rate limit, 2 patrols in a row)", err)
+        self.assertEqual(self.act({"prs": self.LIMIT}, now=NOW + 600)[0], 1)
+
+    def test_a_good_patrol_resets_the_count(self):
+        codes = [self.act(f, now=NOW + 300 * i)[0] for i, f in enumerate(({"list": self.LIMIT}, None, {"ready": self.LIMIT}))]
+        self.assertEqual(codes, [0, 0, 0])
+
+    def test_two_sources_count_once(self):
+        self.assertEqual(self.act({"ready": self.LIMIT, "issues": self.LIMIT})[0], 0)
+        self.assertEqual(self.state()["gh_limited"], 1)
+
+    def test_another_403_is_an_error_at_once(self):
+        code, err = self.act({"main": "gh: Resource not accessible by integration (HTTP 403)"})
+        self.assertEqual(code, 1)
+        self.assertNotIn("warning", err)
+
+    def test_old_state_file_is_read(self):
+        (self.d / "state.json").write_text('{"sent": {"k": 1}}', encoding="utf-8")
+        with mock.patch.object(patrol, "STATE_DIR", self.d):
+            st = patrol.load_state()
+        self.assertEqual((st["sent"], st["release"], st["gh_limited"]), ({"k": 1}, {}, 0))
+
+
 class LoginRe(unittest.TestCase):
     def test_paths_and_urls_are_not_login(self):
         for t in ("wt/lead-build/login-profile.md", "~/.config/omniplay/login", "https://example.com/login"):

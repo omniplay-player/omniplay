@@ -25,6 +25,8 @@ are idle or done get a prompt (the CRED-BROWSER one also a working pane); one pr
 action on that machine. The remote lines are REMOTE_LINES; a line without a queue file is skipped.
 Exit code 1 when herdr or gh failed. herdr on a remote machine is tried twice per run; a run where both
 fail only warns, and the second such run in a row is an error (decision 241).
+A GitHub rate limit ("rate limit" or "HTTP 429" in the message; another 403 is an error at once) only warns the
+first time; the second run in a row that meets one is an error, and so is each later one (DEF-GH-RATELIMIT).
 The lead is the agent in the pane that tools/hooks/roles.json names, in this workspace; its name
 does not matter (herdr names can be null). A swe tab is an agent whose name has swe-<N> or whose
 working directory is a swe worktree (../wt/<TaskID>-swe-<N>/). Each pane counts once. An open swe
@@ -274,6 +276,8 @@ REMOTE_RETRY_WAIT = 5  # s between the two tries of herdr on a remote machine (d
 # Measured on x1 (2026-12-26): a good call takes 13-38 s, herdr gives up on a bad one after 17 s.
 REMOTE_BUDGET = 45
 REMOTE_FAIL_MAX = 2  # failed patrols in a row before a remote machine counts as an error
+GH_LIMIT_MAX = 2  # patrols in a row with a GitHub rate limit before it counts as an error
+GH_LIMIT_RE = re.compile(r"rate limit|HTTP 429", re.I)
 PY_SLOTS = 2  # AGENTS.md: local cargo 2 + py 2; designer (docs only) takes no slot
 # Claude Code's own login prompts only: a standalone `/login` command (not inside a path or URL) or "token revoked".
 LOGIN_RE = re.compile(r"(?:^|(?<=[\s`]))/login(?=[.,;:!?)`'\"]*(?:\s|$))|token revoked", re.M)
@@ -464,7 +468,8 @@ def load_state(d=None):
         st = {}
     return {"sent": dict(st.get("sent") or {}), "idle_since": dict(st.get("idle_since") or {}), "boot": dict(st.get("boot") or {}),
             "told": dict(st.get("told") or {}),
-            "remote_fail": dict(st.get("remote_fail") or {})}
+            "remote_fail": dict(st.get("remote_fail") or {}),
+            "release": dict(st.get("release") or {}), "gh_limited": int(st.get("gh_limited") or 0)}
 
 
 def save_state(st, now, d=None):
@@ -521,19 +526,26 @@ def remote_agents(machine):
 
 def gather(roles, agents, swe, errors, now, state):
     """Facts for plan(). Each source that fails adds one line to `errors` and leaves its fact empty.
-    state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns."""
+    state["remote_fail"]: {machine: failed patrols in a row}; below REMOTE_FAIL_MAX a remote failure only warns.
+    state["gh_limited"]: patrols in a row with a GitHub rate limit; below GH_LIMIT_MAX it only warns.
+    state["release"]: {"sha", "tag", "due"} of the last final release check; the same sha and tag are not asked again."""
     f = {"roles": roles, "merge": [], "review": [], "release_due": False, "local_ready": 0, "swe_count": len(swe),
          "ready_py": 0, "swe_py": 0, "remote": {}, "inprog": [], "stall": False, "login": [], "review_runs": review_runs(now),
          "qa_runs": qa_runs(now), "swe_runs": swe_runs(now), "cred": cred_expired(now)}
     pq = [sys.executable, "-I", str(ROOT / "tools/pr_queue.py")]
+    limited = []  # failures of GitHub sources that are a rate limit
+
+    def gh_failed(source, e):
+        (limited if GH_LIMIT_RE.search(str(e)) else errors).append(f"{source}: {e}")
+
     try:
         f["merge"] = [(int(l.split()[0]), l.split()[1]) for l in sh([*pq, "ready-to-merge"]).splitlines() if l.strip()]
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
-        errors.append(f"ready-to-merge: {e}")
+        gh_failed("ready-to-merge", e)
     try:
         f["review"] = [int(l.split()[0].lstrip("#")) for l in sh([*pq, "list"]).splitlines() if l.strip()]
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
-        errors.append(f"pr_queue list: {e}")
+        gh_failed("pr_queue list", e)
     qlocal = ROOT / "tasks/queue-local.md"
     f["ready_py"] = queue_ready_py(qlocal)
     f["local_ready"] = max(0, queue_ready(qlocal) - f["ready_py"])
@@ -549,20 +561,25 @@ def gather(roles, agents, swe, errors, now, state):
         main_age = now - parse_time(c["commit"]["committer"]["date"])
         sha = c["sha"]
         tags = [t for t in sh(["git", "-C", str(ROOT), "tag", "--list", "v*", "--sort=-v:refname"]).split() if "-" not in t]
-        if tags and main_age >= RELEASE_QUIET:
+        cached = state["release"]
+        if tags and main_age >= RELEASE_QUIET and (cached.get("sha"), cached.get("tag")) == (sha, tags[0]):
+            f["release_due"] = bool(cached.get("due"))
+        elif tags and main_age >= RELEASE_QUIET:
             ahead = json.loads(sh(["gh", "api", f"repos/{REPO}/compare/{tags[0]}...main"])).get("ahead_by", 0)
             runs = json.loads(sh(["gh", "api", f"repos/{REPO}/commits/{sha}/check-runs"])).get("check_runs", [])
             ok = bool(runs) and all(r.get("status") == "completed" and r.get("conclusion") in ("success", "skipped", "neutral") for r in runs)
             f["release_due"] = ahead > 0 and ok
+            if runs and all(r.get("status") == "completed" for r in runs):  # not while CI still runs
+                state["release"] = {"sha": sha, "tag": tags[0], "due": f["release_due"]}
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-        errors.append(f"main: {e}")
+        gh_failed("main", e)
     try:
         prs = json.loads(sh(["gh", "pr", "list", "-R", REPO, "--state", "open", "--json", "updatedAt", "--limit", "100"]))
         quiet = all(now - parse_time(p["updatedAt"]) > STALL_AFTER for p in prs)
         f["stall"] = main_age is not None and main_age > STALL_AFTER and quiet and bool(
             f["local_ready"] or f["ready_py"] or sum(r["ready"] for r in f["remote"].values()))
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-        errors.append(f"open PRs: {e}")
+        gh_failed("open PRs", e)
     try:
         issues = json.loads(sh(["gh", "issue", "list", "-R", REPO, "--state", "open", "--label", "status:in-progress",
                                 "--json", "number,title", "--limit", "100"]))
@@ -572,7 +589,13 @@ def gather(roles, agents, swe, errors, now, state):
                 if m and re.search(rf"[\\/]wt[\\/]{re.escape(m.group(1))}-(swe|design)-\d+([\\/]|$)", a.get("cwd") or ""):
                     f["inprog"].append((i["number"], a["pane_id"]))
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-        errors.append(f"in-progress issues: {e}")
+        gh_failed("in-progress issues", e)
+    n = state["gh_limited"] = state["gh_limited"] + 1 if limited else 0  # one per patrol, however many sources
+    for line in limited:
+        if n >= GH_LIMIT_MAX:
+            errors.append(f"{line} (rate limit, {n} patrols in a row)")
+        else:
+            print(f"patrol --act: warning: {redact(line)} (rate limit, {n}/{GH_LIMIT_MAX})", file=sys.stderr)
     fails = state["remote_fail"]
     state["remote_fail"] = {m: 0 for m in f["remote"]}  # a paused machine is not checked: its count is dropped
     for machine, r in f["remote"].items():

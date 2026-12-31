@@ -119,6 +119,10 @@ pub mod part {
     pub const SABR_ERROR: u32 = 44;
     /// GV `ump_part_id.proto:26`: the client must ask for the `player` response again (decision 226).
     pub const RELOAD_PLAYER_RESPONSE: u32 = 46;
+    /// GV `ump_part_id.proto`: the state of a live stream.
+    pub const LIVE_METADATA: u32 = 31;
+    /// GV `ump_part_id.proto`: the server moves the play position of a live stream.
+    pub const SABR_SEEK: u32 = 45;
     /// GV `protos/video_streaming/ump_part_id.proto:37`.
     pub const SABR_CONTEXT_UPDATE: u32 = 57;
     pub const STREAM_PROTECTION_STATUS: u32 = 58;
@@ -805,6 +809,73 @@ pub struct CuepointList {
 }
 
 // ---------------------------------------------------------------------------
+// Live stream parts
+//
+// Read field by field, not as `prost` messages: only numbers and whether a text field is there
+// are kept, so the values of `broadcast_id` and `video_id` never leave the parser.
+// ---------------------------------------------------------------------------
+
+/// `LIVE_METADATA` (GV `sabr_live_metadata.proto`, commit 407a418c).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveMetadata {
+    pub has_broadcast_id: bool,
+    pub head_sequence_number: Option<i64>,
+    pub head_time_ms: Option<i64>,
+    pub wall_time_ms: Option<i64>,
+    pub has_video_id: bool,
+    pub post_live_dvr: Option<bool>,
+    pub min_seekable_time_ticks: Option<i64>,
+    pub min_seekable_timescale: Option<i64>,
+    pub max_seekable_time_ticks: Option<i64>,
+    pub max_seekable_timescale: Option<i64>,
+}
+
+/// `SABR_SEEK` (GV `sabr_seek.proto`): where the server moves the play position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SabrSeek {
+    pub seek_media_time: Option<i64>,
+    pub seek_media_timescale: Option<i64>,
+    pub seek_source: Option<i64>,
+}
+
+impl SabrSeek {
+    /// The target in ms. None: no time, or no timescale.
+    pub fn time_ms(&self) -> Option<i64> {
+        let scale = i128::from(self.seek_media_timescale.filter(|s| *s > 0)?);
+        i64::try_from(i128::from(self.seek_media_time?) * 1000 / scale).ok()
+    }
+}
+
+/// The value of the varint field `n` among `fields`.
+fn int_field(fields: &[(u32, &'static str, &[u8])], n: u32) -> Option<i64> {
+    let (_, _, mut v) = *fields.iter().rev().find(|(m, t, _)| (*m, *t) == (n, "varint"))?;
+    prost::encoding::decode_varint(&mut v).ok().map(|x| x as i64)
+}
+
+fn live_metadata(data: &[u8]) -> Option<LiveMetadata> {
+    let f = wire_fields(data)?;
+    let has = |n: u32| f.iter().any(|(m, _, _)| *m == n);
+    let int = |n: u32| int_field(&f, n);
+    Some(LiveMetadata {
+        has_broadcast_id: has(1),
+        head_sequence_number: int(3),
+        head_time_ms: int(4),
+        wall_time_ms: int(5),
+        has_video_id: has(6),
+        post_live_dvr: int(8).map(|v| v != 0),
+        min_seekable_time_ticks: int(12),
+        min_seekable_timescale: int(13),
+        max_seekable_time_ticks: int(14),
+        max_seekable_timescale: int(15),
+    })
+}
+
+fn sabr_seek(data: &[u8]) -> Option<SabrSeek> {
+    let f = wire_fields(data)?;
+    Some(SabrSeek { seek_media_time: int_field(&f, 1), seek_media_timescale: int_field(&f, 2), seek_source: int_field(&f, 3) })
+}
+
+// ---------------------------------------------------------------------------
 // Request
 // ---------------------------------------------------------------------------
 
@@ -875,6 +946,11 @@ pub enum Event {
     StreamProtectionStatus(StreamProtectionStatus),
     /// All cue points of one `CUEPOINT_LIST` part, in order, none removed.
     CuepointList(Vec<AdCuepoint>),
+    /// `CUEPOINT_LIST` for a reader of a live stream ([`ResponseReader::live`]): `type` and
+    /// `event` of each cue point, as they came (None: the field is not there).
+    LiveCuepoints(Vec<(Option<i32>, Option<i32>)>),
+    LiveMetadata(LiveMetadata),
+    SabrSeek(SabrSeek),
     SabrContextUpdate(SabrContextUpdate),
     SabrContextSendingPolicy(SabrContextSendingPolicy),
     /// `RELOAD_PLAYER_RESPONSE`: the log line with the fields of the part (no content), and the
@@ -896,11 +972,17 @@ pub struct ResponseReader {
     open: HashSet<u8>,
     /// Parts received so far, by kind (for [`response_shape`]).
     kinds: BTreeMap<u32, u32>,
+    live: bool,
 }
 
 impl ResponseReader {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A reader for a live stream: `CUEPOINT_LIST` comes as [`Event::LiveCuepoints`].
+    pub fn live() -> Self {
+        ResponseReader { live: true, ..Self::default() }
     }
 
     /// Adds a chunk of the response body and returns the events of the parts
@@ -976,7 +1058,11 @@ impl ResponseReader {
             }
             part::CUEPOINT_LIST => {
                 let l: CuepointList = decode(&p.data, "CuepointList")?;
-                Event::CuepointList(cuepoints(&l)?)
+                if self.live {
+                    Event::LiveCuepoints(l.ssap_infos.iter().map(|i| i.cuepoint.as_ref().map_or((None, None), |c| (c.r#type, c.event))).collect())
+                } else {
+                    Event::CuepointList(cuepoints(&l)?)
+                }
             }
             part::SABR_CONTEXT_UPDATE => {
                 let u: SabrContextUpdate = decode(&p.data, "SabrContextUpdate")?;
@@ -999,6 +1085,8 @@ impl ResponseReader {
                 eprintln!("{line}");
                 Event::ReloadPlayerResponse { line, token: reload_token(&p.data) }
             }
+            part::LIVE_METADATA if live_metadata(&p.data).is_some() => Event::LiveMetadata(live_metadata(&p.data).unwrap_or_default()),
+            part::SABR_SEEK if sabr_seek(&p.data).is_some() => Event::SabrSeek(sabr_seek(&p.data).unwrap_or_default()),
             kind => {
                 let name = if kind == part::SNACKBAR_MESSAGE { " SNACKBAR_MESSAGE" } else { "" };
                 eprintln!(

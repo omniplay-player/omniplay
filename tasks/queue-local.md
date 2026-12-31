@@ -1282,6 +1282,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
 | 352 | Y-LIVE-OBS | qa（只有文件） | partial | partial（#1217 留言，docs/qa/Y-LIVE-OBS.md；停止條件成立，轉 lead） | #1217 | — |
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | partial | partial（#1220 留言，docs/qa/Y-COPY-LINK-OBS.md；youtu.be 格式，轉 sa；65 s 未完成） | #1220 | — |
+| 356 | Y-LIVE-OBS2 | qa（只有文件） | `docs/qa/Y-LIVE-OBS2.md`（新） | pending（低優先；等 architect 觀察方法 1 段，lead 判斷 2026-12-31）：1 部有廣告直播的 CUEPOINT 細節，不擋 Y-LIVE-PLAY | — | — |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
 | 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress| review（PR #1223，swe-593，3 個檔都在 Scope；審查 review_run + brief，lead 段落 r-gh-ratelimit.md；triage docs/triage/DEF-GH-RATELIMIT.md 不在 main，待補）| #1222 | — |
 
@@ -1314,3 +1315,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-31 pm（coordinator）：第 354 列 #1221 派給 designer-594，in-progress。
 2026-12-31 pm（coordinator）：第 355 列 PR #1223 開，review。triage 文件 b9b9faa8 不在 origin/main，pm 之後補進 main（或 PR 內文引用）。
 2026-12-31 pm：第 352、353 列 qa 部分完成。Y-LIVE-OBS 停止條件成立（轉 lead）；Y-COPY-LINK-OBS 網頁版格式是 youtu.be（轉 sa 改 REQ-YT-240 (b)）。
+2026-12-31 pm：lead 判斷 Y-LIVE-OBS：規則不改，白名單空，Y-LIVE-PLAY 可開工。新增第 356 列 Y-LIVE-OBS2（pending，等 architect 觀察方法，不 ready）。Y-LIVE-ENGINE 與 SABR 等 architect 技術段落。

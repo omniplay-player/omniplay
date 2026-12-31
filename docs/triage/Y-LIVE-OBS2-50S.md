@@ -92,13 +92,14 @@
 - `[youtube_media]` 的 SABR 回應有 `media` 與 `media_end` 部分，沒有錯誤碼。
 - 廣告：log 沒有 `ad stage error`，也沒有 `ad_break` 的行。
 
-### 注意
+### 更正（lead 第 5 節）
 
-- log 中 SABR 回應都標示 `live true`。omniplay 把這部影片當作直播處理，不是一般 VOD。lead 指定「一般公開影片」，但 `aqz-KE-bpKQ` 是 qa 用的 yt-play 測試影片，這點需要 lead 確認。
-- 在 `live` 的串流上，未登入 120 秒沒有失敗。這和 anon Chrome 在約 50 秒失敗的結果不一致。兩者的差異可能來自 Chrome 瀏覽器（headless、暫時設定檔、CDP），也可能來自影片本身，這次紀錄無法分開。
-- 按 lead 的規則，第 4 點沒有在約 50 秒失敗，所以不另開交接單。
+- 前一版的「live true 表示直播」是錯的。`live true` 是 `read_response` 的變數，表示回應沒有因跳轉而作廢，不代表直播。`aqz-KE-bpKQ` 是一般公開影片。
+- 依 lead 第 5 節第 2 點，這次就是要的比對：omniplay 未登入、headless 播一般影片 120 秒，結束碼 0，約 50 秒沒有失敗。
+- 依第 5 節第 3 點，不加直播比對。omniplay 沒有直播的播放路徑。
 
 ### 結論
 
-- omniplay 未登入、headless 的 yt-play 在 120 秒內正常播放，沒有約 50 秒的失敗。
-- 這次不能判定 Y-LIVE-OBS2 的 anon 失敗是否也會在 omniplay 的其他串流上出現。如果要判定，lead 需要指定一部一般 VOD（非 `live true`）與一部 Y-LIVE-OBS2 的直播，各播 120 秒以上。
+- omniplay 未登入、headless 播一般影片 120 秒正常，沒有約 50 秒的失敗。
+- anon Chrome 約 50 秒的失敗改為低優先（lead 第 5 節第 4 點）。triage 不再主動查，除非 lead 重新指派。
+- 未登入的直播觀察只能依開工條件甲（沒有廣告段、0 筆 CUEPOINT）。anon 瀏覽器的問題解決前，這是唯一的路徑。

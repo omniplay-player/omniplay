@@ -745,5 +745,5 @@ REQ 欄對照 `docs/requirements/player.md`（REQ-PLAY）與 `docs/requirements/
 | Q-CACHE-DIR | 海報快取目錄：建議 `~/.cache/nfview/posters/`，並修改 REQ-PLAY-113 允許該目錄 | Done | lead | REQ-BRW-041、REQ-PLAY-113 | — | lead 決定 3：用 `$XDG_CACHE_HOME/nfview/posters/`（未設定時 `~/.cache/nfview/posters/`）。REQ-PLAY-113 改成允許 3 個目錄（另含 CDM 憑證 `$XDG_DATA_HOME/nfplay/cdm/`），spec 已改（c28203e），REQ 已改（9264e62） |
 | Q-BRW-LIMITS | 上限數值：磁碟快取 200 MiB、海報記憶體 64 MiB、閒置 CPU 5% 是 sa 提議值，spec 沒有規定 | Done | lead | REQ-BRW-042、043、061 | — | lead 決定 3：同意提議值。B2 實測後不合理再由 lead 調整 |
 | Q-BRW-CMD | `nfview browse` 指令名稱暫定 | Done | lead | REQ-BRW-010 | — | lead 決定 3：定案 `nfview browse`、`nfview play <網址或 id>`、`nfview test-play`。需求文件已移除「暫定」字樣（9264e62） |
-| Y-LIVE-ENGINE | YouTube 直播的 engine 與 nfsource 路徑（第 1 版：已登入、沒有廣告段、0 筆 CUEPOINT） | Merged（PR #1226，6f8f2687；issue #1225） | swe | 無 | #1225 | #1225 |
+| Y-LIVE-ENGINE | YouTube 直播的 engine 與 nfsource 路徑（第 1 版：已登入、沒有廣告段、0 筆 CUEPOINT） | Merged（PR #1226，6f8f2687；issue #1225） | swe | 無 | #1225 | 2027-01-01 pm 登錄（lead 第 8 節，甲已確認）。PR #1226 合併後由 pm 更新 |
 | Y-LIVE-SABR | YouTube 直播的 SABR 協定與播放（第 1 版：adPlacements 是空的直播；只有預測的直播在開始前停止） | In Progress（issue #1227，ENGINE 已合併；architect 第 2 節定稿，lead 第 8 節） | swe（高風險需 lead） | 357 | #1227 | 2027-01-01 pm 登錄。lead 第 8 節：停住時送一般 player 請求（20 s、60 s，每次最多 2 次）；欄位 21、24 只限最外層，廣告段空的直播不送 |

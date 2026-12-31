@@ -1317,3 +1317,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-31 pm：第 352、353 列 qa 部分完成。Y-LIVE-OBS 停止條件成立（轉 lead）；Y-COPY-LINK-OBS 網頁版格式是 youtu.be（轉 sa 改 REQ-YT-240 (b)）。
 2026-12-31 pm：lead 判斷 Y-LIVE-OBS：規則不改，白名單空，Y-LIVE-PLAY 可開工。新增第 356 列 Y-LIVE-OBS2（pending，等 architect 觀察方法，不 ready）。Y-LIVE-ENGINE 與 SABR 等 architect 技術段落。
 2026-12-31 pm：sa 2d297569 完成 Y-LIVE-PLAY 的 REQ 側（028 (7)、221 (e2)(e3)、驗收 (6)(7)）。Y-LIVE-PLAY 的 ENGINE、SABR 技術段落等 architect。Y-LIVE-OBS2（356）等 architect 觀察方法。
+2026-12-31 pm：暫停 Y-LIVE-PLAY 的 ENGINE、SABR 開 issue，等 lead 重新判斷（architect `arch-yt-live-tech.md` 第 0 節：開工依據有錯，BklbwvfmsvI 不是直播）。Y-LIVE-OBS2（356）建議改前置，等 lead。

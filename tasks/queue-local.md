@@ -1282,7 +1282,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
 | 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | `docs/qa/Y-COPY-LINK-OBS.md`（新） | ready（網頁版複製連結的輸出格式，只觀察，不佔 cargo 名額）：REQ-YT-240 (b) 的 [待觀察] | #1220 | — |
-| 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | `docs/design/Y-MOCK-OVERLAY-HOVER.html`、`.md`（新） | ready（放大預覽的尺寸示意稿，不佔 cargo 名額，決定 198）：REQ-YT-231 (b) 的尺寸與樣式，使用者確認 | #1221 | — |
+| 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
 | 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress| in-progress（swe-593，coordinator 派在本機線 py，worktree `../wt/DEF-GH-RATELIMIT-swe-593/`，基底 origin/main）。高風險：lead 段落 r-gh-ratelimit.md；完成後 review_run + brief| #1222 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
@@ -1311,3 +1311,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-30 pm：新增第 354 列 Y-MOCK-OVERLAY-HOVER #1221（designer，只有文件），ready。REQ-YT-231 (b) 放大預覽改 Netflix 式（28f49879），尺寸待示意稿與使用者確認。
 2026-12-31 pm：新增第 355 列 DEF-GH-RATELIMIT #1222（swe，高風險，lead 段落），ready。派工後 review tab，丙的 timer 合併後由 platform-merge daemon-reload。
 2026-12-31 pm（coordinator）：第 355 列 #1222 派給 swe-593（本機線 py），in-progress。注意：這個任務是 swe（高風險）不是 py，佔的 slot 以 coordinator 為準。
+2026-12-31 pm（coordinator）：第 354 列 #1221 派給 designer-594，in-progress。

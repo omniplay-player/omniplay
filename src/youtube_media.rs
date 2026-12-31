@@ -34,17 +34,19 @@
 //!   does not look for ads, and it does not skip any segment (REQ-CLR-007). A
 //!   [`ProtocolChanged`] error stops playback with the text "服務協定改變" (REQ-YT-011).
 //!   Neither error changes the client identity or the stream.
+//! - A live stream ([`SabrMedia::start_live`], REQ-YT-221) uses the same connection with its own
+//!   state (see the part "Live streams" below).
 
-use crate::nfsource::{Fatal, SegmentProvider, Track};
+use crate::nfsource::{Fatal, LiveSegment, LiveStep, SegmentProvider, Track};
 use crate::seek_index::{self, SegIndex};
 use crate::youtube_sabr::{
     self as sabr, AudioFormatCapability, BufferedRange, ClientAbrState, ClientInfo, Event, FormatId, MediaCapabilities, MediaHeader, ProtocolChanged,
     QualityLimits, ReloadToken, ResponseReader, StreamerContext, VideoFormatCapability, VideoPlaybackAbrRequest,
 };
 use anyhow::{anyhow, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -288,10 +290,30 @@ impl SabrMedia {
     /// Start the connection thread. It sends its first request when the engine loads a
     /// track.
     pub fn start(cfg: SabrConfig) -> Result<SabrMedia> {
-        Self::start_with(cfg, ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(READ_TIMEOUT).build())
+        Self::start_with(cfg, Self::agent())
+    }
+
+    /// [`SabrMedia::start`] for a live stream: the tracks are live providers. No ads.
+    pub fn start_live(cfg: SabrConfig) -> Result<SabrMedia> {
+        Self::start_as(cfg, Self::agent(), Some((LIVE_EMPTY_WAIT, Arc::default())))
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(READ_TIMEOUT).build()
+    }
+
+    /// How a stopped live stream asks `player`. Set it before the first track loads.
+    pub fn set_live_check(&self, check: LiveCheck) {
+        *self.inner.live_check.lock().unwrap() = Some(check);
     }
 
     fn start_with(cfg: SabrConfig, agent: ureq::Agent) -> Result<SabrMedia> {
+        Self::start_as(cfg, agent, None)
+    }
+
+    /// `live`: the least wait after an empty response, and the offset of the clock of a live
+    /// stream (tests move it). None: a video.
+    fn start_as(cfg: SabrConfig, agent: ureq::Agent, live: Option<(Duration, Arc<AtomicU64>)>) -> Result<SabrMedia> {
         let s = |f: FormatId| Stream::new(f);
         let mut streams = vec![s(cfg.video), s(cfg.audio)];
         for _ in &cfg.ads {
@@ -324,8 +346,11 @@ impl SabrMedia {
             video_given: false,
             skips: vec![Arc::default(); n_ads],
             skipped: Arc::default(),
+            live: live.as_ref().map(|_| Live::new(Instant::now())),
         };
-        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), urls: Mutex::default(), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
+        let is_live = live.is_some();
+        let (empty_wait, skew_ms) = live.unwrap_or_default();
+        let inner = Arc::new(Inner { st: Mutex::new(st), cv: Condvar::new(), agent, po_token: cfg.po_token, client: cfg.client, video_id: cfg.video_id, f38: cfg.extra.f38, f72: cfg.extra.f72, reloader: Mutex::new(None), live: is_live, live_check: Mutex::new(None), empty_wait, skew_ms, urls: Mutex::default(), shape_log: crate::youtube_play::ads_enabled().into(), #[cfg(test)] shape_lines: Mutex::default() });
         let t = inner.clone();
         std::thread::Builder::new().name("sabr".into()).spawn(move || t.run())?;
         let track = |k| Inner::track(&inner, k);
@@ -647,6 +672,9 @@ fn event_kind(ev: &Event) -> &'static str {
         Event::SabrContextUpdate(_) => "context_update",
         Event::SabrContextSendingPolicy(_) => "context_policy",
         Event::ReloadPlayerResponse { .. } => "reload_player_response",
+        Event::LiveCuepoints(_) => "cuepoints",
+        Event::LiveMetadata(_) => "live_metadata",
+        Event::SabrSeek(_) => "sabr_seek",
         Event::Skipped { .. } => "skipped",
     }
 }
@@ -730,10 +758,15 @@ struct State {
     skips: Vec<Arc<AtomicBool>>,
     /// The flag of the break whose ad loaded last; before that, the one of the pre-roll break.
     skipped: Arc<AtomicBool>,
+    /// Some: a live stream; `s` then only holds the formats and the closed flags.
+    live: Option<Live>,
 }
 
 impl State {
     fn wants_request(&self) -> bool {
+        if let Some(l) = &self.live {
+            return l.wants([self.s[VIDEO].closed, self.s[AUDIO].closed]);
+        }
         self.s.iter().any(|s| s.needs_init() || s.needs_media())
     }
 
@@ -823,6 +856,12 @@ struct Inner {
     f72: Option<QualityLimits>,
     /// See [`SabrMedia::set_reloader`]. Used by the connection thread only; never taken while `st` is held.
     reloader: Mutex<Option<Reloader>>,
+    /// [`State::live`] is Some.
+    live: bool,
+    /// See [`SabrMedia::set_live_check`]. As `reloader`.
+    live_check: Mutex<Option<LiveCheck>>,
+    empty_wait: Duration,
+    skew_ms: Arc<AtomicU64>,
     /// The `Track::url` of every track of the connection, for [`SabrMedia::close_all`].
     urls: Mutex<Vec<String>>,
     /// Log the shape of each request and response (decision 228).
@@ -930,13 +969,20 @@ struct Open {
     pending: Option<(usize, FormatId)>,
     init: bool,
     num: i32,
+    /// `MediaHeader::start_ms` (live streams).
+    start_ms: Option<i64>,
     data: Vec<u8>,
 }
 
 impl Inner {
     /// The track at index `k` of [`State::s`].
     fn track(inner: &Arc<Inner>, k: usize) -> Track {
-        let url = crate::nfsource::register_provider(Arc::new(SabrTrack { inner: inner.clone(), k }));
+        let provider: Arc<dyn SegmentProvider> = if inner.live {
+            Arc::new(LiveTrack { inner: inner.clone(), k })
+        } else {
+            Arc::new(SabrTrack { inner: inner.clone(), k })
+        };
+        let url = crate::nfsource::register_provider(provider);
         inner.urls.lock().unwrap().push(url.clone());
         Track { url, sidx: None }
     }
@@ -966,6 +1012,9 @@ impl Inner {
                 match rx.recv_timeout(POLL) {
                     Ok(r) => break Some(r),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if self.live {
+                            self.live_stall();
+                        }
                         let st = self.lock();
                         if st.epoch != req.epoch || st.closed {
                             break None;
@@ -1036,6 +1085,8 @@ impl Inner {
             eprintln!("[youtube_media] reload n={n} failed: {e}");
             if ad_stage || e == Error::Ads {
                 st.fatal.get_or_insert(ADS_MSG.into());
+            } else if matches!(e, Error::LiveEncrypted | Error::NotLive) {
+                st.fatal.get_or_insert(e.to_string());
             } else {
                 st.err = Some(e.to_string());
                 st.err_pause = true;
@@ -1050,6 +1101,14 @@ impl Inner {
         loop {
             if st.closed {
                 return None;
+            }
+            if self.live {
+                drop(st);
+                self.live_stall();
+                st = self.lock();
+                if st.closed {
+                    return None;
+                }
             }
             if st.fatal.is_none() && !st.err_pause && st.wants_request() {
                 let p = st.next_stream();
@@ -1100,6 +1159,14 @@ impl Inner {
                 _ => st.play_ms,
             },
         };
+        // A live stream names no init segment (GV `buildRequestBody`).
+        let (player_ms, init_ids, buffered) = match &st.live {
+            Some(l) => {
+                let clock = st.clock.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).filter(|&us| us != crate::nfsource::CLOCK_UNSET);
+                (l.player_ms(clock), Vec::new(), (0..2).filter_map(|k| l.buffered(k, &st.s[k].format)).collect())
+            }
+            None => (player_ms, current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(), current.iter().filter_map(Stream::buffered).collect::<Vec<_>>()),
+        };
         let abr = ClientAbrState {
             client_viewport_width: st.viewport.map(|v| v.0),
             client_viewport_height: st.viewport.map(|v| v.1),
@@ -1116,8 +1183,8 @@ impl Inner {
         let req = VideoPlaybackAbrRequest {
             client_abr_state: Some(abr),
             // The formats whose init segment the client has.
-            initialization_format_ids: current.iter().filter(|s| s.init.is_some()).map(|s| s.format.clone()).collect(),
-            buffered_ranges: current.iter().filter_map(Stream::buffered).collect(),
+            initialization_format_ids: init_ids,
+            buffered_ranges: buffered,
             video_playback_ustreamer_config: Some(conn.ustreamer.clone()),
             selected_audio_format_ids: if ad { conn.ad_audio.clone() } else { ids(AUDIO) },
             selected_video_format_ids: if ad { vec![conn.ad_video.clone()] } else { ids(VIDEO) },
@@ -1140,7 +1207,7 @@ impl Inner {
         self.log_shape(|| sabr::request_shape(req.serial, &req.url, &req.body).map(|l| format!("{l} stream={}", stream_name(req.stream))).into());
         let sent_at = Instant::now();
         let resp = r.send_bytes(&req.body).map_err(|e| Stop::Transport(seek_index::http_error(e).to_string()))?;
-        let mut reader = ResponseReader::new();
+        let mut reader = if self.live { ResponseReader::live() } else { ResponseReader::new() };
         let result = self.read_response(req, resp.into_reader(), sent_at, &mut reader);
         // Also after an error: the parts up to it are what the comparison needs.
         self.log_shape(|| vec![sabr::response_shape(req.serial, reader.kinds())]);
@@ -1157,6 +1224,10 @@ impl Inner {
         let can_reload = self.reloader.lock().unwrap().is_some();
         let with_ads = self.lock().has_ads();
         let mut reload = None;
+        if let Some(l) = self.lock().live.as_mut() {
+            (l.seek_seen, l.delivered_before) = (None, l.delivered);
+            l.s.iter_mut().for_each(|s| s.dropped_full = false);
+        }
         let (mut kinds, mut media_bytes, mut backoff_ms) = (std::collections::BTreeMap::<&'static str, u32>::new(), 0usize, None::<i32>);
         loop {
             {
@@ -1214,6 +1285,9 @@ impl Inner {
         if let Some(token) = reload {
             return Err(Stop::Reload(token));
         }
+        if self.live {
+            return self.end_live_response(st, news, backoff_ms);
+        }
         // The video's request before the ads: what it brings or not says nothing about the ad.
         if req.stream != st.active / 2 {
             return Ok(());
@@ -1253,6 +1327,11 @@ impl Inner {
     /// Diagnostics of a request: numbers only (no URL, cookie or token).
     fn log_request(&self, req: &Req) {
         let st = self.lock();
+        if let Some(l) = &st.live {
+            let ranges: Vec<String> = (0..2).map(|k| l.buffered(k, &st.s[k].format).map_or(format!("{}:-", NAMES[k]), |b| format!("{}:{}..{}", NAMES[k], b.start_segment_index, b.end_segment_index))).collect();
+            eprintln!("[youtube_media] request #{}: live, player_time_ms {}, buffered [{}], {}, abr fields={}", req.serial, req.player_ms, ranges.join(" "), selected_text(&st), req.fields);
+            return;
+        }
         let ranges: Vec<String> = st
             .s
             .iter()
@@ -1282,6 +1361,7 @@ impl Inner {
             return Err(Stop::Superseded);
         }
         match ev {
+            Event::MediaHeader(h) if self.live => self.live_header(&h, open, headers)?,
             Event::MediaHeader(h) => {
                 let itag = h.format_id.as_ref().and_then(|f| f.itag).or(h.itag);
                 let is_init = h.is_initialization_segment.unwrap_or(false);
@@ -1298,7 +1378,7 @@ impl Inner {
                 }
                 drop(st);
                 let id = h.header_id.unwrap_or(0) as u8;
-                open.insert(id, Open { stream, pending, init: is_init, num: h.segment_num.unwrap_or(0), data: Vec::new() });
+                open.insert(id, Open { stream, pending, init: is_init, num: h.segment_num.unwrap_or(0), start_ms: h.start_ms, data: Vec::new() });
             }
             Event::Media { header_id, data } => {
                 if let Some(o) = open.get_mut(&header_id)
@@ -1311,13 +1391,16 @@ impl Inner {
                 }
             }
             Event::MediaEnd { header_id } => {
-                if let Some(Open { stream, pending, init, num, data }) = open.remove(&header_id) {
+                if let Some(Open { stream, pending, init, num, start_ms, data }) = open.remove(&header_id) {
                     let k = match (stream, pending) {
                         (Some(k), _) => Some(k),
                         (None, Some((p, format))) => self.assign_by_handler(p, format, &data),
                         _ => None,
                     };
                     if let Some(k) = k {
+                        if self.live {
+                            return self.finish_live(k, num, start_ms, data, epoch);
+                        }
                         return self.finish_segment(k, init, num, data, epoch);
                     }
                 }
@@ -1336,6 +1419,9 @@ impl Inner {
                     }
                 }
                 eprintln!("[youtube_media] format {itag} init: {mime}");
+                if self.live && m.end_segment_num.is_some() {
+                    eprintln!("[youtube_media] live: end_segment_num {:?}", m.end_segment_num);
+                }
             }
             Event::SabrError(e) => {
                 eprintln!("[youtube_media] SABR error type={} code={}", e.r#type.as_deref().unwrap_or("?"), e.code.unwrap_or(0));
@@ -1344,7 +1430,8 @@ impl Inner {
             Event::StreamProtectionStatus(s) => {
                 eprintln!("[youtube_media] stream protection status {}", s.status.unwrap_or(0));
                 if s.status == Some(3) {
-                    return Err(Stop::Fatal("服務拒絕這個串流（沒有通過保護檢查），已停止播放。".into()));
+                    let again = if self.live { "請重新播放。" } else { "" };
+                    return Err(Stop::Fatal(format!("{REJECTED_MESSAGE}{again}")));
                 }
             }
             Event::CuepointList(list) => {
@@ -1356,6 +1443,17 @@ impl Inner {
             }
             Event::SabrContextUpdate(u) => self.lock().conns[req.stream].ctx.update(u),
             Event::SabrContextSendingPolicy(p) => self.lock().conns[req.stream].ctx.policy(&p),
+            Event::LiveCuepoints(list) => self.live_cuepoints(&list)?,
+            Event::LiveMetadata(m) => self.log_line(format!(
+                "live metadata head_seq={:?} head_time_ms={:?} wall_time_ms={:?} post_live_dvr={:?} min_seekable={:?}/{:?} max_seekable={:?}/{:?} broadcast_id={} video_id={}",
+                m.head_sequence_number, m.head_time_ms, m.wall_time_ms, m.post_live_dvr, m.min_seekable_time_ticks, m.min_seekable_timescale, m.max_seekable_time_ticks, m.max_seekable_timescale, m.has_broadcast_id, m.has_video_id
+            )),
+            Event::SabrSeek(s) => {
+                if let Some(l) = self.lock().live.as_mut() {
+                    eprintln!("[youtube_media] live: SABR_SEEK to {:?} ms, source {:?}", s.time_ms(), s.seek_source);
+                    l.seek_seen = Some(s.time_ms());
+                }
+            }
             // `exchange` handles the reload when the response ended.
             Event::ReloadPlayerResponse { .. } | Event::Skipped { .. } => {}
         }
@@ -1539,6 +1637,620 @@ fn index_of(init: &[u8]) -> Result<SegIndex> {
     }
     Err(anyhow!("no sidx box in the init segment"))
 }
+
+// ---------------------------------------------------------------------------
+// Live streams (Y-LIVE-SABR, REQ-YT-221)
+//
+// Same connection as a video (request, cookie, redirect, contexts, reload), but the state of the
+// streams is its own: a live stream has no init segment on its own, no `sidx` and no index, and
+// each segment carries `ftyp` and `moov`. Segments are numbered by the server.
+// ---------------------------------------------------------------------------
+
+/// `player_time_ms` of the first request: the newest segment, as the web client and GV send it.
+const LIVE_HEAD_MS: i64 = 9_007_199_254_740_991;
+/// Without a new segment for this long: ask `player` whether the stream is still live.
+const STALL_FIRST: Duration = Duration::from_secs(20);
+/// The second and last such request; a stream that is still live then is a network error.
+const STALL_LAST: Duration = Duration::from_secs(60);
+/// The least wait after an empty response without a back-off.
+const LIVE_EMPTY_WAIT: Duration = Duration::from_secs(1);
+/// Gaps in a row: this one stops the playback instead of a restart ([`Live::note_gap`]).
+const MAX_GAPS: u32 = 3;
+/// Text after [`MAX_GAPS`] gaps in a row.
+pub const LIVE_GAPS_MESSAGE: &str = "直播的連線一再中斷，已停止播放。請檢查網路後重新播放。";
+/// The `moov` of a segment differs from the one before.
+pub const LIVE_MOOV_MESSAGE: &str = "直播的影音格式改變，已停止播放。請重新播放。";
+const REJECTED_MESSAGE: &str = "服務拒絕這個串流（沒有通過保護檢查），已停止播放。";
+
+/// What the repeated `player` request says about a stream that has stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveStatus {
+    Live,
+    Ended,
+    /// The request failed, or the answer says nothing about this stream.
+    Failed,
+}
+
+/// Asks `player` once. It changes no URL and restarts nothing.
+pub type LiveCheck = Box<dyn FnMut() -> LiveStatus + Send>;
+
+/// What a cue point of a live stream means (lead's rule): a mark, an ad inside the stream, or an
+/// ad that has to be fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveCue {
+    Marker,
+    InStream,
+    External,
+}
+
+impl LiveCue {
+    fn word(self) -> &'static str {
+        match self {
+            LiveCue::Marker => "甲",
+            LiveCue::InStream => "乙",
+            LiveCue::External => "丙",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaiType {
+    Absent,
+    Known(i32),
+    Unknown,
+}
+
+/// (`type`, `event`, `daiType`, client state) seen in an observation, with its class. Empty: no
+/// combination is allowed yet.
+const LIVE_CUE_WHITELIST: &[(i32, i32, DaiType, i32, LiveCue)] = &[];
+
+/// A value that is missing or not listed is [`LiveCue::External`].
+pub fn classify_live_cue(ty: Option<i32>, event: Option<i32>, dai: DaiType, state: Option<i32>) -> LiveCue {
+    LIVE_CUE_WHITELIST
+        .iter()
+        .find(|(t, e, d, s, _)| (Some(*t), Some(*e), *d, Some(*s)) == (ty, event, dai, state))
+        .map_or(LiveCue::External, |r| r.4)
+}
+
+/// A segment received and not yet taken.
+struct LiveFrag {
+    num: u64,
+    /// `moof` and `mdat` boxes only.
+    data: Arc<[u8]>,
+    tfdt_us: i64,
+    dur_us: i64,
+}
+
+/// The segments received since the start or the last restart: one buffered range.
+struct LiveWindow {
+    first: u64,
+    first_ms: i64,
+    first_tfdt_us: i64,
+    last: u64,
+    /// Sum of the sample durations of the `trun` boxes, in the track timescale.
+    ticks: u64,
+}
+
+/// What the first segment of a track says about it.
+struct LiveTrackInfo {
+    /// `ftyp` and `moov`.
+    init: Arc<[u8]>,
+    moov: Vec<u8>,
+    timescale: u32,
+    track_id: Option<u32>,
+    trex_dur: u32,
+}
+
+#[derive(Default)]
+struct LiveStream {
+    info: Option<LiveTrackInfo>,
+    queue: VecDeque<LiveFrag>,
+    window: Option<LiveWindow>,
+    /// Count of the `begin` calls; the second and later ones restart at the newest segment.
+    begins: u64,
+    /// A wait of an older era ends.
+    era: u64,
+    /// A segment of this response was left out because the queue is full: the later numbers of the
+    /// same response are no jump.
+    dropped_full: bool,
+}
+
+struct Live {
+    s: [LiveStream; 2],
+    /// A track was loaded: the first request may go out (decision 245).
+    loaded: bool,
+    restarts: u64,
+    /// The player's time 0 in media time: set once, when both tracks have their first segment.
+    origin_us: Option<i64>,
+    /// The time of a `SABR_SEEK` that came before any segment.
+    seek_ms: Option<i64>,
+    /// The `SABR_SEEK` of the response in progress.
+    seek_seen: Option<Option<i64>>,
+    /// The engine has taken a segment since the start or the last restart.
+    delivered: bool,
+    /// `delivered` when the response in progress began: the engine takes the segments of a
+    /// response before it ends, and a `SABR_SEEK` beside them is no jump.
+    delivered_before: bool,
+    gap: bool,
+    /// Gaps in a row. A restart does not clear it.
+    gaps: u32,
+    /// Responses with new segments since the start or the last restart.
+    fed: u32,
+    ended: bool,
+    /// The time of the last new segment.
+    since: Instant,
+    /// `player` requests since then.
+    checks: u32,
+}
+
+impl Live {
+    fn new(now: Instant) -> Live {
+        Live { s: Default::default(), loaded: false, restarts: 0, origin_us: None, seek_ms: None, seek_seen: None, delivered: false, delivered_before: false, gap: false, gaps: 0, fed: 0, ended: false, since: now, checks: 0 }
+    }
+
+    fn wants(&self, closed: [bool; 2]) -> bool {
+        self.loaded && !self.gap && !self.ended && (0..2).any(|k| !closed[k] && self.s[k].queue.len() < PREFETCH)
+    }
+
+    /// Start over at the newest segment (`begin` of `go_live`). The init segments and the time
+    /// origin stay.
+    fn restart(&mut self) {
+        self.restarts += 1;
+        for s in &mut self.s {
+            s.queue.clear();
+            s.window = None;
+            s.era += 1;
+            s.dropped_full = false;
+        }
+        (self.seek_ms, self.seek_seen, self.delivered, self.gap) = (None, None, false, false);
+        self.fed = 0;
+    }
+
+    /// The engine must restart at the newest segment. The gap number [`MAX_GAPS`] in a row stops
+    /// the playback: the engine itself restarts without a limit.
+    fn note_gap(&mut self) -> Result<(), Stop> {
+        self.gap = true;
+        self.gaps += 1;
+        eprintln!("[youtube_media] live: gap {} of {MAX_GAPS} in a row", self.gaps);
+        if self.gaps >= MAX_GAPS { Err(Stop::Fatal(LIVE_GAPS_MESSAGE.into())) } else { Ok(()) }
+    }
+
+    /// A response ended without a gap. The first one with segments after a restart is no
+    /// recovery (the server may answer the next request with a `SABR_SEEK` again); the second is.
+    fn note_response(&mut self, news: u32) {
+        if news == 0 || self.gap {
+            return;
+        }
+        if self.fed > 0 {
+            self.gaps = 0;
+        }
+        self.fed += 1;
+    }
+
+    /// `player_time_ms` of the next request. `clock_us`: the engine's clock, when it runs.
+    fn player_ms(&self, clock_us: Option<i64>) -> i64 {
+        if let (Some(c), Some(o)) = (clock_us, self.origin_us) {
+            return c.saturating_add(o).div_euclid(1000).max(0);
+        }
+        self.s.iter().filter_map(|s| Some(s.window.as_ref()?.first_ms)).min().or(self.seek_ms).unwrap_or(LIVE_HEAD_MS)
+    }
+
+    fn buffered(&self, k: usize, format: &FormatId) -> Option<BufferedRange> {
+        let s = &self.s[k];
+        let (w, info) = (s.window.as_ref()?, s.info.as_ref()?);
+        let dur = i64::try_from(u128::from(w.ticks) * 1000 / u128::from(info.timescale.max(1))).unwrap_or(i64::MAX);
+        let index = |n: u64| i32::try_from(n).unwrap_or(i32::MAX);
+        Some(BufferedRange {
+            format_id: format.clone(),
+            start_time_ms: w.first_ms,
+            duration_ms: dur,
+            start_segment_index: index(w.first),
+            end_segment_index: index(w.last),
+            time_range: Some(sabr::TimeRange { start_ticks: Some(w.first_ms), duration_ticks: Some(dur), timescale: Some(1000) }),
+        })
+    }
+}
+
+/// `ftyp` and `moov` of a live segment, and its `moof` and `mdat` boxes. `sidx`, `styp`, `emsg`
+/// and other boxes are in neither.
+fn split_fmp4(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (mut init, mut media) = (Vec::new(), Vec::new());
+    let mut o = 0usize;
+    while o < data.len() {
+        let head = data.get(o..o + 8).ok_or_else(|| anyhow!("box header cut at byte {o}"))?;
+        let size = match u32::from_be_bytes(head[..4].try_into()?) {
+            0 => data.len() - o,
+            1 => usize::try_from(u64::from_be_bytes(data.get(o + 8..o + 16).ok_or_else(|| anyhow!("box size cut at byte {o}"))?.try_into()?))?,
+            n => n as usize,
+        };
+        let end = o.checked_add(size).filter(|e| size >= 8 && *e <= data.len()).ok_or_else(|| anyhow!("bad box size {size} at byte {o}"))?;
+        match &head[4..] {
+            b"ftyp" | b"moov" => init.extend_from_slice(&data[o..end]),
+            b"moof" | b"mdat" => media.extend_from_slice(&data[o..end]),
+            _ => {}
+        }
+        o = end;
+    }
+    Ok((init, media))
+}
+
+/// The box of type `name` at the top level of `data`, whose sizes [`split_fmp4`] has checked.
+fn top_boxes<'a>(data: &'a [u8], name: &'a [u8; 4]) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut o = 0usize;
+    std::iter::from_fn(move || {
+        let size = u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?) as usize;
+        let end = if size == 0 { data.len() } else { o.checked_add(size).filter(|e| size >= 8 && *e <= data.len())? };
+        let found = data.get(o + 4..o + 8)? == name;
+        let at = o;
+        o = end;
+        Some(found.then_some((at, end)))
+    })
+    .flatten()
+}
+
+fn live_track_info(k: usize, init: Vec<u8>) -> Result<LiveTrackInfo> {
+    let (a, b) = top_boxes(&init, b"moov").next().ok_or_else(|| anyhow!("no moov"))?;
+    let moov = init[a..b].to_vec();
+    let (timescale, track_id) = if k == VIDEO {
+        let i = crate::mp4::video_info(&moov)?;
+        (i.timescale, i.track_id)
+    } else {
+        let i = crate::mp4::audio_info(&moov)?;
+        (i.timescale, i.track_id)
+    };
+    if timescale == 0 {
+        return Err(anyhow!("track timescale 0"));
+    }
+    let trex_dur = crate::mp4::trex_default_duration(&moov, track_id).unwrap_or(0);
+    Ok(LiveTrackInfo { init: init.into(), moov, timescale, track_id, trex_dur })
+}
+
+/// Decode time and length of a segment's `moof` + `mdat` units, in µs and in track ticks.
+fn live_times(info: &LiveTrackInfo, media: &[u8]) -> Result<(i64, i64, u64)> {
+    let (mut first, mut ticks) = (None, 0u64);
+    for (a, b) in top_boxes(media, b"moof") {
+        if first.is_none() {
+            first = Some(crate::mp4::moof_tfdt(&media[a..b], info.track_id)?);
+        }
+        for s in crate::mp4::fragment_samples_with(&media[a..], b - a, None, info.trex_dur, info.track_id)? {
+            ticks = ticks.checked_add(u64::from(s.dur)).ok_or_else(|| anyhow!("duration overflow"))?;
+        }
+    }
+    let us = |t: u64| i64::try_from(i128::from(t) * 1_000_000 / i128::from(info.timescale));
+    let first = first.ok_or_else(|| anyhow!("no moof"))?;
+    if ticks == 0 {
+        return Err(anyhow!("no sample duration"));
+    }
+    Ok((us(first)?, us(ticks)?, ticks))
+}
+
+/// One track's view of a live connection.
+struct LiveTrack {
+    inner: Arc<Inner>,
+    k: usize,
+}
+
+impl SegmentProvider for LiveTrack {
+    fn service(&self) -> &'static str {
+        "youtube"
+    }
+
+    fn live(&self) -> bool {
+        true
+    }
+
+    fn load(&self) -> Result<(Vec<u8>, SegIndex)> {
+        let mut st = self.inner.lock();
+        st.err = None;
+        st.err_pause = false;
+        if let Some(l) = st.live.as_mut() {
+            l.loaded = true;
+        }
+        self.inner.cv.notify_all();
+        loop {
+            if let Some(f) = &st.fatal {
+                return Err(Fatal(f.clone()).into());
+            }
+            if st.closed || st.s[self.k].closed {
+                return Err(anyhow!("the connection is closed"));
+            }
+            let Some(l) = &st.live else { return Err(anyhow!("not a live stream")) };
+            if let Some(i) = &l.s[self.k].info {
+                return Ok((i.init.to_vec(), SegIndex { timescale: i.timescale, fragments: Vec::new() }));
+            }
+            if l.ended {
+                return Err(Fatal("這部直播已經結束".into()).into());
+            }
+            if let Some(e) = st.err.clone() {
+                return Err(anyhow!(e));
+            }
+            st = self.inner.wait(st);
+        }
+    }
+
+    fn begin(&self, _: Option<i64>) {
+        let mut st = self.inner.lock();
+        let Some(l) = st.live.as_mut() else { return };
+        l.s[self.k].begins += 1;
+        // The first one keeps what `load` got. Later, the first track to begin restarts both.
+        if l.s[self.k].begins > l.restarts + 1 {
+            l.restart();
+            st.epoch += 1;
+            st.clear_backoff();
+        } else {
+            l.s[self.k].era += 1;
+        }
+        self.inner.cv.notify_all();
+    }
+
+    fn position(&self, _: i64) {}
+
+    fn set_clock(&self, clock: Arc<std::sync::atomic::AtomicI64>) {
+        self.inner.lock().clock = Some(clock);
+    }
+
+    fn segment(&self, _: usize) -> Result<Option<Arc<[u8]>>> {
+        Err(anyhow!("a live stream has no fragment index"))
+    }
+
+    fn next_live(&self, after: Option<u64>) -> Result<LiveStep> {
+        let k = self.k;
+        let mut st = self.inner.lock();
+        st.err = None;
+        st.err_pause = false;
+        let Some(era) = st.live.as_ref().map(|l| l.s[k].era) else { return Err(anyhow!("not a live stream")) };
+        self.inner.cv.notify_all();
+        loop {
+            if let Some(f) = &st.fatal {
+                return Err(Fatal(f.clone()).into());
+            }
+            let closed = st.closed || st.s[k].closed;
+            let Some(l) = st.live.as_mut() else { return Err(anyhow!("not a live stream")) };
+            if closed || l.s[k].era != era {
+                return Ok(LiveStep::Superseded);
+            }
+            if l.gap {
+                return Ok(LiveStep::Gap);
+            }
+            if let Some(origin) = l.origin_us {
+                let q = &mut l.s[k].queue;
+                while q.front().is_some_and(|f| after.is_some_and(|a| f.num <= a)) {
+                    q.pop_front();
+                }
+                if let Some(f) = q.pop_front() {
+                    l.delivered = true;
+                    st.video_given = true;
+                    self.inner.cv.notify_all();
+                    return Ok(LiveStep::Segment(LiveSegment { seq: f.num, init: None, data: f.data, start_us: f.tfdt_us - origin, dur_us: f.dur_us, shift_us: -origin }));
+                }
+            }
+            if l.ended {
+                return Ok(LiveStep::End);
+            }
+            if let Some(e) = st.err.clone() {
+                return Err(anyhow!(e));
+            }
+            st = self.inner.wait(st);
+        }
+    }
+
+    fn close(&self) {
+        let mut st = self.inner.lock();
+        st.s[self.k].closed = true;
+        st.closed = st.s.iter().all(|s| s.closed);
+        self.inner.cv.notify_all();
+    }
+}
+
+impl Inner {
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.skew_ms.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// A live stream that waits for data and got no new segment for [`STALL_FIRST`], then
+    /// [`STALL_LAST`]: asks `player` whether it is still live. At most 2 requests until a new
+    /// segment comes. Called by the connection thread only, without the lock.
+    fn live_stall(&self) {
+        let now = self.now();
+        let n = {
+            let mut st = self.lock();
+            if st.closed || st.fatal.is_some() {
+                return;
+            }
+            let closed = [st.s[VIDEO].closed, st.s[AUDIO].closed];
+            let Some(l) = st.live.as_mut() else { return };
+            if l.ended || l.gap {
+                return;
+            }
+            // Full buffers (pause): the stream is not waited for.
+            if !l.wants(closed) {
+                l.since = now;
+                return;
+            }
+            let waited = now.saturating_duration_since(l.since);
+            if !(l.checks == 0 && waited >= STALL_FIRST || l.checks == 1 && waited >= STALL_LAST) {
+                return;
+            }
+            l.checks += 1;
+            l.checks
+        };
+        let status = self.live_check.lock().unwrap().as_mut().map_or(LiveStatus::Failed, |c| c());
+        let word = match status {
+            LiveStatus::Live => "live",
+            LiveStatus::Ended => "ended",
+            LiveStatus::Failed => "failed",
+        };
+        self.log_line(format!("live: status check n={n} result={word}"));
+        let mut st = self.lock();
+        let Some(l) = st.live.as_mut() else { return };
+        // A segment came meanwhile.
+        if l.checks != n {
+            return;
+        }
+        if status == LiveStatus::Ended {
+            l.ended = true;
+        } else if n >= 2 {
+            st.err = Some(STALL_ERROR.into());
+            st.err_pause = true;
+        }
+        self.cv.notify_all();
+    }
+
+    /// A `MEDIA_HEADER` of a live response: the stream by the selected itag. A segment of another
+    /// video may be an ad: stop.
+    fn live_header(&self, h: &MediaHeader, open: &mut HashMap<u8, Open>, headers: &mut HeaderLog) -> Result<(), Stop> {
+        let itag = h.format_id.as_ref().and_then(|f| f.itag).or(h.itag);
+        let st = self.lock();
+        let stream = (0..2).find(|&k| itag.is_some() && st.s[k].format.itag == itag);
+        drop(st);
+        if let (Some(a), Some(b)) = (&h.video_id, &self.video_id)
+            && a != b
+        {
+            self.log_line(unlisted_line(a));
+            return Err(Stop::Fatal(crate::youtube_play::ADS_MSG.into()));
+        }
+        if let Some(line) = headers.next(|| header_line("main".into(), itag, &stream.map_or("dropped: unknown-format".into(), |k| format!("track {}", track_name(k))))) {
+            eprintln!("{line}");
+        }
+        let num = match (stream, h.segment_num) {
+            (Some(_), None) => return Err(Stop::from(ProtocolChanged { field: "MediaHeader.segment_num", cause: sabr::Cause::Missing })),
+            (_, n) => n.unwrap_or(0),
+        };
+        let id = h.header_id.unwrap_or(0) as u8;
+        open.insert(id, Open { stream, pending: None, init: false, num, start_ms: h.start_ms, data: Vec::new() });
+        Ok(())
+    }
+
+    /// A segment of live track `k` is complete. Returns 1 when it is new.
+    fn finish_live(&self, k: usize, num: i32, start_ms: Option<i64>, data: Vec<u8>, epoch: u64) -> Result<u32, Stop> {
+        let bad = |e: anyhow::Error| {
+            eprintln!("[youtube_media] {} live segment: {e:#}", NAMES[k]);
+            Stop::Fatal(format!("{}，已停止播放。", ProtocolChanged::USER_MESSAGE))
+        };
+        if data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+            return Err(unsupported(None, if k == VIDEO { "video/webm" } else { "audio/webm" }));
+        }
+        let (init, media) = split_fmp4(&data).map_err(bad)?;
+        let now = self.now();
+        let mut st = self.lock();
+        if st.epoch != epoch {
+            return Err(Stop::Superseded);
+        }
+        if st.s[k].closed {
+            return Ok(0);
+        }
+        let Some(l) = st.live.as_mut() else { return Ok(0) };
+        if l.gap {
+            return Ok(0);
+        }
+        let s = &mut l.s[k];
+        if !init.is_empty() {
+            match &s.info {
+                None => s.info = Some(live_track_info(k, init).map_err(bad)?),
+                Some(i) => {
+                    if top_boxes(&init, b"moov").next().is_some_and(|(a, b)| init[a..b] != i.moov[..]) {
+                        eprintln!("[youtube_media] live: the {} moov changed", NAMES[k]);
+                        return Err(Stop::Fatal(LIVE_MOOV_MESSAGE.into()));
+                    }
+                }
+            }
+        }
+        let Some(info) = &s.info else { return Err(bad(anyhow!("no init boxes before the first segment"))) };
+        if media.is_empty() {
+            return Ok(0);
+        }
+        let num = u64::try_from(num).map_err(|_| bad(anyhow!("negative segment number")))?;
+        if let Some(w) = &s.window {
+            if num <= w.last {
+                return Ok(0);
+            }
+            if num > w.last + 1 {
+                if !s.dropped_full {
+                    eprintln!("[youtube_media] live: {} segment {num} after {}, gap", NAMES[k], w.last);
+                    let r = l.note_gap();
+                    self.cv.notify_all();
+                    r?;
+                }
+                return Ok(0);
+            }
+        }
+        if s.queue.len() >= MAX_HELD {
+            s.dropped_full = true;
+            return Ok(0);
+        }
+        let (tfdt_us, dur_us, ticks) = live_times(info, &media).map_err(bad)?;
+        match &mut s.window {
+            Some(w) => {
+                w.last = num;
+                w.ticks = w.ticks.saturating_add(ticks);
+            }
+            None => s.window = Some(LiveWindow { first: num, first_ms: start_ms.unwrap_or(tfdt_us / 1000), first_tfdt_us: tfdt_us, last: num, ticks }),
+        }
+        s.queue.push_back(LiveFrag { num, data: media.into(), tfdt_us, dur_us });
+        (l.since, l.checks) = (now, 0);
+        if l.origin_us.is_none()
+            && let (Some(v), Some(a)) = (&l.s[VIDEO].window, &l.s[AUDIO].window)
+        {
+            let (v, a) = (v.first_tfdt_us, a.first_tfdt_us);
+            if v.abs_diff(a) > 1_000_000 {
+                eprintln!("[youtube_media] live: the first video and audio segments are {} ms apart", v.abs_diff(a) / 1000);
+            }
+            l.origin_us = Some(v.min(a));
+        }
+        self.cv.notify_all();
+        Ok(1)
+    }
+
+    /// The end of a live response: the `SABR_SEEK` rule, the wait after an empty one, and the
+    /// error of a stream that stays stopped. There is no limit on empty responses.
+    fn end_live_response(&self, mut st: MutexGuard<'_, State>, news: u32, backoff_ms: Option<i32>) -> Result<(), Stop> {
+        let now = Instant::now();
+        let mut stopped = false;
+        if let Some(l) = st.live.as_mut() {
+            if let Some(seek) = l.seek_seen.take() {
+                if l.delivered_before && !l.gap {
+                    eprintln!("[youtube_media] live: SABR_SEEK during the playback, gap");
+                    l.note_gap()?;
+                } else if l.s.iter().all(|s| s.window.is_none()) {
+                    l.seek_ms = seek;
+                }
+            }
+            l.note_response(news);
+            stopped = news == 0 && l.checks >= 2 && !l.ended;
+        }
+        if news == 0 && backoff_ms.is_none() {
+            st.conns[0].backoff = Some(now + self.empty_wait);
+        }
+        self.cv.notify_all();
+        if stopped {
+            return Err(Stop::Transport(STALL_ERROR.into()));
+        }
+        Ok(())
+    }
+
+    /// Every cue point of a live stream, classed and logged. Only marks and ads inside the stream
+    /// play on.
+    fn live_cuepoints(&self, list: &[(Option<i32>, Option<i32>)]) -> Result<(), Stop> {
+        let mut stop = false;
+        if list.is_empty() {
+            self.log_line("cuepoint live entries=0".into());
+        }
+        for &(ty, event) in list {
+            // `daiType` is not decoded and no client state is sent: the whitelist is empty.
+            let (dai, state) = (DaiType::Absent, None::<i32>);
+            let class = classify_live_cue(ty, event, dai, state);
+            let n = |v: Option<i32>| v.map_or("none".to_string(), |v| v.to_string());
+            self.log_line(format!("cuepoint live type={} event={} daiType=none state={} class={}", n(ty), n(event), n(state), class.word()));
+            stop |= class == LiveCue::External;
+        }
+        if stop {
+            return Err(Stop::Fatal(crate::youtube_play::ADS_MSG.into()));
+        }
+        Ok(())
+    }
+}
+
+const STALL_ERROR: &str = "the live stream sends no new segment";
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -3143,5 +3855,492 @@ pub(crate) mod tests {
         }
         assert_eq!(m.audio, [AudioFormatCapability { codec: Some(1), f2: Some(2), f6: Some(0) }]);
         assert_eq!(codecs(&capabilities(1080, false)), [2]);
+    }
+}
+
+/// Y-LIVE-SABR: the live state against a fake server. No network, no CDM, no audio device.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::youtube_sabr::{part, write_part};
+    use prost::Message as _;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::Ordering;
+
+    const V: i32 = 299;
+    const A: i32 = 140;
+    /// 5 s in the track timescale 1000.
+    const DUR: u32 = 5000;
+    /// The media time of segment 5000, in ms.
+    const T0: i64 = 7_274_839_000;
+
+    fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], t, body].concat()
+    }
+
+    fn moov(k: usize, variant: u8) -> Vec<u8> {
+        let (kind, head, codec) = if k == VIDEO {
+            (b"avc1", 78, bx(b"avcC", &[1, 100, 0, 31 + variant, 0xff, 0xe0, 0]))
+        } else {
+            (b"mp4a", 28, bx(b"esds", &[0, 0, 0, 0, 5, 2, 0x12, 0x10]))
+        };
+        let entry = bx(kind, &[vec![0; head], codec].concat());
+        let stbl = bx(b"stbl", &bx(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &entry].concat()));
+        let mdhd = bx(b"mdhd", &[&[0; 12][..], &1000u32.to_be_bytes(), &[0; 8]].concat());
+        let hdlr = bx(b"hdlr", &[&[0; 8][..], if k == VIDEO { b"vide" } else { b"soun" }, &[0; 13]].concat());
+        let trak = bx(b"trak", &bx(b"mdia", &[mdhd, hdlr, bx(b"minf", &stbl)].concat()));
+        let mvhd = bx(b"mvhd", &[&[0; 12][..], &1000u32.to_be_bytes(), &[0; 84]].concat());
+        bx(b"moov", &[mvhd, trak].concat())
+    }
+
+    /// `ftyp, moov, emsg, moof, mdat`, as the live segments come. Media time by the number.
+    fn segment(k: usize, num: i64, variant: u8) -> (Vec<u8>, i64) {
+        let ms = T0 + (num - 5000) * i64::from(DUR);
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let moof = |off: u32| {
+            let tfdt = [&[1, 0, 0, 0][..], &(ms as u64).to_be_bytes()].concat();
+            let traf = [bx(b"tfhd", &be(&[0x2_0000, 1])), bx(b"tfdt", &tfdt), bx(b"trun", &be(&[0x301, 1, off, DUR, 8]))];
+            bx(b"moof", &bx(b"traf", &traf.concat()))
+        };
+        let n = moof(0).len() as u32;
+        let data = [bx(b"ftyp", b"iso6"), moov(k, variant), bx(b"emsg", &[0; 4]), moof(n + 8), bx(b"mdat", &[0, 0, 0, 4, 0x41, 1, 2, 3])].concat();
+        (data, ms)
+    }
+
+    fn put(out: &mut Vec<u8>, k: usize, num: i64, variant: u8) {
+        let (data, ms) = segment(k, num, variant);
+        let hid = k as u8;
+        let h = MediaHeader { header_id: Some(u32::from(hid)), itag: Some(if k == VIDEO { V } else { A }), segment_num: Some(num as i32), start_ms: Some(ms), ..Default::default() };
+        write_part(out, part::MEDIA_HEADER, &h.encode_to_vec());
+        write_part(out, part::MEDIA, &[&[hid][..], &data].concat());
+        write_part(out, part::MEDIA_END, &[hid]);
+    }
+
+    fn both(num: i64) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, VIDEO, num, 0);
+        put(&mut out, AUDIO, num, 0);
+        out
+    }
+
+    fn varint(out: &mut Vec<u8>, field: u32, v: u64) {
+        prost::encoding::encode_varint(u64::from(field) << 3, out);
+        prost::encoding::encode_varint(v, out);
+    }
+
+    fn seek_part(ms: i64) -> Vec<u8> {
+        let (mut body, mut out) = (Vec::new(), Vec::new());
+        varint(&mut body, 1, ms as u64);
+        varint(&mut body, 2, 1000);
+        write_part(&mut out, part::SABR_SEEK, &body);
+        out
+    }
+
+    /// The next segment after what the request says it has; None: nothing is buffered.
+    fn next_num(r: &VideoPlaybackAbrRequest) -> i64 {
+        r.buffered_ranges.iter().map(|b| i64::from(b.end_segment_index) + 1).min().unwrap_or(5000)
+    }
+
+    struct Rig {
+        media: SabrMedia,
+        /// Request bodies.
+        seen: Arc<Mutex<Vec<Vec<u8>>>>,
+        skew: Arc<AtomicU64>,
+        checks: Arc<AtomicU64>,
+    }
+
+    impl Rig {
+        /// `answer` gets the request number (from 1), the request and the clock offset.
+        fn new(status: LiveStatus, answer: impl Fn(usize, &VideoPlaybackAbrRequest, &AtomicU64) -> Vec<u8> + Send + 'static) -> Rig {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/sabr", l.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let skew = Arc::new(AtomicU64::new(0));
+            let (s2, k2) = (seen.clone(), skew.clone());
+            std::thread::spawn(move || {
+                for c in l.incoming() {
+                    let Ok(mut c) = c else { continue };
+                    let mut r = BufReader::new(c.try_clone().unwrap());
+                    let mut len = 0usize;
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    if r.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    let req = sabr::decode_request(&body).unwrap();
+                    let n = {
+                        let mut s = s2.lock().unwrap();
+                        s.push(body);
+                        s.len()
+                    };
+                    let out = answer(n, &req, &k2);
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+                    // The `SABR_SEEK` of the first response comes late: the engine takes the
+                    // segments before it.
+                    let late = if n == 1 && out.ends_with(&seek_part(T0)) { seek_part(T0).len() } else { 0 };
+                    let (now, later) = out.split_at(out.len() - late);
+                    let _ = c.write_all(head.as_bytes()).and_then(|_| c.write_all(now));
+                    if late > 0 {
+                        std::thread::sleep(Duration::from_millis(300));
+                        let _ = c.write_all(later);
+                    }
+                }
+            });
+            let fid = |itag| FormatId { itag: Some(itag), last_modified: Some(1), xtags: None };
+            let cfg = SabrConfig { url, ustreamer_config: vec![1], po_token: Some(vec![2]), playback_cookie: None, client: ClientInfo::default(), video: fid(V), audio: fid(A), headers: Vec::new(), video_id: Some("livevideo01".into()), ads: Vec::new(), extra: AbrExtra::default() };
+            let media = SabrMedia::start_as(cfg, ureq::AgentBuilder::new().build(), Some((Duration::from_millis(5), skew.clone()))).unwrap();
+            let checks = Arc::new(AtomicU64::new(0));
+            let c2 = checks.clone();
+            media.set_live_check(Box::new(move || {
+                c2.fetch_add(1, Ordering::SeqCst);
+                status
+            }));
+            Rig { media, seen, skew, checks }
+        }
+
+        fn tracks(&self) -> [Arc<dyn SegmentProvider>; 2] {
+            [&self.media.video, &self.media.audio].map(|t| crate::nfsource::provider_of(&t.url).unwrap())
+        }
+
+        fn start(&self) -> [Arc<dyn SegmentProvider>; 2] {
+            let t = self.tracks();
+            for p in &t {
+                p.load().unwrap();
+                p.begin(None);
+            }
+            t
+        }
+
+        fn request(&self, n: usize) -> VideoPlaybackAbrRequest {
+            sabr::decode_request(&self.seen.lock().unwrap()[n]).unwrap()
+        }
+
+        fn player_ms(&self, n: usize) -> i64 {
+            self.request(n).client_abr_state.unwrap().player_time_ms.unwrap()
+        }
+
+        fn lines(&self) -> Vec<String> {
+            self.media.inner.shape_lines.lock().unwrap().clone()
+        }
+
+        fn requests(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.media.close_all();
+        }
+    }
+
+    fn take(p: &Arc<dyn SegmentProvider>, after: Option<u64>) -> LiveSegment {
+        match p.next_live(after).unwrap() {
+            LiveStep::Segment(s) => s,
+            LiveStep::End => panic!("end"),
+            LiveStep::Gap => panic!("gap"),
+            LiveStep::Superseded => panic!("superseded"),
+        }
+    }
+
+    fn error(p: &Arc<dyn SegmentProvider>, after: Option<u64>) -> anyhow::Error {
+        p.next_live(after).err().expect("an error")
+    }
+
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The server of acceptance 4, 7 and 14: a `SABR_SEEK` with the first segments, then 1 new
+    /// segment for each request.
+    fn normal(n: usize, r: &VideoPlaybackAbrRequest, _: &AtomicU64) -> Vec<u8> {
+        let seek = if n == 1 { seek_part(T0) } else { Vec::new() };
+        [both(next_num(r)), seek].concat()
+    }
+
+    #[test]
+    fn numbered_segments_with_their_own_init_boxes_play_in_order() {
+        let rig = Rig::new(LiveStatus::Live, normal);
+        let [v, a] = rig.start();
+        assert!(v.live() && a.live());
+        let (init, index) = v.load().unwrap();
+        assert!(index.fragments.is_empty() && init.windows(4).any(|w| w == b"ftyp") && !init.windows(4).any(|w| w == b"moof"));
+        for p in [&v, &a] {
+            let mut after = None;
+            for (i, num) in [5000u64, 5001, 5002].into_iter().enumerate() {
+                let s = take(p, after);
+                assert_eq!((s.seq, s.start_us, s.dur_us, s.shift_us), (num, i as i64 * 5_000_000, 5_000_000, -T0 * 1000));
+                assert!(s.init.is_none() && &s.data[4..8] == b"moof" && !s.data.windows(4).any(|w| w == b"emsg" || w == b"ftyp"));
+                after = Some(s.seq);
+            }
+        }
+        wait_for("2 requests", || rig.requests() >= 2);
+        // Acceptance 14 and 12.
+        let first = rig.request(0);
+        assert_eq!(rig.player_ms(0), 9_007_199_254_740_991);
+        assert!(first.initialization_format_ids.is_empty() && first.buffered_ranges.is_empty());
+        let second = rig.request(1);
+        assert_eq!(rig.player_ms(1), T0);
+        assert!(second.initialization_format_ids.is_empty());
+        let ranges: Vec<_> = second.buffered_ranges.iter().map(|b| (b.start_segment_index, b.end_segment_index, b.start_time_ms, b.duration_ms)).collect();
+        assert_eq!(ranges, [(5000, 5000, T0, 5000); 2]);
+        for body in rig.seen.lock().unwrap().iter() {
+            let mut b = &body[..];
+            while !b.is_empty() {
+                let (field, wire) = prost::encoding::decode_key(&mut b).unwrap();
+                assert!(![2, 21, 24].contains(&field), "field {field}");
+                prost::encoding::skip_field(wire, field, &mut b, Default::default()).unwrap();
+            }
+        }
+        // The clock of the engine plus the time origin.
+        v.set_clock(Arc::new(std::sync::atomic::AtomicI64::new(6_000_000)));
+        take(&v, Some(5002));
+        take(&a, Some(5002));
+        wait_for("a request with the clock", || rig.player_ms(rig.requests() - 1) == T0 + 6000);
+    }
+
+    #[test]
+    fn empty_responses_within_20_s_are_no_error_and_no_player_request() {
+        let rig = Rig::new(LiveStatus::Failed, |n, r, skew| {
+            if (2..=11).contains(&n) {
+                skew.fetch_add(1500, Ordering::SeqCst);
+                Vec::new()
+            } else {
+                both(next_num(r))
+            }
+        });
+        let [v, _a] = rig.start();
+        assert_eq!(take(&v, None).seq, 5000);
+        assert_eq!(take(&v, Some(5000)).seq, 5001);
+        assert!(rig.requests() >= 12);
+        assert_eq!(rig.checks.load(Ordering::SeqCst), 0);
+    }
+
+    fn stops_after_the_first(n: usize, _: &VideoPlaybackAbrRequest, skew: &AtomicU64) -> Vec<u8> {
+        if n == 1 {
+            return both(5000);
+        }
+        skew.fetch_add(7000, Ordering::SeqCst);
+        Vec::new()
+    }
+
+    #[test]
+    fn a_stopped_stream_that_is_not_live_any_more_ends() {
+        let rig = Rig::new(LiveStatus::Ended, stops_after_the_first);
+        let [v, a] = rig.start();
+        for p in [&v, &a] {
+            take(p, None);
+            assert!(matches!(p.next_live(Some(5000)).unwrap(), LiveStep::End));
+        }
+        assert_eq!(rig.checks.load(Ordering::SeqCst), 1);
+        assert_eq!(rig.lines().iter().filter(|l| *l == "live: status check n=1 result=ended").count(), 1);
+    }
+
+    #[test]
+    fn a_stopped_stream_that_is_live_or_unknown_is_a_network_error_after_2_requests() {
+        for status in [LiveStatus::Live, LiveStatus::Failed] {
+            let rig = Rig::new(status, stops_after_the_first);
+            let [v, _a] = rig.start();
+            take(&v, None);
+            for _ in 0..3 {
+                // The retries of the engine ask again; no `End`, no third `player` request.
+                let e = error(&v, Some(5000));
+                assert!(e.downcast_ref::<Fatal>().is_none(), "{e:#}");
+                assert_eq!(e.to_string(), STALL_ERROR);
+            }
+            assert_eq!(rig.checks.load(Ordering::SeqCst), 2);
+            assert!(rig.skew.load(Ordering::SeqCst) >= 60_000);
+        }
+    }
+
+    #[test]
+    fn full_buffers_are_no_stall() {
+        let rig = Rig::new(LiveStatus::Ended, normal);
+        let [v, _a] = rig.start();
+        wait_for("full buffers", || rig.requests() >= PREFETCH);
+        std::thread::sleep(Duration::from_millis(100));
+        rig.skew.fetch_add(100_000, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(rig.checks.load(Ordering::SeqCst), 0);
+        assert_eq!(take(&v, None).seq, 5000);
+    }
+
+    #[test]
+    fn a_jump_is_a_gap_and_the_restart_asks_for_the_newest_segment() {
+        let rig = Rig::new(LiveStatus::Live, |n, r, _| match n {
+            1 => both(5000),
+            2 => both(5001),
+            3 => both(5004),
+            _ => both(if r.buffered_ranges.is_empty() { 6000 } else { next_num(r) }),
+        });
+        let [v, a] = rig.start();
+        assert_eq!(take(&v, None).seq, 5000);
+        wait_for("the jump", || rig.media.inner.lock().live.as_ref().unwrap().gap);
+        assert!(matches!(v.next_live(Some(5000)).unwrap(), LiveStep::Gap));
+        let n = rig.requests();
+        v.begin(None);
+        a.begin(None);
+        assert_eq!(take(&v, None).seq, 6000);
+        assert_eq!(take(&a, None).seq, 6000);
+        assert_eq!(rig.player_ms(n), LIVE_HEAD_MS);
+        // The time origin stays.
+        assert_eq!(rig.media.inner.lock().live.as_ref().unwrap().origin_us, Some(T0 * 1000));
+    }
+
+    #[test]
+    fn a_seek_during_the_playback_is_a_gap() {
+        let (go, wait) = mpsc::channel::<()>();
+        let rig = Rig::new(LiveStatus::Live, move |n, r, _| {
+            if n == 1 {
+                return both(5000);
+            }
+            if n == 2 {
+                let _ = wait.recv();
+                return seek_part(T0);
+            }
+            both(next_num(r))
+        });
+        let [v, _a] = rig.start();
+        take(&v, None);
+        go.send(()).unwrap();
+        wait_for("the seek", || rig.media.inner.lock().live.as_ref().unwrap().gap);
+        assert!(matches!(v.next_live(Some(5000)).unwrap(), LiveStep::Gap));
+    }
+
+    /// The server answers every request that has a buffered range with a `SABR_SEEK` only.
+    #[test]
+    fn the_third_gap_in_a_row_stops_and_sends_no_more_requests() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| if r.buffered_ranges.is_empty() { both(5000) } else { seek_part(T0) });
+        let [v, a] = rig.start();
+        for round in 1..=3 {
+            assert_eq!((take(&v, None).seq, take(&a, None).seq), (5000, 5000));
+            if round < 3 {
+                for p in [&v, &a] {
+                    assert!(matches!(p.next_live(Some(5000)).unwrap(), LiveStep::Gap), "round {round}");
+                }
+                // As the engine after `go_live`.
+                v.begin(None);
+                a.begin(None);
+            }
+        }
+        for p in [&v, &a] {
+            assert_eq!(error(p, Some(5000)).downcast_ref::<Fatal>().map(|f| f.0.as_str()), Some(LIVE_GAPS_MESSAGE));
+        }
+        let n = rig.requests();
+        assert_eq!((0..n).filter(|&i| rig.player_ms(i) == LIVE_HEAD_MS).count(), 3, "the start and 2 restarts");
+        v.begin(None);
+        a.begin(None);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(rig.requests(), n);
+    }
+
+    #[test]
+    fn a_second_response_with_segments_ends_the_row_of_gaps() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| both(match next_num(r) { 5002 => 5004, n => n }));
+        let [v, a] = rig.start();
+        for _ in 0..4 {
+            wait_for("the jump", || rig.media.inner.lock().live.as_ref().unwrap().gap);
+            let st = rig.media.inner.lock();
+            assert_eq!((st.live.as_ref().unwrap().gaps, st.fatal.as_deref()), (1, None));
+            drop(st);
+            v.begin(None);
+            a.begin(None);
+        }
+    }
+
+    #[test]
+    fn an_empty_cue_point_list_is_logged_and_plays_on() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| {
+            let mut out = Vec::new();
+            write_part(&mut out, part::CUEPOINT_LIST, &[]);
+            [out, both(next_num(r))].concat()
+        });
+        let [v, _a] = rig.start();
+        assert_eq!(take(&v, None).seq, 5000);
+        assert!(rig.lines().iter().any(|l| l == "cuepoint live entries=0"));
+    }
+
+    #[test]
+    fn a_seek_without_segments_gives_the_time_of_the_next_request() {
+        let rig = Rig::new(LiveStatus::Live, |n, r, _| if n == 1 { seek_part(T0 + 123) } else { both(next_num(r)) });
+        let [v, _a] = rig.start();
+        assert_eq!(take(&v, None).seq, 5000);
+        assert_eq!(rig.player_ms(1), T0 + 123);
+    }
+
+    #[test]
+    fn a_cue_point_stops_with_the_ad_message() {
+        let rig = Rig::new(LiveStatus::Live, |_, _, _| {
+            let list = sabr::CuepointList { ssap_infos: vec![sabr::CuepointInfo { cuepoint: Some(sabr::Cuepoint { r#type: Some(1), event: Some(1), ..Default::default() }), ..Default::default() }] };
+            let mut out = Vec::new();
+            write_part(&mut out, part::CUEPOINT_LIST, &list.encode_to_vec());
+            out
+        });
+        let [v, _a] = rig.tracks();
+        let e = v.load().unwrap_err();
+        assert_eq!(e.downcast_ref::<Fatal>().map(|f| f.0.as_str()), Some(crate::youtube_play::ADS_MSG));
+        let cues: Vec<String> = rig.lines().into_iter().filter(|l| l.starts_with("cuepoint")).collect();
+        assert_eq!(cues, ["cuepoint live type=1 event=1 daiType=none state=none class=丙"]);
+    }
+
+    #[test]
+    fn a_changed_moov_stops_with_a_text() {
+        let rig = Rig::new(LiveStatus::Live, |n, r, _| {
+            let mut out = Vec::new();
+            let num = next_num(r);
+            put(&mut out, VIDEO, num, u8::from(n > 1));
+            put(&mut out, AUDIO, num, 0);
+            out
+        });
+        let [v, _a] = rig.start();
+        wait_for("the stop", || rig.media.inner.lock().fatal.is_some());
+        assert_eq!(error(&v, None).downcast_ref::<Fatal>().map(|f| f.0.as_str()), Some(LIVE_MOOV_MESSAGE));
+    }
+
+    #[test]
+    fn a_rejected_po_token_stops_and_asks_to_play_again() {
+        let rig = Rig::new(LiveStatus::Live, |_, _, _| {
+            let mut out = Vec::new();
+            write_part(&mut out, part::STREAM_PROTECTION_STATUS, &sabr::StreamProtectionStatus { status: Some(3), max_retries: None }.encode_to_vec());
+            out
+        });
+        let [v, _a] = rig.tracks();
+        let e = v.load().unwrap_err();
+        assert_eq!(e.downcast_ref::<Fatal>().map(|f| f.0.clone()), Some(format!("{REJECTED_MESSAGE}請重新播放。")));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(rig.requests(), 1);
+    }
+
+    #[test]
+    fn live_metadata_keeps_no_text_values() {
+        let mut body = Vec::new();
+        prost::encoding::string::encode(1, &"SECRETbroadcast".to_string(), &mut body);
+        varint(&mut body, 3, 77);
+        let mut out = Vec::new();
+        write_part(&mut out, part::LIVE_METADATA, &body);
+        let ev = ResponseReader::live().feed(&out).unwrap();
+        let Event::LiveMetadata(m) = &ev[0] else { panic!("{ev:?}") };
+        assert_eq!((m.has_broadcast_id, m.head_sequence_number), (true, Some(77)));
+        assert!(!format!("{m:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn without_a_whitelist_every_cue_point_is_external() {
+        for dai in [DaiType::Absent, DaiType::Known(1), DaiType::Unknown] {
+            assert_eq!(classify_live_cue(Some(1), Some(1), dai, Some(7)), LiveCue::External);
+        }
+        assert_eq!(classify_live_cue(None, None, DaiType::Absent, None), LiveCue::External);
     }
 }

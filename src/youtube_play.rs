@@ -39,7 +39,7 @@ use crate::playreport::Snapshot;
 use crate::seek_index::url_for_log;
 use crate::youtube_bg::{self, Cookie};
 use crate::youtube_jsc::{self, Solver};
-use crate::youtube_media::{AdAdder, AdStream, Reloaded, SabrConfig, SabrMedia};
+use crate::youtube_media::{AdAdder, AdStream, LiveStatus, Reloaded, SabrConfig, SabrMedia};
 use crate::youtube_ads::{Ad, AdBreak, AdRun, BreakVerdict, Breaks, MidrollGate, PingSender};
 use crate::youtube_sabr::{ClientInfo, FormatId, ReloadToken};
 
@@ -53,6 +53,8 @@ pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
 pub const NOT_LOGGED_IN_MSG: &str = "YouTube 要求登入才能播放這部影片，可以先執行 omniplay login youtube";
 /// Text for a video that is for members of the channel only (REQ-YT-194).
 pub const MEMBERS_ONLY_MSG: &str = "這是頻道會員專屬的影片，加入會員後才能看。";
+/// Text for a live stream that has encryption (REQ-YT-221 (e4)).
+pub const LIVE_ENCRYPTED_MSG: &str = "這部直播有加密，播放器還不支援加密的直播";
 /// Text for a missing or failing helper.
 pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
 /// Text for protocol parse failures (decision 68 L5).
@@ -100,6 +102,10 @@ pub enum Error {
     Media(String),
     /// The video is at a mid-roll break whose ads cannot be played (decision 242).
     Midroll,
+    /// A live stream with a `drmFamilies` field (REQ-YT-221 (e4)).
+    LiveEncrypted,
+    /// A new `player` response of a live stream says it is not live any more.
+    NotLive,
 }
 
 impl fmt::Display for Error {
@@ -120,6 +126,8 @@ impl fmt::Display for Error {
             Error::Cache(e) => write!(f, "無法寫入快取：{e}"),
             Error::Media(e) => write!(f, "無法開始播放：{e}"),
             Error::Midroll => f.write_str(crate::youtube_ads::MIDROLL_MSG),
+            Error::LiveEncrypted => f.write_str(LIVE_ENCRYPTED_MSG),
+            Error::NotLive => f.write_str("這部直播已經結束"),
         }
     }
 }
@@ -454,6 +462,8 @@ pub struct PlayerInfo {
     pub ads: Vec<Ad>,
     /// Where `ad_break` is asked for.
     pub breaks: Breaks,
+    /// `videoDetails.isLive` is true. `isLiveContent` says nothing: an ended stream has it too.
+    pub live: bool,
 }
 
 /// The pre-roll ads play (Y-ADS-PLAY 2b: the control bar of the ads is merged, so the variable
@@ -480,6 +490,31 @@ fn decode_b64(text: &str) -> Option<Vec<u8>> {
 /// `videoPlaybackUstreamerConfig` of a `player` response, decoded.
 pub(crate) fn ustreamer_config(player: &Value) -> Option<Vec<u8>> {
     player.pointer("/playerConfig/mediaCommonConfig/mediaUstreamerRequestConfig/videoPlaybackUstreamerConfig").and_then(Value::as_str).and_then(decode_b64)
+}
+
+fn is_live(player: &Value) -> bool {
+    player.pointer("/videoDetails/isLive").and_then(Value::as_bool) == Some(true)
+}
+
+/// `streamingData` or one of its formats has `drmFamilies`.
+fn has_drm(streaming_data: Option<&Value>) -> bool {
+    let Some(sd) = streaming_data else { return false };
+    let formats = ["adaptiveFormats", "formats"].iter().filter_map(|k| sd.get(k).and_then(Value::as_array)).flatten();
+    std::iter::once(sd).chain(formats).any(|f| f.get("drmFamilies").is_some())
+}
+
+/// What a repeated `player` response says about the live stream `video_id`. Only `isLive` is read,
+/// and only from a playable response about this video.
+fn live_status(resp: &str, video_id: &str) -> LiveStatus {
+    let Ok(v) = serde_json::from_str::<Value>(resp) else { return LiveStatus::Failed };
+    let playable = v.pointer("/playabilityStatus/status").and_then(Value::as_str) == Some("OK");
+    if !playable || v.pointer("/videoDetails/videoId").and_then(Value::as_str) != Some(video_id) {
+        LiveStatus::Failed
+    } else if is_live(&v) {
+        LiveStatus::Live
+    } else {
+        LiveStatus::Ended
+    }
 }
 
 /// Reads a `player` response: playability, ads, streaming data. Checks in this order, so an ad
@@ -597,6 +632,19 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
             Some(_) => return Err(Error::Protocol(if key == "adSlots" { "adSlots" } else { "adPlacements" })),
         }
     }
+    let live = is_live(&v);
+    if live {
+        // Before the formats are picked: `select_formats` only leaves out the encrypted video
+        // formats.
+        if has_drm(v.get("streamingData")) {
+            return Err(Error::LiveEncrypted);
+        }
+        // Version 1 plays a live stream without any ad item, also a forecast (lead).
+        if !items.is_empty() {
+            log(&format!("ads stop: live stream with {} ad item(s)", items.len()));
+            return Err(Error::Ads);
+        }
+    }
     let mut breaks = Breaks::default();
     if !items.is_empty() {
         let c = count_ads(&items);
@@ -635,6 +683,7 @@ pub fn parse_player_ads(resp: &str, max_height: u32, log: fn(&str), ads_on: bool
         length_s,
         ads,
         breaks,
+        live,
         tracking: Tracking { playback_url: url_of("videostatsPlaybackUrl"), watchtime_url: url_of("videostatsWatchtimeUrl") },
     })
 }
@@ -765,14 +814,18 @@ pub struct Prepared {
     pub caption_tracks: Vec<crate::youtube_subs::Track>,
     /// The quality cap of this playback (the setting, or the default).
     pub max_height: u32,
-    /// For a new `player` request (decision 226). None without [`Config::ads`].
+    /// For a new `player` request (decision 226, and the status of a stopped live stream). None
+    /// for a video without [`Config::ads`].
     reload: Option<ReloadSeed>,
 }
 
 /// What the first `player` request was made of. No `Debug` on purpose: it holds the PO token.
+#[derive(Clone)]
 struct ReloadSeed {
     bg: youtube_bg::PoTokens,
     body: Value,
+    /// A live stream ([`PlayerInfo::live`]).
+    live: bool,
 }
 
 impl fmt::Debug for Prepared {
@@ -979,7 +1032,7 @@ pub fn prepare(cfg: &Config, video_id: &str) -> Result<Prepared, Error> {
         ads_from_break,
         caption_tracks: crate::youtube_subs::parse_tracks(&resp),
         max_height: cfg.max_height.unwrap_or(DEFAULT_MAX_HEIGHT),
-        reload: cfg.ads.then_some(ReloadSeed { bg, body }),
+        reload: (cfg.ads || info.live).then_some(ReloadSeed { bg, body, live: info.live }),
     })
 }
 
@@ -1021,6 +1074,8 @@ struct Reload {
     gate: Arc<MidrollGate>,
     /// The break after the video, to ask for at the end.
     end: Arc<Mutex<Option<AdBreak>>>,
+    /// The playback is a live stream: the new response must be one too.
+    live: bool,
 }
 
 impl Reload {
@@ -1038,6 +1093,9 @@ impl Reload {
         let placements = v.get("adPlacements").and_then(Value::as_array).map_or(0, Vec::len);
         log(&format!("reload n={n} playabilityStatus={status} adPlacements={placements}"));
         let mut info = parse_player_ads(&resp, self.max_height, log, true)?;
+        if self.live && !info.live {
+            return Err(Error::NotLive);
+        }
         // Before the video goes on: no fragment passes a new break without an answer (decision 232).
         let new_mid = self.gate.add(&info.breaks.mid);
         let new_end = info.breaks.end.take().is_some_and(|b| self.end.lock().unwrap_or_else(|e| e.into_inner()).replace(b).is_none());
@@ -1454,6 +1512,8 @@ pub struct Opened {
     pub media: Arc<SabrMedia>,
     /// Caption tracks and the PO token for the subtitle menu (Y-SUBS).
     pub captions: crate::youtube_subs::Captions,
+    /// A live stream: no length, no quality choice, no breaks.
+    pub live: bool,
 }
 
 /// `prepare`, then the SABR connection and the engine `Source`. An ad video stops in `prepare`,
@@ -1468,7 +1528,19 @@ pub fn open(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync
 /// request #1 on, also when that goes out before the player calls `SabrMedia::set_viewport`.
 pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send + Sync>, viewport: Option<(i32, i32)>) -> Result<Opened, Error> {
     let mut p = prepare(cfg, video_id)?;
-    let mut media = SabrMedia::start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
+    let live = p.reload.as_ref().is_some_and(|s| s.live);
+    let start = if live { SabrMedia::start_live } else { SabrMedia::start };
+    let mut media = start(sabr_config(&p)?).map_err(|e| Error::Media(format!("{e:#}")))?;
+    if live {
+        (cfg.log)(&format!("[youtube] live play id={video_id} path=sabr"));
+        if let Some(seed) = &p.reload {
+            let (seed, http, client, id) = (seed.clone(), stats_http.clone(), p.client.clone(), video_id.to_string());
+            media.set_live_check(Box::new(move || {
+                let headers = client.headers(PLAYER_URL, true, now_s());
+                http.request("POST", PLAYER_URL, &headers, Some(&seed.body.to_string())).map_or(LiveStatus::Failed, |r| live_status(&r, &id))
+            }));
+        }
+    }
     if let Some((w, h)) = viewport {
         media.set_viewport(w, h);
     }
@@ -1476,10 +1548,11 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
     let (asker, http, max_height) = (breaks.clone(), stats_http.clone(), p.max_height);
     let gate = Arc::new(MidrollGate::new(&p.breaks.mid, Box::new(move |b, now_ms| asker.during_video(&*http, b, now_ms, max_height))));
     let end = Arc::new(Mutex::new(p.breaks.end.take()));
-    // Only with `Config::ads`; also without a break now, a reload may add one.
-    let ads_on = p.reload.is_some();
+    // Only with `Config::ads`; also without a break now, a reload may add one. Not for a live
+    // stream: the gate finds its fragments by an index.
+    let ads_on = p.reload.is_some() && !live;
     let reporter = StatsReporter::start(Stats::with_cpn(p.tracking.clone(), p.cpn.clone()), p.length_s, stats_http.clone(), p.client.clone(), cfg.log);
-    let midrolls = p.reload.as_ref().map(|seed| {
+    let midrolls = p.reload.as_ref().filter(|_| ads_on).map(|seed| {
         Arc::new(Midrolls {
             gate: gate.clone(),
             adder: media.ad_adder(),
@@ -1503,7 +1576,7 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
     let stages = ad_stages(&media.ads);
     let run = (!stages.is_empty()).then(|| ad_run(p.ads.clone(), &stats_http, &p.client, cfg.log));
     if let Some(seed) = p.reload.take() {
-        let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone(), start: !p.breaks.start.is_empty(), gate: gate.clone(), end: end.clone() };
+        let mut r = Reload { seed, http: stats_http.clone(), cache_dir: cfg.cache_dir.clone(), max_height: p.max_height, client: p.client.clone(), log: cfg.log, url: p.sabr_url.clone(), ads: p.ads.clone(), ads_from_break: p.ads_from_break, run: run.clone(), start: !p.breaks.start.is_empty(), gate: gate.clone(), end: end.clone(), live };
         media.set_reloader(Box::new(move |n, token| r.run(n, token)));
     }
     if let Some(run) = &run {
@@ -1519,7 +1592,9 @@ pub fn open_sized(cfg: &Config, video_id: &str, stats_http: Arc<dyn Http + Send 
         }));
     }
     let captions = crate::youtube_subs::Captions { tracks: p.caption_tracks.clone(), po_token: p.po_token.clone(), client: p.client.clone() };
-    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities: p.selection.qualities, reporter, captions, stages, run, midrolls, media: Arc::new(media) })
+    // Version 1 does not change the quality of a live stream.
+    let qualities = if live { Vec::new() } else { p.selection.qualities };
+    Ok(Opened { source, video: p.selection.video, audio: p.selection.audio, qualities, reporter, captions, stages, run, midrolls, media: Arc::new(media), live })
 }
 
 /// Sends the playback statistics from the player's snapshots (`playreport::Link::observer`):
@@ -2864,6 +2939,79 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(seen.lock().unwrap().is_empty(), "a SABR request was sent");
         no_secret_in_log();
+    }
+
+    /// A `player` response of a live stream.
+    fn live_player(items: Option<Value>, formats: Vec<Value>) -> Value {
+        let mut v: Value = serde_json::from_str(&player_json("OK", items, formats)).unwrap();
+        v["videoDetails"] = json!({"videoId": ID, "isLive": true, "isLiveContent": true, "lengthSeconds": "0"});
+        v["streamingData"]["serverAbrStreamingUrl"] = json!("http://127.0.0.1:9/sabr");
+        v
+    }
+
+    fn live_formats() -> Vec<Value> {
+        vec![avc(137, 576, 1_500_000), aac(140, 128_000)]
+    }
+
+    #[test]
+    fn a_live_stream_takes_the_sabr_path_and_only_is_live_says_so() {
+        let e = env("live");
+        let http = Arc::new(Fake::new(&live_player(None, live_formats()).to_string()));
+        let opened = open(&ad_cfg(&e, &http), ID, http.clone()).unwrap();
+        assert!(opened.live && opened.qualities.is_empty() && opened.midrolls.is_none() && opened.stages.is_empty());
+        assert!(crate::nfsource::provider_of(&opened.source.video.url).unwrap().live());
+        assert!(LOG.lock().unwrap().contains(&format!("[youtube] live play id={ID} path=sabr")));
+        assert!(http.recs().iter().all(|r| !r.url.contains(".m3u8") && !r.url.contains(".mpd") && !r.url.contains("manifest")));
+        opened.media.close_all();
+        let mut v = live_player(None, live_formats());
+        v["videoDetails"]["isLive"] = json!(false);
+        assert!(!parse_player(&v.to_string(), 1080).unwrap().live);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    #[test]
+    fn a_live_stream_with_drm_or_any_ad_item_stops_before_any_request() {
+        let mut drm = live_formats();
+        let mut other = avc(299, 2160, 9);
+        other["drmFamilies"] = json!(["WIDEVINE"]);
+        drm.push(other);
+        let brk = placement("MILLISECONDS", "30000", "adBreakServiceRenderer");
+        let forecast = placement("START", "0", "clientForecastingAdRenderer");
+        let mut slot_only = live_player(None, live_formats());
+        slot_only["adSlots"] = json!([{"adSlotRenderer": {}}]);
+        let cases = [
+            (live_player(None, drm), Error::LiveEncrypted),
+            (live_player(Some(json!([brk])), live_formats()), Error::Ads),
+            (live_player(Some(json!([forecast.clone()])), live_formats()), Error::Ads),
+            (slot_only, Error::Ads),
+        ];
+        for (i, (player, want)) in cases.into_iter().enumerate() {
+            let e = env(&format!("livestop{i}"));
+            let http = Arc::new(Fake::new(&player.to_string()));
+            assert_eq!(open(&ad_cfg(&e, &http), ID, http.clone()).err(), Some(want));
+            assert!(ad_break_requests(&http).is_empty());
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
+        // A video with a forecast only plays, as before.
+        let mut vod = live_player(Some(json!([forecast])), live_formats());
+        vod["videoDetails"]["isLive"] = json!(false);
+        assert!(parse_player(&vod.to_string(), 1080).is_ok());
+    }
+
+    #[test]
+    fn only_a_playable_answer_about_this_stream_says_that_it_ended() {
+        let live = live_player(None, live_formats());
+        assert_eq!(live_status(&live.to_string(), ID), LiveStatus::Live);
+        let mut ended = live.clone();
+        ended["videoDetails"].as_object_mut().unwrap().remove("isLive");
+        assert_eq!(live_status(&ended.to_string(), ID), LiveStatus::Ended);
+        assert_eq!(live_status(&ended.to_string(), "otherVideo1"), LiveStatus::Failed);
+        let mut login = ended.clone();
+        login["playabilityStatus"]["status"] = json!("LOGIN_REQUIRED");
+        ended.as_object_mut().unwrap().remove("videoDetails");
+        for v in [login.to_string(), ended.to_string(), "<html>".into()] {
+            assert_eq!(live_status(&v, ID), LiveStatus::Failed);
+        }
     }
 
     fn fixtures() -> PathBuf {

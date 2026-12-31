@@ -150,9 +150,34 @@
 - 因為沒有觀察到 CUEPOINT，延長規則（0 筆 CUEPOINT 或 0 次廣告時延長 1 次）不適用。
 - CDP 的 `videoplayback` POST 內文與 SABR 解碼、每筆 CUEPOINT 的逐列紀錄、格式 5 項，都未做。
 
+## 第 3 步：CUEPOINT 解碼與 heartbeat（已登入，pm #1224 最新留言）
+
+- 同 2 部、已登入的瀏覽器（9337），每部 600 秒。兩部都沒有廣告枠（`adPlacements` 為空）。
+- 解碼方法：`videoplayback` 的 POST 內文與回應內文，由 CDP 取得後，經 stdin 傳給 scratch 解碼程式。解碼程式呼叫 `src/youtube_sabr.rs` 的 `ResponseReader`（回應）。請求內文用 `src/youtube_sabr.rs` 的 protobuf 欄位掃描（請求）。內文只在記憶體中，沒有寫入任何檔案。解碼程式在 repo 外，不進 repo。
+- 解碼程式只印出：part 種類與數量、`CUEPOINT_LIST` 的 cue 數與逐列（時間、type、event、total_duration_sec、daiType）、請求的頂層欄位號碼，以及 `client_abr_state` 內的欄位 21 與 24 的值。不印出 cookie、token、playbackCookie 或 PO token。
+
+### 結果
+
+| 影片 id | 種類 | 播放（秒） | 請求（組） | 回應（組，解碼成功） | `CUEPOINT_LIST` | `ad_break` | `ad-showing` | heartbeat |
+|---|---|---|---|---|---|---|---|---|
+| `g-VhekwNE9I` | 政府 | 603.1 | 124 | 124 | 0 | 0 | 0 | 41 次，約每 15.0 至 15.1 秒，第一次 1.5 秒 |
+| `8vaOW_2EpLc` | 學校 | 603.2 | 122 | 122 | 0 | 0 | 0 | 41 次，約每 15.0 至 15.1 秒，第一次 1.8 秒 |
+
+- 兩部都沒有解碼錯誤（`DEC_FAIL`、`NO_BODY`、`NO_POST` 都是 0）。
+- 回應內的 part 種類：`STREAM_PROTECTION_STATUS`、`FORMAT_INIT_METADATA`、`NEXT_REQUEST_POLICY`、`MEDIA_HEADER`、`MEDIA`、`MEDIA_END`，另有未解碼的 part 種類 31、45、47、52、53。沒有種類 69（`CUEPOINT_LIST`）。
+- 請求的頂層只有欄位 1（`client_abr_state`，約 2312 bytes）。`client_abr_state` 內沒有欄位 21 與 24。
+- 請求的內文是用 CDP 的 `postData` 字串傳入。這個字串可能不保留二進位內容。兩部的請求都解析成功，欄位 1 的長度一致，但這不能完全排除內文有遺失。
+
+### 判定的範圍
+
+- 甲（3 分鐘內沒有 CUEPOINT）：兩部各 10 分鐘內都沒有 `CUEPOINT_LIST`（有解碼），也沒有 `ad_break` 請求與 `ad-showing`。結論交 lead。
+- 延長規則不適用：這兩部沒有廣告枠，規則只對有廣告段的直播。
+- 第 1 次（修正前）的解碼紀錄也是 0 筆 `CUEPOINT_LIST`，但那次的解碼器在 0 筆的清單時不印出任何行。第 2 次（修正後）的紀錄才能確認 0 筆。
+- 格式 5 項與逐列 CUEPOINT 的時間（沒有 CUEPOINT 可以列）不適用。
+
 ## 限制
 
-- 未登入的 anon 瀏覽器兩次都在約 50 秒失敗，沒有播到 10 分鐘。已登入的瀏覽器兩部都播完 600 秒。
+- 未登入的 anon 瀏覽器兩次約 50 秒失敗，沒有播到 10 分鐘。已登入的瀏覽器兩部都播完 600 秒。
 - `#1224` 的甲（無廣告枠的直播，3 分鐘內沒有 CUEPOINT）：只有間接證據（沒有 `ad-showing`，沒有 `player/ad_break` 請求），沒有解碼 CUEPOINT。紀錄照實寫，結論交 lead。
 - 前次 `docs/qa/Y-LIVE-OBS.md` 的頻道 B 6 部是已結束的影片，不列入。
 - 瀏覽器是 Chrome（CDP）。omniplay 是 WebKitGTK，身分與廣告可能不同。

@@ -1280,8 +1280,8 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 349 | DEF-NF-205064 | swe（高風險，需 lead） | `src/msl.rs`、`src/netflix.rs`（只加測試） | merged（PR #1218 合併 306d098a，swe-591）：205064 不再觸發背景更新登入。4.2（205064 根因）等證據，見 triage DEF-NF-205064| #1213 | — |
 | 350 | Y-SHORTS-PAGING | design | `docs/design/Y-SHORTS-PAGING.md`（新）、`src/youtube_catalog.rs`、`src/browse_youtube.rs`、`src/browse.rs`（只改 Shorts 的左右鍵） | done（PR #1219 合併 5834f3d4；qa 驗收 2～7 PASS，docs/qa/Y-SHORTS-PAGING.md（c83896b6））。驗收 1（≤5 張）未實測，由 cargo test shorts_shelf_of_three_has_no_arrows 涵蓋（pm 判定）| #1214 | — |
 | 351 | Y-HOME-GRID-MOCK | designer（只有文件） | `docs/design/Y-HOME-GRID-MOCK.html`、`docs/design/Y-HOME-GRID-MOCK.md` | done（併入第 334 列 #1186，2026-12-29 pm：使用者回饋 5 版作廢，改 1 套 YouTube 式示意稿，清單與詳細頁一起畫）| #1186 | — |
-| 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
-| 353 | Y-COPY-LINK-OBS | qa（只有文件） | `docs/qa/Y-COPY-LINK-OBS.md`（新） | ready（網頁版複製連結的輸出格式，只觀察，不佔 cargo 名額）：REQ-YT-240 (b) 的 [待觀察] | #1220 | — |
+| 352 | Y-LIVE-OBS | qa（只有文件） | partial | partial（#1217 留言，docs/qa/Y-LIVE-OBS.md；停止條件成立，轉 lead） | #1217 | — |
+| 353 | Y-COPY-LINK-OBS | qa（只有文件） | partial | partial（#1220 留言，docs/qa/Y-COPY-LINK-OBS.md；youtu.be 格式，轉 sa；65 s 未完成） | #1220 | — |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
 | 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress| review（PR #1223，swe-593，3 個檔都在 Scope；審查 review_run + brief，lead 段落 r-gh-ratelimit.md；triage docs/triage/DEF-GH-RATELIMIT.md 不在 main，待補）| #1222 | — |
 
@@ -1313,3 +1313,4 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 2026-12-31 pm（coordinator）：第 355 列 #1222 派給 swe-593（本機線 py），in-progress。注意：這個任務是 swe（高風險）不是 py，佔的 slot 以 coordinator 為準。
 2026-12-31 pm（coordinator）：第 354 列 #1221 派給 designer-594，in-progress。
 2026-12-31 pm（coordinator）：第 355 列 PR #1223 開，review。triage 文件 b9b9faa8 不在 origin/main，pm 之後補進 main（或 PR 內文引用）。
+2026-12-31 pm：第 352、353 列 qa 部分完成。Y-LIVE-OBS 停止條件成立（轉 lead）；Y-COPY-LINK-OBS 網頁版格式是 youtu.be（轉 sa 改 REQ-YT-240 (b)）。

@@ -1654,6 +1654,10 @@ const STALL_FIRST: Duration = Duration::from_secs(20);
 const STALL_LAST: Duration = Duration::from_secs(60);
 /// The least wait after an empty response without a back-off.
 const LIVE_EMPTY_WAIT: Duration = Duration::from_secs(1);
+/// Gaps in a row: this one stops the playback instead of a restart ([`Live::note_gap`]).
+const MAX_GAPS: u32 = 3;
+/// Text after [`MAX_GAPS`] gaps in a row.
+pub const LIVE_GAPS_MESSAGE: &str = "直播的連線一再中斷，已停止播放。請檢查網路後重新播放。";
 /// The `moov` of a segment differs from the one before.
 pub const LIVE_MOOV_MESSAGE: &str = "直播的影音格式改變，已停止播放。請重新播放。";
 const REJECTED_MESSAGE: &str = "服務拒絕這個串流（沒有通過保護檢查），已停止播放。";
@@ -1768,6 +1772,10 @@ struct Live {
     /// response before it ends, and a `SABR_SEEK` beside them is no jump.
     delivered_before: bool,
     gap: bool,
+    /// Gaps in a row. A restart does not clear it.
+    gaps: u32,
+    /// Responses with new segments since the start or the last restart.
+    fed: u32,
     ended: bool,
     /// The time of the last new segment.
     since: Instant,
@@ -1777,7 +1785,7 @@ struct Live {
 
 impl Live {
     fn new(now: Instant) -> Live {
-        Live { s: Default::default(), loaded: false, restarts: 0, origin_us: None, seek_ms: None, seek_seen: None, delivered: false, delivered_before: false, gap: false, ended: false, since: now, checks: 0 }
+        Live { s: Default::default(), loaded: false, restarts: 0, origin_us: None, seek_ms: None, seek_seen: None, delivered: false, delivered_before: false, gap: false, gaps: 0, fed: 0, ended: false, since: now, checks: 0 }
     }
 
     fn wants(&self, closed: [bool; 2]) -> bool {
@@ -1795,6 +1803,28 @@ impl Live {
             s.dropped_full = false;
         }
         (self.seek_ms, self.seek_seen, self.delivered, self.gap) = (None, None, false, false);
+        self.fed = 0;
+    }
+
+    /// The engine must restart at the newest segment. The gap number [`MAX_GAPS`] in a row stops
+    /// the playback: the engine itself restarts without a limit.
+    fn note_gap(&mut self) -> Result<(), Stop> {
+        self.gap = true;
+        self.gaps += 1;
+        eprintln!("[youtube_media] live: gap {} of {MAX_GAPS} in a row", self.gaps);
+        if self.gaps >= MAX_GAPS { Err(Stop::Fatal(LIVE_GAPS_MESSAGE.into())) } else { Ok(()) }
+    }
+
+    /// A response ended without a gap. The first one with segments after a restart is no
+    /// recovery (the server may answer the next request with a `SABR_SEEK` again); the second is.
+    fn note_response(&mut self, news: u32) {
+        if news == 0 || self.gap {
+            return;
+        }
+        if self.fed > 0 {
+            self.gaps = 0;
+        }
+        self.fed += 1;
     }
 
     /// `player_time_ms` of the next request. `clock_us`: the engine's clock, when it runs.
@@ -2137,8 +2167,9 @@ impl Inner {
             if num > w.last + 1 {
                 if !s.dropped_full {
                     eprintln!("[youtube_media] live: {} segment {num} after {}, gap", NAMES[k], w.last);
-                    l.gap = true;
+                    let r = l.note_gap();
                     self.cv.notify_all();
+                    r?;
                 }
                 return Ok(0);
             }
@@ -2177,13 +2208,14 @@ impl Inner {
         let mut stopped = false;
         if let Some(l) = st.live.as_mut() {
             if let Some(seek) = l.seek_seen.take() {
-                if l.delivered_before {
+                if l.delivered_before && !l.gap {
                     eprintln!("[youtube_media] live: SABR_SEEK during the playback, gap");
-                    l.gap = true;
+                    l.note_gap()?;
                 } else if l.s.iter().all(|s| s.window.is_none()) {
                     l.seek_ms = seek;
                 }
             }
+            l.note_response(news);
             stopped = news == 0 && l.checks >= 2 && !l.ended;
         }
         if news == 0 && backoff_ms.is_none() {
@@ -2200,6 +2232,9 @@ impl Inner {
     /// play on.
     fn live_cuepoints(&self, list: &[(Option<i32>, Option<i32>)]) -> Result<(), Stop> {
         let mut stop = false;
+        if list.is_empty() {
+            self.log_line("cuepoint live entries=0".into());
+        }
         for &(ty, event) in list {
             // `daiType` is not decoded and no client state is sent: the whitelist is empty.
             let (dai, state) = (DaiType::Absent, None::<i32>);
@@ -4182,6 +4217,59 @@ mod live_tests {
         go.send(()).unwrap();
         wait_for("the seek", || rig.media.inner.lock().live.as_ref().unwrap().gap);
         assert!(matches!(v.next_live(Some(5000)).unwrap(), LiveStep::Gap));
+    }
+
+    /// The server answers every request that has a buffered range with a `SABR_SEEK` only.
+    #[test]
+    fn the_third_gap_in_a_row_stops_and_sends_no_more_requests() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| if r.buffered_ranges.is_empty() { both(5000) } else { seek_part(T0) });
+        let [v, a] = rig.start();
+        for round in 1..=3 {
+            assert_eq!((take(&v, None).seq, take(&a, None).seq), (5000, 5000));
+            if round < 3 {
+                for p in [&v, &a] {
+                    assert!(matches!(p.next_live(Some(5000)).unwrap(), LiveStep::Gap), "round {round}");
+                }
+                // As the engine after `go_live`.
+                v.begin(None);
+                a.begin(None);
+            }
+        }
+        for p in [&v, &a] {
+            assert_eq!(error(p, Some(5000)).downcast_ref::<Fatal>().map(|f| f.0.as_str()), Some(LIVE_GAPS_MESSAGE));
+        }
+        let n = rig.requests();
+        assert_eq!((0..n).filter(|&i| rig.player_ms(i) == LIVE_HEAD_MS).count(), 3, "the start and 2 restarts");
+        v.begin(None);
+        a.begin(None);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(rig.requests(), n);
+    }
+
+    #[test]
+    fn a_second_response_with_segments_ends_the_row_of_gaps() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| both(match next_num(r) { 5002 => 5004, n => n }));
+        let [v, a] = rig.start();
+        for _ in 0..4 {
+            wait_for("the jump", || rig.media.inner.lock().live.as_ref().unwrap().gap);
+            let st = rig.media.inner.lock();
+            assert_eq!((st.live.as_ref().unwrap().gaps, st.fatal.as_deref()), (1, None));
+            drop(st);
+            v.begin(None);
+            a.begin(None);
+        }
+    }
+
+    #[test]
+    fn an_empty_cue_point_list_is_logged_and_plays_on() {
+        let rig = Rig::new(LiveStatus::Live, |_, r, _| {
+            let mut out = Vec::new();
+            write_part(&mut out, part::CUEPOINT_LIST, &[]);
+            [out, both(next_num(r))].concat()
+        });
+        let [v, _a] = rig.start();
+        assert_eq!(take(&v, None).seq, 5000);
+        assert!(rig.lines().iter().any(|l| l == "cuepoint live entries=0"));
     }
 
     #[test]

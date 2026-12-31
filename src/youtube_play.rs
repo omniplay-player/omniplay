@@ -53,10 +53,9 @@ pub const NO_FORMAT_MSG: &str = "這部影片沒有播放器支援的格式";
 pub const NOT_LOGGED_IN_MSG: &str = "YouTube 要求登入才能播放這部影片，可以先執行 omniplay login youtube";
 /// Text for a video that is for members of the channel only (REQ-YT-194).
 pub const MEMBERS_ONLY_MSG: &str = "這是頻道會員專屬的影片，加入會員後才能看。";
-/// Text for a missing or failing helper.
-/// A live stream that has encryption.
+/// Text for a live stream that has encryption (REQ-YT-221 (e4)).
 pub const LIVE_ENCRYPTED_MSG: &str = "這部直播有加密，播放器還不支援加密的直播";
-
+/// Text for a missing or failing helper.
 pub const NO_HELPER_MSG: &str = "YouTube 元件沒有安裝";
 /// Text for protocol parse failures (decision 68 L5).
 pub const PROTOCOL_MSG: &str = youtube_jsc::ProtocolChanged::USER_MESSAGE;

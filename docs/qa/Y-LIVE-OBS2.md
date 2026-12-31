@@ -200,25 +200,26 @@
 ### 請求內文重取（作廢前一版的欄位結論）
 
 - 方式：`Network.requestWillBeSent` 的 `postDataEntries` 的 `bytes`（base64），各段接成一個 Buffer，只在記憶體中解碼。不用 `postData` 字串。
-- 2 分鐘播放，`g-VhekwNE9I`。請求 28 組，全部解碼成功（`ok=true`）。
+- 2 分鐘播放，`g-VhekwNE9I`。收到完成的請求 28 組，全部解碼成功（`ok=true`）。請求的編號到 34，第 6 至 11 個沒有紀錄。收到的分段編號連續，格式的結論不受影響。
 - 欄位 1 的長度 152 至 156 bytes，比整個內文（約 1245 至 1330 bytes）短，結構一致。
 - 頂層欄位號碼：`1`、`3`（有 2 個）、`5`、`19`，依請求不同。沒有頂層欄位 21 與 24。lead 第 7 節寫的「欄位 21 與 24 在最外層」在這些內文中不成立。
 - `client_abr_state`（欄位 1）內的欄位 21 在 28 組中都是 0。欄位 24 都不存在。
 - 欄位 2（`initialization_format_ids`）：28 組都沒有。
-- 第 1 個請求的 `player_time_ms`（`client_abr_state` 欄位 28）：`9007199254740991`。這個值看起來像哨兵值（2^53 − 1），不是播放位置。第 2 個請求起是 `14502878440` 等值，與 DVR 位置相近。
+- 第 1 個請求的 `player_time_ms`（`client_abr_state` 欄位 28）：`9007199254740991`。這個值看起來像哨兵值（2^53 − 1），不是播放位置。第 2 個請求的 `player_time_ms` 是 `14502878440`，約為正常值的 2 倍。第 3 個請求起是 `7274839172`，也就是第 1 段的開始時間。
 
 ### 格式的 5 項（2 分鐘播放，`g-VhekwNE9I`）
 
 1. 第 1 個請求的 `player_time_ms` 與 `initialization_format_ids`：見上面。`initialization_format_ids` 沒有送。
 2. 前 2 段的 box 順序（影像 itag 135、聲音 itag 140）：每段都是 `ftyp, moov, emsg, moof, mdat`。沒有 `sidx`。影像與聲音都一樣。
-3. 每段的秒數：從同 itag 的 `tfdt` 相差算出，約 5.0 秒（影像 5.005 秒，聲音 4.992 秒）。`backoff_time_ms`：`NEXT_REQUEST_POLICY` 的 29 個 part 都沒有這個欄位。最新處的空回應沒有觀察到，所以間隔沒有數值。
+3. 每段的秒數：從同 itag 的 `tfdt` 相差算出，約 5.0 秒（影像 5.005 秒，聲音 4.992 秒）。`backoff_time_ms`：`NEXT_REQUEST_POLICY` 的 29 個 part 都沒有這個欄位。第 2 個請求的回應是空的（175 bytes，沒有分段，沒有 `backoff_time_ms`）。
 4. `LIVE_METADATA`（part 種類 31）的欄位號碼：`3, 4, 5, 12, 13, 14, 15`（41 bytes 的版本），另有 `10`（43 bytes 的版本）。`FORMAT_INITIALIZATION_METADATA` 的 `end_segment_num`：55 個 part 都沒有這個欄位。
 5. 第 1 段的 `tfdt` 換算成秒，減去 `start_ms`（換算成秒）：每段都約 0.000 至 0.001 秒，即差 1 毫秒以內。
 
 ### 未做或限制
 
 - `LIVE_METADATA` 的欄位值沒有記錄，只記欄位號碼。
-- 最新處的空回應與它的 `backoff_time_ms` 沒有觀察到。
+- 第 2 個請求的空回應已記錄（見格式的第 3 項）。沒有觀察到它的 `backoff_time_ms` 的值，也沒有觀察到連續的空回應。
+- 欄位 24 只重取了 `g-VhekwNE9I` 一部。`8vaOW_2EpLc` 沒有重取。
 - 格式的 5 項只用 `g-VhekwNE9I` 一部，`8vaOW_2EpLc` 沒有做。
 - 解碼程式在 repo 外（`scratchpad/sabrdec`，編譯輸出在 `/var/tmp/omniplay-build/qa/sabrdec`）。
 

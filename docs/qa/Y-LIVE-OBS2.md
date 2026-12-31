@@ -170,8 +170,7 @@
 
 - 兩部都沒有解碼錯誤（`DEC_FAIL`、`NO_BODY`、`NO_POST` 都是 0）。
 - 回應內的 part 種類：`STREAM_PROTECTION_STATUS`、`FORMAT_INIT_METADATA`、`NEXT_REQUEST_POLICY`、`MEDIA_HEADER`、`MEDIA`、`MEDIA_END`，另有未解碼的 part 種類 31、45、47、52、53。沒有種類 69（`CUEPOINT_LIST`）。
-- 請求的頂層只有欄位 1（`client_abr_state`，約 2312 bytes）。`client_abr_state` 內沒有欄位 21 與 24。
-- 請求的內文是用 CDP 的 `postData` 字串傳入。這個字串可能不保留二進位內容。兩部的請求都解析成功，欄位 1 的長度一致，但這不能完全排除內文有遺失。
+- 作廢（見第 4 步）：本節的請求欄位結果（頂層只有欄位 1、約 2312 bytes、沒有欄位 21 與 24）是用 CDP 的 `postData` 字串取得的。這個字串已損壞，欄位 1 的長度超過整個內文。不可以用。
 
 ### 判定的範圍
 
@@ -179,6 +178,49 @@
 - 延長規則不適用：這兩部沒有廣告枠，規則只對有廣告段的直播。
 - 第 1 次（修正前）的解碼紀錄也是 0 筆 `CUEPOINT_LIST`，但那次的解碼器在 0 筆的清單時不印出任何行。第 2 次（修正後）的紀錄才能確認 0 筆。
 - 格式 5 項與逐列 CUEPOINT 的時間（沒有 CUEPOINT 可以列）不適用。
+
+## 第 4 步：開工前確認（lead 第 7.2 節，5 項）
+
+- 瀏覽器：已登入，`cred_browser.py open youtube --task Y-LIVE-OBS2`，連接埠 9337。用完關閉。
+- omniplay：main `c2fecb00` 建置，輸出在 `/var/tmp/omniplay-build/qa/main-c2fecb00/release/`。執行方式：`tools/headless.sh <omniplay> yt-play <id> 20`。
+
+### 確認結果（5 項）
+
+| 條件 | `g-VhekwNE9I` | `8vaOW_2EpLc` |
+|---|---|---|
+| 1. 播放前網頁的 `isLive` 與 `isLiveNow` 都是 true | 通過 | 通過 |
+| 2. log 有 `mode=login` | 通過 | 通過 |
+| 3. log 有 `[youtube_play] selected video itag=` | 通過 | 通過 |
+| 4. log 沒有 `ads stop` | 通過 | 通過 |
+| 5. log 沒有 `ads` 行，或只有 `real=0 breaks=0 unknown=0` | 通過（沒有 `ads` 行） | 通過（沒有 `ads` 行） |
+
+- 5 項都通過，兩部都是。
+- 播放本身失敗：兩部在第 5 個 `sabr request` 之後都回報「the server sent no data the tracks need」，之後顯示「無法開始下載影片」，`yt-play` 結束碼 1。依 lead 的規則，這不影響確認。這是另一項觀察，交 lead 與 triage。
+
+### 請求內文重取（作廢前一版的欄位結論）
+
+- 方式：`Network.requestWillBeSent` 的 `postDataEntries` 的 `bytes`（base64），各段接成一個 Buffer，只在記憶體中解碼。不用 `postData` 字串。
+- 2 分鐘播放，`g-VhekwNE9I`。請求 28 組，全部解碼成功（`ok=true`）。
+- 欄位 1 的長度 152 至 156 bytes，比整個內文（約 1245 至 1330 bytes）短，結構一致。
+- 頂層欄位號碼：`1`、`3`（有 2 個）、`5`、`19`，依請求不同。沒有頂層欄位 21 與 24。lead 第 7 節寫的「欄位 21 與 24 在最外層」在這些內文中不成立。
+- `client_abr_state`（欄位 1）內的欄位 21 在 28 組中都是 0。欄位 24 都不存在。
+- 欄位 2（`initialization_format_ids`）：28 組都沒有。
+- 第 1 個請求的 `player_time_ms`（`client_abr_state` 欄位 28）：`9007199254740991`。這個值看起來像哨兵值（2^53 − 1），不是播放位置。第 2 個請求起是 `14502878440` 等值，與 DVR 位置相近。
+
+### 格式的 5 項（2 分鐘播放，`g-VhekwNE9I`）
+
+1. 第 1 個請求的 `player_time_ms` 與 `initialization_format_ids`：見上面。`initialization_format_ids` 沒有送。
+2. 前 2 段的 box 順序（影像 itag 135、聲音 itag 140）：每段都是 `ftyp, moov, emsg, moof, mdat`。沒有 `sidx`。影像與聲音都一樣。
+3. 每段的秒數：從同 itag 的 `tfdt` 相差算出，約 5.0 秒（影像 5.005 秒，聲音 4.992 秒）。`backoff_time_ms`：`NEXT_REQUEST_POLICY` 的 29 個 part 都沒有這個欄位。最新處的空回應沒有觀察到，所以間隔沒有數值。
+4. `LIVE_METADATA`（part 種類 31）的欄位號碼：`3, 4, 5, 12, 13, 14, 15`（41 bytes 的版本），另有 `10`（43 bytes 的版本）。`FORMAT_INITIALIZATION_METADATA` 的 `end_segment_num`：55 個 part 都沒有這個欄位。
+5. 第 1 段的 `tfdt` 換算成秒，減去 `start_ms`（換算成秒）：每段都約 0.000 至 0.001 秒，即差 1 毫秒以內。
+
+### 未做或限制
+
+- `LIVE_METADATA` 的欄位值沒有記錄，只記欄位號碼。
+- 最新處的空回應與它的 `backoff_time_ms` 沒有觀察到。
+- 格式的 5 項只用 `g-VhekwNE9I` 一部，`8vaOW_2EpLc` 沒有做。
+- 解碼程式在 repo 外（`scratchpad/sabrdec`，編譯輸出在 `/var/tmp/omniplay-build/qa/sabrdec`）。
 
 ## 限制
 

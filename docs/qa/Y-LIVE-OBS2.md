@@ -154,7 +154,12 @@
 
 - 同 2 部、已登入的瀏覽器（9337），每部 600 秒。兩部都沒有廣告枠（`adPlacements` 為空）。
 - 解碼方法：`videoplayback` 的 POST 內文與回應內文，由 CDP 取得後，經 stdin 傳給 scratch 解碼程式。解碼程式呼叫 `src/youtube_sabr.rs` 的 `ResponseReader`（回應）。請求內文用 `src/youtube_sabr.rs` 的 protobuf 欄位掃描（請求）。內文只在記憶體中，沒有寫入任何檔案。解碼程式在 repo 外，不進 repo。
-- 解碼程式只印出：part 種類與數量、`CUEPOINT_LIST` 的 cue 數與逐列（時間、type、event、total_duration_sec、daiType）、請求的頂層欄位號碼，以及 `client_abr_state` 內的欄位 21 與 24 的值。不印出 cookie、token、playbackCookie 或 PO token。
+- 解碼程式只印出下列項目：
+  - part 種類與數量。
+  - `CUEPOINT_LIST` 的 cue 數與逐列（時間、type、event、total_duration_sec、daiType）。
+  - 請求的頂層欄位號碼。
+  - `client_abr_state` 內的欄位 21 與 24 的值。
+- 不印出 cookie、token、playbackCookie 或 PO token。
 
 ### 結果
 

@@ -1283,7 +1283,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 352 | Y-LIVE-OBS | qa（只有文件） | `docs/qa/Y-LIVE-OBS.md`（新） | ready（architect 第 7 節任務 1；只觀察，不佔 cargo 名額）：3 部公開直播的 SABR、廣告、box 觀察 | #1217 | — |
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | `docs/qa/Y-COPY-LINK-OBS.md`（新） | ready（網頁版複製連結的輸出格式，只觀察，不佔 cargo 名額）：REQ-YT-240 (b) 的 [待觀察] | #1220 | — |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | `docs/design/Y-MOCK-OVERLAY-HOVER.html`、`.md`（新） | ready（放大預覽的尺寸示意稿，不佔 cargo 名額，決定 198）：REQ-YT-231 (b) 的尺寸與樣式，使用者確認 | #1221 | — |
-| 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | `tools/patrol.py`、`tools/test_patrol.py`、`tools/systemd/omniplay-watchdog.timer` | ready（lead 技術段落 `wt/lead-build/r-gh-ratelimit.md`，甲乙丙合成 1 個 PR，swe tab，review tab + brief）：看門狗 rate limit 誤報 | #1222 | — |
+| 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | `tools/patrol.py`、`tools/test_patrol.py`、`tools/systemd/omniplay-watchdog.timer` | ready（lead 技術段落 `wt/lead-build/r-gh-ratelimit.md`，甲乙丙 1 個 PR，swe tab；審查用 review_run.py 加 --brief，決定 257 補充 5）：看門狗 rate limit 誤報 | #1222 | — |
 
 2026-12-29 pm：新增第 349 列 DEF-NF-205064 #1213（4.1 分類修正，ready，cargo，高風險 1、2 項，review tab）。4.2 根因不開任務。
 2026-12-29 pm：第 349 列 #1213 暫不 ready。triage 第 8 節更正：is_login_refused 只有 browse.rs 第 395 行，握手的 205064 會顯示「請檢查網路」，等 lead 決定。

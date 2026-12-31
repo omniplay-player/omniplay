@@ -3185,9 +3185,8 @@ fn download_live(
             return Err(nfsource::Fatal(ENCRYPTED_PART.into()).into());
         }
         if let Some(init) = &s.init {
-            // Kept for the next generation, which may not get it again.
+            // Not into `cache`: a new generation starts from the one of `load`.
             ix = Arc::new((moov_of(init, "the provider's init segment")?, SegIndex { timescale: ix.1.timescale, fragments: Vec::new() }, None));
-            cache.insert(url.to_string(), ix.clone());
             sent = false;
         }
         if !sent {
@@ -7473,6 +7472,20 @@ mod tests {
         fn gap_goes_to_the_newest_segment() {
             let p = fake(clear_moov(VIDEO), vec![seg(0), Ok(LiveStep::Gap), seg(600), Ok(LiveStep::End)]);
             let (shown, g) = play(p, View::ended);
+            assert_eq!(shown.last(), Some(&60_000_000), "{shown:?}");
+            assert_eq!(g, [1, 1]);
+        }
+
+        /// A new generation starts from the init segment of `load`, not from the last one of the
+        /// generation before (the contract of `LiveSegment::init`).
+        #[test]
+        fn new_generation_starts_from_the_init_of_load() {
+            // The same track with timescale 2000: its times would read as half.
+            let mut other = clear_moov(VIDEO);
+            let p = other.windows(4).position(|w| w == b"mdhd").unwrap() + 16;
+            other[p..p + 4].copy_from_slice(&2000u32.to_be_bytes());
+            let steps = vec![seg(0), segment(1, group(200), Some(other)), Ok(LiveStep::Gap), seg(600), Ok(LiveStep::End)];
+            let (shown, g) = play(fake(clear_moov(VIDEO), steps), View::ended);
             assert_eq!(shown.last(), Some(&60_000_000), "{shown:?}");
             assert_eq!(g, [1, 1]);
         }

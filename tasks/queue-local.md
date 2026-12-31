@@ -1284,7 +1284,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 353 | Y-COPY-LINK-OBS | qa（只有文件） | partial | partial（#1220 留言，docs/qa/Y-COPY-LINK-OBS.md；youtu.be 格式，轉 sa；65 s 未完成） | #1220 | — |
 | 356 | Y-LIVE-OBS2 | qa（只有文件） | `docs/qa/Y-LIVE-OBS2.md`（新） | ready（前置，lead 2026-12-31） | #1224 | — |
 | 357 | Y-LIVE-ENGINE | swe（高風險，需 lead） | `src/nfsource.rs`、`src/engine.rs` | merged（PR #1226，6f8f2687，2027-01-01）| #1225 | 356 |
-| 358 | Y-LIVE-SABR | swe（高風險，需 lead） | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs` | ready（ENGINE 已合併；architect 第 2 節定稿，lead 第 8 節） | #1227 | 357 |
+| 358 | Y-LIVE-SABR | swe（高風險，需 lead） | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs` | in-progress（swe-596，#1227） | #1227 | 357 |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
 | 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress | merged（PR #1223，85494c89）；daemon-reload 與 timer 的 NEXT 分鐘已確認（#1222，2027-01-01 00:17）；24 h 失敗次數待 pm 確認（2026-12-31 16:00 起 journal 68 行，無 fail/403/rate/error） | #1222 | — |
 

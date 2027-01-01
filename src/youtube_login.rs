@@ -20,8 +20,8 @@ use crate::login_browser::{self, Cdp, Guarded, GET_COOKIES, NO_BROWSER};
 const COOKIES_FILE: &str = "cookies";
 /// The name a usable login must have (REQ-YT-251): `SAPISIDHASH` is made from it.
 const NEEDED_NAME: &str = "SAPISID";
-/// Names that exist only after a login (REQ-YT-025). One of them ends the wait for the login in
-/// the browser; `usable` decides if the cookies are saved.
+/// Names that exist only after a login (REQ-YT-025). In the browser one of them can show up
+/// before the others: the wait for the login goes on until the cookies are `usable`.
 const LOGIN_NAMES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
 /// Message for cookies that are no usable login: a name is missing, or the service refused them.
 pub const NOT_LOGGED_IN_MSG: &str = "登入資料不完整，請重新登入";
@@ -273,7 +273,7 @@ fn read_header(cdp: &mut dyn Cdp, id: &mut u64, session: &str) -> Result<Option<
     Ok(Some(pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")))
 }
 
-/// Poll every 2 s until a login cookie shows up, then write the cookie file. `first`: wait
+/// Poll every 2 s until a usable login shows up, then write the cookie file. `first`: wait
 /// before the first read. The browser is closed (`finish`) on every path.
 fn wait_login(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, verify: &dyn Fn(&str) -> bool) -> Result<Vec<String>, BrowserFail> {
     let r = wait_inner(cdp, url, dir, clock, timeout, first, verify);
@@ -292,8 +292,12 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
     }
     // The header the service refused last: it is not sent again until it changes.
     let mut refused: Option<String> = None;
+    // Some login names were there without `SAPISID`: the browser can still get the rest.
+    let mut partial = false;
     loop {
         let header = read_header(cdp, &mut id, &session).map_err(BrowserFail::Other)?;
+        partial |= header.as_deref().is_some_and(|h| !usable(h));
+        let header = header.filter(|h| usable(h));
         if let Some(h) = header.filter(|h| refused.as_deref() != Some(h.as_str())) {
             // A profile that logged in before keeps its cookie after the session ended:
             // one `browse` request must say `loggedOut=false` before the file is written.
@@ -313,6 +317,9 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
         }
         if clock.now().saturating_sub(start) >= timeout {
             step("cookie", false);
+            if partial {
+                eprintln!("[login] youtube step=cookie partial=1");
+            }
             return Err(BrowserFail::Timeout);
         }
         clock.sleep(POLL);
@@ -532,33 +539,64 @@ mod tests {
         cleanup(&d);
     }
 
-    /// A browser whose YouTube cookies are `PARTIAL`.
+    /// A browser whose YouTube cookies are `PARTIAL`, and `SAPISID` too from read `full_from` on.
     #[derive(Default)]
-    struct PartialCdp(VecDeque<Value>);
+    struct PartialCdp {
+        queue: VecDeque<Value>,
+        reads: usize,
+        full_from: Option<usize>,
+    }
     impl Cdp for PartialCdp {
         fn send(&mut self, m: &Value) -> Result<()> {
             let result = match m["method"].as_str().unwrap() {
                 "Target.createTarget" => json!({"targetId": "T1"}),
                 "Target.attachToTarget" => json!({"sessionId": "S1"}),
-                GET_COOKIES => json!({"cookies": names(PARTIAL).iter().map(|n| json!({"name": n, "value": "fakeval"})).collect::<Vec<_>>()}),
+                GET_COOKIES => {
+                    self.reads += 1;
+                    let mut n = names(PARTIAL);
+                    if self.full_from.is_some_and(|f| self.reads >= f) {
+                        n.push("SAPISID");
+                    }
+                    json!({"cookies": n.iter().map(|n| json!({"name": n, "value": "fakeval"})).collect::<Vec<_>>()})
+                }
                 _ => json!({}),
             };
-            self.0.push_back(json!({"id": m["id"], "result": result}));
+            self.queue.push_back(json!({"id": m["id"], "result": result}));
             Ok(())
         }
         fn recv(&mut self, _: Duration) -> Result<Option<Value>> {
-            Ok(self.0.pop_front())
+            Ok(self.queue.pop_front())
         }
         fn finish(&mut self) {}
     }
 
+    /// Cookies without `SAPISID` do not end the login: it waits until the time limit.
     #[test]
     fn browser_login_with_partial_cookies_writes_nothing() {
         let d = tmpdir("b-partial");
+        let clock = FakeClock::default();
         let mut launch = |_: bool| -> Result<Option<Box<dyn Cdp>>> { Ok(Some(Box::new(PartialCdp::default()))) };
-        let e = login_with(&mut launch, &mut Paste(None), &d, &FakeClock::default(), LOGIN_TIMEOUT, &|_| true).unwrap_err();
-        assert_eq!(format!("{e:#}"), NOT_LOGGED_IN_MSG);
+        let e = login_with(&mut launch, &mut Paste(None), &d, &clock, LOGIN_TIMEOUT, &|_| panic!("no request")).unwrap_err();
+        assert!(e.to_string().contains("timed out"), "{e:#}");
+        assert!(clock.0.get() >= 300);
         assert!(!d.exists());
+        cleanup(&d);
+    }
+
+    /// The first 2 reads have no `SAPISID`, the third has: one `verify`, then the file.
+    #[test]
+    fn browser_login_waits_for_the_rest_of_the_cookies() {
+        let d = tmpdir("b-late");
+        let clock = FakeClock::default();
+        let mut launch = |_: bool| -> Result<Option<Box<dyn Cdp>>> { Ok(Some(Box::new(PartialCdp { full_from: Some(3), ..Default::default() }))) };
+        let calls = Cell::new(0);
+        let verify = |h: &str| {
+            calls.set(calls.get() + 1);
+            usable(h)
+        };
+        login_with(&mut launch, &mut Paste(None), &d, &clock, LOGIN_TIMEOUT, &verify).unwrap();
+        assert_eq!((calls.get(), clock.0.get()), (1, 2 * POLL.as_secs()));
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), format!("{PARTIAL}; SAPISID=fakeval"));
         cleanup(&d);
     }
 

@@ -4993,6 +4993,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `RealYt` decides the cookie of each home request, `FakeYt` answers it. The refresh fails as
+    /// in `RealYt::refresh_login`: the cookie is marked dead.
+    struct CookieLog {
+        real: RealYt,
+        inner: FakeYt,
+        sent: Mutex<Vec<Option<String>>>,
+    }
+    impl YtSource for CookieLog {
+        fn home(&self) -> Res<Page> {
+            self.real.catalog()?;
+            let cookie = self.real.cur.lock().unwrap().as_ref().unwrap().0.clone();
+            self.sent.lock().unwrap().push(cookie);
+            self.inner.home().map(|p| Page { logged_out: true, ..p })
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn has_cookie(&self) -> bool {
+            self.real.has_cookie()
+        }
+        fn refresh_login(&self) -> Res<()> {
+            crate::youtube_login::mark_dead(&self.real.cookie_text().unwrap());
+            Err(Error::NotLoggedIn)
+        }
+    }
+
+    /// REQ-YT-250 (g): the home request after the failed refresh has no cookie. With an unusable
+    /// file the first one has none either.
+    #[test]
+    fn home_request_after_a_failed_refresh_has_no_cookie() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmp("cookie-log");
+        let run = |text: &str| {
+            crate::youtube_login::clear_dead();
+            let file = dir.join("cookies");
+            std::fs::write(&file, text).unwrap();
+            let src = Arc::new(CookieLog { real: RealYt::with(file, dir.join("no-such-helper")), inner: FakeYt::load(&fixtures()).unwrap(), sent: Mutex::default() });
+            let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+            y.enter();
+            y.poll();
+            y.poll();
+            y.poll();
+            let sent = src.sent.lock().unwrap().clone();
+            (y.login_notice, sent)
+        };
+        let expired = run("SAPISID=a");
+        let partial = run("LOGIN_INFO=a; __Secure-3PAPISID=b");
+        crate::youtube_login::clear_dead();
+        assert_eq!(expired, (true, vec![Some("SAPISID=a".to_string()), None]));
+        assert_eq!(partial, (true, vec![None, None]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A source whose first home is the nudge text and whose later homes have cards.
     struct Nudge {
         inner: FakeYt,

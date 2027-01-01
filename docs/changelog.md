@@ -2,6 +2,29 @@
 
 各版本的變更紀錄。每一版的段落在出版正式版前由 pm 寫入，格式見 `docs/workflow/release.md`。
 
+## v0.29.0
+
+YouTube 字幕預設語言與記憶、Shorts 區塊翻頁、登入修正。
+
+### YouTube
+
+- 字幕：YouTube 字幕預設開，依服務共用的語言設定選軌。記住使用者選的語言與「關閉」（Y-SUBS-LANG、Y-SUBS-REMEMBER、Y-SUBS-CARRY-OFF）。
+  - 廣告之後的影片沿用使用者的字幕選擇。
+- Shorts 區塊：每頁 5 張，左右鍵與方向鍵翻頁。第一張卡的左鍵照舊（Y-SHORTS-PAGING）。
+- 控制列顯示影片標題（DEF-YT-BAR-TITLE）。展開卡沒有頻道名稱時，用觀看的頻道名稱（DEF-YT-EXPAND-CHANNEL）。
+- 登入：缺 `SAPISID` 的 cookie 不保存也不使用。首頁的「登入已失效」提示在卡片為 0 張時也顯示（DEF-YT-COOKIE-PARTIAL）。
+- 直播：播放路徑（engine 與 SABR）已合併，但首頁還沒有「直播中」分類，使用者目前看不到直播（Y-LIVE-ENGINE、Y-LIVE-SABR 是內部變更）。
+
+### Netflix
+
+- 錯誤碼 7 且內部碼不是 205000 時，不當成需要重新登入（DEF-NF-205064，第 1 部分）。
+
+### 已知問題
+
+- 直播的播放只在 `adPlacements` 空的直播上開放，其他直播在開始前停止，文字與 REQ-YT-221 一致。
+- 直播的 UI 分類（Y-LIVE-UI）還沒做。
+- 看門狗的 GitHub 速率限制處理（DEF-GH-RATELIMIT）是內部變更，不影響使用者。
+
 ## v0.28.0
 
 YouTube 首頁顯示 Shorts 區塊。

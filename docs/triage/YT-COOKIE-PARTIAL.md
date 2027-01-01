@@ -12,7 +12,7 @@ cookie 檔有 14 個名稱，沒有任何 SID 類的 1P 名稱。
 - 有：`LOGIN_INFO`、`PREF`、`ST-tladcw`、`VISITOR_INFO1_LIVE`、`VISITOR_PRIVACY_METADATA`、`YSC`、`__Secure-3PAPISID`、`__Secure-3PSID`、`__Secure-3PSIDCC`、`__Secure-3PSIDTS`、`__Secure-BUCKET`、`__Secure-ROLLOUT_TOKEN`、`__Secure-YNID`、`__Secure-1PSIDTS`。
 - 沒有：`SID`、`HSID`、`SSID`、`APISID`、`SAPISID`、`SIDCC`、`__Secure-1PSID`、`__Secure-1PAPISID`、`__Secure-1PSIDCC`。
 
-這組名稱像是嵌入在別的網站裡的 YouTube（第三方情境）送出的 cookie 子集。3P 名稱全部有，而 1P 名稱與 legacy 名稱全部沒有。
+這組名稱像是第三方情境送出的 cookie 子集，例如嵌入別的網站的 YouTube。3P 名稱全部有，而 1P 名稱與 legacy 名稱全部沒有。
 
 兩條寫檔路徑的差別如下。
 

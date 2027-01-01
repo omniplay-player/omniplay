@@ -580,6 +580,20 @@ lead 決定 68、71 維持這個暫定。R-youtube-free 判定免費帳號不可
 | REQ-YT-242 | 選單與提示的樣式與操作（sa 預設，樣式由 design 定）。(a) 選單用 1 種樣式，不用服務的商標、標誌與品牌配色（硬界線，REQ-YT-112 相同）。(b) 選單可以用鍵盤開啟（選單鍵或 `Shift`+`F10`），`↑`、`↓` 移動，`Enter` 選，`Esc` 關閉（sa 預設，待 pm 確認）。(c) 提示 2 s 內消失，不蓋到播放控制列。 | `cargo test` 與 `tools/headless.sh` 截圖（不放進 repo）：(1) 選單的文字是純文字，沒有服務的圖示。(2) `Shift`+`F10` 開啟選單，`Esc` 關閉。(3) 提示 2 s 內消失。 | Y-COPY-LINK |
 | REQ-YT-243 | 範圍外（pm 決定）。(a) Netflix、Disney+、Apple TV 不做。(b) 分享（含「從某時間開始」）不做。(c) 複製的網址不含登入狀態、cookie、token（硬界線，REQ-YT-240 的格式只有影片 id 與時間點）。 | review 檢查：複製的網址只由影片 id 與整數秒組成；`rg` 搜尋實作沒有讀 cookie 或 token。 | Y-COPY-LINK |
 
+### 12.24 YouTube 登入資料不完整（YT-COOKIE-PARTIAL）
+
+來源是使用者回報，經 lead 轉交。triage 是 `docs/triage/YT-COOKIE-PARTIAL.md`。pm 判定丙（提示條要畫出來）與甲、乙（寫入與讀入的檢查）一起做。這是高風險第 2 項（登入狀態），技術段落由 lead 寫。
+
+現有條文的檢查結果：
+- REQ-YT-094 已要求「登入已失效，可以重新登入」的提示與按鈕。這條涵蓋 丙 的文字，但驗收只在假 HTTP 下檢查，沒有檢查提示真的畫在畫面上，也沒有檢查卡片 0 張時的情況。
+- REQ-MSV-040 的條文只列 Netflix 與 Disney+（log 的 `service=`、分區的例子），沒有 YouTube。YouTube 不能用它作為依據。
+- 沒有任何 REQ 規定 cookie 檔要有哪些名稱才能保存或讀入（甲、乙）。
+
+| REQ-ID | 需求 | 驗收條件 | 里程碑 |
+|---|---|---|---|
+| REQ-YT-250 | 登入已失效的提示要看得到（丙，補 REQ-YT-094）。(a) 有 cookie 檔、`loggedOut` 是 true、背景更新失敗（REQ-YT-094）時，YouTube 首頁最上方顯示「登入已失效，可以重新登入」與「重新登入」按鈕。(b) 卡片 0 張（未登入模式的提示卡，REQ-YT-095 (a)）時，提示也要顯示。(c) 提示不需要捲動就看得到，不被卡片或導覽遮住。(d) 提示用 REQ-YT-094 的文字，不用服務的商標與品牌配色。(e) REQ-MSV-040 的分區列不用於 YouTube（條文未涵蓋），YouTube 只用本條的提示（sa 判斷，待 pm 確認）。(f) 按「重新登入」照 REQ-MSV-081。 | `cargo test` 用假的 `browse` 回應，`loggedOut` 是 true，假的背景更新失敗：(1) 首頁的提示在最上方，文字與按鈕存在。(2) 假回應沒有卡片：提示仍存在。(3) 提示列的高度與位置不使用捲動後的座標（首頁 `pos` 為 0 時可見）。qa 用 `tools/headless.sh` 與測試用的 cookie 檔（暫時 HOME，不動真實的登入資料），截圖或版面 log 確認提示真的畫出來，有卡片與 0 張各 1 次。截圖不放進 repo。 | Y-YT-COOKIE |
+| REQ-YT-251 | YouTube 登入資料的名稱檢查（甲、乙，補 REQ-YT-025 與 REQ-YT-094）。(a) 保存：`omniplay login youtube`（專用瀏覽器）與 `--paste` 都要檢查 cookie 的名稱。`SAPISID` 與 `__Secure-3PAPISID` 都要有，缺任 1 個就不保存，提示「登入資料不完整，請重新登入」。不可以只有 3P 名稱就保存（[待 lead 確認：正常的登入是否都有 `SAPISID`，triage 第 4 節甲的缺口 2]）。(b) 讀入：已存在的檔缺這 2 個名稱任 1 個時，視為未登入（`logged_in()` 為假），不帶 cookie 送請求，照 REQ-YT-094 的流程（背景更新 1 次，失敗則提示 REQ-YT-250）。(c) 壞檔是否觸發背景更新（triage 第 4 節乙）：[待 lead 確認]。(d) log 只印缺的名稱，例如 `[youtube] login cookies incomplete missing=SAPISID`，不印任何 cookie 的值。 | `cargo test` 用假的名稱（沒有真實的值）：(1) 只有 `__Secure-3PAPISID` 與 3P 名稱的 `--paste` 輸入：不保存，提示「登入資料不完整」。(2) 2 個名稱都有：保存。(3) 讀入只有 3P 名稱的檔：`logged_in()` 為假，沒有帶 cookie 的請求。(4) log 的 `missing=` 只有名稱，沒有值。review 檢查：保存與讀入的程式沒有把 cookie 的值寫進 log 或錯誤訊息。 | Y-YT-COOKIE |
+
 ## 13. 整合介面（合併／拆開模式）
 
 來源是 lead 決定 188（使用者勾選示意稿 UX-MOCKUP-MERGED，勾選紀錄 `UX-MOCKUP-MERGED-20261224-134837.json`）。示意稿與資料來源見 `docs/design/UX-MOCKUP-MERGED.md`（PR #609）。排序資料的查證見 `docs/triage/UX-MERGED-DATA.md`。

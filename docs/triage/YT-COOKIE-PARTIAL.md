@@ -12,7 +12,7 @@ cookie 檔有 14 個名稱，沒有任何 SID 類的 1P 名稱。
 - 有：`LOGIN_INFO`、`PREF`、`ST-tladcw`、`VISITOR_INFO1_LIVE`、`VISITOR_PRIVACY_METADATA`、`YSC`、`__Secure-3PAPISID`、`__Secure-3PSID`、`__Secure-3PSIDCC`、`__Secure-3PSIDTS`、`__Secure-BUCKET`、`__Secure-ROLLOUT_TOKEN`、`__Secure-YNID`、`__Secure-1PSIDTS`。
 - 沒有：`SID`、`HSID`、`SSID`、`APISID`、`SAPISID`、`SIDCC`、`__Secure-1PSID`、`__Secure-1PAPISID`、`__Secure-1PSIDCC`。
 
-這組名稱像是第三方情境（例如嵌入在別的網站裡的 YouTube）送出的 cookie 子集。3P 名稱全部有，而 1P 名稱與 legacy 名稱全部沒有。
+這組名稱像是嵌入在別的網站裡的 YouTube（第三方情境）送出的 cookie 子集。3P 名稱全部有，而 1P 名稱與 legacy 名稱全部沒有。
 
 兩條寫檔路徑的差別如下。
 
@@ -21,7 +21,7 @@ cookie 檔有 14 個名稱，沒有任何 SID 類的 1P 名稱。
 | `--paste` | `paste_with`（第 133 至 138 行） | 沒有 `verify`，只看 `save()` 的條件（第 91 行，`SAPISID` 或 `__Secure-3PAPISID` 任 1 個） | 會。貼上的標頭只要含 `__Secure-3PAPISID` 就能寫入 |
 | 專用瀏覽器 | `wait_inner`（第 248 至 284 行） | 先 `verify`（第 264 行），通過才 `save`（第 267 行） | 不太可能。`read_header` 用 `GET_COOKIES`（第 231 行）讀 `HOME_URL` 的全部 cookie，正常會含 1P 名稱 |
 
-判斷：最可能是 `--paste`，與 lead 的推測相符。專用瀏覽器路徑也不是零可能：如果當時 profile 只有 3P 名稱而且 `verify` 通過，也會寫出這組。兩者要靠回報者的指令來分開（見第 6 節）。
+判斷：最可能是 `--paste`，與 lead 的推測相符。專用瀏覽器路徑也不是零可能：如果當時 profile 只有 3P 名稱而且 `verify` 通過，也會寫出這組。兩者要靠回報者給的指令名稱來分開（見第 6 節）。
 
 ## 2. `step=cookie ok=false` 的原因
 
@@ -63,7 +63,7 @@ REQ 的文字：
 ### 乙：`logged_in()` 用同樣的條件
 
 - `logged_in()`（第 333 行）只用在判斷登入模式。目前任 1 個名稱就算已登入。
-- 改成兩個名稱都要，壞檔就會被當成未登入。
+- 改成兩個名稱都要，壞檔會判成未登入。
 - 注意：`Refresher::refresh`（第 349 行）只看檔案存不存在，不看 `logged_in()`。所以壞檔仍會觸發背景更新，然後進入 丙 的提示。lead 要確認這樣是不是要的流程。
 
 ### 丙：有 cookie 檔、`loggedOut` 時顯示重新登入提示

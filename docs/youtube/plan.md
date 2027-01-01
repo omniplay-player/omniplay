@@ -23,7 +23,7 @@
 
 - 指令：`omniplay login youtube`。從 stdin 讀 1 行瀏覽器的 `Cookie` request header。終端機輸入時不回顯。
 - 存檔：`~/.config/omniplay/youtube/cookies`，權限 0600。寫入用暫存檔加 `rename`。
-- 檢查：要有登入後才有的 cookie 名稱（`SAPISID` 或 `__Secure-3PAPISID`）。沒有時，拒絕存檔，提示「這不是登入後的 cookie」。
+- 檢查：要有登入後才有的 cookie 名稱 `SAPISID`。沒有時，拒絕存檔，提示「登入資料不完整，請重新登入」，舊檔不動（REQ-YT-251）。
 - `omniplay logout youtube`：刪除檔案。
 - log 只印 cookie 的名稱與數量。
 - 不從命令列參數或環境變數讀 cookie（REQ-YT-025）。

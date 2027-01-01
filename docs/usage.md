@@ -403,7 +403,9 @@ omniplay login youtube --paste    貼上瀏覽器的 Cookie 標頭（輸入不�
 - stderr 只印 cookie 的名稱與數量，不印值。
 - 貼上時，輸入可以有開頭的 `Cookie:`，程式會去掉。
 
-檢查：cookie 要有登入後才有的 cookie `SAPISID` 或 `__Secure-3PAPISID`。沒有時程式不存檔，印 `這不是登入後的 cookie`，結束碼是 1。
+檢查：cookie 要有登入後才有的 cookie `SAPISID`。沒有時程式不存檔，舊檔不動，印 `登入資料不完整，請重新登入`，結束碼是 1。
+
+`--paste` 寫檔前會先確認登入。確認不通過時，程式不寫檔，印相同的訊息。缺 `SAPISID` 時，程式不保存。登入失效而且背景更新失敗時，YouTube 首頁最上方顯示「登入已失效，可以重新登入」與「重新登入」按鈕。
 
 注意：
 

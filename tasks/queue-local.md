@@ -1286,7 +1286,7 @@ pm 維護排序。lead 建立初版（決定 184，2026-12-24）。cargo 名額 
 | 357 | Y-LIVE-ENGINE | swe（高風險，需 lead） | `src/nfsource.rs`、`src/engine.rs` | merged（PR #1226，6f8f2687，2027-01-01）| #1225 | 356 |
 | 358 | Y-LIVE-SABR | swe（高風險，需 lead） | `src/youtube_sabr.rs`、`src/youtube_media.rs`、`src/youtube_play.rs` | merged（PR #1228，3477d4e1，2026-12-31；待 qa 與 lead 實測） | #1227 | 357 |
 | 359 | DEF-YT-COOKIE-PARTIAL | swe（高風險，需 lead） | `src/youtube_login.rs`、`src/youtube_play.rs`、`src/browse_youtube.rs` | merged（PR #1230，a50f52c6，2027-01-01 16:30Z）| #1229 | — |
-| 360 | DEF-YT-COOKIE-DOCS | py（文件） | `docs/usage.md`、`docs/youtube/plan.md` | in-progress（swe-598，py，#1231） | #1231 | — |
+| 360 | DEF-YT-COOKIE-DOCS | py（文件） | `docs/usage.md`、`docs/youtube/plan.md` | review（PR #1232，fb64feb2，swe-598，py 文件；不需 review tab，依 review_run） | #1231 | — |
 | 354 | Y-MOCK-OVERLAY-HOVER | designer（只有文件） | in-progress| in-progress（designer-594，coordinator 派在本機線 designer，worktree `../wt/Y-MOCK-OVERLAY-HOVER-designer-594/`，基底 origin/main）。只有文件| #1221 | — |
 | 355 | DEF-GH-RATELIMIT | swe（高風險，需 lead） | in-progress | merged（PR #1223，85494c89）；daemon-reload 與 timer 的 NEXT 分鐘已確認（#1222，2027-01-01 00:17）；24 h 失敗次數待 pm 確認（2026-12-31 16:00 起 journal 68 行，無 fail/403/rate/error） | #1222 | — |
 

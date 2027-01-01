@@ -293,13 +293,19 @@ pub fn load_cookies(path: &Path) -> Result<Vec<Cookie>, Error> {
 
 /// [`load_cookies`] for playback: no file or no cookie is the anonymous mode (REQ-YT-095), an
 /// empty list. The helper then gets no cookie and the `player` request has no `Cookie` header.
-/// A cookie whose refresh failed (`youtube_login::is_dead`) is not sent either (REQ-YT-094/095).
+/// A cookie whose refresh failed (`youtube_login::is_dead`) is not sent either (REQ-YT-094/095),
+/// nor is one without the login name (`youtube_login::usable`, REQ-YT-251).
 pub fn load_cookies_or_anon(path: &Path) -> Vec<Cookie> {
-    if let Ok(text) = std::fs::read_to_string(path)
-        && crate::youtube_login::is_dead(text.trim())
-    {
-        eprintln!("[youtube] play cookie=dead mode=anon");
-        return Vec::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let text = text.trim();
+        if crate::youtube_login::is_dead(text) {
+            eprintln!("[youtube] play cookie=dead mode=anon");
+            return Vec::new();
+        }
+        if !text.is_empty() && !crate::youtube_login::usable_or_log(text) {
+            eprintln!("[youtube] play cookie=incomplete mode=anon");
+            return Vec::new();
+        }
     }
     load_cookies(path).unwrap_or_default()
 }
@@ -3740,6 +3746,17 @@ mod tests {
         crate::youtube_login::clear_dead();
         assert!(dead.is_empty());
         assert_eq!(fresh.len(), 2);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// REQ-YT-251 (b): the file stays, its cookies are not sent.
+    #[test]
+    fn incomplete_cookie_is_not_used_for_playback() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::youtube_login::clear_dead();
+        let f = cookie_file("partial", "LOGIN_INFO=a; __Secure-3PAPISID=b; __Secure-3PSID=c");
+        assert!(load_cookies_or_anon(&f).is_empty());
+        assert!(f.exists());
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 

@@ -330,7 +330,8 @@ pub trait YtSource: Send + Sync {
 ///
 /// No cookie file: the anonymous mode (REQ-YT-095). Home and search send no cookie; subscriptions
 /// and playlists are `Error::NotLoggedIn` at once, with no request (REQ-YT-065 (1)). A cookie
-/// whose refresh failed (REQ-YT-094) is not used either, until the file has other text.
+/// whose refresh failed (REQ-YT-094) is not used either, until the file has other text; nor is
+/// one without the login name (REQ-YT-251).
 /// The catalog is made again when the cookie text changed (a login while the window runs).
 pub struct RealYt {
     cookie_file: PathBuf,
@@ -357,7 +358,7 @@ impl RealYt {
 
     fn catalog(&self) -> Res<Arc<yc::Catalog>> {
         // A cookie whose refresh failed is dead (shared with playback): the mode is anonymous.
-        let cookie = self.cookie_text().filter(|c| !crate::youtube_login::is_dead(c));
+        let cookie = self.cookie_text().filter(|c| !crate::youtube_login::is_dead(c) && crate::youtube_login::usable_or_log(c));
         let mut cur = self.cur.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, cat)) = cur.as_ref()
             && *c == cookie
@@ -1728,6 +1729,7 @@ impl Yt {
             } else {
                 self.log("relogin refresh failed service=youtube".into());
                 self.login_notice = true;
+                self.ask_again_anon();
             }
         }
         changed |= self.check_login();
@@ -1747,6 +1749,19 @@ impl Yt {
             std::thread::spawn(work);
         } else {
             work();
+        }
+    }
+
+    /// The refresh failed, the source is anonymous now (REQ-YT-250 (g)): ask for the page shown
+    /// again. A search field without a search has nothing to ask for: the home is asked. So is a
+    /// home with the nudge text, which put that field over itself.
+    fn ask_again_anon(&mut self) {
+        let asked = self.secs.contains_key(&self.cur);
+        if asked {
+            self.request(self.cur.clone(), false);
+        }
+        if self.cur != Sec::Home && (!asked || self.secs.get(&Sec::Home).is_some_and(|s| s.nudge)) {
+            self.request(Sec::Home, false);
         }
     }
 
@@ -4926,10 +4941,128 @@ mod tests {
         assert!(y.logs.iter().any(|l| l == "relogin watch service=youtube every_s=2"), "{:?}", y.logs);
     }
 
+    /// REQ-YT-250 (g): after the failed refresh the home is asked once more.
+    #[test]
+    fn logged_out_refresh_failed_asks_the_home_again() {
+        let (mut y, src) = logged_out_yt(false);
+        assert!(y.login_notice);
+        y.poll();
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(y.load_of(&Sec::Home), Some(Load::Ready));
+    }
+
+    /// The same when the first home has no card and the search field is over it: the home gets
+    /// its cards and no empty search is sent.
+    #[test]
+    fn failed_refresh_under_the_search_field_asks_the_home() {
+        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into(), cookie: true });
+        let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+        y.enter();
+        y.poll();
+        assert_eq!(y.cur, Sec::Search);
+        assert!(y.login_notice);
+        y.poll();
+        assert_eq!(src.homes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!y.cards_of(&Sec::Home).is_empty());
+        assert_eq!(y.load_of(&Sec::Search), None);
+    }
+
+    /// REQ-YT-251 (b), (c): an unusable file gives a catalog without a cookie, and it still
+    /// counts as a cookie file, so the refresh runs. A dead cookie gives none either.
+    #[test]
+    fn unusable_or_dead_cookie_makes_an_anonymous_catalog() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::youtube_login::clear_dead();
+        let dir = tmp("partial");
+        let file = dir.join("cookies");
+        let src = RealYt::with(file.clone(), dir.join("no-such-helper"));
+        let sent = |s: &RealYt| {
+            s.catalog().unwrap();
+            s.cur.lock().unwrap().as_ref().unwrap().0.clone()
+        };
+        std::fs::write(&file, "LOGIN_INFO=a; __Secure-3PAPISID=b; __Secure-3PSID=c").unwrap();
+        assert_eq!(sent(&src), None);
+        assert!(src.has_cookie());
+        std::fs::write(&file, "SAPISID=a").unwrap();
+        assert_eq!(sent(&src).as_deref(), Some("SAPISID=a"));
+        crate::youtube_login::mark_dead("SAPISID=a");
+        let dead = sent(&src);
+        crate::youtube_login::clear_dead();
+        assert_eq!(dead, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `RealYt` decides the cookie of each home request, `FakeYt` answers it. The refresh fails as
+    /// in `RealYt::refresh_login`: the cookie is marked dead.
+    struct CookieLog {
+        real: RealYt,
+        inner: FakeYt,
+        sent: Mutex<Vec<Option<String>>>,
+    }
+    impl YtSource for CookieLog {
+        fn home(&self) -> Res<Page> {
+            self.real.catalog()?;
+            let cookie = self.real.cur.lock().unwrap().as_ref().unwrap().0.clone();
+            self.sent.lock().unwrap().push(cookie);
+            self.inner.home().map(|p| Page { logged_out: true, ..p })
+        }
+        fn subscriptions(&self) -> Res<Page> {
+            self.inner.subscriptions()
+        }
+        fn playlists(&self) -> Res<Vec<YtPlaylist>> {
+            self.inner.playlists()
+        }
+        fn playlist(&self, id: &str) -> Res<Page> {
+            self.inner.playlist(id)
+        }
+        fn search(&self, term: &str) -> Res<Page> {
+            self.inner.search(term)
+        }
+        fn more(&self, next: &Continuation) -> Res<Page> {
+            self.inner.more(next)
+        }
+        fn has_cookie(&self) -> bool {
+            self.real.has_cookie()
+        }
+        fn refresh_login(&self) -> Res<()> {
+            crate::youtube_login::mark_dead(&self.real.cookie_text().unwrap());
+            Err(Error::NotLoggedIn)
+        }
+    }
+
+    /// REQ-YT-250 (g): the home request after the failed refresh has no cookie. With an unusable
+    /// file the first one has none either.
+    #[test]
+    fn home_request_after_a_failed_refresh_has_no_cookie() {
+        let _g = crate::youtube_login::DEAD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tmp("cookie-log");
+        let run = |text: &str| {
+            crate::youtube_login::clear_dead();
+            let file = dir.join("cookies");
+            std::fs::write(&file, text).unwrap();
+            let src = Arc::new(CookieLog { real: RealYt::with(file, dir.join("no-such-helper")), inner: FakeYt::load(&fixtures()).unwrap(), sent: Mutex::default() });
+            let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
+            y.enter();
+            y.poll();
+            y.poll();
+            y.poll();
+            let sent = src.sent.lock().unwrap().clone();
+            (y.login_notice, sent)
+        };
+        let expired = run("SAPISID=a");
+        let partial = run("LOGIN_INFO=a; __Secure-3PAPISID=b");
+        crate::youtube_login::clear_dead();
+        assert_eq!(expired, (true, vec![Some("SAPISID=a".to_string()), None]));
+        assert_eq!(partial, (true, vec![None, None]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A source whose first home is the nudge text and whose later homes have cards.
     struct Nudge {
         inner: FakeYt,
         homes: std::sync::atomic::AtomicUsize,
+        cookie: bool,
     }
     impl YtSource for Nudge {
         fn home(&self) -> Res<Page> {
@@ -4955,7 +5088,7 @@ mod tests {
             self.inner.more(next)
         }
         fn has_cookie(&self) -> bool {
-            false
+            self.cookie
         }
     }
 
@@ -4963,7 +5096,7 @@ mod tests {
     /// has cards. A home with cards is not asked again at the next end of a play.
     #[test]
     fn nudge_home_is_reloaded_once_after_a_play() {
-        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into() });
+        let src = Arc::new(Nudge { inner: FakeYt::load(&fixtures()).unwrap(), homes: 0.into(), cookie: false });
         let mut y = Yt::new(src.clone(), Arc::new(|| {})).sync();
         y.enter();
         y.poll();

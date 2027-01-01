@@ -8,6 +8,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,13 @@ use crate::login_browser::{self, Cdp, Guarded, GET_COOKIES, NO_BROWSER};
 
 /// File name in the YouTube directory.
 const COOKIES_FILE: &str = "cookies";
-/// Names that exist only after a login (REQ-YT-025).
+/// The name a usable login must have (REQ-YT-251): `SAPISIDHASH` is made from it.
+const NEEDED_NAME: &str = "SAPISID";
+/// Names that exist only after a login (REQ-YT-025). In the browser one of them can show up
+/// before the others: the wait for the login goes on until the cookies are `usable`.
 const LOGIN_NAMES: &[&str] = &["SAPISID", "__Secure-3PAPISID"];
-/// Message for input without a login cookie.
-pub const NOT_LOGGED_IN_MSG: &str = "這不是登入後的 cookie";
+/// Message for cookies that are no usable login: a name is missing, or the service refused them.
+pub const NOT_LOGGED_IN_MSG: &str = "登入資料不完整，請重新登入";
 const EMPTY_MSG: &str = "沒有輸入 cookie";
 
 /// Hash of the cookie text whose refresh failed (REQ-YT-094). Memory only: the text itself is
@@ -68,6 +72,26 @@ fn names(header: &str) -> Vec<&str> {
     header.split(';').filter_map(|p| p.split_once('=')).map(|(n, _)| n.trim()).filter(|n| !n.is_empty()).collect()
 }
 
+/// True when the cookies can be a login: `SAPISID` is there (REQ-YT-251). Names only.
+pub fn usable(cookie_text: &str) -> bool {
+    names(cookie_text).contains(&NEEDED_NAME)
+}
+
+/// `usable` for a cookie file that is read: the missing name is logged, once per program.
+pub fn usable_or_log(cookie_text: &str) -> bool {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let line = incomplete_line(cookie_text, &LOGGED);
+    if let Some(l) = &line {
+        eprintln!("{l}");
+    }
+    usable(cookie_text)
+}
+
+/// The log line of unusable cookies, the first time only. No value.
+fn incomplete_line(cookie_text: &str, logged: &AtomicBool) -> Option<String> {
+    (!usable(cookie_text) && !logged.swap(true, Ordering::SeqCst)).then(|| format!("[youtube] login cookies incomplete missing={NEEDED_NAME}"))
+}
+
 /// The pasted line without a leading `Cookie:` label and without surrounding spaces.
 fn clean(input: &str) -> &str {
     let t = input.trim();
@@ -77,9 +101,8 @@ fn clean(input: &str) -> &str {
     }
 }
 
-/// Check `input` and write it to `dir/cookies`. Returns the cookie names (never a value).
-/// Input without `SAPISID` or `__Secure-3PAPISID`: nothing is written.
-pub fn save(dir: &Path, input: &str) -> Result<Vec<String>> {
+/// The `Cookie` header value in `input`. An error when it cannot be a login (`usable`).
+fn checked(input: &str) -> Result<&str> {
     let header = clean(input);
     if header.is_empty() {
         bail!(EMPTY_MSG);
@@ -87,10 +110,16 @@ pub fn save(dir: &Path, input: &str) -> Result<Vec<String>> {
     if header.bytes().any(|b| !(0x20..=0x7e).contains(&b)) {
         bail!("cookie 有不能用的字元");
     }
-    let found = names(header);
-    if !found.iter().any(|n| LOGIN_NAMES.contains(n)) {
+    if !usable(header) {
         bail!(NOT_LOGGED_IN_MSG);
     }
+    Ok(header)
+}
+
+/// Check `input` and write it to `dir/cookies`. Returns the cookie names (never a value).
+/// Input without `SAPISID`: nothing is written, the old file stays.
+pub fn save(dir: &Path, input: &str) -> Result<Vec<String>> {
+    let header = checked(input)?;
     crate::fsperm::dir(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir).context("create the YouTube login directory")?;
     crate::fsperm::set(dir, 0o700)?;
     let tmp = dir.join(format!(".{COOKIES_FILE}.tmp"));
@@ -100,7 +129,7 @@ pub fn save(dir: &Path, input: &str) -> Result<Vec<String>> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    Ok(found.into_iter().map(str::to_string).collect())
+    Ok(names(header).into_iter().map(str::to_string).collect())
 }
 
 fn write_tmp(tmp: &Path, header: &str) -> Result<()> {
@@ -127,12 +156,19 @@ fn summary(n: &[String]) -> String {
 /// `omniplay login youtube --paste` (REQ-YT-025): hidden input from the terminal (or stdin
 /// without a terminal).
 pub fn login_paste() -> Result<()> {
-    paste_with(&mut TermPrompt, &youtube_dir())
+    paste_with(&mut TermPrompt, &youtube_dir(), &verify_real)
 }
 
-fn paste_with(p: &mut dyn Prompt, dir: &Path) -> Result<()> {
+/// The service must accept the cookies before the file is written, as in the browser login.
+fn paste_with(p: &mut dyn Prompt, dir: &Path, verify: &dyn Fn(&str) -> bool) -> Result<()> {
     let input = p.hidden("Cookie header (paste, no echo): ")?;
-    let n = save(dir, input.expose())?;
+    let header = checked(input.expose())?;
+    let ok = verify(header);
+    step("verify", ok);
+    if !ok {
+        bail!(NOT_LOGGED_IN_MSG);
+    }
+    let n = save(dir, header)?;
     eprintln!("{}", summary(&n));
     Ok(())
 }
@@ -237,7 +273,7 @@ fn read_header(cdp: &mut dyn Cdp, id: &mut u64, session: &str) -> Result<Option<
     Ok(Some(pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")))
 }
 
-/// Poll every 2 s until a login cookie shows up, then write the cookie file. `first`: wait
+/// Poll every 2 s until a usable login shows up, then write the cookie file. `first`: wait
 /// before the first read. The browser is closed (`finish`) on every path.
 fn wait_login(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeout: Duration, first: Duration, verify: &dyn Fn(&str) -> bool) -> Result<Vec<String>, BrowserFail> {
     let r = wait_inner(cdp, url, dir, clock, timeout, first, verify);
@@ -256,8 +292,12 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
     }
     // The header the service refused last: it is not sent again until it changes.
     let mut refused: Option<String> = None;
+    // Some login names were there without `SAPISID`: the browser can still get the rest.
+    let mut partial = false;
     loop {
         let header = read_header(cdp, &mut id, &session).map_err(BrowserFail::Other)?;
+        partial |= header.as_deref().is_some_and(|h| !usable(h));
+        let header = header.filter(|h| usable(h));
         if let Some(h) = header.filter(|h| refused.as_deref() != Some(h.as_str())) {
             // A profile that logged in before keeps its cookie after the session ended:
             // one `browse` request must say `loggedOut=false` before the file is written.
@@ -277,6 +317,9 @@ fn wait_inner(cdp: &mut dyn Cdp, url: &str, dir: &Path, clock: &dyn Clock, timeo
         }
         if clock.now().saturating_sub(start) >= timeout {
             step("cookie", false);
+            if partial {
+                eprintln!("[login] youtube step=cookie partial=1");
+            }
             return Err(BrowserFail::Timeout);
         }
         clock.sleep(POLL);
@@ -293,7 +336,7 @@ pub fn login_with(launch: &mut dyn FnMut(bool) -> Result<Option<Box<dyn Cdp>>>, 
     let Some(mut cdp) = launch(false)? else {
         step("browser", false);
         eprintln!("{NO_BROWSER}，改用貼上方式");
-        return paste_with(paste, dir);
+        return paste_with(paste, dir, verify);
     };
     println!("omniplay 會開一個專用瀏覽器視窗。請在視窗內登入。");
     match wait_login(&mut cdp, LOGIN_URL, dir, clock, timeout, Duration::ZERO, verify) {
@@ -329,9 +372,9 @@ fn launch_real(headless: bool) -> Result<Option<Box<dyn Cdp>>> {
     Ok(Some(Box::new(Guarded::new(c, ALLOWED_METHODS, Some(DOMAIN)))))
 }
 
-/// True when the cookie file holds a login cookie. Names only; no value is kept.
+/// True when the cookie file holds a usable login. Names only; no value is kept.
 pub fn logged_in(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join(COOKIES_FILE)).is_ok_and(|s| names(&s).iter().any(|n| LOGIN_NAMES.contains(n)))
+    std::fs::read_to_string(dir.join(COOKIES_FILE)).is_ok_and(|s| usable(&s))
 }
 
 /// Background update (REQ-MSV-084): one headless browser on the login profile loads YouTube,
@@ -442,11 +485,148 @@ mod tests {
     }
 
     #[test]
-    fn secure_3papisid_and_cookie_label_accepted() {
+    fn cookie_label_accepted() {
         let d = tmpdir("alt");
-        save(&d, "Cookie: __Secure-3PAPISID=v; X=y").unwrap();
-        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "__Secure-3PAPISID=v; X=y");
+        save(&d, "Cookie: SAPISID=v; X=y").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SAPISID=v; X=y");
         cleanup(&d);
+    }
+
+    /// The 14 names of the report (`docs/triage/YT-COOKIE-PARTIAL.md`), with made-up values.
+    const PARTIAL: &str = "LOGIN_INFO=fakeval; PREF=fakeval; ST-tladcw=fakeval; VISITOR_INFO1_LIVE=fakeval; VISITOR_PRIVACY_METADATA=fakeval; YSC=fakeval; __Secure-3PAPISID=fakeval; __Secure-3PSID=fakeval; __Secure-3PSIDCC=fakeval; __Secure-3PSIDTS=fakeval; __Secure-BUCKET=fakeval; __Secure-ROLLOUT_TOKEN=fakeval; __Secure-YNID=fakeval; __Secure-1PSIDTS=fakeval";
+
+    /// REQ-YT-251 (a): the cookies are refused by name, before the service is asked.
+    #[test]
+    fn paste_of_partial_cookies_writes_nothing() {
+        let d = tmpdir("partial");
+        assert_eq!(names(PARTIAL).len(), 14);
+        let e = paste_with(&mut Paste(Some(PARTIAL)), &d, &|_| panic!("no request")).unwrap_err();
+        assert_eq!(format!("{e:#}"), "登入資料不完整，請重新登入");
+        assert!(!d.exists());
+        save(&d, "SAPISID=old").unwrap();
+        assert!(paste_with(&mut Paste(Some(PARTIAL)), &d, &|_| true).is_err());
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SAPISID=old");
+        cleanup(&d);
+    }
+
+    #[test]
+    fn paste_refused_by_the_service_keeps_the_old_file() {
+        let d = tmpdir("paste-no");
+        save(&d, "SAPISID=old").unwrap();
+        let e = paste_with(&mut Paste(Some(FAKE)), &d, &|_| false).unwrap_err();
+        assert_eq!(format!("{e:#}"), NOT_LOGGED_IN_MSG);
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), "SAPISID=old");
+        cleanup(&d);
+    }
+
+    /// `verify` gets the header without the label, and no file is there yet.
+    #[test]
+    fn paste_accepted_by_the_service_is_written() {
+        let d = tmpdir("paste-ok");
+        let verify = |h: &str| {
+            assert_eq!(h, "SAPISID=v; X=y");
+            assert!(!d.exists());
+            true
+        };
+        paste_with(&mut Paste(Some("Cookie: SAPISID=v; X=y")), &d, &verify).unwrap();
+        let f = d.join(COOKIES_FILE);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "SAPISID=v; X=y");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        cleanup(&d);
+    }
+
+    /// A browser whose YouTube cookies are `PARTIAL`, and `SAPISID` too from read `full_from` on.
+    #[derive(Default)]
+    struct PartialCdp {
+        queue: VecDeque<Value>,
+        reads: usize,
+        full_from: Option<usize>,
+    }
+    impl Cdp for PartialCdp {
+        fn send(&mut self, m: &Value) -> Result<()> {
+            let result = match m["method"].as_str().unwrap() {
+                "Target.createTarget" => json!({"targetId": "T1"}),
+                "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                GET_COOKIES => {
+                    self.reads += 1;
+                    let mut n = names(PARTIAL);
+                    if self.full_from.is_some_and(|f| self.reads >= f) {
+                        n.push("SAPISID");
+                    }
+                    json!({"cookies": n.iter().map(|n| json!({"name": n, "value": "fakeval"})).collect::<Vec<_>>()})
+                }
+                _ => json!({}),
+            };
+            self.queue.push_back(json!({"id": m["id"], "result": result}));
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> Result<Option<Value>> {
+            Ok(self.queue.pop_front())
+        }
+        fn finish(&mut self) {}
+    }
+
+    /// Cookies without `SAPISID` do not end the login: it waits until the time limit.
+    #[test]
+    fn browser_login_with_partial_cookies_writes_nothing() {
+        let d = tmpdir("b-partial");
+        let clock = FakeClock::default();
+        let mut launch = |_: bool| -> Result<Option<Box<dyn Cdp>>> { Ok(Some(Box::new(PartialCdp::default()))) };
+        let e = login_with(&mut launch, &mut Paste(None), &d, &clock, LOGIN_TIMEOUT, &|_| panic!("no request")).unwrap_err();
+        assert!(e.to_string().contains("timed out"), "{e:#}");
+        assert!(clock.0.get() >= 300);
+        assert!(!d.exists());
+        cleanup(&d);
+    }
+
+    /// The first 2 reads have no `SAPISID`, the third has: one `verify`, then the file.
+    #[test]
+    fn browser_login_waits_for_the_rest_of_the_cookies() {
+        let d = tmpdir("b-late");
+        let clock = FakeClock::default();
+        let mut launch = |_: bool| -> Result<Option<Box<dyn Cdp>>> { Ok(Some(Box::new(PartialCdp { full_from: Some(3), ..Default::default() }))) };
+        let calls = Cell::new(0);
+        let verify = |h: &str| {
+            calls.set(calls.get() + 1);
+            usable(h)
+        };
+        login_with(&mut launch, &mut Paste(None), &d, &clock, LOGIN_TIMEOUT, &verify).unwrap();
+        assert_eq!((calls.get(), clock.0.get()), (1, 2 * POLL.as_secs()));
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), format!("{PARTIAL}; SAPISID=fakeval"));
+        cleanup(&d);
+    }
+
+    /// REQ-YT-251 (b), (c): an unusable file is no login, and the background update still runs,
+    /// once. When it finds the same cookies, the file stays as it is.
+    #[test]
+    fn unusable_file_is_no_login_and_is_refreshed_once() {
+        let d = tmpdir("r-partial");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(COOKIES_FILE), PARTIAL).unwrap();
+        assert!(!logged_in(&d));
+        let launches = Cell::new(0);
+        let mut launch = |_: bool| -> Result<Option<Box<dyn Cdp>>> {
+            launches.set(launches.get() + 1);
+            Ok(Some(Box::new(PartialCdp::default())))
+        };
+        let mut f = Refresher::default();
+        assert!(f.refresh(&mut launch, &d, &FakeClock::default(), &|_| true).is_err());
+        assert!(f.refresh(&mut launch, &d, &FakeClock::default(), &|_| true).is_err());
+        assert_eq!(launches.get(), 1);
+        assert_eq!(std::fs::read_to_string(d.join(COOKIES_FILE)).unwrap(), PARTIAL);
+        cleanup(&d);
+    }
+
+    #[test]
+    fn incomplete_line_names_the_missing_cookie_once() {
+        let logged = AtomicBool::new(false);
+        assert_eq!(incomplete_line(FAKE, &logged), None);
+        assert_eq!(incomplete_line(PARTIAL, &logged).as_deref(), Some("[youtube] login cookies incomplete missing=SAPISID"));
+        assert_eq!(incomplete_line(PARTIAL, &logged), None);
     }
 
     #[test]
